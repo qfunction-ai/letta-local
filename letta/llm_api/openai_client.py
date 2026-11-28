@@ -67,6 +67,7 @@ from letta.schemas.openai.responses_request import ResponsesRequest
 from letta.schemas.response_format import JsonSchemaResponseFormat
 from letta.schemas.usage import LettaUsageStatistics
 from letta.settings import model_settings
+from letta.llm_api.r2s1_endpoint_guard import validate_provider_endpoint
 
 logger = get_logger(__name__)
 
@@ -174,6 +175,7 @@ def supports_content_none(llm_config: LLMConfig) -> bool:
 
 class OpenAIClient(LLMClientBase):
     def _prepare_client_kwargs(self, llm_config: LLMConfig) -> dict:
+        validate_provider_endpoint(llm_config, "openai")
         api_key, _, _ = self.get_byok_overrides(llm_config)
         has_byok_key = api_key is not None  # Track if we got a BYOK key
 
@@ -208,6 +210,7 @@ class OpenAIClient(LLMClientBase):
         return kwargs
 
     def _prepare_client_kwargs_embedding(self, embedding_config: EmbeddingConfig) -> dict:
+        validate_provider_endpoint(llm_config, "openai")
         api_key = model_settings.openai_api_key or os.environ.get("OPENAI_API_KEY")
         # v0.16.40 (R-7): never default a CLOUD embedding endpoint to a dummy key.
         # The fallback preset points at api.openai.com; with a dummy key the

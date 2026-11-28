@@ -77,6 +77,7 @@ class GroqClient(OpenAIClient):
         """
         api_key = model_settings.groq_api_key or os.environ.get("GROQ_API_KEY")
         validate_provider_endpoint(llm_config, "groq_client")
+        validate_provider_endpoint(llm_config, "groq")
         client = OpenAI(api_key=api_key, base_url=llm_config.model_endpoint)
 
         response: ChatCompletion = client.chat.completions.create(**request_data)
@@ -90,6 +91,7 @@ class GroqClient(OpenAIClient):
         request_data = sanitize_unicode_surrogates(request_data)
 
         api_key = model_settings.groq_api_key or os.environ.get("GROQ_API_KEY")
+        validate_provider_endpoint(llm_config, "groq")
         client = AsyncOpenAI(api_key=api_key, base_url=llm_config.model_endpoint)
 
         response: ChatCompletion = await client.chat.completions.create(**request_data)
@@ -99,6 +101,7 @@ class GroqClient(OpenAIClient):
     async def request_embeddings(self, inputs: List[str], embedding_config: EmbeddingConfig) -> List[List[float]]:
         """Request embeddings given texts and embedding config"""
         api_key = model_settings.groq_api_key or os.environ.get("GROQ_API_KEY")
+        validate_provider_endpoint(llm_config, "groq")
         client = AsyncOpenAI(api_key=api_key, base_url=embedding_config.embedding_endpoint)
         response = await client.embeddings.create(model=embedding_config.embedding_model, input=inputs)
 

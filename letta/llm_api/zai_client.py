@@ -146,6 +146,7 @@ class ZAIClient(OpenAIClient):
         """
         api_key = self._get_api_key(llm_config)
         validate_provider_endpoint(llm_config, "zai_client")
+        validate_provider_endpoint(llm_config, "zai")
         client = OpenAI(api_key=api_key, base_url=llm_config.model_endpoint)
 
         response: ChatCompletion = client.chat.completions.create(**request_data)
@@ -159,6 +160,7 @@ class ZAIClient(OpenAIClient):
         request_data = sanitize_unicode_surrogates(request_data)
 
         api_key = await self._get_api_key_async(llm_config)
+        validate_provider_endpoint(llm_config, "zai")
         client = AsyncOpenAI(api_key=api_key, base_url=llm_config.model_endpoint)
 
         response: ChatCompletion = await client.chat.completions.create(**request_data)
@@ -172,6 +174,7 @@ class ZAIClient(OpenAIClient):
         request_data = sanitize_unicode_surrogates(request_data)
 
         api_key = await self._get_api_key_async(llm_config)
+        validate_provider_endpoint(llm_config, "zai")
         client = AsyncOpenAI(api_key=api_key, base_url=llm_config.model_endpoint)
         response_stream: AsyncStream[ChatCompletionChunk] = await client.chat.completions.create(
             **request_data, stream=True, stream_options={"include_usage": True}
@@ -182,6 +185,7 @@ class ZAIClient(OpenAIClient):
     async def request_embeddings(self, inputs: List[str], embedding_config: EmbeddingConfig) -> List[List[float]]:
         """Request embeddings given texts and embedding config"""
         api_key = model_settings.zai_api_key
+        validate_provider_endpoint(llm_config, "zai")
         client = AsyncOpenAI(api_key=api_key, base_url=embedding_config.embedding_endpoint)
         response = await client.embeddings.create(model=embedding_config.embedding_model, input=inputs)
 

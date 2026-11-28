@@ -43,6 +43,7 @@ class MiniMaxClient(AnthropicClient):
             api_key = model_settings.minimax_api_key
 
         # Always use model_endpoint for base_url (works for both base and BYOK providers)
+        validate_provider_endpoint(llm_config, "minimax")
         base_url = llm_config.model_endpoint
 
         if async_client:

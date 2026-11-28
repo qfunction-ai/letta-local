@@ -107,6 +107,7 @@ class FireworksClient(OpenAIClient):
     def request(self, request_data: dict, llm_config: LLMConfig) -> dict:
         api_key = model_settings.fireworks_api_key
         validate_provider_endpoint(llm_config, "fireworks_client")
+        validate_provider_endpoint(llm_config, "fireworks")
         client = OpenAI(api_key=api_key, base_url=llm_config.model_endpoint)
         response: ChatCompletion = client.chat.completions.create(**request_data)
         return response.model_dump()
@@ -115,6 +116,7 @@ class FireworksClient(OpenAIClient):
     async def request_async(self, request_data: dict, llm_config: LLMConfig) -> dict:
         request_data = sanitize_unicode_surrogates(request_data)
         api_key = model_settings.fireworks_api_key
+        validate_provider_endpoint(llm_config, "fireworks")
         client = AsyncOpenAI(api_key=api_key, base_url=llm_config.model_endpoint)
         response: ChatCompletion = await client.chat.completions.create(**request_data)
         return response.model_dump()
@@ -123,6 +125,7 @@ class FireworksClient(OpenAIClient):
     async def stream_async(self, request_data: dict, llm_config: LLMConfig) -> AsyncStream[ChatCompletionChunk]:
         request_data = sanitize_unicode_surrogates(request_data)
         api_key = model_settings.fireworks_api_key
+        validate_provider_endpoint(llm_config, "fireworks")
         client = AsyncOpenAI(api_key=api_key, base_url=llm_config.model_endpoint)
         response_stream: AsyncStream[ChatCompletionChunk] = await client.chat.completions.create(
             **request_data, stream=True, stream_options={"include_usage": True}

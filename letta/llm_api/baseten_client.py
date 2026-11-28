@@ -109,6 +109,7 @@ class BasetenClient(OpenAIClient):
         Custom deployments use Api-Key header auth.
         Serverless uses standard Bearer token auth.
         """
+        validate_provider_endpoint(llm_config, "baseten")
         api_key = model_settings.baseten_api_key
         base_url = _build_base_url(llm_config.model_endpoint)
         is_serverless = llm_config.model_endpoint.startswith("https://")

@@ -341,15 +341,27 @@ class AgentManager:
         if not agent_create.llm_config:
             raise ValueError("llm_config is required")
 
-        # R2S-1 (F-4): create with a full config — the routing fields
+        # R2S-1 (F-4/I38-3): create with a full config — the routing fields
         # (model_endpoint/provider) are rebuilt server-side from the handle.
-        # A client-specified model_endpoint never receives a server-held key.
-        if agent_create.llm_config.handle:
-            from letta.services.provider_manager import ProviderManager
+        # NO handle = refuse (fail-closed, same rule as import): a client-
+        # specified model_endpoint never receives a server-held key.
+        from letta.services.provider_manager import ProviderManager
 
+        if not agent_create.llm_config.handle:
+            raise LettaInvalidArgumentError(
+                "llm_config.handle is required (R2S-1/I38-3: without a handle "
+                "the server cannot rebuild a trusted endpoint; a client-specified "
+                "model_endpoint would receive the server-held key)."
+            )
+        try:
             agent_create.llm_config = await ProviderManager().validate_llm_config_routing(
                 agent_create.llm_config, actor
             )
+        except NoResultFound:
+            raise LettaInvalidArgumentError(
+                f"Unknown model handle '{agent_create.llm_config.handle}' (R2S-1: "
+                "the server cannot rebuild a trusted endpoint for it)."
+            ) from None
 
         # Minimum context window validation — Letta's system prompt requires
         # at least 4K tokens to function. Models below this threshold will
@@ -815,14 +827,26 @@ class AgentManager:
                     agent.agent_type,
                 )
 
-            # R2S-1 (F-4): PATCH with a full config — the routing fields are
-            # rebuilt server-side from the handle (same rule as create).
-            if agent_update.llm_config is not None and agent_update.llm_config.handle:
+            # R2S-1 (F-4/I38-3): PATCH with a full config — rebuilt
+            # server-side from the handle. NO handle on an explicitly
+            # provided config = refuse (fail-closed). NoResultFound → named
+            # 4xx (LettaInvalidArgumentError), not a 500.
+            if agent_update.llm_config is not None:
                 from letta.services.provider_manager import ProviderManager
 
-                agent_update.llm_config = await ProviderManager().validate_llm_config_routing(
-                    agent_update.llm_config, actor
-                )
+                if not agent_update.llm_config.handle:
+                    raise LettaInvalidArgumentError(
+                        "llm_config.handle is required when updating llm_config "
+                        "(R2S-1/I38-3 fail-closed)."
+                    )
+                try:
+                    agent_update.llm_config = await ProviderManager().validate_llm_config_routing(
+                        agent_update.llm_config, actor
+                    )
+                except NoResultFound:
+                    raise LettaInvalidArgumentError(
+                        f"Unknown model handle '{agent_update.llm_config.handle}' (R2S-1)."
+                    ) from None
 
             # Set new default compaction model if needed
             # But respect explicit compaction model updates
