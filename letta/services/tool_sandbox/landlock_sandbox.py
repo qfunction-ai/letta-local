@@ -189,7 +189,7 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                 # fchown, then keep only the path (the wrapper reads by path
                 # as uid 1000 AFTER exec_dir is letta-owned and the file is
                 # letta-owned 0644).
-                fd, path = tempfile.mkstemp(mode="w", dir=dir, suffix=".py")
+                fd, path = tempfile.mkstemp(dir=dir, suffix=".py")
                 try:
                     with os.fdopen(fd, "w") as temp_file:
                         temp_file.write(content)
