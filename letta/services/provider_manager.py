@@ -974,10 +974,20 @@ class ProviderManager:
         group/sleeptime copies all call this, so every write path strips
         and rebuilds identically."""
         rebuilt = await self.get_llm_config_from_handle(handle=llm_config.handle, actor=actor)
-        # copy back non-routing fields from the incoming config, where set
-        for field in ("context_window", "temperature", "max_tokens", "max_reasoning_tokens"):
+        # copy back non-routing fields from the incoming config, where set.
+        # I38-4: context_window/max_tokens/max_reasoning_tokens are CAPPED at
+        # the server's resolved values (min) — an imported/requested giant
+        # window must not exceed what the server-configured model supports.
+        for field in ("temperature",):
             incoming = getattr(llm_config, field, None)
             if incoming is not None and hasattr(rebuilt, field):
+                setattr(rebuilt, field, incoming)
+        for field in ("context_window", "max_tokens", "max_reasoning_tokens"):
+            incoming = getattr(llm_config, field, None)
+            server_value = getattr(rebuilt, field, None)
+            if incoming is not None and server_value is not None:
+                setattr(rebuilt, field, min(incoming, server_value))
+            elif incoming is not None:
                 setattr(rebuilt, field, incoming)
         return rebuilt
 
