@@ -62,6 +62,8 @@ if [ -n "${LETTA_DIR:-}" ] && [ -d /data/letta ] && id letta >/dev/null 2>&1; th
     # just created.
     mkdir -p "${LETTA_DIR}/tool_execution_dir" 2>/dev/null || true
     chmod 755 "${LETTA_DIR}/tool_execution_dir" 2>/dev/null || true
+    # I34-2: an earlier .41 build may have left it letta-owned — force root.
+    chown root:root "${LETTA_DIR}/tool_execution_dir" 2>/dev/null || true
     # I33-6: no-follow, hardlink-aware chown — skip symlinks and multi-link
     # files (a planted hardlink to a root-owned file would be chowned at
     # boot otherwise; protected_hardlinks is not relied on).

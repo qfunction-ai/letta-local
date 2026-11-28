@@ -292,7 +292,8 @@ print(len(msgs))'
 
 echo "== LettaLocal smoke test ==
    rig sha256: $(sha256sum "$0" 2>/dev/null | cut -d' ' -f1 || echo unavailable)
-   fs.protected_hardlinks: $(cat /proc/sys/fs/protected_hardlinks 2>/dev/null || echo unavailable)"
+   fs.protected_hardlinks (rig host): $(cat /proc/sys/fs/protected_hardlinks 2>/dev/null || echo unavailable)
+   fs.protected_hardlinks (container): read after boot — see check 27 header"
 echo "   image: ${SMOKE_IMAGE}"
 echo "   port:  ${SMOKE_PORT}"
 echo "   model: ${SMOKE_MODEL}"

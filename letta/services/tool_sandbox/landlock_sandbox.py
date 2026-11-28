@@ -185,25 +185,21 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
             the parent dir is still root-owned 0700. No letta-uid process
             can reach it in this state, so there is no hardlink race."""
             def _write():
-                # mkstemp gives us the fd inside the context; use it for the
-                # fchown, then keep only the path (the wrapper reads by path
-                # as uid 1000 AFTER exec_dir is letta-owned and the file is
-                # letta-owned 0644).
+                # I34-1: fchown/fchmod on the mkstemp fd BEFORE fdopen — no
+                # path reopen at all (the comment and the code now agree;
+                # the guarantee doesn't depend on the dir's mode).
                 fd, path = tempfile.mkstemp(dir=dir, suffix=".py")
                 try:
+                    os.fchown(fd, _pw.pw_uid, _pw.pw_gid)
+                    os.fchmod(fd, 0o644)  # the wrapper (uid 1000) reads it
                     with os.fdopen(fd, "w") as temp_file:
                         temp_file.write(content)
                         temp_file.flush()
-                    # fchown via a FRESH no-follow handle (the fdopen closed
-                    # the original; reopen O_NOFOLLOW — mkstemp paths are
-                    # random, but the guarantee is structural per I27-1).
-                    fchown_fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-                    try:
-                        os.fchown(fchown_fd, _pw.pw_uid, _pw.pw_gid)
-                        os.fchmod(fchown_fd, 0o644)  # wrapper (uid 1000) reads it
-                    finally:
-                        os.close(fchown_fd)
                 except Exception:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
                     try:
                         os.unlink(path)
                     except OSError:
