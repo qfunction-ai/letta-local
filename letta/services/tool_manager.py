@@ -1287,14 +1287,14 @@ class ToolManager:
         # existing MCP tool with no server_id predates the metadata).
         if override_existing_tools:
             async with db_registry.async_session() as session:
-                _names = [t.name for t in pydantic_tools if t.tool_type == ToolType.EXTERNAL_MCP]
+                _names = [t.name for t in tool_data_list if t.tool_type == ToolType.EXTERNAL_MCP]
                 if _names:
                     _existing = await ToolModel.list_async(
                         db_session=session,
                         organization_id=actor.organization_id,
                     )
                     _by_name = {t.name: t for t in _existing if t.name in set(_names)}
-                    for t in pydantic_tools:
+                    for t in tool_data_list:
                         if t.tool_type != ToolType.EXTERNAL_MCP:
                             continue
                         row = _by_name.get(t.name)
