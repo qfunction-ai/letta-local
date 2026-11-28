@@ -7,11 +7,13 @@ from unittest.mock import patch
 
 import pytest
 
-import letta.bin.letta_landlock_wrapper as W
-import letta.services.tool_sandbox._landlock_ctypes as LC
-
-
 def _drive(config: dict, monkeypatch):
+    # Import INSIDE _drive: the letta_dir_env tests purge letta.* from
+    # sys.modules; module-level imports would hold stale pre-purge objects
+    # and the monkeypatches would miss the module the wrapper actually uses.
+    import importlib
+    W = importlib.import_module("letta.bin.letta_landlock_wrapper")
+    LC = importlib.import_module("letta.services.tool_sandbox._landlock_ctypes")
     monkeypatch.setattr(LC, "detect_landlock_abi", lambda: 4)
     monkeypatch.setattr(LC, "prctl_set_no_new_privs", lambda: None)
     monkeypatch.setattr(W, "_probe_net_rules", lambda *a, **k: True)

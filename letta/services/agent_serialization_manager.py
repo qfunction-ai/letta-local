@@ -698,16 +698,76 @@ class AgentSerializationManager:
                         logger.info(f"Started background processing for file {file_metadata.file_name} (ID: {file_db_id})")
 
             # 6. Create agents with empty message history
-            for agent_schema in schema.agents:
-                # Override embedding_config if provided
-                if override_embedding_config:
-                    agent_schema.embedding_config = override_embedding_config
-                    agent_schema.embedding = override_embedding_config.handle
+            # R2S-1 (HIGH, .41): the file's model_endpoint/provider_name/
+            # provider_category are attacker-controlled free-form strings.
+            # On the agent's first step the server attaches the org's
+            # provider key to base_url=<file's endpoint> — exfiltrating the
+            # key to an attacker URL. Import DISCARDS the file's endpoint
+            # and provider binding and rebuilds from a handle through the
+            # provider manager (which sets model_endpoint to the server's
+            # configured base URL). An unknown handle refuses the import.
+            from sqlalchemy.exc import NoResultFound
+            from letta.services.provider_manager import ProviderManager
 
-                # Override llm_config if provided (keeps other defaults like context size)
-                if override_llm_config:
-                    agent_schema.llm_config = override_llm_config
-                    agent_schema.model = override_llm_config.handle
+            provider_manager = ProviderManager()
+            _resolved_llm_cache: dict = {}
+            _resolved_emb_cache: dict = {}
+            for agent_schema in schema.agents:
+                # R2S-1: strip the file's endpoint/provider binding BEFORE
+                # any override is considered
+                if agent_schema.llm_config is not None:
+                    agent_schema.llm_config.model_endpoint = None
+                    agent_schema.llm_config.provider_name = None
+                    agent_schema.llm_config.provider_category = None
+                if agent_schema.embedding_config is not None:
+                    agent_schema.embedding_config.model_endpoint = None
+                    agent_schema.embedding_config.provider_name = None
+
+                # Rebuild llm_config from its handle (or the override)
+                _handle = (
+                    override_llm_config.handle
+                    if override_llm_config
+                    else agent_schema.llm_config.handle
+                    if agent_schema.llm_config is not None
+                    else None
+                )
+                if _handle:
+                    if _handle not in _resolved_llm_cache:
+                        try:
+                            _resolved_llm_cache[_handle] = await provider_manager.get_llm_config_from_handle(
+                                handle=_handle, actor=actor
+                            )
+                        except NoResultFound:
+                            raise ValueError(
+                                f"Import refused: unknown model handle '{_handle}' — "
+                                "the .af file references a model this server does not "
+                                "provide (R2S-1: endpoint/provider binding is rebuilt "
+                                "server-side and never taken from the file)."
+                            ) from None
+                    agent_schema.llm_config = _resolved_llm_cache[_handle]
+                    agent_schema.model = _handle
+
+                # Same treatment for embedding_config
+                _emb_handle = (
+                    override_embedding_config.handle
+                    if override_embedding_config
+                    else agent_schema.embedding_config.handle
+                    if agent_schema.embedding_config is not None
+                    else None
+                )
+                if _emb_handle:
+                    if _emb_handle not in _resolved_emb_cache:
+                        try:
+                            _resolved_emb_cache[_emb_handle] = await provider_manager.get_embedding_config_from_handle(
+                                handle=_emb_handle, actor=actor
+                            )
+                        except NoResultFound:
+                            raise ValueError(
+                                f"Import refused: unknown embedding handle '{_emb_handle}' "
+                                "(R2S-1)."
+                            ) from None
+                    agent_schema.embedding_config = _resolved_emb
+                    agent_schema.embedding = _emb_handle
 
                 # Convert AgentSchema back to CreateAgent, remapping tool/block IDs
                 agent_data = agent_schema.model_dump(exclude={"id", "in_context_message_ids", "messages"})
