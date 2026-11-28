@@ -527,13 +527,17 @@ print("no_file_write_return")' 2>/dev/null || echo PARSE_ERROR)"
       grep -q "MOUNTPOINT=yes" <<< "${R495_FIND}" \
         && ok "I25-2 volume check: /data/letta is a mountpoint (on the volume)" \
         || bad "I25-2 volume check: /data/letta is NOT a mountpoint"
-      # I34-3: persistence — recreate the container; notes.txt must survive
+      # I34-3: persistence — recreate the container NOW but verify AFTER
+      # check 27 (deferred verdict at I252_PERSIST below): a bare health-200
+      # during boot gave checks 5-27 http=000 in v27. The deferred verdict
+      # also proves the file survived while serving those checks.
       docker compose -f "${COMPOSE_FILE}" up -d --force-recreate letta >/dev/null 2>&1
-      docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c 'echo booted' >/dev/null 2>&1
-      PERSIST="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c 'ls /data/letta/agent_files/*/notes.txt 2>/dev/null | head -1')"
-      [ -n "${PERSIST}" ] \
-        && ok "I25-2 persistence: notes.txt survived container recreation" \
-        || bad "I25-2 persistence: notes.txt LOST after container recreation"
+      for _i in $(seq 1 90); do
+        _H=$(curl -s -o /dev/null -w "%{http_code}" "${BASE}/v1/health" 2>/dev/null || echo 000)
+        _L=$(docker compose -f "${COMPOSE_FILE}" logs letta 2>/dev/null | grep -c "Lifespan startup completed" || true)
+        [ "${_H}" = "200" ] && [ "${_L}" -ge 1 ] && break
+        sleep 2
+      done
     else
       R495_ERR="$(echo "${R495}" | python3 -c '
 import sys, json
@@ -1738,6 +1742,13 @@ PYPC
   fi
 fi
 
+
+# I25-2 deferred persistence verdict: the container was recreated at 4.95
+# and has since served checks 5-27 — notes.txt must still be on the volume.
+PERSIST="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c 'ls /data/letta/agent_files/*/notes.txt 2>/dev/null | head -1' 2>/dev/null)"
+[ -n "${PERSIST}" ] \
+  && ok "I25-2 persistence: notes.txt survived recreation AND served checks 5-27" \
+  || bad "I25-2 persistence: notes.txt LOST after container recreation"
 
 echo
 echo "== product-file integrity (image vs git HEAD) =="
