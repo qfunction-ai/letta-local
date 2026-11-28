@@ -32,7 +32,7 @@ async def check_health():
         landlock_abi=sandbox["landlock_abi"],
         landlock_net_rules_enforced=sandbox["landlock_net_rules_enforced"],
         audit_write_failures=get_audit_write_failures(),
-        sandbox_executor=_settings.sandbox_type.value,
+        sandbox_executor=str(getattr(_settings.tool_settings, "sandbox_type", "LOCAL")).replace("SandboxType.", ""),
         allow_unsandboxed=allow_unsandboxed,
     )
 
