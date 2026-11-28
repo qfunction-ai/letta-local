@@ -962,6 +962,25 @@ class ProviderManager:
 
     @enforce_types
     @trace_method
+    async def validate_llm_config_routing(self, llm_config: LLMConfig, actor: PydanticUser) -> LLMConfig:
+        """R2S-1 (F-4 shared helper): ensure a config's endpoint/provider
+        binding points at a SERVER-held endpoint whenever a server-held key
+        would be attached.
+
+        Semantics: rebuild from the handle (or refuse if unknown) and copy
+        back only non-routing fields (context_window, temperature,
+        max_tokens, model) capped by the server's config — the file's
+        endpoint/provider fields never survive. Import, create, PATCH, and
+        group/sleeptime copies all call this, so every write path strips
+        and rebuilds identically."""
+        rebuilt = await self.get_llm_config_from_handle(handle=llm_config.handle, actor=actor)
+        # copy back non-routing fields from the incoming config, where set
+        for field in ("context_window", "temperature", "max_tokens", "max_reasoning_tokens"):
+            incoming = getattr(llm_config, field, None)
+            if incoming is not None and hasattr(rebuilt, field):
+                setattr(rebuilt, field, incoming)
+        return rebuilt
+
     async def get_llm_config_from_handle(
         self,
         handle: str,

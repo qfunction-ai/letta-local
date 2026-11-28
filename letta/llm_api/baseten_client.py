@@ -12,6 +12,7 @@ from letta.schemas.enums import AgentType
 from letta.schemas.llm_config import LLMConfig
 from letta.schemas.message import Message as PydanticMessage
 from letta.settings import model_settings
+from letta.llm_api.r2s1_endpoint_guard import validate_provider_endpoint
 
 logger = logging.getLogger(__name__)
 
@@ -151,6 +152,7 @@ class BasetenClient(OpenAIClient):
 
     @trace_method
     def request(self, request_data: dict, llm_config: LLMConfig) -> dict:
+        validate_provider_endpoint(llm_config, "baseten_client")
         client = OpenAI(**self._build_client_kwargs(llm_config))
         response: ChatCompletion = client.chat.completions.create(**request_data)
         return response.model_dump()

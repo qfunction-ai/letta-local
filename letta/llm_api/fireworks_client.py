@@ -13,6 +13,7 @@ from letta.schemas.llm_config import LLMConfig
 from letta.schemas.message import Message as PydanticMessage
 from letta.schemas.openai.chat_completion_response import ChatCompletionResponse
 from letta.settings import model_settings
+from letta.llm_api.r2s1_endpoint_guard import validate_provider_endpoint
 
 
 class FireworksClient(OpenAIClient):
@@ -105,6 +106,7 @@ class FireworksClient(OpenAIClient):
     @trace_method
     def request(self, request_data: dict, llm_config: LLMConfig) -> dict:
         api_key = model_settings.fireworks_api_key
+        validate_provider_endpoint(llm_config, "fireworks_client")
         client = OpenAI(api_key=api_key, base_url=llm_config.model_endpoint)
         response: ChatCompletion = client.chat.completions.create(**request_data)
         return response.model_dump()
