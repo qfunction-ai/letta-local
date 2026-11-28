@@ -583,6 +583,17 @@ class AgentSerializationManager:
                 for tool_schema in schema.tools:
                     pydantic_tools.append(Tool(**tool_schema.model_dump(exclude={"id"})))
 
+                # I39-4: remap each MCP tool's metadata_.mcp.server_id from
+                # the FILE's server id to the DATABASE's id (mapped in step 1
+                # via file_to_db_ids, including existing-server skips). Without
+                # this, a legitimate re-import mismatches (file id vs db id)
+                # and gets refused.
+                for pt in pydantic_tools:
+                    if pt.tool_type == ToolType.EXTERNAL_MCP and pt.metadata_:
+                        sid = pt.metadata_.get("mcp", {}).get("server_id")
+                        if sid and sid in file_to_db_ids:
+                            pt.metadata_["mcp"]["server_id"] = file_to_db_ids[sid]
+
                 # bulk upsert all tools at once
                 created_tools = await self.tool_manager.bulk_upsert_tools_async(
                     pydantic_tools, actor, override_existing_tools=override_existing_tools

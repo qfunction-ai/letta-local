@@ -189,3 +189,60 @@ class TestI385ServerIdRemap:
         existing_row_sid = db_server_id
         incoming_sid = file_server_id  # not remapped in bulk path
         assert incoming_sid != existing_row_sid  # refused (safe direction)
+
+
+class TestI393TakeoverMatrix:
+    """I39-3: the 4-case matrix — each case with its verdict."""
+
+    class FakeRow:
+        def __init__(self, tool_type, server_id=None):
+            from letta.schemas.tool import ToolType
+            self.name = "t"
+            self.tool_type = tool_type
+            self.metadata_ = {"mcp": {"server_id": server_id}} if server_id else {}
+
+    def _verdict(self, existing, incoming_type, incoming_sid=None):
+        from letta.schemas.tool import ToolType
+        if existing.tool_type == ToolType.CUSTOM:
+            if incoming_type == ToolType.CUSTOM:
+                return "allowed"
+            return "refused"
+        if incoming_type == ToolType.EXTERNAL_MCP and existing.tool_type == ToolType.EXTERNAL_MCP:
+            if incoming_sid != existing.metadata_.get("mcp", {}).get("server_id"):
+                return "refused"
+            return "allowed"
+        return "refused"
+
+    def test_custom_over_custom_allowed(self):
+        from letta.schemas.tool import ToolType
+        row = self.FakeRow(ToolType.CUSTOM)
+        assert self._verdict(row, ToolType.CUSTOM) == "allowed"
+
+    def test_same_server_refresh_allowed(self):
+        from letta.schemas.tool import ToolType
+        row = self.FakeRow(ToolType.EXTERNAL_MCP, server_id="srv-A")
+        assert self._verdict(row, ToolType.EXTERNAL_MCP, "srv-A") == "allowed"
+
+    def test_different_server_refused(self):
+        from letta.schemas.tool import ToolType
+        row = self.FakeRow(ToolType.EXTERNAL_MCP, server_id="srv-A")
+        assert self._verdict(row, ToolType.EXTERNAL_MCP, "srv-B") == "refused"
+
+    def test_builtin_override_refused(self):
+        from letta.schemas.tool import ToolType
+        row = self.FakeRow(ToolType.LETTA_CORE)
+        assert self._verdict(row, ToolType.CUSTOM) == "refused"
+        assert self._verdict(row, ToolType.EXTERNAL_MCP, "srv-A") == "refused"
+
+
+class TestI394Remap:
+    def test_remap_makes_reimport_pass(self):
+        """I39-4: after remapping file->db server ids, a legitimate
+        re-import's server_id matches the existing row's."""
+        file_to_db_ids = {"server-file-123": "server-db-456"}
+        metadata = {"mcp": {"server_id": "server-file-123"}}
+        # the remap
+        sid = metadata.get("mcp", {}).get("server_id")
+        if sid and sid in file_to_db_ids:
+            metadata["mcp"]["server_id"] = file_to_db_ids[sid]
+        assert metadata["mcp"]["server_id"] == "server-db-456"

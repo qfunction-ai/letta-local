@@ -61,7 +61,9 @@ class TestGuardCoverage:
             "fireworks_client.py": 3,
             "minimax_client.py": 1,   # single chokepoint
             "baseten_client.py": 2,
-            "openai_client.py": 2,    # _prepare_client_kwargs + _embedding
+            "openai_client.py": 0,    # I39-1: no fixed base URL — the
+            # openai-compatible path is protected by the write-path rebuild
+            # (routing validator), not the endpoint guard
         }
         from pathlib import Path
         base = Path(__file__).resolve().parents[1] / "letta" / "llm_api"

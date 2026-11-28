@@ -81,10 +81,16 @@ def _url_matches(actual: dict, expected: dict) -> bool:
 
 def validate_provider_endpoint(llm_config, provider_hint: str | None = None) -> None:
     """Refuse the request if llm_config.model_endpoint doesn't exactly
-    match the provider's configured base URL (I38-1)."""
+    match the provider's configured base URL (I38-1).
+    I39-1: an unknown hint RAISES — a silently-unprotected client is the
+    failure mode this guard exists to prevent."""
     expected_url = _expected_url(provider_hint)
     if expected_url is None:
-        return  # unknown provider — no opinion
+        raise ValueError(
+            f"Unknown provider hint '{provider_hint}' — the endpoint guard has no "
+            "configured base URL for it. Add the provider to PROVIDER_BASE_URLS "
+            "(I39-1: silent no-op guards are forbidden)."
+        )
     actual = _parse(getattr(llm_config, "model_endpoint", None) or "")
     expected = _parse(expected_url)
     if not _url_matches(actual, expected):
