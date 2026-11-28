@@ -538,12 +538,15 @@ print("no_file_write_return")' 2>/dev/null || echo PARSE_ERROR)"
       # during boot gave checks 5-27 http=000 in v27. The deferred verdict
       # also proves the file survived while serving those checks.
       docker compose -f "${COMPOSE_FILE}" up -d --force-recreate letta >/dev/null 2>&1
-      # I36-4 item 2: reuse check 1's health wait (up to 120s); FAIL if the
-      # server never becomes healthy — the deferred verdict needs a serving
-      # server to be meaningful.
+      # I36-4 item 2 + v29 finding: the recreate can rotate the mapped
+      # host port — resolve the CURRENT mapping each poll instead of the
+      # fixed BASE captured at startup. Wait up to 120s; FAIL if never
+      # healthy.
       _healthy=0
       for _i in $(seq 1 60); do
-        _H=$(curl -s -o /dev/null -w "%{http_code}" "${BASE}/v1/health" 2>/dev/null || echo 000)
+        _PORT=$(docker compose -f "${COMPOSE_FILE}" port letta 8283 2>/dev/null | grep -oE '[0-9]+$' | head -1)
+        [ -n "${_PORT}" ] || { sleep 2; continue; }
+        _H=$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:${_PORT}/v1/health" 2>/dev/null || echo 000)
         _L=$(docker compose -f "${COMPOSE_FILE}" logs letta 2>/dev/null | grep -c "Lifespan startup completed" || true)
         if [ "${_H}" = "200" ] && [ "${_L}" -ge 1 ]; then _healthy=1; break; fi
         sleep 2
