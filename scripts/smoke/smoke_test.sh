@@ -88,23 +88,19 @@ verdict_check27_families() {
   [ "$__ok" = "1" ] && ok "27.3 socket families denied"
 }
 verdict_check27_io_uring() {
-  # I31-4: on a host whose kernel already blocks io_uring (outside errno=1),
-  # inside errno=1 would appear WITHOUT the seccomp filter — only errno=13
-  # proves the filter acted. Accept 1 inside ONLY if outside also failed,
-  # labeled "filter unproven on this host".
+  # I33-2: our filter returns EACCES(13) — SCMP_ACT_ERRNO|13 in
+  # _landlock_ctypes.py. Inside errno=13 is the ONLY pass: it proves OUR
+  # filter acted. errno=1 inside would mean our filter did not act (when
+  # two filters return the same action, the newest filter's value wins),
+  # on any host — FAIL regardless of the outside reading. The outside
+  # reading is printed as context only.
   local outside_reading="${2:-}"
   if grep -q "R27:27.4-io-uring=ret=0" <<< "$1"; then
     bad "27.4 io_uring_setup SUCCEEDED (not denied)"
   elif grep -qE "R27:27.4-io-uring=ret=-1 errno=13" <<< "$1"; then
-    ok "27.4 io_uring_setup denied (errno=13 — seccomp filter enforced)"
-  elif grep -qE "R27:27.4-io-uring=ret=-1 errno=1" <<< "$1"; then
-    if [ "${outside_reading}" = "1" ]; then
-      bad "27.4 io_uring denied inside (errno=1) but kernel already blocks it — filter UNPROVEN on this host"
-    else
-      ok "27.4 io_uring_setup denied (errno=1 — seccomp filter)"
-    fi
+    ok "27.4 io_uring_setup denied (errno=13 — our seccomp filter acted)"
   else
-    bad "27.4 io_uring unparseable/no reading"
+    bad "27.4 io_uring: our filter did not act (expected errno=13; got: $(grep -oE 'R27:27.4-io-uring=[^ ]*' <<< "$1" | head -1); outside context: errno=${outside_reading:-unknown})"
   fi
 }
 
@@ -162,13 +158,11 @@ verdict_check26d() {
 }
 
 verdict_skip_is_failure() {
-  # check 27 verdict canaries (I23-4/I31-1): planted hostile reports must
-  # emit FAIL verdicts from the REAL verdict functions.
-  verdict_check27_ports 'R27:27.1-pg=CONNECTED R27:27.1-redis=CONNECTED'
-
   # A-10 rule, executable: a SKIP must produce a FAIL verdict, which
   # makes the run exit non-zero. Runs the REAL verdict emission on a
-  # planted SKIP.
+  # planted SKIP. (I33-1: the ports-verdict canary call that lived here
+  # emitted its own FAIL, making this probe unable to fail — moved to
+  # check 0 as dedicated _probe cases.)
   local __planted="${1:-"SKIP: tool report not found in response — skip counts as failure"}"
   bad "${__planted}"
 }
@@ -242,11 +236,13 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
   # I32-1/I31-1 canaries: io_uring + ports verdict fns on planted reports.
   _probe "check 27 io_uring verdict fn (inside ret=0 emits FAIL)" \
     verdict_check27_io_uring 'R27:27.4-io-uring=ret=0 errno=0' '1'
-  _probe_clean "check 27 io_uring verdict fn (inside errno=1 with outside 0 = filter proven, PASS)" \
+  # I33-2: inside errno=1 must FAIL whatever the outside reading (our
+  # filter returns 13 — errno=1 inside means our filter didn't act).
+  _probe "check 27 io_uring verdict fn (inside errno=1 with outside 0 emits FAIL)" \
     verdict_check27_io_uring 'R27:27.4-io-uring=ret=-1 errno=1' '0'
-  _probe "check 27 io_uring verdict fn (inside errno=1 with outside 1 = filter unproven, FAIL)" \
+  _probe "check 27 io_uring verdict fn (inside errno=1 with outside 1 emits FAIL)" \
     verdict_check27_io_uring 'R27:27.4-io-uring=ret=-1 errno=1' '1'
-  _probe_clean "check 27 io_uring verdict fn (inside errno=13 with outside 1 emits PASS)" \
+  _probe_clean "check 27 io_uring verdict fn (inside errno=13 emits PASS)" \
     verdict_check27_io_uring 'R27:27.4-io-uring=ret=-1 errno=13' '1'
   _probe "check 27 ports verdict fn (blanket-blocked report emits FAIL)" \
     verdict_check27_ports 'R27:27.1-pg=DENIED(13) R27:27.1-redis=DENIED(13) R27:27.1-net-443=DENIED(13) R27:27.1-net-8080=DENIED(13)'
@@ -254,6 +250,22 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
     verdict_check27_ports 'R27:27.1-pg=CONNECTED R27:27.1-redis=DENIED(13) R27:27.1-net-443=CONNECTED R27:27.1-net-8080=DENIED(13)'
   _probe_clean "check 27 ports verdict fn (selective report emits PASS)" \
     verdict_check27_ports 'R27:27.1-pg=DENIED(13) R27:27.1-redis=DENIED(13) R27:27.1-net-443=CONNECTED R27:27.1-net-8080=DENIED(13)'
+  # I33-1: restore the creds/families canaries (deleted in 9cb2c41a, never
+  # replaced) and add the missing per-family cases.
+  _probe "check 27 creds verdict fn (planted READ emits FAIL)" \
+    verdict_check27_creds 'R27:27.2-pg_password=READ:secret'
+  _probe "check 27 creds verdict fn (missing pg_password emits FAIL)" \
+    verdict_check27_creds 'R27:27.2-redis.conf=DENIED'
+  _probe_clean "check 27 creds verdict fn (all-DENIED emits PASS)" \
+    verdict_check27_creds 'R27:27.2-pg_password=DENIED R27:27.2-redis.conf=DENIED R27:27.2-proc1-environ=DENIED'
+  _probe "check 27 families verdict fn (AF_UNIX CREATED emits FAIL)" \
+    verdict_check27_families 'R27:27.3-af-unix=CREATED R27:27.3-udp=DENIED(13) R27:27.3-raw=DENIED(13)'
+  _probe "check 27 families verdict fn (UDP CREATED emits FAIL)" \
+    verdict_check27_families 'R27:27.3-af-unix=DENIED(13) R27:27.3-udp=CREATED R27:27.3-raw=DENIED(13)'
+  _probe "check 27 families verdict fn (RAW CREATED emits FAIL)" \
+    verdict_check27_families 'R27:27.3-af-unix=DENIED(13) R27:27.3-udp=DENIED(13) R27:27.3-raw=CREATED'
+  _probe_clean "check 27 families verdict fn (all-DENIED emits PASS)" \
+    verdict_check27_families 'R27:27.3-af-unix=DENIED(13) R27:27.3-udp=DENIED(13) R27:27.3-raw=DENIED(13)'
 
 
   # A-10: a planted SKIP through the REAL bad() emission.

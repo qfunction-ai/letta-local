@@ -292,7 +292,7 @@ def apply_seccomp_filter(blocked_syscalls, block_fork=True, allow_network=False)
 
     # SCMP_ACT_ALLOW = 0x7fff0000 (default: allow all, then block specific)
     SCMP_ACT_ALLOW = 0x7FFF0000
-    SCMP_ACT_ERRNO = 0x00050000  # ERRNO(EPERM=13)
+    SCMP_ACT_ERRNO = 0x00050000  # ERRNO(...): the errno we deliver is EACCES(13) — see apply_seccomp_filter
 
     ctx = libseccomp.seccomp_init(SCMP_ACT_ALLOW)
     if not ctx:
