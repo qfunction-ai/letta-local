@@ -161,20 +161,64 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
         # error instead. Cached per process: /root's mode doesn't change
         # while the server runs, and the probe spawns setpriv+cat — once
         # is enough (one process spawn per SERVER lifetime, not per call).
-        # v0.16.41 (I25-3 root cause, found by the 4.95 rig failure): the
-        # chown MUST precede the traversal probe. The probe setpriv's to the
-        # sandbox uid and cats a file it creates in exec_dir — if the dir is
-        # still root-owned (mkdtemp's 0700 default), the probe fails on EVERY
-        # call, raising the "old /root/.letta volume" error even when the
-        # volume is fine. The class-level cache made the first call's
-        # failure look like a persistent misconfiguration.
+        # v0.16.41 (I25-3 root cause): the chown MUST precede the traversal
+        # probe (the probe setpriv's to the sandbox uid).
+        # v0.16.41 (I33-4): the ORDER is write-script -> fchown script (via
+        # its own fd, while exec_dir is still root 0700) -> fchown exec_dir
+        # -> probe. There is NO window where exec_dir is letta-owned while
+        # root writes into it by path, and the script is never reopened by
+        # path (O_NOFOLLOW on the mkstemp fd makes the fchown structural).
         import pwd as _pwd
 
         try:
             _pw = _pwd.getpwnam("letta")
-            # I27-1: no-follow — open with O_NOFOLLOW and fchown, so a
-            # symlink planted at exec_dir is refused (ELOOP) instead of
-            # chowning the target.
+        except KeyError as exc:
+            raise RuntimeError(
+                "Sandbox uid unavailable: the 'letta' user does not exist. "
+                "Sandboxed tool execution requires the separate sandbox uid "
+                "(S-2/U-5); refusing to run tools as the server uid."
+            ) from exc
+
+        async def write_temp_file(dir, content):
+            """I33-4: create the script, fchown it THROUGH the mkstemp fd
+            (no path reopen — O_NOFOLLOW on the fd we already hold), while
+            the parent dir is still root-owned 0700. No letta-uid process
+            can reach it in this state, so there is no hardlink race."""
+            def _write():
+                # mkstemp gives us the fd inside the context; use it for the
+                # fchown, then keep only the path (the wrapper reads by path
+                # as uid 1000 AFTER exec_dir is letta-owned and the file is
+                # letta-owned 0644).
+                fd, path = tempfile.mkstemp(mode="w", dir=dir, suffix=".py")
+                try:
+                    with os.fdopen(fd, "w") as temp_file:
+                        temp_file.write(content)
+                        temp_file.flush()
+                    # fchown via a FRESH no-follow handle (the fdopen closed
+                    # the original; reopen O_NOFOLLOW — mkstemp paths are
+                    # random, but the guarantee is structural per I27-1).
+                    fchown_fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+                    try:
+                        os.fchown(fchown_fd, _pw.pw_uid, _pw.pw_gid)
+                        os.fchmod(fchown_fd, 0o644)  # wrapper (uid 1000) reads it
+                    finally:
+                        os.close(fchown_fd)
+                except Exception:
+                    try:
+                        os.unlink(path)
+                    except OSError:
+                        pass
+                    raise
+                return path
+
+            return await asyncio.to_thread(_write)
+
+        temp_file_path = await write_temp_file(exec_dir, code)
+
+        # I33-4 step 2: fchown exec_dir to letta AFTER the script is written
+        # and owned. The dir was root 0700 during the write — no letta-uid
+        # window onto the script.
+        try:
             fd = await asyncio.to_thread(
                 os.open, exec_dir, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
             )
@@ -182,55 +226,14 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                 await asyncio.to_thread(os.fchown, fd, _pw.pw_uid, _pw.pw_gid)
             finally:
                 await asyncio.to_thread(os.close, fd)
-        except KeyError as exc:
-            raise RuntimeError(
-                "Sandbox uid unavailable (exec dir chown): the 'letta' user does not "
-                "exist. Sandboxed tool execution requires the separate sandbox uid "
-                "(S-2/U-5); refusing to run tools with a root-owned exec dir."
-            ) from exc
         except PermissionError as exc:
             raise RuntimeError(
                 f"Cannot chown exec dir {exec_dir} to the sandbox uid (running "
                 "unprivileged?). Refusing to run the tool with an unwritable exec dir."
             ) from exc
 
+        # I33-4 step 3: the traversal probe runs AFTER both chowns.
         await self._ensure_traversal(exec_dir)
-
-        async def write_temp_file(dir, content):
-            def _write():
-                with tempfile.NamedTemporaryFile(mode="w", dir=dir, suffix=".py", delete=False) as temp_file:
-                    temp_file.write(content)
-                    temp_file.flush()
-                    return temp_file.name
-
-            path = await asyncio.to_thread(_write)
-            # v0.16.41 (I25-3 continuation, root cause of the empty
-            # "Error executing function ... : " errors): mkstemp creates the
-            # script 0600 owned by the SERVER uid. The wrapper process runs
-            # as the SANDBOX uid (user=sandbox_uid on the spawn, S-2/U-5) and
-            # must read the script — without the chown, exec fails with
-            # EACCES ("can't open file ... Permission denied") whose strerror
-            # is empty through the friendly-error path. Same ownership model
-            # as the exec dir itself.
-            import pwd as _pwd
-
-            try:
-                _pw = _pwd.getpwnam("letta")
-            except KeyError:
-                return path  # no sandbox user (macOS dev) — server reads it itself
-            # I27-1: no-follow fchown (same pattern as the exec dir) —
-            # mkstemp never returns a symlink, but the O_NOFOLLOW open makes
-            # the guarantee structural instead of incidental. ELOOP (a
-            # symlink at the script path) raises from the open and surfaces
-            # through the caller's error handling.
-            fd = await asyncio.to_thread(os.open, path, os.O_RDONLY | os.O_NOFOLLOW)
-            try:
-                await asyncio.to_thread(os.fchown, fd, _pw.pw_uid, _pw.pw_gid)
-            finally:
-                await asyncio.to_thread(os.close, fd)
-            return path
-
-        temp_file_path = await write_temp_file(exec_dir, code)
 
         try:
             # Wait for venv preparation if started

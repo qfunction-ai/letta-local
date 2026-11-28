@@ -50,12 +50,23 @@ fi
 # pattern). agent_files/ IS letta-owned: file tools (running as the
 # sandbox uid) are its only writers.
 if [ -n "${LETTA_DIR:-}" ] && [ -d /data/letta ] && id letta >/dev/null 2>&1; then
-    mkdir -p "${LETTA_DIR}/tool_execution_dir" 2>/dev/null || true
     mkdir -p "${LETTA_DIR}/logs" 2>/dev/null || true
     mkdir -p "${LETTA_DIR}/agent_files" 2>/dev/null || true
-    chown letta:letta "${LETTA_DIR}/tool_execution_dir" 2>/dev/null || true
-    chown -R letta:letta "${LETTA_DIR}/agent_files" 2>/dev/null || true
-    # logs/ deliberately NOT chowned (see comment above)
+    # I33-5: tool_execution_dir stays ROOT-owned 0755 — the ONLY creator of
+    # entries in it is the server's mkdtemp (landlock_sandbox.py, running as
+    # root); no letta-uid process creates entries there, so chowning it to
+    # letta was pure attack surface (a letta-writable parent + root writing
+    # entries into it = the symlink/hardlink race class). The server's
+    # runtime chown of each exec-N dir to letta (after mkdtemp, before the
+    # probe) is the only ownership change, and it happens on a dir root
+    # just created.
+    mkdir -p "${LETTA_DIR}/tool_execution_dir" 2>/dev/null || true
+    chmod 755 "${LETTA_DIR}/tool_execution_dir" 2>/dev/null || true
+    # I33-6: no-follow, hardlink-aware chown — skip symlinks and multi-link
+    # files (a planted hardlink to a root-owned file would be chowned at
+    # boot otherwise; protected_hardlinks is not relied on).
+    find "${LETTA_DIR}/agent_files" -xdev ! -type l \( -type d -o -links 1 \) -user 0 -exec chown -h letta:letta {} + 2>/dev/null || true
+    # logs/ deliberately NOT chowned (see I29-3 comment above)
     chmod 755 "${LETTA_DIR}/logs" 2>/dev/null || true
 fi
 
