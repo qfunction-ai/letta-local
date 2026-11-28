@@ -239,7 +239,7 @@ Kernel-level isolation for tool execution subprocesses. No Docker socket, no ext
 - `/proc` access: denied except `/proc/self/`
 - FD isolation: `close_fds=True` prevents access to parent's DB connections and HTTP sockets
 
-**Sandbox type selection hierarchy:** E2B → Modal → Landlock → Local. Landlock is auto-detected at runtime via `tool_settings.landlock_available` (queries the kernel ABI version). If Landlock is not available, falls back to LOCAL with a loud warning.
+**Sandbox type selection hierarchy:** E2B → Modal → Landlock → Local. Landlock is auto-detected at runtime via `tool_settings.landlock_available` (queries the kernel ABI version). If Landlock is not available, LOCAL sandbox execution is **refused (fail-closed, S-3)** unless the operator sets `LETTA_ALLOW_UNSANDBOXED=true` in the server environment — which emits a loud startup warning, because tools then run without isolation.
 
 **Network access for tools:**
 ```python
