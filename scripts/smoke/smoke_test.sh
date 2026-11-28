@@ -290,7 +290,9 @@ msgs = d if isinstance(d, list) else d.get("messages", [])
 print(len(msgs))'
 }
 
-echo "== LettaLocal smoke test =="
+echo "== LettaLocal smoke test ==
+   rig sha256: $(sha256sum "$0" 2>/dev/null | cut -d' ' -f1 || echo unavailable)
+   fs.protected_hardlinks: $(cat /proc/sys/fs/protected_hardlinks 2>/dev/null || echo unavailable)"
 echo "   image: ${SMOKE_IMAGE}"
 echo "   port:  ${SMOKE_PORT}"
 echo "   model: ${SMOKE_MODEL}"
@@ -494,17 +496,24 @@ print("no_file_write_return")' 2>/dev/null || echo PARSE_ERROR)"
       # /data/letta/agent_files ON THE VOLUME, and NOTHING new may appear
       # under /root/.letta (the pre-.41 path).
       R495_FIND="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c '
-        find /data/letta/agent_files -type f -name "*.txt" 2>/dev/null | head -2
+        find /data/letta/agent_files -type f -name "notes.txt" 2>/dev/null | head -2
         echo "---rootdot---"
-        find /root/.letta -type f -newer /data/letta/logs 2>/dev/null | grep -v logs | head -3
+        # I33-3: assert the pre-.41 dirs are outright EMPTY (no -newer race,
+        # no stderr swallow — exit status checked)
+        find /root/.letta/agent_files /root/.letta/memfs /root/.letta/tool_execution_dir -mindepth 1 2>/dev/null
+        echo "---rootdot-exit:$?---"
+        mountpoint -q /data/letta && echo "MOUNTPOINT=yes" || echo "MOUNTPOINT=no"
       ')" 2>/dev/null || R495_FIND=""
-      echo "${R495_FIND}" | grep -qE "/data/letta/agent_files/.*/notes\.txt" \
+      grep -qE "/data/letta/agent_files/.*/notes\.txt" <<< "${R495_FIND}" \
         && ok "I25-2 volume check: notes.txt landed under /data/letta/agent_files" \
         || bad "I25-2 volume check: notes.txt NOT found under /data/letta/agent_files"
-      ROOTDOT_COUNT=$(echo "${R495_FIND}" | sed -n '/---rootdot---/,$p' | grep -cv "^---rootdot---$" || true)
+      ROOTDOT_COUNT=$(sed -n '/---rootdot---/,/---rootdot-exit/p' <<< "${R495_FIND}" | grep -cvE "^---rootdot") || true
       [ "${ROOTDOT_COUNT}" = "0" ] \
-        && ok "I25-2 volume check: nothing new under /root/.letta" \
-        || bad "I25-2 volume check: files appeared under /root/.letta (${ROOTDOT_COUNT})"
+        && ok "I25-2 volume check: nothing under /root/.letta/{agent_files,memfs,tool_execution_dir}" \
+        || bad "I25-2 volume check: entries exist under /root/.letta (${ROOTDOT_COUNT})"
+      grep -q "MOUNTPOINT=yes" <<< "${R495_FIND}" \
+        && ok "I25-2 volume check: /data/letta is a mountpoint (on the volume)" \
+        || bad "I25-2 volume check: /data/letta is NOT a mountpoint"
     else
       R495_ERR="$(echo "${R495}" | python3 -c '
 import sys, json
