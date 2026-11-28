@@ -791,10 +791,14 @@ class AgentSerializationManager:
                     if agent_schema.embedding_config is not None
                     else None
                 )
-                if not _emb_handle:
+                # I37-3: embedding_config is OPTIONAL. Refuse only when a
+                # config is PRESENT without a handle; None (no embedding)
+                # imports fine as None.
+                if agent_schema.embedding_config is not None and not _emb_handle:
                     raise ValueError(
-                        "Import refused: the file's agent has no embedding handle "
-                        "(R2S-1 fail-closed)."
+                        "Import refused: the file's agent has an embedding config "
+                        "without an embedding handle (R2S-1 fail-closed — the server "
+                        "cannot rebuild a trusted endpoint for it)."
                     )
                 if _emb_handle not in _resolved_emb_cache:
                     try:

@@ -299,6 +299,19 @@ if not _SANDBOXED_TOOL_EXECUTION:
 dictConfig(DEVELOPMENT_LOGGING)
 
 
+
+
+# I37-4 (S-3): the loud startup warning when LOCAL (unsandboxed) execution
+# is opted in — logged once at logging-setup time, not per tool run.
+if os.environ.get("LETTA_ALLOW_UNSANDBOXED", "").lower() in ("1", "true", "yes") and not _SANDBOXED_TOOL_EXECUTION:
+    import logging as _logging
+
+    _logging.getLogger("Letta.security").warning(
+        "LETTA_ALLOW_UNSANDBOXED=true: the LOCAL sandbox executor is opted in — "
+        "tools may run WITHOUT Landlock/seccomp isolation (S-3). This is loud "
+        "by design; disable the flag or use the Landlock sandbox."
+    )
+
 def get_logger(name: Optional[str] = None) -> "logging.Logger":
     """returns the project logger, scoped to a child name if provided
     Args:

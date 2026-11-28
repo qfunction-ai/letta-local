@@ -249,11 +249,14 @@ class ToolManager:
                             f"{row.tool_type.value} tool (R2S-3: MCP sync never overwrites a "
                             "non-MCP tool). Rename the MCP tool or remove the conflicting tool."
                         )
-                    if incoming_server_id and existing_server_id and incoming_server_id != existing_server_id:
+                    # I37-2: missing/unequal server_id is a mismatch (an
+                    # existing MCP tool with no server_id predates the
+                    # metadata and can be taken over by any server otherwise).
+                    if incoming_server_id != existing_server_id:
                         raise ValueError(
                             f"MCP tool sync refused: '{pydantic_tool.name}' belongs to a different "
-                            f"MCP server (existing server_id={existing_server_id}, incoming="
-                            f"{incoming_server_id}) — R2S-3: MCP sync never hijacks another "
+                            f"MCP server (existing server_id={existing_server_id or 'none'}, incoming="
+                            f"{incoming_server_id or 'none'}) — R2S-3: MCP sync never hijacks another "
                             "server's tool."
                         )
 
@@ -1276,6 +1279,40 @@ class ToolManager:
 
         # use postgresql's native bulk upsert
         stmt = insert(table).values(insert_data)
+
+        # I37-2 (R2S-3): the bulk path must apply the same hijack guard as
+        # the single-tool path. Refuse the whole batch if any EXTERNAL_MCP
+        # tool would overwrite a non-EXTERNAL_MCP tool or another server's
+        # MCP tool. Missing/unequal server_id counts as a mismatch (an
+        # existing MCP tool with no server_id predates the metadata).
+        if override_existing_tools:
+            async with db_registry.async_session() as session:
+                _names = [t.name for t in pydantic_tools if t.tool_type == ToolType.EXTERNAL_MCP]
+                if _names:
+                    _existing = await ToolModel.list_async(
+                        db_session=session,
+                        organization_id=actor.organization_id,
+                    )
+                    _by_name = {t.name: t for t in _existing if t.name in set(_names)}
+                    for t in pydantic_tools:
+                        if t.tool_type != ToolType.EXTERNAL_MCP:
+                            continue
+                        row = _by_name.get(t.name)
+                        if not row:
+                            continue
+                        incoming_sid = (t.metadata_ or {}).get("mcp", {}).get("server_id")
+                        existing_sid = (row.metadata_ or {}).get("mcp", {}).get("server_id")
+                        if row.tool_type != ToolType.EXTERNAL_MCP:
+                            raise ValueError(
+                                f"Import refused: MCP tool '{t.name}' would overwrite existing "
+                                f"{row.tool_type.value} tool (R2S-3/I37-2)."
+                            )
+                        if incoming_sid != existing_sid:
+                            raise ValueError(
+                                f"Import refused: MCP tool '{t.name}' belongs to a different MCP server "
+                                f"(existing server_id={existing_sid or 'none'}, incoming={incoming_sid or 'none'}) "
+                                "— R2S-3/I37-2: missing or unequal server_id is a mismatch."
+                            )
 
         if override_existing_tools:
             # on conflict, update all columns except id, created_at, and _created_by_id

@@ -545,6 +545,14 @@ class MCPManager:
             # Update tool attributes with only the fields that were explicitly set
             update_data = mcp_server_update.model_dump(to_orm=True, exclude_unset=True)
 
+            # I37-1: identity change (url/type) clears stored credentials
+            # unless new ones arrive in the same request — same rule as the
+            # mcp_server_manager path (shared helper).
+            from letta.services.mcp_server_manager import r2s2_clear_credentials_on_identity_change
+            r2s2_clear_credentials_on_identity_change(
+                mcp_server, update_data, logger, mcp_server_id
+            )
+
             # Handle encryption for token if provided - write only to _enc column
             if "token" in update_data and update_data["token"] is not None:
                 # Check if value changed by reading from _enc column only
