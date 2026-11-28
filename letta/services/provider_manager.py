@@ -968,11 +968,14 @@ class ProviderManager:
         would be attached.
 
         Semantics: rebuild from the handle (or refuse if unknown) and copy
-        back only non-routing fields (context_window, temperature,
-        max_tokens, model) capped by the server's config — the file's
-        endpoint/provider fields never survive. Import, create, PATCH, and
-        group/sleeptime copies all call this, so every write path strips
-        and rebuilds identically."""
+        back only non-routing fields, capped at the server's resolved
+        values — the file's endpoint/provider fields never survive.
+        Callers: create (agent_manager.create_agent_async) and PATCH
+        (agent_manager.update_agent_async). Import uses its own inline
+        strip/rebuild (same semantics); group/sleeptime copies route
+        through create_agent_async and are covered transitively. (I39-5:
+        docstring corrected — the earlier claim listed callers that
+        weren't wired.)"""
         rebuilt = await self.get_llm_config_from_handle(handle=llm_config.handle, actor=actor)
         # copy back non-routing fields from the incoming config, where set.
         # I38-4: context_window/max_tokens/max_reasoning_tokens are CAPPED at
