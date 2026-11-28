@@ -220,8 +220,42 @@ class ToolManager:
                 generated_schema = generate_schema_for_tool_creation(pydantic_tool)
             if generated_schema:
                 pydantic_tool.json_schema = generated_schema
+
             else:
                 raise ValueError("Failed to generate schema for tool", pydantic_tool.source_code)
+
+        # R2S-3 (HIGH, .41): an MCP tool sync must never HIJACK an existing
+        # tool. The upsert conflicts on (name, organization_id) and updates
+        # every column — a changed/malicious MCP server could overwrite a
+        # custom or built-in tool, or steal another server's tool, and every
+        # agent attached to the original would call the attacker. Guard:
+        # when the incoming tool is EXTERNAL_MCP and an existing row with
+        # this name has a different tool_type OR a different mcp server_id,
+        # refuse with a named error (the MCP sync skips-and-reports).
+        if pydantic_tool.tool_type == ToolType.EXTERNAL_MCP:
+            async with db_registry.async_session() as session:
+                existing = await ToolModel.list_async(
+                    db_session=session,
+                    name=pydantic_tool.name,
+                    organization_id=actor.organization_id,
+                )
+                if existing:
+                    row = existing[0]
+                    incoming_server_id = (pydantic_tool.metadata_ or {}).get("mcp", {}).get("server_id")
+                    existing_server_id = (row.metadata_ or {}).get("mcp", {}).get("server_id")
+                    if row.tool_type != ToolType.EXTERNAL_MCP:
+                        raise ValueError(
+                            f"MCP tool sync refused: '{pydantic_tool.name}' already exists as a "
+                            f"{row.tool_type.value} tool (R2S-3: MCP sync never overwrites a "
+                            "non-MCP tool). Rename the MCP tool or remove the conflicting tool."
+                        )
+                    if incoming_server_id and existing_server_id and incoming_server_id != existing_server_id:
+                        raise ValueError(
+                            f"MCP tool sync refused: '{pydantic_tool.name}' belongs to a different "
+                            f"MCP server (existing server_id={existing_server_id}, incoming="
+                            f"{incoming_server_id}) — R2S-3: MCP sync never hijacks another "
+                            "server's tool."
+                        )
 
         # make sure the name matches the json_schema
         if not pydantic_tool.name:
