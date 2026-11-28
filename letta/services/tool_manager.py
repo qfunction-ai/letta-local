@@ -1287,27 +1287,35 @@ class ToolManager:
         # existing MCP tool with no server_id predates the metadata).
         if override_existing_tools:
             async with db_registry.async_session() as session:
+                # I38-5: query BY THE INCOMING NAMES (name IN (...), no
+                # limit) — list_async defaults to limit=50, which silently
+                # skipped conflicting rows beyond the first page.
                 _names = [t.name for t in tool_data_list if t.tool_type == ToolType.EXTERNAL_MCP]
                 if _names:
-                    _existing = await ToolModel.list_async(
+                    _existing_rows = await ToolModel.list_async(
                         db_session=session,
                         organization_id=actor.organization_id,
+                        name=_names,
+                        limit=None,
                     )
-                    _by_name = {t.name: t for t in _existing if t.name in set(_names)}
+                    _by_name = {t.name: t for t in _existing_rows}
                     for t in tool_data_list:
-                        if t.tool_type != ToolType.EXTERNAL_MCP:
-                            continue
                         row = _by_name.get(t.name)
                         if not row:
                             continue
                         incoming_sid = (t.metadata_ or {}).get("mcp", {}).get("server_id")
                         existing_sid = (row.metadata_ or {}).get("mcp", {}).get("server_id")
-                        if row.tool_type != ToolType.EXTERNAL_MCP:
+                        # I38-5 (wider question): imported tools must never
+                        # overwrite a NON-custom tool (built-in/letta_core) —
+                        # whatever the incoming type. Every agent attached to
+                        # a built-in would be redirected.
+                        if row.tool_type != ToolType.CUSTOM:
                             raise ValueError(
-                                f"Import refused: MCP tool '{t.name}' would overwrite existing "
-                                f"{row.tool_type.value} tool (R2S-3/I37-2)."
+                                f"Import refused: '{t.name}' would overwrite existing "
+                                f"{row.tool_type.value} tool (R2S-3/I38-5: imported tools "
+                                "never overwrite non-custom tools)."
                             )
-                        if incoming_sid != existing_sid:
+                        if t.tool_type == ToolType.EXTERNAL_MCP and incoming_sid != existing_sid:
                             raise ValueError(
                                 f"Import refused: MCP tool '{t.name}' belongs to a different MCP server "
                                 f"(existing server_id={existing_sid or 'none'}, incoming={incoming_sid or 'none'}) "
