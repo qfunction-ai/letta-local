@@ -293,8 +293,12 @@ print(len(msgs))'
 echo "== LettaLocal smoke test ==
    rig sha256: $(sha256sum "$0" 2>/dev/null | cut -d' ' -f1 || echo unavailable)
    git HEAD: $(git rev-parse HEAD 2>/dev/null || echo unavailable)
-   LLM host snapshot (start): $(pgrep -fl "llama-server" 2>/dev/null | head -3 || echo "no llama-server processes")
-   LLM contention check: $(pgrep -f "llama-server.*262144" >/dev/null 2>&1 && echo "FOREIGN WORKLOAD ACTIVE — run is INVALID" || echo "clear")"
+   LLM host snapshot (start): $(pgrep -fl "llama-server" 2>/dev/null | head -3; [ -z "$(pgrep -f llama-server 2>/dev/null)" ] && echo "no llama-server processes"; true)
+   ollama ps (start): $(curl -s --max-time 3 http://localhost:11434/api/ps 2>/dev/null | head -c 300 || echo unavailable)
+   git status: $(git status --porcelain 2>/dev/null | head -3; [ -z "$(git status --porcelain 2>/dev/null)" ] && echo clean; true)
+   LLM contention check (start): $(pgrep -f "llama-server" >/dev/null 2>&1 && echo "FOREIGN WORKLOAD ACTIVE — run is INVALID" || echo "clear")"
+export SMOKE_IMAGE="${SMOKE_IMAGE:-letta-local:smoke}"
+export SMOKE_PORT="${SMOKE_PORT:-8283}"
 echo "   image: ${SMOKE_IMAGE}"
 echo "   port:  ${SMOKE_PORT}"
 echo "   model: ${SMOKE_MODEL}"
@@ -309,10 +313,12 @@ fi
 # I35-5: a foreign LLM workload makes every LLM-dependent check fail —
 # mark the run INVALID (exit 3, distinct from FAILED) rather than shipping
 # a red herring.
-if pgrep -f "llama-server.*262144" >/dev/null 2>&1; then
-  echo "INVALID: foreign LLM workload active (262k-context llama-server) — re-run in a quiet window"
+if pgrep -f "llama-server" >/dev/null 2>&1; then
+  echo "INVALID: foreign LLM workload active (llama-server processes present) — re-run in a quiet window"
   exit 3
 fi
+export SMOKE_IMAGE="${SMOKE_IMAGE:-letta-local:smoke}"
+export SMOKE_PORT="${SMOKE_PORT:-8283}"
 echo "== starting container =="
 if ! SMOKE_IMAGE="${SMOKE_IMAGE}" SMOKE_PORT="${SMOKE_PORT}" \
      docker compose -f "${COMPOSE_FILE}" up -d >/dev/null; then
@@ -532,12 +538,17 @@ print("no_file_write_return")' 2>/dev/null || echo PARSE_ERROR)"
       # during boot gave checks 5-27 http=000 in v27. The deferred verdict
       # also proves the file survived while serving those checks.
       docker compose -f "${COMPOSE_FILE}" up -d --force-recreate letta >/dev/null 2>&1
-      for _i in $(seq 1 90); do
+      # I36-4 item 2: reuse check 1's health wait (up to 120s); FAIL if the
+      # server never becomes healthy — the deferred verdict needs a serving
+      # server to be meaningful.
+      _healthy=0
+      for _i in $(seq 1 60); do
         _H=$(curl -s -o /dev/null -w "%{http_code}" "${BASE}/v1/health" 2>/dev/null || echo 000)
         _L=$(docker compose -f "${COMPOSE_FILE}" logs letta 2>/dev/null | grep -c "Lifespan startup completed" || true)
-        [ "${_H}" = "200" ] && [ "${_L}" -ge 1 ] && break
+        if [ "${_H}" = "200" ] && [ "${_L}" -ge 1 ]; then _healthy=1; break; fi
         sleep 2
       done
+      [ "${_healthy}" = "1" ] || bad "I25-2 persistence: server did not become healthy after recreate"
     else
       R495_ERR="$(echo "${R495}" | python3 -c '
 import sys, json
@@ -1752,6 +1763,12 @@ PERSIST="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c 'ls /data/let
 
 echo
 echo "== product-file integrity (image vs git HEAD) =="
+RUNTIME_MOD=$(docker compose -f "${COMPOSE_FILE}" exec -T letta /app/.venv/bin/python -c 'import letta.services.tool_sandbox.landlock_sandbox as m; print(m.__file__)' 2>/dev/null)
+if echo "${RUNTIME_MOD}" | grep -q "^/app/letta/"; then
+  ok "integrity: the runtime letta package is /app/letta (${RUNTIME_MOD})"
+else
+  bad "integrity: runtime letta package is NOT /app/letta (${RUNTIME_MOD:-unavailable}) — hashes prove nothing"
+fi
 for f in letta/services/tool_sandbox/landlock_sandbox.py letta/services/tool_sandbox/_landlock_ctypes.py letta/bin/letta_landlock_wrapper.py letta/server/startup.sh; do
   IN_CONTAINER=$(docker compose -f "${COMPOSE_FILE}" exec -T letta sha256sum "/app/$f" 2>/dev/null | cut -d' ' -f1)
   FROM_GIT=$(git show "HEAD:$f" 2>/dev/null | sha256sum | cut -d' ' -f1)
@@ -1761,8 +1778,14 @@ for f in letta/services/tool_sandbox/landlock_sandbox.py letta/services/tool_san
     bad "integrity: $f MISMATCH (container=${IN_CONTAINER:0:12} git=${FROM_GIT:0:12}) — stale image?"
   fi
 done
-LLM_END=$(pgrep -fl "llama-server" 2>/dev/null | head -2 || true)
+LLM_END=$(pgrep -fl "llama-server" 2>/dev/null | head -2)
 echo "   LLM host snapshot (end): ${LLM_END:-none}"
+echo "   ollama ps (end): $(curl -s --max-time 3 http://localhost:11434/api/ps 2>/dev/null | head -c 300 || echo unavailable)"
+echo "   git status (end): $(git status --porcelain 2>/dev/null | head -3; [ -z "$(git status --porcelain 2>/dev/null)" ] && echo clean; true)"
+if pgrep -f "llama-server" >/dev/null 2>&1; then
+  echo "INVALID (end): foreign LLM workload active — LLM-dependent results untrusted"
+  exit 3
+fi
 
 echo
 echo "== smoke: ${PASS} passed, ${FAIL} failed =="

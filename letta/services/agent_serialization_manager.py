@@ -544,8 +544,28 @@ class AgentSerializationManager:
             file_metadata_cache = {}  # Maps database file ID to FileMetadata
 
             # 1. Create MCP servers first (tools depend on them)
+            # R2S-2 (HIGH, .41): import NEVER updates an existing MCP
+            # server. create_or_update upserts by name and the update
+            # carries the FILE's server_url while the stored token_enc/
+            # custom_headers_enc SURVIVE — stored credentials would be sent
+            # to the attacker's URL on the next connection. Existing
+            # servers are skipped (their id maps through so tools attach to
+            # the operator's real server); only NEW names are created, and
+            # never with credentials (export strips auth).
             if schema.mcp_servers:
                 for mcp_server_schema in schema.mcp_servers:
+                    existing_id = await self.mcp_manager.get_mcp_server_id_by_name(
+                        mcp_server_name=mcp_server_schema.server_name, actor=actor
+                    )
+                    if existing_id:
+                        # R2S-2: skip — do not update URL or anything else
+                        logger.info(
+                            f"Import: MCP server '{mcp_server_schema.server_name}' already "
+                            "exists; skipped (R2S-2: import never updates an existing "
+                            "MCP server — its credentials must not be re-pointed)."
+                        )
+                        file_to_db_ids[mcp_server_schema.id] = existing_id
+                        continue
                     server_data = mcp_server_schema.model_dump(exclude={"id"})
                     filtered_server_data = self._filter_dict_for_model(server_data, MCPServer)
                     create_schema = MCPServer(**filtered_server_data)
@@ -720,10 +740,17 @@ class AgentSerializationManager:
                     agent_schema.llm_config.provider_name = None
                     agent_schema.llm_config.provider_category = None
                 if agent_schema.embedding_config is not None:
-                    agent_schema.embedding_config.model_endpoint = None
-                    agent_schema.embedding_config.provider_name = None
+                    # EmbeddingConfig's endpoint field is embedding_endpoint
+                    # (it has no model_endpoint/provider_name/category
+                    # fields — stripping those raised AttributeError/extra-
+                    # field errors; I36-1 follow-up)
+                    agent_schema.embedding_config.embedding_endpoint = None
 
-                # Rebuild llm_config from its handle (or the override)
+                # Rebuild llm_config from its handle (or the override).
+                # I36-2: FAIL CLOSED when there is no handle — a config with
+                # no handle keeps its stripped fields unset and whatever
+                # fills in a missing model_endpoint later decides where the
+                # org's key goes. Same rule as an unknown handle.
                 _handle = (
                     override_llm_config.handle
                     if override_llm_config
@@ -731,21 +758,30 @@ class AgentSerializationManager:
                     if agent_schema.llm_config is not None
                     else None
                 )
-                if _handle:
-                    if _handle not in _resolved_llm_cache:
-                        try:
-                            _resolved_llm_cache[_handle] = await provider_manager.get_llm_config_from_handle(
-                                handle=_handle, actor=actor
-                            )
-                        except NoResultFound:
-                            raise ValueError(
-                                f"Import refused: unknown model handle '{_handle}' — "
-                                "the .af file references a model this server does not "
-                                "provide (R2S-1: endpoint/provider binding is rebuilt "
-                                "server-side and never taken from the file)."
-                            ) from None
-                    agent_schema.llm_config = _resolved_llm_cache[_handle]
-                    agent_schema.model = _handle
+                if not _handle:
+                    raise ValueError(
+                        "Import refused: the file's agent has no model handle "
+                        "(R2S-1 fail-closed: without a handle the server cannot "
+                        "rebuild a trusted endpoint, and the file's stripped "
+                        "endpoint must not be re-derived)."
+                    )
+                if _handle not in _resolved_llm_cache:
+                    try:
+                        _resolved_llm_cache[_handle] = await provider_manager.get_llm_config_from_handle(
+                            handle=_handle, actor=actor
+                        )
+                    except NoResultFound:
+                        raise ValueError(
+                            f"Import refused: unknown model handle '{_handle}' — "
+                            "the .af file references a model this server does not "
+                            "provide (R2S-1: endpoint/provider binding is rebuilt "
+                            "server-side and never taken from the file)."
+                        ) from None
+                # I36-3: model_copy — the cached object must not be shared
+                # across agents (a later mutation of one agent's config would
+                # affect all others with the same handle).
+                agent_schema.llm_config = _resolved_llm_cache[_handle].model_copy()
+                agent_schema.model = _handle
 
                 # Same treatment for embedding_config
                 _emb_handle = (
@@ -755,19 +791,25 @@ class AgentSerializationManager:
                     if agent_schema.embedding_config is not None
                     else None
                 )
-                if _emb_handle:
-                    if _emb_handle not in _resolved_emb_cache:
-                        try:
-                            _resolved_emb_cache[_emb_handle] = await provider_manager.get_embedding_config_from_handle(
-                                handle=_emb_handle, actor=actor
-                            )
-                        except NoResultFound:
-                            raise ValueError(
-                                f"Import refused: unknown embedding handle '{_emb_handle}' "
-                                "(R2S-1)."
-                            ) from None
-                    agent_schema.embedding_config = _resolved_emb
-                    agent_schema.embedding = _emb_handle
+                if not _emb_handle:
+                    raise ValueError(
+                        "Import refused: the file's agent has no embedding handle "
+                        "(R2S-1 fail-closed)."
+                    )
+                if _emb_handle not in _resolved_emb_cache:
+                    try:
+                        _resolved_emb_cache[_emb_handle] = await provider_manager.get_embedding_config_from_handle(
+                            handle=_emb_handle, actor=actor
+                        )
+                    except NoResultFound:
+                        raise ValueError(
+                            f"Import refused: unknown embedding handle '{_emb_handle}' "
+                            "(R2S-1)."
+                        ) from None
+                # I36-1: the cache lookup (the NameError was assigning an
+                # undefined _resolved_emb); I36-3: model_copy per agent.
+                agent_schema.embedding_config = _resolved_emb_cache[_emb_handle].model_copy()
+                agent_schema.embedding = _emb_handle
 
                 # Convert AgentSchema back to CreateAgent, remapping tool/block IDs
                 agent_data = agent_schema.model_dump(exclude={"id", "in_context_message_ids", "messages"})

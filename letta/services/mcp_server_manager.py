@@ -696,6 +696,34 @@ class MCPServerManager:
                             )
                         )
 
+            # R2S-2 (HIGH, .41): a URL change must CLEAR stored credentials.
+            # If server_url is being updated and the request carries no new
+            # token/custom_headers, wipe the stored ones — otherwise the
+            # operator's token would be sent to the new (possibly attacker)
+            # URL on the next connection. New credentials arriving in the
+            # same request are kept (explicit re-entry).
+            if "server_url" in update_data and update_data["server_url"] not in (None, ""):
+                url_changed = update_data["server_url"] != getattr(mcp_server, "server_url", None)
+                if url_changed:
+                    if update_data.get("token") is None and (mcp_server.token_enc or mcp_server.token):
+                        logger.info(
+                            f"MCP server {mcp_server_id}: server_url changed and no new token "
+                            "provided — clearing stored token (R2S-2)."
+                        )
+                        mcp_server.token_enc = None
+                        mcp_server.token = None
+                        update_data.pop("token", None)
+                        update_data.pop("token_enc", None)
+                    if update_data.get("custom_headers") is None and (mcp_server.custom_headers_enc or mcp_server.custom_headers):
+                        logger.info(
+                            f"MCP server {mcp_server_id}: server_url changed and no new custom_headers "
+                            "provided — clearing stored headers (R2S-2)."
+                        )
+                        mcp_server.custom_headers_enc = None
+                        mcp_server.custom_headers = None
+                        update_data.pop("custom_headers", None)
+                        update_data.pop("custom_headers_enc", None)
+
             # Handle encryption for token if provided
             # Only re-encrypt if the value has actually changed
             if "token" in update_data and update_data["token"] is not None:
