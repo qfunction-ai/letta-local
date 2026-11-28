@@ -188,18 +188,24 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                 # I34-1: fchown/fchmod on the mkstemp fd BEFORE fdopen — no
                 # path reopen at all (the comment and the code now agree;
                 # the guarantee doesn't depend on the dir's mode).
+                # I35-2: fd ownership tracking — os.fdopen takes ownership
+                # of fd; a close after that would close a reused fd number
+                # in another thread. Close only when still unowned.
                 fd, path = tempfile.mkstemp(dir=dir, suffix=".py")
+                fd_owned_by_fdopen = False
                 try:
                     os.fchown(fd, _pw.pw_uid, _pw.pw_gid)
                     os.fchmod(fd, 0o644)  # the wrapper (uid 1000) reads it
                     with os.fdopen(fd, "w") as temp_file:
+                        fd_owned_by_fdopen = True
                         temp_file.write(content)
                         temp_file.flush()
                 except Exception:
-                    try:
-                        os.close(fd)
-                    except OSError:
-                        pass
+                    if not fd_owned_by_fdopen:
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
                     try:
                         os.unlink(path)
                     except OSError:

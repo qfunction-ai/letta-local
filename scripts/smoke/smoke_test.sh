@@ -292,8 +292,9 @@ print(len(msgs))'
 
 echo "== LettaLocal smoke test ==
    rig sha256: $(sha256sum "$0" 2>/dev/null | cut -d' ' -f1 || echo unavailable)
-   fs.protected_hardlinks (rig host): $(cat /proc/sys/fs/protected_hardlinks 2>/dev/null || echo unavailable)
-   fs.protected_hardlinks (container): read after boot — see check 27 header"
+   git HEAD: $(git rev-parse HEAD 2>/dev/null || echo unavailable)
+   LLM host snapshot (start): $(pgrep -fl "llama-server" 2>/dev/null | head -3 || echo "no llama-server processes")
+   LLM contention check: $(pgrep -f "llama-server.*262144" >/dev/null 2>&1 && echo "FOREIGN WORKLOAD ACTIVE — run is INVALID" || echo "clear")"
 echo "   image: ${SMOKE_IMAGE}"
 echo "   port:  ${SMOKE_PORT}"
 echo "   model: ${SMOKE_MODEL}"
@@ -305,6 +306,13 @@ if curl -s -f --max-time 3 http://localhost:11434/api/tags >/dev/null 2>&1; then
   OLLAMA_UP=0
 fi
 
+# I35-5: a foreign LLM workload makes every LLM-dependent check fail —
+# mark the run INVALID (exit 3, distinct from FAILED) rather than shipping
+# a red herring.
+if pgrep -f "llama-server.*262144" >/dev/null 2>&1; then
+  echo "INVALID: foreign LLM workload active (262k-context llama-server) — re-run in a quiet window"
+  exit 3
+fi
 echo "== starting container =="
 if ! SMOKE_IMAGE="${SMOKE_IMAGE}" SMOKE_PORT="${SMOKE_PORT}" \
      docker compose -f "${COMPOSE_FILE}" up -d >/dev/null; then
@@ -508,13 +516,24 @@ print("no_file_write_return")' 2>/dev/null || echo PARSE_ERROR)"
       grep -qE "/data/letta/agent_files/.*/notes\.txt" <<< "${R495_FIND}" \
         && ok "I25-2 volume check: notes.txt landed under /data/letta/agent_files" \
         || bad "I25-2 volume check: notes.txt NOT found under /data/letta/agent_files"
-      ROOTDOT_COUNT=$(sed -n '/---rootdot---/,/---rootdot-exit/p' <<< "${R495_FIND}" | grep -cvE "^---rootdot") || true
-      [ "${ROOTDOT_COUNT}" = "0" ] \
-        && ok "I25-2 volume check: nothing under /root/.letta/{agent_files,memfs,tool_execution_dir}" \
-        || bad "I25-2 volume check: entries exist under /root/.letta (${ROOTDOT_COUNT})"
+      if grep -q "rootdot-exit" <<< "${R495_FIND}"; then
+        ROOTDOT_COUNT=$(sed -n '/---rootdot---/,/---rootdot-exit/p' <<< "${R495_FIND}" | grep -cvE "^---rootdot") || true
+        [ "${ROOTDOT_COUNT}" = "0" ] \
+          && ok "I25-2 volume check: nothing under /root/.letta/{agent_files,memfs,tool_execution_dir}" \
+          || bad "I25-2 volume check: entries exist under /root/.letta (${ROOTDOT_COUNT})"
+      else
+        bad "I25-2 volume check: the /root/.letta probe did not run (marker missing)"
+      fi
       grep -q "MOUNTPOINT=yes" <<< "${R495_FIND}" \
         && ok "I25-2 volume check: /data/letta is a mountpoint (on the volume)" \
         || bad "I25-2 volume check: /data/letta is NOT a mountpoint"
+      # I34-3: persistence — recreate the container; notes.txt must survive
+      docker compose -f "${COMPOSE_FILE}" up -d --force-recreate letta >/dev/null 2>&1
+      docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c 'echo booted' >/dev/null 2>&1
+      PERSIST="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c 'ls /data/letta/agent_files/*/notes.txt 2>/dev/null | head -1')"
+      [ -n "${PERSIST}" ] \
+        && ok "I25-2 persistence: notes.txt survived container recreation" \
+        || bad "I25-2 persistence: notes.txt LOST after container recreation"
     else
       R495_ERR="$(echo "${R495}" | python3 -c '
 import sys, json
@@ -1684,6 +1703,10 @@ PY27REPORT
     verdict_check27_families "${R27_REPORT}"
     verdict_check27_io_uring "${R27_REPORT}" "$(grep -oE 'PC:io-uring=ret=-1 errno=[0-9]+' <<< "${PC_RAW}" | grep -oE 'errno=[0-9]+' | cut -d= -f2)"
 
+    # I34-3: the container kernel's protected_hardlinks (context for the
+    # chown/hardlink class; the rig host's /proc doesn't exist on macOS)
+    PH="$(docker compose -f "${COMPOSE_FILE}" exec -T letta cat /proc/sys/fs/protected_hardlinks 2>/dev/null || echo unavailable)"
+    echo "  context: fs.protected_hardlinks (container) = ${PH}"
     # POSITIVE CONTROL: same probes from server context (outside sandbox)
     PC_RAW="$(docker compose -f "${COMPOSE_FILE}" exec -T letta python3 - << 'PYPC'
 import socket, ctypes
@@ -1715,6 +1738,20 @@ PYPC
   fi
 fi
 
+
+echo
+echo "== product-file integrity (image vs git HEAD) =="
+for f in letta/services/tool_sandbox/landlock_sandbox.py letta/services/tool_sandbox/_landlock_ctypes.py letta/bin/letta_landlock_wrapper.py letta/server/startup.sh; do
+  IN_CONTAINER=$(docker compose -f "${COMPOSE_FILE}" exec -T letta sha256sum "/app/$f" 2>/dev/null | cut -d' ' -f1)
+  FROM_GIT=$(git show "HEAD:$f" 2>/dev/null | sha256sum | cut -d' ' -f1)
+  if [ -n "${IN_CONTAINER}" ] && [ "${IN_CONTAINER}" = "${FROM_GIT}" ]; then
+    ok "integrity: $f matches git HEAD"
+  else
+    bad "integrity: $f MISMATCH (container=${IN_CONTAINER:0:12} git=${FROM_GIT:0:12}) — stale image?"
+  fi
+done
+LLM_END=$(pgrep -fl "llama-server" 2>/dev/null | head -2 || true)
+echo "   LLM host snapshot (end): ${LLM_END:-none}"
 
 echo
 echo "== smoke: ${PASS} passed, ${FAIL} failed =="
