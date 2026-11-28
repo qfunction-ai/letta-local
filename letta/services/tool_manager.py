@@ -1286,14 +1286,17 @@ class ToolManager:
         # MCP tool. Missing/unequal server_id counts as a mismatch (an
         # existing MCP tool with no server_id predates the metadata).
         if override_existing_tools:
-            async with db_registry.async_session() as session:
+            # I37-2/I38-5: use a SEPARATE variable — the method's `session`
+            # parameter must stay usable for the actual upsert below (the
+            # earlier form shadowed it with a closed session).
+            async with db_registry.async_session() as guard_session:
                 # I38-5: query BY THE INCOMING NAMES (name IN (...), no
                 # limit) — list_async defaults to limit=50, which silently
                 # skipped conflicting rows beyond the first page.
                 _names = [t.name for t in tool_data_list if t.tool_type == ToolType.EXTERNAL_MCP]
                 if _names:
                     _existing_rows = await ToolModel.list_async(
-                        db_session=session,
+                        db_session=guard_session,
                         organization_id=actor.organization_id,
                         name=_names,
                         limit=None,
