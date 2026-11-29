@@ -35,13 +35,13 @@ RUFF_OUT=""
 if [ -n "$changed" ]; then
   RUFF_OUT=$("$PY" -m ruff check --isolated --select F821,F841 $changed 2>&1) && _ruff_rc=0 || _ruff_rc=$?
 fi
-_new_count=$(echo "$RUFF_OUT" | grep -c "^F8" || true)
-# the origin baseline: same files at the origin tip
+_new_count=$(echo "$RUFF_OUT" | grep -cE "^F8[0-9]* " || true)
+# the origin baseline: same files at the pushed-old tip, total error count
 _base_count=0
 if [ -n "${_old:-}" ] && [ "${_old:-}" != "0000000000000000000000000000000000000000" ]; then
   for f in $changed; do
     git show "${_old}:$f" > /tmp/_hook_base.py 2>/dev/null || continue
-    _c=$("$PY" -m ruff check --isolated --select F821,F841 /tmp/_hook_base.py 2>/dev/null | grep -c "^F8" || true)
+    _c=$("$PY" -m ruff check --isolated --select F821,F841 /tmp/_hook_base.py 2>/dev/null | grep -cE "^F8[0-9]* " || true)
     _base_count=$((_base_count + _c))
   done
   rm -f /tmp/_hook_base.py
