@@ -117,7 +117,7 @@ async def get_agent_file(
     except Exception:
         raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
 
-    base_dir = _agent_file_dir(_AgentStateRef(agent_id))
+    base_dir = _agent_file_dir(_AgentStateRef(agent_id), create=False)
 
     try:
         file_path = _validate_path(base_dir, path)

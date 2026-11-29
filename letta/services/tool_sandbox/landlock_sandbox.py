@@ -307,6 +307,20 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                 ensure_agent_dir(os.path.join(base, self.agent_id))
                 # Ensure staging dir exists so Landlock can grant write access
                 os.makedirs(staging_dir, exist_ok=True)
+                # I68-1: the staging dir itself gets the same fd-identity
+                # check (lstat → open O_NOFOLLOW → fstat inode match).
+                import stat as _stat_stg
+
+                _lst_stg = os.lstat(staging_dir)
+                if _stat_stg.S_ISLNK(_lst_stg.st_mode) or not _stat_stg.S_ISDIR(_lst_stg.st_mode):
+                    raise ValueError(f"{staging_dir} is a symlink or not a directory — refusing (I68-1)")
+                _fd_stg = os.open(staging_dir, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
+                try:
+                    _fst_stg = os.fstat(_fd_stg)
+                    if not _stat_stg.S_ISDIR(_fst_stg.st_mode) or (_fst_stg.st_dev, _fst_stg.st_ino) != (_lst_stg.st_dev, _lst_stg.st_ino):
+                        raise ValueError(f"{staging_dir} changed between lstat and open — refusing (I68-1)")
+                finally:
+                    os.close(_fd_stg)
                 # v0.16.41 (S-2/U-5): the sandbox uid writes here; the
                 # promotion (server-side, root) still reads it after the
                 # run. Chown failure = refusal (same rule as exec_dir).
