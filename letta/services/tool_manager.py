@@ -202,6 +202,65 @@ def modal_tool_wrapper(tool: PydanticTool, actor: PydanticUser, sandbox_env_vars
     return modal_app
 
 
+
+
+def check_import_tool_overwrites(pydantic_tools, existing_rows_by_name) -> None:
+    """I46-2: the import-overwrite POLICY (called from
+    agent_serialization_manager before bulk_upsert_tools_async).
+
+    In an .af file, tool_type is FILE-CONTROLLED — "same type allowed"
+    would let a file declare send_message as letta_core and overwrite the
+    real built-in. The policy depends on the caller:
+    - refuse any incoming tool whose type is not CUSTOM or EXTERNAL_MCP;
+    - CUSTOM over CUSTOM: allowed (override flag is checked by the caller);
+    - EXTERNAL_MCP over EXTERNAL_MCP: only from the same server_id (after
+      remap) — otherwise refused;
+    - everything else: refused.
+
+    existing_rows_by_name: dict name -> ORM ToolModel row (or any object
+    with .tool_type and .metadata_).
+    """
+    from letta.schemas.tool import ToolType
+
+    def _type_value(x):
+        return str(x.value) if hasattr(x, "value") else str(x)
+
+    for t in pydantic_tools:
+        incoming_type = _type_value(t.tool_type)
+        if incoming_type not in (ToolType.CUSTOM.value, ToolType.EXTERNAL_MCP.value):
+            raise ValueError(
+                f"Import refused: '{t.name}' declares tool_type '{incoming_type}' — "
+                "imported tools must be CUSTOM or EXTERNAL_MCP (R2S-3/I46-2: "
+                "file-controlled types can never overwrite server-defined tools)."
+            )
+        row = existing_rows_by_name.get(t.name)
+        if not row:
+            continue  # new tool — insert
+        existing_type = _type_value(row.tool_type)
+        if incoming_type == ToolType.CUSTOM.value:
+            if existing_type == ToolType.CUSTOM.value:
+                continue  # allowed: custom override (override flag on)
+            raise ValueError(
+                f"Import refused: '{t.name}' (CUSTOM) would overwrite existing "
+                f"{existing_type} tool (R2S-3/I46-2)."
+            )
+        # incoming EXTERNAL_MCP
+        if existing_type != ToolType.EXTERNAL_MCP.value:
+            raise ValueError(
+                f"Import refused: MCP tool '{t.name}' would overwrite existing "
+                f"{existing_type} tool (R2S-3/I46-2)."
+            )
+        incoming_sid = (t.metadata_ or {}).get("mcp", {}).get("server_id")
+        existing_sid = (row.metadata_ or {}).get("mcp", {}).get("server_id")
+        if incoming_sid != existing_sid:
+            raise ValueError(
+                f"Import refused: MCP tool '{t.name}' belongs to a different MCP server "
+                f"(existing server_id={existing_sid or 'none'}, incoming={incoming_sid or 'none'}) "
+                "— R2S-3/I46-2."
+            )
+        # same server: legitimate refresh — allowed
+
+
 class ToolManager:
     """Manager class to handle business logic related to Tools."""
 
@@ -1280,86 +1339,11 @@ class ToolManager:
         # use postgresql's native bulk upsert
         stmt = insert(table).values(insert_data)
 
-        # I39-3: the bulk-path takeover matrix (I37-2's original block was
-        # wrong twice — it only saw EXTERNAL_MCP names, and it refused
-        # legitimate same-server refreshes):
-        #   existing CUSTOM     + incoming CUSTOM      -> allowed (override on)
-        #   existing EXTERNAL_MCP + incoming EXTERNAL_MCP,
-        #     same server_id (after remap)              -> allowed (refresh)
-        #   existing EXTERNAL_MCP + incoming EXTERNAL_MCP,
-        #     different server_id                        -> REFUSED
-        #   existing non-custom (built-in/memory/etc)   -> REFUSED (any incoming)
-        # Look up ALL incoming names, not just MCP ones.
-        if override_existing_tools:
-            # I37-2/I38-5: use a SEPARATE variable — the method's `session`
-            # parameter must stay usable for the actual upsert below (the
-            # earlier form shadowed it with a closed session).
-            async with db_registry.async_session() as guard_session:
-                _all_names = [t.name for t in tool_data_list]
-                if _all_names:
-                    # I38-5: query BY THE INCOMING NAMES (name IN (...), no
-                    # limit) — list_async's default limit=50 skipped rows.
-                    _existing_rows = await ToolModel.list_async(
-                        db_session=guard_session,
-                        organization_id=actor.organization_id,
-                        name=_all_names,
-                        limit=None,
-                    )
-                    _by_name = {t.name: t for t in _existing_rows}
-                    for t in tool_data_list:
-                        row = _by_name.get(t.name)
-                        if not row:
-                            continue  # new tool — insert
-                        # I44-3 root cause: row is an ORM model — tool_type
-                        # is a plain STRING there, while t (Pydantic) has an
-                        # ENUM. str-vs-enum compared unequal, so EVERY
-                        # existing tool looked "non-custom" and the boot
-                        # seeding crashed on row.tool_type.value (AttributeError
-                        # on a str). Normalize both sides to their VALUES.
-                        existing_type = str(row.tool_type.value if hasattr(row.tool_type, "value") else row.tool_type)
-                        incoming_type = str(t.tool_type.value if hasattr(t.tool_type, "value") else t.tool_type)
-                        if existing_type == ToolType.CUSTOM.value:
-                            if incoming_type == ToolType.CUSTOM.value:
-                                continue  # allowed: custom override, override on
-                            raise ValueError(
-                                f"Import refused: '{t.name}' (MCP) would overwrite an "
-                                "existing CUSTOM tool (R2S-3/I39-3)."
-                            )
-                        if incoming_type == ToolType.EXTERNAL_MCP.value and existing_type == ToolType.EXTERNAL_MCP.value:
-                            incoming_sid = (t.metadata_ or {}).get("mcp", {}).get("server_id")
-                            existing_sid = (row.metadata_ or {}).get("mcp", {}).get("server_id")
-                            if incoming_sid != existing_sid:
-                                raise ValueError(
-                                    f"Import refused: MCP tool '{t.name}' belongs to a different MCP server "
-                                    f"(existing server_id={existing_sid or 'none'}, incoming={incoming_sid or 'none'}) "
-                                    "— R2S-3/I39-3."
-                                )
-                            continue  # same server: legitimate refresh
-                        # anything else: existing non-custom, incoming non-matching
-                        raise ValueError(
-                            f"Import refused: '{t.name}' would overwrite existing "
-                            f"{existing_type} tool (R2S-3/I39-3: imported tools never "
-                            "overwrite non-custom tools)."
-                        )
-
-        # I41-3: restored EXACTLY from 08c09b36:1324-1339 (the earlier
-        # "restore" added a tags rule from the single-tool path that doesn't
-        # exist here; this block has no tags special-case).
-        if override_existing_tools:
-            # on conflict, update all columns except id, created_at, and _created_by_id
-            excluded = stmt.excluded
-            update_dict = {}
-            for col in table.columns:
-                if col.name not in ("id", "created_at", "_created_by_id"):
-                    if col.name == "updated_at":
-                        update_dict[col.name] = func.now()
-                    else:
-                        update_dict[col.name] = excluded[col.name]
-
-            upsert_stmt = stmt.on_conflict_do_update(index_elements=["name", "organization_id"], set_=update_dict)
-        else:
-            # on conflict, do nothing (skip existing tools)
-            upsert_stmt = stmt.on_conflict_do_nothing(index_elements=["name", "organization_id"])
+        # I46-2: the import-overwrite POLICY moved to
+        # check_import_tool_overwrites() (called from
+        # agent_serialization_manager before the bulk call) — boot seeding
+        # (this method) must re-upsert built-ins and has no file-controlled
+        # types, so the import policy doesn't belong here.
 
         await session.execute(upsert_stmt)
         # context manager now handles commits

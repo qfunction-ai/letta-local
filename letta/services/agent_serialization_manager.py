@@ -594,6 +594,21 @@ class AgentSerializationManager:
                         if sid and sid in file_to_db_ids:
                             pt.metadata_["mcp"]["server_id"] = file_to_db_ids[sid]
 
+                # I46-2: the import-overwrite POLICY — runs against the real
+                # existing rows (queried by incoming names, no limit) BEFORE
+                # the bulk call.
+                _all_names = [pt.name for pt in pydantic_tools]
+                async with db_registry.async_session() as session:
+                    _existing_rows = await ToolModel.list_async(
+                        db_session=session,
+                        organization_id=actor.organization_id,
+                        name=_all_names,
+                        limit=None,
+                    )
+                _existing_by_name = {row.name: row for row in _existing_rows}
+                from letta.services.tool_manager import check_import_tool_overwrites
+                check_import_tool_overwrites(pydantic_tools, _existing_by_name)
+
                 # bulk upsert all tools at once
                 created_tools = await self.tool_manager.bulk_upsert_tools_async(
                     pydantic_tools, actor, override_existing_tools=override_existing_tools

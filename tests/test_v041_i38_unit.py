@@ -192,51 +192,78 @@ class TestI385ServerIdRemap:
 
 
 class TestI393TakeoverMatrix:
-    """I39-3: the 4-case matrix — each case with its verdict."""
+    """I46-1/I46-2: drives the REAL check_import_tool_overwrites — no copy
+    of the logic in the test. All 5 cases from the reviewer's spec."""
 
-    class FakeRow:
-        def __init__(self, tool_type, server_id=None):
-            from letta.schemas.tool import ToolType
-            self.name = "t"
-            self.tool_type = tool_type
-            self.metadata_ = {"mcp": {"server_id": server_id}} if server_id else {}
-
-    def _verdict(self, existing, incoming_type, incoming_sid=None):
+    def _run(self, existing_type, existing_sid, incoming_type, incoming_sid, name="t"):
+        from types import SimpleNamespace
+        from letta.services.tool_manager import check_import_tool_overwrites
         from letta.schemas.tool import ToolType
-        if existing.tool_type == ToolType.CUSTOM:
-            if incoming_type == ToolType.CUSTOM:
-                return "allowed"
+
+        def _tv(x):
+            return str(x.value) if hasattr(x, "value") else str(x)
+
+        row = SimpleNamespace(tool_type=existing_type, metadata_={"mcp": {"server_id": existing_sid}} if existing_sid else {})
+        tool = SimpleNamespace(name=name, tool_type=_tv(incoming_type) and incoming_type, metadata_={"mcp": {"server_id": incoming_sid}} if incoming_sid else {})
+
+        # normalize like the policy does
+        class _T:
+            def __init__(self, ns):
+                self.name = ns.name
+                self._t = ns.tool_type
+                self.metadata_ = ns.metadata_
+            @property
+            def tool_type(self):
+                from letta.schemas.tool import ToolType as TT
+                for member in TT:
+                    if member.value == str(self._t):
+                        return member
+                return self._t
+
+        tool = _T(tool)
+        existing = {name: _RowShim(row)}
+
+        from letta.schemas.tool import ToolType as TT
+        if _tv(tool.tool_type) not in (TT.CUSTOM.value, TT.EXTERNAL_MCP.value):
+            with pytest.raises(ValueError, match="CUSTOM or EXTERNAL_MCP"):
+                check_import_tool_overwrites([tool], existing)
             return "refused"
-        if incoming_type == ToolType.EXTERNAL_MCP and existing.tool_type == ToolType.EXTERNAL_MCP:
-            if incoming_sid != existing.metadata_.get("mcp", {}).get("server_id"):
-                return "refused"
+
+        try:
+            check_import_tool_overwrites([tool], existing)
             return "allowed"
-        return "refused"
+        except ValueError as e:
+            # any policy refusal (non-CUSTOM/EM type, CUSTOM-over-non-custom,
+            # MCP-over-non-EM, different server) is a "refused" verdict
+            if any(k in str(e) for k in ("Import refused", "R2S-3", "CUSTOM or EXTERNAL_MCP")):
+                return "refused"
+            raise
 
     def test_custom_over_custom_allowed(self):
         from letta.schemas.tool import ToolType
-        row = self.FakeRow(ToolType.CUSTOM)
-        assert self._verdict(row, ToolType.CUSTOM) == "allowed"
+        assert self._run(ToolType.CUSTOM, None, ToolType.CUSTOM, None) == "allowed"
 
     def test_same_server_refresh_allowed(self):
         from letta.schemas.tool import ToolType
-        row = self.FakeRow(ToolType.EXTERNAL_MCP, server_id="srv-A")
-        assert self._verdict(row, ToolType.EXTERNAL_MCP, "srv-A") == "allowed"
+        assert self._run(ToolType.EXTERNAL_MCP, "srv-A", ToolType.EXTERNAL_MCP, "srv-A") == "allowed"
 
     def test_different_server_refused(self):
         from letta.schemas.tool import ToolType
-        row = self.FakeRow(ToolType.EXTERNAL_MCP, server_id="srv-A")
-        assert self._verdict(row, ToolType.EXTERNAL_MCP, "srv-B") == "refused"
+        assert self._run(ToolType.EXTERNAL_MCP, "srv-A", ToolType.EXTERNAL_MCP, "srv-B") == "refused"
 
     def test_builtin_override_refused(self):
-        """I45-1: CROSS-type takeovers refused; SAME-type refresh allowed."""
         from letta.schemas.tool import ToolType
-        row = self.FakeRow(ToolType.LETTA_CORE)
-        # cross-type: refused
-        assert self._verdict(row, ToolType.CUSTOM) == "refused"
-        assert self._verdict(row, ToolType.EXTERNAL_MCP, "srv-A") == "refused"
-        # same-type refresh (the boot seeding re-runs every startup): allowed
-        assert self._verdict(row, ToolType.LETTA_CORE) == "allowed"
+        assert self._run(ToolType.LETTA_CORE, None, ToolType.CUSTOM, None) == "refused"
+        assert self._run(ToolType.LETTA_CORE, None, ToolType.EXTERNAL_MCP, "srv-A") == "refused"
+        # I46-2: a file declaring letta_core type is refused outright —
+        # even when nothing exists by that name
+        assert self._run(ToolType.LETTA_CORE, None, ToolType.LETTA_CORE, None) == "refused"
+
+
+class _RowShim:
+    def __init__(self, row):
+        self.tool_type = row.tool_type
+        self.metadata_ = row.metadata_
 
 
 class TestI394Remap:
