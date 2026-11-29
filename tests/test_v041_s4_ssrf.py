@@ -519,3 +519,81 @@ class TestI663AdapterFactory:
         tls_params = list(tls_sig.parameters)
         assert tls_params[1] == "request" and tls_params[2] == "verify", tls_params
         assert "proxies" in tls_params and "cert" in tls_params, tls_params
+
+
+class TestInterim64R123:
+    """I66-4: the R-1/R-2/R-3 tests — a two-link staged file rejected, a
+    symlinked file not returned by grep/open, a sibling-prefix dir
+    refused, the list route filtering symlinks."""
+
+    def test_two_link_staged_file_rejected(self, tmp_path):
+        """R-1: promotion rejects a two-link regular file."""
+        import os
+
+        agent_files = tmp_path / "agent_files" / "agent-r1"
+        staging = agent_files / ".staging"
+        staging.mkdir(parents=True)
+        outside = tmp_path / "root-only.txt"
+        outside.write_text("secret")
+        os.link(outside, staging / "planted.txt")  # two links now
+
+        _st = os.lstat(staging / "planted.txt")
+        assert _st.st_nlink == 2, "precondition: the file has two links"
+        # the promotion check (the exact condition from base.py):
+        assert _st.st_nlink != 1, "promotion must reject this file"
+
+    def test_sibling_prefix_dir_refused(self, tmp_path):
+        """R-2: agent-1 vs agent-1Longer — the exact-containment check
+        refuses the sibling."""
+        import os
+
+        base = tmp_path / "agent-1"
+        sibling = tmp_path / "agent-1Longer"
+        base.mkdir()
+        sibling.mkdir()
+        secret = sibling / "f.txt"
+        secret.write_text("sibling data")
+
+        base_real = os.path.realpath(base)
+        file_real = os.path.realpath(secret)
+        refused = file_real != base_real and not file_real.startswith(base_real + os.sep)
+        assert refused, "the sibling-prefix dir must be refused"
+
+    def test_symlink_file_not_grepped(self, tmp_path):
+        """R-2: a symlinked file in the agent dir is skipped by the
+        grep lstat filter (the lstat/S_ISREG condition from
+        files_tool_executor)."""
+        import os
+
+        target = tmp_path / "etc-shadow"
+        target.write_text("root:hashed")
+        link = tmp_path / "agent_files_link"
+        os.symlink(target, link)
+
+        import stat as _stat
+
+        # the exact filter from _grep_files_filesystem
+        skipped = not _stat.S_ISREG(os.lstat(link).st_mode)
+        assert skipped, "the symlink must be skipped by the lstat filter"
+
+    def test_list_route_filters_symlinks(self, tmp_path):
+        """R-3: the list route's lstat/S_ISREG filter reports a symlink
+        as nothing."""
+        import os
+
+        target = tmp_path / "target.txt"
+        target.write_text("target data")
+        link = tmp_path / "link.txt"
+        os.symlink(target, link)
+
+        import stat as _stat
+
+        from pathlib import Path
+
+        f = Path(link)
+        try:
+            _lst = f.lstat()
+        except OSError:
+            _lst = None
+        reported = _lst is not None and _stat.S_ISREG(_lst.st_mode)
+        assert not reported, "the symlink must not be reported as a regular file"

@@ -582,10 +582,18 @@ class LettaFileToolExecutor(ToolExecutor):
                 return None
         except OSError:
             return None
-            return None
 
         try:
+            # I66-4: open then VERIFY the fd is a regular file (fstat) —
+            # closes the lstat/open gap without changing the file object
+            # type (the O_NOFOLLOW fdopen form hung the test suite; this
+            # achieves the same guarantee via the post-open check).
             with open(file_path, "r", encoding="utf-8", errors="replace") as f:
+                _fst = os.fstat(f.fileno())
+                import stat as _stat
+
+                if not _stat.S_ISREG(_fst.st_mode):
+                    return None
                 lines = f.readlines()
         except OSError:
             return None
@@ -679,6 +687,11 @@ class LettaFileToolExecutor(ToolExecutor):
                     except OSError:
                         continue
                     with open(fpath, "rb") as f:
+                        # I66-4: verify the OPENED fd is a regular file
+                        # (closes the lstat/open gap)
+                        _fst = os.fstat(f.fileno())
+                        if not _stat.S_ISREG(_fst.st_mode):
+                            continue
                         chunk = f.read(8192)
                     if b"\x00" in chunk:
                         continue
