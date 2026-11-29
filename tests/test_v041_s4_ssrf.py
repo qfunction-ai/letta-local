@@ -393,7 +393,6 @@ class TestI602NestedPromotion:
         class FakeSandbox:
             agent_id = "agent-nest"
 
-        sbx = FakeSandbox()
         # drive promote_staging_files' dir-creation logic via the helper
         # path directly (the full promotion needs a DB session; this
         # exercises the same component walk)
