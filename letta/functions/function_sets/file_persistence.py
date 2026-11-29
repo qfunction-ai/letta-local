@@ -67,6 +67,7 @@ def _agent_file_dir(agent_state) -> Path:
     except Exception:
         base = Path(str(settings.letta_dir / "agent_files"))
     agent_dir = base / agent_state.id
+    base.mkdir(parents=True, exist_ok=True)  # I62-2: the base must exist
     # I60-1: the shared helper (leaf mkdir, symlink refusal, fd checks,
     # chown) — single implementation for every creation path.
     from letta.helpers.agent_files import ensure_agent_dir
