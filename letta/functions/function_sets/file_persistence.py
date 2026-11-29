@@ -40,48 +40,6 @@ def _get_limits():
 
 
 
-def ensure_agent_dir(path) -> None:
-    """I60-1: the shared agent-dir creator/owner-enforcer.
-
-    1. mkdir the LEAF (not makedirs of parents) with EEXIST allowed;
-    2. lstat and refuse a symlink or non-directory;
-    3. open with O_NOFOLLOW|O_DIRECTORY;
-    4. fstat the fd — S_ISDIR and st_dev/st_ino must match the lstat;
-    5. uid from the fstat; fchown to (letta uid, letta gid) when it differs.
-
-    Error semantics (I61): symlink/identity failures RAISE (ValueError);
-    an OSError from the fchown itself (e.g. EPERM as non-root) is a
-    warning-and-continue — check 28b reports the entry and callers keep
-    their own refusal rules."""
-    import os
-    import pwd as _pwd
-    import stat as _stat
-
-    try:
-        os.mkdir(path)  # leaf only; FileExistsError means it's already there
-    except FileExistsError:
-        pass
-    _lst = os.lstat(path)
-    if _stat.S_ISLNK(_lst.st_mode) or not _stat.S_ISDIR(_lst.st_mode):
-        raise ValueError(f"{path} is a symlink or not a directory — refusing (I58-1/I60-1)")
-    _fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
-    try:
-        _fst = os.fstat(_fd)
-        if not _stat.S_ISDIR(_fst.st_mode) or (_fst.st_dev, _fst.st_ino) != (_lst.st_dev, _lst.st_ino):
-            raise ValueError(f"{path} changed between lstat and open — refusing (I59-3)")
-        try:
-            _pw = _pwd.getpwnam("letta")
-        except KeyError:
-            return  # no letta user (dev host) — nothing to enforce
-        # I61: chown to (uid, pw_gid) — the letta group, not the process gid
-        if _fst.st_uid != _pw.pw_uid:
-            os.fchown(_fd, _pw.pw_uid, _pw.pw_gid)
-        # I61: OSError here (EPERM on a non-root dev host) is a WARN-and-
-        # continue: 28b reports the entry, and callers keep their own
-        # refusal rules. Symlink/identity refusals above still RAISE.
-    finally:
-        os.close(_fd)
-
 
 def _agent_file_dir(agent_state) -> Path:
     """Return the per-agent file directory, creating it if needed."""
@@ -111,6 +69,7 @@ def _agent_file_dir(agent_state) -> Path:
     agent_dir = base / agent_state.id
     # I60-1: the shared helper (leaf mkdir, symlink refusal, fd checks,
     # chown) — single implementation for every creation path.
+    from letta.helpers.agent_files import ensure_agent_dir
     ensure_agent_dir(agent_dir)
     return agent_dir
 

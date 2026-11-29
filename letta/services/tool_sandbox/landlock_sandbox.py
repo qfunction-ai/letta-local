@@ -301,7 +301,7 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                 # mkdir, symlink refusal, fd checks, chown) BEFORE .staging
                 # is made — the previous makedirs side-effect created the
                 # parent as root (28b's entry).
-                from letta.functions.function_sets.file_persistence import ensure_agent_dir
+                from letta.helpers.agent_files import ensure_agent_dir
 
                 ensure_agent_dir(os.path.join(base, self.agent_id))
                 # Ensure staging dir exists so Landlock can grant write access

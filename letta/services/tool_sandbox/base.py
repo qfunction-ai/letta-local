@@ -250,7 +250,7 @@ class AsyncToolSandboxBase(ABC):
                     # I60-2: nested staged paths create root-owned parents —
                     # use the shared helper for each component so every dir
                     # is symlink-checked and letta-owned.
-                    from letta.functions.function_sets.file_persistence import ensure_agent_dir
+                    from letta.helpers.agent_files import ensure_agent_dir
 
                     _comp = os.path.dirname(dst_path)
                     _accum = agent_files_dir

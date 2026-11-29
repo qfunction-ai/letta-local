@@ -19,7 +19,9 @@ class TestS4SSRF:
         def _default_gai(*a, **kw):
             return [(2, 1, 6, "", ("93.184.216.34", 443))]
 
-        ex = BuiltinToolExecutor.__new__(BuiltinToolExecutor)
+        from letta.services.tool_executor.builtin_tool_executor import LettaBuiltinToolExecutor
+
+        ex = LettaBuiltinToolExecutor.__new__(LettaBuiltinToolExecutor)
         with _patch("socket.getaddrinfo", getaddrinfo_return or _default_gai):
             return asyncio.run(ex.fetch_webpage(FakeAgentState(), url))
 
@@ -219,6 +221,7 @@ class TestI581SymlinkSafety:
         from pathlib import Path
 
         from letta.functions.function_sets.file_persistence import _agent_file_dir
+        from letta.helpers.agent_files import ensure_agent_dir
 
         with tempfile.TemporaryDirectory() as td:
             root_owned = Path(td) / "root_target"
@@ -265,6 +268,7 @@ class TestI592SymlinkBothPaths:
         # the env-var path must NOT short-circuit
         monkeypatch.delenv("LETTA_AGENT_FILES_DIR", raising=False)
         import letta.functions.function_sets.file_persistence as fp
+        import letta.helpers.agent_files as haf
 
         return fp
 
@@ -333,7 +337,7 @@ class TestI601EnsureAgentDir:
         from types import SimpleNamespace
         from unittest.mock import patch
 
-        import letta.functions.function_sets.file_persistence as fp
+        import letta.helpers.agent_files as haf
 
         (tmp_path / "agent_files").mkdir()  # the parent exists (startup.sh creates it)
         target = tmp_path / "agent_files" / "agent-new-1"
@@ -344,7 +348,7 @@ class TestI601EnsureAgentDir:
         monkeypatch.setattr("pwd.getpwnam", lambda name: fake_pw if name == "letta" else real_pwd.getpwnam(name))
         monkeypatch.setattr(os, "fchown", lambda fd, uid, gid: fchown_calls.append((uid, gid)))
 
-        fp.ensure_agent_dir(str(target))
+        haf.ensure_agent_dir(str(target))
 
         assert target.is_dir(), "the dir must be created"
         assert len(fchown_calls) == 1, f"exactly one fchown expected, got {fchown_calls}"
@@ -355,7 +359,7 @@ class TestI601EnsureAgentDir:
         import pwd as real_pwd
         from types import SimpleNamespace
 
-        import letta.functions.function_sets.file_persistence as fp
+        import letta.helpers.agent_files as haf
 
         target = tmp_path / "agent_files" / "agent-new-2"
         target.mkdir(parents=True)
@@ -364,7 +368,7 @@ class TestI601EnsureAgentDir:
         monkeypatch.setattr("pwd.getpwnam", lambda name: SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid()))
         monkeypatch.setattr(os, "fchown", lambda fd, uid, gid: fchown_calls.append((uid, gid)))
 
-        fp.ensure_agent_dir(str(target))
+        haf.ensure_agent_dir(str(target))
         assert not fchown_calls, "no fchown when the uid already matches"
 
 
@@ -376,7 +380,7 @@ class TestI602NestedPromotion:
         import pwd as real_pwd
         from types import SimpleNamespace
 
-        import letta.functions.function_sets.file_persistence as fp
+        import letta.helpers.agent_files as haf
         import letta.services.tool_sandbox.base as base_mod
 
         agent_files = tmp_path / "agent_files" / "agent-nest"
@@ -396,7 +400,7 @@ class TestI602NestedPromotion:
         # drive promote_staging_files' dir-creation logic via the helper
         # path directly (the full promotion needs a DB session; this
         # exercises the same component walk)
-        from letta.functions.function_sets.file_persistence import ensure_agent_dir
+        from letta.helpers.agent_files import ensure_agent_dir
 
         dst_parent = agent_files / "a" / "b"
         _accum = str(agent_files)
