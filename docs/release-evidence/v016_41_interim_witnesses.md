@@ -187,6 +187,34 @@ explicit operator step. The consumer notice must call this out.
 notice for .41 gains a "volume mount path changed" entry pointing at the
 startup banner's commands.
 
+**Wording correction (I46-3/I26-2):** "distinct mounts" above means: on
+an upgraded host the OLD volume is still mounted at /root/.letta and the
+NEW volume (or directory) is at /data/letta — two different mount
+points, so files under the old mount are not visible under the new one.
+The data is not deleted; it is simply not at the new path until the
+operator copies it. No auto-copy happens for the stated reason.
+
+**startup.sh comment fix (I26-2):** the comment at startup.sh:17 said
+"/root/.letta is SUPPORTED ONLY for pre-.41 volumes" — corrected to
+state plainly: a .40.1 volume mounted at /root/.letta is detected and
+served with a loud banner directing the operator to migrate to
+/data/letta; a FRESH (non-.40.1) /root/.letta is refused.
+
+**Rig witness (v49, git HEAD 990445356, clean tree):**
+- I25-2 volume checks PASS: notes.txt landed under
+  /data/letta/agent_files; nothing under /root/.letta/{agent_files,
+  memfs, tool_execution_dir}; /data/letta is a mountpoint;
+- the deferred persistence verdict PASS: notes.txt survived container
+  recreation AND served checks 5-27 afterwards;
+- smoke: 44 passed, 0 failed (rig_exit=0).
+
+**Consumer notice entry (added for .41):** "Volume mount path changed:
+the data directory is now /data/letta (set via LETTA_DIR). If you
+mounted a volume at /root/.letta for a pre-0.16.41 install, the server
+detects it and prints the migration commands at startup; copy your data
+to the new path with those commands (docker compose down; cp -a from
+the old volume to the new; re-up). Nothing is copied automatically."
+
 
 ## I12-6 CLOSED: rig check 27 full output (the evidence run)
 
