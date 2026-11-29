@@ -297,33 +297,15 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                 except Exception:
                     base = str(settings.letta_dir / "agent_files")
                 staging_dir = os.path.join(base, self.agent_id, ".staging")
-                # Ensure staging dir exists so Landlock can grant write access.
-                # I53-3: os.makedirs ALSO creates the PARENT (agent_files/<id>)
-                # when missing — as ROOT. That parent is check 28b's entry.
-                # Create both explicitly and chown the parent to letta
-                # (symlink-checked; the .staging leaf is chowned below).
-                os.makedirs(staging_dir, exist_ok=True)
-                _agent_dir_parent = os.path.dirname(staging_dir)
-                try:
-                    import pwd as _pwd_parent
-                    import stat as _stat
+                # I60-1: the shared helper creates the per-agent dir (leaf
+                # mkdir, symlink refusal, fd checks, chown) BEFORE .staging
+                # is made — the previous makedirs side-effect created the
+                # parent as root (28b's entry).
+                from letta.functions.function_sets.file_persistence import ensure_agent_dir
 
-                    _lst = os.lstat(_agent_dir_parent)
-                    if _stat.S_ISLNK(_lst.st_mode) or not _stat.S_ISDIR(_lst.st_mode):
-                        raise ValueError(f"agent_files/{self.agent_id} is a symlink or not a directory — refusing (I58-1)")
-                    _pw_parent = _pwd_parent.getpwnam("letta")
-                    if _lst.st_uid != _pw_parent.pw_uid:
-                        _fd = os.open(_agent_dir_parent, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
-                        try:
-                            os.fchown(_fd, _pw_parent.pw_uid, _pw_parent.pw_gid)
-                        finally:
-                            os.close(_fd)
-                except ValueError:
-                    raise
-                except (KeyError, PermissionError, OSError):
-                    logger.warning(
-                        f"agent_files/{self.agent_id}: could not enforce letta ownership (28b will report it)"
-                    )
+                ensure_agent_dir(os.path.join(base, self.agent_id))
+                # Ensure staging dir exists so Landlock can grant write access
+                os.makedirs(staging_dir, exist_ok=True)
                 # v0.16.41 (S-2/U-5): the sandbox uid writes here; the
                 # promotion (server-side, root) still reads it after the
                 # run. Chown failure = refusal (same rule as exec_dir).

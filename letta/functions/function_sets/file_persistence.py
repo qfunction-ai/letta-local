@@ -38,6 +38,43 @@ def _get_limits():
     return max_file, max_total
 
 
+
+
+def ensure_agent_dir(path) -> None:
+    """I60-1: the shared agent-dir creator/owner-enforcer.
+
+    1. mkdir the LEAF (not makedirs of parents) with EEXIST allowed;
+    2. lstat and refuse a symlink or non-directory;
+    3. open with O_NOFOLLOW|O_DIRECTORY;
+    4. fstat the fd — S_ISDIR and st_dev/st_ino must match the lstat;
+    5. uid from the fstat; fchown to letta when it differs.
+    Refusals raise ValueError."""
+    import os
+    import pwd as _pwd
+    import stat as _stat
+
+    try:
+        os.mkdir(path)  # leaf only; FileExistsError means it's already there
+    except FileExistsError:
+        pass
+    _lst = os.lstat(path)
+    if _stat.S_ISLNK(_lst.st_mode) or not _stat.S_ISDIR(_lst.st_mode):
+        raise ValueError(f"{path} is a symlink or not a directory — refusing (I58-1/I60-1)")
+    _fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
+    try:
+        _fst = os.fstat(_fd)
+        if not _stat.S_ISDIR(_fst.st_mode) or (_fst.st_dev, _fst.st_ino) != (_lst.st_dev, _lst.st_ino):
+            raise ValueError(f"{path} changed between lstat and open — refusing (I59-3)")
+        try:
+            _letta_uid = _pwd.getpwnam("letta").pw_uid
+        except KeyError:
+            return  # no letta user (dev host) — nothing to enforce
+        if _fst.st_uid != _letta_uid:
+            os.fchown(_fd, _letta_uid, _letta_uid)
+    finally:
+        os.close(_fd)
+
+
 def _agent_file_dir(agent_state) -> Path:
     """Return the per-agent file directory, creating it if needed."""
     # Inside sandboxed tool execution the sandbox sets LETTA_AGENT_FILES_DIR
@@ -64,45 +101,9 @@ def _agent_file_dir(agent_state) -> Path:
     except Exception:
         base = Path(str(settings.letta_dir / "agent_files"))
     agent_dir = base / agent_state.id
-    agent_dir.mkdir(parents=True, exist_ok=True)
-    # I53-3/I55 + I58-1: ensure the agent dir is letta-owned. The SERVER
-    # runs as root (startup.sh never drops privileges) — its mkdir is what
-    # creates root-owned agent dirs. Symlink-safety (I58-1): lstat first —
-    # if agent_files/<id> is a symlink (a letta-planted link to a
-    # root-owned dir would ride the chown), REFUSE rather than chown the
-    # target; then open with O_NOFOLLOW|O_DIRECTORY and fchown the fd
-    # (the I27-1 pattern).
-    import stat as _stat
-
-    # I58-1: the symlink check FIRST (it must fire even on hosts with no
-    # letta user — the ValueError is a refusal, not an environment miss).
-    _lst = os.lstat(agent_dir)
-    if _stat.S_ISLNK(_lst.st_mode) or not _stat.S_ISDIR(_lst.st_mode):
-        raise ValueError(
-            f"agent_files/{agent_state.id} is a symlink or not a directory — "
-            "refusing (I58-1: a symlink here would ride the chown)"
-        )
-    try:
-        import pwd as _pwd
-
-        _letta_uid = _pwd.getpwnam("letta").pw_uid
-        _fd = os.open(agent_dir, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
-        try:
-            # I59-3: fstat the OPENED fd — the lstat result can be stale
-            # (a dir swapped into place between lstat and open; O_NOFOLLOW
-            # only guards the final component). The fd's inode must match
-            # the lstat'd one, and the uid comes from the fstat.
-            _fst = os.fstat(_fd)
-            if not _stat.S_ISDIR(_fst.st_mode) or (_fst.st_dev, _fst.st_ino) != (_lst.st_dev, _lst.st_ino):
-                raise ValueError(
-                    f"agent_files/{agent_state.id} changed between lstat and open — refusing (I59-3)"
-                )
-            if _fst.st_uid != _letta_uid:
-                os.fchown(_fd, _letta_uid, _letta_uid)
-        finally:
-            os.close(_fd)
-    except (KeyError, PermissionError, OSError):
-        pass  # no letta user (dev) or no permission — check 28b reports it
+    # I60-1: the shared helper (leaf mkdir, symlink refusal, fd checks,
+    # chown) — single implementation for every creation path.
+    ensure_agent_dir(agent_dir)
     return agent_dir
 
 

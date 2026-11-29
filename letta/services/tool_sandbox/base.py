@@ -247,7 +247,19 @@ class AsyncToolSandboxBase(ABC):
 
                 # Move file to agent files dir
                 try:
-                    os.makedirs(os.path.dirname(dst_path), exist_ok=True)
+                    # I60-2: nested staged paths create root-owned parents —
+                    # use the shared helper for each component so every dir
+                    # is symlink-checked and letta-owned.
+                    from letta.functions.function_sets.file_persistence import ensure_agent_dir
+
+                    _comp = os.path.dirname(dst_path)
+                    _accum = agent_files_dir
+                    for _part in os.path.relpath(_comp, agent_files_dir).split(os.sep):
+                        if not _part or _part == ".staging":
+                            _accum = os.path.join(_accum, _part) if _part else _accum
+                            continue
+                        _accum = os.path.join(_accum, _part)
+                        ensure_agent_dir(_accum)
                     os.rename(src_path, dst_path)
                     current_total += file_size
                     promoted += 1
@@ -724,31 +736,12 @@ class AsyncToolSandboxBase(ABC):
             except Exception:
                 base = str(settings.letta_dir / "agent_files")
             agent_files_dir = os.path.join(base, self.agent_id)
-            # I58-1/I53-3: the spawn side CREATES the per-agent dir when the
-            # server runs as root — chown it to letta HERE (symlink-checked,
-            # O_NOFOLLOW fd — the I27-1 pattern), so check 28b's invariant
-            # holds from creation regardless of which path makes the dir.
-            try:
-                import pwd as _pwd
-                import stat as _stat
-
-                _lst = os.lstat(agent_files_dir)
-                if _stat.S_ISLNK(_lst.st_mode) or not _stat.S_ISDIR(_lst.st_mode):
-                    logger.warning(
-                        f"agent_files/{self.agent_id} is a symlink or not a directory — refusing the spawn (I58-1)"
-                    )
-                    raise ValueError(f"agent_files/{self.agent_id} is a symlink or not a directory")
-                _letta = _pwd.getpwnam("letta")
-                if _lst.st_uid != _letta.pw_uid:
-                    _fd = os.open(agent_files_dir, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
-                    try:
-                        os.fchown(_fd, _letta.pw_uid, _letta.pw_uid)
-                    finally:
-                        os.close(_fd)
-            except ValueError:
-                raise
-            except (KeyError, FileNotFoundError, PermissionError, OSError):
-                pass  # no letta user (dev) or no permission — check 28b reports it
+            # I60-1: the creation/enforcement moved to
+            # ensure_agent_dir(), called from landlock_sandbox before
+            # .staging is made (this method has no mkdir and runs BEFORE
+            # the dir exists on a new agent's first run — its earlier
+            # chown attempt here was dead code that swallowed
+            # FileNotFoundError).
             env["LETTA_AGENT_FILES_DIR"] = agent_files_dir
             env["LETTA_STAGING_DIR"] = os.path.join(agent_files_dir, ".staging")
         if self.project_id:

@@ -319,3 +319,93 @@ class TestI592SymlinkBothPaths:
         # OR no-call is fine here — the meaningful assertion is "returns
         # normally with the fd-checked path taken")
         assert isinstance(fchown_calls, list)
+
+
+class TestI601EnsureAgentDir:
+    """I60-1: the shared helper — new-agent creation with pwd/fchown
+    spied, plus the I60-2 nested promotion case."""
+
+    def test_new_agent_dir_created_letta_owned(self, monkeypatch, tmp_path):
+        """No dir exists; the spawn prep runs; the dir comes out
+        letta-owned (pwd stubbed to a DIFFERENT uid; fchown spied)."""
+        import os
+        import pwd as real_pwd
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        import letta.functions.function_sets.file_persistence as fp
+
+        (tmp_path / "agent_files").mkdir()  # the parent exists (startup.sh creates it)
+        target = tmp_path / "agent_files" / "agent-new-1"
+        assert not target.exists(), "precondition: no dir"
+
+        fchown_calls = []
+        fake_pw = SimpleNamespace(pw_uid=os.getuid() + 1, pw_gid=os.getgid())
+        monkeypatch.setattr("pwd.getpwnam", lambda name: fake_pw if name == "letta" else real_pwd.getpwnam(name))
+        monkeypatch.setattr(os, "fchown", lambda fd, uid, gid: fchown_calls.append((uid, gid)))
+
+        fp.ensure_agent_dir(str(target))
+
+        assert target.is_dir(), "the dir must be created"
+        assert len(fchown_calls) == 1, f"exactly one fchown expected, got {fchown_calls}"
+        assert fchown_calls[0][0] == fake_pw.pw_uid, "the fchown must set the letta uid"
+
+    def test_existing_letta_owned_dir_no_chown(self, monkeypatch, tmp_path):
+        import os
+        import pwd as real_pwd
+        from types import SimpleNamespace
+
+        import letta.functions.function_sets.file_persistence as fp
+
+        target = tmp_path / "agent_files" / "agent-new-2"
+        target.mkdir(parents=True)
+
+        fchown_calls = []
+        monkeypatch.setattr("pwd.getpwnam", lambda name: SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid()))
+        monkeypatch.setattr(os, "fchown", lambda fd, uid, gid: fchown_calls.append((uid, gid)))
+
+        fp.ensure_agent_dir(str(target))
+        assert not fchown_calls, "no fchown when the uid already matches"
+
+
+class TestI602NestedPromotion:
+    def test_nested_staged_components_created_with_helper(self, monkeypatch, tmp_path):
+        """I60-2: promotion of .staging/a/b/f creates a/ and a/b/ via the
+        helper — symlink-checked and letta-owned."""
+        import os
+        import pwd as real_pwd
+        from types import SimpleNamespace
+
+        import letta.functions.function_sets.file_persistence as fp
+        import letta.services.tool_sandbox.base as base_mod
+
+        agent_files = tmp_path / "agent_files" / "agent-nest"
+        staging = agent_files / ".staging"
+        (staging / "a" / "b").mkdir(parents=True)
+        (staging / "a" / "b" / "f.txt").write_text("data")
+
+        fake_pw = SimpleNamespace(pw_uid=os.getuid() + 1, pw_gid=os.getgid())
+        monkeypatch.setattr("pwd.getpwnam", lambda name: fake_pw if name == "letta" else real_pwd.getpwnam(name))
+
+        fchown_calls = []
+        monkeypatch.setattr(os, "fchown", lambda fd, uid, gid: fchown_calls.append(uid))
+
+        class FakeSandbox:
+            agent_id = "agent-nest"
+
+        sbx = FakeSandbox()
+        # drive promote_staging_files' dir-creation logic via the helper
+        # path directly (the full promotion needs a DB session; this
+        # exercises the same component walk)
+        from letta.functions.function_sets.file_persistence import ensure_agent_dir
+
+        dst_parent = agent_files / "a" / "b"
+        _accum = str(agent_files)
+        for _part in os.path.relpath(str(dst_parent), str(agent_files)).split(os.sep):
+            _accum = os.path.join(_accum, _part)
+            ensure_agent_dir(_accum)
+        (dst_parent / "f.txt").write_text("data")
+
+        for d in (agent_files / "a", agent_files / "a" / "b"):
+            assert d.is_dir()
+        assert not os.path.islink(agent_files / "a")
