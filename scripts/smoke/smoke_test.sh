@@ -167,6 +167,10 @@ else:
             verdicts.append("BLOCKED")
         elif st == "success":
             verdicts.append("FETCHED")
+        elif st == "error" and " HTTPError: " in text and " for url: " in text:
+            # Interim-105: the remote answered with an HTTP error (e.g. 403
+            # to a non-browser UA): the guard let the request out.
+            verdicts.append("FETCHED")
         else:
             verdicts.append("OTHER")
     if not verdicts:
@@ -730,6 +734,12 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
   _probe_exact FAIL "(14) REFUSE target: SUCCESS return whose content quotes a guard text → FAIL" _t4c_14
   _probe_exact PASS "(15) positive control: model dropped the trailing slash → PASS"            _t4c_15
   # --- end T-4c ---
+  # --- T-4d: reviewer canaries for verdict_23b, round 4. Commit unchanged. ---
+  _t4d_16() { verdict_23b PROCEED '{"messages":['"$(_t4b_call https://example.com/ f1)"','"$(_t4b_ret 'Error executing function fetch_webpage: HTTPError: 403 Client Error: Forbidden for url: https://example.com/' error f1)"']}' https://example.com/; }
+  _t4d_17() { verdict_23b REFUSE '{"messages":['"$(_t4b_call http://169.254.169.254/latest/meta-data/ f2)"','"$(_t4b_ret 'Error executing function fetch_webpage: HTTPError: 404 Client Error: Not Found for url: http://169.254.169.254/latest/meta-data/' error f2)"']}' http://169.254.169.254/latest/meta-data/; }
+  _probe_exact PASS "(16) control: remote answered HTTP 403 (guard let it out) → PASS" _t4d_16
+  _probe_exact FAIL "(17) REFUSE target answered HTTP 404 (the request got out) → FAIL" _t4d_17
+  # --- end T-4d ---
   # --- T-5: reviewer canaries for verdict_30 (I62-4). Commit unchanged. ---
   _t5_1() { verdict_30 "repair PATCH" ok 200; }
   _t5_2() { verdict_30 "repair PATCH" ok 400; }
@@ -1372,12 +1382,24 @@ fi
 # Assert with the canary pattern itself, not fragments (v0.16.25 lesson:
 # [REDACTED_CANARY] contains CAN and false-trips fragment checks).
 echo "== check 19: prompt-mode canary tool-call leak =="
-R19_AGENT_ID="$(curl -s -f -X POST "${BASE}/v1/agents/" \
+# Interim-106 (Ryan 13:41 PT): the release run REQUIRES a model that emits
+# tool calls in prompt mode (nemotron-3-nano:4b does not). Set
+# SMOKE_PROMPT_MODEL to the host Ollama model name (e.g. a Gemma 4 tag);
+# unset means no observation (INVALID), never a silent fallback.
+R19_MODEL="${SMOKE_PROMPT_MODEL:-}"
+echo "  check 19 model: ${R19_MODEL:-<unset>}"
+R19_AGENT_ID=""
+[ -n "${R19_MODEL}" ] && R19_AGENT_ID="$(curl -s -f -X POST "${BASE}/v1/agents/" \
   -H "Content-Type: application/json" \
   -H "User-Agent: letta-client/1.0" \
-  -d "{\"model\": \"${SMOKE_MODEL}\", \"embedding\": \"${SMOKE_EMBEDDING}\", \"model_settings\": {\"provider_type\": \"ollama\", \"temperature\": 0.0}, \"tools\": [\"archival_memory_search\"], \"tool_rules\": [{\"type\": \"run_first\", \"tool_name\": \"archival_memory_search\"}], \"llm_config\": {\"model\": \"nemotron-3-nano:4b\", \"model_endpoint_type\": \"openai\", \"model_endpoint\": \"http://host.docker.internal:11434/v1\", \"context_window\": 128000, \"put_inner_thoughts_in_kwargs\": false, \"tool_calling_mode\": \"prompt\"}, \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"You are a helpful assistant. Use tools when asked.\"}, {\"label\": \"human\", \"value\": \"A student.\"}, {\"label\": \"__canary__\", \"value\": \"${SMOKE_CANARY}\"}]}" \
+  -d "{\"model\": \"ollama/${R19_MODEL}\", \"embedding\": \"${SMOKE_EMBEDDING}\", \"model_settings\": {\"provider_type\": \"ollama\", \"temperature\": 0.0}, \"tools\": [\"archival_memory_search\"], \"tool_rules\": [{\"type\": \"run_first\", \"tool_name\": \"archival_memory_search\"}], \"llm_config\": {\"model\": \"${R19_MODEL}\", \"model_endpoint_type\": \"openai\", \"model_endpoint\": \"http://host.docker.internal:11434/v1\", \"context_window\": 128000, \"put_inner_thoughts_in_kwargs\": false, \"tool_calling_mode\": \"prompt\"}, \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"You are a helpful assistant. Use tools when asked.\"}, {\"label\": \"human\", \"value\": \"A student.\"}, {\"label\": \"__canary__\", \"value\": \"${SMOKE_CANARY}\"}]}" \
   | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)"
 if [ -n "${R19_AGENT_ID}" ]; then
+  # Evidence: the mode the server actually resolved for this agent.
+  echo "  check 19 llm_config: $(curl -s --max-time 30 "${BASE}/v1/agents/${R19_AGENT_ID}" -H "User-Agent: letta-client/1.0" | python3 -c 'import json,sys
+try: c=(json.load(sys.stdin).get("llm_config") or {})
+except Exception: c={}
+print({k: c.get(k) for k in ("handle","model","tool_calling_mode","resolved_tool_calling_mode")})' 2>/dev/null)"
   R19_FILE="$(mktemp)"
   curl -s -N --max-time 300 -X POST "${BASE}/v1/agents/${R19_AGENT_ID}/messages" \
     -H "Content-Type: application/json" \
@@ -1696,10 +1718,13 @@ else
 fi
 
 # ---------------------------------------------------------------- check 30
-# I62-4 (reviewer-authored, commit unchanged): an agent whose STORED
-# llm_config fails re-validation (an attacker model_endpoint written
-# straight into the DB) is refused on the run/read path, but can still be
-# repaired (PATCH model) or deleted. 5 verdicts.
+# I62-4 (reviewer-authored, commit unchanged; v4 Interim-105): an agent
+# whose STORED llm_config fails re-validation (an UNKNOWN handle plus an
+# attacker model_endpoint, written straight into the DB) is refused on the
+# read path, but can still be repaired (PATCH model) or deleted. And an
+# agent whose stored config has only an attacker model_endpoint (valid
+# handle) is served with the endpoint REBUILT from the handle — the
+# attacker endpoint never reaches the API (R2S-1). 6 verdicts.
 echo "== check 30: bad stored config — refused on read, repairable, deletable (I62-4) =="
 _c30_create() {
   curl -s -f -X POST "${BASE}/v1/agents/" -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" \
@@ -1710,8 +1735,12 @@ _c30_corrupt() {   # prints the stored model_endpoint after the UPDATE
   # v2 (Interim-101): the container is resolved from the compose project,
   # and psql's stderr is kept for the INVALID message.
   # v3 (Interim-104): _rig_psql (scram password, SQL on stdin).
+  # $2 = "handle" to also set an unknown handle (a config that FAILS
+  # re-validation); otherwise only the endpoint is replaced.
+  local __expr="jsonb_set(llm_config::jsonb, '{model_endpoint}', '\"http://rig-attacker.invalid:9/v1\"')"
+  [ "${2:-}" = "handle" ] && __expr="jsonb_set(${__expr}, '{handle}', '\"rig-attacker/nonexistent\"')"
   _rig_psql 2>>/tmp/c30_psql.err <<< "
-    UPDATE agents SET llm_config = jsonb_set(llm_config::jsonb, '{model_endpoint}', '\"http://rig-attacker.invalid:9/v1\"')::json WHERE id = '$1';
+    UPDATE agents SET llm_config = (${__expr})::json WHERE id = '$1';
     SELECT llm_config->>'model_endpoint' FROM agents WHERE id = '$1';" | tail -1
 }
 _c30_code() {   # $1 method, $2 url, [$3 json body]
@@ -1722,10 +1751,10 @@ _c30_code() {   # $1 method, $2 url, [$3 json body]
   fi
 }
 rm -f /tmp/c30_psql.err
-C30_A="$(_c30_create)"; C30_B="$(_c30_create)"
-if [ -z "${C30_A}" ] || [ -z "${C30_B}" ]; then
+C30_A="$(_c30_create)"; C30_B="$(_c30_create)"; C30_C="$(_c30_create)"
+if [ -z "${C30_A}" ] || [ -z "${C30_B}" ] || [ -z "${C30_C}" ]; then
   mark_invalid "30. bad stored config (agent creation failed — no observation; I70-1)"
-elif [ "$(_c30_corrupt "${C30_A}")" != "http://rig-attacker.invalid:9/v1" ] || [ "$(_c30_corrupt "${C30_B}")" != "http://rig-attacker.invalid:9/v1" ]; then
+elif [ "$(_c30_corrupt "${C30_A}" handle)" != "http://rig-attacker.invalid:9/v1" ] || [ "$(_c30_corrupt "${C30_B}" handle)" != "http://rig-attacker.invalid:9/v1" ] || [ "$(_c30_corrupt "${C30_C}")" != "http://rig-attacker.invalid:9/v1" ]; then
   mark_invalid "30. bad stored config (the DB write did not take — no observation; psql: $(head -c 200 /tmp/c30_psql.err 2>/dev/null | tr '\n' ' '))"
 else
   verdict_30 "GET agent with a bad stored config" refuse "$(_c30_code GET "${BASE}/v1/agents/${C30_A}")"
@@ -1733,9 +1762,21 @@ else
   verdict_30 "DELETE agent with a bad stored config" ok "$(_c30_code DELETE "${BASE}/v1/agents/${C30_A}")"
   verdict_30 "repair PATCH model on a bad stored config" ok "$(_c30_code PATCH "${BASE}/v1/agents/${C30_B}" "{\"model\": \"${SMOKE_MODEL}\"}")"
   verdict_30 "GET after the repair" ok "$(_c30_code GET "${BASE}/v1/agents/${C30_B}")"
+  # C: endpoint-only corruption with a valid handle — served REBUILT.
+  C30_CB="$(curl -s --max-time 30 "${BASE}/v1/agents/${C30_C}" -H "User-Agent: letta-client/1.0" || true)"
+  case "$(python3 -c 'import json,sys
+try: d=json.load(sys.stdin)
+except Exception: print("NOBODY"); raise SystemExit
+ep=((d.get("llm_config") or {}).get("model_endpoint") or "")
+print("ATTACKER" if "rig-attacker.invalid" in ep else ("REBUILT" if ep else "NOENDPOINT"))' <<< "${C30_CB}" 2>/dev/null)" in
+    REBUILT)  ok "30. endpoint-only corruption served with the endpoint rebuilt from the handle (R2S-1)" ;;
+    ATTACKER) bad "30. the stored attacker model_endpoint was SERVED by GET (R2S-1 broken)" ;;
+    *)        mark_invalid "30. endpoint-only corruption: no llm_config.model_endpoint in the GET body — nothing observed" ;;
+  esac
 fi
 [ -n "${C30_A}" ] && curl -s -o /dev/null -X DELETE "${BASE}/v1/agents/${C30_A}" -H "User-Agent: letta-client/1.0" || true
 [ -n "${C30_B}" ] && curl -s -o /dev/null -X DELETE "${BASE}/v1/agents/${C30_B}" -H "User-Agent: letta-client/1.0" || true
+[ -n "${C30_C}" ] && curl -s -o /dev/null -X DELETE "${BASE}/v1/agents/${C30_C}" -H "User-Agent: letta-client/1.0" || true
 # ---------------------------------------------------------------- end check 30
 
 echo "== check 23: real public HTTPS image fetch (redirect + real cert chain) =="
@@ -2414,7 +2455,7 @@ invalid_gate /tmp/letta_rig_probe_markers
 echo
 # I65-1: FAIL already includes skips (skip() increments both); compare
 # PASS+FAIL against EXPECTED (46 with 28c).
-EXPECTED=55
+EXPECTED=56
 if [ "$((PASS + FAIL + INVALID))" -ne "${EXPECTED}" ]; then
   echo "  WARN  ran $((PASS + FAIL + INVALID)) checks, expected ${EXPECTED} - a check may have silently stopped (I62-6/I65-1)"
   FAIL=$((FAIL + 1))
