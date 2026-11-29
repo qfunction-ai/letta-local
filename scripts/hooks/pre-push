@@ -5,7 +5,10 @@ set -euo pipefail
 # The pushed range arrives on stdin: "<old-sha> <new-sha> <ref>".
 # Fall back to origin/<branch>, then to an empty list (the rig checks
 # still run).
-read -r _old _new _ref || true   # the pushed range arrives on stdin
+# stdin: "<local-ref> <local-sha> <remote-ref> <remote-sha>"
+read -r _lref _lsha _rref _rsha || true
+_old="${_rsha}"   # the remote's current tip = the baseline
+_new="${_lsha}"   # what we're pushing
 if [ -n "${_old:-}" ] && [ -n "${_new:-}" ]; then
   RANGE="${_old} ${_new}"
 else
@@ -19,15 +22,19 @@ fi
 PY="${PYTHON:-python3}"
 RIG="scripts/smoke/smoke_test.sh"
 [ -f "$RIG" ] || RIG=""
-if [ -z "$changed" ] && [ -z "$RIG" ]; then
-  exit 0
+if [ -n "$changed" ]; then
+  echo "pre-push ruff check on:"
+  echo "$changed"
+else
+  echo "pre-push: no .py changes — ruff skipped (the rig checks still run)"
 fi
-echo "pre-push ruff check on:"
-echo "$changed"
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 if [ -x ".venv/bin/python" ]; then PY=".venv/bin/python"; fi   # ${PYTHON:-python3} stands
-RUFF_OUT=$("$PY" -m ruff check --isolated --select F821,F841 $changed 2>&1) && _ruff_rc=0 || _ruff_rc=$?
+RUFF_OUT=""
+if [ -n "$changed" ]; then
+  RUFF_OUT=$("$PY" -m ruff check --isolated --select F821,F841 $changed 2>&1) && _ruff_rc=0 || _ruff_rc=$?
+fi
 _new_count=$(echo "$RUFF_OUT" | grep -c "^F8" || true)
 # the origin baseline: same files at the origin tip
 _base_count=0
