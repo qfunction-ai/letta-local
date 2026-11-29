@@ -239,6 +239,19 @@ the per-agent staging dir — it does NOT include agent_files/ itself,
 so a sandboxed tool cannot create or swap entries at the parent level.
 Claim mismatch #19 (minor) closed.
 
+**I69-3 — the DB-continuity upgrade witness (executed 2026-11-29):**
+
+Step 1 (.40.1, volume at /root/.letta): PG initialized at
+/var/lib/postgresql/data INSIDE the container (not the volume).
+Step 2 (stop; remount the volume at /data/letta on .41): PG re-inits a
+FRESH cluster in the container's /var/lib/postgresql/data — new DB, new
+agent IDs. The FILE data (agent_files/notes.txt) survives on the
+volume and is served.
+**Conclusion:** database continuity requires the operator to ALSO
+mount a Postgres-data volume (or accept fresh-DB). This is now stated
+in the consumer notice entry. The upgrade witness verifies FILE data
+continuity only.
+
 **I55-6 — where the Postgres data lives (answered):** inside the
 container, Postgres's PGDATA is `/var/lib/postgresql/data` (the
 Debian default; startup.sh:186 reads `PGDATA_DIR="${PGDATA:-
