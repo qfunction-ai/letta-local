@@ -1345,7 +1345,26 @@ class AgentManager:
                 agent_encrypted = await agent.to_pydantic_async(include_relationships=include_relationships, include=include, decrypt=False)
 
             # Decrypt secrets outside session
-            return (await decrypt_agent_secrets([agent_encrypted]))[0]
+            agent_state = (await decrypt_agent_secrets([agent_encrypted]))[0]
+
+            # I39-2 item 1: re-validate the STORED llm_config against the
+            # provider row on every load. A config written before .41 (or
+            # through any path that skipped the rebuild) gets its routing
+            # fields rebuilt from the handle — a stale/attacker-set
+            # model_endpoint can never receive a server-held key.
+            if agent_state.llm_config and agent_state.llm_config.handle:
+                try:
+                    from letta.services.provider_manager import ProviderManager
+
+                    agent_state.llm_config = await ProviderManager().validate_llm_config_routing(
+                        agent_state.llm_config, actor
+                    )
+                except Exception:
+                    logger.warning(
+                        f"Agent {agent_id}: stored llm_config re-validation failed; serving the stored config unchanged"
+                    )
+
+            return agent_state
         except NoResultFound:
             # Re-raise NoResultFound without logging to preserve 404 handling
             raise
