@@ -574,28 +574,34 @@ class LettaFileToolExecutor(ToolExecutor):
         file_real = os.path.realpath(file_path)
         if file_real != base_real and not file_real.startswith(base_real + os.sep):
             return None
-        _lst = os.lstat(file_path)
+        try:
+            _lst = os.lstat(file_path)
+        except OSError:
+            return None
         import stat as _stat
 
         if not _stat.S_ISREG(_lst.st_mode):
             return None
 
         try:
-            # I71-3: fstat the OPENED fd — S_ISREG plus the st_dev/st_ino
-            # identity match against the pre-open lstat. A symlink swapped
-            # in between lstat and open is refused (its inode differs).
-            with open(file_path, "r", encoding="utf-8", errors="replace") as f:
+            # I71-3/I78-1: fstat the OPENED fd — S_ISREG plus the
+            # st_dev/st_ino identity match against the pre-open lstat.
+            # I78-1: read ONCE from this verified fd — no second open.
+            with open(file_path, "rb") as f:
                 _fst = os.fstat(f.fileno())
                 if not _stat.S_ISREG(_fst.st_mode):
                     return None
                 if (_fst.st_dev, _fst.st_ino) != (_lst.st_dev, _lst.st_ino):
                     return None
-                lines = f.readlines()
+                _raw = f.read()
         except OSError:
             return None
 
+        # I78-1: decode from the verified bytes (no second open)
+        text = _raw.decode("utf-8", errors="replace")
+
         # Strip trailing newlines (matching LineChunker behavior)
-        lines = [line.rstrip("\n") for line in lines]
+        lines = [line.rstrip("\n") for line in text.splitlines(keepends=True)]
 
         total_lines = len(lines)
         line_offset = 0
@@ -696,9 +702,16 @@ class LettaFileToolExecutor(ToolExecutor):
                     continue
 
                 # Read file and search
+                # I78-1: read ONCE from the verified fd — no second open
+                # (a swap between the identity-checked open and a second
+                # open would return the outside file's lines).
                 try:
-                    with open(fpath, "r", encoding="utf-8", errors="replace") as f:
-                        lines = f.readlines()
+                    with open(fpath, "rb") as f:
+                        _fst2 = os.fstat(f.fileno())
+                        if (_fst2.st_dev, _fst2.st_ino) != (_lst.st_dev, _lst.st_ino):
+                            continue
+                        _raw = f.read()
+                    lines = _raw.decode("utf-8", errors="replace").splitlines(keepends=True)
                 except OSError:
                     continue
 
