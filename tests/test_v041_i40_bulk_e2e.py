@@ -106,18 +106,14 @@ class TestBulkUpsertEndToEnd:
 
     def test_executes_on_outer_session(self, monkeypatch=None):
         """I38-5 regression: the upsert must run on the session the method
-        received, not a guard-opened session that's already closed."""
+        received, not a guard-opened session that's already closed.
+        I46-2: the hijack-check SELECT moved to the import path, so the
+        bulk method now only executes the upsert on the outer session."""
         outer, registry = self._run_with_registry(override=True)
         assert len(outer.executed) >= 1, "execute() must hit the OUTER session"
-        # the ON CONFLICT INSERT must be on the OUTER session
         inserts_outer = [e for e in outer.executed if "INSERT INTO" in str(e.compile())]
         assert inserts_outer, "the INSERT must be on the outer session"
-        # the guard's separate session must only have the SELECT
-        inserts_guard = [e for e in registry.guard.executed if "INSERT INTO" in str(e.compile())]
-        assert not inserts_guard, "the INSERT must NOT be on the guard session"
-        assert any("SELECT" in str(e.compile()) for e in registry.guard.executed), (
-            "the guard session should hold the hijack-check SELECT"
-        )
+        assert "ON CONFLICT" in str(inserts_outer[0].compile()), "must be an upsert"
 
     def _run_with_registry(self, override, tool_types=(ToolType.EXTERNAL_MCP,)):
         import asyncio
