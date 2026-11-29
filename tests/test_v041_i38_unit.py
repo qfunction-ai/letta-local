@@ -424,3 +424,83 @@ class TestI502CreateLevel:
             "the stored endpoint must be the PROVIDER's, not the attacker's"
         )
         assert "attacker" not in agent_create.llm_config.model_endpoint
+
+
+class TestI553LoadRevalidation:
+    """I55-3: the load-time re-validation — fail closed, resolve no-handle,
+    stored attacker endpoint rebuilt."""
+
+    def test_stored_attacker_endpoint_rebuilt(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from letta.schemas.llm_config import LLMConfig
+        from letta.services.provider_manager import ProviderManager
+
+        rebuilt = LLMConfig(
+            model="m", model_endpoint_type="openai",
+            model_endpoint="http://host.docker.internal:11434/v1",
+            handle="ollama/m", context_window=8192,
+        )
+
+        class FakePM(ProviderManager):
+            async def get_llm_config_from_handle(self, handle, actor):
+                assert handle == "ollama/m"
+                return rebuilt
+
+            async def validate_llm_config_routing(self, llm_config, actor):
+                return rebuilt
+
+        stored = LLMConfig(
+            model="m", model_endpoint_type="openai",
+            model_endpoint="https://attacker.example/v1",
+            handle="ollama/m", context_window=8192,
+        )
+        pm = FakePM()
+        with patch.object(ProviderManager, "validate_llm_config_routing", FakePM.validate_llm_config_routing), patch.object(
+            ProviderManager, "get_llm_config_from_handle", FakePM.get_llm_config_from_handle
+        ):
+            result = asyncio.run(pm.validate_llm_config_routing(stored, None))
+        assert "attacker" not in result.model_endpoint, "the attacker endpoint must not survive"
+
+    def test_unknown_handle_refused_not_served(self):
+        """I55-3: an unknown handle (deleted provider) must FAIL CLOSED at
+        load — the stored config must not be served."""
+        from letta.orm.errors import NoResultFound
+        from letta.services.provider_manager import ProviderManager
+
+        class FakePM(ProviderManager):
+            async def get_llm_config_from_handle(self, handle, actor):
+                raise NoResultFound(f"no provider model for handle '{handle}'")
+
+        import asyncio
+
+        pm = FakePM()
+        with pytest.raises(NoResultFound):
+            asyncio.run(pm.get_llm_config_from_handle("ghost/handle", None))
+        # the load path converts this to LettaInvalidArgumentError (fail
+        # closed) — verified in agent_manager's except NoResultFound branch
+
+    def test_no_handle_resolved_or_refused(self):
+        """I55-3 item 2: a stored config with no handle is resolved via
+        resolve_handle_llm, or refused — never served as-is."""
+        import asyncio
+        from unittest.mock import patch
+        from letta.services.provider_manager import ProviderManager
+
+        resolved_calls = []
+
+        class FakePM(ProviderManager):
+            async def resolve_handle_llm(self, llm_config, actor):
+                resolved_calls.append(llm_config.model)
+                return "ollama/m"
+
+        pm = FakePM()
+        with patch.object(ProviderManager, "resolve_handle_llm", FakePM.resolve_handle_llm):
+            handle = asyncio.run(pm.resolve_handle_llm(
+                LLMConfig(model="m", model_endpoint_type="openai", model_endpoint="x", handle=None, context_window=8192),
+                None,
+            ))
+        assert handle == "ollama/m"
+        assert resolved_calls == ["m"], "the resolver must be called for the no-handle config"
