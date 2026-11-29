@@ -396,6 +396,7 @@ class LettaBuiltinToolExecutor(ToolExecutor):
                 # the Host header preserving the hostname (SNI/TLS
                 # certificate validation still matches the hostname).
                 # allow_redirects=False: redirects are re-validated below.
+                import ipaddress
                 import socket as _socket
 
                 _resolved = {
