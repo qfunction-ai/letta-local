@@ -1467,6 +1467,7 @@ case "${R20_GATE}" in
 esac
 
 R20_TOOL_ID=""
+R20_DBSET_ROWS="0"
 if [ -n "${R20_SC_ID}" ]; then
   # 20a (R-1 API): a sandbox env var whose value equals the server password
   # must be rejected with 400. Pre-.38: the write succeeds (open).
