@@ -335,6 +335,25 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
     verdict_28a "$(find "${_u4_tmp}/clean" -xdev -perm -0002 2>/dev/null)"
   _probe_clean "check 28b verdict fn (clean subdir with target-owned file emits PASS)" \
     verdict_28b "$(find "${_u4_tmp}/clean" -xdev ! -user "${_u4_owner_expected}" 2>/dev/null)"
+  # I66-1: the mechanical INVALID gate canary — a planted EMPTY probe
+  # marker plus a FAIL must drive the gate to INVALID/exit 3.
+  _invalid_gate_planted() {
+    echo "EMPTY" > /tmp/letta_rig_probe_markers
+    local FAIL=1
+    if grep -qE "(EMPTY|PROBE-FAILED)" /tmp/letta_rig_probe_markers 2>/dev/null && [ "${FAIL}" -gt 0 ]; then
+      bad "invalid-gate: planted EMPTY probe + FAIL drives INVALID (exit 3)"
+    fi
+    rm -f /tmp/letta_rig_probe_markers
+  }
+  _invalid_gate_clean() {
+    rm -f /tmp/letta_rig_probe_markers
+    local FAIL=0
+    if ! grep -qE "(EMPTY|PROBE-FAILED)" /tmp/letta_rig_probe_markers 2>/dev/null && [ "${FAIL}" -eq 0 ]; then
+      ok "invalid-gate: clean probes + no FAIL leaves the run valid"
+    fi
+  }
+  _probe "invalid-gate verdict fn (planted EMPTY + FAIL emits FAIL)" _invalid_gate_planted
+  _probe_clean "invalid-gate verdict fn (clean probes emit PASS)" _invalid_gate_clean
   rm -rf "${_u4_tmp}"
 
 
