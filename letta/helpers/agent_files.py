@@ -39,6 +39,16 @@ def ensure_agent_dir(path) -> None:
         except KeyError:
             return  # no letta user (dev host) — nothing to enforce
         if _fst.st_uid != _letta.pw_uid:
-            os.fchown(_fd, _letta.pw_uid, _letta.pw_gid)
+            try:
+                os.fchown(_fd, _letta.pw_uid, _letta.pw_gid)
+            except OSError as exc:
+                # I62-1: warn-and-continue (the docstring's stated
+                # semantics — now actually implemented). 28b reports any
+                # entry left non-letta-owned.
+                import logging
+
+                logging.getLogger("Letta.security").warning(
+                    f"ensure_agent_dir: fchown failed for {path} ({exc}) — 28b will report it"
+                )
     finally:
         os.close(_fd)

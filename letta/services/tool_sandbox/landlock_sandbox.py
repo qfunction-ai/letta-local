@@ -303,6 +303,7 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                 # parent as root (28b's entry).
                 from letta.helpers.agent_files import ensure_agent_dir
 
+                os.makedirs(base, exist_ok=True)  # I62-2: the base must exist
                 ensure_agent_dir(os.path.join(base, self.agent_id))
                 # Ensure staging dir exists so Landlock can grant write access
                 os.makedirs(staging_dir, exist_ok=True)

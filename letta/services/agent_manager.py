@@ -1325,7 +1325,6 @@ class AgentManager:
         actor: PydanticUser,
         include_relationships: Optional[List[str]] = None,
         include: List[str] = [],
-        validate_routing: bool = True,
     ) -> PydanticAgentState:
         """Fetch an agent by its ID."""
 
@@ -1353,10 +1352,11 @@ class AgentManager:
             # CLOSED. A stored attacker model_endpoint must never be
             # served, and a config with no handle is resolved (the pre-.41
             # case) or refused.
-            # I57-2: management routes (PATCH/DELETE) pass
-            # validate_routing=False so an agent whose stored config fails
-            # can still be repaired (PATCH to a valid handle) or deleted.
-            if agent_state.llm_config and validate_routing:
+            # I57-2/I62-4: management routes (PATCH/DELETE) load the ORM
+            # row directly and never hit this loader, so an agent whose
+            # stored config fails can still be repaired (PATCH to a valid
+            # handle) or deleted. This validation runs on the RUN path.
+            if agent_state.llm_config:
                 from letta.services.provider_manager import ProviderManager
 
                 _pm = ProviderManager()

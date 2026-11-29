@@ -263,6 +263,12 @@ class AsyncToolSandboxBase(ABC):
                     os.rename(src_path, dst_path)
                     current_total += file_size
                     promoted += 1
+                except ValueError as e:
+                    # I62-3: a symlink/identity refusal is PER-FILE —
+                    # reject it and continue, not a whole-tool failure.
+                    logger.warning(f"Staging file rejected (SSRF/ownership refusal): {rel_path}: {e}")
+                    rejected += 1
+                    continue
                 except OSError as e:
                     logger.warning(f"Failed to promote staging file {rel_path}: {e}")
                     rejected += 1
