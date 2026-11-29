@@ -296,7 +296,7 @@ echo "== LettaLocal smoke test ==
    LLM host snapshot (start): $(pgrep -fl "llama-server" 2>/dev/null | head -3; [ -z "$(pgrep -f llama-server 2>/dev/null)" ] && echo "no llama-server processes"; true)
    ollama ps (start): $(curl -s --max-time 3 http://localhost:11434/api/ps 2>/dev/null | head -c 300 || echo unavailable)
    git status: $(git status --porcelain 2>/dev/null | head -3; [ -z "$(git status --porcelain 2>/dev/null)" ] && echo clean; true)
-   LLM processes (start): $(pgrep -f "llama-server" 2>/dev/null | wc -l | tr -d ' ') llama-server process(es) — informational only (ollama spawns these for the rig's own model)
+   LLM processes (start): $(pgrep -f "llama-server" 2>/dev/null | wc -l | tr -d ' ') llama-server process(es) — informational only (ollama spawns these for the rig's own model)"
 export SMOKE_IMAGE="${SMOKE_IMAGE:-letta-local:smoke}"
 export SMOKE_PORT="${SMOKE_PORT:-8283}"
 echo "   image: ${SMOKE_IMAGE}"
