@@ -16,29 +16,34 @@ logger = get_logger(__name__)
 
 
 def _make_pinned_adapter(pinned_ip, orig_host, scheme, http_adapter_cls):
-    """I66-3: module-level factory for the per-request pinning adapter.
+    """I66-3/I67-2: module-level factory for the per-request pinning adapter.
 
-    The HTTPS pool dials pinned_ip but keeps orig_host for SNI +
-    certificate hostname checking; the HTTP pool just dials the IP.
-    Both overrides use the requests-2.32-compatible signatures
-    (I58-2/I59-1)."""
+    The HTTPS pool dials pinned_ip (via _dns_host) but keeps orig_host for
+    SNI + certificate hostname checking (server_hostname). The HTTP pool
+    dials pinned_ip too. Per-request — no global state."""
     from requests.adapters import HTTPAdapter
     from urllib3.connection import HTTPSConnection, HTTPConnection
 
     class _HTTPSConn(HTTPSConnection):
-        _pinned = pinned_ip
-        _orig_host = orig_host
+        _pinned_ip_addr = pinned_ip
+        _orig_hostname = orig_host
 
         def _new_conn(self2):
-            self2._dns_host = self2._pinned
-            self2.server_hostname = self2._orig_host
-            return HTTPSConnection._new_conn(self2)
+            # dial the pinned IP; urllib3 uses _dns_host for the socket
+            self2._dns_host = self2._pinned_ip_addr
+            conn = HTTPSConnection._new_conn(self2)
+            # SNI + cert checking: urllib3 sets server_hostname from
+            # _dns_host when connecting; override to the ORIGINAL hostname
+            # so the certificate is checked against the name, not the IP.
+            if hasattr(conn, "server_hostname") and conn.server_hostname is not None:
+                conn.server_hostname = self2._orig_hostname
+            return conn
 
     class _HTTPConn(HTTPConnection):
-        _pinned = pinned_ip
+        _pinned_ip_addr = pinned_ip
 
         def _new_conn(self2):
-            self2._dns_host = self2._pinned
+            self2._dns_host = self2._pinned_ip_addr
             return HTTPConnection._new_conn(self2)
 
     cls = _HTTPSConn if scheme == "https" else _HTTPConn

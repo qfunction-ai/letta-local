@@ -636,3 +636,51 @@ class TestR4ReadNeverCreates:
         assert not (tmp_path / "agent_files" / "agent-r4").exists(), (
             "the read must NOT have created the per-agent dir"
         )
+
+
+class TestI672TLSCtxCalled:
+    def test_get_connection_with_tls_context_actually_called(self, monkeypatch):
+        """I67-2: CALL the TLS override (not just inspect it). Build an
+        https adapter, prepare a request, call
+        get_connection_with_tls_context(request, True) — it only builds a
+        pool, no network call. Assert the pool's ConnectionCls dials the
+        pinned IP and keeps the hostname."""
+        import urllib3.connection
+
+        from letta.services.tool_executor.builtin_tool_executor import _make_pinned_adapter
+        from requests.adapters import HTTPAdapter
+
+        adapter = _make_pinned_adapter("93.184.216.34", "public.example", "https", HTTPAdapter)
+
+        import requests
+
+        req = requests.Request("GET", "https://public.example/x").prepare()
+
+        pool = adapter.get_connection_with_tls_context(req, True)
+
+        from urllib3.connectionpool import HTTPSConnectionPool
+
+        assert isinstance(pool, HTTPSConnectionPool)
+        # the pinned connection class dials the IP: _dns_host is the class
+        # attr set by the factory
+        assert pool.ConnectionCls._pinned_ip_addr == "93.184.216.34", (
+            "the HTTPS connection class must dial the pinned IP"
+        )
+        # _new_conn sets _dns_host from the class attr before dialing
+        assert pool.ConnectionCls._orig_hostname == "public.example", (
+            "the hostname must be preserved for SNI/cert checking"
+        )
+
+    def test_http_override_dials_pinned_ip(self):
+        from requests.adapters import HTTPAdapter
+
+        from letta.services.tool_executor.builtin_tool_executor import _make_pinned_adapter
+
+        adapter = _make_pinned_adapter("93.184.216.34", "public.example", "http", HTTPAdapter)
+        pool = adapter.get_connection("http://public.example/x")
+        from urllib3.connectionpool import HTTPConnectionPool
+
+        assert isinstance(pool, HTTPConnectionPool)
+        assert pool.ConnectionCls._pinned_ip_addr == "93.184.216.34", (
+            "the HTTP connection class must dial the pinned IP"
+        )
