@@ -376,15 +376,6 @@ class TestI502CreateLevel:
         from letta.schemas.llm_config import LLMConfig
         from letta.services.provider_manager import ProviderManager
 
-        provider_rows = [
-            SimpleNamespace(
-                name="nemotron-3-nano:4b",
-                handle="ollama/nemotron-3-nano:4b",
-                model_endpoint_type="openai",
-                base_url="http://host.docker.internal:11434/v1",
-            ),
-        ]
-
         rebuilt = LLMConfig(
             model="nemotron-3-nano:4b",
             model_endpoint_type="openai",
