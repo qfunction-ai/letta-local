@@ -1281,6 +1281,42 @@ fi
 # UA: Wikimedia policy expects a descriptive UA with contact info and can
 # 403 generic ones — this check passes a compliant rig UA via the
 # user_agent parameter (production default stays Letta/{version}).
+echo "== check 23b: SSRF refusals end-to-end (fetch_webpage) =="
+# Ryan (Interim-63): fetch_webpage must REFUSE link-local and loopback
+# targets end to end, with a positive control that a public fetch works.
+SSRF_AGENT_ID="$(curl -s -f -X POST "${BASE}/v1/agents/" \
+  -H "Content-Type: application/json" \
+  -H "User-Agent: letta-client/1.0" \
+  -d "{\"model\": \"${SMOKE_MODEL}\", \"embedding\": \"${SMOKE_EMBEDDING}\", \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"helper\"}, {\"label\": \"human\", \"value\": \"student\"}]}" \
+  | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)"
+if [ -n "${SSRF_AGENT_ID}" ]; then
+  _ssrf_case() {
+    local __target="$1"; local __expect="$2"
+    local __resp
+    __resp="$(curl -s -f --max-time 120 -X POST "${BASE}/v1/agents/${SSRF_AGENT_ID}/messages" \
+      -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" \
+      -d "{\"messages\": [{\"role\": \"user\", \"content\": \"Use fetch_webpage on ${__target}\"}], \"stream\": false, \"stream_tokens\": false}" || true)"
+    if [ "${__expect}" = "REFUSE" ]; then
+      if grep -qiE "no public IP|refus|invalid|private|non-public|ValueError" <<< "${__resp}"; then
+        ok "23b. SSRF refusal (${__target} refused)"
+      else
+        bad "23b. SSRF refusal (${__target} NOT refused: $(echo "${__resp}" | head -c 120))"
+      fi
+    else
+      if grep -qiE "tool_return|fetch" <<< "${__resp}" && ! grep -qiE "no public IP|refus" <<< "${__resp}"; then
+        ok "23b. SSRF positive control (public fetch proceeded)"
+      else
+        bad "23b. SSRF positive control (public fetch did not proceed: $(echo "${__resp}" | head -c 120))"
+      fi
+    fi
+  }
+  _ssrf_case "http://169.254.169.254/latest/meta-data/" "REFUSE"
+  _ssrf_case "http://127.0.0.1:11434/v1/models" "REFUSE"
+  curl -s -o /dev/null -X DELETE "${BASE}/v1/agents/${SSRF_AGENT_ID}" -H "User-Agent: letta-client/1.0"
+else
+  bad "23b. SSRF refusals (agent creation failed)"
+fi
+
 echo "== check 23: real public HTTPS image fetch (redirect + real cert chain) =="
 CTR="$(docker compose -f "${COMPOSE_FILE}" ps -q letta 2>/dev/null | head -1)"
 if [ -n "${CTR}" ]; then
@@ -1967,7 +2003,7 @@ fi
 echo
 # I65-1: FAIL already includes skips (skip() increments both); compare
 # PASS+FAIL against EXPECTED (46 with 28c).
-EXPECTED=46
+EXPECTED=49
 if [ "$((PASS + FAIL))" -ne "${EXPECTED}" ]; then
   echo "  WARN  ran $((PASS + FAIL)) checks, expected ${EXPECTED} - a check may have silently stopped (I62-6/I65-1)"
   FAIL=$((FAIL + 1))
