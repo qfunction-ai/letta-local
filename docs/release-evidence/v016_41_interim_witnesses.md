@@ -330,3 +330,45 @@ output. On re-check, the llama-server's PPID chain runs through the
 Ollama app (the rig's ollama calls spawn it), NOT the letta server — the
 earlier "parent is the letta server" claim was also wrong and is
 withdrawn.
+
+
+## I12-11 (corrected, 2026-11-29): every REV 4 + interim item, honest state
+
+| item | status | sha / evidence |
+|---|---|---|
+| R2S-1 import/create/PATCH/resolve/client-guards | DONE | 38637ef9c, 3e0a8f3cc, 907e9016b, 8e58687bd, 22f44cb80; rig 4.9 green |
+| R2S-2 both managers + import | DONE | d40d31904, 84fe016a9; Interim-61 accepted |
+| R2S-3 single + bulk policy | DONE | 0e501a90f, 4a471d5f4 (check_import_tool_overwrites); Interim-60 acknowledged |
+| I36-*, I37-*, I38-*, I39-1, I40/I41/I42 | DONE | d40d31904..8d2e51ace; tests in-repo |
+| I44-2 (the 307), I44-3 (probes) | DONE | cbecfe0a4; probes in the header since d6d4cbaf8 |
+| I44-1 ledger | DONE | b3c92a68f + 2d3340c8a (v53/v56 reconciled) |
+| I45/I46 (helper extraction) | DONE | 4a471d5f4, 72102e4b7 (ensure_agent_dir) |
+| I47/I48 (hook + counts) | DONE | 5c30460d8, 8ac37139f (four-count summary) |
+| I49 resolution | DONE | 8e58687bd; rig 4.9 green |
+| I50-2 create-level test | DONE | 979091cf1 |
+| I52/I53/I54 S-4 rewrite | DONE | 23ddc1e96 + de52884d0 + 68872ee8f-era fixes; the I55-1 pinning via per-session adapters |
+| S-5 per I53-2 | DONE | 5a1fb1160 (grep_files-level tests, direct dep, include timeout, total budget) |
+| I55-3 load re-validation (fail closed) | DONE | 716799de8 |
+| I55-4 subshell pipes | DONE | 0cf4b23e2 |
+| I56 revert + I56-2 confirmation | DONE | 1abc31cfa; the root-mkdir explanation confirmed (landlock staging makedirs) |
+| I57-1 find form | DONE | f0bfad049 |
+| I57-2 repair path | DONE | 1bc831b2b (PATCH/DELETE bypass the validating loader — verified) |
+| I58-1 symlink-safe chown | DONE | 4b4c69c2b |
+| I58-2 adapter signatures | DONE | 4b4c69c2b |
+| I58-3 check-0 canaries (28a/28b/hardlink) | DONE | 8ac37139f |
+| I59-1..I59-4 | DONE | 2c2fadb42 (get_connection sig, fstat inode check, real-path tests) |
+| I60-1 ensure_agent_dir | DONE | 72102e4b7 + 68872ee8f (shared helper, both paths wired) |
+| I60-2 promotion makedirs | DONE | 72102e4b7 (per-component walk) |
+| I60-4/I60-5 tests | DONE | 68872ee8f-era + this table's test list |
+| I61 pw_gid + docstring | DONE | e16ab974b |
+| I12-8 check 28 | DONE | 990445356 + fixed forms (I53-3) |
+| I12-9 check 29 | DONE | 990445356 + the URI patterns (debe840c3) |
+| I12-10 rig on /data/letta | DONE | v45+ |
+| I26-2 witness + wording + notice | DONE | a0e5bf180 + 41b64d172 (the executed same-volume-remount witness) |
+| Evidence run | **v59 PENDING** | the run at the FINAL head (this table's commits included), four-count summary, clean tree |
+| I58-3 rig canaries run | **v59 PENDING** | the canaries are committed (8ac37139f); the run executes them |
+
+**Carried post-.41:** the symlink/path-traversal review of the
+server-side agent_files routes (I58-1 follow-up), I55-5 item 2 (the
+non-vacuous include assertion is in), I54-3 remainder, I52-5 (.letta/
+untracked), I55-6 (the Postgres data location).
