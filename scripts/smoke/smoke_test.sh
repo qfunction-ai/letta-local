@@ -61,6 +61,21 @@ bad() { echo "  FAIL  $1"; FAIL=$((FAIL + 1)); }
 
 # --- verdict functions for check 27 (I23-4): real checks and check 0's
 # self-test call the SAME functions on captured output.
+invalid_gate() {
+  # I71-1/I71-2 Commit A: the end-of-run gate moved VERBATIM into a
+  # function (behaviour-preserving). $1 = the markers path. The
+  # display-text grep is exactly what the run body had; the -qxE fix
+  # lands in Commit B.
+  local __markers="${1:-/tmp/letta_rig_probe_markers}"
+  if grep -qE "Model probe \((start|end)\): (EMPTY|PROBE-FAILED)" "${__markers}" 2>/dev/null; then
+    INVALID=1
+    echo "INVALID: a model probe failed while checks failed — the run is INVALID (I44-3/I65-3)"
+    exit 3
+  else
+    echo "INVALID-DETECT: ${FAIL} check(s) failed; both model probes OK — the failures stand as FAILs (I44-3)"
+  fi
+}
+
 verdict_28a() {
   # I62-5: $1 = the find -perm -0002 output (empty = pass)
   if grep -q "U4-FAILED" <<< "$1"; then
@@ -312,15 +327,24 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
   _u4_owner_expected="$(id -u)"
   _u4_other="$(id -u nobody 2>/dev/null || echo 1)"  # any non-target uid
   echo "seed" > "${_u4_tmp}/w777"; chmod 0777 "${_u4_tmp}/w777"
-  echo "seed" > "${_u4_tmp}/owned"; chown "${_u4_other}" "${_u4_tmp}/owned" 2>/dev/null || true
+  # I65-5: chown to a non-test-user requires root; without it, mark the
+  # canary as environment-skipped (28b's real run still covers it)
+  _can_chown_other=0
+  if chown "${_u4_other}" "${_u4_tmp}/owned" 2>/dev/null; then
+    _can_chown_other=1
+  else
+    echo "  SKIP  28b planted canary: chown to a non-test-user requires root"
+  fi
   echo "seed" > "${_u4_tmp}/hardlink-target"; ln "${_u4_tmp}/hardlink-target" "${_u4_tmp}/hardlink" 2>/dev/null || true
 
   _probe "check 28a verdict fn (planted 0777 file emits FAIL)" \
     verdict_28a "$(find "${_u4_tmp}" -xdev -perm -0002 2>/dev/null)"
   _probe_clean "check 28a verdict fn (clean subdir emits PASS)" \
     verdict_28a "$(find "${_u4_tmp}/clean" -xdev -perm -0002 2>/dev/null)"
-  _probe "check 28b verdict fn (planted non-owner file emits FAIL)" \
-    verdict_28b "$(find "${_u4_tmp}" -xdev ! -user "${_u4_owner_expected}" 2>/dev/null)"
+  if [ "${_can_chown_other}" = "1" ]; then
+    _probe "check 28b verdict fn (planted non-owner file emits FAIL)" \
+      verdict_28b "$(find "${_u4_tmp}" -xdev ! -user "${_u4_owner_expected}" 2>/dev/null)"
+  fi
   _probe_clean "check 28b verdict fn (target-owned subdir emits PASS)" \
     verdict_28b "$(find "${_u4_tmp}/clean" -xdev ! -user "${_u4_owner_expected}" 2>/dev/null)"
   # I65-5: verdict_28c factored; the clean controls use a REAL clean
@@ -354,6 +378,79 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
   }
   _probe "invalid-gate verdict fn (planted EMPTY + FAIL emits FAIL)" _invalid_gate_planted
   _probe_clean "invalid-gate verdict fn (clean probes emit PASS)" _invalid_gate_clean
+  # I71-1 canaries (a)-(d): the REAL mark_invalid + the REAL invalid_gate.
+  # (a) mark_invalid + gate → expect exit 3. RED: mark_invalid is undefined
+  # at commit A's parent... no — undefined AT THE PARENT of commit B. Here
+  # in commit A it exists but the gate is the display-text grep, so (a)
+  # and (b) must FAIL (the reviewer's requirement).
+  # (a)/(b) assert rc==3 + an INVALID line (exit 3 kills the subshell,
+  # so _probe's FAIL-line capture can't see it — these emit their own
+  # FAIL/PASS lines based on what they observe).
+  _gate_a() {
+    local __out __rc
+    __out="$(mark_invalid "planted no-observation check" && : > "${_u4_tmp}/a-markers" && invalid_gate "${_u4_tmp}/a-markers" 2>&1)"; __rc=$?
+    if [ "${__rc}" -eq 3 ] && grep -q "^  INVALID" <<< "${__out}"; then
+      : # correct: INVALID line + exit 3
+    else
+      echo "  FAIL  invalid-gate canary (a): rc=${__rc} out=[${__out}]"
+    fi
+  }
+  _gate_b() {
+    echo "EMPTY" > "${_u4_tmp}/b-markers"
+    local __out __rc
+    __out="$( { FAIL=1; invalid_gate "${_u4_tmp}/b-markers"; } 2>&1 )"; __rc=$?
+    if [ "${__rc}" -eq 3 ] && grep -q "INVALID:" <<< "${__out}"; then
+      :
+    else
+      echo "  FAIL  invalid-gate canary (b): rc=${__rc} out=[${__out}]"
+    fi
+  }
+  _probe "invalid-gate canary (a): mark_invalid + gate drives exit 3" _gate_a
+  _probe "invalid-gate canary (b): EMPTY markers + FAIL drives exit 3" _gate_b
+  # (c)/(d): the gate emits INVALID-DETECT (no exit) — _probe_clean sees
+  # neither FAIL nor exit-3, and the run continues.
+  _gate_c() {
+    : > "${_u4_tmp}/c-markers"
+    local __out __rc
+    __out="$( { FAIL=1; invalid_gate "${_u4_tmp}/c-markers"; } 2>&1 )"; __rc=$?
+    if [ "${__rc}" -eq 0 ] && grep -q "INVALID-DETECT" <<< "${__out}"; then
+      :
+    else
+      echo "  FAIL  invalid-gate canary (c): rc=${__rc} out=[${__out}]"
+    fi
+  }
+  _gate_d() {
+    : > "${_u4_tmp}/d-markers"
+    local __out __rc
+    __out="$( { FAIL=0; INVALID=0; invalid_gate "${_u4_tmp}/d-markers"; } 2>&1 )"; __rc=$?
+    if [ "${__rc}" -eq 0 ] && grep -q "INVALID-DETECT" <<< "${__out}"; then
+      :
+    else
+      echo "  FAIL  invalid-gate canary (d): rc=${__rc} out=[${__out}]"
+    fi
+  }
+  _gate_c() {
+    : > "${_u4_tmp}/c-markers"
+    local __out __rc
+    __out="$( { FAIL=1; invalid_gate "${_u4_tmp}/c-markers"; } 2>&1 )"; __rc=$?
+    if [ "${__rc}" -eq 0 ] && grep -q "INVALID-DETECT" <<< "${__out}"; then
+      echo "  PASS  invalid-gate canary (c): stands as FAIL (correct)"
+    else
+      echo "  FAIL  invalid-gate canary (c): rc=${__rc} out=[${__out}]"
+    fi
+  }
+  _gate_d() {
+    : > "${_u4_tmp}/d-markers"
+    local __out __rc
+    __out="$( { FAIL=0; INVALID=0; invalid_gate "${_u4_tmp}/d-markers"; } 2>&1 )"; __rc=$?
+    if [ "${__rc}" -eq 0 ] && grep -q "INVALID-DETECT" <<< "${__out}"; then
+      echo "  PASS  invalid-gate canary (d): run valid (correct)"
+    else
+      echo "  FAIL  invalid-gate canary (d): rc=${__rc} out=[${__out}]"
+    fi
+  }
+  _probe_clean "invalid-gate canary (c): empty markers + FAIL stands as FAIL" _gate_c
+  _probe_clean "invalid-gate canary (d): clean + no failures leaves the run valid" _gate_d
   rm -rf "${_u4_tmp}"
 
 
@@ -1989,18 +2086,7 @@ echo "   git status (end): $(git status --porcelain 2>/dev/null | head -3; [ -z 
 # I43 correction: an ollama-spawned llama-server at end is EXPECTED (it's
 # the rig's model server). INVALID only when LLM-dependent checks actually
 # failed (the contention signature: empty/parse-fail responses).
-if [ "${FAIL}" -gt 0 ]; then
-  # I65-3: mechanical — INVALID only when a probe shows the model
-  # unavailable AND there are failures; otherwise the failures stand.
-  _probe_start_ok=$(grep -q "Model probe (start): OK" /dev/null 2>&1 && echo 1 || echo 0)
-  if grep -qE "Model probe \((start|end)\): (EMPTY|PROBE-FAILED)" /tmp/letta_rig_probe_markers 2>/dev/null; then
-    INVALID=1
-    echo "INVALID: a model probe failed while checks failed — the run is INVALID (I44-3/I65-3)"
-    exit 3
-  else
-    echo "INVALID-DETECT: ${FAIL} check(s) failed; both model probes OK — the failures stand as FAILs (I44-3)"
-  fi
-fi
+invalid_gate /tmp/letta_rig_probe_markers
 
 echo
 # I65-1: FAIL already includes skips (skip() increments both); compare
