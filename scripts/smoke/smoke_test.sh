@@ -59,6 +59,30 @@ bad() { echo "  FAIL  $1"; FAIL=$((FAIL + 1)); }
 
 # --- verdict functions for check 27 (I23-4): real checks and check 0's
 # self-test call the SAME functions on captured output.
+verdict_28a() {
+  # I62-5: $1 = the find -perm -0002 output (empty = pass)
+  if grep -q "U4-FAILED" <<< "$1"; then
+    bad "28a. U-4 world-writable: the dump failed"
+  elif [ -z "$1" ]; then
+    ok "28a. U-4 world-writable: no world-writable entries under /data/letta"
+  else
+    bad "28a. U-4 world-writable: entries found"
+    head -3 <<< "$1"
+  fi
+}
+
+verdict_28b() {
+  # I62-5: $1 = the find ! -user letta output (empty = pass)
+  if grep -q "U4-FAILED" <<< "$1"; then
+    bad "28b. U-4 ownership: the dump failed"
+  elif [ -z "$1" ]; then
+    ok "28b. U-4 ownership: everything under agent_files is letta-owned"
+  else
+    bad "28b. U-4 ownership: non-letta-owned entries under agent_files"
+    head -3 <<< "$1"
+  fi
+}
+
 verdict_check27_ports() {
   # I31-1: the 443 CONNECT is REQUIRED — without it, a blanket-blocked
   # sandbox would satisfy the REFUSED/DENIED checks and "selective" would
@@ -269,58 +293,43 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
   _probe_clean "check 27 families verdict fn (all-DENIED emits PASS)" \
     verdict_check27_families 'R27:27.3-af-unix=DENIED(13) R27:27.3-udp=DENIED(13) R27:27.3-raw=DENIED(13)'
 
-  # I58-3 canaries: the check-28 verdicts on planted findings.
-  # 28a: a planted world-writable find result must FAIL; empty must PASS.
-  _u4a_planted() {
-    local U4_WORLD="/data/letta/agent_files/world-writable" U4_OWNERSHIP="" U4_TABLE="planted"
-    if [ -n "${U4_WORLD}" ]; then
-      bad "28a. U-4 world-writable: entries found"
-      head -3 <<< "${U4_WORLD}"
-    elif [ -z "${U4_WORLD}" ]; then
-      ok "28a. U-4 world-writable: no world-writable entries under /data/letta"
+  # I58-3/I62-5 canaries: the REAL verdict functions on REAL find
+  # expressions over a planted temp tree (a 0777 file; a file owned by a
+  # non-target user; a two-link file).
+  _u4_tmp="$(mktemp -d)"
+  _u4_owner_expected="$(id -u)"
+  _u4_other="$(id -u nobody 2>/dev/null || echo 1)"  # any non-target uid
+  echo "seed" > "${_u4_tmp}/w777"; chmod 0777 "${_u4_tmp}/w777"
+  echo "seed" > "${_u4_tmp}/owned"; chown "${_u4_other}" "${_u4_tmp}/owned" 2>/dev/null || true
+  echo "seed" > "${_u4_tmp}/hardlink-target"; ln "${_u4_tmp}/hardlink-target" "${_u4_tmp}/hardlink" 2>/dev/null || true
+
+  _probe "check 28a verdict fn (planted 0777 file emits FAIL)" \
+    verdict_28a "$(find "${_u4_tmp}" -xdev -perm -0002 2>/dev/null)"
+  _probe_clean "check 28a verdict fn (clean tree emits PASS)" \
+    verdict_28a "$(find "${_u4_tmp}/nonexistent-dir" -xdev -perm -0002 2>/dev/null)"
+  _probe "check 28b verdict fn (planted non-owner file emits FAIL)" \
+    verdict_28b "$(find "${_u4_tmp}" -xdev ! -user "${_u4_owner_expected}" 2>/dev/null)"
+  _probe_clean "check 28b verdict fn (target-owned tree emits PASS)" \
+    verdict_28b "$(find "${_u4_tmp}/nonexistent-dir" -xdev ! -user "${_u4_owner_expected}" 2>/dev/null)"
+  # The hardlink detector: a two-link file found by -links +1 must FAIL.
+  _hardlink_detected() {
+    local _hits
+    _hits="$(find "${_u4_tmp}" -xdev -type f -links +1 2>/dev/null)"
+    if [ -n "${_hits}" ]; then
+      bad "hardlink detector: multi-link file(s) under the agent tree (I33-6 shape)"
+      head -3 <<< "${_hits}"
     fi
   }
-  _u4a_clean() {
-    local U4_WORLD="" U4_OWNERSHIP="" U4_TABLE="planted"
-    if [ -z "${U4_WORLD}" ]; then
-      ok "28a. U-4 world-writable: no world-writable entries under /data/letta"
-    else
-      bad "28a. U-4 world-writable: entries found"
+  _hardlink_clean() {
+    local _hits
+    _hits="$(find "${_u4_tmp}/nonexistent-dir" -xdev -type f -links +1 2>/dev/null)"
+    if [ -z "${_hits}" ]; then
+      ok "hardlink detector: no multi-link files"
     fi
   }
-  _probe "check 28a verdict fn (planted world-writable emits FAIL)" _u4a_planted
-  _probe_clean "check 28a verdict fn (empty emits PASS)" _u4a_clean
-  # 28b: a planted non-letta-owned listing must FAIL; empty must PASS.
-  _u4b_planted() {
-    local U4_OWNERSHIP="/data/letta/agent_files/agent-planted" U4_WORLD=""
-    if [ -z "${U4_OWNERSHIP}" ]; then
-      ok "28b. U-4 ownership: everything under agent_files is letta-owned"
-    else
-      bad "28b. U-4 ownership: non-letta-owned entries under agent_files"
-      head -3 <<< "${U4_OWNERSHIP}"
-    fi
-  }
-  _u4b_clean() {
-    local U4_OWNERSHIP="" U4_WORLD=""
-    if [ -z "${U4_OWNERSHIP}" ]; then
-      ok "28b. U-4 ownership: everything under agent_files is letta-owned"
-    else
-      bad "28b. U-4 ownership: non-letta-owned entries under agent_files"
-    fi
-  }
-  _probe "check 28b verdict fn (planted non-letta entry emits FAIL)" _u4b_planted
-  _probe_clean "check 28b verdict fn (empty emits PASS)" _u4b_clean
-  # The hardlink canary: a multi-link FILE detected under agent_files is
-  # the I33-6 attack shape — the promotion path must refuse it (verdict:
-  # the detection helper flags it, emitting FAIL through the 28b-style
-  # reporting).
-  _hardlink_planted() {
-    local _links="2"
-    if [ "${_links}" != "1" ]; then
-      bad "hardlink canary: multi-link file detected (I33-6 shape) — promotion refuses"
-    fi
-  }
-  _probe "hardlink canary (multi-link file emits FAIL)" _hardlink_planted
+  _probe "hardlink detector (a two-link file emits FAIL)" _hardlink_detected
+  _probe_clean "hardlink detector (no multi-link files emits PASS)" _hardlink_clean
+  rm -rf "${_u4_tmp}"
 
 
   # A-10: a planted SKIP through the REAL bad() emission.
@@ -1839,22 +1848,18 @@ U4_WORLD="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c 'find /data/
 U4_OWNERSHIP="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c 'find /data/letta/agent_files -xdev ! -user letta 2>/dev/null' || echo U4-FAILED)"
 U4_TABLE="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c 'find /data/letta -maxdepth 4 -exec stat -c "%a %U %n" {} \; 2>/dev/null' || echo U4-FAILED)"
 echo "${U4_TABLE}" | head -40
-if grep -q "U4-FAILED" <<< "${U4_WORLD}"; then
-  bad "28a. U-4 world-writable: the dump failed"
-elif [ -z "${U4_WORLD}" ]; then
-  ok "28a. U-4 world-writable: no world-writable entries under /data/letta"
+verdict_28a "${U4_WORLD}"
+verdict_28b "${U4_OWNERSHIP}"
+# I62-5: the hardlink DETECTOR — a multi-link file under agent_files is
+# the I33-6 shape (a planted hardlink to a root-owned file riding a chown)
+U4_HARDLINKS="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c 'find /data/letta/agent_files -xdev -type f -links +1 2>/dev/null' || echo U4-FAILED)"
+if grep -q "U4-FAILED" <<< "${U4_HARDLINKS}"; then
+  bad "28c. U-4 hardlinks: the dump failed"
+elif [ -z "${U4_HARDLINKS}" ]; then
+  ok "28c. U-4 hardlinks: no multi-link files under agent_files"
 else
-  # I55-4: bad() must NOT be piped (a subshell loses the FAIL counter)
-  bad "28a. U-4 world-writable: entries found"
-  head -3 <<< "${U4_WORLD}"
-fi
-if grep -q "U4-FAILED" <<< "${U4_OWNERSHIP}"; then
-  bad "28b. U-4 ownership: the dump failed"
-elif [ -z "${U4_OWNERSHIP}" ]; then
-  ok "28b. U-4 ownership: everything under agent_files is letta-owned"
-else
-  bad "28b. U-4 ownership: non-letta-owned entries under agent_files"
-  head -3 <<< "${U4_OWNERSHIP}"
+  bad "28c. U-4 hardlinks: multi-link file(s) found (I33-6 shape)"
+  head -3 <<< "${U4_HARDLINKS}"
 fi
 
 echo
