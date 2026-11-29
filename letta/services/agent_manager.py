@@ -347,12 +347,33 @@ class AgentManager:
         # specified model_endpoint never receives a server-held key.
         from letta.services.provider_manager import ProviderManager
 
+        # R2S-1 (F-4/I38-3 + Interim-44's resolution option): when no
+        # handle is given, RESOLVE it from model + provider via the provider
+        # manager (the list-registered models), then rebuild. This keeps
+        # legitimate local-model clients (ollama/vLLM/LM Studio) working
+        # while never letting a client-specified model_endpoint receive a
+        # server-held key.
         if not agent_create.llm_config.handle:
-            raise LettaInvalidArgumentError(
-                "llm_config.handle is required (R2S-1/I38-3: without a handle "
-                "the server cannot rebuild a trusted endpoint; a client-specified "
-                "model_endpoint would receive the server-held key)."
+            from letta.services.provider_manager import ProviderManager as _PM
+
+            _candidates = await _PM().list_models_async(actor)
+            _match = next(
+                (
+                    c
+                    for c in _candidates
+                    if getattr(c, "model", None) == agent_create.llm_config.model
+                    or (c.handle or "").endswith(agent_create.llm_config.model)
+                ),
+                None,
             )
+            if _match is None:
+                raise LettaInvalidArgumentError(
+                    f"llm_config.handle is required (R2S-1/I38-3: no registered provider "
+                    f"matches model='{agent_create.llm_config.model}' with "
+                    f"model_endpoint_type='{agent_create.llm_config.model_endpoint_type}'; "
+                    "the server cannot rebuild a trusted endpoint)."
+                )
+            agent_create.llm_config.handle = _match.handle
         try:
             agent_create.llm_config = await ProviderManager().validate_llm_config_routing(
                 agent_create.llm_config, actor
