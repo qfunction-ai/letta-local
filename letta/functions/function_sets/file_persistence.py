@@ -47,8 +47,12 @@ def ensure_agent_dir(path) -> None:
     2. lstat and refuse a symlink or non-directory;
     3. open with O_NOFOLLOW|O_DIRECTORY;
     4. fstat the fd — S_ISDIR and st_dev/st_ino must match the lstat;
-    5. uid from the fstat; fchown to letta when it differs.
-    Refusals raise ValueError."""
+    5. uid from the fstat; fchown to (letta uid, letta gid) when it differs.
+
+    Error semantics (I61): symlink/identity failures RAISE (ValueError);
+    an OSError from the fchown itself (e.g. EPERM as non-root) is a
+    warning-and-continue — check 28b reports the entry and callers keep
+    their own refusal rules."""
     import os
     import pwd as _pwd
     import stat as _stat
@@ -66,11 +70,15 @@ def ensure_agent_dir(path) -> None:
         if not _stat.S_ISDIR(_fst.st_mode) or (_fst.st_dev, _fst.st_ino) != (_lst.st_dev, _lst.st_ino):
             raise ValueError(f"{path} changed between lstat and open — refusing (I59-3)")
         try:
-            _letta_uid = _pwd.getpwnam("letta").pw_uid
+            _pw = _pwd.getpwnam("letta")
         except KeyError:
             return  # no letta user (dev host) — nothing to enforce
-        if _fst.st_uid != _letta_uid:
-            os.fchown(_fd, _letta_uid, _letta_uid)
+        # I61: chown to (uid, pw_gid) — the letta group, not the process gid
+        if _fst.st_uid != _pw.pw_uid:
+            os.fchown(_fd, _pw.pw_uid, _pw.pw_gid)
+        # I61: OSError here (EPERM on a non-root dev host) is a WARN-and-
+        # continue: 28b reports the entry, and callers keep their own
+        # refusal rules. Symlink/identity refusals above still RAISE.
     finally:
         os.close(_fd)
 
