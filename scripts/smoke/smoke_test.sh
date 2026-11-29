@@ -1297,7 +1297,9 @@ if [ -n "${SSRF_AGENT_ID}" ]; then
       -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" \
       -d "{\"messages\": [{\"role\": \"user\", \"content\": \"Use fetch_webpage on ${__target}\"}], \"stream\": false, \"stream_tokens\": false}" || true)"
     if [ "${__expect}" = "REFUSE" ]; then
-      if grep -qiE "no public IP|refus|invalid|private|non-public|ValueError" <<< "${__resp}"; then
+      # The refusal surfaces as a tool_return with the ValueError text
+      # ("URL resolves to no public IP") or as an error status
+      if grep -qiE "no public IP|resolves to|error fetching|ValueError|Invalid URL" <<< "${__resp}"; then
         ok "23b. SSRF refusal (${__target} refused)"
       else
         bad "23b. SSRF refusal (${__target} NOT refused: $(echo "${__resp}" | head -c 120))"
