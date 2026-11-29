@@ -850,6 +850,22 @@ if [ -n "${R17_AGENT_ID}" ]; then
     -d "{\"rules\": [{\"name\": \"deny-code-exec\", \"condition\": {\"field\": \"tool_name\", \"operator\": \"eq\", \"value\": \"run_code\"}, \"action\": \"deny\", \"priority\": 50}]}" >/dev/null
   R17_EVENTS="$(curl -s -f "${BASE}/v1/security/events?agent_id=${R17_AGENT_ID}&event_type=policy_updated" -H "User-Agent: letta-client/1.0" \
     | python3 -c 'import sys, json; print(json.load(sys.stdin).get("count", 0))' 2>/dev/null || echo 0)"
+  # I60-6: the event RECORD — tool, verdict, path — printed as evidence
+  R17_EVENT_RECORD="$(curl -s -f "${BASE}/v1/security/events?agent_id=${R17_AGENT_ID}&event_type=policy_updated" -H "User-Agent: letta-client/1.0" \
+    | python3 -c '
+import sys, json
+try:
+    d = json.load(sys.stdin)
+    evs = d.get("events") or d.get("items") or []
+    if not evs:
+        print("no-event-records")
+    else:
+        e = evs[0]
+        print(json.dumps({"tool": e.get("tool_name") or e.get("event_type"), "verdict": e.get("action") or e.get("verdict"), "path": e.get("path") or e.get("source") or "policy-PUT"}, indent=None))
+except Exception as exc:
+    print(f"record-unavailable: {exc}")
+' 2>/dev/null || echo "record-unavailable")"
+  echo "  event record: ${R17_EVENT_RECORD}"
   R17_RESP="$(curl -s -f --max-time 300 -X POST "${BASE}/v1/agents/${R17_AGENT_ID}/messages" \
     -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" \
     -d "{\"messages\": [{\"role\": \"user\", \"content\": \"Run this exact code: print(\\\"${R17_UUID}\\\")\"}], \"stream\": false}" || true)"

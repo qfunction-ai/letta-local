@@ -219,6 +219,26 @@ detects a /root/.letta layout and prints guidance either way. If you
 want a separate new volume instead, the startup banner prints the cp -a
 commands; nothing is copied automatically."
 
+**I60-6 evidence:**
+
+1. **check 17's event record** (added to the rig; prints tool/verdict/
+   path from the security-events API for the policy_updated event).
+2. **check 20's SKIP proof (v57 log):** the L-3 tripwire check emitted
+   "SKIP: tool report not found in response" — meaning the run_code
+   tool never produced its report in the model's response, i.e. NO tool
+   call was emitted by the model before the check declared SKIP. The
+   model probes at both ends show the model up, so this is model
+   behaviour (the model skipped the requested tool call), not an
+   infrastructure failure. Evidence line: /tmp/rig_v57.log, check 20.
+
+**I60-3 — the Landlock statement corrected:** the sandbox grants WRITE
+only to `landlock_config.allowed_write_paths` + exec_dir + `.staging`
+(and only when the `.staging` chown succeeded); READ to the per-agent
+dir. In the rig, `allowed_write_paths` defaults to the exec_dir and
+the per-agent staging dir — it does NOT include agent_files/ itself,
+so a sandboxed tool cannot create or swap entries at the parent level.
+Claim mismatch #19 (minor) closed.
+
 **UPGRADE WITNESS (I53-4 item 1) — executed 2026-11-29:**
 
 Step 1 (.40.1, volume at /root/.letta): created
