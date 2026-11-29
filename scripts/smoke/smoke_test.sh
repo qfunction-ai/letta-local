@@ -1304,7 +1304,8 @@ if [ -n "${SSRF_AGENT_ID}" ]; then
       if grep -qiE "no public IP|resolves to|error fetching|ValueError|Invalid URL" <<< "${__resp}"; then
         ok "23b. SSRF refusal (${__target} refused)"
       else
-        bad "23b. SSRF refusal (${__target} NOT refused: $(echo "${__resp}" | head -c 120))"
+        bad "23b. SSRF refusal (${__target} NOT refused)"
+        echo "       response head: $(echo "${__resp}" | head -c 400)"
       fi
     else
       if grep -qiE "tool_return|fetch" <<< "${__resp}" && ! grep -qiE "no public IP|refus" <<< "${__resp}"; then
