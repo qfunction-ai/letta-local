@@ -538,20 +538,29 @@ print("no_file_write_return")' 2>/dev/null || echo PARSE_ERROR)"
       # during boot gave checks 5-27 http=000 in v27. The deferred verdict
       # also proves the file survived while serving those checks.
       docker compose -f "${COMPOSE_FILE}" up -d --force-recreate letta >/dev/null 2>&1
-      # I36-4 item 2 + v29 finding: the recreate can rotate the mapped
-      # host port — resolve the CURRENT mapping each poll instead of the
-      # fixed BASE captured at startup. v35: 120s was NOT enough on this
-      # host (PG migrations + model sync under load) — extended to 300s.
+      # I36-4 item 2 + I44-2: resolve the CURRENT port mapping each poll,
+      # use /v1/health/ (trailing slash), 120s (the 300s extension was
+      # compensating for the 307 bug, not real slowness).
       _healthy=0
-      for _i in $(seq 1 150); do
+      for _i in $(seq 1 60); do
         _PORT=$(docker compose -f "${COMPOSE_FILE}" port letta 8283 2>/dev/null | grep -oE '[0-9]+$' | head -1)
         [ -n "${_PORT}" ] || { sleep 2; continue; }
-        _H=$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:${_PORT}/v1/health" 2>/dev/null || echo 000)
+        # I44-2: /v1/health/ WITH the trailing slash (FastAPI 307-redirects
+        # the bare form; curl without -L records 307, never 200)
+        _H=$(curl -s -o /dev/null -w "%{http_code}" -H "User-Agent: letta-client/1.0" "http://localhost:${_PORT}/v1/health/" 2>/dev/null || echo 000)
         _L=$(docker compose -f "${COMPOSE_FILE}" logs letta 2>/dev/null | grep -c "Lifespan startup completed" || true)
         if [ "${_H}" = "200" ] && [ "${_L}" -ge 1 ]; then _healthy=1; break; fi
         sleep 2
       done
-      [ "${_healthy}" = "1" ] || bad "I25-2 persistence: server did not become healthy after recreate"
+      if [ "${_healthy}" != "1" ]; then
+        # I44-2: the failure output must be diagnosable from the log alone
+        bad "I25-2 persistence: server did not become healthy after recreate"
+        echo "  last _H=${_H:-unset} last _PORT=${_PORT:-unset} lifespan_lines=${_L:-0}"
+        echo "  --- docker compose ps ---"
+        docker compose -f "${COMPOSE_FILE}" ps 2>&1 | head -4
+        echo "  --- last 50 log lines ---"
+        docker compose -f "${COMPOSE_FILE}" logs letta 2>&1 | tail -50
+      fi
     else
       R495_ERR="$(echo "${R495}" | python3 -c '
 import sys, json
