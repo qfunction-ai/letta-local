@@ -29,15 +29,14 @@ def _make_pinned_adapter(pinned_ip, orig_host, scheme, http_adapter_cls):
         _orig_hostname = orig_host
 
         def _new_conn(self2):
-            # dial the pinned IP; urllib3 uses _dns_host for the socket
+            # I72-1 fix: server_hostname must be set ON THE CONNECTION
+            # before _new_conn runs — urllib3's connect() reads it for
+            # SNI and certificate verification. The broken form set it
+            # on the returned socket, where no such attribute exists, so
+            # the IP was used for SNI/cert (the reviewer's reproduction).
             self2._dns_host = self2._pinned_ip_addr
-            conn = HTTPSConnection._new_conn(self2)
-            # SNI + cert checking: urllib3 sets server_hostname from
-            # _dns_host when connecting; override to the ORIGINAL hostname
-            # so the certificate is checked against the name, not the IP.
-            if hasattr(conn, "server_hostname") and conn.server_hostname is not None:
-                conn.server_hostname = self2._orig_hostname
-            return conn
+            self2.server_hostname = self2._orig_hostname
+            return HTTPSConnection._new_conn(self2)
 
     class _HTTPConn(HTTPConnection):
         _pinned_ip_addr = pinned_ip
