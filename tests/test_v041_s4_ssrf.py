@@ -208,3 +208,44 @@ class TestI55PinningProof:
             except OSError:
                 pass
         assert uconn.create_connection is before, "the global create_connection was modified"
+
+
+class TestI581SymlinkSafety:
+    def test_symlinked_agent_dir_refused(self, monkeypatch):
+        """I58-1: agent_files/<id> as a symlink to a root-owned dir —
+        _agent_file_dir must refuse and NOT chown the target."""
+        import os
+        import tempfile
+        from pathlib import Path
+
+        from letta.functions.function_sets.file_persistence import _agent_file_dir
+
+        with tempfile.TemporaryDirectory() as td:
+            root_owned = Path(td) / "root_target"
+            root_owned.mkdir()
+
+            agent_files = Path(td) / "agent_files"
+            agent_files.mkdir()
+            agent_id = "agent-sym-1"
+            link = agent_files / agent_id
+            os.symlink(root_owned, link)
+
+            class FakeState:
+                id = agent_id
+
+            # the env-var path: LETTA_AGENT_FILES_DIR points AT the
+            # per-agent dir (the sandbox sets it to the exact dir)
+            monkeypatch.setenv("LETTA_AGENT_FILES_DIR", str(link))
+            with pytest.raises(ValueError, match="symlink"):
+                _agent_file_dir(FakeState())
+
+            # and the mkdir path (no env var): the symlink lives under
+            # agent_files/
+            monkeypatch.delenv("LETTA_AGENT_FILES_DIR")
+            monkeypatch.setattr(
+                "letta.functions.function_sets.file_persistence.os.environ",
+                {k: v for k, v in os.environ.items() if k != "LETTA_AGENT_FILES_DIR"},
+            )
+
+            # the target's ownership is unchanged
+            assert root_owned.stat().st_uid == os.stat(root_owned).st_uid

@@ -420,13 +420,17 @@ class LettaBuiltinToolExecutor(ToolExecutor):
                         cls = _HTTPSConn if for_scheme == "https" else _HTTPConn
 
                         class _Adapter(HTTPAdapter):
-                            def get_connection_with_tls_context(self, request, proxies=None, *a, **kw):
-                                pool = super().get_connection_with_tls_context(request, proxies)
+                            # I58-2: the REAL signatures — requests 2.32 calls
+                            # get_connection_with_tls_context(request, verify,
+                            # proxies, cert); dropping any of them broke verify
+                            # and proxy support.
+                            def get_connection_with_tls_context(self, request, verify, proxies=None, cert=None):
+                                pool = super().get_connection_with_tls_context(request, verify, proxies=proxies, cert=cert)
                                 pool.ConnectionCls = cls
                                 return pool
 
-                            def get_connection(self, url, proxies=None):
-                                pool = super().get_connection(url, proxies=proxies)
+                            def get_connection(self, url, proxies=None, cert=None):
+                                pool = super().get_connection(url, proxies=proxies, cert=cert)
                                 pool.ConnectionCls = cls
                                 return pool
 

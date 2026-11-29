@@ -48,6 +48,16 @@ def _agent_file_dir(agent_state) -> Path:
         agent_dir = Path(env_dir)
         # Directory is created (and Landlock-read-granted) by the sandbox
         # spawn side; do not attempt mkdir here (write-denied in-sandbox).
+        # I58-1: the symlink check applies here too — refuse a symlinked
+        # agent dir (nothing chowns on this path, but the invariant is
+        # checked uniformly).
+        import stat as _stat
+
+        if os.path.islink(agent_dir) or not os.path.isdir(agent_dir):
+            raise ValueError(
+                f"agent_files/{agent_state.id} is a symlink or not a directory — "
+                "refusing (I58-1)"
+            )
         return agent_dir
     try:
         from letta.settings import file_persistence_settings, settings
@@ -57,18 +67,34 @@ def _agent_file_dir(agent_state) -> Path:
         base = Path(str(settings.letta_dir / "agent_files"))
     agent_dir = base / agent_state.id
     agent_dir.mkdir(parents=True, exist_ok=True)
-    # I53-3/I55: ensure the agent dir is letta-owned (the server runs as
-    # letta in the rig image; the mkdir above inherits that). If the
-    # process is NOT letta (root in some dev setups), chown to letta so
-    # check 28b's ownership invariant holds.
+    # I53-3/I55 + I58-1: ensure the agent dir is letta-owned. The SERVER
+    # runs as root (startup.sh never drops privileges) — its mkdir is what
+    # creates root-owned agent dirs. Symlink-safety (I58-1): lstat first —
+    # if agent_files/<id> is a symlink (a letta-planted link to a
+    # root-owned dir would ride the chown), REFUSE rather than chown the
+    # target; then open with O_NOFOLLOW|O_DIRECTORY and fchown the fd
+    # (the I27-1 pattern).
+    import os as _os
+    import stat as _stat
+
+    # I58-1: the symlink check FIRST (it must fire even on hosts with no
+    # letta user — the ValueError is a refusal, not an environment miss).
+    _lst = os.lstat(agent_dir)
+    if _stat.S_ISLNK(_lst.st_mode) or not _stat.S_ISDIR(_lst.st_mode):
+        raise ValueError(
+            f"agent_files/{agent_state.id} is a symlink or not a directory — "
+            "refusing (I58-1: a symlink here would ride the chown)"
+        )
     try:
         import pwd as _pwd
 
         _letta_uid = _pwd.getpwnam("letta").pw_uid
-        if agent_dir.stat().st_uid != _letta_uid:
-            import os as _os
-
-            _os.chown(agent_dir, _letta_uid, _letta_uid)
+        _fd = _os.open(agent_dir, _os.O_RDONLY | _os.O_NOFOLLOW | _os.O_DIRECTORY)
+        try:
+            if _lst.st_uid != _letta_uid:
+                _os.fchown(_fd, _letta_uid, _letta_uid)
+        finally:
+            _os.close(_fd)
     except (KeyError, PermissionError, OSError):
         pass  # no letta user (dev) or no permission — check 28b reports it
     return agent_dir
