@@ -313,6 +313,8 @@ class TestI592SymlinkBothPaths:
 
         from types import SimpleNamespace
 
+        import pwd as real_pwd
+
         # I60-4: stub getpwnam to a uid that DIFFERS from ours, so the
         # chown branch fires; spy on fchown WITHOUT calling the real one.
         differing_uid = os.getuid() + 1
@@ -433,6 +435,8 @@ class TestI593FstatMismatch:
         target = tmp_path / "agent_files" / "agent-mismatch"
         (tmp_path / "agent_files").mkdir()
         target.mkdir()
+
+        import pwd as real_pwd
 
         fake_pw = SimpleNamespace(pw_uid=os.getuid() + 1, pw_gid=os.getgid())
         monkeypatch.setattr("pwd.getpwnam", lambda name: fake_pw if name == "letta" else real_pwd.getpwnam(name))
