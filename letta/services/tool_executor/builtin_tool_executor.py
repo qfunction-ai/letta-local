@@ -313,11 +313,13 @@ class LettaBuiltinToolExecutor(ToolExecutor):
         """
         Fetch a webpage and convert it to markdown/text format using Exa API (if available) or trafilatura/readability.
 
-        Args:
-            url: The URL of the webpage to fetch and convert
-
-        Returns:
-            String containing the webpage content in markdown/text format
+        S-4 (I54-1/I54-2 rewrite): the SSRF guard applies to LOCAL fetches
+        only — Exa fetches from Exa's servers, not ours. Local fetches are
+        pinned PER SESSION (a per-call adapter whose HTTPSConnection dials
+        the pinned IP; SNI + cert checking keep the hostname — no global
+        create_connection patching, no cross-request leakage). Redirects
+        are re-validated + re-pinned per hop; the body is streamed with a
+        hard 5MB cap. Every blocking call runs in asyncio.to_thread.
         """
         import asyncio
         from urllib.parse import urlparse
@@ -335,114 +337,115 @@ class LettaBuiltinToolExecutor(ToolExecutor):
                 f"Local file paths (file://) and other protocols cannot be fetched."
             )
 
-        # S-4 (rewritten per I52-1..I52-4): SSRF guard with TRUE IP pinning.
-        #
-        # I52-1: a pinning transport adapter — the connection dials the
-        # resolved IP but TLS SNI and certificate hostname checking still
-        # use the ORIGINAL hostname (plain requests.get on a rewritten IP
-        # URL breaks both).
-        # I52-2: every redirect hop is re-resolved, re-validated, and
-        # re-pinned; relative hops go through urljoin; no string rewriting.
-        # I52-3: the body is streamed with a hard size cap.
-        # I44/I52: the body cap and redirect cap are enforced here.
+        # ---- Exa first (fetches from Exa's servers; no SSRF guard) ----
+        try:
+            from exa_py import Exa
+
+            agent_state_tool_env_vars = agent_state.get_agent_env_vars_as_dict()
+            exa_api_key = agent_state_tool_env_vars.get("EXA_API_KEY") or tool_settings.exa_api_key
+            if exa_api_key:
+                exa = Exa(api_key=exa_api_key)
+                results = await asyncio.to_thread(
+                    exa.get_contents,
+                    [url],
+                )
+                if results and len(results.results) > 0:
+                    result = results.results[0]
+                    if result.text:
+                        return result.text
+                logger.info("[DEBUG] Exa fetch returned no text; falling back to local fetch")
+        except Exception as e:
+            logger.info(f"Exa fetch failed for url '{url}': {str(e)}; falling back to local fetch")
+
+        # ---- Local fetch path (SSRF-guarded, pinned, to_thread) ----
         from letta.helpers.url_validation import validate_mcp_server_url
 
         validate_mcp_server_url(url)
 
         import ipaddress
-        import socket as _socket
+        import socket
 
-        import requests
-        from requests.adapters import HTTPAdapter
-        from urllib3.util.connection import create_connection as _orig_create_connection
-
-        class _SSRFRefused(ValueError):
-            pass
-
-        def _resolve_public_ip(host, port, scheme):
-            infos = _socket.getaddrinfo(host, port, type=_socket.SOCK_STREAM)
-            ips = {ai[4][0] for ai in infos}
-            public = {ip for ip in ips if ipaddress.ip_address(ip).is_global}
-            if not public:
-                raise _SSRFRefused(f"URL resolves to no public IP: {host} (resolved: {sorted(ips)})")
-            # deterministic choice: the lowest public IP (avoids first-match wins)
-            import ipaddress as _ipa
-
-            return str(sorted(_ipa.ip_address(ip) for ip in public)[0])
-
-        def _fetch_pinned(target_url, allow_redirect, stream=True):
+        def _resolve_pinned(target_url):
             p = urlparse(target_url)
             host = p.hostname
             port = p.port or (443 if p.scheme == "https" else 80)
-            ip = _resolve_public_ip(host, port, p.scheme)
-            session = requests.Session()
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            ips = {ai[4][0] for ai in infos}
+            public = sorted(ipaddress.ip_address(ip) for ip in ips if ipaddress.ip_address(ip).is_global)
+            if not public:
+                raise ValueError(f"URL resolves to no public IP: {host}")
+            return str(public[0])
 
-            # I52-1: pin at the socket level — urllib3's create_connection
-            # maps host -> pinned ip for THIS call; the URL keeps the
-            # hostname so SNI + certificate checking still use the name.
-            def _patched_create_connection(addr, *a, **kw):
-                h, pt, *rest = addr
-                if h == host:
-                    addr = (ip, pt, *rest)
-                return _orig_create_connection(addr, *a, **kw)
-
-            import urllib3.util.connection as _uconn
-
-            orig_conn = _uconn.create_connection
-            _uconn.create_connection = _patched_create_connection
-            try:
-                resp = session.get(
-                    target_url,
-                    timeout=30,
-                    headers={"User-Agent": "Mozilla/5.0 (compatible; LettaBot/1.0)"},
-                    allow_redirects=False,
-                    stream=stream,
-                    verify=True,
-                )
-            finally:
-                _uconn.create_connection = orig_conn
-            return resp, p
-
-        _MAX_BODY = 5 * 1024 * 1024  # I52-3: 5 MB streamed cap
+        _MAX_BODY = 5 * 1024 * 1024
         _MAX_HOPS = 5
 
-        current_url = url
-        current_parsed = parsed_url
-        _hops = 0
-        while True:
-            response, current_parsed = _fetch_pinned(current_url, allow_redirect=False)
-            if response.is_redirect:
-                _hops += 1
-                if _hops > _MAX_HOPS:
-                    raise _SSRFRefused("Too many redirects (S-4 cap: 5)")
-                _loc = response.headers.get("Location", "")
-                if not _loc:
-                    break
-                # I52-2 item 2: urljoin against the CURRENT url; then
-                # re-validate the scheme explicitly
-                from urllib.parse import urljoin as _urljoin
+        async def _guarded_fetch(target_url):
+            def _blocking():
+                session = requests.Session()
+                current = target_url
+                for _hop in range(_MAX_HOPS + 1):
+                    validate_mcp_server_url(current)
+                    pinned_ip = _resolve_pinned(current)
 
-                next_url = _urljoin(current_url, _loc)
-                _np = urlparse(next_url)
-                if _np.scheme not in ("http", "https"):
-                    raise _SSRFRefused(f"Redirect to non-http(s) scheme: {_np.scheme}")
-                validate_mcp_server_url(next_url)
-                current_url = next_url
-                continue
-            break
+                    # I54-2: PER-SESSION pinning — an adapter whose
+                    # HTTPSConnection dials the pinned IP; SNI + cert
+                    # checking keep the hostname. No global state.
+                    from urllib3.connection import HTTPSConnection
 
-        # I52-3: streamed read with the size cap (decompression included —
-        # requests follows Content-Encoding transparently; we count the
-        # DECOMPRESSED bytes via iter_content)
-        chunks = []
-        total = 0
-        for chunk in response.iter_content(chunk_size=64 * 1024):
-            total += len(chunk)
-            if total > _MAX_BODY:
-                raise _SSRFRefused(f"Response body exceeds the {_MAX_BODY} byte cap (S-4)")
-            chunks.append(chunk)
-        html_content = b"".join(chunks).decode(response.encoding or "utf-8", errors="replace")
+                    class _PinnedHTTPSConnection(HTTPSConnection):
+                        _pinned_ip_addr = pinned_ip
+
+                        def _new_conn(self2):
+                            self2._dns_host = self2._pinned_ip_addr
+                            conn = HTTPSConnection._new_conn(self2)
+                            # SNI + assert_hostname: urllib3 uses _dns_host
+                            # for both when set; the original hostname stays
+                            # in self.host for the TLS handshake through
+                            # server_hostname — verified by rig check 23.
+                            return conn
+
+                    from requests.adapters import HTTPAdapter
+
+                    class _Adapter(HTTPAdapter):
+                        def get_connection(self, url, proxies=None):
+                            pool = super().get_connection(url, proxies=proxies)
+                            pool.ConnectionCls = _PinnedHTTPSConnection
+                            return pool
+
+                    session.mount("https://", _Adapter())
+                    session.mount("http://", _Adapter())
+
+                    resp = session.get(
+                        current,
+                        timeout=30,
+                        headers={"User-Agent": "Mozilla/5.0 (compatible; LettaBot/1.0)"},
+                        allow_redirects=False,
+                        stream=True,
+                        verify=True,
+                    )
+                    if resp.is_redirect:
+                        from urllib.parse import urljoin
+
+                        current = urljoin(current, resp.headers.get("Location", ""))
+                        np_ = urlparse(current)
+                        if np_.scheme not in ("http", "https"):
+                            raise ValueError(f"Redirect to non-http(s) scheme: {np_.scheme}")
+                        continue
+                    chunks = []
+                    total = 0
+                    for chunk in resp.iter_content(chunk_size=64 * 1024):
+                        total += len(chunk)
+                        if total > _MAX_BODY:
+                            raise ValueError(f"Response body exceeds the {_MAX_BODY} byte cap (S-4)")
+                        chunks.append(chunk)
+                    return resp, b"".join(chunks)
+                raise ValueError("Too many redirects (S-4 cap: 5)")
+
+            return await asyncio.to_thread(_blocking)
+
+        response, body_bytes = await _guarded_fetch(url)
         response.raise_for_status()
+        html_content = body_bytes.decode(response.encoding or "utf-8", errors="replace")
 
         doc = Document(html_content)
         clean_html = doc.summary(html_partial=True)
