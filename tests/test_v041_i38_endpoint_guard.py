@@ -44,7 +44,12 @@ class TestBypassAttempts:
         """The comparison is against the server's configured base URL
         (operator proxy allowed), not just the constant."""
         from letta.llm_api import r2s1_endpoint_guard as G
-        monkeypatch.setattr(G, "_expected_url", lambda hint: "https://proxy.internal/groq")
+
+        def _fake(hint):
+            assert hint == "groq", f"hint must be groq (got {hint})"
+            return "https://proxy.internal/groq"
+
+        monkeypatch.setattr(G, "_expected_url", _fake)
         validate_provider_endpoint(_Cfg("https://proxy.internal/groq/v1"), "groq")
         with pytest.raises(ValueError):
             validate_provider_endpoint(_Cfg("https://api.groq.com/openai"), "groq")
