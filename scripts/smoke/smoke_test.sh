@@ -42,7 +42,7 @@ curl() { command curl -H "Authorization: Bearer ${SMOKE_PASSWORD}" "$@"; }
 PASS=0
 SKIP=0
 INVALID=0
-EXPECTED=45
+EXPECTED=55
 FAIL=0
 AGENT_ID=""
 
@@ -978,7 +978,7 @@ print("".join(out))')"
   PROMPT_AGENT_ID="$(curl -s -f -X POST "${BASE}/v1/agents/" \
     -H "Content-Type: application/json" \
     -H "User-Agent: letta-client/1.0" \
-    -d "{\"model\": \"${SMOKE_MODEL}\", \"embedding\": \"${SMOKE_EMBEDDING}\", \"model_settings\": {\"provider_type\": \"ollama\", \"temperature\": 0.0}, \"tools\": [\"archival_memory_search\"], \"llm_config\": {\"model\": \"nemotron-3-nano:4b\", \"model_endpoint_type\": \"openai\", \"model_endpoint\": \"http://host.docker.internal:11434/v1\", \"context_window\": 128000, \"put_inner_thoughts_in_kwargs\": false, \"tool_calling_mode\": \"prompt\"}, \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"You are a helpful assistant. Use tools when asked.\"}, {\"label\": \"human\", \"value\": \"A student.\"}]}" \
+    -d "{\"model\": \"${SMOKE_MODEL}\", \"embedding\": \"${SMOKE_EMBEDDING}\", \"model_settings\": {\"provider_type\": \"ollama\", \"temperature\": 0.0}, \"tools\": [\"archival_memory_search\"], \"tool_rules\": [{\"type\": \"run_first\", \"tool_name\": \"archival_memory_search\"}], \"llm_config\": {\"model\": \"nemotron-3-nano:4b\", \"model_endpoint_type\": \"openai\", \"model_endpoint\": \"http://host.docker.internal:11434/v1\", \"context_window\": 128000, \"put_inner_thoughts_in_kwargs\": false, \"tool_calling_mode\": \"prompt\"}, \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"You are a helpful assistant. Use tools when asked.\"}, {\"label\": \"human\", \"value\": \"A student.\"}]}" \
     | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)"
   if [ -n "${PROMPT_AGENT_ID}" ]; then
     R49="$(curl -s -f --max-time 300 -X POST "${BASE}/v1/agents/${PROMPT_AGENT_ID}/messages" \
@@ -1583,7 +1583,11 @@ if [ -n "${R20_TOOL_ID}" ]; then
       -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" \
       -d "{\"messages\": [{\"role\": \"user\", \"content\": \"Call patch_sandbox_config and tell me the exact result string.\"}], \"stream\": false}" || true)"
     echo "${R20_RESP}" > /tmp/r20_resp.json
-    verdict_20 "${R20_RESP}" "${R20_GATE}" "${R20_API_CODE}"
+    if [ "${R20_DBSET_ROWS}" != "1" ]; then
+      mark_invalid "20. L-3 tripwire (the 20b DB seed did not take — ENV_DBSET unproven; rows=${R20_DBSET_ROWS})"
+    else
+      verdict_20 "${R20_RESP}" "${R20_GATE}" "${R20_API_CODE}"
+    fi
     curl -s -o /dev/null -X DELETE "${BASE}/v1/agents/${R20_AGENT_ID}" -H "User-Agent: letta-client/1.0"
   else
     mark_invalid "20. L-3 tripwire (agent creation failed — no observation; I70-1)"
