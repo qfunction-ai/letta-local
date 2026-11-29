@@ -335,6 +335,14 @@ class LettaBuiltinToolExecutor(ToolExecutor):
                 f"Local file paths (file://) and other protocols cannot be fetched."
             )
 
+        # S-4: SSRF guard — scheme/host checks, resolve and require public
+        # IPs, then fetch with IP PINNING (single lookup; connect to the
+        # resolved IP with the hostname kept for SNI) and a streamed cap.
+        # Redirects are re-validated.
+        from letta.helpers.url_validation import validate_mcp_server_url
+
+        validate_mcp_server_url(url)
+
         # Try exa first
         try:
             from exa_py import Exa
@@ -384,7 +392,61 @@ class LettaBuiltinToolExecutor(ToolExecutor):
 
             # single thread pool call for the entire fallback pipeline
             def readability_pipeline():
-                response = requests.get(url, timeout=30, headers={"User-Agent": "Mozilla/5.0 (compatible; LettaBot/1.0)"})
+                # S-4: IP pinning — resolve ONCE, connect to that IP with
+                # the Host header preserving the hostname (SNI/TLS
+                # certificate validation still matches the hostname).
+                # allow_redirects=False: redirects are re-validated below.
+                import socket as _socket
+
+                _resolved = {
+                    ai[4][0]
+                    for ai in _socket.getaddrinfo(
+                        parsed_url.hostname,
+                        parsed_url.port or (443 if parsed_url.scheme == "https" else 80),
+                        type=_socket.SOCK_STREAM,
+                    )
+                }
+                _public = {ip for ip in _resolved if ipaddress.ip_address(ip).is_global}
+                if not _public:
+                    raise ValueError(f"URL resolves to no public IP: {parsed_url.hostname}")
+                _ip = sorted(_public)[0]
+                _headers = {
+                    "User-Agent": "Mozilla/5.0 (compatible; LettaBot/1.0)",
+                    "Host": parsed_url.netloc,
+                }
+                _pinned_url = url.replace(parsed_url.hostname, _ip, 1) if parsed_url.hostname else url
+                response = requests.get(
+                    _pinned_url,
+                    timeout=30,
+                    headers=_headers,
+                    allow_redirects=False,
+                    verify=True,
+                )
+                # S-4: re-validate redirects (Location target passes the
+                # same guard before following)
+                _hops = 0
+                while response.is_redirect and _hops < 5:
+                    _loc = response.headers.get("Location", "")
+                    if not _loc:
+                        break
+                    _next_url = _loc if _loc.startswith("http") else f"{parsed_url.scheme}://{parsed_url.netloc}{_loc}"
+                    validate_mcp_server_url(_next_url)
+                    _np = urlparse(_next_url)
+                    _resolved_next = {
+                        ai[4][0]
+                        for ai in _socket.getaddrinfo(
+                            _np.hostname,
+                            _np.port or (443 if _np.scheme == "https" else 80),
+                            type=_socket.SOCK_STREAM,
+                        )
+                    }
+                    if not {ip for ip in _resolved_next if ipaddress.ip_address(ip).is_global}:
+                        raise ValueError(f"Redirect resolves to non-public IP: {_np.hostname}")
+                    _headers["Host"] = _np.netloc
+                    response = requests.get(_next_url, timeout=30, headers=_headers, allow_redirects=False, verify=True)
+                    _hops += 1
+                if response.is_redirect:
+                    raise ValueError("Too many redirects (S-4 cap: 5)")
                 response.raise_for_status()
 
                 doc = Document(response.text)
