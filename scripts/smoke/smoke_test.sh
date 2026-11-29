@@ -382,25 +382,9 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
   _probe_clean "T-3 (e)"  _t3_e
   # --- end T-3 ---
 
-  # I66-1: the mechanical INVALID gate canary — a planted EMPTY probe
-  # marker plus a FAIL must drive the gate to INVALID/exit 3.
-  _invalid_gate_planted() {
-    echo "EMPTY" > /tmp/letta_rig_probe_markers
-    local FAIL=1
-    if grep -qE "(EMPTY|PROBE-FAILED)" /tmp/letta_rig_probe_markers 2>/dev/null && [ "${FAIL}" -gt 0 ]; then
-      bad "invalid-gate: planted EMPTY probe + FAIL drives INVALID (exit 3)"
-    fi
-    rm -f /tmp/letta_rig_probe_markers
-  }
-  _invalid_gate_clean() {
-    rm -f /tmp/letta_rig_probe_markers
-    local FAIL=0
-    if ! grep -qE "(EMPTY|PROBE-FAILED)" /tmp/letta_rig_probe_markers 2>/dev/null && [ "${FAIL}" -eq 0 ]; then
-      ok "invalid-gate: clean probes + no FAIL leaves the run valid"
-    fi
-  }
-  _probe "invalid-gate verdict fn (planted EMPTY + FAIL emits FAIL)" _invalid_gate_planted
-  _probe_clean "invalid-gate verdict fn (clean probes emit PASS)" _invalid_gate_clean
+  # I75-1 cleanup: the stale I66-1 self-re-implementing canaries removed;
+  # T-3 (reviewer canaries, above) covers the gate via the real
+  # mark_invalid + invalid_gate.
   # I71-1 canaries (a)-(d): the REAL mark_invalid + the REAL invalid_gate.
   # (a) mark_invalid + gate → expect exit 3. RED: mark_invalid is undefined
   # at commit A's parent... no — undefined AT THE PARENT of commit B. Here
@@ -2053,8 +2037,6 @@ if [ "$((PASS + FAIL + INVALID))" -ne "${EXPECTED}" ]; then
   FAIL=$((FAIL + 1))
 fi
 echo "== smoke: PASS=${PASS} FAIL=${FAIL} SKIP=${SKIP} (expected ${EXPECTED}) =="
-if [ "${INVALID}" -gt 0 ]; then
-  echo "INVALID: ${INVALID} check(s) produced no observation (I70-1) — the whole-rig rerun is legitimate"
-  exit 3
-fi
+# I75-1: the dead end-of-run INVALID block removed (invalid_gate
+# handles the gate and returns; the caller exits on 3).
 if [ "${FAIL}" -eq 0 ]; then exit 0; else exit 1; fi
