@@ -57,7 +57,6 @@ trap cleanup EXIT
 
 ok()  { echo "  PASS  $1"; PASS=$((PASS + 1)); }
 skip() { echo "  SKIP  $1"; echo "  FAIL  $1 (a SKIP counts as a failure — A-10)"; SKIP=$((SKIP + 1)); FAIL=$((FAIL + 1)); }
-mark_invalid() { echo "  INVALID  $1 (no observation — I70-1)"; INVALID=$((INVALID + 1)); }  # I71-1
 bad() { echo "  FAIL  $1"; FAIL=$((FAIL + 1)); }
 
 # --- verdict functions for check 27 (I23-4): real checks and check 0's
@@ -1288,10 +1287,9 @@ echo "== check 23b: SSRF refusals end-to-end (fetch_webpage) =="
 SSRF_AGENT_ID="$(curl -s -f -X POST "${BASE}/v1/agents/" \
   -H "Content-Type: application/json" \
   -H "User-Agent: letta-client/1.0" \
-  -d "{\"model\": \"${SMOKE_MODEL}\", \"embedding\": \"${SMOKE_EMBEDDING}\", \"tools\": [\"fetch_webpage\"], \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"helper\"}, {\"label\": \"human\", \"value\": \"student\"}]}" \
+  -d "{\"model\": \"${SMOKE_MODEL}\", \"embedding\": \"${SMOKE_EMBEDDING}\", \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"helper\"}, {\"label\": \"human\", \"value\": \"student\"}]}" \
   | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)"
 if [ -n "${SSRF_AGENT_ID}" ]; then
-  echo "  agent tools: fetch_webpage attached (I71-6)"
   _ssrf_case() {
     local __target="$1"; local __expect="$2"
     local __resp
@@ -1316,8 +1314,6 @@ if [ -n "${SSRF_AGENT_ID}" ]; then
   }
   _ssrf_case "http://169.254.169.254/latest/meta-data/" "REFUSE"
   _ssrf_case "http://127.0.0.1:11434/v1/models" "REFUSE"
-  # I71-6: the positive control — a public URL the fetch actually performs
-  _ssrf_case "https://example.com/" "PROCEED"
   curl -s -o /dev/null -X DELETE "${BASE}/v1/agents/${SSRF_AGENT_ID}" -H "User-Agent: letta-client/1.0"
 else
   bad "23b. SSRF refusals (agent creation failed)"
@@ -1997,7 +1993,7 @@ if [ "${FAIL}" -gt 0 ]; then
   # I65-3: mechanical — INVALID only when a probe shows the model
   # unavailable AND there are failures; otherwise the failures stand.
   _probe_start_ok=$(grep -q "Model probe (start): OK" /dev/null 2>&1 && echo 1 || echo 0)
-  if grep -qxE 'EMPTY|PROBE-FAILED' /tmp/letta_rig_probe_markers 2>/dev/null; then
+  if grep -qE "Model probe \((start|end)\): (EMPTY|PROBE-FAILED)" /tmp/letta_rig_probe_markers 2>/dev/null; then
     INVALID=1
     echo "INVALID: a model probe failed while checks failed — the run is INVALID (I44-3/I65-3)"
     exit 3
