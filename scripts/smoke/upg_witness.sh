@@ -2,15 +2,23 @@
 # UPG / I55-6 upgrade witness (reviewer-authored, Protocol v1.1; commit unchanged
 # as scripts/smoke/upg_witness.sh).
 #
-# An agent created on the SHIPPED image keeps working after the container is
-# recreated on the release-head image, with the database on the e1-override's
-# named e1-pgdata volume:
-#   gen 1 (OLD_IMAGE): create an agent (marker in a memory block), run a tool
-#                      on it (file_write -> agent files), confirm the file.
-#   compose down (NO -v) — the named volumes stay.
-#   gen 2 (NEW_IMAGE): GET the SAME agent ID (200), its gen-1 memory block
-#                      (marker) intact, the gen-1 file still there, a tool
-#                      runs on it, 28b passes. 7 verdicts.
+# An agent created on the SHIPPED image keeps working after the operator
+# follows the documented .41 migration (the startup banner's steps), with the
+# database on a named e1-pgdata volume that both generations share:
+#   gen 1 (OLD_IMAGE): the .40.1 layout — the data volume (upg-old) mounted
+#                      at /root/.letta. Create an agent (marker in a memory
+#                      block), run a tool on it (file_write -> agent files),
+#                      confirm the file under /root/.letta/agent_files.
+#   compose down (NO -v), then the banner's migration: cp -a the old volume
+#   into the .41 data volume (smoke-data, mounted at /data/letta).
+#   gen 2 (NEW_IMAGE): the .41 layout — smoke-data at /data/letta and NO
+#                      /root/.letta mount. GET the SAME agent ID (200), its
+#                      gen-1 memory block (marker) intact, the gen-1 file
+#                      still there, a tool runs on it, 28b passes. 7 verdicts.
+# v2 (Interim-119): v1 used docker-compose.e1-override.yml, which still mounts
+# smoke-data at /root/.letta (a .40-era line) ON TOP of the base /data/letta
+# mount, so gen 2 booted on the old layout and refused tools BY DESIGN
+# (upg1). v2 writes its own per-generation overrides instead.
 # Verdicts: PASS / FAIL / INVALID (no observation). Exit 0 only when every
 # verdict PASSes; 3 when any is INVALID; 1 otherwise. The ledger lines
 # (images, volumes, agent ID) are printed for the evidence file.
@@ -117,8 +125,33 @@ MARK2="${MARK}-after"
 H=(-H "Authorization: Bearer ${PASSWORD}" -H "User-Agent: letta-client/1.0")
 
 cd "$(dirname "$0")/../.."
-compose() { docker compose -f scripts/smoke/docker-compose.smoke.yml -f scripts/smoke/docker-compose.e1-override.yml -p "${PROJECT}" "$@"; }
-trap 'compose down -v >/dev/null 2>&1 || true' EXIT
+sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+OVR="$(mktemp -d)"
+cat > "${OVR}/gen1.yml" <<'YML'
+services:
+  letta:
+    volumes:
+      - upg-old:/root/.letta
+      - e1-pgdata:/var/lib/postgresql/data
+volumes:
+  upg-old:
+  e1-pgdata:
+YML
+cat > "${OVR}/gen2.yml" <<'YML'
+services:
+  letta:
+    volumes:
+      - e1-pgdata:/var/lib/postgresql/data
+volumes:
+  e1-pgdata:
+YML
+GEN=gen1
+compose() { docker compose -f scripts/smoke/docker-compose.smoke.yml -f "${OVR}/${GEN}.yml" -p "${PROJECT}" "$@"; }
+reset_volumes() {  # gen1's file declares every volume the run uses
+  GEN=gen1 compose down -v >/dev/null 2>&1 || true
+  docker volume rm "${PROJECT}_upg-old" "${PROJECT}_smoke-data" "${PROJECT}_e1-pgdata" >/dev/null 2>&1 || true
+}
+trap 'reset_volumes; rm -rf "${OVR}"' EXIT
 wait_health() {
   for _ in $(seq 1 120); do
     curl -sf "${H[@]}" "${BASE}/v1/health" >/dev/null 2>&1 && return 0
@@ -134,9 +167,17 @@ say_tool() {  # $1 agent id, $2 text
 echo "== ledger =="
 echo "  OLD_IMAGE=${OLD_IMAGE} id=$(docker image inspect --format '{{.Id}}' "${OLD_IMAGE}" 2>/dev/null || echo MISSING)"
 echo "  NEW_IMAGE=${NEW_IMAGE} id=$(docker image inspect --format '{{.Id}}' "${NEW_IMAGE}" 2>/dev/null || echo MISSING)"
-compose down -v >/dev/null 2>&1 || true
+# v2: OLD_IMAGE provenance — its startup.sh must be v0.16.40.1's, byte for byte.
+OLD_SS="$(docker run --rm --entrypoint sha256sum "${OLD_IMAGE}" /app/letta/server/startup.sh 2>/dev/null | cut -c1-64)"
+TAG_SS="$(git show v0.16.40.1:letta/server/startup.sh 2>/dev/null | sha256 | cut -c1-64)"
+echo "  OLD_IMAGE startup.sh sha256=${OLD_SS:-unavailable}; tag v0.16.40.1 startup.sh sha256=${TAG_SS:-unavailable}"
+if [ -z "${OLD_SS}" ] || [ -z "${TAG_SS}" ] || [ "${OLD_SS}" != "${TAG_SS}" ]; then
+  inv "OLD_IMAGE is not proven to be v0.16.40.1 (startup.sh hash missing or different)"; exit 3
+fi
+reset_volumes
 
-echo "== gen 1: ${OLD_IMAGE} =="
+echo "== gen 1: ${OLD_IMAGE} (.40.1 layout: upg-old at /root/.letta) =="
+GEN=gen1
 SMOKE_IMAGE="${OLD_IMAGE}" compose up -d letta >/dev/null || { inv "gen-1 compose up failed"; exit 3; }
 wait_health || { inv "gen-1 server never became healthy"; exit 3; }
 AGENT_ID="$(curl -s -f -X POST "${BASE}/v1/agents/" "${H[@]}" -H "Content-Type: application/json" \
@@ -145,14 +186,21 @@ AGENT_ID="$(curl -s -f -X POST "${BASE}/v1/agents/" "${H[@]}" -H "Content-Type: 
 [ -n "${AGENT_ID}" ] || { inv "gen-1 agent creation failed"; exit 3; }
 echo "  AGENT_ID=${AGENT_ID}"
 verdict_upg_tool "gen-1 tool run" "$(say_tool "${AGENT_ID}" "Call file_write with path upg/notes.txt and content ${MARK}")" file_write
-G1_FILE="$(compose exec -T letta sh -c "cat /data/letta/agent_files/${AGENT_ID}/upg/notes.txt" 2>/dev/null || echo UPG-READ-FAILED)"
+G1_FILE="$(compose exec -T letta sh -c "cat /root/.letta/agent_files/${AGENT_ID}/upg/notes.txt" 2>/dev/null || echo UPG-READ-FAILED)"
 verdict_upg_file "gen-1 file written" "${G1_FILE}" "${MARK}"
 compose down >/dev/null 2>&1   # NO -v: the named volumes must survive
 echo "  volumes: $(docker volume ls --filter "label=com.docker.compose.project=${PROJECT}" --format '{{.Name}}' | tr '\n' ' ')"
 
-echo "== gen 2: ${NEW_IMAGE} (same volumes, container recreated) =="
+echo "== migration (the startup banner's steps): cp -a upg-old -> smoke-data =="
+docker run --rm --entrypoint sh -v "${PROJECT}_upg-old:/from" -v "${PROJECT}_smoke-data:/to" "${NEW_IMAGE}" \
+  -c 'cp -a /from/. /to/' || { inv "migration copy failed"; exit 3; }
+echo "  migrated: ${PROJECT}_upg-old -> ${PROJECT}_smoke-data"
+
+echo "== gen 2: ${NEW_IMAGE} (.41 layout: smoke-data at /data/letta, no /root/.letta mount) =="
+GEN=gen2
 SMOKE_IMAGE="${NEW_IMAGE}" compose up -d --force-recreate letta >/dev/null || { inv "gen-2 compose up failed"; exit 3; }
 wait_health || { inv "gen-2 server never became healthy"; exit 3; }
+echo "  gen-2 old-layout banner lines (expect 0): $(compose logs letta 2>/dev/null | grep -c 'ACTION REQUIRED' || true)"
 G2_BODY="$(mktemp)"
 G2_CODE="$(curl -s -o "${G2_BODY}" -w '%{http_code}' "${H[@]}" "${BASE}/v1/agents/${AGENT_ID}" || true)"
 verdict_upg_get "gen-2 GET the same agent ID" "${G2_CODE}" "$(cat "${G2_BODY}")" "\"${AGENT_ID}\""
