@@ -1,41 +1,51 @@
 #!/bin/bash
 # I47-2/I48-1 (reviewer-installed process): ruff F821/F841 + pytest on
 # every changed .py / the v041 test files between @{u} and HEAD.
-set -eu
+set -euo pipefail
 upstream=$(git rev-parse "@{u}" 2>/dev/null || echo "HEAD~1")
 changed=$(git diff --name-only "$upstream" HEAD -- '*.py' 2>/dev/null || git diff --name-only HEAD~1 HEAD -- '*.py')
-if [ -z "$changed" ]; then
+PY="${PYTHON:-python3}"
+RIG="scripts/smoke/smoke_test.sh"
+[ -f "$RIG" ] || RIG=""
+if [ -z "$changed" ] && [ -z "$RIG" ]; then
   exit 0
 fi
 echo "pre-push ruff check on:"
 echo "$changed"
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
-PY=$( [ -x ".venv/bin/python" ] && echo ".venv/bin/python" || echo "/Users/smithsec/Desktop/ml/letta-local/letta/.letta/worktrees/v01637-security-fixes/.venv/bin/python" )
+PY=$( [ -x ".venv/bin/python" ] && echo ".venv/bin/python" || echo ""$PY"" )
 "$PY" -m ruff check --isolated --select F821,F841 $changed
 echo "pre-push pytest on:"
 ls tests/test_v041_*.py 2>/dev/null | wc -l | xargs echo "v041 test files:"
 "$PY" -m pytest tests/test_v041_*.py -q --no-header -p no:cacheprovider 2>&1 | tail -1
-# I71-1-class check: every rig function CALLED must be DEFINED.
-# Only tokens that match an already-defined function name + "()" usage
-# or a known verdict helper are checked — naive word-splitting matches
-# strings and code fragments, so we only flag names that look like our
-# snake_case verdict helpers and are called at command position.
-if [ -f scripts/smoke/smoke_test.sh ]; then
+_pytest_rc=${PIPESTATUS[0]:-0}
+if [ "$_pytest_rc" -ne 0 ]; then
+  echo "pytest FAILED (rc=$_pytest_rc)" >&2
+  exit 1
+fi
+# I71-1/I83-class check: every rig function CALLED at command position
+# must be DEFINED (at any indentation) or be a builtin/keyword/PATH cmd.
+if [ -n "$RIG" ]; then
   missing=""
   while IFS= read -r fn; do
-    grep -q "^${fn}()" scripts/smoke/smoke_test.sh || { missing="${missing} ${fn}"; }
-  done <<< "$(grep -oE '(^|[;&|] ?)(verdict_[a-z0-9_]*|invalid_gate|mark_invalid|ok|bad|skip|_probe|_probe_clean|_ssrf_case|_gate_[a-d]) ' scripts/smoke/smoke_test.sh | awk '{print $NF}' | sort -u)"
+    # defined as name() { at any indentation?
+    grep -qE "^[[:space:]]*${fn}\(\)" "$RIG" && continue
+    # builtin, keyword, alias, or on PATH?
+    [ -n "$(type -t "${fn}" 2>/dev/null)" ] && continue
+    command -v "${fn}" >/dev/null 2>&1 && continue
+    missing="${missing} ${fn}"
+  done <<< "$(grep -oE '(^[[:space:]]*|[;&|]\s*|\$\(|\bthen \b|\bdo \b|\belse \b)(_?[a-z][a-z0-9_]*)[[:space:]]' "$RIG" | awk '{print $NF}' | sort -u | grep -E '^_?[a-z][a-z0-9_]*$' | grep -vE '^(if|then|else|fi|for|do|done|while|case|esac|in|elif)$')"
   if [ -n "$missing" ]; then
     echo "UNDEFINED RIG FUNCTIONS:${missing}" >&2
     exit 1
   fi
 fi
-if command -v shellcheck >/dev/null 2>&1; then
+if command -v shellcheck >/dev/null 2>&1 && [ -n "$RIG" ]; then
   # I72: two known pre-existing SC2034 warnings (lines 1428, 1846) are
   # baselined; block only if shellcheck fails, reports errors, or the
   # warning COUNT grows beyond the baseline of 2.
-  OUT="$(shellcheck -S warning scripts/smoke/smoke_test.sh)" || true
+  OUT="$(shellcheck -S warning "$RIG")" || true
   echo "$OUT" >&2
   _errors=$(echo "$OUT" | grep -cE "^In .* line [0-9]+:" || true)
   _warnings=$(echo "$OUT" | grep -cE '\^-- SC20' || true)
