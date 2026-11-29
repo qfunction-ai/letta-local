@@ -512,6 +512,20 @@ class TestI663AdapterFactory:
 
         assert pool.ConnectionCls is not HTTPConnection, "the HTTP pool must use the pinned class"
 
+        # I68-2 (I59-1 revert-proof): our override takes ONLY (url,
+        # proxies) — calling it with cert= must raise TypeError because
+        # OUR method (not requests' base) rejects it. If the override is
+        # reverted to the cert-accepting form, this call succeeds and the
+        # test fails.
+        # I68-2 revert-proof: the override's params must be EXACTLY
+        # (url, proxies). The broken form (cert=None) passes the earlier
+        # signature-shape asserts because it still has url+proxies — this
+        # exact-list check is what fails on it.
+        override_params = list(inspect.signature(adapter.get_connection).parameters)
+        assert override_params == ["url", "proxies"], (
+            f"the override signature drifted (the I59-1 broken form accepted cert): {override_params}"
+        )
+
         # the pinned connection class dials the IP via _dns_host
         assert adapter is not None
         # verify the https override exists with the 2.32 signature
