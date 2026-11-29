@@ -579,6 +579,25 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
   _probe_exact FAIL "(14) REFUSE target: SUCCESS return whose content quotes a guard text → FAIL" _t4c_14
   _probe_exact PASS "(15) positive control: model dropped the trailing slash → PASS"            _t4c_15
   # --- end T-4c ---
+  # --- T-5: reviewer canaries for verdict_30 (I62-4). Commit unchanged. ---
+  _t5_1() { verdict_30 "repair PATCH" ok 200; }
+  _t5_2() { verdict_30 "repair PATCH" ok 400; }
+  _t5_3() { verdict_30 "GET bad config" refuse 400; }
+  _t5_4() { verdict_30 "GET bad config" refuse 200; }
+  _t5_5() { verdict_30 "GET bad config" refuse 500; }
+  _t5_6() { verdict_30 "DELETE bad config" ok 000; }
+  _t5_7() { verdict_30 "PATCH parallel" refuse ""; }
+  _t5_8() { verdict_30 "DELETE bad config" ok 204; }
+  _probe_exact PASS    "(1) ok + 200 → PASS"          _t5_1
+  _probe_exact FAIL    "(2) ok + 400 → FAIL"          _t5_2
+  _probe_exact PASS    "(3) refuse + 400 → PASS"      _t5_3
+  _probe_exact FAIL    "(4) refuse + 200 → FAIL"      _t5_4
+  _probe_exact FAIL    "(5) refuse + 500 → FAIL"      _t5_5
+  _probe_exact INVALID "(6) no response (000) → INVALID" _t5_6
+  _probe_exact INVALID "(7) empty status → INVALID"   _t5_7
+  _probe_exact PASS    "(8) ok + 204 → PASS"          _t5_8
+  # --- end T-5 ---
+
 
 
 
