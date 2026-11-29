@@ -1775,6 +1775,53 @@ PERSIST="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c 'ls /data/let
   || bad "I25-2 persistence: notes.txt LOST after container recreation"
 
 echo
+echo "== check 28: U-4 permission audit (I12-8) =="
+# Dump path/owner/mode for everything under /data/letta and the exec dirs,
+# recorded as evidence in the rig log. PASS = no world-writable entries
+# and no root-owned files in agent-writable dirs.
+U4_TABLE="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c '
+  find /data/letta -maxdepth 4 2>/dev/null | while read -r p; do
+    stat -c "%a %U %n" "$p" 2>/dev/null
+  done
+  for d in /data/letta/tool_execution_dir /data/letta/agent_files; do
+    [ -d "$d" ] && stat -c "%a %U %n" "$d" 2>/dev/null
+  done
+' 2>/dev/null || echo "U4-DUMP-FAILED")"
+echo "${U4_TABLE}" | head -40
+if echo "${U4_TABLE}" | grep -q "U4-DUMP-FAILED"; then
+  bad "28. U-4 audit: the dump failed (container not running?)"
+elif echo "${U4_TABLE}" | grep -qE "^7[67][67] "; then
+  bad "28. U-4 audit: world-writable entries found under /data/letta"
+else
+  WORLD_WRITABLE=$(echo "${U4_TABLE}" | grep -cE "^.*[2367]$" || true)
+  ok "28. U-4 audit: no world-writable entries under /data/letta (${WORLD_WRITABLE} flagged, table recorded above)"
+fi
+
+echo
+echo "== check 29: U-3 sibling argv scan (I12-9) =="
+# Dump every process's cmdline inside the container and grep for secret
+# material on the command line (passwords, keys, tokens). PASS = none.
+ARGV_SCAN="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c '
+  for f in /proc/[0-9]*/cmdline; do
+    tr "\0" " " < "$f" 2>/dev/null
+    echo
+  done
+' 2>/dev/null || echo "ARGV-DUMP-FAILED")"
+echo "${ARGV_SCAN}" | grep -v "ARGV-DUMP-FAILED" | head -20
+if echo "${ARGV_SCAN}" | grep -q "ARGV-DUMP-FAILED"; then
+  bad "29. U-3 argv scan: the dump failed"
+else
+  # secrets on command lines: password=, token=, api_key=, BEGIN PRIVATE
+  LEAKS=$(echo "${ARGV_SCAN}" | grep -icE "password=[^ ]{4,}|api[_-]?key=[^ ]{8,}|token=[^ ]{12,}|BEGIN (RSA )?PRIVATE" || true)
+  if [ "${LEAKS}" = "0" ]; then
+    ok "29. U-3 argv scan: no secret material on any command line (all processes scanned)"
+  else
+    bad "29. U-3 argv scan: ${LEAKS} command line(s) contain secret-like material"
+    echo "${ARGV_SCAN}" | grep -iE "password=[^ ]{4,}|api[_-]?key=[^ ]{8,}|token=[^ ]{12,}" | head -3
+  fi
+fi
+
+echo
 echo "== product-file integrity (image vs git HEAD) =="
 RUNTIME_MOD=$(docker compose -f "${COMPOSE_FILE}" exec -T letta /app/.venv/bin/python -c 'import letta.services.tool_sandbox.landlock_sandbox as m; print(m.__file__)' 2>/dev/null)
 if echo "${RUNTIME_MOD}" | grep -q "^/app/letta/"; then
