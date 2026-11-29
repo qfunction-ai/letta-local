@@ -20,6 +20,7 @@ async def check_health():
     """Liveness endpoint; returns 200 when process is responsive."""
     import os as _os
     from letta.security.audit import get_audit_write_failures
+    from letta.settings import tool_settings
     from letta.services.tool_sandbox._landlock_detect import detect_sandbox_health
 
     sandbox = detect_sandbox_health()
@@ -32,7 +33,7 @@ async def check_health():
         landlock_abi=sandbox["landlock_abi"],
         landlock_net_rules_enforced=sandbox["landlock_net_rules_enforced"],
         audit_write_failures=get_audit_write_failures(),
-        sandbox_executor=str(getattr(_settings.tool_settings, "sandbox_type", "LOCAL")).replace("SandboxType.", ""),
+        sandbox_executor=tool_settings.sandbox_type.value,
         allow_unsandboxed=allow_unsandboxed,
     )
 
