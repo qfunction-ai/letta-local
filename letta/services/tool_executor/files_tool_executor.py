@@ -601,10 +601,11 @@ class LettaFileToolExecutor(ToolExecutor):
         # I79-1: io.StringIO(..., newline=None) reproduces text-mode
         # readlines() exactly (universal newlines: \r\n and \r become
         # \n; no \x0c/\x1c-\x1e/\u2028 splits) — keeping line numbers
-        # identical to LineChunker.
+        # identical to LineChunker. The rstrip("\n") matches the old
+        # text-mode readlines() + the caller's strip, so no blank lines.
         import io as _io
 
-        lines = _io.StringIO(_raw.decode("utf-8", errors="replace"), newline=None).readlines()
+        lines = [ln.rstrip("\n") for ln in _io.StringIO(_raw.decode("utf-8", errors="replace"), newline=None).readlines()]
 
         total_lines = len(lines)
         line_offset = 0
@@ -708,13 +709,17 @@ class LettaFileToolExecutor(ToolExecutor):
                 # I78-1: read ONCE from the verified fd — no second open
                 # (a swap between the identity-checked open and a second
                 # open would return the outside file's lines).
+                # I79-1: StringIO(newline=None) + readlines() matches
+                # text-mode (CRLF normalized, no \u2028 splits).
                 try:
                     with open(fpath, "rb") as f:
                         _fst2 = os.fstat(f.fileno())
                         if (_fst2.st_dev, _fst2.st_ino) != (_lst.st_dev, _lst.st_ino):
                             continue
                         _raw = f.read()
-                    lines = _raw.decode("utf-8", errors="replace").splitlines(keepends=True)
+                    import io as _io
+
+                    lines = _io.StringIO(_raw.decode("utf-8", errors="replace"), newline=None).readlines()
                 except OSError:
                     continue
 
