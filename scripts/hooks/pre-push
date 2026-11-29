@@ -54,7 +54,7 @@ fi
 echo "ruff: ${_new_count} pre-existing error(s) (baseline ${_base_count}) — listed, not fixed"
 echo "pre-push pytest on:"
 ls tests/test_v041_*.py 2>/dev/null | wc -l | xargs echo "v041 test files:"
-"$PY" -m pytest tests/test_v041_*.py -q --no-header -p no:cacheprovider 2>&1 | tail -1
+"$PY" -m pytest tests/test_v041_*.py tests/reviewer/*.py -q --no-header -p no:cacheprovider 2>&1 | tail -1
 _pytest_rc=${PIPESTATUS[0]:-0}
 if [ "$_pytest_rc" -ne 0 ]; then
   echo "pytest FAILED (rc=$_pytest_rc)" >&2
