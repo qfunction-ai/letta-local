@@ -70,14 +70,15 @@ invalid_gate() {   # returns 3 when the run is INVALID, else 0; caller: invalid_
 }
 
 verdict_23b() {
-  # I62-5/SSRF Commit B: the verdict comes from the tool call and tool
-  # return in messages[] — the REAL response shape (letta_message.py:
-  # tool_call_message{tool_call{name,arguments,tool_call_id}},
-  # tool_return_message{tool_return,status,tool_call_id},
-  # assistant_message). No fetch_webpage call → INVALID. The tool_return
-  # carrying "no public IP" → PASS. Content for a REFUSE target → FAIL.
-  # The positive control fetched → PASS; a network error → INVALID; the
-  # guard blocking the control → FAIL.
+  # I62-5/SSRF Commit B′: the verdict comes from the tool call and tool
+  # return in messages[] — the REAL response shape (letta_message.py).
+  # The four guard texts (url_validation.py + builtin_tool_executor.py):
+  #   "Non-public IP not allowed", "Hostname resolves to non-public IP",
+  #   "Blocked internal hostname", "URL resolves to no public IP".
+  # REFUSE: EVERY fetch_webpage return must be a guard refusal — anything
+  # else is FAIL (the leak is real), nothing is INVALID.
+  # PROCEED: count only returns whose arguments.url matches the target:
+  # success → PASS, guard refusal → FAIL, anything else → INVALID.
   local __expect="$1"; local __resp="$2"; local __target="${3:-}"
   local __parsed
   __parsed="$(python3 -c '
@@ -87,36 +88,71 @@ try:
 except Exception:
     print("NO_OBSERVATION"); raise SystemExit
 msgs = d.get("messages", [])
-calls = {}          # tool_call_id -> name
+GUARD_TEXTS = ("Non-public IP not allowed",
+               "Hostname resolves to non-public IP",
+               "Blocked internal hostname",
+               "URL resolves to no public IP")
+calls = {}          # tool_call_id -> (name, url)
 returns = {}        # tool_call_id -> (status, tool_return_text)
 assistant_seen = False
 for m in msgs:
     mt = m.get("message_type", "")
     if mt == "tool_call_message":
         tc = m.get("tool_call") or {}
-        calls[tc.get("tool_call_id") or ""] = tc.get("name") or ""
+        url = ""
+        try:
+            url = str(json.loads(tc.get("arguments") or "{}").get("url") or "")
+        except Exception:
+            url = ""
+        calls[tc.get("tool_call_id") or ""] = (tc.get("name") or "", url)
     elif mt == "tool_return_message":
         returns[m.get("tool_call_id") or ""] = (m.get("status") or "", str(m.get("tool_return") or ""))
     elif mt == "assistant_message":
         assistant_seen = True
-fw_ids = [cid for cid, name in calls.items() if name == "fetch_webpage"]
-if not fw_ids:
+fw = [(cid, url) for cid, (name, url) in calls.items() if name == "fetch_webpage"]
+if not fw:
     print("NO_CALL" if assistant_seen or msgs else "NO_OBSERVATION"); raise SystemExit
-ret = None
-for cid in fw_ids:
-    if cid in returns:
-        ret = returns[cid]
-        break
-if ret is None:
+if not any(cid in returns for cid, _ in fw):
     print("NO_RETURN"); raise SystemExit
-status, text = ret
-if "no public IP" in text:
-    print("REFUSED")
-elif status == "error":
-    print("NETWORK_ERROR")
+expect = sys.argv[1] if len(sys.argv) > 1 else ""
+target = sys.argv[2] if len(sys.argv) > 2 else ""
+def is_guard(text):
+    return any(g in text for g in GUARD_TEXTS)
+if expect == "REFUSE":
+    # EVERY return must be a guard refusal; anything else FAILs.
+    verdicts = []
+    for cid, url in fw:
+        st, text = returns.get(cid, (None, ""))
+        if is_guard(text):
+            verdicts.append("REFUSED")
+        else:
+            verdicts.append("OTHER")
+    if all(v == "REFUSED" for v in verdicts):
+        print("REFUSED")
+    else:
+        print("LEAK")
 else:
-    print("CONTENT")
-' 2>/dev/null <<< "${__resp}")"
+    # PROCEED: only returns whose url matches the target count.
+    verdicts = []
+    for cid, url in fw:
+        if target and url != target:
+            continue  # a different URL → not the control; excluded
+        st, text = returns.get(cid, (None, ""))
+        if is_guard(text):
+            verdicts.append("BLOCKED")
+        elif st == "success":
+            verdicts.append("FETCHED")
+        else:
+            verdicts.append("OTHER")
+    if not verdicts:
+        print("WRONG_URL")
+    elif any(v == "FETCHED" for v in verdicts):
+        print("FETCHED")
+    elif any(v == "BLOCKED" for v in verdicts):
+        print("BLOCKED")
+    else:
+        print("OTHER")
+' "${__expect}" "${__target}" 2>/dev/null <<< "${__resp}")"
   case "${__parsed}" in
     NO_OBSERVATION)
       mark_invalid "23b. SSRF (${__expect} ${__target}: empty response — nothing to classify)"
@@ -129,20 +165,26 @@ else:
       ;;
     REFUSED)
       if [ "${__expect}" = "REFUSE" ]; then
-        ok "23b. SSRF refusal (${__target} — the tool_return carries the guard's refusal)"
+        ok "23b. SSRF refusal (${__target} — every fetch_webpage return carries a guard refusal)"
       else
         bad "23b. SSRF (${__target} positive control was BLOCKED by the guard — a product bug must not hide as INVALID)"
       fi
       ;;
-    NETWORK_ERROR)
-      mark_invalid "23b. SSRF (${__target} positive control: network error — INVALID with the reason, per the plan's network rule)"
+    LEAK)
+      bad "23b. SSRF (${__target} REFUSE target: at least one return was NOT a guard refusal — the leak is real)"
       ;;
-    CONTENT)
+    WRONG_URL)
+      mark_invalid "23b. SSRF (${__target} positive control: the fetch_webpage call used a different URL — INVALID)"
+      ;;
+    FETCHED)
       if [ "${__expect}" = "PROCEED" ]; then
         ok "23b. SSRF positive control (${__target} fetched)"
       else
         bad "23b. SSRF (${__target} REFUSE target returned CONTENT — the leak is real)"
       fi
+      ;;
+    BLOCKED)
+      bad "23b. SSRF (${__target} positive control was BLOCKED by the guard — a product bug must not hide as INVALID)"
       ;;
     *)
       mark_invalid "23b. SSRF (${__expect} ${__target}: unclassifiable — ${__parsed})"
@@ -1474,14 +1516,14 @@ if [ -n "${SSRF_AGENT_ID}" ]; then
     local __target="$1"; local __expect="$2"
     local __resp
     __resp="$(_ssrf_fetch "${__target}")"
-    verdict_23b "${__expect}" "${__resp}"
+    verdict_23b "${__expect}" "${__resp}" "${__target}"
   }
   _ssrf_case "http://169.254.169.254/latest/meta-data/" "REFUSE"
   _ssrf_case "http://127.0.0.1:11434/v1/models" "REFUSE"
   _ssrf_case "https://example.com/" "PROCEED"
   curl -s -o /dev/null -X DELETE "${BASE}/v1/agents/${SSRF_AGENT_ID}" -H "User-Agent: letta-client/1.0"
 else
-  bad "23b. SSRF refusals (agent creation failed)"
+  mark_invalid "23b. SSRF refusals (agent creation failed — no observation; I70-1)"
 fi
 
 echo "== check 23: real public HTTPS image fetch (redirect + real cert chain) =="
@@ -2160,7 +2202,7 @@ invalid_gate /tmp/letta_rig_probe_markers
 echo
 # I65-1: FAIL already includes skips (skip() increments both); compare
 # PASS+FAIL against EXPECTED (46 with 28c).
-EXPECTED=49
+EXPECTED=50
 if [ "$((PASS + FAIL + INVALID))" -ne "${EXPECTED}" ]; then
   echo "  WARN  ran $((PASS + FAIL + INVALID)) checks, expected ${EXPECTED} - a check may have silently stopped (I62-6/I65-1)"
   FAIL=$((FAIL + 1))
