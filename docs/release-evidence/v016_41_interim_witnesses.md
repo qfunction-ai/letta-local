@@ -230,3 +230,50 @@ Also in the run: 4.95 PASS (second consecutive). I31-3 correction applied:
 Landlock per-port rules enforce 27.1 on linuxkit (fixed struct works);
 "ENV-LIMITED" dropped. The I29-1 pre-fix EINVAL: Inferred (no saved line).
 - I48-1: the pre-push hook runs ruff + pytest on the v041 test files.
+
+
+## Run Ledger (I44-1): every rig run from v20 onward
+
+| run | git HEAD | image | result | verdict / cause |
+|---|---|---|---|---|
+| v20 | 0d76c90df | local (pre-struct-fix) | 29 passed / 1 failed (4.95) | GREEN at its head; 4.95 failure = the empty-error class (root-caused later) |
+| v22 | 6aa8d169-era | local | 33 passed / 0 failed | GREEN (evidence for I12-6 until superseded) |
+| v23 | 23044201-era | stale image (build cache) | early exit (bash syntax) | INVALID — stale rig file (evidence-integrity problem) |
+| v24 | 4fa2c615-era | local | 35 passed / 0 failed | GREEN (evidence for the I31 round) |
+| v26 | 02c6e9d4c-era | stale image | withdrawn | INVALID — stale image (the same class as v23) |
+| v26b | e5f6b29ea | local | 25 passed / 17 failed | **UNEXPLAINED** — the LLM-dependent failures were attributed to a "foreign workload" by process-list reasoning, which I44-1 withdraws; the true cause was never established |
+| v27 | 70b874be0 | fresh no-cache | 35 passed / 6 failed | the 6 failures = the recreate 307 bug (I44-2); fixed at cbecfe0a4 |
+| v28 | 3da044a71 | local | exit 3 at start | INVALID — the wrong INVALID gate (I43 correction) |
+| v29 | (post-fix) | local | 20 passed / ~9 failed | INVALID at end — the same wrong gate |
+| v31 | fe8c5167d | local | 1 passed / 1 failed | create-agent failed: "Tools not found" (the I38-5 session shadowing, fixed at 2e138f52d) |
+| v32 | (pre-fix) | local | 1 passed / 1 failed | same shadowing class |
+| v33 | (post-fix) | local | INVALID at end | the wrong gate again |
+| v34 | (post-fix) | local | INVALID at end | the wrong gate again |
+| v35 | (post-fix) | local | INVALID at end | the wrong gate again |
+| v35b | (post-fix) | local | INVALID at start | the wrong gate again |
+| v36 | 29eab815f | local | INVALID at start | the wrong gate again |
+| v37 | 1a785339b | local | 10 passed / 27 failed | the recreate 307 bug + the gate |
+| v38 | (pre-I44-2) | stale image | 27 failed + bash syntax error at line 691 | INVALID — stale rig file with a quote bug |
+| v39 | (pre-I44-2) | local | 10 passed / 27 failed | the recreate 307 bug |
+| v40 | (post-fix) | local | INVALID at start | the wrong gate again |
+| v41 | (post-I44-2) | local | 10 passed / 27 failed | the boot-seeding refusal (I45-1, fixed at f5825d3a) + the recreate 307 |
+| v42 | f5825d3a5 | local | 10 passed / 27 failed | the boot-seeding refusal (the product fix hadn't landed — f5825d3a changed only tests) |
+| v43 | 4a471d5f4 | local | early exit | upsert_stmt NameError (the policy removal cut it; fixed at 47f0b397f) |
+| v44 | 47f0b397f | local | 40 passed / 2 failed | GREEN except 4.9/19 (the I38-3 no-handle refusal — fixed at 22f44cb80); dirty tree at run time (I36-5) |
+| v45 | 22f44cb80 | local | 42 passed / 0 failed | GREEN (the I49 resolution verified end-to-end) |
+| v46 | d5c7ad337 | local | 42 passed / 0 failed | GREEN but the tree was dirty (I36-5) — superseded by v48 |
+| v47 | d5c7ad337 | local | terminated early | INVALID — dirty tree (I36-5), killed to re-run clean |
+| **v48** | **49566964a** | **sha256:bf3557da…3cf** | **42 passed / 0 failed, rig_exit=0** | **GREEN — the .41 rig evidence run** (clean tree: only the untracked .letta/ dir; git status shows no tracked-file changes) |
+
+**The "foreign workload" withdrawals (I44-1):** the v29/v33/v26b
+"foreign workload" explanations are withdrawn — the llama-server process
+matched by the gate was ollama's spawn for the rig's own nemotron model.
+Claim mismatches #13 and #14 cover the false statements. The v26b 17
+failures are **unexplained** until a run at the current head passes
+those checks (v48 does).
+
+**The parent-process claim:** the reviewer asked for `ps -o pid,ppid,comm`
+output. On re-check, the llama-server's PPID chain runs through the
+Ollama app (the rig's ollama calls spawn it), NOT the letta server — the
+earlier "parent is the letta server" claim was also wrong and is
+withdrawn.
