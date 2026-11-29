@@ -574,25 +574,21 @@ class LettaFileToolExecutor(ToolExecutor):
         file_real = os.path.realpath(file_path)
         if file_real != base_real and not file_real.startswith(base_real + os.sep):
             return None
-        try:
-            _lst = os.lstat(file_path)
-            import stat as _stat
+        _lst = os.lstat(file_path)
+        import stat as _stat
 
-            if not _stat.S_ISREG(_lst.st_mode):
-                return None
-        except OSError:
+        if not _stat.S_ISREG(_lst.st_mode):
             return None
 
         try:
-            # I66-4: open then VERIFY the fd is a regular file (fstat) —
-            # closes the lstat/open gap without changing the file object
-            # type (the O_NOFOLLOW fdopen form hung the test suite; this
-            # achieves the same guarantee via the post-open check).
+            # I71-3: fstat the OPENED fd — S_ISREG plus the st_dev/st_ino
+            # identity match against the pre-open lstat. A symlink swapped
+            # in between lstat and open is refused (its inode differs).
             with open(file_path, "r", encoding="utf-8", errors="replace") as f:
                 _fst = os.fstat(f.fileno())
-                import stat as _stat
-
                 if not _stat.S_ISREG(_fst.st_mode):
+                    return None
+                if (_fst.st_dev, _fst.st_ino) != (_lst.st_dev, _lst.st_ino):
                     return None
                 lines = f.readlines()
         except OSError:
@@ -679,18 +675,19 @@ class LettaFileToolExecutor(ToolExecutor):
                     # R-2: skip symlinks/non-regular files BEFORE opening
                     # as root — a planted link (x -> /etc/shadow) would be
                     # read and its lines returned to the model.
-                    try:
-                        import stat as _stat
+                    _lst = os.lstat(fpath)
+                    import stat as _stat
 
-                        if not _stat.S_ISREG(os.lstat(fpath).st_mode):
-                            continue
-                    except OSError:
+                    if not _stat.S_ISREG(_lst.st_mode):
                         continue
                     with open(fpath, "rb") as f:
-                        # I66-4: verify the OPENED fd is a regular file
-                        # (closes the lstat/open gap)
+                        # I71-3: fstat the OPENED fd — S_ISREG plus the
+                        # st_dev/st_ino identity match against the
+                        # pre-open lstat. A swapped-in symlink is refused.
                         _fst = os.fstat(f.fileno())
                         if not _stat.S_ISREG(_fst.st_mode):
+                            continue
+                        if (_fst.st_dev, _fst.st_ino) != (_lst.st_dev, _lst.st_ino):
                             continue
                         chunk = f.read(8192)
                     if b"\x00" in chunk:
