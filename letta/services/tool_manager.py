@@ -1344,6 +1344,18 @@ class ToolManager:
         # agent_serialization_manager before the bulk call) — boot seeding
         # (this method) must re-upsert built-ins and has no file-controlled
         # types, so the import policy doesn't belong here.
+        if override_existing_tools:
+            excluded = stmt.excluded
+            update_dict = {}
+            for col in table.columns:
+                if col.name not in ("id", "created_at", "_created_by_id"):
+                    if col.name == "updated_at":
+                        update_dict[col.name] = func.now()
+                    else:
+                        update_dict[col.name] = excluded[col.name]
+            upsert_stmt = stmt.on_conflict_do_update(index_elements=["name", "organization_id"], set_=update_dict)
+        else:
+            upsert_stmt = stmt.on_conflict_do_nothing(index_elements=["name", "organization_id"])
 
         await session.execute(upsert_stmt)
         # context manager now handles commits

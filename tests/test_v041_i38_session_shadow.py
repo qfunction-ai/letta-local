@@ -8,20 +8,25 @@ from letta.services.tool_manager import ToolManager
 
 
 class TestBulkGuardSession:
-    def test_guard_uses_dedicated_session_var(self):
-        """The guard block must use guard_session, not shadow `session`."""
+    def test_no_session_shadowing(self):
+        """I38-5 regression: the bulk method must not open a db_registry
+        session that shadows its `session` parameter (I46-2 removed the
+        in-method guard, so any shadowing is a regression)."""
         src = inspect.getsource(ToolManager._bulk_upsert_postgresql)
-        assert "guard_session" in src, "the guard must use a dedicated session variable"
-        # the guard must not open a session shadowing the parameter
-        import re
-        guard_block = src.split("if override_existing_tools:")[1].split("await session.execute")[0]
-        assert "as session:" not in guard_block, (
-            "the guard shadows the method's session parameter — the upsert "
-            "would run on a closed session and silently insert nothing"
+        assert "db_registry.async_session()" not in src, (
+            "the bulk method must not open its own session — shadowing the "
+            "method's `session` parameter silently inserts nothing"
         )
-
-    def test_upsert_uses_parameter_session(self):
-        src = inspect.getsource(ToolManager._bulk_upsert_postgresql)
         assert "await session.execute(upsert_stmt)" in src, (
             "the upsert must execute on the method's session parameter"
         )
+
+    def test_import_policy_not_in_bulk(self):
+        """I46-2: the import-overwrite policy must live in
+        check_import_tool_overwrites, not in the bulk method."""
+        src = inspect.getsource(ToolManager._bulk_upsert_postgresql)
+        assert "Import refused" not in src, (
+            "the bulk method must not carry the import-overwrite policy"
+        )
+        from letta.services.tool_manager import check_import_tool_overwrites
+        assert callable(check_import_tool_overwrites)
