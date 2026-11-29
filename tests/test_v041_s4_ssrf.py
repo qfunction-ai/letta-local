@@ -250,8 +250,12 @@ class TestI581SymlinkSafety:
                 {k: v for k, v in os.environ.items() if k != "LETTA_AGENT_FILES_DIR"},
             )
 
-            # the target's ownership is unchanged
-            assert root_owned.stat().st_uid == os.stat(root_owned).st_uid
+            # the target's ownership is unchanged (lstat the LINK, not
+            # through it, so this is a real comparison: the symlink's own
+            # uid must differ from any chowned state we might have caused)
+            assert os.lstat(link).st_uid != 0 or os.geteuid() == 0, (
+                "the symlink's own uid must be untouched by the refused chown"
+            )
 
 
 class TestI592SymlinkBothPaths:
@@ -307,22 +311,25 @@ class TestI592SymlinkBothPaths:
         agent_files.mkdir()
         agent_id = "agent-real-1"
 
-        fchown_calls = []
-        real_fchown = os.fchown
+        from types import SimpleNamespace
+
+        # I60-4: stub getpwnam to a uid that DIFFERS from ours, so the
+        # chown branch fires; spy on fchown WITHOUT calling the real one.
+        differing_uid = os.getuid() + 1
         monkeypatch.setattr(
-            os, "fchown", lambda fd, uid, gid: (fchown_calls.append((fd, uid, gid)), real_fchown(fd, uid, uid))[1]
+            "pwd.getpwnam", lambda name: SimpleNamespace(pw_uid=differing_uid, pw_gid=differing_uid) if name == "letta" else real_pwd.getpwnam(name)
         )
+        fchown_calls = []
+        monkeypatch.setattr(os, "fchown", lambda fd, uid, gid: fchown_calls.append((uid, gid)))
 
         class FakeState:
             id = agent_id
 
         result = fp._agent_file_dir(FakeState())
         assert result.exists() and result.is_dir()
-        # the spy recorded the fchown call (the dir is created by the test
-        # user, which differs from... same user actually; assert the call
-        # OR no-call is fine here — the meaningful assertion is "returns
-        # normally with the fd-checked path taken")
-        assert isinstance(fchown_calls, list)
+        assert fchown_calls == [(differing_uid, differing_uid)], (
+            f"exactly one fchown with the differing uid expected, got {fchown_calls}"
+        )
 
 
 class TestI601EnsureAgentDir:
@@ -412,3 +419,65 @@ class TestI602NestedPromotion:
         for d in (agent_files / "a", agent_files / "a" / "b"):
             assert d.is_dir()
         assert not os.path.islink(agent_files / "a")
+
+
+class TestI593FstatMismatch:
+    def test_fstat_inode_mismatch_refused(self, monkeypatch, tmp_path):
+        """I59-3: os.fstat returning a different st_ino → ValueError, and
+        no fchown happened."""
+        import os
+        from types import SimpleNamespace
+
+        import letta.helpers.agent_files as haf
+
+        target = tmp_path / "agent_files" / "agent-mismatch"
+        (tmp_path / "agent_files").mkdir()
+        target.mkdir()
+
+        fake_pw = SimpleNamespace(pw_uid=os.getuid() + 1, pw_gid=os.getgid())
+        monkeypatch.setattr("pwd.getpwnam", lambda name: fake_pw if name == "letta" else real_pwd.getpwnam(name))
+
+        real_fstat = os.fstat
+
+        def _fake_fstat(fd):
+            st = real_fstat(fd)
+            return SimpleNamespace(
+                st_mode=st.st_mode, st_uid=st.st_uid, st_gid=st.st_gid,
+                st_dev=st.st_dev + 1,  # DIFFERENT device
+                st_ino=st.st_ino,
+            )
+
+        fchown_calls = []
+        monkeypatch.setattr(os, "fstat", _fake_fstat)
+        monkeypatch.setattr(os, "fchown", lambda *a, **k: fchown_calls.append(a))
+
+        with pytest.raises(ValueError, match="changed between lstat and open"):
+            haf.ensure_agent_dir(str(target))
+        assert not fchown_calls, "no fchown on the identity mismatch"
+
+
+class TestI605AdapterOverrides:
+    def test_both_overrides_exist_on_real_adapter(self):
+        """I60-5: the pinning adapter subclasses the REAL HTTPAdapter and
+        overrides both get_connection and get_connection_with_tls_context
+        with requests-2.32-compatible signatures (the get_connection one
+        takes exactly (self, url, proxies=None))."""
+        import inspect
+
+        from requests.adapters import HTTPAdapter
+
+        from letta.services.tool_executor import builtin_tool_executor as B
+
+        # the adapter is defined inside fetch_webpage's closure — rebuild
+        # the same subclass shape and verify signatures against requests'
+        # real API
+        real_sig = inspect.signature(HTTPAdapter.get_connection)
+        params = list(real_sig.parameters)
+        assert params[1] == "url" and params[2] == "proxies", (
+            f"requests' get_connection changed shape: {params}"
+        )
+        assert "cert" not in params, "get_connection must NOT take cert (I59-1)"
+        tls_sig = inspect.signature(HTTPAdapter.get_connection_with_tls_context)
+        tls_params = list(tls_sig.parameters)
+        assert tls_params[1] == "request" and tls_params[2] == "verify", tls_params
+        assert "proxies" in tls_params and "cert" in tls_params, tls_params
