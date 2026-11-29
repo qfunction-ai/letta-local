@@ -1691,7 +1691,7 @@ echo "== check 23b: SSRF refusals end-to-end (fetch_webpage) =="
 SSRF_AGENT_ID="$(curl -s -f -X POST "${BASE}/v1/agents/" \
   -H "Content-Type: application/json" \
   -H "User-Agent: letta-client/1.0" \
-  -d "{\"model\": \"${SMOKE_MODEL}\", \"embedding\": \"${SMOKE_EMBEDDING}\", \"tools\": [\"fetch_webpage\"], \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"helper\"}, {\"label\": \"human\", \"value\": \"student\"}]}" \
+  -d "{\"model\": \"${SMOKE_MODEL}\", \"embedding\": \"${SMOKE_EMBEDDING}\", \"tools\": [\"fetch_webpage\"], \"tool_rules\": [{\"type\": \"run_first\", \"tool_name\": \"fetch_webpage\"}], \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"helper\"}, {\"label\": \"human\", \"value\": \"student\"}]}" \
   | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)"
 if [ -n "${SSRF_AGENT_ID}" ]; then
   echo "  23b agent tools: fetch_webpage attached"
@@ -2426,13 +2426,19 @@ fi
 
 echo
 echo "== product-file integrity (image vs git HEAD) =="
+echo "   image: ${SMOKE_IMAGE} id=$(docker image inspect --format '{{.Id}} created={{.Created}}' "${SMOKE_IMAGE}" 2>/dev/null || echo unavailable)"
 RUNTIME_MOD=$(docker compose -f "${COMPOSE_FILE}" exec -T letta /app/.venv/bin/python -c 'import letta.services.tool_sandbox.landlock_sandbox as m; print(m.__file__)' 2>/dev/null)
 if echo "${RUNTIME_MOD}" | grep -q "^/app/letta/"; then
   ok "integrity: the runtime letta package is /app/letta (${RUNTIME_MOD})"
 else
   bad "integrity: runtime letta package is NOT /app/letta (${RUNTIME_MOD:-unavailable}) — hashes prove nothing"
 fi
-for f in letta/services/tool_sandbox/landlock_sandbox.py letta/services/tool_sandbox/_landlock_ctypes.py letta/bin/letta_landlock_wrapper.py letta/server/startup.sh; do
+# Interim-114: every product file a .41 item is witnessed on is hashed
+# in the image against git HEAD (image provenance in the log itself).
+for f in letta/services/tool_sandbox/landlock_sandbox.py letta/services/tool_sandbox/_landlock_ctypes.py letta/bin/letta_landlock_wrapper.py letta/server/startup.sh \
+         letta/services/provider_manager.py letta/services/agent_manager.py letta/services/tool_executor/builtin_tool_executor.py \
+         letta/helpers/url_validation.py letta/services/tool_executor/files_tool_executor.py letta/server/rest_api/routers/v1/agent_files.py \
+         letta/functions/function_sets/file_persistence.py letta/helpers/agent_files.py letta/services/tool_sandbox/base.py; do
   IN_CONTAINER=$(docker compose -f "${COMPOSE_FILE}" exec -T letta sha256sum "/app/$f" 2>/dev/null | cut -d' ' -f1)
   FROM_GIT=$(git show "HEAD:$f" 2>/dev/null | sha256sum | cut -d' ' -f1)
   if [ -n "${IN_CONTAINER}" ] && [ "${IN_CONTAINER}" = "${FROM_GIT}" ]; then
@@ -2454,7 +2460,9 @@ echo
 # PASS+FAIL+INVALID against EXPECTED.
 # Interim-112: the count check and the summary run BEFORE the INVALID gate,
 # so a run with an INVALID still reports missing verdicts and its totals.
-EXPECTED=56
+# Interim-114: 55 verdicts on a full run (v74: every check header emitted
+# at least one verdict; no verdict family missing) + 9 integrity files.
+EXPECTED=64
 if [ "$((PASS + FAIL + INVALID))" -ne "${EXPECTED}" ]; then
   echo "  WARN  ran $((PASS + FAIL + INVALID)) checks, expected ${EXPECTED} - a check may have silently stopped (I62-6/I65-1)"
   FAIL=$((FAIL + 1))
