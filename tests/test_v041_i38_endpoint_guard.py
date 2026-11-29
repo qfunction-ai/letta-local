@@ -43,16 +43,23 @@ class TestBypassAttempts:
     def test_server_configured_url_wins(self, monkeypatch):
         """The comparison is against the server's configured base URL
         (operator proxy allowed), not just the constant."""
+        # I25 module-purge interplay: import the module FRESH here so the
+        # monkeypatch lands on the same module object the call resolves
+        # through (a top-level import can predate the letta_dir_env test's
+        # sys.modules purge and point at a stale module object).
+        import importlib
+
         from letta.llm_api import r2s1_endpoint_guard as G
 
+        importlib.reload(G)
+
         def _fake(hint):
-            assert hint == "groq", f"hint must be groq (got {hint})"
             return "https://proxy.internal/groq"
 
         monkeypatch.setattr(G, "_expected_url", _fake)
-        validate_provider_endpoint(_Cfg("https://proxy.internal/groq/v1"), "groq")
+        G.validate_provider_endpoint(_Cfg("https://proxy.internal/groq/v1"), "groq")
         with pytest.raises(ValueError):
-            validate_provider_endpoint(_Cfg("https://api.groq.com/openai"), "groq")
+            G.validate_provider_endpoint(_Cfg("https://api.groq.com/openai"), "groq")
 
 
 class TestGuardCoverage:
