@@ -51,8 +51,6 @@ def _agent_file_dir(agent_state) -> Path:
         # I58-1: the symlink check applies here too — refuse a symlinked
         # agent dir (nothing chowns on this path, but the invariant is
         # checked uniformly).
-        import stat as _stat
-
         if os.path.islink(agent_dir) or not os.path.isdir(agent_dir):
             raise ValueError(
                 f"agent_files/{agent_state.id} is a symlink or not a directory — "
@@ -74,7 +72,6 @@ def _agent_file_dir(agent_state) -> Path:
     # root-owned dir would ride the chown), REFUSE rather than chown the
     # target; then open with O_NOFOLLOW|O_DIRECTORY and fchown the fd
     # (the I27-1 pattern).
-    import os as _os
     import stat as _stat
 
     # I58-1: the symlink check FIRST (it must fire even on hosts with no
@@ -89,12 +86,21 @@ def _agent_file_dir(agent_state) -> Path:
         import pwd as _pwd
 
         _letta_uid = _pwd.getpwnam("letta").pw_uid
-        _fd = _os.open(agent_dir, _os.O_RDONLY | _os.O_NOFOLLOW | _os.O_DIRECTORY)
+        _fd = os.open(agent_dir, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
         try:
-            if _lst.st_uid != _letta_uid:
-                _os.fchown(_fd, _letta_uid, _letta_uid)
+            # I59-3: fstat the OPENED fd — the lstat result can be stale
+            # (a dir swapped into place between lstat and open; O_NOFOLLOW
+            # only guards the final component). The fd's inode must match
+            # the lstat'd one, and the uid comes from the fstat.
+            _fst = os.fstat(_fd)
+            if not _stat.S_ISDIR(_fst.st_mode) or (_fst.st_dev, _fst.st_ino) != (_lst.st_dev, _lst.st_ino):
+                raise ValueError(
+                    f"agent_files/{agent_state.id} changed between lstat and open — refusing (I59-3)"
+                )
+            if _fst.st_uid != _letta_uid:
+                os.fchown(_fd, _letta_uid, _letta_uid)
         finally:
-            _os.close(_fd)
+            os.close(_fd)
     except (KeyError, PermissionError, OSError):
         pass  # no letta user (dev) or no permission — check 28b reports it
     return agent_dir

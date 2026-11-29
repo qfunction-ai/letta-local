@@ -429,8 +429,10 @@ class LettaBuiltinToolExecutor(ToolExecutor):
                                 pool.ConnectionCls = cls
                                 return pool
 
-                            def get_connection(self, url, proxies=None, cert=None):
-                                pool = super().get_connection(url, proxies=proxies, cert=cert)
+                            # I59-1: HTTPAdapter.get_connection takes only
+                            # (url, proxies) — no cert kwarg ever existed here.
+                            def get_connection(self, url, proxies=None):
+                                pool = super().get_connection(url, proxies=proxies)
                                 pool.ConnectionCls = cls
                                 return pool
 
