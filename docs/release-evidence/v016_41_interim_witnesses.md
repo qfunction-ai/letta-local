@@ -229,3 +229,4 @@ PC:io-uring=ret=-1 errno=1
 Also in the run: 4.95 PASS (second consecutive). I31-3 correction applied:
 Landlock per-port rules enforce 27.1 on linuxkit (fixed struct works);
 "ENV-LIMITED" dropped. The I29-1 pre-fix EINVAL: Inferred (no saved line).
+- I48-1: the pre-push hook runs ruff + pytest on the v041 test files.
