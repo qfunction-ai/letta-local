@@ -597,3 +597,28 @@ class TestInterim64R123:
             _lst = None
         reported = _lst is not None and _stat.S_ISREG(_lst.st_mode)
         assert not reported, "the symlink must not be reported as a regular file"
+
+
+class TestR4ReadNeverCreates:
+    def test_read_mode_does_not_create(self, monkeypatch, tmp_path):
+        """R-4: _agent_file_dir(create=False) must not create the dir —
+        it raises FileNotFoundError instead."""
+        import os
+
+        from letta.settings import file_persistence_settings
+
+        import letta.functions.function_sets.file_persistence as fp
+
+        monkeypatch.setattr(file_persistence_settings, "agent_files_dir", str(tmp_path / "agent_files"))
+        monkeypatch.delenv("LETTA_AGENT_FILES_DIR", raising=False)  # force the mkdir path
+
+        class FakeState:
+            id = "agent-r4"
+
+        # the dir does not exist
+        assert not (tmp_path / "agent_files" / "agent-r4").exists()
+        with pytest.raises(FileNotFoundError):
+            fp._agent_file_dir(FakeState(), create=False)
+        assert not (tmp_path / "agent_files" / "agent-r4").exists(), (
+            "the read must NOT have created the per-agent dir"
+        )

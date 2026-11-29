@@ -57,7 +57,8 @@ async def list_agent_files(
     except Exception:
         raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
 
-    base_dir = _agent_file_dir(_AgentStateRef(agent_id))
+    # R-4: the read route must never CREATE the per-agent dir
+    base_dir = _agent_file_dir(_AgentStateRef(agent_id), create=False)
 
     if prefix:
         try:
