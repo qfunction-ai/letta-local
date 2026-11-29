@@ -72,15 +72,12 @@ if [ -n "${LETTA_DIR:-}" ] && [ -d /data/letta ] && id letta >/dev/null 2>&1; th
     # I33-6: no-follow, hardlink-aware chown — skip symlinks and multi-link
     # files (a planted hardlink to a root-owned file would be chowned at
     # boot otherwise; protected_hardlinks is not relied on).
-    # I53-3/I51b finding: the chown above only covers ROOT-OWNED entries
-    # (-user 0); an agent dir created by an earlier code path could be
-    # owned by something else entirely. chown non-root-owned DIRECTORIES
-    # to letta (dirs can't be hardlink attacks; the tree is letta's
-    # workspace). I56 REVERT: do NOT chown multi-link FILES — that
-    # reopens the I33-6 hardlink attack (a planted hardlink to a
-    # root-owned file would be chowned at boot). Non-root-owned FILES
-    # stay as-is; check 28b reports them and the operator intervenes.
-    find "${LETTA_DIR}/agent_files" -xdev ! -type l -type d -exec chown -h letta:letta {} + 2>/dev/null || true
+    # I57-1: the \( -type d -o -links 1 \) form RESTORED — it chowns
+    # directories and single-link FILES (a single-link file cannot be one
+    # half of a hardlink pair, so chowning it cannot ride the I33-6
+    # attack). Multi-link files stay untouched (the I33-6 vector); check
+    # 28b reports anything left non-letta-owned for the operator.
+    find "${LETTA_DIR}/agent_files" -xdev ! -type l \( -type d -o -links 1 \) -exec chown -h letta:letta {} + 2>/dev/null || true
     # logs/ deliberately NOT chowned (see I29-3 comment above)
     chmod 755 "${LETTA_DIR}/logs" 2>/dev/null || true
 fi
