@@ -309,7 +309,11 @@ Landlock per-port rules enforce 27.1 on linuxkit (fixed struct works);
 | v45 | 22f44cb80 | local | 42 passed / 0 failed | GREEN (the I49 resolution verified end-to-end) |
 | v46 | d5c7ad337 | local | 42 passed / 0 failed | GREEN but the tree was dirty (I36-5) — superseded by v48 |
 | v47 | d5c7ad337 | local | terminated early | INVALID — dirty tree (I36-5), killed to re-run clean |
-| **v48** | **49566964a** | **sha256:bf3557da…3cf** | **42 passed / 0 failed, rig_exit=0** | **GREEN — the .41 rig evidence run** (clean tree: only the untracked .letta/ dir; git status shows no tracked-file changes) |
+| **v48** | **49566964a** | **sha256:bf3557da…3cf** | **42 passed / 0 failed, rig_exit=0** | GREEN at its head, but superseded — product code changed after (I53/I54 fixes) |
+| v49 | 990445356 | local | 44 passed / 0 failed | GREEN at its head (checks 28/29 debut); superseded — startup.sh changed after (a0e5bf18) |
+| v50 | d6d4cbaf8 | local | 44 passed / 0 failed | GREEN at its head (the I44-3 probes debut); superseded — product code changed after (S-4/S-5 rewrites) |
+| v51/v51b | de52884d0 | local | 44 passed / 0 failed (28b FAIL — the ownership gap, fixed at 5fab94ea9) | mixed |
+| **v53** | **716799de8 or later** | **local** | **pending** | **the release-head run — in flight** |
 
 **The "foreign workload" withdrawals (I44-1):** the v29/v33/v26b
 "foreign workload" explanations are withdrawn — the llama-server process
