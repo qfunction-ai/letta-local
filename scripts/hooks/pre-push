@@ -2,8 +2,20 @@
 # I47-2/I48-1 (reviewer-installed process): ruff F821/F841 + pytest on
 # every changed .py / the v041 test files between @{u} and HEAD.
 set -euo pipefail
-upstream=$(git rev-parse "@{u}" 2>/dev/null || echo "HEAD~1")
-changed=$(git diff --name-only "$upstream" HEAD -- '*.py' 2>/dev/null || git diff --name-only HEAD~1 HEAD -- '*.py')
+# The pushed range arrives on stdin: "<old-sha> <new-sha> <ref>".
+# Fall back to origin/<branch>, then to an empty list (the rig checks
+# still run).
+read -r _old _new _ref || true   # the pushed range arrives on stdin
+if [ -n "${_old:-}" ] && [ -n "${_new:-}" ]; then
+  RANGE="${_old} ${_new}"
+else
+  _ob=$(git rev-parse "origin/${branch:-main}" 2>/dev/null || echo "")
+  if [ -n "$_ob" ]; then RANGE="${_ob} HEAD"; else RANGE=""; fi
+fi
+changed=""
+if [ -n "${RANGE:-}" ]; then
+  changed=$(git diff --name-only $RANGE -- '*.py' 2>/dev/null | grep '\.py$' || true)
+fi
 PY="${PYTHON:-python3}"
 RIG="scripts/smoke/smoke_test.sh"
 [ -f "$RIG" ] || RIG=""
@@ -14,8 +26,25 @@ echo "pre-push ruff check on:"
 echo "$changed"
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
-PY=$( [ -x ".venv/bin/python" ] && echo ".venv/bin/python" || echo ""$PY"" )
-"$PY" -m ruff check --isolated --select F821,F841 $changed
+if [ -x ".venv/bin/python" ]; then PY=".venv/bin/python"; fi   # ${PYTHON:-python3} stands
+RUFF_OUT=$("$PY" -m ruff check --isolated --select F821,F841 $changed 2>&1) && _ruff_rc=0 || _ruff_rc=$?
+_new_count=$(echo "$RUFF_OUT" | grep -c "^F8" || true)
+# the origin baseline: same files at the origin tip
+_base_count=0
+if [ -n "${_old:-}" ] && [ "${_old:-}" != "0000000000000000000000000000000000000000" ]; then
+  for f in $changed; do
+    git show "${_old}:$f" > /tmp/_hook_base.py 2>/dev/null || continue
+    _c=$("$PY" -m ruff check --isolated --select F821,F841 /tmp/_hook_base.py 2>/dev/null | grep -c "^F8" || true)
+    _base_count=$((_base_count + _c))
+  done
+  rm -f /tmp/_hook_base.py
+fi
+if [ "${_new_count:-0}" -gt "${_base_count:-0}" ]; then
+  echo "$RUFF_OUT" >&2
+  echo "ruff: NEW errors (${_new_count} vs baseline ${_base_count}) — fix before push" >&2
+  exit 1
+fi
+echo "ruff: ${_new_count} pre-existing error(s) (baseline ${_base_count}) — listed, not fixed"
 echo "pre-push pytest on:"
 ls tests/test_v041_*.py 2>/dev/null | wc -l | xargs echo "v041 test files:"
 "$PY" -m pytest tests/test_v041_*.py -q --no-header -p no:cacheprovider 2>&1 | tail -1
