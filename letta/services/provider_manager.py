@@ -994,6 +994,29 @@ class ProviderManager:
                 setattr(rebuilt, field, incoming)
         return rebuilt
 
+    async def resolve_handle_llm(self, llm_config: LLMConfig, actor: PydanticUser) -> str:
+        """I49-1/I49-2: resolve a handle for a config with no handle —
+        match ProviderModel rows on name == model AND model_endpoint_type ==
+        model_endpoint_type, LLM models only. Exactly one match required;
+        zero or ambiguous raises (the caller converts to a named error)."""
+        candidates = await self.list_models_async(actor, model_type="llm")
+        matches = [
+            c
+            for c in candidates
+            if getattr(c, "name", None) == llm_config.model
+            and getattr(c, "model_endpoint_type", None) == llm_config.model_endpoint_type
+        ]
+        if len(matches) == 1:
+            return matches[0].handle
+        from letta.orm.errors import NoResultFound
+
+        handles = [getattr(c, "handle", "?") for c in matches]
+        raise NoResultFound(
+            f"no handle resolution for model='{llm_config.model}' "
+            f"model_endpoint_type='{llm_config.model_endpoint_type}' "
+            f"(matches={len(matches)}: {handles})"
+        )
+
     async def get_llm_config_from_handle(
         self,
         handle: str,

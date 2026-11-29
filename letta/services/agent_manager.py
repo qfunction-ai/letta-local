@@ -356,24 +356,14 @@ class AgentManager:
         if not agent_create.llm_config.handle:
             from letta.services.provider_manager import ProviderManager as _PM
 
-            _candidates = await _PM().list_models_async(actor)
-            _match = next(
-                (
-                    c
-                    for c in _candidates
-                    if getattr(c, "model", None) == agent_create.llm_config.model
-                    or (c.handle or "").endswith(agent_create.llm_config.model)
-                ),
-                None,
-            )
-            if _match is None:
-                raise LettaInvalidArgumentError(
-                    f"llm_config.handle is required (R2S-1/I38-3: no registered provider "
-                    f"matches model='{agent_create.llm_config.model}' with "
-                    f"model_endpoint_type='{agent_create.llm_config.model_endpoint_type}'; "
-                    "the server cannot rebuild a trusted endpoint)."
+            try:
+                agent_create.llm_config.handle = await _PM().resolve_handle_llm(
+                    agent_create.llm_config, actor
                 )
-            agent_create.llm_config.handle = _match.handle
+            except NoResultFound as exc:
+                raise LettaInvalidArgumentError(
+                    f"llm_config.handle is required (R2S-1/I49-1: {exc})"
+                ) from None
         try:
             agent_create.llm_config = await ProviderManager().validate_llm_config_routing(
                 agent_create.llm_config, actor
@@ -853,15 +843,19 @@ class AgentManager:
             # provided config = refuse (fail-closed). NoResultFound → named
             # 4xx (LettaInvalidArgumentError), not a 500.
             if agent_update.llm_config is not None:
-                from letta.services.provider_manager import ProviderManager
+                from letta.services.provider_manager import ProviderManager as _PM
 
                 if not agent_update.llm_config.handle:
-                    raise LettaInvalidArgumentError(
-                        "llm_config.handle is required when updating llm_config "
-                        "(R2S-1/I38-3 fail-closed)."
-                    )
+                    try:
+                        agent_update.llm_config.handle = await _PM().resolve_handle_llm(
+                            agent_update.llm_config, actor
+                        )
+                    except NoResultFound as exc:
+                        raise LettaInvalidArgumentError(
+                            f"llm_config.handle is required (R2S-1/I49-2: {exc})"
+                        ) from None
                 try:
-                    agent_update.llm_config = await ProviderManager().validate_llm_config_routing(
+                    agent_update.llm_config = await _PM().validate_llm_config_routing(
                         agent_update.llm_config, actor
                     )
                 except NoResultFound:

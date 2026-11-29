@@ -277,3 +277,87 @@ class TestI394Remap:
         if sid and sid in file_to_db_ids:
             metadata["mcp"]["server_id"] = file_to_db_ids[sid]
         assert metadata["mcp"]["server_id"] == "server-db-456"
+
+
+class TestI49ResolveHandle:
+    """I49-1/I49-2: the resolution matches on name + model_endpoint_type,
+    LLM-only, exactly one match required."""
+
+    def _make_pm(self, providers):
+        from letta.services.provider_manager import ProviderManager
+
+        class FakePM(ProviderManager):
+            async def list_models_async(self, actor, model_type=None, provider_id=None, enabled=True, limit=None):
+                assert model_type == "llm", "must filter to LLM models only"
+                return providers
+
+        return FakePM()
+
+    def test_exact_match_resolves(self):
+        import asyncio
+        from types import SimpleNamespace
+        from letta.services.provider_manager import ProviderManager
+        from letta.schemas.llm_config import LLMConfig
+
+        providers = [
+            SimpleNamespace(name="nemotron-3-nano:4b", handle="ollama/nemotron-3-nano:4b", model_endpoint_type="openai"),
+            SimpleNamespace(name="gpt-4o-mini", handle="openai/gpt-4o-mini", model_endpoint_type="openai"),
+        ]
+        pm = self._make_pm(providers)
+        cfg = LLMConfig(model="nemotron-3-nano:4b", model_endpoint_type="openai", model_endpoint="x", handle=None, context_window=8192)
+        resolved = asyncio.run(pm.resolve_handle_llm(cfg, actor=None))
+        assert resolved == "ollama/nemotron-3-nano:4b"
+
+    def test_suffix_match_does_not_resolve(self):
+        """I49-1 item 2: model='mini' must NOT suffix-match gpt-4o-mini."""
+        import asyncio
+        from types import SimpleNamespace
+        from letta.services.provider_manager import ProviderManager
+        from letta.schemas.llm_config import LLMConfig
+        from letta.orm.errors import NoResultFound
+
+        providers = [
+            SimpleNamespace(name="gpt-4o-mini", handle="openai/gpt-4o-mini", model_endpoint_type="openai"),
+        ]
+        pm = self._make_pm(providers)
+        cfg = LLMConfig(model="mini", model_endpoint_type="openai", model_endpoint="x", handle=None, context_window=8192)
+        with pytest.raises(NoResultFound):
+            asyncio.run(pm.resolve_handle_llm(cfg, actor=None))
+
+    def test_ambiguous_raises(self):
+        import asyncio
+        from types import SimpleNamespace
+        from letta.services.provider_manager import ProviderManager
+        from letta.schemas.llm_config import LLMConfig
+        from letta.orm.errors import NoResultFound
+
+        providers = [
+            SimpleNamespace(name="nemotron-3-nano:4b", handle="ollama/nemotron-3-nano:4b", model_endpoint_type="openai"),
+            SimpleNamespace(name="nemotron-3-nano:4b", handle="byok/nemotron-3-nano:4b", model_endpoint_type="openai"),
+        ]
+        pm = self._make_pm(providers)
+        cfg = LLMConfig(model="nemotron-3-nano:4b", model_endpoint_type="openai", model_endpoint="x", handle=None, context_window=8192)
+        with pytest.raises(NoResultFound, match="matches=2"):
+            asyncio.run(pm.resolve_handle_llm(cfg, actor=None))
+
+    def test_embedding_models_excluded(self):
+        """I49-1 item 3: list_models_async must be called with
+        model_type='llm' so embedding providers never match."""
+        import asyncio
+        from types import SimpleNamespace
+        from letta.services.provider_manager import ProviderManager
+        from letta.schemas.llm_config import LLMConfig
+        from letta.orm.errors import NoResultFound
+
+        seen = {}
+
+        class RecordingPM(ProviderManager):
+            async def list_models_async(self, actor, model_type=None, provider_id=None, enabled=True, limit=None):
+                seen["model_type"] = model_type
+                return []
+
+        pm = RecordingPM()
+        cfg = LLMConfig(model="x", model_endpoint_type="openai", model_endpoint="x", handle=None, context_window=8192)
+        with pytest.raises(NoResultFound):
+            asyncio.run(pm.resolve_handle_llm(cfg, actor=None))
+        assert seen.get("model_type") == "llm"
