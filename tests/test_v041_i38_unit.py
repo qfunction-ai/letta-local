@@ -229,10 +229,14 @@ class TestI393TakeoverMatrix:
         assert self._verdict(row, ToolType.EXTERNAL_MCP, "srv-B") == "refused"
 
     def test_builtin_override_refused(self):
+        """I45-1: CROSS-type takeovers refused; SAME-type refresh allowed."""
         from letta.schemas.tool import ToolType
         row = self.FakeRow(ToolType.LETTA_CORE)
+        # cross-type: refused
         assert self._verdict(row, ToolType.CUSTOM) == "refused"
         assert self._verdict(row, ToolType.EXTERNAL_MCP, "srv-A") == "refused"
+        # same-type refresh (the boot seeding re-runs every startup): allowed
+        assert self._verdict(row, ToolType.LETTA_CORE) == "allowed"
 
 
 class TestI394Remap:
