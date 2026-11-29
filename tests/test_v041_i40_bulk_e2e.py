@@ -50,21 +50,20 @@ class RecordingSession:
 
 
 class _FakeRegistry:
-    """Stands in for db_registry — returns the OUTER recording session so
-    the test can detect session shadowing (the guard opens its own session
-    via db_registry too; the assertion is that execute was called on OUR
-    recording object)."""
+    """I41-2: hands out a SEPARATE recording session for the guard's
+    db_registry.open, so session shadowing is DETECTABLE (if the upsert
+    ran on the guard's session, outer.executed would miss the INSERT)."""
 
     def __init__(self, outer):
         self.outer = outer
-        self.guard_sessions = 0
+        self.guard = RecordingSession()
 
     def async_session(self):
-        outer = self.outer
+        guard = self.guard
 
         class _Ctx:
             async def __aenter__(self):
-                return outer  # deliberately returns the SAME recording session
+                return guard  # deliberately DIFFERENT from the outer session
 
             async def __aexit__(self, *a):
                 return False
@@ -105,8 +104,34 @@ class TestBulkUpsertEndToEnd:
         assert ups, "no DO NOTHING upsert executed"
         assert "ON CONFLICT" in str(ups[0].compile())
 
-    def test_executes_on_outer_session(self):
+    def test_executes_on_outer_session(self, monkeypatch=None):
         """I38-5 regression: the upsert must run on the session the method
         received, not a guard-opened session that's already closed."""
-        outer, _ = self._run(override=True)
+        outer, registry = self._run_with_registry(override=True)
         assert len(outer.executed) >= 1, "execute() must hit the OUTER session"
+        # the ON CONFLICT INSERT must be on the OUTER session
+        inserts_outer = [e for e in outer.executed if "INSERT INTO" in str(e.compile())]
+        assert inserts_outer, "the INSERT must be on the outer session"
+        # the guard's separate session must only have the SELECT
+        inserts_guard = [e for e in registry.guard.executed if "INSERT INTO" in str(e.compile())]
+        assert not inserts_guard, "the INSERT must NOT be on the guard session"
+        assert any("SELECT" in str(e.compile()) for e in registry.guard.executed), (
+            "the guard session should hold the hijack-check SELECT"
+        )
+
+    def _run_with_registry(self, override, tool_types=(ToolType.EXTERNAL_MCP,)):
+        import asyncio
+
+        tools = [_make_tool(tool_type=t) for t in tool_types]
+        tm = ToolManager()
+
+        class FakeActor:
+            id = "user-" + "0" * 8
+            organization_id = "org-" + "0" * 8
+
+        outer = RecordingSession()
+        registry = _FakeRegistry(outer)
+
+        with patch("letta.services.tool_manager.db_registry", registry):
+            result = asyncio.run(tm._bulk_upsert_postgresql(outer, tools, FakeActor(), override_existing_tools=override))
+        return outer, registry

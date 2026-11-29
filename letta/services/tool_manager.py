@@ -1334,23 +1334,23 @@ class ToolManager:
                             "overwrite non-custom tools)."
                         )
 
-        # I40-1: the upsert_stmt construction was deleted in the I39-3
-        # rewrite — restored from 08c09b36:1324-1339.
-        excluded = stmt.excluded
+        # I41-3: restored EXACTLY from 08c09b36:1324-1339 (the earlier
+        # "restore" added a tags rule from the single-tool path that doesn't
+        # exist here; this block has no tags special-case).
         if override_existing_tools:
+            # on conflict, update all columns except id, created_at, and _created_by_id
+            excluded = stmt.excluded
             update_dict = {}
-            _first_row_tags = insert_data[0].get("tags") if insert_data else None
             for col in table.columns:
                 if col.name not in ("id", "created_at", "_created_by_id"):
                     if col.name == "updated_at":
                         update_dict[col.name] = func.now()
-                    elif col.name == "tags" and (_first_row_tags is None or len(_first_row_tags) == 0):
-                        # intentional: cannot clear tags via upsert, only override
-                        continue
                     else:
                         update_dict[col.name] = excluded[col.name]
+
             upsert_stmt = stmt.on_conflict_do_update(index_elements=["name", "organization_id"], set_=update_dict)
         else:
+            # on conflict, do nothing (skip existing tools)
             upsert_stmt = stmt.on_conflict_do_nothing(index_elements=["name", "organization_id"])
 
         await session.execute(upsert_stmt)
