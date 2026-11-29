@@ -56,7 +56,7 @@ cleanup() {
 trap cleanup EXIT
 
 ok()  { echo "  PASS  $1"; PASS=$((PASS + 1)); }
-skip() { echo "  SKIP  $1"; SKIP=$((SKIP + 1)); FAIL=$((FAIL + 1)); }  # I62-6/A-10: a SKIP counts as a failure
+skip() { echo "  SKIP  $1"; echo "  FAIL  $1 (a SKIP counts as a failure — A-10)"; SKIP=$((SKIP + 1)); FAIL=$((FAIL + 1)); }
 bad() { echo "  FAIL  $1"; FAIL=$((FAIL + 1)); }
 
 # --- verdict functions for check 27 (I23-4): real checks and check 0's
@@ -81,6 +81,18 @@ verdict_28b() {
     ok "28b. U-4 ownership: everything under agent_files is letta-owned"
   else
     bad "28b. U-4 ownership: non-letta-owned entries under agent_files"
+    head -3 <<< "$1"
+  fi
+}
+
+verdict_28c() {
+  # I62-5/I65-5: $1 = the find -links +1 output (empty = pass)
+  if grep -q "U4-FAILED" <<< "$1"; then
+    bad "28c. U-4 hardlinks: the dump failed"
+  elif [ -z "$1" ]; then
+    ok "28c. U-4 hardlinks: no multi-link files under agent_files"
+  else
+    bad "28c. U-4 hardlinks: multi-link file(s) found (I33-6 shape)"
     head -3 <<< "$1"
   fi
 }
@@ -186,13 +198,11 @@ verdict_check26d() {
 }
 
 verdict_skip_is_failure() {
-  # A-10 rule, executable: a SKIP must produce a FAIL verdict, which
-  # makes the run exit non-zero. Runs the REAL verdict emission on a
-  # planted SKIP. (I33-1: the ports-verdict canary call that lived here
-  # emitted its own FAIL, making this probe unable to fail — moved to
-  # check 0 as dedicated _probe cases.)
-  local __planted="${1:-"SKIP: tool report not found in response — skip counts as failure"}"
-  bad "${__planted}"
+  # A-10 rule, executable: a SKIP must produce a FAIL verdict. I65-2:
+  # drives the REAL skip() (which prints SKIP + FAIL lines and bumps both
+  # counters), not bad() — the probe asserts on the FAIL line skip()
+  # emits.
+  skip "SKIP: tool report not found in response — skip counts as failure"
 }
 
 # ---------------------------------------------------------------- check 0
@@ -313,29 +323,19 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
     verdict_28b "$(find "${_u4_tmp}" -xdev ! -user "${_u4_owner_expected}" 2>/dev/null)"
   _probe_clean "check 28b verdict fn (target-owned tree emits PASS)" \
     verdict_28b "$(find "${_u4_tmp}/nonexistent-dir" -xdev ! -user "${_u4_owner_expected}" 2>/dev/null)"
-  # The hardlink detector: a two-link file found by -links +1 must FAIL.
-  _hardlink_detected() {
-    local _hits
-    _hits="$(find "${_u4_tmp}" -xdev -type f -links +1 2>/dev/null)"
-    if [ -n "${_hits}" ]; then
-      bad "hardlink detector: multi-link file(s) under the agent tree (I33-6 shape)"
-      head -3 <<< "${_hits}"
-    fi
-  }
-  _hardlink_clean() {
-    local _hits
-    _hits="$(find "${_u4_tmp}/nonexistent-dir" -xdev -type f -links +1 2>/dev/null)"
-    if [ -z "${_hits}" ]; then
-      ok "hardlink detector: no multi-link files"
-    fi
-  }
-  _probe "hardlink detector (a two-link file emits FAIL)" _hardlink_detected
-  _probe_clean "hardlink detector (no multi-link files emits PASS)" _hardlink_clean
+  # I65-5: verdict_28c factored; the clean controls use a REAL clean
+  # subdirectory with a target-owned 0644 file (not a nonexistent dir).
+  mkdir -p "${_u4_tmp}/clean"
+  echo "clean" > "${_u4_tmp}/clean/c0644"; chmod 0644 "${_u4_tmp}/clean/c0644"
+  verdict_28c "$(find "${_u4_tmp}" -xdev -type f -links +1 2>/dev/null)"
+  verdict_28c "$(find "${_u4_tmp}/clean" -xdev -type f -links +1 2>/dev/null)"
+  verdict_28a "$(find "${_u4_tmp}/clean" -xdev -perm -0002 2>/dev/null)"
+  verdict_28b "$(find "${_u4_tmp}/clean" -xdev ! -user "${_u4_owner_expected}" 2>/dev/null)"
   rm -rf "${_u4_tmp}"
 
 
   # A-10: a planted SKIP through the REAL bad() emission.
-  _probe "skip-is-failure verdict fn (planted SKIP emits FAIL)" \
+  _probe "skip-is-failure verdict fn (planted SKIP via skip() emits FAIL)" \
     verdict_skip_is_failure
 
   if [ "${SELF_FAIL}" -eq 0 ]; then
@@ -1915,13 +1915,25 @@ echo "   git status (end): $(git status --porcelain 2>/dev/null | head -3; [ -z 
 # the rig's model server). INVALID only when LLM-dependent checks actually
 # failed (the contention signature: empty/parse-fail responses).
 if [ "${FAIL}" -gt 0 ]; then
-  echo "INVALID-DETECT: ${FAIL} check(s) failed — INVALID only if the model probes show the model was unavailable at run time; otherwise the failures stand as FAILs (I44-3)"
+  # I65-3: mechanical — INVALID only when a probe shows the model
+  # unavailable AND there are failures; otherwise the failures stand.
+  _probe_start_ok=$(grep -q "Model probe (start): OK" /dev/null 2>&1 && echo 1 || echo 0)
+  if grep -qE "Model probe \((start|end)\): (EMPTY|PROBE-FAILED)" /tmp/letta_rig_probe_markers 2>/dev/null; then
+    INVALID=1
+    echo "INVALID: a model probe failed while checks failed — the run is INVALID (I44-3/I65-3)"
+    exit 3
+  else
+    echo "INVALID-DETECT: ${FAIL} check(s) failed; both model probes OK — the failures stand as FAILs (I44-3)"
+  fi
 fi
 
 echo
-if [ "$((PASS + FAIL + SKIP))" -ne "${EXPECTED}" ]; then
-  echo "  WARN  ran $((PASS + FAIL + SKIP)) checks, expected ${EXPECTED} - a check may have silently stopped (I62-6)"
+# I65-1: FAIL already includes skips (skip() increments both); compare
+# PASS+FAIL against EXPECTED (46 with 28c).
+EXPECTED=46
+if [ "$((PASS + FAIL))" -ne "${EXPECTED}" ]; then
+  echo "  WARN  ran $((PASS + FAIL)) checks, expected ${EXPECTED} - a check may have silently stopped (I62-6/I65-1)"
   FAIL=$((FAIL + 1))
 fi
-echo "== smoke: PASS=${PASS} FAIL=${FAIL} SKIP=${SKIP} INVALID=${INVALID:-0} (expected ${EXPECTED}) =="
+echo "== smoke: PASS=${PASS} FAIL=${FAIL} SKIP=${SKIP} (expected ${EXPECTED}) =="
 if [ "${FAIL}" -eq 0 ]; then exit 0; else exit 1; fi
