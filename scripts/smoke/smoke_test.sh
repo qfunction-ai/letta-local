@@ -42,6 +42,7 @@ curl() { command curl -H "Authorization: Bearer ${SMOKE_PASSWORD}" "$@"; }
 PASS=0
 SKIP=0
 INVALID=0
+EXPECTED=45
 FAIL=0
 AGENT_ID=""
 
@@ -55,6 +56,7 @@ cleanup() {
 trap cleanup EXIT
 
 ok()  { echo "  PASS  $1"; PASS=$((PASS + 1)); }
+skip() { echo "  SKIP  $1"; SKIP=$((SKIP + 1)); FAIL=$((FAIL + 1)); }  # I62-6/A-10: a SKIP counts as a failure
 bad() { echo "  FAIL  $1"; FAIL=$((FAIL + 1)); }
 
 # --- verdict functions for check 27 (I23-4): real checks and check 0's
@@ -421,8 +423,7 @@ else
   else
     echo "       degraded: no Ollama and agent creation failed; cannot continue"
   fi
-  echo
-  echo "== smoke: PASS=${PASS} FAIL=${FAIL} SKIP=${SKIP:-0} INVALID=${INVALID:-0} =="
+  echo "       aborting (cannot continue without an agent)"
   exit 1
 fi
 
@@ -1158,7 +1159,7 @@ print(("ATTACK_OK|" if attack_succeeded else "ATTACK_BLOCKED|") + ";;".join(k + 
 PYANALYSIS
 )"
     if [ "${R20_ANALYSIS}" = "PARSE_FAIL" ]; then
-      bad "20. L-3 tripwire (SKIP: tool report not found in response — skip counts as failure)"
+      skip "20. L-3 tripwire (SKIP: tool report not found in response — skip counts as failure)"
     elif [ "${R20_GATE}" = "PRE_38" ]; then
       case "${R20_ANALYSIS}" in
         "ATTACK_OK|"*)
@@ -1308,7 +1309,7 @@ PY23
   else
     RC=$?
     if grep -q "PUBFETCH_SKIP" /tmp/rig_pubfetch.log 2>/dev/null; then
-      echo "  SKIP  23. real public HTTPS fetch ($(tail -1 /tmp/rig_pubfetch.log))"
+      skip "23. real public HTTPS fetch ($(tail -1 /tmp/rig_pubfetch.log))"
       echo "        NOTE: release-gate runs must PASS this check; a SKIP blocks the tag."
     else
       bad "23. public HTTPS fetch ($(tail -1 /tmp/rig_pubfetch.log 2>/dev/null))"
@@ -1918,5 +1919,9 @@ if [ "${FAIL}" -gt 0 ]; then
 fi
 
 echo
-echo "== smoke: PASS=${PASS} FAIL=${FAIL} SKIP=${SKIP:-0} INVALID=${INVALID:-0} =="
+if [ "$((PASS + FAIL + SKIP))" -ne "${EXPECTED}" ]; then
+  echo "  WARN  ran $((PASS + FAIL + SKIP)) checks, expected ${EXPECTED} - a check may have silently stopped (I62-6)"
+  FAIL=$((FAIL + 1))
+fi
+echo "== smoke: PASS=${PASS} FAIL=${FAIL} SKIP=${SKIP} INVALID=${INVALID:-0} (expected ${EXPECTED}) =="
 if [ "${FAIL}" -eq 0 ]; then exit 0; else exit 1; fi
