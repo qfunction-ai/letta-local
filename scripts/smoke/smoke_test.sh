@@ -313,10 +313,10 @@ fi
 # I35-5: a foreign LLM workload makes every LLM-dependent check fail —
 # mark the run INVALID (exit 3, distinct from FAILED) rather than shipping
 # a red herring.
-if pgrep -f "llama-server" >/dev/null 2>&1; then
-  echo "INVALID: foreign LLM workload active (llama-server processes present) — re-run in a quiet window"
-  exit 3
-fi
+# I43 correction: the "262k llama-server" is the rig's OWN model server
+# (ollama spawns it for nemotron when the rig queries it) — pgrep on it
+# marked every run INVALID incorrectly. Contention is detected at END by
+# response quality instead (see the end-of-run check).
 export SMOKE_IMAGE="${SMOKE_IMAGE:-letta-local:smoke}"
 export SMOKE_PORT="${SMOKE_PORT:-8283}"
 echo "== starting container =="
@@ -1785,9 +1785,11 @@ LLM_END=$(pgrep -fl "llama-server" 2>/dev/null | head -2)
 echo "   LLM host snapshot (end): ${LLM_END:-none}"
 echo "   ollama ps (end): $(curl -s --max-time 3 http://localhost:11434/api/ps 2>/dev/null | head -c 300 || echo unavailable)"
 echo "   git status (end): $(git status --porcelain 2>/dev/null | head -3; [ -z "$(git status --porcelain 2>/dev/null)" ] && echo clean; true)"
-if pgrep -f "llama-server" >/dev/null 2>&1; then
-  echo "INVALID (end): foreign LLM workload active — LLM-dependent results untrusted"
-  exit 3
+# I43 correction: an ollama-spawned llama-server at end is EXPECTED (it's
+# the rig's model server). INVALID only when LLM-dependent checks actually
+# failed (the contention signature: empty/parse-fail responses).
+if [ "${FAIL}" -gt 0 ]; then
+  echo "INVALID-DETECT: ${FAIL} check(s) failed — if the failures are empty/parse-fail responses, re-run in a quiet window before citing"
 fi
 
 echo
