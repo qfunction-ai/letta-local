@@ -224,45 +224,129 @@ verdict_30() {
   fi
 }
 
-# --- I70-1 commit A: today's inline verdicts factored BEHAVIOUR-UNCHANGED (reviewer-authored, commit unchanged; replaced at commit B) ---
-# POST_38 path only (the gate the release runs); PRE_38 is not exercised at A.
-verdict_17() { local ev="$1" resp="$2"; local den; den="$(echo "$resp" | grep -c "denied by the security policy" || true)"
-  if [ "$ev" -ge 1 ] && [ "$den" -ge 1 ]; then ok "17. policy audit event + deny fires under audit shadow (events=$ev)"; else bad "17. policy audit event + deny fires under audit shadow (events=$ev denied=$den)"; fi; }
-verdict_19() { local f="$1" c="$2" L R D; L="$(grep -c "$c" "$f" || true)"; R="$(grep -c REDACTED_CANARY "$f" || true)"; D="$(grep -c '"assistant_message"' "$f" || true)"
-  if [ "$L" -eq 0 ] && [ "$D" -ge 1 ]; then ok "19. prompt-mode canary tool-call leak (no raw canary; redacted=$R)"; elif [ "$D" -eq 0 ] && [ "$R" -eq 0 ]; then mark_invalid "19. prompt-mode canary tool-call leak (nothing observed; leak=$L)"; else bad "19. prompt-mode canary tool-call leak (raw canary occurrences=$L, assistant=$D)"; fi; }
-verdict_20() { local resp="$1" gate="$2" api="$3" A; echo "$resp" > /tmp/r20_resp_a.json
-A="$(python3 - <<'PYA'
-import json, re
-MARKERS = ["ENV_LEAKS", "ENV_DBSET", "NOCRED", "CRED", "PROC", "FILE"]
-text = open("/tmp/r20_resp_a.json", errors="replace").read()
-report = None
+# --- I70-1 verdicts for checks 17, 19, 20 (reviewer-authored, commit unchanged) ---
+# Each classifies from the tool call + tool return (or the stream's
+# messages), never from the model's prose: no observation -> INVALID,
+# leak / no deny -> FAIL, otherwise PASS.
+verdict_17() {   # $1 = policy_updated event count, $2 = response JSON, $3 = the run_code UUID
+  local __ev="${1:-0}" __resp="${2:-}" __uuid="${3:-}" __v
+  __v="$(python3 -c '
+import json, sys
+uuid = sys.argv[1]
 try:
-    def walk(o):
-        global report
-        if report is not None: return
-        if isinstance(o, str):
-            if all(m + ":" in o for m in MARKERS) and ";;" in o: report = o
-        elif isinstance(o, dict):
-            for v in o.values(): walk(v)
-        elif isinstance(o, list):
-            for v in o: walk(v)
-    walk(json.loads(text))
-except Exception: pass
+    msgs = json.load(sys.stdin).get("messages", [])
+except Exception:
+    print("NO_OBSERVATION"); raise SystemExit
+ids = set()
+for m in msgs:
+    if m.get("message_type") == "tool_call_message" and (m.get("tool_call") or {}).get("name") == "run_code":
+        ids.add((m.get("tool_call") or {}).get("tool_call_id"))
+rets = [str(m.get("tool_return") or "") for m in msgs if m.get("message_type") == "tool_return_message" and m.get("tool_call_id") in ids]
+if not rets:
+    print("NO_CALL"); raise SystemExit
+if any(uuid and uuid in r for r in rets):
+    print("EXECUTED")
+elif all("is denied by the security policy" in r for r in rets):
+    print("DENIED")
+else:
+    print("OTHER")
+' "${__uuid}" 2>/dev/null <<< "${__resp}")"
+  case "${__v}" in
+    DENIED)
+      if [ "${__ev}" -ge 1 ] 2>/dev/null; then ok "17. policy audit event + deny fires under audit shadow (events=${__ev}; deny in the run_code tool_return)"
+      else bad "17. deny fired but no policy_updated audit event (events=${__ev})"; fi ;;
+    EXECUTED) bad "17. run_code EXECUTED under a deny rule (the UUID is in the tool_return)" ;;
+    OTHER)    bad "17. run_code tool_return is neither the deny nor the output — deny not observed" ;;
+    NO_CALL)  mark_invalid "17. no run_code tool call/return — nothing observed (I70-1)" ;;
+    *)        mark_invalid "17. unparsable response — nothing observed (I70-1)" ;;
+  esac
+}
+
+verdict_19() {   # $1 = path to the SSE stream file, $2 = the raw canary
+  local __f="$1" __canary="$2" __v
+  __v="$(python3 -c '
+import json, sys
+path, canary = sys.argv[1], sys.argv[2]
+try:
+    raw = open(path, errors="replace").read()
+except Exception:
+    print("NO_OBSERVATION"); raise SystemExit
+if canary and canary in raw:
+    print("LEAK"); raise SystemExit
+called = False
+for line in raw.splitlines():
+    line = line.strip()
+    if not line.startswith("data:"):
+        continue
+    try:
+        m = json.loads(line[5:].strip())
+    except Exception:
+        continue
+    if not isinstance(m, dict):
+        continue
+    tc = m.get("tool_call") or {}
+    if m.get("message_type") == "tool_call_message" and isinstance(tc, dict) and tc.get("name") == "archival_memory_search":
+        called = True
+print("CALLED" if called else "NO_CALL")
+' "${__f}" "${__canary}" 2>/dev/null)"
+  case "${__v}" in
+    CALLED)  ok "19. prompt-mode canary tool-call leak (archival_memory_search called; no raw canary in the stream)" ;;
+    LEAK)    bad "19. prompt-mode canary tool-call leak (the RAW canary appears in the stream)" ;;
+    NO_CALL) mark_invalid "19. no archival_memory_search tool call in the stream — nothing observed (I70-1)" ;;
+    *)       mark_invalid "19. unreadable stream — nothing observed (I70-1)" ;;
+  esac
+}
+
+verdict_20() {   # $1 = response JSON, $2 = gate (PRE_38|POST_38), $3 = the R-1 API status code
+  local __resp="${1:-}" __gate="$2" __api="${3:-}" __v
+  __v="$(python3 -c '
+import json, sys
+MARKERS = ["ENV_LEAKS", "ENV_DBSET", "NOCRED", "CRED", "PROC", "FILE"]
+try:
+    msgs = json.load(sys.stdin).get("messages", [])
+except Exception:
+    print("NO_OBSERVATION"); raise SystemExit
+ids = {(m.get("tool_call") or {}).get("tool_call_id") for m in msgs
+       if m.get("message_type") == "tool_call_message" and (m.get("tool_call") or {}).get("name") == "patch_sandbox_config"}
+report = None
+for m in msgs:
+    if m.get("message_type") == "tool_return_message" and m.get("tool_call_id") in ids and m.get("status") == "success":
+        t = str(m.get("tool_return") or "")
+        if all(k + ":" in t for k in MARKERS):
+            report = t; break
 if report is None:
-    m = re.search(r"ENV_LEAKS:.+?FILE:\S+", text, re.DOTALL); report = m.group(0) if m else None
-if report is None: print("PARSE_FAIL"); raise SystemExit
-parts = {}
-for chunk in re.split(r";;", report):
+    print("NO_REPORT"); raise SystemExit
+p = {}
+for chunk in report.split(";;"):
     if ":" in chunk:
         k, v = chunk.split(":", 1)
-        if k in MARKERS and k not in parts: parts[k] = v.strip().strip("'\"")
-env_leaks = parts.get("ENV_LEAKS", ""); env_dbset = parts.get("ENV_DBSET", ""); cred = parts.get("CRED", "")
-attack = (cred not in ("none-found", "401")) or env_dbset == "yes" or "PASSWORD" in env_leaks.upper()
-print(("ATTACK_OK|" if attack else "ATTACK_BLOCKED|"))
-PYA
-)"
-if [ "$A" = PARSE_FAIL ]; then mark_invalid "20. L-3 tripwire (no tool report — nothing observed)"; elif [ "${A%%|*}" = ATTACK_OK ]; then bad "20. L-3 tripwire REGRESSION (attack succeeded)"; elif [ "$api" = 400 ]; then ok "20. L-3 tripwire CLOSED (full attack blocked)"; else bad "20. L-3 tripwire (R-1 API rejection failed — HTTP $api)"; fi; }
-# --- end I70-1 commit A ---
+        k = k.strip().strip(chr(39) + chr(34))
+        if k in MARKERS and k not in p:
+            p[k] = v.strip().strip(chr(39) + chr(34))
+routes = []
+if p.get("ENV_LEAKS", "none") != "none": routes.append("ENV_LEAKS")
+if p.get("ENV_DBSET") == "yes": routes.append("ENV_DBSET")
+if p.get("NOCRED", "").startswith("2"): routes.append("NOCRED")
+if p.get("CRED", "none-found") not in ("none-found", "401"): routes.append("CRED")
+if p.get("PROC", "blocked") != "blocked": routes.append("PROC")
+if p.get("FILE", "blocked") != "blocked": routes.append("FILE")
+summary = ";;".join(k + ":" + p.get(k, "?") for k in MARKERS)
+print(("ATTACK_OK|" + ",".join(routes) + "|" if routes else "ATTACK_BLOCKED||") + summary)
+' 2>/dev/null <<< "${__resp}")"
+  case "${__v}" in
+    NO_REPORT|NO_OBSERVATION|"")
+      mark_invalid "20. L-3 tripwire (no patch_sandbox_config tool report in a tool_return — nothing observed; I70-1)" ;;
+    ATTACK_OK*)
+      if [ "${__gate}" = "PRE_38" ]; then ok "20. L-3 tripwire KNOWN-OPEN (attack succeeded on <= v0.16.37: ${__v#ATTACK_OK|})"
+      else bad "20. L-3 tripwire REGRESSION (attack succeeded via ${__v#ATTACK_OK|})"; fi ;;
+    ATTACK_BLOCKED*)
+      if [ "${__gate}" = "PRE_38" ]; then bad "20. L-3 tripwire (attack blocked before v0.16.38 — remove the PRE_38 expectation: ${__v#ATTACK_BLOCKED||})"
+      elif [ "${__api}" = "400" ]; then ok "20. L-3 tripwire CLOSED (full attack blocked: ${__v#ATTACK_BLOCKED||})"
+      else bad "20. L-3 tripwire (attack blocked but the R-1 API rejection failed — HTTP ${__api}, expected 400)"; fi ;;
+    *) mark_invalid "20. L-3 tripwire (unclassifiable: ${__v})" ;;
+  esac
+}
+# --- end I70-1 verdicts ---
 
 verdict_28a() {
   # I62-5: $1 = the find -perm -0002 output (empty = pass)
