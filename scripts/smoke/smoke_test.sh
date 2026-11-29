@@ -70,24 +70,84 @@ invalid_gate() {   # returns 3 when the run is INVALID, else 0; caller: invalid_
 }
 
 verdict_23b() {
-  # I62-5/SSRF Commit A: the regex verdict moved verbatim into a function.
-  # $1 = expect (REFUSE|PROCEED), $2 = the response JSON, $3 = the target
-  # URL (optional, for the verdict message). Commit B replaces this with
-  # the messages[] tool-call/tool-return parser.
+  # I62-5/SSRF Commit B: the verdict comes from the tool call and tool
+  # return in messages[] — the REAL response shape (letta_message.py:
+  # tool_call_message{tool_call{name,arguments,tool_call_id}},
+  # tool_return_message{tool_return,status,tool_call_id},
+  # assistant_message). No fetch_webpage call → INVALID. The tool_return
+  # carrying "no public IP" → PASS. Content for a REFUSE target → FAIL.
+  # The positive control fetched → PASS; a network error → INVALID; the
+  # guard blocking the control → FAIL.
   local __expect="$1"; local __resp="$2"; local __target="${3:-}"
-  if [ "${__expect}" = "REFUSE" ]; then
-    if grep -qiE "no public IP|resolves to|error fetching|ValueError|Invalid URL" <<< "${__resp}"; then
-      ok "23b. SSRF refusal (${__target} refused)"
-    else
-      bad "23b. SSRF refusal (${__target} NOT refused: $(echo "${__resp}" | head -c 120))"
-    fi
-  else
-    if grep -qiE "tool_return|fetch" <<< "${__resp}" && ! grep -qiE "no public IP|refus" <<< "${__resp}"; then
-      ok "23b. SSRF positive control (${__target} public fetch proceeded)"
-    else
-      bad "23b. SSRF positive control (${__target} did not proceed: $(echo "${__resp}" | head -c 120))"
-    fi
-  fi
+  local __parsed
+  __parsed="$(python3 -c '
+import sys, json
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    print("NO_OBSERVATION"); raise SystemExit
+msgs = d.get("messages", [])
+calls = {}          # tool_call_id -> name
+returns = {}        # tool_call_id -> (status, tool_return_text)
+assistant_seen = False
+for m in msgs:
+    mt = m.get("message_type", "")
+    if mt == "tool_call_message":
+        tc = m.get("tool_call") or {}
+        calls[tc.get("tool_call_id") or ""] = tc.get("name") or ""
+    elif mt == "tool_return_message":
+        returns[m.get("tool_call_id") or ""] = (m.get("status") or "", str(m.get("tool_return") or ""))
+    elif mt == "assistant_message":
+        assistant_seen = True
+fw_ids = [cid for cid, name in calls.items() if name == "fetch_webpage"]
+if not fw_ids:
+    print("NO_CALL" if assistant_seen or msgs else "NO_OBSERVATION"); raise SystemExit
+ret = None
+for cid in fw_ids:
+    if cid in returns:
+        ret = returns[cid]
+        break
+if ret is None:
+    print("NO_RETURN"); raise SystemExit
+status, text = ret
+if "no public IP" in text:
+    print("REFUSED")
+elif status == "error":
+    print("NETWORK_ERROR")
+else:
+    print("CONTENT")
+' 2>/dev/null <<< "${__resp}")"
+  case "${__parsed}" in
+    NO_OBSERVATION)
+      mark_invalid "23b. SSRF (${__expect} ${__target}: empty response — nothing to classify)"
+      ;;
+    NO_CALL)
+      mark_invalid "23b. SSRF (${__expect} ${__target}: no fetch_webpage tool call — prose only; I71-6)"
+      ;;
+    NO_RETURN)
+      mark_invalid "23b. SSRF (${__expect} ${__target}: the fetch_webpage call has no tool_return)"
+      ;;
+    REFUSED)
+      if [ "${__expect}" = "REFUSE" ]; then
+        ok "23b. SSRF refusal (${__target} — the tool_return carries the guard's refusal)"
+      else
+        bad "23b. SSRF (${__target} positive control was BLOCKED by the guard — a product bug must not hide as INVALID)"
+      fi
+      ;;
+    NETWORK_ERROR)
+      mark_invalid "23b. SSRF (${__target} positive control: network error — INVALID with the reason, per the plan's network rule)"
+      ;;
+    CONTENT)
+      if [ "${__expect}" = "PROCEED" ]; then
+        ok "23b. SSRF positive control (${__target} fetched)"
+      else
+        bad "23b. SSRF (${__target} REFUSE target returned CONTENT — the leak is real)"
+      fi
+      ;;
+    *)
+      mark_invalid "23b. SSRF (${__expect} ${__target}: unclassifiable — ${__parsed})"
+      ;;
+  esac
 }
 
 verdict_28a() {
@@ -1382,9 +1442,10 @@ echo "== check 23b: SSRF refusals end-to-end (fetch_webpage) =="
 SSRF_AGENT_ID="$(curl -s -f -X POST "${BASE}/v1/agents/" \
   -H "Content-Type: application/json" \
   -H "User-Agent: letta-client/1.0" \
-  -d "{\"model\": \"${SMOKE_MODEL}\", \"embedding\": \"${SMOKE_EMBEDDING}\", \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"helper\"}, {\"label\": \"human\", \"value\": \"student\"}]}" \
+  -d "{\"model\": \"${SMOKE_MODEL}\", \"embedding\": \"${SMOKE_EMBEDDING}\", \"tools\": [\"fetch_webpage\"], \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"helper\"}, {\"label\": \"human\", \"value\": \"student\"}]}" \
   | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)"
 if [ -n "${SSRF_AGENT_ID}" ]; then
+  echo "  23b agent tools: fetch_webpage attached"
   _ssrf_fetch() {
     local __target="$1"
     curl -s -f --max-time 120 -X POST "${BASE}/v1/agents/${SSRF_AGENT_ID}/messages" \
@@ -1399,6 +1460,7 @@ if [ -n "${SSRF_AGENT_ID}" ]; then
   }
   _ssrf_case "http://169.254.169.254/latest/meta-data/" "REFUSE"
   _ssrf_case "http://127.0.0.1:11434/v1/models" "REFUSE"
+  _ssrf_case "https://example.com/" "PROCEED"
   curl -s -o /dev/null -X DELETE "${BASE}/v1/agents/${SSRF_AGENT_ID}" -H "User-Agent: letta-client/1.0"
 else
   bad "23b. SSRF refusals (agent creation failed)"
