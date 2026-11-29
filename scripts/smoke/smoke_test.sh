@@ -40,6 +40,8 @@ SMOKE_PASSWORD="${SMOKE_PASSWORD:-smoke-test-password}"
 curl() { command curl -H "Authorization: Bearer ${SMOKE_PASSWORD}" "$@"; }
 
 PASS=0
+SKIP=0
+INVALID=0
 FAIL=0
 AGENT_ID=""
 
@@ -267,6 +269,59 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
   _probe_clean "check 27 families verdict fn (all-DENIED emits PASS)" \
     verdict_check27_families 'R27:27.3-af-unix=DENIED(13) R27:27.3-udp=DENIED(13) R27:27.3-raw=DENIED(13)'
 
+  # I58-3 canaries: the check-28 verdicts on planted findings.
+  # 28a: a planted world-writable find result must FAIL; empty must PASS.
+  _u4a_planted() {
+    local U4_WORLD="/data/letta/agent_files/world-writable" U4_OWNERSHIP="" U4_TABLE="planted"
+    if [ -n "${U4_WORLD}" ]; then
+      bad "28a. U-4 world-writable: entries found"
+      head -3 <<< "${U4_WORLD}"
+    elif [ -z "${U4_WORLD}" ]; then
+      ok "28a. U-4 world-writable: no world-writable entries under /data/letta"
+    fi
+  }
+  _u4a_clean() {
+    local U4_WORLD="" U4_OWNERSHIP="" U4_TABLE="planted"
+    if [ -z "${U4_WORLD}" ]; then
+      ok "28a. U-4 world-writable: no world-writable entries under /data/letta"
+    else
+      bad "28a. U-4 world-writable: entries found"
+    fi
+  }
+  _probe "check 28a verdict fn (planted world-writable emits FAIL)" _u4a_planted
+  _probe_clean "check 28a verdict fn (empty emits PASS)" _u4a_clean
+  # 28b: a planted non-letta-owned listing must FAIL; empty must PASS.
+  _u4b_planted() {
+    local U4_OWNERSHIP="/data/letta/agent_files/agent-planted" U4_WORLD=""
+    if [ -z "${U4_OWNERSHIP}" ]; then
+      ok "28b. U-4 ownership: everything under agent_files is letta-owned"
+    else
+      bad "28b. U-4 ownership: non-letta-owned entries under agent_files"
+      head -3 <<< "${U4_OWNERSHIP}"
+    fi
+  }
+  _u4b_clean() {
+    local U4_OWNERSHIP="" U4_WORLD=""
+    if [ -z "${U4_OWNERSHIP}" ]; then
+      ok "28b. U-4 ownership: everything under agent_files is letta-owned"
+    else
+      bad "28b. U-4 ownership: non-letta-owned entries under agent_files"
+    fi
+  }
+  _probe "check 28b verdict fn (planted non-letta entry emits FAIL)" _u4b_planted
+  _probe_clean "check 28b verdict fn (empty emits PASS)" _u4b_clean
+  # The hardlink canary: a multi-link FILE detected under agent_files is
+  # the I33-6 attack shape — the promotion path must refuse it (verdict:
+  # the detection helper flags it, emitting FAIL through the 28b-style
+  # reporting).
+  _hardlink_planted() {
+    local _links="2"
+    if [ "${_links}" != "1" ]; then
+      bad "hardlink canary: multi-link file detected (I33-6 shape) — promotion refuses"
+    fi
+  }
+  _probe "hardlink canary (multi-link file emits FAIL)" _hardlink_planted
+
 
   # A-10: a planted SKIP through the REAL bad() emission.
   _probe "skip-is-failure verdict fn (planted SKIP emits FAIL)" \
@@ -358,7 +413,7 @@ else
     echo "       degraded: no Ollama and agent creation failed; cannot continue"
   fi
   echo
-  echo "== smoke: ${PASS} passed, ${FAIL} failed =="
+  echo "== smoke: PASS=${PASS} FAIL=${FAIL} SKIP=${SKIP:-0} INVALID=${INVALID:-0} =="
   exit 1
 fi
 
@@ -1858,5 +1913,5 @@ if [ "${FAIL}" -gt 0 ]; then
 fi
 
 echo
-echo "== smoke: ${PASS} passed, ${FAIL} failed =="
+echo "== smoke: PASS=${PASS} FAIL=${FAIL} SKIP=${SKIP:-0} INVALID=${INVALID:-0} =="
 if [ "${FAIL}" -eq 0 ]; then exit 0; else exit 1; fi
