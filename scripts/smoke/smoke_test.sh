@@ -540,10 +540,10 @@ print("no_file_write_return")' 2>/dev/null || echo PARSE_ERROR)"
       docker compose -f "${COMPOSE_FILE}" up -d --force-recreate letta >/dev/null 2>&1
       # I36-4 item 2 + v29 finding: the recreate can rotate the mapped
       # host port — resolve the CURRENT mapping each poll instead of the
-      # fixed BASE captured at startup. Wait up to 120s; FAIL if never
-      # healthy.
+      # fixed BASE captured at startup. v35: 120s was NOT enough on this
+      # host (PG migrations + model sync under load) — extended to 300s.
       _healthy=0
-      for _i in $(seq 1 60); do
+      for _i in $(seq 1 150); do
         _PORT=$(docker compose -f "${COMPOSE_FILE}" port letta 8283 2>/dev/null | grep -oE '[0-9]+$' | head -1)
         [ -n "${_PORT}" ] || { sleep 2; continue; }
         _H=$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:${_PORT}/v1/health" 2>/dev/null || echo 000)
