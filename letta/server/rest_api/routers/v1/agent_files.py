@@ -73,10 +73,19 @@ async def list_agent_files(
     files = []
     total_size = 0
     for f in sorted(search_dir.rglob("*")):
-        if not f.is_file():
+        # R-3: lstat + S_ISREG — report the LINK's metadata, never the
+        # target's (a symlink to /etc/shadow would otherwise leak size/
+        # mtime of the target into the listing).
+        import stat as _stat
+
+        try:
+            _lst = f.lstat()
+        except OSError:
+            continue
+        if not _stat.S_ISREG(_lst.st_mode):
             continue
         rel = str(f.relative_to(base_dir))
-        stat = f.stat()
+        stat = _lst
 
         files.append(
             AgentFileInfo(

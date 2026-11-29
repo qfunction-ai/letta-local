@@ -568,11 +568,20 @@ class LettaFileToolExecutor(ToolExecutor):
         base_dir = _agent_file_dir(agent_state)
         file_path = os.path.join(base_dir, file_name)
 
-        # Prevent path traversal
-        if not os.path.realpath(file_path).startswith(os.path.realpath(base_dir)):
+        # R-2: exact containment (the classic prefix bug — agent-X must not
+        # match agent-XLonger) + symlinks refused at the leaf.
+        base_real = os.path.realpath(base_dir)
+        file_real = os.path.realpath(file_path)
+        if file_real != base_real and not file_real.startswith(base_real + os.sep):
             return None
+        try:
+            _lst = os.lstat(file_path)
+            import stat as _stat
 
-        if not os.path.isfile(file_path):
+            if not _stat.S_ISREG(_lst.st_mode):
+                return None
+        except OSError:
+            return None
             return None
 
         try:
@@ -659,6 +668,16 @@ class LettaFileToolExecutor(ToolExecutor):
 
                 # Skip binary files (detect via null bytes in first 8KB)
                 try:
+                    # R-2: skip symlinks/non-regular files BEFORE opening
+                    # as root — a planted link (x -> /etc/shadow) would be
+                    # read and its lines returned to the model.
+                    try:
+                        import stat as _stat
+
+                        if not _stat.S_ISREG(os.lstat(fpath).st_mode):
+                            continue
+                    except OSError:
+                        continue
                     with open(fpath, "rb") as f:
                         chunk = f.read(8192)
                     if b"\x00" in chunk:

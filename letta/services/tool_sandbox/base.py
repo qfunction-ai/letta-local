@@ -199,6 +199,14 @@ class AsyncToolSandboxBase(ABC):
                         logger.warning(f"Staging file rejected (not a regular file): {src_path}")
                         rejected += 1
                         continue
+                    # R-1: reject MULTI-LINK regular files — on an ABI-1
+                    # kernel without protected_hardlinks, a hardlink to a
+                    # root-only file could ride promotion into the agent
+                    # dir (the I33-6 sibling). Defense in depth.
+                    if _st.st_nlink != 1:
+                        logger.warning(f"Staging file rejected (multi-link file, st_nlink={_st.st_nlink}): {src_path}")
+                        rejected += 1
+                        continue
                 except OSError:
                     logger.warning(f"Staging file rejected (cannot lstat): {src_path}")
                     rejected += 1
