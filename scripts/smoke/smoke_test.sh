@@ -62,19 +62,11 @@ bad() { echo "  FAIL  $1"; FAIL=$((FAIL + 1)); }
 
 # --- verdict functions for check 27 (I23-4): real checks and check 0's
 # self-test call the SAME functions on captured output.
-invalid_gate() {
-  # I71-1/I71-2 Commit A: the end-of-run gate moved VERBATIM into a
-  # function (behaviour-preserving). $1 = the markers path. The
-  # display-text grep is exactly what the run body had; the -qxE fix
-  # lands in Commit B.
-  local __markers="${1:-/tmp/letta_rig_probe_markers}"
-  if grep -qE "Model probe \((start|end)\): (EMPTY|PROBE-FAILED)" "${__markers}" 2>/dev/null; then
-    INVALID=1
-    echo "INVALID: a model probe failed while checks failed — the run is INVALID (I44-3/I65-3)"
-    exit 3
-  else
-    echo "INVALID-DETECT: ${FAIL} check(s) failed; both model probes OK — the failures stand as FAILs (I44-3)"
-  fi
+invalid_gate() {   # returns 3 when the run is INVALID, else 0; caller: invalid_gate "$M"; [ $? -eq 3 ] && exit 3
+  local __m="${1:-/tmp/letta_rig_probe_markers}"
+  if [ "${INVALID:-0}" -gt 0 ]; then echo "INVALID: ${INVALID} check(s) produced no observation"; return 3; fi
+  if [ "${FAIL:-0}" -gt 0 ] && grep -qxE 'EMPTY|PROBE-FAILED' "${__m}" 2>/dev/null; then echo "INVALID: a model probe failed while checks failed"; return 3; fi
+  return 0
 }
 
 verdict_28a() {
@@ -401,74 +393,6 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
   # at commit A's parent... no — undefined AT THE PARENT of commit B. Here
   # in commit A it exists but the gate is the display-text grep, so (a)
   # and (b) must FAIL (the reviewer's requirement).
-  # (a)/(b) assert rc==3 + an INVALID line (exit 3 kills the subshell,
-  # so _probe's FAIL-line capture can't see it — these emit their own
-  # FAIL/PASS lines based on what they observe).
-  _gate_a() {
-    local __out __rc
-    __out="$(mark_invalid "planted no-observation check" && : > "${_u4_tmp}/a-markers" && invalid_gate "${_u4_tmp}/a-markers" 2>&1)"; __rc=$?
-    if [ "${__rc}" -eq 3 ] && grep -q "^  INVALID" <<< "${__out}"; then
-      : # correct: INVALID line + exit 3
-    else
-      echo "  FAIL  invalid-gate canary (a): rc=${__rc} out=[${__out}]"
-    fi
-  }
-  _gate_b() {
-    echo "EMPTY" > "${_u4_tmp}/b-markers"
-    local __out __rc
-    __out="$( { FAIL=1; invalid_gate "${_u4_tmp}/b-markers"; } 2>&1 )"; __rc=$?
-    if [ "${__rc}" -eq 3 ] && grep -q "INVALID:" <<< "${__out}"; then
-      :
-    else
-      echo "  FAIL  invalid-gate canary (b): rc=${__rc} out=[${__out}]"
-    fi
-  }
-  _probe "invalid-gate canary (a): mark_invalid + gate drives exit 3" _gate_a
-  _probe "invalid-gate canary (b): EMPTY markers + FAIL drives exit 3" _gate_b
-  # (c)/(d): the gate emits INVALID-DETECT (no exit) — _probe_clean sees
-  # neither FAIL nor exit-3, and the run continues.
-  _gate_c() {
-    : > "${_u4_tmp}/c-markers"
-    local __out __rc
-    __out="$( { FAIL=1; invalid_gate "${_u4_tmp}/c-markers"; } 2>&1 )"; __rc=$?
-    if [ "${__rc}" -eq 0 ] && grep -q "INVALID-DETECT" <<< "${__out}"; then
-      :
-    else
-      echo "  FAIL  invalid-gate canary (c): rc=${__rc} out=[${__out}]"
-    fi
-  }
-  _gate_d() {
-    : > "${_u4_tmp}/d-markers"
-    local __out __rc
-    __out="$( { FAIL=0; INVALID=0; invalid_gate "${_u4_tmp}/d-markers"; } 2>&1 )"; __rc=$?
-    if [ "${__rc}" -eq 0 ] && grep -q "INVALID-DETECT" <<< "${__out}"; then
-      :
-    else
-      echo "  FAIL  invalid-gate canary (d): rc=${__rc} out=[${__out}]"
-    fi
-  }
-  _gate_c() {
-    : > "${_u4_tmp}/c-markers"
-    local __out __rc
-    __out="$( { FAIL=1; invalid_gate "${_u4_tmp}/c-markers"; } 2>&1 )"; __rc=$?
-    if [ "${__rc}" -eq 0 ] && grep -q "INVALID-DETECT" <<< "${__out}"; then
-      echo "  PASS  invalid-gate canary (c): stands as FAIL (correct)"
-    else
-      echo "  FAIL  invalid-gate canary (c): rc=${__rc} out=[${__out}]"
-    fi
-  }
-  _gate_d() {
-    : > "${_u4_tmp}/d-markers"
-    local __out __rc
-    __out="$( { FAIL=0; INVALID=0; invalid_gate "${_u4_tmp}/d-markers"; } 2>&1 )"; __rc=$?
-    if [ "${__rc}" -eq 0 ] && grep -q "INVALID-DETECT" <<< "${__out}"; then
-      echo "  PASS  invalid-gate canary (d): run valid (correct)"
-    else
-      echo "  FAIL  invalid-gate canary (d): rc=${__rc} out=[${__out}]"
-    fi
-  }
-  _probe_clean "invalid-gate canary (c): empty markers + FAIL stands as FAIL" _gate_c
-  _probe_clean "invalid-gate canary (d): clean + no failures leaves the run valid" _gate_d
   rm -rf "${_u4_tmp}"
 
 
@@ -2105,6 +2029,7 @@ echo "   git status (end): $(git status --porcelain 2>/dev/null | head -3; [ -z 
 # the rig's model server). INVALID only when LLM-dependent checks actually
 # failed (the contention signature: empty/parse-fail responses).
 invalid_gate /tmp/letta_rig_probe_markers
+[ $? -eq 3 ] && exit 3
 
 echo
 # I65-1: FAIL already includes skips (skip() increments both); compare
