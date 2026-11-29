@@ -1310,14 +1310,22 @@ class ToolManager:
                         row = _by_name.get(t.name)
                         if not row:
                             continue  # new tool — insert
-                        if row.tool_type == ToolType.CUSTOM:
-                            if t.tool_type == ToolType.CUSTOM:
+                        # I44-3 root cause: row is an ORM model — tool_type
+                        # is a plain STRING there, while t (Pydantic) has an
+                        # ENUM. str-vs-enum compared unequal, so EVERY
+                        # existing tool looked "non-custom" and the boot
+                        # seeding crashed on row.tool_type.value (AttributeError
+                        # on a str). Normalize both sides to their VALUES.
+                        existing_type = str(row.tool_type.value if hasattr(row.tool_type, "value") else row.tool_type)
+                        incoming_type = str(t.tool_type.value if hasattr(t.tool_type, "value") else t.tool_type)
+                        if existing_type == ToolType.CUSTOM.value:
+                            if incoming_type == ToolType.CUSTOM.value:
                                 continue  # allowed: custom override, override on
                             raise ValueError(
                                 f"Import refused: '{t.name}' (MCP) would overwrite an "
                                 "existing CUSTOM tool (R2S-3/I39-3)."
                             )
-                        if t.tool_type == ToolType.EXTERNAL_MCP and row.tool_type == ToolType.EXTERNAL_MCP:
+                        if incoming_type == ToolType.EXTERNAL_MCP.value and existing_type == ToolType.EXTERNAL_MCP.value:
                             incoming_sid = (t.metadata_ or {}).get("mcp", {}).get("server_id")
                             existing_sid = (row.metadata_ or {}).get("mcp", {}).get("server_id")
                             if incoming_sid != existing_sid:
@@ -1330,7 +1338,7 @@ class ToolManager:
                         # anything else: existing non-custom, incoming non-matching
                         raise ValueError(
                             f"Import refused: '{t.name}' would overwrite existing "
-                            f"{row.tool_type.value} tool (R2S-3/I39-3: imported tools never "
+                            f"{existing_type} tool (R2S-3/I39-3: imported tools never "
                             "overwrite non-custom tools)."
                         )
 
