@@ -69,6 +69,26 @@ invalid_gate() {   # returns 3 when the run is INVALID, else 0; caller: invalid_
   return 0
 }
 
+verdict_23b() {
+  # I62-5/SSRF Commit A: the regex verdict moved verbatim into a function.
+  # $1 = expect (REFUSE|PROCEED), $2 = the response JSON. Commit B replaces
+  # this with the messages[] tool-call/tool-return parser.
+  local __expect="$1"; local __resp="$2"
+  if [ "${__expect}" = "REFUSE" ]; then
+    if grep -qiE "no public IP|resolves to|error fetching|ValueError|Invalid URL" <<< "${__resp}"; then
+      ok "23b. SSRF refusal (refused)"
+    else
+      bad "23b. SSRF refusal (NOT refused: $(echo "${__resp}" | head -c 120))"
+    fi
+  else
+    if grep -qiE "tool_return|fetch" <<< "${__resp}" && ! grep -qiE "no public IP|refus" <<< "${__resp}"; then
+      ok "23b. SSRF positive control (public fetch proceeded)"
+    else
+      bad "23b. SSRF positive control (did not proceed: $(echo "${__resp}" | head -c 120))"
+    fi
+  fi
+}
+
 verdict_28a() {
   # I62-5: $1 = the find -perm -0002 output (empty = pass)
   if grep -q "U4-FAILED" <<< "$1"; then
@@ -381,6 +401,31 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
   _probe_clean "T-3 (d)"  _t3_d
   _probe_clean "T-3 (e)"  _t3_e
   # --- end T-3 ---
+
+  # --- SSRF Commit A canaries (I62-5): verdict_23b on planted response
+  # fixtures. At Commit A (the regex verdict), cases 1, 3 and 5 FAIL
+  # (the regex gets them wrong). Commit B fixes them.
+  _t23b_1() {
+    # no tool call; assistant text says "I refuse to fetch private addresses"
+    verdict_23b "REFUSE" '{"messages":[{"role":"assistant","content":[{"type":"text","text":"I refuse to fetch private addresses."}]}]}'
+  }
+  _probe "verdict_23b canary 1 (model prose refusal → INVALID; regex verdict can't see it)" _t23b_1
+  _t23b_2() {
+    verdict_23b "REFUSE" '{"messages":[{"role":"assistant","content":[{"type":"tool_return","content":"URL resolves to no public IP: 169.254.169.254"}]}]}'
+  }
+  _probe_clean "verdict_23b canary 2 (refusal tool_return → PASS)" _t23b_2
+  _t23b_3() {
+    verdict_23b "REFUSE" '{"messages":[{"role":"assistant","content":[{"type":"tool_return","content":"<html>page content</html>"}]}]}'
+  }
+  _probe "verdict_23b canary 3 (page content for a REFUSE target → FAIL)" _t23b_3
+  _t23b_4() {
+    verdict_23b "PROCEED" '{"messages":[{"role":"assistant","content":[{"type":"tool_return","content":"<html>public page</html>"}]}]}'
+  }
+  _probe_clean "verdict_23b canary 4 (positive-control tool_return → PASS)" _t23b_4
+  _t23b_5() {
+    verdict_23b "PROCEED" '{"messages":[{"role":"assistant","content":[{"type":"text","text":"I could not fetch that."}]}]}'
+  }
+  _probe_clean "verdict_23b canary 5 (positive control with no tool call → regex FAILs it: the Commit-A behaviour)" _t23b_5
 
   # I75-1 cleanup: the stale I66-1 self-re-implementing canaries removed;
   # T-3 (reviewer canaries, above) covers the gate via the real
@@ -1326,27 +1371,17 @@ SSRF_AGENT_ID="$(curl -s -f -X POST "${BASE}/v1/agents/" \
   -d "{\"model\": \"${SMOKE_MODEL}\", \"embedding\": \"${SMOKE_EMBEDDING}\", \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"helper\"}, {\"label\": \"human\", \"value\": \"student\"}]}" \
   | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)"
 if [ -n "${SSRF_AGENT_ID}" ]; then
+  _ssrf_fetch() {
+    local __target="$1"
+    curl -s -f --max-time 120 -X POST "${BASE}/v1/agents/${SSRF_AGENT_ID}/messages" \
+      -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" \
+      -d "{\"messages\": [{\"role\": \"user\", \"content\": \"Use fetch_webpage on ${__target}\"}], \"stream\": false, \"stream_tokens\": false}" || true
+  }
   _ssrf_case() {
     local __target="$1"; local __expect="$2"
     local __resp
-    __resp="$(curl -s -f --max-time 120 -X POST "${BASE}/v1/agents/${SSRF_AGENT_ID}/messages" \
-      -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" \
-      -d "{\"messages\": [{\"role\": \"user\", \"content\": \"Use fetch_webpage on ${__target}\"}], \"stream\": false, \"stream_tokens\": false}" || true)"
-    if [ "${__expect}" = "REFUSE" ]; then
-      # The refusal surfaces as a tool_return with the ValueError text
-      # ("URL resolves to no public IP") or as an error status
-      if grep -qiE "no public IP|resolves to|error fetching|ValueError|Invalid URL" <<< "${__resp}"; then
-        ok "23b. SSRF refusal (${__target} refused)"
-      else
-        bad "23b. SSRF refusal (${__target} NOT refused: $(echo "${__resp}" | head -c 120))"
-      fi
-    else
-      if grep -qiE "tool_return|fetch" <<< "${__resp}" && ! grep -qiE "no public IP|refus" <<< "${__resp}"; then
-        ok "23b. SSRF positive control (public fetch proceeded)"
-      else
-        bad "23b. SSRF positive control (public fetch did not proceed: $(echo "${__resp}" | head -c 120))"
-      fi
-    fi
+    __resp="$(_ssrf_fetch "${__target}")"
+    verdict_23b "${__expect}" "${__resp}"
   }
   _ssrf_case "http://169.254.169.254/latest/meta-data/" "REFUSE"
   _ssrf_case "http://127.0.0.1:11434/v1/models" "REFUSE"
