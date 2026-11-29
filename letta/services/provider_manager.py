@@ -981,7 +981,9 @@ class ProviderManager:
         # I38-4: context_window/max_tokens/max_reasoning_tokens are CAPPED at
         # the server's resolved values (min) — an imported/requested giant
         # window must not exceed what the server-configured model supports.
-        for field in ("temperature",):
+        # P-1: tool_calling_mode is a non-routing user choice (prompt vs
+        # native tool calling) and must survive the rebuild.
+        for field in ("temperature", "tool_calling_mode"):
             incoming = getattr(llm_config, field, None)
             if incoming is not None and hasattr(rebuilt, field):
                 setattr(rebuilt, field, incoming)
