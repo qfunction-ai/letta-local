@@ -60,7 +60,6 @@ class TestS4SSRF:
         calls = {"n": 0}
 
         def _gai(*a, **kw):
-            host = a[0][0] if a and isinstance(a[0], tuple) else a[0]
             calls["n"] += 1
             if calls["n"] == 1:
                 return [(2, 1, 6, "", ("93.184.216.34", 80))]  # public first hop
