@@ -57,6 +57,20 @@ def _agent_file_dir(agent_state) -> Path:
         base = Path(str(settings.letta_dir / "agent_files"))
     agent_dir = base / agent_state.id
     agent_dir.mkdir(parents=True, exist_ok=True)
+    # I53-3/I55: ensure the agent dir is letta-owned (the server runs as
+    # letta in the rig image; the mkdir above inherits that). If the
+    # process is NOT letta (root in some dev setups), chown to letta so
+    # check 28b's ownership invariant holds.
+    try:
+        import pwd as _pwd
+
+        _letta_uid = _pwd.getpwnam("letta").pw_uid
+        if agent_dir.stat().st_uid != _letta_uid:
+            import os as _os
+
+            _os.chown(agent_dir, _letta_uid, _letta_uid)
+    except (KeyError, PermissionError, OSError):
+        pass  # no letta user (dev) or no permission — check 28b reports it
     return agent_dir
 
 
