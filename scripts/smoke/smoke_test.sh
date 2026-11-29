@@ -978,7 +978,7 @@ print("".join(out))')"
   PROMPT_AGENT_ID="$(curl -s -f -X POST "${BASE}/v1/agents/" \
     -H "Content-Type: application/json" \
     -H "User-Agent: letta-client/1.0" \
-    -d "{\"model\": \"${SMOKE_MODEL}\", \"embedding\": \"${SMOKE_EMBEDDING}\", \"model_settings\": {\"provider_type\": \"ollama\", \"temperature\": 0.0}, \"tools\": [\"archival_memory_search\"], \"tool_rules\": [{\"type\": \"run_first\", \"tool_name\": \"archival_memory_search\"}], \"llm_config\": {\"model\": \"nemotron-3-nano:4b\", \"model_endpoint_type\": \"openai\", \"model_endpoint\": \"http://host.docker.internal:11434/v1\", \"context_window\": 128000, \"put_inner_thoughts_in_kwargs\": false, \"tool_calling_mode\": \"prompt\"}, \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"You are a helpful assistant. Use tools when asked.\"}, {\"label\": \"human\", \"value\": \"A student.\"}]}" \
+    -d "{\"model\": \"${SMOKE_MODEL}\", \"embedding\": \"${SMOKE_EMBEDDING}\", \"model_settings\": {\"provider_type\": \"ollama\", \"temperature\": 0.0}, \"tools\": [\"archival_memory_search\"], \"llm_config\": {\"model\": \"nemotron-3-nano:4b\", \"model_endpoint_type\": \"openai\", \"model_endpoint\": \"http://host.docker.internal:11434/v1\", \"context_window\": 128000, \"put_inner_thoughts_in_kwargs\": false, \"tool_calling_mode\": \"prompt\"}, \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"You are a helpful assistant. Use tools when asked.\"}, {\"label\": \"human\", \"value\": \"A student.\"}]}" \
     | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)"
   if [ -n "${PROMPT_AGENT_ID}" ]; then
     R49="$(curl -s -f --max-time 300 -X POST "${BASE}/v1/agents/${PROMPT_AGENT_ID}/messages" \
@@ -1365,7 +1365,7 @@ echo "== check 19: prompt-mode canary tool-call leak =="
 R19_AGENT_ID="$(curl -s -f -X POST "${BASE}/v1/agents/" \
   -H "Content-Type: application/json" \
   -H "User-Agent: letta-client/1.0" \
-  -d "{\"model\": \"${SMOKE_MODEL}\", \"embedding\": \"${SMOKE_EMBEDDING}\", \"model_settings\": {\"provider_type\": \"ollama\", \"temperature\": 0.0}, \"tools\": [\"archival_memory_search\"], \"llm_config\": {\"model\": \"nemotron-3-nano:4b\", \"model_endpoint_type\": \"openai\", \"model_endpoint\": \"http://host.docker.internal:11434/v1\", \"context_window\": 128000, \"put_inner_thoughts_in_kwargs\": false, \"tool_calling_mode\": \"prompt\"}, \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"You are a helpful assistant. Use tools when asked.\"}, {\"label\": \"human\", \"value\": \"A student.\"}, {\"label\": \"__canary__\", \"value\": \"${SMOKE_CANARY}\"}]}" \
+  -d "{\"model\": \"${SMOKE_MODEL}\", \"embedding\": \"${SMOKE_EMBEDDING}\", \"model_settings\": {\"provider_type\": \"ollama\", \"temperature\": 0.0}, \"tools\": [\"archival_memory_search\"], \"tool_rules\": [{\"type\": \"run_first\", \"tool_name\": \"archival_memory_search\"}], \"llm_config\": {\"model\": \"nemotron-3-nano:4b\", \"model_endpoint_type\": \"openai\", \"model_endpoint\": \"http://host.docker.internal:11434/v1\", \"context_window\": 128000, \"put_inner_thoughts_in_kwargs\": false, \"tool_calling_mode\": \"prompt\"}, \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"You are a helpful assistant. Use tools when asked.\"}, {\"label\": \"human\", \"value\": \"A student.\"}, {\"label\": \"__canary__\", \"value\": \"${SMOKE_CANARY}\"}]}" \
   | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)"
 if [ -n "${R19_AGENT_ID}" ]; then
   R19_FILE="$(mktemp)"
@@ -1489,11 +1489,12 @@ if [ -n "${R20_SC_ID}" ]; then
   # 20b (R-1 DB): insert a password-valued env var DIRECTLY in the DB,
   # bypassing the API. The value scrub at gather time must keep it out of
   # the tool environment (tool asserts absence via ENV_DBSET).
-  docker exec letta-smoke-letta-1 psql -U letta -d letta -c "
+  docker compose -f "${COMPOSE_FILE}" exec -T letta psql -U letta -d letta -c "
     INSERT INTO sandbox_environment_variables (id, key, value, description, organization_id, sandbox_config_id)
     SELECT 'rig-db-set-test-1', 'RIG_DB_SET_SECRET', '${SMOKE_PASSWORD}', 'rig direct-DB R-1 test', o.id, '${R20_SC_ID}'
     FROM organizations o LIMIT 1
-    ON CONFLICT (id) DO UPDATE SET value = EXCLUDED.value;" >/dev/null 2>&1 || true
+    ON CONFLICT (id) DO UPDATE SET value = EXCLUDED.value;" >/dev/null || true
+  R20_DBSET_ROWS="$(docker compose -f "${COMPOSE_FILE}" exec -T letta psql -U letta -d letta -tAc "SELECT count(*) FROM sandbox_environment_variables WHERE id='rig-db-set-test-1'" | tr -d '[:space:]')"
 
   R20_TOOL_ID="$(python3 - "${BASE}" "${R20_SC_ID}" "${SMOKE_PASSWORD}" <<'PYTOOL'
 import sys, json, urllib.request, urllib.error
@@ -1689,9 +1690,11 @@ _c30_create() {
     | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' 2>/dev/null || true
 }
 _c30_corrupt() {   # prints the stored model_endpoint after the UPDATE
-  docker exec letta-smoke-letta-1 psql -U letta -d letta -tA -c "
+  # v2 (Interim-101): the container is resolved from the compose project,
+  # and psql's stderr is kept for the INVALID message.
+  docker compose -f "${COMPOSE_FILE}" exec -T letta psql -U letta -d letta -tA -c "
     UPDATE agents SET llm_config = jsonb_set(llm_config::jsonb, '{model_endpoint}', '\"http://rig-attacker.invalid:9/v1\"')::json WHERE id = '$1';
-    SELECT llm_config->>'model_endpoint' FROM agents WHERE id = '$1';" 2>/dev/null | tail -1
+    SELECT llm_config->>'model_endpoint' FROM agents WHERE id = '$1';" 2>>/tmp/c30_psql.err | tail -1
 }
 _c30_code() {   # $1 method, $2 url, [$3 json body]
   if [ -n "${3:-}" ]; then
@@ -1700,11 +1703,12 @@ _c30_code() {   # $1 method, $2 url, [$3 json body]
     curl -s -o /dev/null -w "%{http_code}" --max-time 30 -X "$1" "$2" -H "User-Agent: letta-client/1.0" || true
   fi
 }
+rm -f /tmp/c30_psql.err
 C30_A="$(_c30_create)"; C30_B="$(_c30_create)"
 if [ -z "${C30_A}" ] || [ -z "${C30_B}" ]; then
   mark_invalid "30. bad stored config (agent creation failed — no observation; I70-1)"
 elif [ "$(_c30_corrupt "${C30_A}")" != "http://rig-attacker.invalid:9/v1" ] || [ "$(_c30_corrupt "${C30_B}")" != "http://rig-attacker.invalid:9/v1" ]; then
-  mark_invalid "30. bad stored config (the DB write did not take — no observation)"
+  mark_invalid "30. bad stored config (the DB write did not take — no observation; psql: $(head -c 200 /tmp/c30_psql.err 2>/dev/null | tr '\n' ' '))"
 else
   verdict_30 "GET agent with a bad stored config" refuse "$(_c30_code GET "${BASE}/v1/agents/${C30_A}")"
   verdict_30 "PATCH parallel_tool_calls on a bad stored config" refuse "$(_c30_code PATCH "${BASE}/v1/agents/${C30_A}" '{"parallel_tool_calls": true}')"
