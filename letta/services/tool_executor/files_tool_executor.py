@@ -597,11 +597,14 @@ class LettaFileToolExecutor(ToolExecutor):
         except OSError:
             return None
 
-        # I78-1: decode from the verified bytes (no second open)
-        text = _raw.decode("utf-8", errors="replace")
+        # I78-1: decode from the verified bytes (no second open).
+        # I79-1: io.StringIO(..., newline=None) reproduces text-mode
+        # readlines() exactly (universal newlines: \r\n and \r become
+        # \n; no \x0c/\x1c-\x1e/\u2028 splits) — keeping line numbers
+        # identical to LineChunker.
+        import io as _io
 
-        # Strip trailing newlines (matching LineChunker behavior)
-        lines = [line.rstrip("\n") for line in text.splitlines(keepends=True)]
+        lines = _io.StringIO(_raw.decode("utf-8", errors="replace"), newline=None).readlines()
 
         total_lines = len(lines)
         line_offset = 0

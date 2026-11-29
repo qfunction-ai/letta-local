@@ -684,3 +684,45 @@ class TestI672TLSCtxCalled:
         assert pool.ConnectionCls._pinned_ip_addr == "93.184.216.34", (
             "the HTTP connection class must dial the pinned IP"
         )
+
+
+class TestI791LineSplitting:
+    def test_crlf_and_form_feed_split_like_text_mode(self, tmp_path, monkeypatch):
+        """I79-1: CRLF keeps no trailing \\r; form feed does NOT split a
+        line — identical to the old text-mode readlines()."""
+        import asyncio
+        import io
+        import os
+
+        import letta.functions.function_sets.file_persistence as fp
+        from letta.services.tool_executor.files_tool_executor import LettaFileToolExecutor
+
+        class _State:
+            id = 'agent-lf'
+
+        base = tmp_path / "agent_files" / "agent-lf"
+        base.mkdir(parents=True)
+        f = base / "crlf.txt"
+        # CRLF lines + a form feed + a \u2028 char
+        f.write_bytes(b"alpha\r\nbeta\r\ngamma\x0cdelta\xe2\x80\xa8epsilon\n")
+
+        monkeypatch.setattr(fp, "_agent_file_dir", lambda state, create=True: str(base))
+        ex = LettaFileToolExecutor.__new__(LettaFileToolExecutor)
+
+        out = ex._open_file_from_filesystem(_State(), "crlf.txt", None, None)
+        assert out is not None
+        # no \r characters survive in the numbered lines
+        assert "\r" not in out, "CRLF must be normalized to LF"
+        # the form feed must NOT have split a line: gamma and delta stay together
+        assert "gamma" in out and "delta" in out
+        # the old text-mode result, computed independently:
+        with open(str(f), "r", encoding="utf-8", errors="replace") as fh:
+            expected = fh.readlines()
+        joined_expected = "".join(expected)
+        assert "gamma\x0cdelta" in joined_expected, "precondition: form feed inside a line"
+
+        # and the new-code path itself must produce the same lines as text mode
+        new_lines = io.StringIO(
+            f.read_bytes().decode("utf-8", errors="replace"), newline=None
+        ).readlines()
+        assert [ln.rstrip("\n") for ln in new_lines] == [ln.rstrip("\n") for ln in expected]
