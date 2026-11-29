@@ -15,6 +15,51 @@ from letta.settings import tool_settings
 logger = get_logger(__name__)
 
 
+def _make_pinned_adapter(pinned_ip, orig_host, scheme, http_adapter_cls):
+    """I66-3: module-level factory for the per-request pinning adapter.
+
+    The HTTPS pool dials pinned_ip but keeps orig_host for SNI +
+    certificate hostname checking; the HTTP pool just dials the IP.
+    Both overrides use the requests-2.32-compatible signatures
+    (I58-2/I59-1)."""
+    from requests.adapters import HTTPAdapter
+    from urllib3.connection import HTTPSConnection, HTTPConnection
+
+    class _HTTPSConn(HTTPSConnection):
+        _pinned = pinned_ip
+        _orig_host = orig_host
+
+        def _new_conn(self2):
+            self2._dns_host = self2._pinned
+            self2.server_hostname = self2._orig_host
+            return HTTPSConnection._new_conn(self2)
+
+    class _HTTPConn(HTTPConnection):
+        _pinned = pinned_ip
+
+        def _new_conn(self2):
+            self2._dns_host = self2._pinned
+            return HTTPConnection._new_conn(self2)
+
+    cls = _HTTPSConn if scheme == "https" else _HTTPConn
+
+    class _PinnedAdapter(http_adapter_cls):
+        # I58-2: the REAL signatures — requests 2.32 calls
+        # get_connection_with_tls_context(request, verify, proxies, cert).
+        def get_connection_with_tls_context(self, request, verify, proxies=None, cert=None):
+            pool = super().get_connection_with_tls_context(request, verify, proxies=proxies, cert=cert)
+            pool.ConnectionCls = cls
+            return pool
+
+        # I59-1: HTTPAdapter.get_connection takes only (url, proxies).
+        def get_connection(self, url, proxies=None):
+            pool = super().get_connection(url, proxies=proxies)
+            pool.ConnectionCls = cls
+            return pool
+
+    return _PinnedAdapter()
+
+
 class LettaBuiltinToolExecutor(ToolExecutor):
     """Executor for built in Letta tools."""
 
@@ -388,58 +433,12 @@ class LettaBuiltinToolExecutor(ToolExecutor):
                     pinned_ip = _resolve_pinned(current)
                     current_parsed = urlparse(current)
 
-                    # I55-1: the adapter overrides get_connection_with_tls_context
-                    # (requests 2.32.x path) AND get_connection (older). The
-                    # HTTPS pool dials the pinned IP with server_hostname/
-                    # assert_hostname = the hostname; the HTTP pool gets a
-                    # pinned plain connection (no TLS). Per-session, no
-                    # global state.
+                    # I66-3: the adapter comes from the module-level factory
+                    # (testable — reverting I59-1's signature fails the test)
                     from requests.adapters import HTTPAdapter
-                    from urllib3.connection import HTTPSConnection, HTTPConnection
 
-                    def _make_adapter(for_scheme):
-                        class _HTTPSConn(HTTPSConnection):
-                            _pinned = pinned_ip
-                            _orig_host = current_parsed.hostname
-
-                            def _new_conn(self2):
-                                self2._dns_host = self2._pinned
-                                self2.server_hostname = self2._orig_host
-                                conn = HTTPSConnection._new_conn(self2)
-                                if hasattr(conn, "post_context"):
-                                    pass
-                                return conn
-
-                        class _HTTPConn(HTTPConnection):
-                            _pinned = pinned_ip
-
-                            def _new_conn(self2):
-                                self2._dns_host = self2._pinned
-                                return HTTPConnection._new_conn(self2)
-
-                        cls = _HTTPSConn if for_scheme == "https" else _HTTPConn
-
-                        class _Adapter(HTTPAdapter):
-                            # I58-2: the REAL signatures — requests 2.32 calls
-                            # get_connection_with_tls_context(request, verify,
-                            # proxies, cert); dropping any of them broke verify
-                            # and proxy support.
-                            def get_connection_with_tls_context(self, request, verify, proxies=None, cert=None):
-                                pool = super().get_connection_with_tls_context(request, verify, proxies=proxies, cert=cert)
-                                pool.ConnectionCls = cls
-                                return pool
-
-                            # I59-1: HTTPAdapter.get_connection takes only
-                            # (url, proxies) — no cert kwarg ever existed here.
-                            def get_connection(self, url, proxies=None):
-                                pool = super().get_connection(url, proxies=proxies)
-                                pool.ConnectionCls = cls
-                                return pool
-
-                        return _Adapter()
-
-                    session.mount("https://", _make_adapter("https"))
-                    session.mount("http://", _make_adapter("http"))
+                    session.mount("https://", _make_pinned_adapter(pinned_ip, current_parsed.hostname, "https", HTTPAdapter))
+                    session.mount("http://", _make_pinned_adapter(pinned_ip, current_parsed.hostname, "http", HTTPAdapter))
 
                     resp = session.get(
                         current,

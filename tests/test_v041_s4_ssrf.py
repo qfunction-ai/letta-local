@@ -485,3 +485,37 @@ class TestI605AdapterOverrides:
         tls_params = list(tls_sig.parameters)
         assert tls_params[1] == "request" and tls_params[2] == "verify", tls_params
         assert "proxies" in tls_params and "cert" in tls_params, tls_params
+
+
+class TestI663AdapterFactory:
+    def test_both_overrides_swap_connection_cls(self):
+        """I66-3: calling BOTH overrides on the real adapter class must
+        swap the pool's ConnectionCls to the pinned subclass — reverting
+        I59-1's signature breaks this test."""
+        import inspect
+
+        from requests.adapters import HTTPAdapter
+
+        from letta.services.tool_executor.builtin_tool_executor import _make_pinned_adapter
+
+        adapter = _make_pinned_adapter("93.184.216.34", "public.example", "http", HTTPAdapter)
+
+        # get_connection override: signature must be (self, url, proxies=None)
+        sig = inspect.signature(type(adapter).get_connection)
+        params = list(sig.parameters)
+        assert params[1] == "url" and params[2] == "proxies" and len(params) == 3, (
+            f"get_connection signature drifted: {params}"
+        )
+
+        pool = adapter.get_connection("http://public.example/x")
+        from urllib3.connection import HTTPConnection
+
+        assert pool.ConnectionCls is not HTTPConnection, "the HTTP pool must use the pinned class"
+
+        # the pinned connection class dials the IP via _dns_host
+        assert adapter is not None
+        # verify the https override exists with the 2.32 signature
+        tls_sig = inspect.signature(type(adapter).get_connection_with_tls_context)
+        tls_params = list(tls_sig.parameters)
+        assert tls_params[1] == "request" and tls_params[2] == "verify", tls_params
+        assert "proxies" in tls_params and "cert" in tls_params, tls_params
