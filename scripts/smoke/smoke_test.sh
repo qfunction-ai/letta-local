@@ -57,6 +57,7 @@ trap cleanup EXIT
 
 ok()  { echo "  PASS  $1"; PASS=$((PASS + 1)); }
 skip() { echo "  SKIP  $1"; echo "  FAIL  $1 (a SKIP counts as a failure — A-10)"; SKIP=$((SKIP + 1)); FAIL=$((FAIL + 1)); }
+mark_invalid() { echo "  INVALID  $1 (no observation — I70-1)"; INVALID=$((INVALID + 1)); }  # I71-1
 bad() { echo "  FAIL  $1"; FAIL=$((FAIL + 1)); }
 
 # --- verdict functions for check 27 (I23-4): real checks and check 0's
@@ -2092,8 +2093,8 @@ echo
 # I65-1: FAIL already includes skips (skip() increments both); compare
 # PASS+FAIL against EXPECTED (46 with 28c).
 EXPECTED=49
-if [ "$((PASS + FAIL))" -ne "${EXPECTED}" ]; then
-  echo "  WARN  ran $((PASS + FAIL)) checks, expected ${EXPECTED} - a check may have silently stopped (I62-6/I65-1)"
+if [ "$((PASS + FAIL + INVALID))" -ne "${EXPECTED}" ]; then
+  echo "  WARN  ran $((PASS + FAIL + INVALID)) checks, expected ${EXPECTED} - a check may have silently stopped (I62-6/I65-1)"
   FAIL=$((FAIL + 1))
 fi
 echo "== smoke: PASS=${PASS} FAIL=${FAIL} SKIP=${SKIP} (expected ${EXPECTED}) =="
