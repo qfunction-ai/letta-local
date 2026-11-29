@@ -239,6 +239,18 @@ the per-agent staging dir — it does NOT include agent_files/ itself,
 so a sandboxed tool cannot create or swap entries at the parent level.
 Claim mismatch #19 (minor) closed.
 
+**I55-6 — where the Postgres data lives (answered):** inside the
+container, Postgres's PGDATA is `/var/lib/postgresql/data` (the
+Debian default; startup.sh:186 reads `PGDATA_DIR="${PGDATA:-
+/var/lib/postgresql/data}"`). This is INSIDE the container's
+filesystem, NOT on the `/data/letta` volume — so an operator who moves
+their volume from /root/.letta to /data/letta migrates agent files,
+memfs, settings and secrets, but the Postgres database itself does NOT
+move with it. Consequence for the upgrade witness: the .41 boot on the
+remounted volume re-initializes a fresh database (new agent IDs), so
+the witness verifies FILE data continuity (notes.txt, agent_files),
+not database continuity. Documented for the release notice.
+
 **UPGRADE WITNESS (I53-4 item 1) — executed 2026-11-29:**
 
 Step 1 (.40.1, volume at /root/.letta): created
