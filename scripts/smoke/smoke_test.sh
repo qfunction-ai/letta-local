@@ -2449,18 +2449,19 @@ echo "   git status (end): $(git status --porcelain 2>/dev/null | head -3; [ -z 
 # I43 correction: an ollama-spawned llama-server at end is EXPECTED (it's
 # the rig's model server). INVALID only when LLM-dependent checks actually
 # failed (the contention signature: empty/parse-fail responses).
-invalid_gate /tmp/letta_rig_probe_markers
-[ $? -eq 3 ] && exit 3
-
 echo
 # I65-1: FAIL already includes skips (skip() increments both); compare
-# PASS+FAIL against EXPECTED (46 with 28c).
+# PASS+FAIL+INVALID against EXPECTED.
+# Interim-112: the count check and the summary run BEFORE the INVALID gate,
+# so a run with an INVALID still reports missing verdicts and its totals.
 EXPECTED=56
 if [ "$((PASS + FAIL + INVALID))" -ne "${EXPECTED}" ]; then
   echo "  WARN  ran $((PASS + FAIL + INVALID)) checks, expected ${EXPECTED} - a check may have silently stopped (I62-6/I65-1)"
   FAIL=$((FAIL + 1))
 fi
-echo "== smoke: PASS=${PASS} FAIL=${FAIL} SKIP=${SKIP} (expected ${EXPECTED}) =="
+echo "== smoke: PASS=${PASS} FAIL=${FAIL} SKIP=${SKIP} INVALID=${INVALID} (expected ${EXPECTED}) =="
+invalid_gate /tmp/letta_rig_probe_markers
+[ $? -eq 3 ] && exit 3
 # I75-1: the dead end-of-run INVALID block removed (invalid_gate
 # handles the gate and returns; the caller exits on 3).
 if [ "${FAIL}" -eq 0 ]; then exit 0; else exit 1; fi
