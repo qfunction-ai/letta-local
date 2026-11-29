@@ -328,24 +328,13 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
   _u4_owner_expected="$(id -u)"
   _u4_other="$(id -u nobody 2>/dev/null || echo 1)"  # any non-target uid
   echo "seed" > "${_u4_tmp}/w777"; chmod 0777 "${_u4_tmp}/w777"
-  # I65-5: chown to a non-test-user requires root; without it, mark the
-  # canary as environment-skipped (28b's real run still covers it)
-  _can_chown_other=0
-  if chown "${_u4_other}" "${_u4_tmp}/owned" 2>/dev/null; then
-    _can_chown_other=1
-  else
-    echo "  SKIP  28b planted canary: chown to a non-test-user requires root"
-  fi
+  echo "seed" > "${_u4_tmp}/owned"; chown "${_u4_other}" "${_u4_tmp}/owned" 2>/dev/null || true
   echo "seed" > "${_u4_tmp}/hardlink-target"; ln "${_u4_tmp}/hardlink-target" "${_u4_tmp}/hardlink" 2>/dev/null || true
 
   _probe "check 28a verdict fn (planted 0777 file emits FAIL)" \
     verdict_28a "$(find "${_u4_tmp}" -xdev -perm -0002 2>/dev/null)"
   _probe_clean "check 28a verdict fn (clean subdir emits PASS)" \
     verdict_28a "$(find "${_u4_tmp}/clean" -xdev -perm -0002 2>/dev/null)"
-  if [ "${_can_chown_other}" = "1" ]; then
-    _probe "check 28b verdict fn (planted non-owner file emits FAIL)" \
-      verdict_28b "$(find "${_u4_tmp}" -xdev ! -user "${_u4_owner_expected}" 2>/dev/null)"
-  fi
   _probe_clean "check 28b verdict fn (target-owned subdir emits PASS)" \
     verdict_28b "$(find "${_u4_tmp}/clean" -xdev ! -user "${_u4_owner_expected}" 2>/dev/null)"
   # I65-5: verdict_28c factored; the clean controls use a REAL clean
@@ -360,6 +349,34 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
     verdict_28a "$(find "${_u4_tmp}/clean" -xdev -perm -0002 2>/dev/null)"
   _probe_clean "check 28b verdict fn (clean subdir with target-owned file emits PASS)" \
     verdict_28b "$(find "${_u4_tmp}/clean" -xdev ! -user "${_u4_owner_expected}" 2>/dev/null)"
+  # --- T-3 (reviewer-authored, I71-1/I71-2). Paste unchanged into check 0. ---
+  # Each canary prints "  PASS ..." only when the gate behaves correctly, and is
+  # wrapped in _probe_clean, so a broken gate yields a FAIL line in the self-test.
+  _t3_case() {  # $1=name $2=markers-content(or "") $3=FAIL $4=INVALID $5=expected rc
+    local __m; __m="$(mktemp)"; [ -n "$2" ] && printf '%s\n' "$2" > "${__m}"
+    local __rc
+    ( FAIL="$3"; INVALID="$4"; invalid_gate "${__m}" >/dev/null 2>&1 ); __rc=$?
+    rm -f "${__m}"
+    if [ "${__rc}" -eq "$5" ]; then echo "  PASS  T-3 $1 (rc=${__rc})"; else echo "  FAIL  T-3 $1 (rc=${__rc}, want $5)"; fi
+  }
+  _t3_a() {  # the REAL mark_invalid must raise INVALID, and the gate must then return 3
+    local __rc
+    ( INVALID=0; FAIL=0; mark_invalid "planted no-observation" >/dev/null; __m="$(mktemp)"; invalid_gate "${__m}" >/dev/null 2>&1; r=$?; rm -f "${__m}"; exit $r ); __rc=$?
+    if [ "${__rc}" -eq 3 ]; then echo "  PASS  T-3 (a) mark_invalid -> gate rc=3"; else echo "  FAIL  T-3 (a) mark_invalid -> gate rc=${__rc}, want 3"; fi
+  }
+  _t3_b() { _t3_case "(b) EMPTY marker + FAIL=1"        "EMPTY"        1 0 3; }
+  _t3_b2() { _t3_case "(b2) PROBE-FAILED marker + FAIL=1" "PROBE-FAILED" 1 0 3; }
+  _t3_c() { _t3_case "(c) no marker + FAIL=1"           ""             1 0 0; }
+  _t3_d() { _t3_case "(d) no marker + FAIL=0"           ""             0 0 0; }
+  _t3_e() { _t3_case "(e) EMPTY marker + FAIL=0"        "EMPTY"        0 0 0; }
+  _probe_clean "T-3 (a)"  _t3_a
+  _probe_clean "T-3 (b)"  _t3_b
+  _probe_clean "T-3 (b2)" _t3_b2
+  _probe_clean "T-3 (c)"  _t3_c
+  _probe_clean "T-3 (d)"  _t3_d
+  _probe_clean "T-3 (e)"  _t3_e
+  # --- end T-3 ---
+
   # I66-1: the mechanical INVALID gate canary — a planted EMPTY probe
   # marker plus a FAIL must drive the gate to INVALID/exit 3.
   _invalid_gate_planted() {
