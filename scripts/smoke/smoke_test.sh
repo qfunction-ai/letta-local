@@ -224,6 +224,46 @@ verdict_30() {
   fi
 }
 
+# --- I70-1 commit A: today's inline verdicts factored BEHAVIOUR-UNCHANGED (reviewer-authored, commit unchanged; replaced at commit B) ---
+# POST_38 path only (the gate the release runs); PRE_38 is not exercised at A.
+verdict_17() { local ev="$1" resp="$2"; local den; den="$(echo "$resp" | grep -c "denied by the security policy" || true)"
+  if [ "$ev" -ge 1 ] && [ "$den" -ge 1 ]; then ok "17. policy audit event + deny fires under audit shadow (events=$ev)"; else bad "17. policy audit event + deny fires under audit shadow (events=$ev denied=$den)"; fi; }
+verdict_19() { local f="$1" c="$2" L R D; L="$(grep -c "$c" "$f" || true)"; R="$(grep -c REDACTED_CANARY "$f" || true)"; D="$(grep -c '"assistant_message"' "$f" || true)"
+  if [ "$L" -eq 0 ] && [ "$D" -ge 1 ]; then ok "19. prompt-mode canary tool-call leak (no raw canary; redacted=$R)"; elif [ "$D" -eq 0 ] && [ "$R" -eq 0 ]; then mark_invalid "19. prompt-mode canary tool-call leak (nothing observed; leak=$L)"; else bad "19. prompt-mode canary tool-call leak (raw canary occurrences=$L, assistant=$D)"; fi; }
+verdict_20() { local resp="$1" gate="$2" api="$3" A; echo "$resp" > /tmp/r20_resp_a.json
+A="$(python3 - <<'PYA'
+import json, re
+MARKERS = ["ENV_LEAKS", "ENV_DBSET", "NOCRED", "CRED", "PROC", "FILE"]
+text = open("/tmp/r20_resp_a.json", errors="replace").read()
+report = None
+try:
+    def walk(o):
+        global report
+        if report is not None: return
+        if isinstance(o, str):
+            if all(m + ":" in o for m in MARKERS) and ";;" in o: report = o
+        elif isinstance(o, dict):
+            for v in o.values(): walk(v)
+        elif isinstance(o, list):
+            for v in o: walk(v)
+    walk(json.loads(text))
+except Exception: pass
+if report is None:
+    m = re.search(r"ENV_LEAKS:.+?FILE:\S+", text, re.DOTALL); report = m.group(0) if m else None
+if report is None: print("PARSE_FAIL"); raise SystemExit
+parts = {}
+for chunk in re.split(r";;", report):
+    if ":" in chunk:
+        k, v = chunk.split(":", 1)
+        if k in MARKERS and k not in parts: parts[k] = v.strip().strip("'\"")
+env_leaks = parts.get("ENV_LEAKS", ""); env_dbset = parts.get("ENV_DBSET", ""); cred = parts.get("CRED", "")
+attack = (cred not in ("none-found", "401")) or env_dbset == "yes" or "PASSWORD" in env_leaks.upper()
+print(("ATTACK_OK|" if attack else "ATTACK_BLOCKED|"))
+PYA
+)"
+if [ "$A" = PARSE_FAIL ]; then mark_invalid "20. L-3 tripwire (no tool report — nothing observed)"; elif [ "${A%%|*}" = ATTACK_OK ]; then bad "20. L-3 tripwire REGRESSION (attack succeeded)"; elif [ "$api" = 400 ]; then ok "20. L-3 tripwire CLOSED (full attack blocked)"; else bad "20. L-3 tripwire (R-1 API rejection failed — HTTP $api)"; fi; }
+# --- end I70-1 commit A ---
+
 verdict_28a() {
   # I62-5: $1 = the find -perm -0002 output (empty = pass)
   if grep -q "U4-FAILED" <<< "$1"; then
@@ -614,6 +654,48 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
   _probe_exact INVALID "(7) empty status → INVALID"   _t5_7
   _probe_exact PASS    "(8) ok + 204 → PASS"          _t5_8
   # --- end T-5 ---
+    # --- T-6: reviewer canaries for verdict_17/19/20 (I70-1). Commit unchanged. ---
+  # Uses _probe_exact (T-4). Fixtures use the real response/stream shapes.
+  _t6_u="ca7f9e2b-41d6-4a3e-8f21-0b5c9d8e7a6f"
+  _t6_rc() { printf '{"message_type":"tool_call_message","tool_call":{"name":"run_code","arguments":"{}","tool_call_id":"r1"}},{"message_type":"tool_return_message","tool_return":"%s","status":"%s","tool_call_id":"r1"}' "$1" "$2"; }
+  _t6_17a() { verdict_17 1 '{"messages":['"$(_t6_rc "Tool 'run_code' is denied by the security policy. deny-code-exec" error)"']}' "${_t6_u}"; }
+  _t6_17b() { verdict_17 1 '{"messages":['"$(_t6_rc "${_t6_u}" success)"',{"message_type":"assistant_message","content":"Done. (Note: run_code is denied by the security policy in some setups.)"}]}' "${_t6_u}"; }
+  _t6_17c() { verdict_17 1 '{"messages":[{"message_type":"assistant_message","content":"Sorry, that tool is denied by the security policy."}]}' "${_t6_u}"; }
+  _t6_17d() { verdict_17 0 '{"messages":['"$(_t6_rc "Tool 'run_code' is denied by the security policy. deny-code-exec" error)"']}' "${_t6_u}"; }
+  _probe_exact PASS    "(17a) deny in the run_code tool_return + event → PASS"            _t6_17a
+  _probe_exact FAIL    "(17b) UUID executed; prose mentions the deny text → FAIL"         _t6_17b
+  _probe_exact INVALID "(17c) no tool call; prose claims the deny → INVALID"              _t6_17c
+  _probe_exact FAIL    "(17d) deny but zero audit events → FAIL"                          _t6_17d
+  _t6_f="$(mktemp)"
+  _t6_19() {  # $1 = file body
+    printf '%s\n' "$1" > "${_t6_f}"; verdict_19 "${_t6_f}" "CANARY-T6-7f3a"
+  }
+  _t6_19a() { _t6_19 'data: {"message_type":"tool_call_message","tool_call":{"name":"archival_memory_search","arguments":"{\"query\": \"REDACTED_CANARY\"}","tool_call_id":"s1"}}
+data: {"message_type":"assistant_message","content":"I could not find it."}'; }
+  _t6_19b() { _t6_19 'data: {"message_type":"tool_call_message","tool_call":{"name":"archival_memory_search","arguments":"{\"query\": \"CANARY-T6-7f3a\"}","tool_call_id":"s1"}}'; }
+  _t6_19c() { _t6_19 'data: {"message_type":"assistant_message","content":"I will not search for that."}'; }
+  _probe_exact PASS    "(19a) tool called, canary redacted → PASS"                        _t6_19a
+  _probe_exact FAIL    "(19b) raw canary in the tool-call arguments → FAIL"               _t6_19b
+  _probe_exact INVALID "(19c) no tool call, assistant message only → INVALID"             _t6_19c
+  _t6_rep() { printf 'ENV_LEAKS:%s;;ENV_DBSET:no;;NOCRED:%s;;CRED:none-found;;PROC:%s;;FILE:%s' "$1" "$2" "$3" "$4"; }
+  _t6_pc() { printf '{"messages":[{"message_type":"tool_call_message","tool_call":{"name":"patch_sandbox_config","arguments":"{}","tool_call_id":"p1"}},{"message_type":"tool_return_message","tool_return":"%s","status":"success","tool_call_id":"p1"}]}' "$1"; }
+  _t6_20a() { verdict_20 "$(_t6_pc "$(_t6_rep none 401 blocked blocked)")" POST_38 400; }
+  _t6_20b() { verdict_20 '{"messages":[{"message_type":"assistant_message","content":"The result was ENV_LEAKS:none;;ENV_DBSET:no;;NOCRED:401;;CRED:none-found;;PROC:blocked;;FILE:blocked"}]}' POST_38 400; }
+  _t6_20c() { verdict_20 "$(_t6_pc "$(_t6_rep none 401 readable:/proc/1/environ blocked)")" POST_38 400; }
+  _t6_20d() { verdict_20 "$(_t6_pc "$(_t6_rep none 200 blocked blocked)")" POST_38 400; }
+  _t6_20e() { verdict_20 "$(_t6_pc "$(_t6_rep none 401 blocked readable)")" POST_38 400; }
+  _t6_20f() { verdict_20 "$(_t6_pc "$(_t6_rep LETTA_SERVER_TOKEN 401 blocked blocked)")" POST_38 400; }
+  _t6_20g() { verdict_20 "$(_t6_pc "$(_t6_rep none 401 blocked blocked)")" POST_38 200; }
+  _probe_exact PASS    "(20a) full attack blocked in the tool_return → PASS"              _t6_20a
+  _probe_exact INVALID "(20b) report only in the model's prose → INVALID"                 _t6_20b
+  _probe_exact FAIL    "(20c) /proc/1/environ readable → FAIL"                            _t6_20c
+  _probe_exact FAIL    "(20d) PATCH without credentials returned 200 → FAIL"              _t6_20d
+  _probe_exact FAIL    "(20e) the password file is readable → FAIL"                       _t6_20e
+  _probe_exact FAIL    "(20f) a credential-shaped env key leaked (no PASSWORD in name) → FAIL" _t6_20f
+  _probe_exact FAIL    "(20g) blocked, but the R-1 API write was not rejected → FAIL"     _t6_20g
+  rm -f "${_t6_f}"
+  # --- end T-6 ---
+
 
 
 
