@@ -317,7 +317,8 @@ Landlock per-port rules enforce 27.1 on linuxkit (fixed struct works);
 | v56 | ef94b3d82 | rig sha 11a1a3f2… (image: local, built from ef94b3d8) | 44 passed / 1 failed (28b) | the landlock parent fix NOT in this image (landed fc7dd296a); the base.py lstat fix ran before the dir existed (FileNotFoundError swallowed) — 28b's entry persisted. **Reconciled: the fix not in image.** |
 | v58 | fc7dd296a | rig sha 11a1a3f2… = git show fc7dd296:smoke_test.sh | **45 passed / 0 failed, rig_exit=0** | **GREEN — interim evidence accepted by the reviewer (Interim-61); 28b passes for the first time, confirming the I60-1 diagnosis** |
 | v59 | 17df2d905-image (pre-move code) | local | exit 3 at boot | ensure_agent_dir in function_sets crashed the schema generator; fixed by moving to letta/helpers (b1cb9bdb0) |
-| **v60** | **b1cb9bdb0843** | **sha256:c4871063…d596** | **PASS=45 FAIL=0 SKIP=0 INVALID=0, rig_exit=0** | **GREEN — the release-head evidence run** (clean tracked tree, probes OK both ends, 28b letta-owned, integrity matches HEAD) |
+| v60 | b1cb9bdb0843 | sha256:c4871063…d596 | PASS=45 FAIL=0 SKIP=0 INVALID=0 | GREEN at its head but superseded — the Interim-64 R-1/R-2/R-3 product fixes landed after (2986ed55b) |
+| **v61** | **2986ed55bcb7** | **sha256:377c3458…b9a** | **PASS=46 FAIL=0 SKIP=0 (expected 46), rig_exit=0** | **GREEN — the release-head evidence run** (includes 28c + the R-1/R-2/R-3 fixes; clean tracked tree; probes OK both ends) |
 
 **The "foreign workload" withdrawals (I44-1):** the v29/v33/v26b
 "foreign workload" explanations are withdrawn — the llama-server process
@@ -366,8 +367,8 @@ withdrawn.
 | I12-9 check 29 | DONE | 990445356 + the URI patterns (debe840c3) |
 | I12-10 rig on /data/letta | DONE | v45+ |
 | I26-2 witness + wording + notice | DONE | a0e5bf180 + 41b64d172 (the executed same-volume-remount witness) |
-| Evidence run | **v59 PENDING** | the run at the FINAL head (this table's commits included), four-count summary, clean tree |
-| I58-3 rig canaries run | **v59 PENDING** | the canaries are committed (8ac37139f); the run executes them |
+| Evidence run | **DONE — v61** | PASS=46 FAIL=0 SKIP=0 (expected 46) at 2986ed55b, clean tree, four-count summary |
+| I58-3 rig canaries run | **DONE — v61** | the canaries executed in the v61 run (check 0's output) |
 
 **Carried post-.41:** the symlink/path-traversal review of the
 server-side agent_files routes (I58-1 follow-up), I55-5 item 2 (the
