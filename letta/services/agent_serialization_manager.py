@@ -38,6 +38,8 @@ from letta.schemas.mcp import MCPServer
 from letta.schemas.message import Message
 from letta.schemas.source import Source
 from letta.schemas.tool import Tool, ToolType
+from letta.orm.tool import Tool as ToolModel
+from letta.server.db import db_registry
 from letta.schemas.user import User
 from letta.services.agent_manager import AgentManager
 from letta.services.block_manager import BlockManager
