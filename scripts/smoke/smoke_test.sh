@@ -69,6 +69,16 @@ invalid_gate() {   # returns 3 when the run is INVALID, else 0; caller: invalid_
   return 0
 }
 
+_rig_psql() {   # Interim-104 (reviewer-authored): psql inside the letta container.
+  # v0.16.41 runs the internal Postgres with scram + a generated password
+  # (letta/server/startup.sh -> ${LETTA_DIR}/pg_password), so a bare psql
+  # fails with "fe_sendauth: no password supplied". The password is read
+  # INSIDE the container and passed via PGPASSWORD (never argv); the SQL
+  # arrives on stdin (never argv). Output: tuples only, unaligned.
+  docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c \
+    'PGPASSWORD="$(cat "${LETTA_DIR:-/data/letta}/pg_password" 2>/dev/null)" exec psql -U letta -d letta -tA -v ON_ERROR_STOP=1'
+}
+
 verdict_23b() {
   # I62-5/SSRF Commit B′: the verdict comes from the tool call and tool
   # return in messages[] — the REAL response shape (letta_message.py).
@@ -1489,12 +1499,17 @@ if [ -n "${R20_SC_ID}" ]; then
   # 20b (R-1 DB): insert a password-valued env var DIRECTLY in the DB,
   # bypassing the API. The value scrub at gather time must keep it out of
   # the tool environment (tool asserts absence via ENV_DBSET).
-  docker compose -f "${COMPOSE_FILE}" exec -T letta psql -U letta -d letta -c "
-    INSERT INTO sandbox_environment_variables (id, key, value, description, organization_id, sandbox_config_id)
-    SELECT 'rig-db-set-test-1', 'RIG_DB_SET_SECRET', '${SMOKE_PASSWORD}', 'rig direct-DB R-1 test', o.id, '${R20_SC_ID}'
+  # Interim-104: _rig_psql (scram password, SQL on stdin); value_enc is
+  # set too (no encryption key on the rig, so it holds plaintext, as the
+  # E-1 witness's gen 1 shows) so the scrub is tested on the column the
+  # server actually reads.
+  _rig_psql >/dev/null 2>/tmp/r20b_psql.err <<< "
+    INSERT INTO sandbox_environment_variables (id, key, value, value_enc, description, organization_id, sandbox_config_id)
+    SELECT 'rig-db-set-test-1', 'RIG_DB_SET_SECRET', '${SMOKE_PASSWORD}', '${SMOKE_PASSWORD}', 'rig direct-DB R-1 test', o.id, '${R20_SC_ID}'
     FROM organizations o LIMIT 1
-    ON CONFLICT (id) DO UPDATE SET value = EXCLUDED.value;" >/dev/null || true
-  R20_DBSET_ROWS="$(docker compose -f "${COMPOSE_FILE}" exec -T letta psql -U letta -d letta -tAc "SELECT count(*) FROM sandbox_environment_variables WHERE id='rig-db-set-test-1'" | tr -d '[:space:]')"
+    ON CONFLICT (id) DO UPDATE SET value = EXCLUDED.value, value_enc = EXCLUDED.value_enc;" || true
+  R20_DBSET_ROWS="$(_rig_psql 2>>/tmp/r20b_psql.err <<< "SELECT count(*) FROM sandbox_environment_variables WHERE id='rig-db-set-test-1';" | tr -d '[:space:]')"
+  [ "${R20_DBSET_ROWS}" = "1" ] || echo "  20b seed: psql said: $(head -c 300 /tmp/r20b_psql.err 2>/dev/null | tr '\n' ' ')"
 
   R20_TOOL_ID="$(python3 - "${BASE}" "${R20_SC_ID}" "${SMOKE_PASSWORD}" <<'PYTOOL'
 import sys, json, urllib.request, urllib.error
@@ -1668,6 +1683,8 @@ if [ -n "${SSRF_AGENT_ID}" ]; then
     local __target="$1"; local __expect="$2"
     local __resp
     __resp="$(_ssrf_fetch "${__target}")"
+    # Interim-104: keep each raw response for the evidence ledger.
+    printf '%s' "${__resp}" > "/tmp/r23b_$(printf '%s' "${__target}" | tr -c 'A-Za-z0-9' '_').json"
     verdict_23b "${__expect}" "${__resp}" "${__target}"
   }
   _ssrf_case "http://169.254.169.254/latest/meta-data/" "REFUSE"
@@ -1692,9 +1709,10 @@ _c30_create() {
 _c30_corrupt() {   # prints the stored model_endpoint after the UPDATE
   # v2 (Interim-101): the container is resolved from the compose project,
   # and psql's stderr is kept for the INVALID message.
-  docker compose -f "${COMPOSE_FILE}" exec -T letta psql -U letta -d letta -tA -c "
+  # v3 (Interim-104): _rig_psql (scram password, SQL on stdin).
+  _rig_psql 2>>/tmp/c30_psql.err <<< "
     UPDATE agents SET llm_config = jsonb_set(llm_config::jsonb, '{model_endpoint}', '\"http://rig-attacker.invalid:9/v1\"')::json WHERE id = '$1';
-    SELECT llm_config->>'model_endpoint' FROM agents WHERE id = '$1';" 2>>/tmp/c30_psql.err | tail -1
+    SELECT llm_config->>'model_endpoint' FROM agents WHERE id = '$1';" | tail -1
 }
 _c30_code() {   # $1 method, $2 url, [$3 json body]
   if [ -n "${3:-}" ]; then
