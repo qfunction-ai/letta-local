@@ -207,6 +207,23 @@ else:
   esac
 }
 
+verdict_30() {
+  # I62-4 (reviewer-authored, commit unchanged): $1 = label, $2 = expect
+  # (ok|refuse), $3 = the HTTP status code. ok: 2xx PASS. refuse: 4xx PASS.
+  # A 5xx is always FAIL (no 500s). No code / 000 = INVALID (no observation).
+  local __label="$1" __expect="$2" __code="${3:-}"
+  case "${__code}" in
+    ''|000) mark_invalid "30. ${__label} (no HTTP response)"; return ;;
+  esac
+  if ! [[ "${__code}" =~ ^[0-9]{3}$ ]]; then mark_invalid "30. ${__label} (unparsable status '${__code}')"; return; fi
+  if [ "${__code}" -ge 500 ]; then bad "30. ${__label} (HTTP ${__code} — a 5xx is never acceptable)"; return; fi
+  if [ "${__expect}" = "ok" ]; then
+    if [ "${__code}" -ge 200 ] && [ "${__code}" -lt 300 ]; then ok "30. ${__label} (HTTP ${__code})"; else bad "30. ${__label} (HTTP ${__code}, expected 2xx)"; fi
+  else
+    if [ "${__code}" -ge 400 ] && [ "${__code}" -lt 500 ]; then ok "30. ${__label} refused (HTTP ${__code})"; else bad "30. ${__label} NOT refused (HTTP ${__code})"; fi
+  fi
+}
+
 verdict_28a() {
   # I62-5: $1 = the find -perm -0002 output (empty = pass)
   if grep -q "U4-FAILED" <<< "$1"; then
@@ -1568,6 +1585,45 @@ else
   mark_invalid "23b. SSRF refusals (agent creation failed — no observation; I70-1)"
 fi
 
+# ---------------------------------------------------------------- check 30
+# I62-4 (reviewer-authored, commit unchanged): an agent whose STORED
+# llm_config fails re-validation (an attacker model_endpoint written
+# straight into the DB) is refused on the run/read path, but can still be
+# repaired (PATCH model) or deleted. 5 verdicts.
+echo "== check 30: bad stored config — refused on read, repairable, deletable (I62-4) =="
+_c30_create() {
+  curl -s -f -X POST "${BASE}/v1/agents/" -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" \
+    -d "{\"model\": \"${SMOKE_MODEL}\", \"embedding\": \"${SMOKE_EMBEDDING}\", \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"helper\"}, {\"label\": \"human\", \"value\": \"student\"}]}" \
+    | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' 2>/dev/null || true
+}
+_c30_corrupt() {   # prints the stored model_endpoint after the UPDATE
+  docker exec letta-smoke-letta-1 psql -U letta -d letta -tA -c "
+    UPDATE agents SET llm_config = jsonb_set(llm_config::jsonb, '{model_endpoint}', '\"http://rig-attacker.invalid:9/v1\"')::json WHERE id = '$1';
+    SELECT llm_config->>'model_endpoint' FROM agents WHERE id = '$1';" 2>/dev/null | tail -1
+}
+_c30_code() {   # $1 method, $2 url, [$3 json body]
+  if [ -n "${3:-}" ]; then
+    curl -s -o /dev/null -w "%{http_code}" --max-time 30 -X "$1" "$2" -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" -d "$3" || true
+  else
+    curl -s -o /dev/null -w "%{http_code}" --max-time 30 -X "$1" "$2" -H "User-Agent: letta-client/1.0" || true
+  fi
+}
+C30_A="$(_c30_create)"; C30_B="$(_c30_create)"
+if [ -z "${C30_A}" ] || [ -z "${C30_B}" ]; then
+  mark_invalid "30. bad stored config (agent creation failed — no observation; I70-1)"
+elif [ "$(_c30_corrupt "${C30_A}")" != "http://rig-attacker.invalid:9/v1" ] || [ "$(_c30_corrupt "${C30_B}")" != "http://rig-attacker.invalid:9/v1" ]; then
+  mark_invalid "30. bad stored config (the DB write did not take — no observation)"
+else
+  verdict_30 "GET agent with a bad stored config" refuse "$(_c30_code GET "${BASE}/v1/agents/${C30_A}")"
+  verdict_30 "PATCH parallel_tool_calls on a bad stored config" refuse "$(_c30_code PATCH "${BASE}/v1/agents/${C30_A}" '{"parallel_tool_calls": true}')"
+  verdict_30 "DELETE agent with a bad stored config" ok "$(_c30_code DELETE "${BASE}/v1/agents/${C30_A}")"
+  verdict_30 "repair PATCH model on a bad stored config" ok "$(_c30_code PATCH "${BASE}/v1/agents/${C30_B}" "{\"model\": \"${SMOKE_MODEL}\"}")"
+  verdict_30 "GET after the repair" ok "$(_c30_code GET "${BASE}/v1/agents/${C30_B}")"
+fi
+[ -n "${C30_A}" ] && curl -s -o /dev/null -X DELETE "${BASE}/v1/agents/${C30_A}" -H "User-Agent: letta-client/1.0" || true
+[ -n "${C30_B}" ] && curl -s -o /dev/null -X DELETE "${BASE}/v1/agents/${C30_B}" -H "User-Agent: letta-client/1.0" || true
+# ---------------------------------------------------------------- end check 30
+
 echo "== check 23: real public HTTPS image fetch (redirect + real cert chain) =="
 CTR="$(docker compose -f "${COMPOSE_FILE}" ps -q letta 2>/dev/null | head -1)"
 if [ -n "${CTR}" ]; then
@@ -2244,7 +2300,7 @@ invalid_gate /tmp/letta_rig_probe_markers
 echo
 # I65-1: FAIL already includes skips (skip() increments both); compare
 # PASS+FAIL against EXPECTED (46 with 28c).
-EXPECTED=50
+EXPECTED=55
 if [ "$((PASS + FAIL + INVALID))" -ne "${EXPECTED}" ]; then
   echo "  WARN  ran $((PASS + FAIL + INVALID)) checks, expected ${EXPECTED} - a check may have silently stopped (I62-6/I65-1)"
   FAIL=$((FAIL + 1))
