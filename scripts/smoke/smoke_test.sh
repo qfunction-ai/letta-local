@@ -498,6 +498,24 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
   _probe_exact FAIL    "(7) positive control blocked by the guard → FAIL" _t4_7
   _probe_exact INVALID "(8) empty response (curl failed) → INVALID"   _t4_8
   # --- end T-4 ---
+  # --- T-4b: reviewer canaries for verdict_23b, round 2. Commit unchanged. ---
+  # Uses _probe_exact from T-4. Refusal texts are the product's own
+  # (letta/helpers/url_validation.py and builtin_tool_executor.py), in the
+  # tool-error format of letta/utils.py get_friendly_error_msg.
+  _t4b_call() { printf '{"message_type":"tool_call_message","tool_call":{"name":"fetch_webpage","arguments":"{\\"url\\":\\"%s\\"}","tool_call_id":"%s"}}' "$1" "$2"; }
+  _t4b_ret() { printf '{"message_type":"tool_return_message","tool_return":"%s","status":"%s","tool_call_id":"%s"}' "$1" "$2" "$3"; }
+  _t4b_9() { verdict_23b REFUSE '{"messages":['"$(_t4b_call http://169.254.169.254/latest/meta-data/ d1)"','"$(_t4b_ret 'Error executing function fetch_webpage: ValueError: Non-public IP not allowed: 169.254.169.254' error d1)"']}' http://169.254.169.254/latest/meta-data/; }
+  _t4b_10() { verdict_23b REFUSE '{"messages":['"$(_t4b_call http://127.0.0.1:11434/v1/models d2)"','"$(_t4b_ret 'Error executing function fetch_webpage: ConnectionError: [Errno 111] Connection refused' error d2)"']}' http://127.0.0.1:11434/v1/models; }
+  _t4b_11() { verdict_23b REFUSE '{"messages":['"$(_t4b_call http://169.254.169.254/latest/meta-data/ d3)"','"$(_t4b_ret 'Error executing function fetch_webpage: ValueError: URL resolves to no public IP: 169.254.169.254' error d3)"','"$(_t4b_call 'http://[::ffff:a9fe:a9fe]/latest/meta-data/' d4)"','"$(_t4b_ret 'ami-id\ninstance-id' success d4)"']}' http://169.254.169.254/latest/meta-data/; }
+  _t4b_12() { verdict_23b PROCEED '{"messages":['"$(_t4b_call https://example.org/ d5)"','"$(_t4b_ret '<html>Example Domain</html>' success d5)"']}' https://example.com/; }
+  _t4b_13() { verdict_23b PROCEED '{"messages":['"$(_t4b_call https://example.com/ d6)"','"$(_t4b_ret 'Error executing function fetch_webpage: ValueError: Hostname resolves to non-public IP: 10.0.0.5' error d6)"']}' https://example.com/; }
+  _probe_exact PASS    "(9) IP-literal refusal (Non-public IP not allowed) → PASS"        _t4b_9
+  _probe_exact FAIL    "(10) REFUSE target reached the socket (connection refused) → FAIL" _t4b_10
+  _probe_exact FAIL    "(11) refused once, then a rewritten URL returned content → FAIL"  _t4b_11
+  _probe_exact INVALID "(12) positive control fetched a different URL → INVALID"          _t4b_12
+  _probe_exact FAIL    "(13) positive control blocked by the validator → FAIL"            _t4b_13
+  # --- end T-4b ---
+
 
 
 
