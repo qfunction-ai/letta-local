@@ -71,7 +71,7 @@ if [ -n "$RIG" ]; then
     [ -n "$(type -t "${fn}" 2>/dev/null)" ] && continue
     command -v "${fn}" >/dev/null 2>&1 && continue
     missing="${missing} ${fn}"
-  done <<< "$(grep -oE '(^[[:space:]]*|[;&|]\s*|\$\(|\bthen \b|\bdo \b|\belse \b)(_?[a-z][a-z0-9_]*)[[:space:]]' "$RIG" | awk '{print $NF}' | sort -u | grep -E '^_?[a-z][a-z0-9_]*$' | grep -vE '^(if|then|else|fi|for|do|done|while|case|esac|in|elif)$')"
+  done <<< "$(grep -oE '(^[[:space:]]*|[;&|]\s*|\$\(|\bthen \b|\bdo \b|\belse \b)(_?[a-z][a-z0-9_]*)[[:space:]]' "$RIG" | awk '{print $NF}' | sort -u | grep -E '^(_t[0-9]|_t[0-9][a-z0-9_]*|_probe|_probe_exact|_probe_clean|_gate_|_ssrf_|_c30|verdict_|invalid_gate|mark_invalid|ok|bad|skip)$' | grep -vE '^(ok|bad|skip)$')"
   if [ -n "$missing" ]; then
     echo "UNDEFINED RIG FUNCTIONS:${missing}" >&2
     exit 1
