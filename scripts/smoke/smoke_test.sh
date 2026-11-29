@@ -1776,26 +1776,27 @@ PERSIST="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c 'ls /data/let
   || bad "I25-2 persistence: notes.txt LOST after container recreation"
 
 echo
-echo "== check 28: U-4 permission audit (I12-8) =="
-# Dump path/owner/mode for everything under /data/letta and the exec dirs,
-# recorded as evidence in the rig log. PASS = no world-writable entries
-# and no root-owned files in agent-writable dirs.
-U4_TABLE="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c '
-  find /data/letta -maxdepth 4 2>/dev/null | while read -r p; do
-    stat -c "%a %U %n" "$p" 2>/dev/null
-  done
-  for d in /data/letta/tool_execution_dir /data/letta/agent_files; do
-    [ -d "$d" ] && stat -c "%a %U %n" "$d" 2>/dev/null
-  done
-' 2>/dev/null || echo "U4-DUMP-FAILED")"
+echo "== check 28: U-4 permission audit (I12-8, fixed per I53-3) =="
+# I53-3: find -perm -0002 catches EVERY world-writable mode (666, 646,
+# 757, 1777, ...), not just 7[67][67]. Ownership: agent_files must be
+# letta-owned throughout. Separate FAILs. Herestrings (no pipefail traps).
+U4_WORLD="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c 'find /data/letta -xdev -perm -0002 2>/dev/null' || echo U4-FAILED)"
+U4_OWNERSHIP="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c 'find /data/letta/agent_files -xdev ! -user letta 2>/dev/null' || echo U4-FAILED)"
+U4_TABLE="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c 'find /data/letta -maxdepth 4 -exec stat -c "%a %U %n" {} \; 2>/dev/null' || echo U4-FAILED)"
 echo "${U4_TABLE}" | head -40
-if echo "${U4_TABLE}" | grep -q "U4-DUMP-FAILED"; then
-  bad "28. U-4 audit: the dump failed (container not running?)"
-elif echo "${U4_TABLE}" | grep -qE "^7[67][67] "; then
-  bad "28. U-4 audit: world-writable entries found under /data/letta"
+if grep -q "U4-FAILED" <<< "${U4_WORLD}"; then
+  bad "28a. U-4 world-writable: the dump failed"
+elif [ -z "${U4_WORLD}" ]; then
+  ok "28a. U-4 world-writable: no world-writable entries under /data/letta"
 else
-  WORLD_WRITABLE=$(echo "${U4_TABLE}" | grep -cE "^.*[2367]$" || true)
-  ok "28. U-4 audit: no world-writable entries under /data/letta (${WORLD_WRITABLE} flagged, table recorded above)"
+  bad "28a. U-4 world-writable: entries found: ${U4_WORLD}" | head -3
+fi
+if grep -q "U4-FAILED" <<< "${U4_OWNERSHIP}"; then
+  bad "28b. U-4 ownership: the dump failed"
+elif [ -z "${U4_OWNERSHIP}" ]; then
+  ok "28b. U-4 ownership: everything under agent_files is letta-owned"
+else
+  bad "28b. U-4 ownership: non-letta-owned entries under agent_files: ${U4_OWNERSHIP}" | head -3
 fi
 
 echo
@@ -1812,13 +1813,15 @@ echo "${ARGV_SCAN}" | grep -v "ARGV-DUMP-FAILED" | head -20
 if echo "${ARGV_SCAN}" | grep -q "ARGV-DUMP-FAILED"; then
   bad "29. U-3 argv scan: the dump failed"
 else
-  # secrets on command lines: password=, token=, api_key=, BEGIN PRIVATE
-  LEAKS=$(echo "${ARGV_SCAN}" | grep -icE "password=[^ ]{4,}|api[_-]?key=[^ ]{8,}|token=[^ ]{12,}|BEGIN (RSA )?PRIVATE" || true)
+  # I53-5: URI credentials (--password <x>), and connection strings
+  # postgresql://user:pass@ / redis://:pass@ — the most likely leak in
+  # this stack
+  LEAKS=$(grep -icE "password=[^ ]{4,}|api[_-]?key=[^ ]{8,}|token=[^ ]{12,}|BEGIN (RSA )?PRIVATE|://[^:@/ ]+:[^@/ ]+@|--(password|token|api-key)[= ]" <<< "${ARGV_SCAN}" || true)
   if [ "${LEAKS}" = "0" ]; then
     ok "29. U-3 argv scan: no secret material on any command line (all processes scanned)"
   else
     bad "29. U-3 argv scan: ${LEAKS} command line(s) contain secret-like material"
-    echo "${ARGV_SCAN}" | grep -iE "password=[^ ]{4,}|api[_-]?key=[^ ]{8,}|token=[^ ]{12,}" | head -3
+    grep -iE "password=[^ ]{4,}|api[_-]?key=[^ ]{8,}|token=[^ ]{12,}|://[^:@/ ]+:[^@/ ]+@|--(password|token|api-key)[= ]" <<< "${ARGV_SCAN}" | head -3
   fi
 fi
 
