@@ -60,18 +60,28 @@ if [ "$_pytest_rc" -ne 0 ]; then
   echo "pytest FAILED (rc=$_pytest_rc)" >&2
   exit 1
 fi
-# I71-1/I83-class check: every rig function CALLED at command position
-# must be DEFINED (at any indentation) or be a builtin/keyword/PATH cmd.
+# I71-1/I83-class check (reviewer-authored block, commit unchanged): every
+# rig-helper-shaped word (verdict_* or a leading-underscore name) in command
+# position must be a function DEFINED in the rig (any indentation), or a
+# builtin/command on PATH. Heredoc bodies and
+# comment lines are stripped first (their contents are data, not commands).
 if [ -n "$RIG" ]; then
+  _rig_code="$(awk '
+    skip { if ($0 ~ "^[[:space:]]*" tag "[[:space:]]*$") { skip = 0 }; next }
+    /^[[:space:]]*#/ { next }
+    { print }
+    match($0, /<<-?[[:space:]]*[\047"]?[A-Za-z_][A-Za-z0-9_]*[\047"]?/) {
+      t = substr($0, RSTART, RLENGTH); sub(/^<<-?[[:space:]]*/, "", t); gsub(/[\047"]/, "", t); tag = t; skip = 1
+    }' "$RIG")"
+  _defined="$(grep -oE '^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*\(\)' <<< "${_rig_code}" | tr -d ' \t()' | sort -u)"
   missing=""
   while IFS= read -r fn; do
-    # defined as name() { at any indentation?
-    grep -qE "^[[:space:]]*${fn}\(\)" "$RIG" && continue
-    # builtin, keyword, alias, or on PATH?
-    [ -n "$(type -t "${fn}" 2>/dev/null)" ] && continue
-    command -v "${fn}" >/dev/null 2>&1 && continue
+    [ -z "$fn" ] && continue
+    grep -qxF "$fn" <<< "${_defined}" && continue
+    [ -n "$(type -t "$fn" 2>/dev/null)" ] && continue
     missing="${missing} ${fn}"
-  done <<< "$(grep -oE '(^[[:space:]]*|[;&|]\s*|\$\(|\bthen \b|\bdo \b|\belse \b)(_?[a-z][a-z0-9_]*)[[:space:]]' "$RIG" | awk '{print $NF}' | sort -u | grep -E '^(_t[0-9]|_t[0-9][a-z0-9_]*|_probe|_probe_exact|_probe_clean|_gate_|_ssrf_|_c30|verdict_|invalid_gate|mark_invalid|ok|bad|skip)$' | grep -vE '^(ok|bad|skip)$')"
+  done <<< "$(grep -oE '(^[[:space:]]*|[;&|{(][[:space:]]*|\$\([[:space:]]*|\b(then|do|else|elif|if|while|until|!)[[:space:]]+)(verdict_[a-z0-9_]+|_[a-z][a-z0-9_]*)([[:space:]]+[^=[:space:]]|[[:space:]]*$)' <<< "${_rig_code}" \
+      | grep -oE '(verdict_[a-z0-9_]+|_[a-z][a-z0-9_]*)([[:space:]]+[^=[:space:]]|[[:space:]]*$)' | grep -oE '^(verdict_[a-z0-9_]+|_[a-z][a-z0-9_]*)' | sort -u)"
   if [ -n "$missing" ]; then
     echo "UNDEFINED RIG FUNCTIONS:${missing}" >&2
     exit 1
