@@ -294,6 +294,7 @@ echo "== LettaLocal smoke test ==
    rig sha256: $(sha256sum "$0" 2>/dev/null | cut -d' ' -f1 || echo unavailable)
    git HEAD: $(git rev-parse HEAD 2>/dev/null || echo unavailable)
    rig sha256 (recheck at end): recorded in the integrity section above
+   Model probe (start): $(curl -s --max-time 60 http://localhost:11434/api/generate -d '{"model": "nemotron-3-nano:4b", "prompt": "reply with the single word: ready", "stream": false}' 2>/dev/null | python3 -c 'import sys,json; d=json.load(sys.stdin); r=(d.get("response") or "").strip(); print("OK non-empty" if r else "EMPTY", "| first-token:", r[:20])' 2>/dev/null || echo "PROBE-FAILED (model unavailable)")
    LLM host snapshot (start): $(pgrep -fl "llama-server" 2>/dev/null | head -3; [ -z "$(pgrep -f llama-server 2>/dev/null)" ] && echo "no llama-server processes"; true)
    ollama ps (start): $(curl -s --max-time 3 http://localhost:11434/api/ps 2>/dev/null | head -c 300 || echo unavailable)
    git status: $(git status --porcelain 2>/dev/null | head -3; [ -z "$(git status --porcelain 2>/dev/null)" ] && echo clean; true)
@@ -1839,14 +1840,15 @@ for f in letta/services/tool_sandbox/landlock_sandbox.py letta/services/tool_san
   fi
 done
 LLM_END=$(pgrep -fl "llama-server" 2>/dev/null | head -2)
-echo "   LLM host snapshot (end): ${LLM_END:-none}"
+echo "   Model probe (end): $(curl -s --max-time 60 http://localhost:11434/api/generate -d '{"model": "nemotron-3-nano:4b", "prompt": "reply with the single word: done", "stream": false}' 2>/dev/null | python3 -c 'import sys,json; d=json.load(sys.stdin); r=(d.get("response") or "").strip(); print("OK non-empty" if r else "EMPTY", "| first-token:", r[:20])' 2>/dev/null || echo "PROBE-FAILED (model unavailable)")
+   LLM host snapshot (end): ${LLM_END:-none}"
 echo "   ollama ps (end): $(curl -s --max-time 3 http://localhost:11434/api/ps 2>/dev/null | head -c 300 || echo unavailable)"
 echo "   git status (end): $(git status --porcelain 2>/dev/null | head -3; [ -z "$(git status --porcelain 2>/dev/null)" ] && echo clean; true)"
 # I43 correction: an ollama-spawned llama-server at end is EXPECTED (it's
 # the rig's model server). INVALID only when LLM-dependent checks actually
 # failed (the contention signature: empty/parse-fail responses).
 if [ "${FAIL}" -gt 0 ]; then
-  echo "INVALID-DETECT: ${FAIL} check(s) failed — if the failures are empty/parse-fail responses, re-run in a quiet window before citing"
+  echo "INVALID-DETECT: ${FAIL} check(s) failed — INVALID only if the model probes show the model was unavailable at run time; otherwise the failures stand as FAILs (I44-3)"
 fi
 
 echo
