@@ -1789,14 +1789,17 @@ if grep -q "U4-FAILED" <<< "${U4_WORLD}"; then
 elif [ -z "${U4_WORLD}" ]; then
   ok "28a. U-4 world-writable: no world-writable entries under /data/letta"
 else
-  bad "28a. U-4 world-writable: entries found: ${U4_WORLD}" | head -3
+  # I55-4: bad() must NOT be piped (a subshell loses the FAIL counter)
+  bad "28a. U-4 world-writable: entries found"
+  head -3 <<< "${U4_WORLD}"
 fi
 if grep -q "U4-FAILED" <<< "${U4_OWNERSHIP}"; then
   bad "28b. U-4 ownership: the dump failed"
 elif [ -z "${U4_OWNERSHIP}" ]; then
   ok "28b. U-4 ownership: everything under agent_files is letta-owned"
 else
-  bad "28b. U-4 ownership: non-letta-owned entries under agent_files: ${U4_OWNERSHIP}" | head -3
+  bad "28b. U-4 ownership: non-letta-owned entries under agent_files"
+  head -3 <<< "${U4_OWNERSHIP}"
 fi
 
 echo

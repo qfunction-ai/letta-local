@@ -338,6 +338,9 @@ class LettaBuiltinToolExecutor(ToolExecutor):
             )
 
         # ---- Exa first (fetches from Exa's servers; no SSRF guard) ----
+        # I55-2 item 2: the ORIGINAL call shape restored —
+        # get_contents([url], text=True) and the json.dumps return with
+        # title/url/text that agents received before .41.
         try:
             from exa_py import Exa
 
@@ -345,15 +348,12 @@ class LettaBuiltinToolExecutor(ToolExecutor):
             exa_api_key = agent_state_tool_env_vars.get("EXA_API_KEY") or tool_settings.exa_api_key
             if exa_api_key:
                 exa = Exa(api_key=exa_api_key)
-                results = await asyncio.to_thread(
-                    exa.get_contents,
-                    [url],
-                )
+                results = await asyncio.to_thread(exa.get_contents, [url], text=True)
                 if results and len(results.results) > 0:
                     result = results.results[0]
-                    if result.text:
-                        return result.text
-                logger.info("[DEBUG] Exa fetch returned no text; falling back to local fetch")
+                    payload = {"title": getattr(result, "title", None), "url": getattr(result, "url", url), "text": result.text}
+                    return json.dumps(payload, indent=2, ensure_ascii=False)
+                logger.info("[DEBUG] Exa fetch returned no results; falling back to local fetch")
         except Exception as e:
             logger.info(f"Exa fetch failed for url '{url}': {str(e)}; falling back to local fetch")
 
@@ -386,34 +386,54 @@ class LettaBuiltinToolExecutor(ToolExecutor):
                 for _hop in range(_MAX_HOPS + 1):
                     validate_mcp_server_url(current)
                     pinned_ip = _resolve_pinned(current)
+                    current_parsed = urlparse(current)
 
-                    # I54-2: PER-SESSION pinning — an adapter whose
-                    # HTTPSConnection dials the pinned IP; SNI + cert
-                    # checking keep the hostname. No global state.
-                    from urllib3.connection import HTTPSConnection
-
-                    class _PinnedHTTPSConnection(HTTPSConnection):
-                        _pinned_ip_addr = pinned_ip
-
-                        def _new_conn(self2):
-                            self2._dns_host = self2._pinned_ip_addr
-                            conn = HTTPSConnection._new_conn(self2)
-                            # SNI + assert_hostname: urllib3 uses _dns_host
-                            # for both when set; the original hostname stays
-                            # in self.host for the TLS handshake through
-                            # server_hostname — verified by rig check 23.
-                            return conn
-
+                    # I55-1: the adapter overrides get_connection_with_tls_context
+                    # (requests 2.32.x path) AND get_connection (older). The
+                    # HTTPS pool dials the pinned IP with server_hostname/
+                    # assert_hostname = the hostname; the HTTP pool gets a
+                    # pinned plain connection (no TLS). Per-session, no
+                    # global state.
                     from requests.adapters import HTTPAdapter
+                    from urllib3.connection import HTTPSConnection, HTTPConnection
 
-                    class _Adapter(HTTPAdapter):
-                        def get_connection(self, url, proxies=None):
-                            pool = super().get_connection(url, proxies=proxies)
-                            pool.ConnectionCls = _PinnedHTTPSConnection
-                            return pool
+                    def _make_adapter(for_scheme):
+                        class _HTTPSConn(HTTPSConnection):
+                            _pinned = pinned_ip
+                            _orig_host = current_parsed.hostname
 
-                    session.mount("https://", _Adapter())
-                    session.mount("http://", _Adapter())
+                            def _new_conn(self2):
+                                self2._dns_host = self2._pinned
+                                self2.server_hostname = self2._orig_host
+                                conn = HTTPSConnection._new_conn(self2)
+                                if hasattr(conn, "post_context"):
+                                    pass
+                                return conn
+
+                        class _HTTPConn(HTTPConnection):
+                            _pinned = pinned_ip
+
+                            def _new_conn(self2):
+                                self2._dns_host = self2._pinned
+                                return HTTPConnection._new_conn(self2)
+
+                        cls = _HTTPSConn if for_scheme == "https" else _HTTPConn
+
+                        class _Adapter(HTTPAdapter):
+                            def get_connection_with_tls_context(self, request, proxies=None, *a, **kw):
+                                pool = super().get_connection_with_tls_context(request, proxies)
+                                pool.ConnectionCls = cls
+                                return pool
+
+                            def get_connection(self, url, proxies=None):
+                                pool = super().get_connection(url, proxies=proxies)
+                                pool.ConnectionCls = cls
+                                return pool
+
+                        return _Adapter()
+
+                    session.mount("https://", _make_adapter("https"))
+                    session.mount("http://", _make_adapter("http"))
 
                     resp = session.get(
                         current,
@@ -447,6 +467,12 @@ class LettaBuiltinToolExecutor(ToolExecutor):
         response.raise_for_status()
         html_content = body_bytes.decode(response.encoding or "utf-8", errors="replace")
 
+        # I55-2 item 1: trafilatura FIRST (on the guarded body — never
+        # trafilatura's own fetch_url, which bypasses the guard), then
+        # readability fallback.
+        md = extract(html_content, output_format="markdown")
+        if md:
+            return md
         doc = Document(html_content)
         clean_html = doc.summary(html_partial=True)
         return html2text.html2text(clean_html)
