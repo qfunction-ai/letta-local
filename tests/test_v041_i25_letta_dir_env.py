@@ -1,3 +1,4 @@
+import contextlib
 import importlib
 import os
 import sys
@@ -5,30 +6,36 @@ import sys
 import pytest
 
 
+@contextlib.contextmanager
+def _fresh_letta_modules():
+    """Import letta fresh for this test, then put the ORIGINAL module objects
+    back, so tests that bound letta modules at collection time still see the
+    objects that the code under test re-imports at call time."""
+    def _ours(name):
+        return name == "letta" or name.startswith("letta.")
+    saved = {k: v for k, v in sys.modules.items() if _ours(k)}
+    for k in saved:
+        del sys.modules[k]
+    try:
+        yield
+    finally:
+        for k in [k for k in sys.modules if _ours(k)]:
+            del sys.modules[k]
+        sys.modules.update(saved)
+
+
 @pytest.fixture
 def _letta_env(monkeypatch):
     monkeypatch.setenv("LETTA_DIR", "/tmp/letta-i25-unit")
-    import sys
-    for mod in list(sys.modules):
-        if mod.startswith("letta"):
-            del sys.modules[mod]
-    yield
-    for mod in list(sys.modules):
-        if mod.startswith("letta"):
-            del sys.modules[mod]
+    with _fresh_letta_modules():
+        yield
 
 
 @pytest.fixture
 def _no_letta_env(monkeypatch):
     monkeypatch.delenv("LETTA_DIR", raising=False)
-    import sys
-    for mod in list(sys.modules):
-        if mod.startswith("letta"):
-            del sys.modules[mod]
-    yield
-    for mod in list(sys.modules):
-        if mod.startswith("letta"):
-            del sys.modules[mod]
+    with _fresh_letta_modules():
+        yield
 
 
 class TestLettaDirEnvHonor:
@@ -86,14 +93,8 @@ class TestLettaDirEmptyValue:
     @pytest.fixture
     def _empty_letta_env(self, monkeypatch):
         monkeypatch.setenv("LETTA_DIR", "")
-        import sys
-        for mod in list(sys.modules):
-            if mod.startswith("letta"):
-                del sys.modules[mod]
-        yield
-        for mod in list(sys.modules):
-            if mod.startswith("letta"):
-                del sys.modules[mod]
+        with _fresh_letta_modules():
+            yield
 
     def test_constants_empty_is_home(self, _empty_letta_env):
         import letta.constants as C
