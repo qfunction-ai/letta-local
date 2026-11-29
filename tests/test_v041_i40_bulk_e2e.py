@@ -133,5 +133,5 @@ class TestBulkUpsertEndToEnd:
         registry = _FakeRegistry(outer)
 
         with patch("letta.services.tool_manager.db_registry", registry):
-            result = asyncio.run(tm._bulk_upsert_postgresql(outer, tools, FakeActor(), override_existing_tools=override))
+            asyncio.run(tm._bulk_upsert_postgresql(outer, tools, FakeActor(), override_existing_tools=override))
         return outer, registry
