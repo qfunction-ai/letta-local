@@ -313,7 +313,10 @@ Landlock per-port rules enforce 27.1 on linuxkit (fixed struct works);
 | v49 | 990445356 | local | 44 passed / 0 failed | GREEN at its head (checks 28/29 debut); superseded — startup.sh changed after (a0e5bf18) |
 | v50 | d6d4cbaf8 | local | 44 passed / 0 failed | GREEN at its head (the I44-3 probes debut); superseded — product code changed after (S-4/S-5 rewrites) |
 | v51/v51b | de52884d0 | local | 44 passed / 0 failed (28b FAIL — the ownership gap, fixed at 5fab94ea9) | mixed |
-| **v53** | **716799de8 or later** | **local** | **pending** | **the release-head run — in flight** |
+| v53 | d5c7ad337-image (stale code) | local | 44 passed / 1 failed (28b) | the working-tree fixes were uncommitted — the image built from the committed head; the fixes landed at 0cf4b23e2 after |
+| v56 | ef94b3d82 | rig sha 11a1a3f2… (image: local, built from ef94b3d8) | 44 passed / 1 failed (28b) | the landlock parent fix NOT in this image (landed fc7dd296a); the base.py lstat fix ran before the dir existed (FileNotFoundError swallowed) — 28b's entry persisted. **Reconciled: the fix not in image.** |
+| v58 | fc7dd296a | rig sha 11a1a3f2… = git show fc7dd296:smoke_test.sh | **45 passed / 0 failed, rig_exit=0** | **GREEN — interim evidence accepted by the reviewer (Interim-61); 28b passes for the first time, confirming the I60-1 diagnosis** |
+| **v59** | **e16ab974b or later** | **pending** | **pending** | **the release-head run (after the I60/I61 refinements) — in flight** |
 
 **The "foreign workload" withdrawals (I44-1):** the v29/v33/v26b
 "foreign workload" explanations are withdrawn — the llama-server process
