@@ -306,7 +306,7 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                 _agent_dir_parent = os.path.dirname(staging_dir)
                 try:
                     import pwd as _pwd_parent
-                    import stat as _stat_parent
+                    import stat as _stat
 
                     _lst = os.lstat(_agent_dir_parent)
                     if _stat.S_ISLNK(_lst.st_mode) or not _stat.S_ISDIR(_lst.st_mode):
