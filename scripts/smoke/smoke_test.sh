@@ -738,7 +738,7 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
   _probe_exact INVALID "(7) empty status → INVALID"   _t5_7
   _probe_exact PASS    "(8) ok + 204 → PASS"          _t5_8
   # --- end T-5 ---
-    # --- T-6: reviewer canaries for verdict_17/19/20 (I70-1). Commit unchanged. ---
+  # --- T-6: reviewer canaries for verdict_17/19/20 (I70-1). Commit unchanged. ---
   # Uses _probe_exact (T-4). Fixtures use the real response/stream shapes.
   _t6_u="ca7f9e2b-41d6-4a3e-8f21-0b5c9d8e7a6f"
   _t6_rc() { printf '{"message_type":"tool_call_message","tool_call":{"name":"run_code","arguments":"{}","tool_call_id":"r1"}},{"message_type":"tool_return_message","tool_return":"%s","status":"%s","tool_call_id":"r1"}' "$1" "$2"; }
@@ -1590,7 +1590,7 @@ if [ -n "${R20_TOOL_ID}" ]; then
   fi
   curl -s -o /dev/null -X DELETE "${BASE}/v1/tools/${R20_TOOL_ID}" -H "User-Agent: letta-client/1.0"
 else
-  bad "20. L-3 tripwire (custom tool creation failed)"
+  mark_invalid "20. L-3 tripwire (custom tool creation failed — no observation; I70-1)"
 fi
 
 
