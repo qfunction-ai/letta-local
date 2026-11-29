@@ -13,11 +13,13 @@ PORT="${PORT:-8283}"
 # 755 — traversable by the sandbox uid). The old /root/.letta layout made
 # /root (mode 700) a hard traversal wall: uid 1000 could not reach the
 # exec dirs at all (the F-5 spike's root cause). Pre-.41 volumes: a
-# .40.1 volume mounted at /root/.letta is DETECTED and served with a loud
-# banner directing the operator to migrate to /data/letta (the exact
-# commands print at startup). A FRESH (non-.40.1) /root/.letta is
-# refused. (I26-2: wording corrected — "supported" implied ongoing
-# support; the banner is a migration notice, not an endorsement.)
+# .40.1 volume mounted at /root/.letta is DETECTED (via its agent_files/
+# layout) and served WITH A LOUD BANNER: the exact migration commands
+# print, data loads on the old path this boot, but TOOL EXECUTION IS
+# DISABLED (the sandbox uid cannot traverse /root). Nothing is refused —
+# an empty or fresh /root/.letta is simply ignored and LETTA_DIR
+# (/data/letta) is used. (I53-4 item 2: the comment now describes the
+# code's actual behaviour.)
 if [ -n "${LETTA_DIR:-}" ]; then
     echo "LETTA_DIR override detected: ${LETTA_DIR}"
 else

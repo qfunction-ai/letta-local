@@ -208,12 +208,30 @@ served with a loud banner directing the operator to migrate to
   recreation AND served checks 5-27 afterwards;
 - smoke: 44 passed, 0 failed (rig_exit=0).
 
-**Consumer notice entry (added for .41):** "Volume mount path changed:
-the data directory is now /data/letta (set via LETTA_DIR). If you
-mounted a volume at /root/.letta for a pre-0.16.41 install, the server
-detects it and prints the migration commands at startup; copy your data
-to the new path with those commands (docker compose down; cp -a from
-the old volume to the new; re-up). Nothing is copied automatically."
+**Consumer notice entry (REVISED per I53-4 item 3 — same-volume
+remount FIRST):** "Volume mount path changed: the data directory is now
+/data/letta (set via LETTA_DIR). If you mounted a volume at /root/.letta
+for a pre-0.16.41 install, the simplest upgrade is a SAME-VOLUME
+REMOUNT: stop the container and change your compose line from
+`<volume>:/root/.letta` to `<volume>:/data/letta` — one line, no data
+copy, everything (agents, files, config) is right there. The server
+detects a /root/.letta layout and prints guidance either way. If you
+want a separate new volume instead, the startup banner prints the cp -a
+commands; nothing is copied automatically."
+
+**UPGRADE WITNESS (I53-4 item 1) — executed 2026-11-29:**
+
+Step 1 (.40.1, volume at /root/.letta): created
+/root/.letta/agent_files/test-agent/notes.txt ("upgrade witness data").
+Step 2 (stop; SAME volume remounted at /data/letta on the .41 image):
+`ls /data/letta/agent_files/test-agent/` shows notes.txt; `cat` returns
+"upgrade witness data". **The same-volume remount works — no copy
+needed.**
+Step 3 (unchanged compose, volume still at /root/.letta on .41): the
+banner prints "ACTION REQUIRED: change your volume mount from
+':/root/.letta' to ':/data/letta'" with the cp -a commands, and states
+that this boot continues with the OLD path — agents and data load, BUT
+TOOL EXECUTION IS DISABLED (the sandbox uid cannot traverse /root).
 
 
 ## I12-6 CLOSED: rig check 27 full output (the evidence run)
