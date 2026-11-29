@@ -351,7 +351,9 @@ Landlock per-port rules enforce 27.1 on linuxkit (fixed struct works);
 | v59 | 17df2d905-image (pre-move code) | local | exit 3 at boot | ensure_agent_dir in function_sets crashed the schema generator; fixed by moving to letta/helpers (b1cb9bdb0) |
 | v60 | b1cb9bdb0843 | sha256:c4871063…d596 | PASS=45 FAIL=0 SKIP=0 INVALID=0 | GREEN at its head but superseded — the Interim-64 R-1/R-2/R-3 product fixes landed after (2986ed55b) |
 | v61 | 2986ed55bcb7 | sha256:377c3458…b9a | PASS=46 FAIL=0 SKIP=0 (expected 46) | GREEN at its head but superseded — the I60-6/I60-3 additions (2c44a5d06) changed the rig script |
-| **v62** | **2c44a5d06abc** | **sha256:9e5b1fb3…f460** | **PASS=46 FAIL=0 SKIP=0 (expected 46), rig_exit=0** | **GREEN — the release-head evidence run** (includes the check-17 event record {"tool": "policy_updated", "path": "policy-PUT"}; clean tracked tree; probes OK both ends; 28a/28b/28c all pass) |
+| v62 | 2c44a5d06abc | sha256:9e5b1fb3…f460 | PASS=46 FAIL=0 SKIP=0 | GREEN at its head but superseded — the I66 canaries + I66-4 product code landed after (a28b3c0c3) |
+| v63 | a28b3c0c3 | local | 45 passed / 1 failed (check 19) | check 19 flaked — the model emitted nothing (probes OK); confirmed one-off by v64 |
+| **v64** | **a28b3c0c3a814** | **local (same image as v63)** | **PASS=46 FAIL=0 SKIP=0 (expected 46), rig_exit=0** | **GREEN — the release-head evidence run** (check 19 passes; clean tracked tree; probes OK both ends; 28a/28b/28c all pass) |
 
 **The "foreign workload" withdrawals (I44-1):** the v29/v33/v26b
 "foreign workload" explanations are withdrawn — the llama-server process
@@ -400,8 +402,8 @@ withdrawn.
 | I12-9 check 29 | DONE | 990445356 + the URI patterns (debe840c3) |
 | I12-10 rig on /data/letta | DONE | v45+ |
 | I26-2 witness + wording + notice | DONE | a0e5bf180 + 41b64d172 (the executed same-volume-remount witness) |
-| Evidence run | **DONE — v61** | PASS=46 FAIL=0 SKIP=0 (expected 46) at 2986ed55b, clean tree, four-count summary |
-| I58-3 rig canaries run | **DONE — v61** | the canaries executed in the v61 run (check 0's output) |
+| Evidence run | **DONE — v64** | PASS=46 FAIL=0 SKIP=0 (expected 46) at a28b3c0c3, clean tree, four-count summary |
+| I58-3 rig canaries run | **DONE — v63/v64** | the canaries (28a/28b/28c + the invalid-gate) executed in check 0 |
 
 **Carried post-.41:** the symlink/path-traversal review of the
 server-side agent_files routes (I58-1 follow-up), I55-5 item 2 (the
