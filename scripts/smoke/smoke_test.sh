@@ -317,20 +317,24 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
 
   _probe "check 28a verdict fn (planted 0777 file emits FAIL)" \
     verdict_28a "$(find "${_u4_tmp}" -xdev -perm -0002 2>/dev/null)"
-  _probe_clean "check 28a verdict fn (clean tree emits PASS)" \
-    verdict_28a "$(find "${_u4_tmp}/nonexistent-dir" -xdev -perm -0002 2>/dev/null)"
+  _probe_clean "check 28a verdict fn (clean subdir emits PASS)" \
+    verdict_28a "$(find "${_u4_tmp}/clean" -xdev -perm -0002 2>/dev/null)"
   _probe "check 28b verdict fn (planted non-owner file emits FAIL)" \
     verdict_28b "$(find "${_u4_tmp}" -xdev ! -user "${_u4_owner_expected}" 2>/dev/null)"
-  _probe_clean "check 28b verdict fn (target-owned tree emits PASS)" \
-    verdict_28b "$(find "${_u4_tmp}/nonexistent-dir" -xdev ! -user "${_u4_owner_expected}" 2>/dev/null)"
+  _probe_clean "check 28b verdict fn (target-owned subdir emits PASS)" \
+    verdict_28b "$(find "${_u4_tmp}/clean" -xdev ! -user "${_u4_owner_expected}" 2>/dev/null)"
   # I65-5: verdict_28c factored; the clean controls use a REAL clean
   # subdirectory with a target-owned 0644 file (not a nonexistent dir).
   mkdir -p "${_u4_tmp}/clean"
   echo "clean" > "${_u4_tmp}/clean/c0644"; chmod 0644 "${_u4_tmp}/clean/c0644"
-  verdict_28c "$(find "${_u4_tmp}" -xdev -type f -links +1 2>/dev/null)"
-  verdict_28c "$(find "${_u4_tmp}/clean" -xdev -type f -links +1 2>/dev/null)"
-  verdict_28a "$(find "${_u4_tmp}/clean" -xdev -perm -0002 2>/dev/null)"
-  verdict_28b "$(find "${_u4_tmp}/clean" -xdev ! -user "${_u4_owner_expected}" 2>/dev/null)"
+  _probe "check 28c verdict fn (planted two-link file emits FAIL)" \
+    verdict_28c "$(find "${_u4_tmp}" -xdev -type f -links +1 2>/dev/null)"
+  _probe_clean "check 28c verdict fn (clean subdir emits PASS)" \
+    verdict_28c "$(find "${_u4_tmp}/clean" -xdev -type f -links +1 2>/dev/null)"
+  _probe_clean "check 28a verdict fn (clean subdir with 0644 file emits PASS)" \
+    verdict_28a "$(find "${_u4_tmp}/clean" -xdev -perm -0002 2>/dev/null)"
+  _probe_clean "check 28b verdict fn (clean subdir with target-owned file emits PASS)" \
+    verdict_28b "$(find "${_u4_tmp}/clean" -xdev ! -user "${_u4_owner_expected}" 2>/dev/null)"
   rm -rf "${_u4_tmp}"
 
 
@@ -1854,14 +1858,7 @@ verdict_28b "${U4_OWNERSHIP}"
 # I62-5: the hardlink DETECTOR — a multi-link file under agent_files is
 # the I33-6 shape (a planted hardlink to a root-owned file riding a chown)
 U4_HARDLINKS="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c 'find /data/letta/agent_files -xdev -type f -links +1 2>/dev/null' || echo U4-FAILED)"
-if grep -q "U4-FAILED" <<< "${U4_HARDLINKS}"; then
-  bad "28c. U-4 hardlinks: the dump failed"
-elif [ -z "${U4_HARDLINKS}" ]; then
-  ok "28c. U-4 hardlinks: no multi-link files under agent_files"
-else
-  bad "28c. U-4 hardlinks: multi-link file(s) found (I33-6 shape)"
-  head -3 <<< "${U4_HARDLINKS}"
-fi
+verdict_28c "${U4_HARDLINKS}"
 
 echo
 echo "== check 29: U-3 sibling argv scan (I12-9) =="
