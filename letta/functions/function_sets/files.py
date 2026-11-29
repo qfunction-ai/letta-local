@@ -121,9 +121,15 @@ async def grep_files(
     include_re = None
     if include:
         try:
-            include_re = _regex_mod.compile(include, timeout=_search_timeout) if _use_regex_mod else re.compile(include)
+            # I53-2 item 3: timeout is a SEARCH-time kwarg, not compile-time
+            include_re = _regex_mod.compile(include) if _use_regex_mod else re.compile(include)
         except Exception as e:
             return f"Invalid include regex pattern: {e}"
+
+    # I53-2 item 4: an overall budget for the whole call (not just per search)
+    import time as _time
+
+    _deadline = _time.monotonic() + 30.0  # 30s total for the entire grep
 
     # Collect all matches
     all_matches = []  # List of (rel_path, line_num, line_text, context_before, context_after)
@@ -138,9 +144,18 @@ async def grep_files(
             fpath = os.path.join(dirpath, fname)
             rel_path = os.path.relpath(fpath, base_dir)
 
+            # I53-2 item 4: the total-deadline check
+            if _time.monotonic() > _deadline:
+                return f"grep_files exceeded the 30s total budget (S-5); results may be partial"
+
             # Apply include filter
-            if include_re and not _search_with_timeout(include_re, rel_path):
-                continue
+            if include_re:
+                try:
+                    _inc_matched = _search_with_timeout(include_re, rel_path)
+                except TimeoutError:
+                    return f"Regex pattern exceeded the {_search_timeout}s match timeout (S-5)"
+                if not _inc_matched:
+                    continue
 
             # Skip binary files (detect via null bytes in first 8KB)
             try:
