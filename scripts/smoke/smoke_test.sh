@@ -293,6 +293,7 @@ print(len(msgs))'
 echo "== LettaLocal smoke test ==
    rig sha256: $(sha256sum "$0" 2>/dev/null | cut -d' ' -f1 || echo unavailable)
    git HEAD: $(git rev-parse HEAD 2>/dev/null || echo unavailable)
+   rig sha256 (recheck at end): recorded in the integrity section above
    LLM host snapshot (start): $(pgrep -fl "llama-server" 2>/dev/null | head -3; [ -z "$(pgrep -f llama-server 2>/dev/null)" ] && echo "no llama-server processes"; true)
    ollama ps (start): $(curl -s --max-time 3 http://localhost:11434/api/ps 2>/dev/null | head -c 300 || echo unavailable)
    git status: $(git status --porcelain 2>/dev/null | head -3; [ -z "$(git status --porcelain 2>/dev/null)" ] && echo clean; true)
