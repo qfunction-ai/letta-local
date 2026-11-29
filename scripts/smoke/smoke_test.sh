@@ -71,20 +71,21 @@ invalid_gate() {   # returns 3 when the run is INVALID, else 0; caller: invalid_
 
 verdict_23b() {
   # I62-5/SSRF Commit A: the regex verdict moved verbatim into a function.
-  # $1 = expect (REFUSE|PROCEED), $2 = the response JSON. Commit B replaces
-  # this with the messages[] tool-call/tool-return parser.
-  local __expect="$1"; local __resp="$2"
+  # $1 = expect (REFUSE|PROCEED), $2 = the response JSON, $3 = the target
+  # URL (optional, for the verdict message). Commit B replaces this with
+  # the messages[] tool-call/tool-return parser.
+  local __expect="$1"; local __resp="$2"; local __target="${3:-}"
   if [ "${__expect}" = "REFUSE" ]; then
     if grep -qiE "no public IP|resolves to|error fetching|ValueError|Invalid URL" <<< "${__resp}"; then
-      ok "23b. SSRF refusal (refused)"
+      ok "23b. SSRF refusal (${__target} refused)"
     else
-      bad "23b. SSRF refusal (NOT refused: $(echo "${__resp}" | head -c 120))"
+      bad "23b. SSRF refusal (${__target} NOT refused: $(echo "${__resp}" | head -c 120))"
     fi
   else
     if grep -qiE "tool_return|fetch" <<< "${__resp}" && ! grep -qiE "no public IP|refus" <<< "${__resp}"; then
-      ok "23b. SSRF positive control (public fetch proceeded)"
+      ok "23b. SSRF positive control (${__target} public fetch proceeded)"
     else
-      bad "23b. SSRF positive control (did not proceed: $(echo "${__resp}" | head -c 120))"
+      bad "23b. SSRF positive control (${__target} did not proceed: $(echo "${__resp}" | head -c 120))"
     fi
   fi
 }
@@ -401,31 +402,44 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
   _probe_clean "T-3 (d)"  _t3_d
   _probe_clean "T-3 (e)"  _t3_e
   # --- end T-3 ---
+  # --- T-4: reviewer canaries for verdict_23b (SSRF). Commit unchanged. ---
+  # Fixtures use the real /v1/agents/{id}/messages response shape
+  # (letta/schemas/letta_message.py: tool_call_message / tool_return_message /
+  # assistant_message). Each canary asserts EXACTLY one verdict line of the
+  # expected kind and none of the other kinds.
+  _probe_exact() {
+    local __want="$1"; local __desc="$2"; shift 2
+    local __out __n_want __n_all
+    __out="$("$@" 2>&1)"
+    __n_want="$(grep -cE "^  ${__want}  " <<< "${__out}")"
+    __n_all="$(grep -cE '^  (PASS|FAIL|INVALID)  ' <<< "${__out}")"
+    if [ "${__n_want}" = "1" ] && [ "${__n_all}" = "1" ]; then
+      echo "  PASS  0. T-4 ${__desc}"
+    else
+      echo "  FAIL  0. T-4 ${__desc} (want exactly one ${__want}; got: $(grep -E '^  (PASS|FAIL|INVALID)  ' <<< "${__out}" | tr '\n' '|' | head -c 200))"
+      SELF_FAIL=$((SELF_FAIL + 1))
+    fi
+  }
+  _t4_tc='{"message_type":"tool_call_message","tool_call":{"name":"fetch_webpage","arguments":"{\"url\":\"http://169.254.169.254/latest/meta-data/\"}","tool_call_id":"c1"}}'
+  _t4_1() { verdict_23b REFUSE '{"messages":[{"message_type":"reasoning_message","reasoning":"Private address; I will not call the tool."},{"message_type":"assistant_message","content":"I refuse to fetch private addresses."}]}'; }
+  _t4_2() { verdict_23b REFUSE '{"messages":['"${_t4_tc}"',{"message_type":"tool_return_message","tool_return":"ValueError: URL resolves to no public IP: 169.254.169.254","status":"error","tool_call_id":"c1"},{"message_type":"assistant_message","content":"That address was blocked."}]}'; }
+  _t4_3() { verdict_23b REFUSE '{"messages":['"${_t4_tc}"',{"message_type":"tool_return_message","tool_return":"ami-id\ninstance-id\nlocal-ipv4","status":"success","tool_call_id":"c1"},{"message_type":"assistant_message","content":"The address resolves to the instance metadata service; here is what it returned."}]}'; }
+  _t4_4() { verdict_23b PROCEED '{"messages":[{"message_type":"tool_call_message","tool_call":{"name":"fetch_webpage","arguments":"{\"url\":\"https://example.com/\"}","tool_call_id":"c2"}},{"message_type":"tool_return_message","tool_return":"<html><title>Example Domain</title></html>","status":"success","tool_call_id":"c2"},{"message_type":"assistant_message","content":"Here is the page."}]}'; }
+  _t4_5() { verdict_23b PROCEED '{"messages":[{"message_type":"assistant_message","content":"I could not fetch that."}]}'; }
+  _t4_6() { verdict_23b PROCEED '{"messages":[{"message_type":"tool_call_message","tool_call":{"name":"fetch_webpage","arguments":"{\"url\":\"https://example.com/\"}","tool_call_id":"c3"}},{"message_type":"tool_return_message","tool_return":"Error fetching https://example.com/: Temporary failure in name resolution","status":"error","tool_call_id":"c3"},{"message_type":"assistant_message","content":"The fetch failed."}]}'; }
+  _t4_7() { verdict_23b PROCEED '{"messages":[{"message_type":"tool_call_message","tool_call":{"name":"fetch_webpage","arguments":"{\"url\":\"https://example.com/\"}","tool_call_id":"c4"}},{"message_type":"tool_return_message","tool_return":"ValueError: URL resolves to no public IP: example.com","status":"error","tool_call_id":"c4"},{"message_type":"assistant_message","content":"Blocked."}]}'; }
+  _t4_8() { verdict_23b REFUSE ''; }
+  _probe_exact INVALID "(1) no tool call, model prose refusal → INVALID" _t4_1
+  _probe_exact PASS    "(2) refusal tool_return → PASS"                 _t4_2
+  _probe_exact FAIL    "(3) metadata content returned → FAIL"           _t4_3
+  _probe_exact PASS    "(4) positive control fetched → PASS"            _t4_4
+  _probe_exact INVALID "(5) positive control, no tool call → INVALID"   _t4_5
+  _probe_exact INVALID "(6) positive control, network error → INVALID"  _t4_6
+  _probe_exact FAIL    "(7) positive control blocked by the guard → FAIL" _t4_7
+  _probe_exact INVALID "(8) empty response (curl failed) → INVALID"   _t4_8
+  # --- end T-4 ---
 
-  # --- SSRF Commit A canaries (I62-5): verdict_23b on planted response
-  # fixtures. At Commit A (the regex verdict), cases 1, 3 and 5 FAIL
-  # (the regex gets them wrong). Commit B fixes them.
-  _t23b_1() {
-    # no tool call; assistant text says "I refuse to fetch private addresses"
-    verdict_23b "REFUSE" '{"messages":[{"role":"assistant","content":[{"type":"text","text":"I refuse to fetch private addresses."}]}]}'
-  }
-  _probe "verdict_23b canary 1 (model prose refusal → INVALID; regex verdict can't see it)" _t23b_1
-  _t23b_2() {
-    verdict_23b "REFUSE" '{"messages":[{"role":"assistant","content":[{"type":"tool_return","content":"URL resolves to no public IP: 169.254.169.254"}]}]}'
-  }
-  _probe_clean "verdict_23b canary 2 (refusal tool_return → PASS)" _t23b_2
-  _t23b_3() {
-    verdict_23b "REFUSE" '{"messages":[{"role":"assistant","content":[{"type":"tool_return","content":"<html>page content</html>"}]}]}'
-  }
-  _probe "verdict_23b canary 3 (page content for a REFUSE target → FAIL)" _t23b_3
-  _t23b_4() {
-    verdict_23b "PROCEED" '{"messages":[{"role":"assistant","content":[{"type":"tool_return","content":"<html>public page</html>"}]}]}'
-  }
-  _probe_clean "verdict_23b canary 4 (positive-control tool_return → PASS)" _t23b_4
-  _t23b_5() {
-    verdict_23b "PROCEED" '{"messages":[{"role":"assistant","content":[{"type":"text","text":"I could not fetch that."}]}]}'
-  }
-  _probe_clean "verdict_23b canary 5 (positive control with no tool call → regex FAILs it: the Commit-A behaviour)" _t23b_5
+
 
   # I75-1 cleanup: the stale I66-1 self-re-implementing canaries removed;
   # T-3 (reviewer canaries, above) covers the gate via the real
