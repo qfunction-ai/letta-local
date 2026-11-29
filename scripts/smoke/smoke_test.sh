@@ -320,7 +320,14 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
   _u4_owner_expected="$(id -u)"
   _u4_other="$(id -u nobody 2>/dev/null || echo 1)"  # any non-target uid
   echo "seed" > "${_u4_tmp}/w777"; chmod 0777 "${_u4_tmp}/w777"
-  echo "seed" > "${_u4_tmp}/owned"; chown "${_u4_other}" "${_u4_tmp}/owned" 2>/dev/null || true
+  echo "seed" > "${_u4_tmp}/owned"
+  # I72 note: chown to a non-test-user requires root. Without it, the
+  # planted non-owner probe cannot be planted — mark it accordingly.
+  if chown "${_u4_other}" "${_u4_tmp}/owned" 2>/dev/null; then
+    _u4_planted=1
+  else
+    _u4_planted=0
+  fi
   echo "seed" > "${_u4_tmp}/hardlink-target"; ln "${_u4_tmp}/hardlink-target" "${_u4_tmp}/hardlink" 2>/dev/null || true
 
   _probe "check 28a verdict fn (planted 0777 file emits FAIL)" \
@@ -329,6 +336,12 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
     verdict_28a "$(find "${_u4_tmp}/clean" -xdev -perm -0002 2>/dev/null)"
   _probe_clean "check 28b verdict fn (target-owned subdir emits PASS)" \
     verdict_28b "$(find "${_u4_tmp}/clean" -xdev ! -user "${_u4_owner_expected}" 2>/dev/null)"
+  if [ "${_u4_planted}" = "1" ]; then
+    _probe "check 28b verdict fn (planted non-owner file emits FAIL)" \
+      verdict_28b "$(find "${_u4_tmp}" -xdev ! -user "${_u4_owner_expected}" 2>/dev/null)"
+  else
+    echo "  SKIP  check 28b planted canary: chown requires root (non-root host)"
+  fi
   # I65-5: verdict_28c factored; the clean controls use a REAL clean
   # subdirectory with a target-owned 0644 file (not a nonexistent dir).
   mkdir -p "${_u4_tmp}/clean"
