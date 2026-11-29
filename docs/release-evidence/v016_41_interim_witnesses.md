@@ -338,7 +338,8 @@ Landlock per-port rules enforce 27.1 on linuxkit (fixed struct works);
 | v58 | fc7dd296a | rig sha 11a1a3f2… = git show fc7dd296:smoke_test.sh | **45 passed / 0 failed, rig_exit=0** | **GREEN — interim evidence accepted by the reviewer (Interim-61); 28b passes for the first time, confirming the I60-1 diagnosis** |
 | v59 | 17df2d905-image (pre-move code) | local | exit 3 at boot | ensure_agent_dir in function_sets crashed the schema generator; fixed by moving to letta/helpers (b1cb9bdb0) |
 | v60 | b1cb9bdb0843 | sha256:c4871063…d596 | PASS=45 FAIL=0 SKIP=0 INVALID=0 | GREEN at its head but superseded — the Interim-64 R-1/R-2/R-3 product fixes landed after (2986ed55b) |
-| **v61** | **2986ed55bcb7** | **sha256:377c3458…b9a** | **PASS=46 FAIL=0 SKIP=0 (expected 46), rig_exit=0** | **GREEN — the release-head evidence run** (includes 28c + the R-1/R-2/R-3 fixes; clean tracked tree; probes OK both ends) |
+| v61 | 2986ed55bcb7 | sha256:377c3458…b9a | PASS=46 FAIL=0 SKIP=0 (expected 46) | GREEN at its head but superseded — the I60-6/I60-3 additions (2c44a5d06) changed the rig script |
+| **v62** | **2c44a5d06abc** | **sha256:9e5b1fb3…f460** | **PASS=46 FAIL=0 SKIP=0 (expected 46), rig_exit=0** | **GREEN — the release-head evidence run** (includes the check-17 event record {"tool": "policy_updated", "path": "policy-PUT"}; clean tracked tree; probes OK both ends; 28a/28b/28c all pass) |
 
 **The "foreign workload" withdrawals (I44-1):** the v29/v33/v26b
 "foreign workload" explanations are withdrawn — the llama-server process
