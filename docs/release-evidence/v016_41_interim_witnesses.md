@@ -397,7 +397,7 @@ withdrawn.
 These appear verbatim in `plans/V016_41_CONSUMER_NOTICE.md`:
 
 - Network-enabled tools' port restrictions were not enforced before v0.16.41 (Landlock net-rule struct order); fixed.
-- **Single-container setup:** if you run the single-container image without a named volume for the database (`/var/lib/postgresql/data`), rebuilding the container starts with an empty database, and existing agents and data are lost. Mount a named volume at that path (for example, `- pgdata:/var/lib/postgresql/data` under the service's `volumes:`), or use `compose.yaml`, which runs Postgres as a separate service with persistent storage.
+- **Single-container setup:** if you run the single-container image without a named volume for the database (`/var/lib/postgresql/data`), rebuilding the container starts with an empty database, and existing agents and data are lost. Mount named volumes at both `/var/lib/postgresql/data` and `/data/letta` (for example, `- pgdata:/var/lib/postgresql/data` and `- letta:/data/letta` under the service's `volumes:`), or use `compose.yaml`, which runs Postgres as a separate service with persistent storage.
 
 
 ## I12-11 (rewritten 2026-11-29): mirrors the reviewer's acceptance list
@@ -424,6 +424,11 @@ This table mirrors the acceptance list (review issue #1, comment 7258313171) ite
 | I62-1 / I62-2 / TestI602 | CLOSED | tests b263bc12 / 66cd8f67 |
 | I62-4 bad stored config refused, repairable, deletable | CLOSED | live check 30, six PASS (v74) |
 | I67-2 | CLOSED (superseded by T-2) | |
+| C-1 / C-2 Postgres password lives with the database; named errors | CLOSED | witness `pg_password_witness.sh` (f212f543, v2 795551f3); fix 82f74e84; red PASS=8 FAIL=9, green PASS=17 |
+| C-3 user-set model settings kept through the R2S-1 rebuild | CLOSED | c58b1282 (test) + 2dee28a6 (fix) |
+| C-4 agent import without an embedding; named refusals for unknown handles | CLOSED | e5096f79 (test) + 36ddd185 (fix) |
+| S-F4 / S-F1 network tools fail closed at any ABI; wrapper isolated from the tool env | CLOSED (code) | 9e845092 (test; v2 in the commit just before this one) + 79ec04e9 (fix); the live check is the rig at the final head |
+| NOTICE consumer-notice corrections | this commit | `plans/V016_41_CONSUMER_NOTICE.md` |
 | I65-4 self-test as root at the final head | at the final head | the evidence comment for that run |
 | EVID clean-tree run at the final head | at the final head | the evidence comment for that run |
 | TBL this table | this commit | |
