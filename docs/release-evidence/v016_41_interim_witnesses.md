@@ -428,7 +428,9 @@ This table mirrors the acceptance list (review issue #1, comment 7258313171) ite
 | C-3 user-set model settings kept through the R2S-1 rebuild | CLOSED | c58b1282 (test) + 2dee28a6 (fix) |
 | C-4 agent import without an embedding; named refusals for unknown handles | CLOSED | e5096f79 (test) + 36ddd185 (fix) |
 | S-F4 / S-F1 network tools fail closed at any ABI; wrapper isolated from the tool env | CLOSED (code) | 9e845092 (test; v2 in the commit just before this one) + 79ec04e9 (fix); the live check is the rig at the final head |
-| NOTICE consumer-notice corrections | this commit | `plans/V016_41_CONSUMER_NOTICE.md` |
+| NOTICE consumer-notice corrections | CLOSED (17cc8843), updated in this commit for the re-review | `plans/V016_41_CONSUMER_NOTICE.md` |
+| RR-1 venv-mode wrapper interpreter; opt-in values; pip requirement validation | CLOSED | 66d0e9e2 (test) + cb14b4f9 (fix); red 28 failed / 3 passed, green 31 passed |
+| RR-2 import embedder from the server config; import keeps model settings; validator-injected values | CLOSED | cc2d2750 (tests) + 7893dd83 (fix); red 4 failed / 19 passed, green 23 passed |
 | I65-4 self-test as root at the final head | at the final head | the evidence comment for that run |
 | EVID clean-tree run at the final head | at the final head | the evidence comment for that run |
 | TBL this table | this commit | |
