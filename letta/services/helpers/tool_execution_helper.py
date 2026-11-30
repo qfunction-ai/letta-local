@@ -108,9 +108,20 @@ def find_python_executable(local_configs: LocalSandboxConfig) -> str:
 _PIP_NAME_RE = re.compile(
     r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"  # project name
     r"(?:\[[A-Za-z0-9._-]+(?:,[A-Za-z0-9._-]+)*\])?"  # extras
-    r"(?:(?:==|>=|<=|~=|!=|>|<)[A-Za-z0-9*][A-Za-z0-9.*+!_-]*(?:,(?:==|>=|<=|~=|!=|>|<)[A-Za-z0-9*][A-Za-z0-9.*+!_-]*)*)?"  # specifiers
+    r"(?:(?:===|==|>=|<=|~=|!=|>|<)[A-Za-z0-9*][A-Za-z0-9.*+!_-]*(?:,(?:===|==|>=|<=|~=|!=|>|<)[A-Za-z0-9*][A-Za-z0-9.*+!_-]*)*)?"  # specifiers
 )
 _PIP_VERSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.*+!_-]*")
+# RR-3: pip reads a requirement that ends in an archive extension as a LOCAL
+# FILE in the working directory (pip's is_archive_file), and installs an
+# sdist given that way even under --only-binary=:all:. Same list as pip's
+# ARCHIVE_EXTENSIONS.
+_PIP_ARCHIVE_SUFFIXES = (
+    ".zip", ".whl", ".tar.bz2", ".tbz", ".tar.gz", ".tgz", ".tar",
+    ".tar.xz", ".txz", ".tlz", ".tar.lz", ".tar.lzma",
+)
+# RR-3: whitespace around operators, commas and brackets is normalised away
+# ("pkg >= 1, < 2", "foo[bar, baz]"); whitespace anywhere else stays invalid.
+_PIP_SPACE_RE = re.compile(r"\s*([<>=!~,\[\]])\s*")
 
 
 def run_subprocess(command: list, env: Optional[Dict[str, str]] = None, fail_msg: str = "Command failed"):
@@ -180,11 +191,20 @@ def install_pip_requirements_for_sandbox(
     # OPTION (re-enabling sdist builds, which run setup code as the server
     # user, or switching the package index). Refuse with a named error.
     def _checked(name: str, version: Optional[str]) -> str:
+        if isinstance(name, str):
+            name = _PIP_SPACE_RE.sub(r"\1", name.strip())
         if not isinstance(name, str) or not _PIP_NAME_RE.fullmatch(name):
             raise ValueError(f"Refusing pip requirement with an invalid package name: {name!r}")
+        if isinstance(version, str):
+            version = version.strip() or None  # "" means no version (as before)
         if version is not None and (not isinstance(version, str) or not _PIP_VERSION_RE.fullmatch(version)):
             raise ValueError(f"Refusing pip requirement {name!r} with an invalid version: {version!r}")
-        return f"{name}=={version}" if version else name
+        requirement = f"{name}=={version}" if version else name
+        if requirement.lower().endswith(_PIP_ARCHIVE_SUFFIXES):
+            raise ValueError(
+                f"Refusing pip requirement {requirement!r}: pip would read it as a local archive file"
+            )
+        return requirement
 
     # Collect all pip requirements
     all_packages = []

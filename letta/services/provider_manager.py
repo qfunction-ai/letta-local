@@ -37,14 +37,14 @@ _LLM_SERVER_FIELDS = frozenset({
     "compatibility_type", "constraints", "tier",
     # runtime-only (exclude=True): set by the agent loop, never from a request
     "resolved_tool_calling_mode", "valid_tool_names",
-    # RR-2: derived by the server from the provider type (sglang)
-    "return_token_ids", "return_logprobs",
+    # RR-2: derived by the server from the provider type (sglang routing)
+    "return_token_ids",
 })
 _LLM_USER_FIELDS = frozenset({
     "temperature", "tool_calling_mode", "max_tokens", "enable_reasoner",
     "reasoning_effort", "max_reasoning_tokens", "effort", "frequency_penalty",
     "put_inner_thoughts_in_kwargs", "verbosity", "parallel_tool_calls",
-    "response_format", "strict", "top_logprobs", "tool_call_parser",
+    "response_format", "strict", "return_logprobs", "top_logprobs", "tool_call_parser",
 })
 # capped at the server's resolved value (I38-4): a requested or imported
 # window must not exceed what the server-configured model supports
@@ -1040,14 +1040,14 @@ class ProviderManager:
                 if field not in incoming_set:
                     continue
                 value = getattr(llm_config, field)
-                if baseline is not None:
-                    derived = getattr(baseline, field, None)
-                    declared = LLMConfig.model_fields[field].default
-                    # skip only values the validators injected (they differ
-                    # from the field's declared default and match the value
-                    # derived without the user's input)
-                    if derived != declared and value == derived:
-                        continue
+                # RR-3: the baseline was built from the routing fields only,
+                # so any OTHER field in its model_fields_set was put there by
+                # a validator. An incoming value equal to that injected value
+                # is treated as injected, not as a user choice. (A user value
+                # that happens to equal the injected one is indistinguishable
+                # here; tracked for .42.)
+                if baseline is not None and field in baseline.model_fields_set and value == getattr(baseline, field, object()):
+                    continue
                 updates[field] = value
             for field in _LLM_CAPPED_FIELDS:
                 incoming = getattr(llm_config, field, None)

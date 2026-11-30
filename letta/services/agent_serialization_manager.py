@@ -658,6 +658,18 @@ class AgentSerializationManager:
                         source_schema.embedding = override_embedding_config.handle
 
                 for source_schema in schema.sources:
+                    # RR-3 (R2S-1): a source's embedding_config is stored and
+                    # used later, with the server's key, by every file upload
+                    # to the folder (load_file_to_source_cloud). Never store
+                    # the file's endpoint: resolve the config server-side by
+                    # its handle; no handle or an unknown handle refuses.
+                    _src_emb = await self._resolve_import_embedding_config(source_schema, override_embedding_config, actor)
+                    if _src_emb is None:
+                        raise ValueError(
+                            f"Import refused: source '{source_schema.name}' has no embedding handle "
+                            "(R2S-1 fail-closed — the server cannot rebuild a trusted endpoint for it)."
+                        )
+                    source_schema.embedding_config = _src_emb
                     source_data = source_schema.model_dump(exclude={"id", "embedding", "embedding_chunk_size"})
 
                     # Check if source name already exists, if so add unique suffix
@@ -1023,8 +1035,9 @@ class AgentSerializationManager:
             raise AgentFileImportError(f"Import failed: {e}") from e
 
     async def _resolve_import_embedding_config(self, agent_schema, override_embedding_config, actor):
-        """RR-2 (R2S-1): the server-resolved embedding config for the file
-        embedder. Same handle rule as the per-agent rebuild (C-4): the
+        """RR-2/RR-3 (R2S-1): the server-resolved embedding config for the
+        file embedder and for imported sources (an AgentSchema or a
+        SourceSchema). Same handle rule as the per-agent rebuild (C-4): the
         override, else the agent's embedding_config.handle, else its
         `embedding` handle string. No handle at all means no embedding
         (None); a config without a handle or an unknown handle refuses."""
@@ -1032,12 +1045,13 @@ class AgentSerializationManager:
         from letta.orm.errors import NoResultFound as _LettaNoResultFound
         from letta.services.provider_manager import ProviderManager
 
+        _cfg = getattr(agent_schema, "embedding_config", None) if agent_schema is not None else None
         if override_embedding_config is not None:
             handle, present = override_embedding_config.handle, True
-        elif agent_schema is not None and agent_schema.embedding_config is not None:
-            handle, present = agent_schema.embedding_config.handle, True
+        elif _cfg is not None:
+            handle, present = _cfg.handle, True
         else:
-            handle, present = (agent_schema.embedding if agent_schema is not None else None), False
+            handle, present = getattr(agent_schema, "embedding", None), False
         if not handle:
             if present:
                 raise ValueError(
