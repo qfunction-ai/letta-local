@@ -1,5 +1,6 @@
 import os
 import platform
+import re
 import stat
 import threading
 import tempfile
@@ -102,6 +103,16 @@ def find_python_executable(local_configs: LocalSandboxConfig) -> str:
     return python_exec
 
 
+# RR-1: PEP 508 project name (optionally with extras) and a PEP 440-shaped
+# version string. Neither may start with "-".
+_PIP_NAME_RE = re.compile(
+    r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"  # project name
+    r"(?:\[[A-Za-z0-9._-]+(?:,[A-Za-z0-9._-]+)*\])?"  # extras
+    r"(?:(?:==|>=|<=|~=|!=|>|<)[A-Za-z0-9*][A-Za-z0-9.*+!_-]*(?:,(?:==|>=|<=|~=|!=|>|<)[A-Za-z0-9*][A-Za-z0-9.*+!_-]*)*)?"  # specifiers
+)
+_PIP_VERSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.*+!_-]*")
+
+
 def run_subprocess(command: list, env: Optional[Dict[str, str]] = None, fail_msg: str = "Command failed"):
     """
     Helper to execute a subprocess with logging and error handling.
@@ -163,18 +174,30 @@ def install_pip_requirements_for_sandbox(
     if local_configs.use_venv:
         ensure_pip_is_up_to_date(python_exec, env=env)
 
+    # RR-1 (.41 security re-review): every requirement string is validated
+    # before it reaches pip's argv. An unvalidated name such as
+    # "--no-binary=:all:" or "--index-url=..." was parsed by pip as an
+    # OPTION (re-enabling sdist builds, which run setup code as the server
+    # user, or switching the package index). Refuse with a named error.
+    def _checked(name: str, version: Optional[str]) -> str:
+        if not isinstance(name, str) or not _PIP_NAME_RE.fullmatch(name):
+            raise ValueError(f"Refusing pip requirement with an invalid package name: {name!r}")
+        if version is not None and (not isinstance(version, str) or not _PIP_VERSION_RE.fullmatch(version)):
+            raise ValueError(f"Refusing pip requirement {name!r} with an invalid version: {version!r}")
+        return f"{name}=={version}" if version else name
+
     # Collect all pip requirements
     all_packages = []
 
     # Add sandbox-level pip requirements
     if local_configs.pip_requirements:
-        packages = [f"{req.name}=={req.version}" if req.version else req.name for req in local_configs.pip_requirements]
+        packages = [_checked(req.name, req.version) for req in local_configs.pip_requirements]
         all_packages.extend(packages)
         logger.debug(f"Added sandbox pip requirements: {packages}")
 
     # Add tool-specific pip requirements
     if tool and tool.pip_requirements:
-        tool_packages = [str(req) for req in tool.pip_requirements]
+        tool_packages = [_checked(req.name, req.version) for req in tool.pip_requirements]
         all_packages.extend(tool_packages)
         logger.debug(f"Added tool pip requirements for {tool.name}: {tool_packages}")
 
@@ -190,10 +213,11 @@ def install_pip_requirements_for_sandbox(
     pip_cmd.append("--only-binary=:all:")
     if upgrade:
         pip_cmd.append("--upgrade")
-    pip_cmd += all_packages
-
     if user_install_if_no_venv and not local_configs.use_venv:
         pip_cmd.append("--user")
+    # RR-1: "--" ends option parsing, so nothing after it is read as an option.
+    pip_cmd.append("--")
+    pip_cmd += all_packages
 
     # Enhanced error message for better debugging
     sandbox_packages = [f"{req.name}=={req.version}" if req.version else req.name for req in (local_configs.pip_requirements or [])]

@@ -575,10 +575,13 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
             #     only at execve, after both restrictions are in place;
             #   - the unsandboxed opt-in comes from the SERVER environment
             #     through the config, never from the tool env.
+            # RR-1: accept the same values as the LOCAL executor and /health
+            # ("1", "true", "yes"); the wrapper sees only "true" or "".
+            _opt_in = os.environ.get("LETTA_ALLOW_UNSANDBOXED", "").strip().lower() in ("1", "true", "yes")
             wrapper_config = dict(
                 wrapper_config,
                 env_from_stdin=True,
-                allow_unsandboxed=os.environ.get("LETTA_ALLOW_UNSANDBOXED", ""),
+                allow_unsandboxed="true" if _opt_in else "",
             )
             wrapper_env = {
                 "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
@@ -595,8 +598,15 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                     wrapper_env[_k] = os.environ[_k]
             tool_env_payload = json.dumps(dict(env)).encode("utf-8")
 
+            # RR-1 (.41 security re-review): the wrapper ALWAYS runs on the
+            # server's own interpreter (root-owned, letta installed). In venv
+            # mode `python_executable` is the tool venv's python, whose
+            # site-packages is filled from tool pip_requirements: its .pth
+            # files run and its packages import even under -I, i.e. before
+            # Landlock and seccomp. The venv python is exec'd only as the
+            # tool interpreter, after both restrictions (argv after "--").
             process = await asyncio.create_subprocess_exec(
-                python_executable,
+                sys.executable,
                 "-I",
                 wrapper_path,
                 "--config", json.dumps(wrapper_config),
