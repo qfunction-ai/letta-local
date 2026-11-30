@@ -431,6 +431,8 @@ This table mirrors the acceptance list (review issue #1, comment 7258313171) ite
 | NOTICE consumer-notice corrections | CLOSED (17cc8843), updated in this commit for the re-review | `plans/V016_41_CONSUMER_NOTICE.md` |
 | RR-1 venv-mode wrapper interpreter; opt-in values; pip requirement validation | CLOSED | 66d0e9e2 (test) + cb14b4f9 (fix); red 28 failed / 3 passed, green 31 passed |
 | RR-2 import embedder from the server config; import keeps model settings; validator-injected values | CLOSED | cc2d2750 (tests) + 7893dd83 (fix); red 4 failed / 19 passed, green 23 passed |
+| RR-3 imported folders get the server embedding config; archive-like pip requirements refused; injected-value rule; return_logprobs a user setting | CLOSED | commits J (tests) + K (fix) before this one; red 16 failed / 22 passed, green 38 passed |
+| RR-4 use_venv refused (Ryan 2026-11-29 22:21 PT): Landlock and LOCAL tool runs, recreate-venv route, startup; archive names with extras refused | CLOSED | commits M (test) + N (fix) before this one |
 | I65-4 self-test as root at the final head | at the final head | the evidence comment for that run |
 | EVID clean-tree run at the final head | at the final head | the evidence comment for that run |
 | TBL this table | this commit | |
