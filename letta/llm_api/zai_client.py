@@ -29,6 +29,8 @@ def is_zai_reasoning_model(model_name: str) -> bool:
 class ZAIClient(OpenAIClient):
     """Z.ai (ZhipuAI) client - uses OpenAI-compatible API."""
 
+    KEY_PROVIDER = "zai"  # v0.16.42 K-1: inherited OpenAIClient paths bind this provider's key
+
     def requires_auto_tool_choice(self, llm_config: LLMConfig) -> bool:
         return False
 

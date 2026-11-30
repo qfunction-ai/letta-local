@@ -39,6 +39,8 @@ def _strip_reasoning_content_for_new_user_turn(messages: List[dict]) -> List[dic
 
 
 class DeepseekClient(OpenAIClient):
+    KEY_PROVIDER = "deepseek"  # v0.16.42 K-1: inherited OpenAIClient paths bind this provider's key
+
     def requires_auto_tool_choice(self, llm_config: LLMConfig) -> bool:
         return False
 

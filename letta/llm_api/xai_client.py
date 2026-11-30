@@ -16,6 +16,8 @@ from letta.settings import model_settings
 
 
 class XAIClient(OpenAIClient):
+    KEY_PROVIDER = "xai"  # v0.16.42 K-1: inherited OpenAIClient paths bind this provider's key
+
     def requires_auto_tool_choice(self, llm_config: LLMConfig) -> bool:
         return False
 

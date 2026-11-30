@@ -19,6 +19,8 @@ from letta.llm_api.r2s1_endpoint_guard import validate_provider_endpoint
 class FireworksClient(OpenAIClient):
     """Fireworks AI client — serves GLM-5 via OpenAI-compatible API."""
 
+    KEY_PROVIDER = "fireworks"  # v0.16.42 K-1: inherited OpenAIClient paths bind this provider's key
+
     def requires_auto_tool_choice(self, llm_config: LLMConfig) -> bool:
         return False
 

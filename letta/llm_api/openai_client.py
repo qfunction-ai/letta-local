@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import time
 from typing import Any, AsyncIterator, List, Optional
 
@@ -38,6 +37,7 @@ from letta.llm_api.helpers import (
     convert_response_format_to_responses_api,
     unpack_all_inner_thoughts_from_kwargs,
 )
+from letta.llm_api.key_binding import PLACEHOLDER_KEY, resolve_api_key, server_base_url, url_matches_base
 from letta.llm_api.llm_client_base import LLMClientBase
 from letta.llm_api.openai_ws_session import AsyncStreamCompat, OpenAIWSSessionManager
 from letta.local_llm.constants import INNER_THOUGHTS_KWARG, INNER_THOUGHTS_KWARG_DESCRIPTION, INNER_THOUGHTS_KWARG_DESCRIPTION_GO_FIRST
@@ -173,27 +173,28 @@ def supports_content_none(llm_config: LLMConfig) -> bool:
 
 
 class OpenAIClient(LLMClientBase):
-    def _prepare_client_kwargs(self, llm_config: LLMConfig) -> dict:
-        api_key, _, _ = self.get_byok_overrides(llm_config)
-        has_byok_key = api_key is not None  # Track if we got a BYOK key
+    # v0.16.42 K-1: the provider whose server-held key this client may send. OpenAI-compatible
+    # subclasses override it, so inherited paths (streaming, Responses, WebSocket) bind their own key.
+    KEY_PROVIDER = "openai"
 
-        # Default to global OpenAI key when no BYOK override
-        if not api_key:
-            api_key = model_settings.openai_api_key or os.environ.get("OPENAI_API_KEY")
+    def _key_provider(self, llm_config: LLMConfig) -> str:
+        # OpenRouter is recognised by its server-configured base URL, never by a substring or a name.
+        if self.KEY_PROVIDER == "openai" and url_matches_base(llm_config.model_endpoint, server_base_url("openrouter")):
+            return "openrouter"
+        return self.KEY_PROVIDER
 
+    def _build_client_kwargs(self, llm_config: LLMConfig, byok_key: Optional[str]) -> dict:
+        provider = self._key_provider(llm_config)
+        api_key = resolve_api_key(
+            provider,
+            llm_config.model_endpoint,
+            byok=llm_config.provider_category == ProviderCategory.byok,
+            byok_key=byok_key,
+        )
         kwargs = {"api_key": api_key, "base_url": llm_config.model_endpoint}
 
-        # OpenRouter-specific overrides: use OpenRouter key and optional headers
-        is_openrouter = (llm_config.model_endpoint and "openrouter.ai" in llm_config.model_endpoint) or (
-            llm_config.provider_name == "openrouter"
-        )
-        if is_openrouter:
-            # Only use prod OpenRouter key if no BYOK key was provided
-            if not has_byok_key:
-                or_key = model_settings.openrouter_api_key or os.environ.get("OPENROUTER_API_KEY")
-                if or_key:
-                    kwargs["api_key"] = or_key
-            # Attach optional headers if provided
+        if provider == "openrouter" or self._is_openrouter_request(llm_config):
+            # Optional OpenRouter attribution headers (not credentials)
             headers = {}
             if model_settings.openrouter_referer:
                 headers["HTTP-Referer"] = model_settings.openrouter_referer
@@ -201,14 +202,18 @@ class OpenAIClient(LLMClientBase):
                 headers["X-Title"] = model_settings.openrouter_title
             if headers:
                 kwargs["default_headers"] = headers
-
-        # The OpenAI client requires some API key value
-        kwargs["api_key"] = kwargs.get("api_key") or "DUMMY_API_KEY"
-
         return kwargs
 
+    def _prepare_client_kwargs(self, llm_config: LLMConfig) -> dict:
+        byok_key, _, _ = self.get_byok_overrides(llm_config)
+        return self._build_client_kwargs(llm_config, byok_key)
+
     def _prepare_client_kwargs_embedding(self, embedding_config: EmbeddingConfig) -> dict:
-        api_key = model_settings.openai_api_key or os.environ.get("OPENAI_API_KEY")
+        # v0.16.42 K-1: an embedding config carries no provider category, so it never gets a BYOK key.
+        # No endpoint means the server-configured OpenAI base, stated explicitly rather than left to
+        # the openai library's own default.
+        endpoint = embedding_config.embedding_endpoint or server_base_url("openai")
+        api_key = resolve_api_key("openai", endpoint)
         # v0.16.40 (R-7): never default a CLOUD embedding endpoint to a dummy key.
         # The fallback preset points at api.openai.com; with a dummy key the
         # request still leaves the machine with uploaded document chunks in
@@ -216,48 +221,19 @@ class OpenAIClient(LLMClientBase):
         # instead: no key + cloud endpoint = configuration error, not a
         # silent remote call. Local endpoints (Ollama, vLLM, LM Studio...)
         # keep the dummy-key convention — they don't authenticate.
-        endpoint = (embedding_config.embedding_endpoint or "").rstrip("/")
-        is_cloud = endpoint == "https://api.openai.com/v1" or endpoint == "https://api.openai.com"
-        if is_cloud and not api_key:
+        is_cloud = endpoint.rstrip("/") in ("https://api.openai.com/v1", "https://api.openai.com")
+        if is_cloud and api_key == PLACEHOLDER_KEY:
             raise ValueError(
                 "No embedding model configured: an OpenAI embedding endpoint is set but no API key "
                 "(OPENAI_API_KEY / model settings). Configure a local embedding endpoint "
                 "(e.g. Ollama embeddinggemma) or provide a key. Refusing to send document "
                 "content to api.openai.com unauthenticated (v0.16.40 R-7)."
             )
-        # Local endpoints: the openai python client requires some API key value
-        api_key = api_key or "DUMMY_API_KEY"
-        kwargs = {"api_key": api_key, "base_url": embedding_config.embedding_endpoint}
-        return kwargs
+        return {"api_key": api_key, "base_url": endpoint}
 
     async def _prepare_client_kwargs_async(self, llm_config: LLMConfig) -> dict:
-        api_key, _, _ = await self.get_byok_overrides_async(llm_config)
-        has_byok_key = api_key is not None  # Track if we got a BYOK key
-
-        if not api_key:
-            api_key = model_settings.openai_api_key or os.environ.get("OPENAI_API_KEY")
-        kwargs = {"api_key": api_key, "base_url": llm_config.model_endpoint}
-
-        is_openrouter = (llm_config.model_endpoint and "openrouter.ai" in llm_config.model_endpoint) or (
-            llm_config.provider_name == "openrouter"
-        )
-        if is_openrouter:
-            # Only use prod OpenRouter key if no BYOK key was provided
-            if not has_byok_key:
-                or_key = model_settings.openrouter_api_key or os.environ.get("OPENROUTER_API_KEY")
-                if or_key:
-                    kwargs["api_key"] = or_key
-            headers = {}
-            if model_settings.openrouter_referer:
-                headers["HTTP-Referer"] = model_settings.openrouter_referer
-            if model_settings.openrouter_title:
-                headers["X-Title"] = model_settings.openrouter_title
-            if headers:
-                kwargs["default_headers"] = headers
-
-        kwargs["api_key"] = kwargs.get("api_key") or "DUMMY_API_KEY"
-
-        return kwargs
+        byok_key, _, _ = await self.get_byok_overrides_async(llm_config)
+        return self._build_client_kwargs(llm_config, byok_key)
 
     def requires_auto_tool_choice(self, llm_config: LLMConfig) -> bool:
         return requires_auto_tool_choice(llm_config)
