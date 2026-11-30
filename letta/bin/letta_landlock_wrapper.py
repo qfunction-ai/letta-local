@@ -36,12 +36,59 @@ def main():
 
     config = json.loads(config_json)
 
+    # S-F1 (.41): the tool's environment arrives on stdin, not in this
+    # process's own environment, and is applied only at execve below —
+    # after Landlock and seccomp. This process runs unsandboxed until then.
+    tool_env = _read_tool_env(config)
+
     # Apply sandbox restrictions
     apply_landlock(config)
     apply_seccomp(config)
 
     # Replace this process with the tool script
-    os.execvp(exec_args[0], exec_args)
+    if tool_env is None:
+        os.execvp(exec_args[0], exec_args)
+    else:
+        os.execvpe(exec_args[0], exec_args, tool_env)
+
+
+def _read_tool_env(config):
+    """S-F1: read the tool environment (a JSON object of str -> str) from
+    stdin when the server sends it (config env_from_stdin), then point fd 0
+    at /dev/null so the tool never inherits the pipe. Malformed or missing
+    input refuses the run. Returns None for direct invocations without
+    env_from_stdin (the process environment is then used as before)."""
+    if not config.get("env_from_stdin"):
+        return None
+    try:
+        raw = sys.stdin.buffer.read()
+        env = json.loads(raw.decode("utf-8"))
+    except Exception:
+        env = None
+    if not isinstance(env, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) and k and "=" not in k and "\0" not in k and "\0" not in v
+        for k, v in env.items()
+    ):
+        print(
+            "LandlockWrapperConfigError: the tool environment on stdin is missing "
+            "or malformed; refusing to run the tool.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    fd = os.open(os.devnull, os.O_RDONLY)
+    try:
+        os.dup2(fd, 0)
+    finally:
+        os.close(fd)
+    return env
+
+
+def _unsandboxed_opt_in(config):
+    """S-F1: the ABI<1 opt-in is the SERVER's LETTA_ALLOW_UNSANDBOXED, which
+    the server copies into the config. This process's own environment is
+    never consulted: before S-F1 it was the tool's environment, so a tool
+    configuration could opt itself out of the sandbox."""
+    return str(config.get("allow_unsandboxed") or "").lower() == "true"
 
 
 def _probe_net_rules(abi, NET_BIND_TCP, NET_CONNECT_TCP, landlock_create_ruleset, landlock_add_net_rule, config):
@@ -100,7 +147,7 @@ def apply_landlock(config):
         # fails loudly through the normal tool-error path unless the
         # operator explicitly opts in with LETTA_ALLOW_UNSANDBOXED=true
         # (v0.16.31 flag pattern).
-        if os.environ.get("LETTA_ALLOW_UNSANDBOXED", "").lower() == "true":
+        if _unsandboxed_opt_in(config):
             print(
                 "Landlock not available (ABI < 1); LETTA_ALLOW_UNSANDBOXED=true set, "
                 "running unsandboxed by explicit operator opt-in",
@@ -141,16 +188,24 @@ def apply_landlock(config):
     handled_net = 0
     if net_supported:
         handled_net = NET_BIND_TCP | NET_CONNECT_TCP
-    elif abi >= 4 and (config.get("allow_tcp_connect") or config.get("allow_tcp_bind")):
+    elif config.get("allow_tcp_connect") or config.get("allow_tcp_bind"):
         # I28-2 (Ryan decision): FAIL CLOSED for network-enabled tools. A
-        # kernel that reports ABI >= 4 but rejects Landlock net-port rules
-        # cannot enforce the network boundary this tool was configured with.
-        # Degrading to unrestricted networking would silently strip the
-        # sandbox's network policy. Refuse with a named, actionable error.
+        # kernel that cannot enforce Landlock net-port rules cannot enforce
+        # the network boundary this tool was configured with. Degrading to
+        # unrestricted networking would silently strip the sandbox's
+        # network policy. Refuse with a named, actionable error.
+        # S-F4 (.41): at ANY ABI — the old `abi >= 4` guard let ABI 1-3
+        # kernels (no net rules at all) run network tools with
+        # unrestricted networking.
+        _why = (
+            "reports Landlock ABI >= 4 but rejects Landlock network rules "
+            "(net-port add_rule fails)"
+            if abi >= 4
+            else f"has Landlock ABI {abi}, and network rules need ABI >= 4"
+        )
         print(
-            "ERROR: network-enabled tool refused: this kernel reports Landlock "
-            "ABI >= 4 but rejects Landlock network rules (net-port add_rule "
-            "fails), so the network boundary cannot be enforced. Tool config "
+            f"ERROR: network-enabled tool refused: this kernel {_why}, so the "
+            "network boundary cannot be enforced. Tool config "
             "requests allow_tcp_connect="
             f"{bool(config.get('allow_tcp_connect'))} allow_tcp_bind="
             f"{bool(config.get('allow_tcp_bind'))}. "

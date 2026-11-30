@@ -561,8 +561,43 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                 # no drop needed, but supplementary groups still get cleared.
                 pass
 
+            # S-F1 (.41): the wrapper runs BEFORE Landlock and seccomp are
+            # applied, so nothing a tool's configuration can set may reach
+            # it. The tool env (sandbox/agent/runtime layers: LD_PRELOAD,
+            # PYTHONPATH, LETTA_ALLOW_UNSANDBOXED, ...) previously became the
+            # wrapper's own environment — a preloaded library or a shadowing
+            # module ran as the sandbox uid with no sandbox. Now:
+            #   - the wrapper gets a fixed, server-built environment
+            #     (an allowlist, not a denylist);
+            #   - its interpreter runs with -I (no PYTHON* variables, no user
+            #     site, no script dir on sys.path);
+            #   - the tool env is sent on the wrapper's stdin and applied
+            #     only at execve, after both restrictions are in place;
+            #   - the unsandboxed opt-in comes from the SERVER environment
+            #     through the config, never from the tool env.
+            wrapper_config = dict(
+                wrapper_config,
+                env_from_stdin=True,
+                allow_unsandboxed=os.environ.get("LETTA_ALLOW_UNSANDBOXED", ""),
+            )
+            wrapper_env = {
+                "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+                "HOME": cwd,
+                "TMPDIR": cwd,
+                "NO_COLOR": "1",
+                "TERM": "dumb",
+                "OPENBLAS_NUM_THREADS": "1",
+                "OMP_NUM_THREADS": "1",
+                "LETTA_SANDBOXED_TOOL_EXECUTION": "1",
+            }
+            for _k in ("LANG", "LC_ALL", "LC_CTYPE"):
+                if _k in os.environ:
+                    wrapper_env[_k] = os.environ[_k]
+            tool_env_payload = json.dumps(dict(env)).encode("utf-8")
+
             process = await asyncio.create_subprocess_exec(
                 python_executable,
+                "-I",
                 wrapper_path,
                 "--config", json.dumps(wrapper_config),
                 "--",
@@ -581,9 +616,10 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                 python_executable,
                 "-P",
                 temp_file_path,
+                stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                env=env,
+                env=wrapper_env,
                 cwd=cwd,
                 close_fds=True,  # CRITICAL: prevent FD leakage
                 user=sandbox_uid,
@@ -593,7 +629,7 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
 
             try:
                 stdout_bytes, stderr_bytes = await asyncio.wait_for(
-                    process.communicate(), timeout=timeout
+                    process.communicate(input=tool_env_payload), timeout=timeout
                 )
             except asyncio.TimeoutError:
                 # Terminate the process on timeout
