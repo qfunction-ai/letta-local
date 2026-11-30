@@ -58,7 +58,10 @@ async def list_agent_files(
         raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
 
     # R-4: the read route must never CREATE the per-agent dir
-    base_dir = _agent_file_dir(_AgentStateRef(agent_id), create=False)
+    try:
+        base_dir = _agent_file_dir(_AgentStateRef(agent_id), create=False)
+    except FileNotFoundError:
+        return AgentFileListResponse(agent_id=agent_id, files=[], total_size=0)
 
     if prefix:
         try:
@@ -117,7 +120,10 @@ async def get_agent_file(
     except Exception:
         raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
 
-    base_dir = _agent_file_dir(_AgentStateRef(agent_id), create=False)
+    try:
+        base_dir = _agent_file_dir(_AgentStateRef(agent_id), create=False)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail=f"Agent {agent_id} has no files directory")
 
     try:
         file_path = _validate_path(base_dir, path)

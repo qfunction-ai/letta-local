@@ -565,7 +565,10 @@ class LettaFileToolExecutor(ToolExecutor):
         """
         from letta.functions.function_sets.file_persistence import _agent_file_dir
 
-        base_dir = _agent_file_dir(agent_state)
+        try:
+            base_dir = _agent_file_dir(agent_state, create=False)
+        except FileNotFoundError:
+            return None
         file_path = os.path.join(base_dir, file_name)
 
         # R-2: exact containment (the classic prefix bug — agent-X must not
@@ -655,7 +658,10 @@ class LettaFileToolExecutor(ToolExecutor):
         """
         from letta.functions.function_sets.file_persistence import _agent_file_dir
 
-        base_dir = _agent_file_dir(agent_state)
+        try:
+            base_dir = _agent_file_dir(agent_state, create=False)
+        except FileNotFoundError:
+            return "No matches found."
         if offset is None:
             offset = 0
 
