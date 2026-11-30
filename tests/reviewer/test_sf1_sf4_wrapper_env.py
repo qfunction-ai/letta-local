@@ -1,4 +1,5 @@
-# tests/reviewer/test_sf1_sf4_wrapper_env.py  (reviewer-authored, Protocol v1.1; commit unchanged)
+# tests/reviewer/test_sf1_sf4_wrapper_env.py  v2 (reviewer-authored, Protocol v1.1; commit unchanged)
+# v2: the wrapper's os functions are patched on a proxy, not on the real os module.
 # S-F4 (adversarial security review, fix in .41): network-enabled tools must be
 #   refused on ANY kernel that cannot enforce Landlock net rules. The old
 #   `abi >= 4` guard let ABI 1-3 kernels run them with unrestricted networking.
@@ -27,6 +28,16 @@ NET_TOOL = {"allow_tcp_connect": True, "allow_tcp_bind": False,
 PLAIN_TOOL = dict(NET_TOOL, allow_tcp_connect=False)
 
 
+class _OsProxy:
+    """The real os module, with a few functions replaced for the wrapper only."""
+
+    def __init__(self, **overrides):
+        self.__dict__.update(overrides)
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+
 def _drive(monkeypatch, capsys, config, *, abi, stdin_bytes=None):
     W = importlib.import_module("letta.bin.letta_landlock_wrapper")
     LC = importlib.import_module("letta.services.tool_sandbox._landlock_ctypes")
@@ -48,10 +59,15 @@ def _drive(monkeypatch, capsys, config, *, abi, stdin_bytes=None):
     monkeypatch.setattr(LC, "landlock_add_net_rule", fake_add_net)
     monkeypatch.setattr(LC, "landlock_restrict_self", lambda fd: calls.__setitem__("restrict", calls["restrict"] + 1))
     monkeypatch.setattr(W, "apply_seccomp", lambda cfg: None)
-    monkeypatch.setattr(W.os, "close", lambda fd: None)
-    monkeypatch.setattr(W.os, "dup2", lambda a, b: calls["dup2"].append(b))
-    monkeypatch.setattr(W.os, "execvp", lambda path, args: calls.__setitem__("execvp", (path, list(args))))
-    monkeypatch.setattr(W.os, "execvpe", lambda path, args, env: calls.__setitem__("execvpe", (path, list(args), dict(env))))
+    # v2: patch a proxy `os` seen ONLY by the wrapper module. v1 patched the
+    # real os.close/os.dup2, which broke pytest's fd capture (progress output
+    # was lost from the logs).
+    monkeypatch.setattr(W, "os", _OsProxy(
+        close=lambda fd: None,
+        dup2=lambda a, b: calls["dup2"].append(b),
+        execvp=lambda path, args: calls.__setitem__("execvp", (path, list(args))),
+        execvpe=lambda path, args, env: calls.__setitem__("execvpe", (path, list(args), dict(env))),
+    ))
     if stdin_bytes is not None:
         monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(stdin_bytes)))
     argv = ["letta_landlock_wrapper.py", "--config", json.dumps(config), "--", sys.executable, "-P", "/tmp/sf_tool.py"]
