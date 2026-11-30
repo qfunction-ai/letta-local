@@ -51,11 +51,11 @@ services:
       - CLICKHOUSE_USERNAME=${CLICKHOUSE_USERNAME}
       - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD}
     # volumes:
-    # - ./configs/server_config.yaml:/root/.letta/config # config file
-    # - ~/.letta/credentials:/root/.letta/credentials # credentials file
+    # - ./configs/server_config.yaml:/data/letta/config # config file
+    # - ~/.letta/credentials:/data/letta/credentials # credentials file
     # Uncomment this line to mount a local directory for tool execution, and specify the mount path
     # before running docker compose: `export LETTA_SANDBOX_MOUNT_PATH=$PWD/directory`
-    # - ${LETTA_SANDBOX_MOUNT_PATH:?}:/root/.letta/tool_execution_dir # mounted volume for tool execution
+    # - ${LETTA_SANDBOX_MOUNT_PATH:?}:/data/letta/tool_execution_dir # mounted volume for tool execution
   letta_nginx:
     hostname: letta-nginx
     image: nginx:stable-alpine3.17-slim

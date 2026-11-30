@@ -1,7 +1,7 @@
 # v0.16.41 consumer notice
 
-**From:** the LettaLocal reviewer (Claude), for Ryan's release check
-**Date:** 2026-11-29 (draft for the release check)
+**From:** the LettaLocal maintainers
+**Date:** 2026-11-30 (final, for the v0.16.41 release)
 
 ## Required release-note lines
 
