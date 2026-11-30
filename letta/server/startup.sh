@@ -161,8 +161,22 @@ else
     # restarted volumes. The password rides the server's ENV
     # (LETTA_PG_URI) — protected from tool code by the sandbox uid split.
     # U-3: never argv (cmdline is world-readable).
+    # C-1 (v0.16.41 adversarial review): the generated password must travel
+    # WITH the database. A copy lives inside PGDATA (.letta_pg_password,
+    # 0600) and wins over the LETTA_DIR copy: when /data/letta is not on a
+    # volume (or a pre-.41 install booted once on the old mount) but PGDATA
+    # is, a recreated container would otherwise generate a NEW password
+    # while the marker below skips convergence, and every boot would fail
+    # scram auth. The PGDATA copy is written only after Postgres is up
+    # (initdb needs an empty data dir).
+    PGDATA_DIR="${PGDATA:-/var/lib/postgresql/data}"
+    PG_PW_FILE="$PGDATA_DIR/.letta_pg_password"
+    PG_PW_MANAGED=0
     if [ -z "${POSTGRES_PASSWORD:-}" ] || [ "${POSTGRES_PASSWORD:-}" = "letta" ]; then
-        if [ -f "${LETTA_DIR:-/data/letta}/pg_password" ]; then
+        PG_PW_MANAGED=1
+        if [ -f "$PG_PW_FILE" ]; then
+            POSTGRES_PASSWORD="$(cat "$PG_PW_FILE")"
+        elif [ -f "${LETTA_DIR:-/data/letta}/pg_password" ]; then
             POSTGRES_PASSWORD="$(cat "${LETTA_DIR:-/data/letta}/pg_password")"
         else
             POSTGRES_PASSWORD="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
@@ -183,11 +197,18 @@ else
     # the convergence never ran. The marker below lives IN PGDATA, so it
     # also handles a pre-.41 database volume paired with a fresh LETTA_DIR,
     # which is exactly the old-mount migration case.)
-    PGDATA_DIR="${PGDATA:-/var/lib/postgresql/data}"
     PG_EXISTED=0
     if [ -f "$PGDATA_DIR/PG_VERSION" ]; then
         PG_EXISTED=1
     fi
+
+    # C-1: keep the password copy that lives with the database in sync.
+    write_pg_pw_copy() {
+        if [ "${PG_PW_MANAGED}" = "1" ]; then
+            ( umask 077; printf '%s' "$POSTGRES_PASSWORD" > "$PG_PW_FILE" )
+            chmod 600 "$PG_PW_FILE"
+        fi
+    }
 
     # Start PostgreSQL using the base image's entrypoint script.
     # v0.16.41 (interim-4 G-3.1): loopback only — the image default is '*'.
@@ -204,6 +225,7 @@ else
     # existed (misleading operators to set LEGACY_PG_PASSWORD).
     if [ "${PG_EXISTED}" = "0" ]; then
         touch "$PGDATA_DIR/.letta_v041_scram"
+        write_pg_pw_copy
     fi
 
     # v0.16.41 (interim-4 G-2, interim-5 V-1): on a pre-.41 DATABASE, initdb
@@ -214,16 +236,19 @@ else
     # decides, and idempotent re-runs skip.
     if [ "${PG_EXISTED}" = "1" ] && [ ! -f "$PGDATA_DIR/.letta_v041_scram" ]; then
         echo "Pre-v0.16.41 Postgres volume detected: converging auth to scram + generated password"
-        PGPASSWORD="${LEGACY_PG_PASSWORD:-letta}" psql -h localhost -U "${POSTGRES_USER:-letta}" -d postgres >/dev/null 2>&1 <<'PSQLPROBE'
+        # C-2: the probe and the ALTER are if-conditions. Under `set -e` a
+        # bare failing psql exited the boot silently before the
+        # LEGACY_PG_PASSWORD guidance below could print.
+        if PGPASSWORD="${LEGACY_PG_PASSWORD:-letta}" psql -h localhost -U "${POSTGRES_USER:-letta}" -d postgres >/dev/null 2>&1 <<'PSQLPROBE'
 SELECT 1;
 PSQLPROBE
-        if [ $? -eq 0 ]; then
+        then
             # V-2: the ALTER statement goes through stdin — the new password
             # never appears in /proc/<pid>/cmdline.
-            PGPASSWORD="${LEGACY_PG_PASSWORD:-letta}" psql -h localhost -U "${POSTGRES_USER:-letta}" -d postgres >/dev/null 2>&1 <<PSQLALTER
+            if PGPASSWORD="${LEGACY_PG_PASSWORD:-letta}" psql -h localhost -U "${POSTGRES_USER:-letta}" -d postgres >/dev/null 2>&1 <<PSQLALTER
 ALTER USER ${POSTGRES_USER:-letta} WITH PASSWORD '${POSTGRES_PASSWORD}';
 PSQLALTER
-            if [ $? -eq 0 ]; then
+            then
                 echo "  ALTER USER applied"
                 # Rewrite pg_hba.conf: scram for local + host lines (the
                 # method column only — comments mentioning 'trust' are left
@@ -275,6 +300,7 @@ PSQLALTER
                 # for every later boot. (X-3: only after _reloaded=1.)
                 if [ "${_reloaded:-0}" = "1" ]; then
                     touch "$PGDATA_DIR/.letta_v041_scram"
+                    write_pg_pw_copy
                 fi
                 # Keep the LETTA_DIR password file in sync (a fresh LETTA_DIR
                 # paired with an old db volume needs it for later boots).
@@ -284,13 +310,37 @@ PSQLALTER
                     chmod 600 "${LETTA_DIR:-/data/letta}/pg_password"
                 fi
             else
-                echo "  WARNING: could not ALTER USER (old password not 'letta'?)."
+                echo "  ERROR: could not ALTER USER (old password not 'letta'?)."
                 echo "  Set LEGACY_PG_PASSWORD to the volume's actual password and re-run."
-                echo "  The server will try the generated password and may fail to connect."
+                exit 1
             fi
         else
-            echo "  WARNING: cannot connect with the legacy default password."
+            echo "  ERROR: cannot connect to the pre-v0.16.41 database with the legacy password."
             echo "  Set LEGACY_PG_PASSWORD to the volume's actual password and re-run."
+            exit 1
+        fi
+    fi
+
+    # C-1: a converged database (marker present) without the copy that
+    # lives with it: an install from before this fix, or one whose
+    # LETTA_DIR copy was lost. Prove the password works before recording
+    # it; otherwise recover with LEGACY_PG_PASSWORD, or stop with a named
+    # error (fail closed: never guess and never fall back to trust).
+    if [ "${PG_PW_MANAGED}" = "1" ] && [ -f "$PGDATA_DIR/.letta_v041_scram" ] && [ ! -f "$PG_PW_FILE" ]; then
+        if PGPASSWORD="${POSTGRES_PASSWORD}" psql -h localhost -U "${POSTGRES_USER:-letta}" -d postgres -tAc "SELECT 1;" >/dev/null 2>&1; then
+            write_pg_pw_copy
+        elif [ -n "${LEGACY_PG_PASSWORD:-}" ] && PGPASSWORD="${LEGACY_PG_PASSWORD}" psql -h localhost -U "${POSTGRES_USER:-letta}" -d postgres >/dev/null 2>&1 <<PSQLRECOVER
+ALTER USER ${POSTGRES_USER:-letta} WITH PASSWORD '${POSTGRES_PASSWORD}';
+PSQLRECOVER
+        then
+            echo "Recovered the Postgres password with LEGACY_PG_PASSWORD; it now lives with the database."
+            write_pg_pw_copy
+        else
+            echo "ERROR: the Postgres password for this database volume is unknown."
+            echo "The generated password file (${LETTA_DIR:-/data/letta}/pg_password) is missing and the"
+            echo "database has no copy of its own (C-1). Restore that file, or set LEGACY_PG_PASSWORD to the"
+            echo "database's current password and re-run. Refusing to start without database authentication."
+            exit 1
         fi
     fi
 
