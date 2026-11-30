@@ -214,7 +214,9 @@ remount FIRST):** "Volume mount path changed: the data directory is now
 for a pre-0.16.41 install, the simplest upgrade is a SAME-VOLUME
 REMOUNT: stop the container and change your compose line from
 `<volume>:/root/.letta` to `<volume>:/data/letta` — one line, no data
-copy, everything (agents, files, config) is right there. The server
+copy; your files and config are right there, and so are your agents if
+your Postgres data directory (/var/lib/postgresql/data) is on a named
+volume (otherwise the database starts fresh). The server
 detects a /root/.letta layout and prints guidance either way. If you
 want a separate new volume instead, the startup banner prints the cp -a
 commands; nothing is copied automatically."
@@ -248,9 +250,17 @@ FRESH cluster in the container's /var/lib/postgresql/data — new DB, new
 agent IDs. The FILE data (agent_files/notes.txt) survives on the
 volume and is served.
 **Conclusion:** database continuity requires the operator to ALSO
-mount a Postgres-data volume (or accept fresh-DB). This is now stated
-in the consumer notice entry. The upgrade witness verifies FILE data
-continuity only.
+mount a named Postgres-data volume at /var/lib/postgresql/data (or
+accept a fresh database). This is stated in the consumer notice entry.
+With that volume, DATABASE continuity is witnessed — upg3 (issue #1
+comment 7265028587, posted by `scripts/smoke/post_evidence.sh upg`;
+rig `upg_witness.sh` v2 sha256 c6e71a85…; HEAD f2b61961; exit 0; 7/7
+PASS): an agent created on v0.16.40.1 keeps its ID and memory, its
+files survive, and a tool runs on it after the banner's cp -a
+migration. The tool run needs the UPG-1 fix (f2b61961): .40.1 stored
+its default sandbox_dir (/root/.letta/tool_execution_dir) in the
+sandbox_config row; .41 maps that exact legacy value to the current
+default.
 
 **I55-6 — where the Postgres data lives (answered):** inside the
 container, Postgres's PGDATA is `/var/lib/postgresql/data` (the
@@ -260,9 +270,9 @@ filesystem, NOT on the `/data/letta` volume — so an operator who moves
 their volume from /root/.letta to /data/letta migrates agent files,
 memfs, settings and secrets, but the Postgres database itself does NOT
 move with it. Consequence for the upgrade witness: the .41 boot on the
-remounted volume re-initializes a fresh database (new agent IDs), so
-the witness verifies FILE data continuity (notes.txt, agent_files),
-not database continuity. Documented for the release notice.
+remounted volume re-initializes a fresh database (new agent IDs)
+unless the Postgres data directory is on a named volume; with one, the
+database carries over (upg3, above). Documented for the release notice.
 
 **UPGRADE WITNESS (I53-4 item 1) — executed 2026-11-29:**
 
