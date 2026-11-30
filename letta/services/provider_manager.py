@@ -37,13 +37,14 @@ _LLM_SERVER_FIELDS = frozenset({
     "compatibility_type", "constraints", "tier",
     # runtime-only (exclude=True): set by the agent loop, never from a request
     "resolved_tool_calling_mode", "valid_tool_names",
+    # RR-2: derived by the server from the provider type (sglang)
+    "return_token_ids", "return_logprobs",
 })
 _LLM_USER_FIELDS = frozenset({
     "temperature", "tool_calling_mode", "max_tokens", "enable_reasoner",
     "reasoning_effort", "max_reasoning_tokens", "effort", "frequency_penalty",
     "put_inner_thoughts_in_kwargs", "verbosity", "parallel_tool_calls",
-    "response_format", "strict", "return_logprobs", "top_logprobs",
-    "return_token_ids", "tool_call_parser",
+    "response_format", "strict", "top_logprobs", "tool_call_parser",
 })
 # capped at the server's resolved value (I38-4): a requested or imported
 # window must not exceed what the server-configured model supports
@@ -997,10 +998,11 @@ class ProviderManager:
         _LLM_USER_FIELDS) and the capped context_window; the routing and
         server-derived fields (_LLM_SERVER_FIELDS: endpoint, endpoint type,
         provider, handle, ...) always come from the server.
-        Callers: create (agent_manager.create_agent_async) and PATCH
-        (agent_manager.update_agent_async). Import uses its own inline
-        strip/rebuild (same semantics); group/sleeptime copies route
-        through create_agent_async and are covered transitively. (I39-5:
+        Callers: create (agent_manager.create_agent_async), PATCH
+        (agent_manager.update_agent_async) and import (RR-2:
+        agent_serialization_manager.import_file, after stripping the file's
+        endpoint/provider); group/sleeptime copies route through
+        create_agent_async and are covered transitively. (I39-5:
         docstring corrected — the earlier claim listed callers that
         weren't wired.)"""
         rebuilt = await self.get_llm_config_from_handle(handle=llm_config.handle, actor=actor)
@@ -1015,12 +1017,38 @@ class ProviderManager:
         import warnings
 
         incoming_set = llm_config.model_fields_set
+        # RR-2: model_fields_set also counts values that LLMConfig's own
+        # validators inject (put_inner_thoughts_in_kwargs, the max_tokens
+        # "slot insurance" for local-looking endpoints, verbosity/max_tokens
+        # by model name), and a config reloaded from a dump has every field
+        # set. A value equal to what the validators derive for the incoming
+        # config on their own is not a user choice: the server's value wins.
+        try:
+            baseline = LLMConfig(
+                model=llm_config.model,
+                model_endpoint_type=llm_config.model_endpoint_type,
+                model_endpoint=llm_config.model_endpoint,
+                context_window=llm_config.context_window,
+                handle=llm_config.handle,
+            )
+        except Exception:
+            baseline = None
         updates = {}
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", DeprecationWarning)  # parallel_tool_calls is deprecated
             for field in _LLM_USER_FIELDS:
-                if field in incoming_set:
-                    updates[field] = getattr(llm_config, field)
+                if field not in incoming_set:
+                    continue
+                value = getattr(llm_config, field)
+                if baseline is not None:
+                    derived = getattr(baseline, field, None)
+                    declared = LLMConfig.model_fields[field].default
+                    # skip only values the validators injected (they differ
+                    # from the field's declared default and match the value
+                    # derived without the user's input)
+                    if derived != declared and value == derived:
+                        continue
+                updates[field] = value
             for field in _LLM_CAPPED_FIELDS:
                 incoming = getattr(llm_config, field, None)
                 server_value = getattr(rebuilt, field, None)

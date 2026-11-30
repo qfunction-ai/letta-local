@@ -704,8 +704,13 @@ class AgentSerializationManager:
             # Start background tasks for file processing
             background_tasks = []
             if schema.files and any(f.content for f in schema.files):
-                # Use override embedding config if provided, otherwise use agent's config
-                embedder_config = override_embedding_config if override_embedding_config else schema.agents[0].embedding_config
+                # RR-2 (R2S-1): the embedder sends the server's key to its
+                # config's endpoint. It must be the SERVER's config for the
+                # handle, never the file's: the file's endpoint is stripped
+                # only in step 6, after these background tasks may have run.
+                embedder_config = await self._resolve_import_embedding_config(
+                    schema.agents[0] if schema.agents else None, override_embedding_config, actor
+                )
                 # determine which embedder to use - turbopuffer takes precedence
                 if should_use_tpuf():
                     from letta.services.file_processor.embedder.turbopuffer_embedder import TurbopufferEmbedder
@@ -812,10 +817,17 @@ class AgentSerializationManager:
                             "provide (R2S-1: endpoint/provider binding is rebuilt "
                             "server-side and never taken from the file)."
                         ) from None
-                # I36-3: model_copy — the cached object must not be shared
-                # across agents (a later mutation of one agent's config would
-                # affect all others with the same handle).
-                agent_schema.llm_config = _resolved_llm_cache[_handle].model_copy()
+                # RR-2 (C-3 for import): rebuild through the shared helper so
+                # the user settings the file (or the override) carries are
+                # kept, exactly as on create, PATCH and load. The routing
+                # fields still come only from the server; the endpoint and
+                # provider are stripped first. A fresh object per agent
+                # (I36-3).
+                _incoming_llm = override_llm_config if override_llm_config else agent_schema.llm_config
+                _incoming_llm = _incoming_llm.model_copy(
+                    update={"model_endpoint": None, "provider_name": None, "provider_category": None, "handle": _handle}
+                )
+                agent_schema.llm_config = await provider_manager.validate_llm_config_routing(_incoming_llm, actor)
                 agent_schema.model = _handle
 
                 # Same treatment for embedding_config
@@ -1009,6 +1021,34 @@ class AgentSerializationManager:
         except Exception as e:
             logger.exception(f"Failed to import agent file: {e}")
             raise AgentFileImportError(f"Import failed: {e}") from e
+
+    async def _resolve_import_embedding_config(self, agent_schema, override_embedding_config, actor):
+        """RR-2 (R2S-1): the server-resolved embedding config for the file
+        embedder. Same handle rule as the per-agent rebuild (C-4): the
+        override, else the agent's embedding_config.handle, else its
+        `embedding` handle string. No handle at all means no embedding
+        (None); a config without a handle or an unknown handle refuses."""
+        from sqlalchemy.exc import NoResultFound as _SANoResultFound
+        from letta.orm.errors import NoResultFound as _LettaNoResultFound
+        from letta.services.provider_manager import ProviderManager
+
+        if override_embedding_config is not None:
+            handle, present = override_embedding_config.handle, True
+        elif agent_schema is not None and agent_schema.embedding_config is not None:
+            handle, present = agent_schema.embedding_config.handle, True
+        else:
+            handle, present = (agent_schema.embedding if agent_schema is not None else None), False
+        if not handle:
+            if present:
+                raise ValueError(
+                    "Import refused: an embedding config without an embedding handle "
+                    "(R2S-1 fail-closed — the server cannot rebuild a trusted endpoint for it)."
+                )
+            return None
+        try:
+            return await ProviderManager().get_embedding_config_from_handle(handle=handle, actor=actor)
+        except (_SANoResultFound, _LettaNoResultFound):
+            raise ValueError(f"Import refused: unknown embedding handle '{handle}' (R2S-1).") from None
 
     def _validate_id_format(self, schema: AgentFileSchema) -> List[str]:
         """Validate that all IDs follow the expected format"""
