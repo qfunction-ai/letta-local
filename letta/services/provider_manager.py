@@ -24,6 +24,32 @@ logger = get_logger(__name__)
 # Auto mode model handles
 AUTO_MODE_HANDLES = ["letta/auto", "letta/auto-fast", "letta/auto-chat"]
 
+# C-3 (v0.16.41 adversarial review): validate_llm_config_routing keeps the
+# USER's settings and takes only the ROUTING/server-derived fields from the
+# config the server rebuilds from the handle. Every LLMConfig field must be in
+# exactly one of these sets: tests/reviewer/test_c3_llm_config_routing.py
+# fails on an unclassified field, so a new upstream field is classified
+# before it ships. An unclassified field is taken from the server (fail
+# closed).
+_LLM_SERVER_FIELDS = frozenset({
+    "model", "display_name", "model_endpoint_type", "model_endpoint",
+    "provider_name", "provider_category", "model_wrapper", "handle",
+    "compatibility_type", "constraints", "tier",
+    # runtime-only (exclude=True): set by the agent loop, never from a request
+    "resolved_tool_calling_mode", "valid_tool_names",
+    # RR-2: derived by the server from the provider type (sglang routing)
+    "return_token_ids",
+})
+_LLM_USER_FIELDS = frozenset({
+    "temperature", "tool_calling_mode", "max_tokens", "enable_reasoner",
+    "reasoning_effort", "max_reasoning_tokens", "effort", "frequency_penalty",
+    "put_inner_thoughts_in_kwargs", "verbosity", "parallel_tool_calls",
+    "response_format", "strict", "return_logprobs", "top_logprobs", "tool_call_parser",
+})
+# capped at the server's resolved value (I38-4): a requested or imported
+# window must not exceed what the server-configured model supports
+_LLM_CAPPED_FIELDS = frozenset({"context_window"})
+
 
 class ProviderManager:
     @enforce_types
@@ -962,6 +988,99 @@ class ProviderManager:
 
     @enforce_types
     @trace_method
+    async def validate_llm_config_routing(self, llm_config: LLMConfig, actor: PydanticUser) -> LLMConfig:
+        """R2S-1 (F-4 shared helper): ensure a config's endpoint/provider
+        binding points at a SERVER-held endpoint whenever a server-held key
+        would be attached.
+
+        Semantics: rebuild from the handle (or refuse if unknown), then copy
+        back the USER fields the incoming config carries (C-3:
+        _LLM_USER_FIELDS) and the capped context_window; the routing and
+        server-derived fields (_LLM_SERVER_FIELDS: endpoint, endpoint type,
+        provider, handle, ...) always come from the server.
+        Callers: create (agent_manager.create_agent_async), PATCH
+        (agent_manager.update_agent_async) and import (RR-2:
+        agent_serialization_manager.import_file, after stripping the file's
+        endpoint/provider); group/sleeptime copies route through
+        create_agent_async and are covered transitively. (I39-5:
+        docstring corrected — the earlier claim listed callers that
+        weren't wired.)"""
+        rebuilt = await self.get_llm_config_from_handle(handle=llm_config.handle, actor=actor)
+        # C-3: start from the server's config (routing, endpoint, provider,
+        # handle, server-derived fields) and copy back every USER field the
+        # incoming config actually carries. The old copy-back list (only
+        # temperature, plus tool_calling_mode after P-1) silently reset
+        # reasoning, max_tokens, parallel_tool_calls and the rest to defaults
+        # on create, PATCH and every load. max_tokens / max_reasoning_tokens
+        # are user choices, not caps: the rebuilt values are provider
+        # DEFAULTS (16384 / 0), so min() against them was wrong.
+        import warnings
+
+        incoming_set = llm_config.model_fields_set
+        # RR-2: model_fields_set also counts values that LLMConfig's own
+        # validators inject (put_inner_thoughts_in_kwargs, the max_tokens
+        # "slot insurance" for local-looking endpoints, verbosity/max_tokens
+        # by model name), and a config reloaded from a dump has every field
+        # set. A value equal to what the validators derive for the incoming
+        # config on their own is not a user choice: the server's value wins.
+        try:
+            baseline = LLMConfig(
+                model=llm_config.model,
+                model_endpoint_type=llm_config.model_endpoint_type,
+                model_endpoint=llm_config.model_endpoint,
+                context_window=llm_config.context_window,
+                handle=llm_config.handle,
+            )
+        except Exception:
+            baseline = None
+        updates = {}
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)  # parallel_tool_calls is deprecated
+            for field in _LLM_USER_FIELDS:
+                if field not in incoming_set:
+                    continue
+                value = getattr(llm_config, field)
+                # RR-3: the baseline was built from the routing fields only,
+                # so any OTHER field in its model_fields_set was put there by
+                # a validator. An incoming value equal to that injected value
+                # is treated as injected, not as a user choice. (A user value
+                # that happens to equal the injected one is indistinguishable
+                # here; tracked for .42.)
+                if baseline is not None and field in baseline.model_fields_set and value == getattr(baseline, field, object()):
+                    continue
+                updates[field] = value
+            for field in _LLM_CAPPED_FIELDS:
+                incoming = getattr(llm_config, field, None)
+                server_value = getattr(rebuilt, field, None)
+                if incoming is not None and server_value is not None:
+                    updates[field] = min(incoming, server_value)
+                elif incoming is not None:
+                    updates[field] = incoming
+        return rebuilt.model_copy(update=updates)
+
+    async def resolve_handle_llm(self, llm_config: LLMConfig, actor: PydanticUser) -> str:
+        """I49-1/I49-2: resolve a handle for a config with no handle —
+        match ProviderModel rows on name == model AND model_endpoint_type ==
+        model_endpoint_type, LLM models only. Exactly one match required;
+        zero or ambiguous raises (the caller converts to a named error)."""
+        candidates = await self.list_models_async(actor, model_type="llm")
+        matches = [
+            c
+            for c in candidates
+            if getattr(c, "name", None) == llm_config.model
+            and getattr(c, "model_endpoint_type", None) == llm_config.model_endpoint_type
+        ]
+        if len(matches) == 1:
+            return matches[0].handle
+        from letta.orm.errors import NoResultFound
+
+        handles = [getattr(c, "handle", "?") for c in matches]
+        raise NoResultFound(
+            f"no handle resolution for model='{llm_config.model}' "
+            f"model_endpoint_type='{llm_config.model_endpoint_type}' "
+            f"(matches={len(matches)}: {handles})"
+        )
+
     async def get_llm_config_from_handle(
         self,
         handle: str,

@@ -13,6 +13,7 @@ from letta.schemas.llm_config import LLMConfig
 from letta.schemas.message import Message as PydanticMessage
 from letta.schemas.openai.chat_completion_response import ChatCompletionResponse
 from letta.settings import model_settings
+from letta.llm_api.r2s1_endpoint_guard import validate_provider_endpoint
 
 
 def is_zai_reasoning_model(model_name: str) -> bool:
@@ -144,6 +145,8 @@ class ZAIClient(OpenAIClient):
         Performs underlying synchronous request to Z.ai API and returns raw response dict.
         """
         api_key = self._get_api_key(llm_config)
+        validate_provider_endpoint(llm_config, "zai_client")
+        validate_provider_endpoint(llm_config, "zai")
         client = OpenAI(api_key=api_key, base_url=llm_config.model_endpoint)
 
         response: ChatCompletion = client.chat.completions.create(**request_data)
@@ -157,6 +160,7 @@ class ZAIClient(OpenAIClient):
         request_data = sanitize_unicode_surrogates(request_data)
 
         api_key = await self._get_api_key_async(llm_config)
+        validate_provider_endpoint(llm_config, "zai")
         client = AsyncOpenAI(api_key=api_key, base_url=llm_config.model_endpoint)
 
         response: ChatCompletion = await client.chat.completions.create(**request_data)
@@ -170,6 +174,7 @@ class ZAIClient(OpenAIClient):
         request_data = sanitize_unicode_surrogates(request_data)
 
         api_key = await self._get_api_key_async(llm_config)
+        validate_provider_endpoint(llm_config, "zai")
         client = AsyncOpenAI(api_key=api_key, base_url=llm_config.model_endpoint)
         response_stream: AsyncStream[ChatCompletionChunk] = await client.chat.completions.create(
             **request_data, stream=True, stream_options={"include_usage": True}
@@ -180,6 +185,7 @@ class ZAIClient(OpenAIClient):
     async def request_embeddings(self, inputs: List[str], embedding_config: EmbeddingConfig) -> List[List[float]]:
         """Request embeddings given texts and embedding config"""
         api_key = model_settings.zai_api_key
+        validate_provider_endpoint(llm_config, "zai")
         client = AsyncOpenAI(api_key=api_key, base_url=embedding_config.embedding_endpoint)
         response = await client.embeddings.create(model=embedding_config.embedding_model, input=inputs)
 

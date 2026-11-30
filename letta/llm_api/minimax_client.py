@@ -12,6 +12,7 @@ from letta.schemas.agent import AgentType
 from letta.schemas.llm_config import LLMConfig
 from letta.schemas.message import Message as PydanticMessage
 from letta.settings import model_settings
+from letta.llm_api.r2s1_endpoint_guard import validate_provider_endpoint
 
 logger = get_logger(__name__)
 
@@ -42,6 +43,7 @@ class MiniMaxClient(AnthropicClient):
             api_key = model_settings.minimax_api_key
 
         # Always use model_endpoint for base_url (works for both base and BYOK providers)
+        validate_provider_endpoint(llm_config, "minimax")
         base_url = llm_config.model_endpoint
 
         if async_client:

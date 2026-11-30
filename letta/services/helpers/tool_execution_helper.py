@@ -1,5 +1,6 @@
 import os
 import platform
+import re
 import stat
 import threading
 import tempfile
@@ -102,6 +103,52 @@ def find_python_executable(local_configs: LocalSandboxConfig) -> str:
     return python_exec
 
 
+# RR-1: PEP 508 project name (optionally with extras) and a PEP 440-shaped
+# version string. Neither may start with "-".
+_PIP_NAME_RE = re.compile(
+    r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"  # project name
+    r"(?:\[[A-Za-z0-9._-]+(?:,[A-Za-z0-9._-]+)*\])?"  # extras
+    r"(?:(?:===|==|>=|<=|~=|!=|>|<)[A-Za-z0-9*][A-Za-z0-9.*+!_-]*(?:,(?:===|==|>=|<=|~=|!=|>|<)[A-Za-z0-9*][A-Za-z0-9.*+!_-]*)*)?"  # specifiers
+)
+_PIP_VERSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.*+!_-]*")
+# RR-3: pip reads a requirement that ends in an archive extension as a LOCAL
+# FILE in the working directory (pip's is_archive_file), and installs an
+# sdist given that way even under --only-binary=:all:. Same list as pip's
+# ARCHIVE_EXTENSIONS.
+_PIP_ARCHIVE_SUFFIXES = (
+    ".zip", ".whl", ".tar.bz2", ".tbz", ".tar.gz", ".tgz", ".tar",
+    ".tar.xz", ".txz", ".tlz", ".tar.lz", ".tar.lzma",
+)
+# RR-3: whitespace around operators, commas and brackets is normalised away
+# ("pkg >= 1, < 2", "foo[bar, baz]"); whitespace anywhere else stays invalid.
+_PIP_SPACE_RE = re.compile(r"\s*([<>=!~,\[\]])\s*")
+
+
+# RR-4 (Ryan, 2026-11-29 22:21 PT): tool virtual environments are refused in
+# v0.16.41. A tool venv installs pip packages as the server user (root in the
+# single-container image), and the venv's own python then runs that code
+# (e.g. a wheel's .pth file) outside the sandbox — on every tool call. Fail
+# closed at every entry point (tool runs in both sandboxes, the
+# recreate-venv route, the startup autoreload) until package installs run
+# inside the sandbox.
+TOOL_VENV_DISABLED_MESSAGE = (
+    "use_venv is disabled in v0.16.41: tool virtual environments install pip packages as the "
+    "server user, and a package could run code outside the sandbox. Set the sandbox config's "
+    "use_venv to false (and unset the tool_exec_venv_name setting, env TOOL_EXEC_VENV_NAME); "
+    "tools then run on the server's interpreter without per-tool pip requirements."
+)
+
+
+class ToolVenvDisabledError(RuntimeError):
+    """RR-4: raised wherever a tool venv would be created or used."""
+
+
+def refuse_tool_venv(config) -> None:
+    """RR-4: fail closed when a sandbox config asks for a tool venv."""
+    if getattr(config, "use_venv", False):
+        raise ToolVenvDisabledError(TOOL_VENV_DISABLED_MESSAGE)
+
+
 def run_subprocess(command: list, env: Optional[Dict[str, str]] = None, fail_msg: str = "Command failed"):
     """
     Helper to execute a subprocess with logging and error handling.
@@ -163,18 +210,42 @@ def install_pip_requirements_for_sandbox(
     if local_configs.use_venv:
         ensure_pip_is_up_to_date(python_exec, env=env)
 
+    # RR-1 (.41 security re-review): every requirement string is validated
+    # before it reaches pip's argv. An unvalidated name such as
+    # "--no-binary=:all:" or "--index-url=..." was parsed by pip as an
+    # OPTION (re-enabling sdist builds, which run setup code as the server
+    # user, or switching the package index). Refuse with a named error.
+    def _checked(name: str, version: Optional[str]) -> str:
+        if isinstance(name, str):
+            name = _PIP_SPACE_RE.sub(r"\1", name.strip())
+        if not isinstance(name, str) or not _PIP_NAME_RE.fullmatch(name):
+            raise ValueError(f"Refusing pip requirement with an invalid package name: {name!r}")
+        if isinstance(version, str):
+            version = version.strip() or None  # "" means no version (as before)
+        if version is not None and (not isinstance(version, str) or not _PIP_VERSION_RE.fullmatch(version)):
+            raise ValueError(f"Refusing pip requirement {name!r} with an invalid version: {version!r}")
+        requirement = f"{name}=={version}" if version else name
+        # pip strips a trailing extras group before its own archive test
+        # ("evil-1.0.tar.gz[x]" is still the local file evil-1.0.tar.gz)
+        _bare = re.sub(r"\[[^\]]*\]$", "", requirement)
+        if _bare.lower().endswith(_PIP_ARCHIVE_SUFFIXES):
+            raise ValueError(
+                f"Refusing pip requirement {requirement!r}: pip would read it as a local archive file"
+            )
+        return requirement
+
     # Collect all pip requirements
     all_packages = []
 
     # Add sandbox-level pip requirements
     if local_configs.pip_requirements:
-        packages = [f"{req.name}=={req.version}" if req.version else req.name for req in local_configs.pip_requirements]
+        packages = [_checked(req.name, req.version) for req in local_configs.pip_requirements]
         all_packages.extend(packages)
         logger.debug(f"Added sandbox pip requirements: {packages}")
 
     # Add tool-specific pip requirements
     if tool and tool.pip_requirements:
-        tool_packages = [str(req) for req in tool.pip_requirements]
+        tool_packages = [_checked(req.name, req.version) for req in tool.pip_requirements]
         all_packages.extend(tool_packages)
         logger.debug(f"Added tool pip requirements for {tool.name}: {tool_packages}")
 
@@ -190,10 +261,11 @@ def install_pip_requirements_for_sandbox(
     pip_cmd.append("--only-binary=:all:")
     if upgrade:
         pip_cmd.append("--upgrade")
-    pip_cmd += all_packages
-
     if user_install_if_no_venv and not local_configs.use_venv:
         pip_cmd.append("--user")
+    # RR-1: "--" ends option parsing, so nothing after it is read as an option.
+    pip_cmd.append("--")
+    pip_cmd += all_packages
 
     # Enhanced error message for better debugging
     sandbox_packages = [f"{req.name}=={req.version}" if req.version else req.name for req in (local_configs.pip_requirements or [])]

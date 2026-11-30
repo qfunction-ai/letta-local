@@ -14,6 +14,7 @@ from letta.schemas.llm_config import LLMConfig
 from letta.schemas.message import Message as PydanticMessage
 from letta.schemas.openai.chat_completion_response import ChatCompletionResponse
 from letta.settings import model_settings
+from letta.llm_api.r2s1_endpoint_guard import validate_provider_endpoint
 
 logger = get_logger(__name__)
 
@@ -90,6 +91,8 @@ class DeepseekClient(OpenAIClient):
         Performs underlying synchronous request to OpenAI API and returns raw response dict.
         """
         api_key = model_settings.deepseek_api_key or os.environ.get("DEEPSEEK_API_KEY")
+        validate_provider_endpoint(llm_config, "deepseek_client")
+        validate_provider_endpoint(llm_config, "deepseek")
         client = OpenAI(api_key=api_key, base_url=llm_config.model_endpoint)
 
         response: ChatCompletion = client.chat.completions.create(**request_data)
@@ -103,6 +106,7 @@ class DeepseekClient(OpenAIClient):
         request_data = sanitize_unicode_surrogates(request_data)
 
         api_key = model_settings.deepseek_api_key or os.environ.get("DEEPSEEK_API_KEY")
+        validate_provider_endpoint(llm_config, "deepseek")
         client = AsyncOpenAI(api_key=api_key, base_url=llm_config.model_endpoint)
 
         response: ChatCompletion = await client.chat.completions.create(**request_data)
@@ -116,6 +120,7 @@ class DeepseekClient(OpenAIClient):
         request_data = sanitize_unicode_surrogates(request_data)
 
         api_key = model_settings.deepseek_api_key or os.environ.get("DEEPSEEK_API_KEY")
+        validate_provider_endpoint(llm_config, "deepseek")
         client = AsyncOpenAI(api_key=api_key, base_url=llm_config.model_endpoint)
         response_stream: AsyncStream[ChatCompletionChunk] = await client.chat.completions.create(
             **request_data, stream=True, stream_options={"include_usage": True}

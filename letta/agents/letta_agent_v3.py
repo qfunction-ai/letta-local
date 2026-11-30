@@ -21,6 +21,7 @@ from letta.agents.helpers import (
     merge_and_validate_prefilled_args,
 )
 from letta.agents.letta_agent_v2 import LettaAgentV2
+from letta.security.arg_canonicalizer import canonicalize_tool_args
 from letta.constants import DEFAULT_MAX_STEPS, NON_USER_MSG_PREFIX, REQUEST_HEARTBEAT_PARAM
 from letta.errors import (
     ContextWindowExceededError,
@@ -1695,6 +1696,19 @@ class LettaAgentV3(LettaAgentV2):
                     tool_calls = [tool_calls[0]]
 
             # get the new generated `Message` objects from handling the LLM response
+            # F-6: the ids the approval response actually APPROVED. Only
+            # these get the tool-rule exemption in _handle_ai_response;
+            # pending parallel passengers stay subject to the rules.
+            _approved_ids: set[str] = set()
+            if approval_response is not None and approval_response.approvals:
+                from letta.schemas.letta_message import ApprovalReturn
+
+                _req_first_id = approval_request.tool_calls[0].id if approval_request and approval_request.tool_calls else None
+                _approved_ids = {
+                    (_req_first_id if a.tool_call_id.startswith("message-") else a.tool_call_id)
+                    for a in approval_response.approvals
+                    if isinstance(a, ApprovalReturn) and a.approve
+                }
             new_messages, self.should_continue, self.stop_reason = await self._handle_ai_response(
                 tool_calls=tool_calls,
                 valid_tool_names=[tool["name"] for tool in valid_tools],
@@ -1717,6 +1731,7 @@ class LettaAgentV3(LettaAgentV2):
                 tool_returns=tool_returns,
                 finish_reason=llm_adapter.finish_reason,
                 active_llm_config=active_llm_config,
+                approved_tool_call_ids=_approved_ids,
             )
             enforce_budget_override(self)
 
@@ -2003,6 +2018,7 @@ class LettaAgentV3(LettaAgentV2):
         tool_returns: list[ToolReturn] = [],
         finish_reason: str | None = None,
         active_llm_config: object = None,
+        approved_tool_call_ids: set[str] | None = None,
     ) -> tuple[list[Message], bool, LettaStopReason | None]:
         """
         Handle the final AI response once streaming completes, execute / validate tool calls,
@@ -2010,6 +2026,11 @@ class LettaAgentV3(LettaAgentV2):
 
         Unified approach: treats single and multi-tool calls uniformly to reduce code duplication.
         """
+
+        # interim-3: normalize — None means the EMPTY set, never
+        # "exempt everything". A caller that forgets the argument gets the
+        # fail-closed behavior (no call is approved).
+        approved_tool_call_ids = approved_tool_call_ids or set()
 
         # v0.16.37 (A8): per-step blocked-call tracker. Populated by _run_one
         # (canary / policy deny) and the step-2 approval gate (canary-bearing
@@ -2192,11 +2213,32 @@ class LettaAgentV3(LettaAgentV2):
         # Decisions are stashed on the exec specs so _run_one does not
         # re-check (double audit events) — one check per call, ever.
         policy_decisions: Dict[str, Any] = {}
+        # R2A-1 (v0.16.41): canonicalize the arguments ONCE, BEFORE every
+        # consumer — policy, canary, approval, execution. The executor used
+        # to rewrite args after the checks (coerce_dict_args_by_annotations
+        # JSON-decodes every string), so stringified/escaped values bypassed
+        # every argument-level rule. The canonical dict is now the ONLY
+        # form that flows downstream.
+        canonical_args: Dict[str, Dict[str, Any]] = {}
         for tc in tool_calls:
-            _pd_args = _safe_load_tool_call_str(tc.function.arguments, llm_config=active_llm_config)
+            _raw_args = _safe_load_tool_call_str(tc.function.arguments, llm_config=active_llm_config)
+            _tool_schema = None
+            try:
+                _t = next((t for t in self.agent_state.tools if t.name == tc.function.name), None)
+                if _t is not None and _t.json_schema:
+                    _tool_schema = _t.json_schema
+            except Exception:
+                _tool_schema = None
+            canonical_args[tc.id] = canonicalize_tool_args(_raw_args, _tool_schema)
+            # interim-3 (F-6 layer 2): waive_approval applies ONLY to the
+            # approved call ids. A pending parallel passenger never gets its
+            # approval rule waived — nobody approved it. (Previously the
+            # step-wide waiver exempted every call in an approval-response
+            # step, including the passengers.)
+            _tc_waive = bool(is_approval_response) and tc.id in (approved_tool_call_ids or set())
             policy_decisions[tc.id] = await _sec.check_policy(
-                self, tc.function.name, _pd_args, step_id, run_id,
-                waive_approval=bool(is_approval_response),
+                self, tc.function.name, canonical_args[tc.id], step_id, run_id,
+                waive_approval=_tc_waive,
             )
 
         # 2. Check whether tool call requires approval (includes client-side tools)
@@ -2206,9 +2248,11 @@ class LettaAgentV3(LettaAgentV2):
 
             # Canary-bearing calls are NEVER approval candidates (P-13) — they
             # flow to _run_one where the canary branch blocks them.
+            # R2A-1: the canary check consumes the CANONICAL args (a canary
+            # smuggled as a stringified value would otherwise be invisible
+            # to the check while still decoded at execution).
             def _canary_bearing(tc) -> bool:
-                _cb_args = _safe_load_tool_call_str(tc.function.arguments, llm_config=active_llm_config)
-                return self.canary_checker.check(_cb_args)
+                return self.canary_checker.check(canonical_args.get(tc.id, {}))
 
             # Tools requiring approval: requires_approval tools, client-side
             # tools, OR policy require_approval matches
@@ -2350,7 +2394,34 @@ class LettaAgentV3(LettaAgentV2):
             call_id = tc.id or f"call_{uuid.uuid4().hex[:8]}"
             name = tc.function.name
             raw_args_str = tc.function.arguments or ""
-            args = _safe_load_tool_call_str(tc.function.arguments, llm_config=active_llm_config)
+            # R2A-1 (interim-2 R-1): execution consumes the CANONICAL dict
+            # — the exact form the policy checked. A missing entry is a BUG
+            # (a path reached execution without canonicalization): reject
+            # the call with a named error rather than re-parsing the raw
+            # arguments — a raw re-parse is the R2A-1 bypass kept alive as
+            # a fallback. Both entry paths (normal LLM step and
+            # approval-resume) run through _handle_ai_response's
+            # canonicalization loop above, so a miss cannot legitimately
+            # happen.
+            if tc.id not in canonical_args:
+                exec_specs.append(
+                    {
+                        "id": call_id,
+                        "name": name,
+                        "args": {},
+                        "violated": False,
+                        "error": (
+                            f"Internal security error: tool call {name} reached execution without "
+                            "argument canonicalization (R2A-1 invariant violation). The call is rejected."
+                        ),
+                    }
+                )
+                self.logger.error(
+                    f"R2A-1 invariant violation: tool call {name} ({tc.id}) reached the exec-spec "
+                    "builder without a canonical_args entry — rejected."
+                )
+                continue
+            args = dict(canonical_args[tc.id])
             args.pop(REQUEST_HEARTBEAT_PARAM, None)
             args.pop(INNER_THOUGHTS_KWARG, None)
 
@@ -2363,8 +2434,38 @@ class LettaAgentV3(LettaAgentV2):
                 exec_specs.append(retry_spec)
                 continue
 
-            # Validate against allowed tools
-            tool_rule_violated = name not in valid_tool_names and not is_approval_response
+            # interim-3 (F-6, all layers): on an approval-response step,
+            # ONLY the approved call ids execute. Pending parallel calls
+            # (_maybe_get_pending_tool_call_message) ride along unapproved —
+            # previously they inherited the step-wide approval exemptions
+            # (tool rules, policy waive, the step-2 gate). Any non-approved
+            # call is rejected with a named error the model can retry
+            # normally. None approved_tool_call_ids exempts NOTHING.
+            if is_approval_response and call_id not in (approved_tool_call_ids or set()):
+                exec_specs.append(
+                    {
+                        "id": call_id,
+                        "name": name,
+                        "args": {},
+                        "violated": False,
+                        "error": (
+                            f"Tool call {name} was not part of the approved set and cannot execute in "
+                            "this approval step. Resubmit it as a normal tool call."
+                        ),
+                    }
+                )
+                self.logger.warning(
+                    f"F-6: rejecting unapproved passenger tool call {name} ({call_id}) "
+                    "on an approval-response step"
+                )
+                continue
+            # Approved calls are exempt from the tool-rule check (the human
+            # approved exactly this call; the rules gate re-entry, not the
+            # approved execution).
+            if is_approval_response:
+                tool_rule_violated = False
+            else:
+                tool_rule_violated = name not in valid_tool_names
 
             # Handle prefilled args if present
             if not tool_rule_violated:
@@ -2425,9 +2526,11 @@ class LettaAgentV3(LettaAgentV2):
             if policy_decision is None:
                 # Defensive fallback for specs built outside the normal loop
                 # (e.g. retry specs): check now.
+                # interim-3 (F-6 layer 2): same scoping as the main loop —
+                # waive only if this SPEC's call id is approved.
                 policy_decision = await _sec.check_policy(
                     self, spec["name"], spec.get("args"), step_id, run_id,
-                    waive_approval=bool(is_approval_response),
+                    waive_approval=bool(is_approval_response) and spec.get("id") in (approved_tool_call_ids or set()),
                 )
 
             # Security: canary check on tool arguments — FIRST, before any

@@ -20,7 +20,12 @@ from letta.schemas.sandbox_config import (
 )
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
 from letta.server.server import SyncServer
-from letta.services.helpers.tool_execution_helper import build_pip_subprocess_env, create_venv_for_local_sandbox, install_pip_requirements_for_sandbox
+from letta.services.helpers.tool_execution_helper import (  # noqa: F401 — kept for the route body below
+    TOOL_VENV_DISABLED_MESSAGE,
+    build_pip_subprocess_env,
+    create_venv_for_local_sandbox,
+    install_pip_requirements_for_sandbox,
+)
 from letta.validators import SandboxConfigId
 
 router = APIRouter(prefix="/sandbox-config", tags=["sandbox-config"])
@@ -127,7 +132,11 @@ async def force_recreate_local_sandbox_venv(
     """
     Forcefully recreate the virtual environment for the local sandbox.
     Deletes and recreates the venv, then reinstalls required dependencies.
+
+    RR-4: refused in v0.16.41 — tool virtual environments (and installing a
+    sandbox config's pip requirements as the server user) are disabled.
     """
+    raise HTTPException(status_code=400, detail=TOOL_VENV_DISABLED_MESSAGE)
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
 
     # Retrieve the local sandbox config

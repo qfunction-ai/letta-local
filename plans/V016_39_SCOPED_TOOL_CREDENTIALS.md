@@ -44,8 +44,12 @@ password does not. This design must state plainly:
 
 - B-5 protects SCOPED tool credentials' scope and injection; it does not make
   the LOCAL executor safe to run untrusted tool code.
-- Recommendation shipped with v0.16.40 (U-9): secure mode logs a startup
-  WARNING when the selected tool executor is LOCAL.
+- Recommendation shipped with v0.16.40 (U-9), superseded in v0.16.41
+  (S-3): the LOCAL executor is now FAIL-CLOSED — refused entirely unless
+  the operator sets `LETTA_ALLOW_UNSANDBOXED=true` in the server
+  environment (loud warning when set). The earlier "startup WARNING"
+  claim in this section was inaccurate (the warning did not exist);
+  S-3 replaces it with an actual enforcement point.
 - Operators running untrusted tools should use Landlock-capable hosts
   (Docker Desktop with kernel Landlock support) or E2B/Modal.
 

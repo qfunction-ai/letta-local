@@ -565,24 +565,50 @@ class LettaFileToolExecutor(ToolExecutor):
         """
         from letta.functions.function_sets.file_persistence import _agent_file_dir
 
-        base_dir = _agent_file_dir(agent_state)
+        try:
+            base_dir = _agent_file_dir(agent_state, create=False)
+        except FileNotFoundError:
+            return None
         file_path = os.path.join(base_dir, file_name)
 
-        # Prevent path traversal
-        if not os.path.realpath(file_path).startswith(os.path.realpath(base_dir)):
+        # R-2: exact containment (the classic prefix bug — agent-X must not
+        # match agent-XLonger) + symlinks refused at the leaf.
+        base_real = os.path.realpath(base_dir)
+        file_real = os.path.realpath(file_path)
+        if file_real != base_real and not file_real.startswith(base_real + os.sep):
             return None
+        try:
+            _lst = os.lstat(file_path)
+        except OSError:
+            return None
+        import stat as _stat
 
-        if not os.path.isfile(file_path):
+        if not _stat.S_ISREG(_lst.st_mode):
             return None
 
         try:
-            with open(file_path, "r", encoding="utf-8", errors="replace") as f:
-                lines = f.readlines()
+            # I71-3/I78-1: fstat the OPENED fd — S_ISREG plus the
+            # st_dev/st_ino identity match against the pre-open lstat.
+            # I78-1: read ONCE from this verified fd — no second open.
+            with open(file_path, "rb") as f:
+                _fst = os.fstat(f.fileno())
+                if not _stat.S_ISREG(_fst.st_mode):
+                    return None
+                if (_fst.st_dev, _fst.st_ino) != (_lst.st_dev, _lst.st_ino):
+                    return None
+                _raw = f.read()
         except OSError:
             return None
 
-        # Strip trailing newlines (matching LineChunker behavior)
-        lines = [line.rstrip("\n") for line in lines]
+        # I78-1: decode from the verified bytes (no second open).
+        # I79-1: io.StringIO(..., newline=None) reproduces text-mode
+        # readlines() exactly (universal newlines: \r\n and \r become
+        # \n; no \x0c/\x1c-\x1e/\u2028 splits) — keeping line numbers
+        # identical to LineChunker. The rstrip("\n") matches the old
+        # text-mode readlines() + the caller's strip, so no blank lines.
+        import io as _io
+
+        lines = [ln.rstrip("\n") for ln in _io.StringIO(_raw.decode("utf-8", errors="replace"), newline=None).readlines()]
 
         total_lines = len(lines)
         line_offset = 0
@@ -632,7 +658,10 @@ class LettaFileToolExecutor(ToolExecutor):
         """
         from letta.functions.function_sets.file_persistence import _agent_file_dir
 
-        base_dir = _agent_file_dir(agent_state)
+        try:
+            base_dir = _agent_file_dir(agent_state, create=False)
+        except FileNotFoundError:
+            return "No matches found."
         if offset is None:
             offset = 0
 
@@ -659,7 +688,23 @@ class LettaFileToolExecutor(ToolExecutor):
 
                 # Skip binary files (detect via null bytes in first 8KB)
                 try:
+                    # R-2: skip symlinks/non-regular files BEFORE opening
+                    # as root — a planted link (x -> /etc/shadow) would be
+                    # read and its lines returned to the model.
+                    _lst = os.lstat(fpath)
+                    import stat as _stat
+
+                    if not _stat.S_ISREG(_lst.st_mode):
+                        continue
                     with open(fpath, "rb") as f:
+                        # I71-3: fstat the OPENED fd — S_ISREG plus the
+                        # st_dev/st_ino identity match against the
+                        # pre-open lstat. A swapped-in symlink is refused.
+                        _fst = os.fstat(f.fileno())
+                        if not _stat.S_ISREG(_fst.st_mode):
+                            continue
+                        if (_fst.st_dev, _fst.st_ino) != (_lst.st_dev, _lst.st_ino):
+                            continue
                         chunk = f.read(8192)
                     if b"\x00" in chunk:
                         continue
@@ -667,9 +712,20 @@ class LettaFileToolExecutor(ToolExecutor):
                     continue
 
                 # Read file and search
+                # I78-1: read ONCE from the verified fd — no second open
+                # (a swap between the identity-checked open and a second
+                # open would return the outside file's lines).
+                # I79-1: StringIO(newline=None) + readlines() matches
+                # text-mode (CRLF normalized, no \u2028 splits).
                 try:
-                    with open(fpath, "r", encoding="utf-8", errors="replace") as f:
-                        lines = f.readlines()
+                    with open(fpath, "rb") as f:
+                        _fst2 = os.fstat(f.fileno())
+                        if (_fst2.st_dev, _fst2.st_ino) != (_lst.st_dev, _lst.st_ino):
+                            continue
+                        _raw = f.read()
+                    import io as _io
+
+                    lines = _io.StringIO(_raw.decode("utf-8", errors="replace"), newline=None).readlines()
                 except OSError:
                     continue
 

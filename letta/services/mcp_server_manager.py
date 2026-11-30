@@ -53,6 +53,51 @@ from letta.utils import enforce_types, printd, safe_create_task
 logger = get_logger(__name__)
 
 
+
+
+def r2s2_clear_credentials_on_identity_change(
+    mcp_server,
+    update_data: dict,
+    logger,
+    mcp_server_id: str,
+) -> None:
+    """R2S-2/I37-1 shared helper: clear stored credentials when the server's
+    identity changes (server_url or server_type) and no new credentials
+    arrive in the same request. New credentials in the same request are
+    kept (explicit re-entry). Mutates mcp_server attrs and update_data."""
+    identity_changed = False
+    if "server_url" in update_data and update_data["server_url"] not in (None, ""):
+        if update_data["server_url"] != getattr(mcp_server, "server_url", None):
+            identity_changed = True
+    if "server_type" in update_data and update_data["server_type"] is not None:
+        if str(update_data["server_type"]) != str(getattr(mcp_server, "server_type", None)):
+            identity_changed = True
+
+    if not identity_changed:
+        return
+
+    if update_data.get("token") is None and (getattr(mcp_server, "token_enc", None) or getattr(mcp_server, "token", None)):
+        logger.info(
+            f"MCP server {mcp_server_id}: identity changed (url/type) and no new token "
+            "provided — clearing stored token (R2S-2/I37-1)."
+        )
+        mcp_server.token_enc = None
+        mcp_server.token = None
+        update_data.pop("token", None)
+        update_data.pop("token_enc", None)
+    if update_data.get("custom_headers") is None and (
+        getattr(mcp_server, "custom_headers_enc", None) or getattr(mcp_server, "custom_headers", None)
+    ):
+        logger.info(
+            f"MCP server {mcp_server_id}: identity changed (url/type) and no new custom_headers "
+            "provided — clearing stored headers (R2S-2/I37-1)."
+        )
+        mcp_server.custom_headers_enc = None
+        mcp_server.custom_headers = None
+        update_data.pop("custom_headers", None)
+        update_data.pop("custom_headers_enc", None)
+
+
 class MCPServerManager:
     """Manager class to handle business logic related to MCP."""
 
@@ -695,6 +740,12 @@ class MCPServerManager:
                                 MCPServerModel.organization_id == actor.organization_id,
                             )
                         )
+
+            # R2S-2/I37-1: identity change (url/type) clears stored
+            # credentials unless new ones arrive in the same request.
+            r2s2_clear_credentials_on_identity_change(
+                mcp_server, update_data, logger, mcp_server_id
+            )
 
             # Handle encryption for token if provided
             # Only re-encrypt if the value has actually changed

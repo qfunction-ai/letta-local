@@ -341,6 +341,39 @@ class AgentManager:
         if not agent_create.llm_config:
             raise ValueError("llm_config is required")
 
+        # R2S-1 (F-4/I38-3): create with a full config — the routing fields
+        # (model_endpoint/provider) are rebuilt server-side from the handle.
+        # NO handle = refuse (fail-closed, same rule as import): a client-
+        # specified model_endpoint never receives a server-held key.
+        from letta.services.provider_manager import ProviderManager
+
+        # R2S-1 (F-4/I38-3 + Interim-44's resolution option): when no
+        # handle is given, RESOLVE it from model + provider via the provider
+        # manager (the list-registered models), then rebuild. This keeps
+        # legitimate local-model clients (ollama/vLLM/LM Studio) working
+        # while never letting a client-specified model_endpoint receive a
+        # server-held key.
+        if not agent_create.llm_config.handle:
+            from letta.services.provider_manager import ProviderManager as _PM
+
+            try:
+                agent_create.llm_config.handle = await _PM().resolve_handle_llm(
+                    agent_create.llm_config, actor
+                )
+            except NoResultFound as exc:
+                raise LettaInvalidArgumentError(
+                    f"llm_config.handle is required (R2S-1/I49-1: {exc})"
+                ) from None
+        try:
+            agent_create.llm_config = await ProviderManager().validate_llm_config_routing(
+                agent_create.llm_config, actor
+            )
+        except NoResultFound:
+            raise LettaInvalidArgumentError(
+                f"Unknown model handle '{agent_create.llm_config.handle}' (R2S-1: "
+                "the server cannot rebuild a trusted endpoint for it)."
+            ) from None
+
         # Minimum context window validation — Letta's system prompt requires
         # at least 4K tokens to function. Models below this threshold will
         # break in the agent loop.
@@ -804,6 +837,31 @@ class AgentManager:
                     agent_update.reasoning,
                     agent.agent_type,
                 )
+
+            # R2S-1 (F-4/I38-3): PATCH with a full config — rebuilt
+            # server-side from the handle. NO handle on an explicitly
+            # provided config = refuse (fail-closed). NoResultFound → named
+            # 4xx (LettaInvalidArgumentError), not a 500.
+            if agent_update.llm_config is not None:
+                from letta.services.provider_manager import ProviderManager as _PM
+
+                if not agent_update.llm_config.handle:
+                    try:
+                        agent_update.llm_config.handle = await _PM().resolve_handle_llm(
+                            agent_update.llm_config, actor
+                        )
+                    except NoResultFound as exc:
+                        raise LettaInvalidArgumentError(
+                            f"llm_config.handle is required (R2S-1/I49-2: {exc})"
+                        ) from None
+                try:
+                    agent_update.llm_config = await _PM().validate_llm_config_routing(
+                        agent_update.llm_config, actor
+                    )
+                except NoResultFound:
+                    raise LettaInvalidArgumentError(
+                        f"Unknown model handle '{agent_update.llm_config.handle}' (R2S-1)."
+                    ) from None
 
             # Set new default compaction model if needed
             # But respect explicit compaction model updates
@@ -1287,7 +1345,44 @@ class AgentManager:
                 agent_encrypted = await agent.to_pydantic_async(include_relationships=include_relationships, include=include, decrypt=False)
 
             # Decrypt secrets outside session
-            return (await decrypt_agent_secrets([agent_encrypted]))[0]
+            agent_state = (await decrypt_agent_secrets([agent_encrypted]))[0]
+
+            # I39-2 item 1 (reworked per I55-3): re-validate the STORED
+            # llm_config against the provider row on every load — FAIL
+            # CLOSED. A stored attacker model_endpoint must never be
+            # served, and a config with no handle is resolved (the pre-.41
+            # case) or refused.
+            # I57-2/I62-4: management routes (PATCH/DELETE) load the ORM
+            # row directly and never hit this loader, so an agent whose
+            # stored config fails can still be repaired (PATCH to a valid
+            # handle) or deleted. This validation runs on the RUN path.
+            if agent_state.llm_config:
+                from letta.services.provider_manager import ProviderManager
+
+                _pm = ProviderManager()
+                if not agent_state.llm_config.handle:
+                    try:
+                        agent_state.llm_config.handle = await _pm.resolve_handle_llm(
+                            agent_state.llm_config, actor
+                        )
+                    except NoResultFound as exc:
+                        raise LettaInvalidArgumentError(
+                            f"Agent {agent_id}: stored llm_config has no handle and "
+                            f"cannot be resolved (R2S-1/I55-3: {exc})"
+                        ) from None
+                try:
+                    agent_state.llm_config = await _pm.validate_llm_config_routing(
+                        agent_state.llm_config, actor
+                    )
+                except Exception as exc:
+                    # I55-3 item 1: FAIL CLOSED — never serve a stored
+                    # attacker endpoint
+                    raise LettaInvalidArgumentError(
+                        f"Agent {agent_id}: stored llm_config failed re-validation "
+                        f"against the provider row (R2S-1/I55-3 fail-closed): {exc}"
+                    ) from None
+
+            return agent_state
         except NoResultFound:
             # Re-raise NoResultFound without logging to preserve 404 handling
             raise

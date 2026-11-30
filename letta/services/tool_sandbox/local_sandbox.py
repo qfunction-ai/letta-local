@@ -20,6 +20,7 @@ from letta.services.helpers.tool_execution_helper import (
     create_venv_for_local_sandbox,
     find_python_executable,
     install_pip_requirements_for_sandbox,
+    refuse_tool_venv,
 )
 from letta.services.helpers.tool_parser_helper import parse_stdout_best_effort
 from letta.services.tool_sandbox.base import AsyncToolSandboxBase
@@ -69,6 +70,26 @@ class AsyncToolSandboxLocal(AsyncToolSandboxBase):
         Run the tool in a local sandbox environment asynchronously.
         Uses a subprocess for multi-core parallelism.
         """
+        # S-3 (fail closed): the LOCAL sandbox runs tool code with NO
+        # Landlock/seccomp isolation. Refuse unless the operator explicitly
+        # opted in via LETTA_ALLOW_UNSANDBOXED=true in the SERVER environment
+        # (checked here, not in the tool's env — the tool code could set it).
+        import os as _os
+
+        if _os.environ.get("LETTA_ALLOW_UNSANDBOXED", "").lower() not in ("1", "true", "yes"):
+            raise RuntimeError(
+                "SandboxType.LOCAL refused (S-3 fail-closed): the local sandbox "
+                "runs tool code WITHOUT Landlock/seccomp isolation. Set "
+                "LETTA_ALLOW_UNSANDBOXED=true in the SERVER environment to "
+                "explicitly opt in, or use the Landlock sandbox (the default)."
+            )
+        import warnings as _warnings
+
+        _warnings.warn(
+            "LETTA_ALLOW_UNSANDBOXED=true is set: tools are running WITHOUT "
+            "sandbox isolation (S-3 opt-in). This is loud by design.",
+            stacklevel=1,
+        )
         if self.provided_sandbox_config:
             sbx_config = self.provided_sandbox_config
         else:
@@ -76,6 +97,8 @@ class AsyncToolSandboxLocal(AsyncToolSandboxBase):
                 sandbox_type=SandboxType.LOCAL, actor=self.user
             )
         local_configs = sbx_config.get_local_config()
+        # RR-4: tool venvs are refused in .41
+        refuse_tool_venv(local_configs)
         use_venv = local_configs.use_venv
 
         # Prepare environment variables using standardized gathering logic

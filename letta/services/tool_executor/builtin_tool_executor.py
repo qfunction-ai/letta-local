@@ -15,6 +15,55 @@ from letta.settings import tool_settings
 logger = get_logger(__name__)
 
 
+def _make_pinned_adapter(pinned_ip, orig_host, scheme, http_adapter_cls):
+    """I66-3/I67-2: module-level factory for the per-request pinning adapter.
+
+    The HTTPS pool dials pinned_ip (via _dns_host) but keeps orig_host for
+    SNI + certificate hostname checking (server_hostname). The HTTP pool
+    dials pinned_ip too. Per-request — no global state."""
+    from requests.adapters import HTTPAdapter
+    from urllib3.connection import HTTPSConnection, HTTPConnection
+
+    class _HTTPSConn(HTTPSConnection):
+        _pinned_ip_addr = pinned_ip
+        _orig_hostname = orig_host
+
+        def _new_conn(self2):
+            # I72-1 fix: server_hostname must be set ON THE CONNECTION
+            # before _new_conn runs — urllib3's connect() reads it for
+            # SNI and certificate verification. The broken form set it
+            # on the returned socket, where no such attribute exists, so
+            # the IP was used for SNI/cert (the reviewer's reproduction).
+            self2._dns_host = self2._pinned_ip_addr
+            self2.server_hostname = self2._orig_hostname
+            return HTTPSConnection._new_conn(self2)
+
+    class _HTTPConn(HTTPConnection):
+        _pinned_ip_addr = pinned_ip
+
+        def _new_conn(self2):
+            self2._dns_host = self2._pinned_ip_addr
+            return HTTPConnection._new_conn(self2)
+
+    cls = _HTTPSConn if scheme == "https" else _HTTPConn
+
+    class _PinnedAdapter(http_adapter_cls):
+        # I58-2: the REAL signatures — requests 2.32 calls
+        # get_connection_with_tls_context(request, verify, proxies, cert).
+        def get_connection_with_tls_context(self, request, verify, proxies=None, cert=None):
+            pool = super().get_connection_with_tls_context(request, verify, proxies=proxies, cert=cert)
+            pool.ConnectionCls = cls
+            return pool
+
+        # I59-1: HTTPAdapter.get_connection takes only (url, proxies).
+        def get_connection(self, url, proxies=None):
+            pool = super().get_connection(url, proxies=proxies)
+            pool.ConnectionCls = cls
+            return pool
+
+    return _PinnedAdapter()
+
+
 class LettaBuiltinToolExecutor(ToolExecutor):
     """Executor for built in Letta tools."""
 
@@ -313,11 +362,13 @@ class LettaBuiltinToolExecutor(ToolExecutor):
         """
         Fetch a webpage and convert it to markdown/text format using Exa API (if available) or trafilatura/readability.
 
-        Args:
-            url: The URL of the webpage to fetch and convert
-
-        Returns:
-            String containing the webpage content in markdown/text format
+        S-4 (I54-1/I54-2 rewrite): the SSRF guard applies to LOCAL fetches
+        only — Exa fetches from Exa's servers, not ours. Local fetches are
+        pinned PER SESSION (a per-call adapter whose HTTPSConnection dials
+        the pinned IP; SNI + cert checking keep the hostname — no global
+        create_connection patching, no cross-request leakage). Redirects
+        are re-validated + re-pinned per hop; the body is streamed with a
+        hard 5MB cap. Every blocking call runs in asyncio.to_thread.
         """
         import asyncio
         from urllib.parse import urlparse
@@ -335,65 +386,102 @@ class LettaBuiltinToolExecutor(ToolExecutor):
                 f"Local file paths (file://) and other protocols cannot be fetched."
             )
 
-        # Try exa first
+        # ---- Exa first (fetches from Exa's servers; no SSRF guard) ----
+        # I55-2 item 2: the ORIGINAL call shape restored —
+        # get_contents([url], text=True) and the json.dumps return with
+        # title/url/text that agents received before .41.
         try:
             from exa_py import Exa
 
             agent_state_tool_env_vars = agent_state.get_agent_env_vars_as_dict()
             exa_api_key = agent_state_tool_env_vars.get("EXA_API_KEY") or tool_settings.exa_api_key
             if exa_api_key:
-                logger.info(f"[DEBUG] Starting Exa fetch content for url: '{url}'")
                 exa = Exa(api_key=exa_api_key)
-
-                results = await asyncio.to_thread(
-                    lambda: exa.get_contents(
-                        [url],
-                        text=True,
-                    ).results
-                )
-
-                if len(results) > 0:
-                    result = results[0]
-                    return json.dumps(
-                        {
-                            "title": result.title,
-                            "published_date": result.published_date,
-                            "author": result.author,
-                            "text": result.text,
-                        }
-                    )
-                else:
-                    logger.info(f"[DEBUG] Exa did not return content for '{url}', falling back to local fetch.")
-            else:
-                logger.info("[DEBUG] No Exa key available, falling back to local fetch.")
-        except ImportError:
-            logger.info("[DEBUG] Exa pip package unavailable, falling back to local fetch.")
-            pass
-
-        try:
-            # single thread pool call for the entire trafilatura pipeline
-            def trafilatura_pipeline():
-                downloaded = fetch_url(url)  # fetch_url doesn't accept timeout parameter
-                if downloaded:
-                    md = extract(downloaded, output_format="markdown")
-                    return md
-
-            md = await asyncio.to_thread(trafilatura_pipeline)
-            if md:
-                return md
-
-            # single thread pool call for the entire fallback pipeline
-            def readability_pipeline():
-                response = requests.get(url, timeout=30, headers={"User-Agent": "Mozilla/5.0 (compatible; LettaBot/1.0)"})
-                response.raise_for_status()
-
-                doc = Document(response.text)
-                clean_html = doc.summary(html_partial=True)
-                return html2text.html2text(clean_html)
-
-            return await asyncio.to_thread(readability_pipeline)
-
-        except requests.exceptions.RequestException as e:
-            raise Exception(f"Error fetching webpage: {str(e)}")
+                results = await asyncio.to_thread(exa.get_contents, [url], text=True)
+                if results and len(results.results) > 0:
+                    result = results.results[0]
+                    payload = {"title": getattr(result, "title", None), "url": getattr(result, "url", url), "text": result.text}
+                    return json.dumps(payload, indent=2, ensure_ascii=False)
+                logger.info("[DEBUG] Exa fetch returned no results; falling back to local fetch")
         except Exception as e:
-            raise Exception(f"Unexpected error: {str(e)}")
+            logger.info(f"Exa fetch failed for url '{url}': {str(e)}; falling back to local fetch")
+
+        # ---- Local fetch path (SSRF-guarded, pinned, to_thread) ----
+        from letta.helpers.url_validation import validate_mcp_server_url
+
+        validate_mcp_server_url(url)
+
+        import ipaddress
+        import socket
+
+        def _resolve_pinned(target_url):
+            p = urlparse(target_url)
+            host = p.hostname
+            port = p.port or (443 if p.scheme == "https" else 80)
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            ips = {ai[4][0] for ai in infos}
+            public = sorted(ipaddress.ip_address(ip) for ip in ips if ipaddress.ip_address(ip).is_global)
+            if not public:
+                raise ValueError(f"URL resolves to no public IP: {host}")
+            return str(public[0])
+
+        _MAX_BODY = 5 * 1024 * 1024
+        _MAX_HOPS = 5
+
+        async def _guarded_fetch(target_url):
+            def _blocking():
+                session = requests.Session()
+                current = target_url
+                for _hop in range(_MAX_HOPS + 1):
+                    validate_mcp_server_url(current)
+                    pinned_ip = _resolve_pinned(current)
+                    current_parsed = urlparse(current)
+
+                    # I66-3: the adapter comes from the module-level factory
+                    # (testable — reverting I59-1's signature fails the test)
+                    from requests.adapters import HTTPAdapter
+
+                    session.mount("https://", _make_pinned_adapter(pinned_ip, current_parsed.hostname, "https", HTTPAdapter))
+                    session.mount("http://", _make_pinned_adapter(pinned_ip, current_parsed.hostname, "http", HTTPAdapter))
+
+                    resp = session.get(
+                        current,
+                        timeout=30,
+                        headers={"User-Agent": "Mozilla/5.0 (compatible; LettaBot/1.0)"},
+                        allow_redirects=False,
+                        stream=True,
+                        verify=True,
+                    )
+                    if resp.is_redirect:
+                        from urllib.parse import urljoin
+
+                        current = urljoin(current, resp.headers.get("Location", ""))
+                        np_ = urlparse(current)
+                        if np_.scheme not in ("http", "https"):
+                            raise ValueError(f"Redirect to non-http(s) scheme: {np_.scheme}")
+                        continue
+                    chunks = []
+                    total = 0
+                    for chunk in resp.iter_content(chunk_size=64 * 1024):
+                        total += len(chunk)
+                        if total > _MAX_BODY:
+                            raise ValueError(f"Response body exceeds the {_MAX_BODY} byte cap (S-4)")
+                        chunks.append(chunk)
+                    return resp, b"".join(chunks)
+                raise ValueError("Too many redirects (S-4 cap: 5)")
+
+            return await asyncio.to_thread(_blocking)
+
+        response, body_bytes = await _guarded_fetch(url)
+        response.raise_for_status()
+        html_content = body_bytes.decode(response.encoding or "utf-8", errors="replace")
+
+        # I55-2 item 1: trafilatura FIRST (on the guarded body — never
+        # trafilatura's own fetch_url, which bypasses the guard), then
+        # readability fallback.
+        md = extract(html_content, output_format="markdown")
+        if md:
+            return md
+        doc = Document(html_content)
+        clean_html = doc.summary(html_partial=True)
+        return html2text.html2text(clean_html)

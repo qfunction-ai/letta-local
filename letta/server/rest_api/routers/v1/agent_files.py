@@ -5,6 +5,9 @@ The files live in per-agent directories on the server filesystem.
 """
 
 import mimetypes
+import os
+import stat
+from pathlib import Path
 from datetime import datetime, timezone
 from typing import List, Optional
 
@@ -57,7 +60,11 @@ async def list_agent_files(
     except Exception:
         raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
 
-    base_dir = _agent_file_dir(_AgentStateRef(agent_id))
+    # R-4: the read route must never CREATE the per-agent dir
+    try:
+        base_dir = _agent_file_dir(_AgentStateRef(agent_id), create=False)
+    except FileNotFoundError:
+        return AgentFileListResponse(agent_id=agent_id, files=[], total_size=0)
 
     if prefix:
         try:
@@ -73,10 +80,19 @@ async def list_agent_files(
     files = []
     total_size = 0
     for f in sorted(search_dir.rglob("*")):
-        if not f.is_file():
+        # R-3: lstat + S_ISREG — report the LINK's metadata, never the
+        # target's (a symlink to /etc/shadow would otherwise leak size/
+        # mtime of the target into the listing).
+        import stat as _stat
+
+        try:
+            _lst = f.lstat()
+        except OSError:
+            continue
+        if not _stat.S_ISREG(_lst.st_mode):
             continue
         rel = str(f.relative_to(base_dir))
-        stat = f.stat()
+        stat = _lst
 
         files.append(
             AgentFileInfo(
@@ -88,6 +104,18 @@ async def list_agent_files(
         total_size += stat.st_size
 
     return AgentFileListResponse(agent_id=agent_id, files=files, total_size=total_size)
+
+
+def _content_disposition(name: str) -> str:
+    """R-2b: the header FileResponse used to build (starlette's rule): a name
+    that needs quoting (non-ASCII, quotes, CR/LF, ...) goes out percent-encoded
+    as filename*=utf-8'' so it can never break or inject into the header."""
+    from urllib.parse import quote
+
+    quoted = quote(name)
+    if quoted != name:
+        return f"attachment; filename*=utf-8''{quoted}"
+    return f'attachment; filename="{name}"'
 
 
 @router.get(
@@ -107,23 +135,76 @@ async def get_agent_file(
     except Exception:
         raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
 
-    base_dir = _agent_file_dir(_AgentStateRef(agent_id))
+    try:
+        base_dir = _agent_file_dir(_AgentStateRef(agent_id), create=False)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail=f"Agent {agent_id} has no files directory")
 
     try:
         file_path = _validate_path(base_dir, path)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    if not file_path.exists() or not file_path.is_file():
+    # R-2b: identity from the VALIDATED path, taken BEFORE opening (a
+    # symlink fails S_ISREG here).
+    try:
+        pre_lstat = os.lstat(file_path)
+    except OSError:
+        raise HTTPException(status_code=404, detail=f"File not found: {path}")
+    if not stat.S_ISREG(pre_lstat.st_mode):
         raise HTTPException(status_code=404, detail=f"File not found: {path}")
 
-    # Determine content type from extension
-    content_type, _ = mimetypes.guess_type(str(file_path))
-    if content_type is None:
-        content_type = "application/octet-stream"
+    fd = None
+    try:
+        # O_NOFOLLOW refuses the open if the leaf was swapped to a symlink
+        fd = os.open(file_path, os.O_RDONLY | os.O_NOFOLLOW)
+        st = os.fstat(fd)
+        if st.st_dev != pre_lstat.st_dev or st.st_ino != pre_lstat.st_ino:
+            raise OSError("identity mismatch after open")
+        # O_NOFOLLOW only protects the last component: check what was
+        # ACTUALLY opened is still inside base_dir (Linux only).
+        # Fail closed: where /proc/self/fd exists, a readlink failure refuses
+        # (the OSError reaches the 404 below); only macOS dev skips this.
+        # The link target is the kernel's path for the open file; it is not
+        # resolve()d again, which would re-walk the current (swappable) tree.
+        if os.path.isdir("/proc/self/fd"):
+            real_p = Path(os.path.normpath(os.readlink(f"/proc/self/fd/{fd}")))
+            base_p = Path(base_dir).resolve()
+            if real_p != base_p and base_p not in real_p.parents:
+                raise OSError("opened file escaped the agent dir")
+        content_type, _ = mimetypes.guess_type(str(file_path))
+        if content_type is None:
+            content_type = "application/octet-stream"
+        name = Path(file_path).name
 
-    return FileResponse(
-        path=str(file_path),
-        media_type=content_type,
-        filename=file_path.name,
-    )
+        # Interim-129 fd-close addendum: a generator that never starts (the
+        # client leaves before the body) never runs its finally, so the
+        # background close covers that case. Closing twice is harmless.
+        f = os.fdopen(fd, "rb")
+
+        def _chunks():
+            try:
+                while True:
+                    chunk = f.read(65536)
+                    if not chunk:
+                        break
+                    yield chunk
+            finally:
+                f.close()
+
+        from fastapi.responses import StreamingResponse
+        from starlette.background import BackgroundTask
+
+        return StreamingResponse(
+            _chunks(),
+            media_type=content_type,
+            headers={"Content-Disposition": _content_disposition(name)},
+            background=BackgroundTask(f.close),
+        )
+    except OSError as e:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        raise HTTPException(status_code=404, detail=f"File not found: {path}") from e

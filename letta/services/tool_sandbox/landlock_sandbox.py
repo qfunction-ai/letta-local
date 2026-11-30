@@ -33,6 +33,7 @@ from letta.services.helpers.tool_execution_helper import (
     create_venv_for_local_sandbox,
     find_python_executable,
     install_pip_requirements_for_sandbox,
+    refuse_tool_venv,
 )
 from letta.services.helpers.tool_parser_helper import parse_stdout_best_effort
 from letta.services.tool_sandbox.base import AsyncToolSandboxBase
@@ -76,6 +77,9 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
     exec'ing the tool script. The wrapper is launched as a separate process
     to avoid fork-in-thread issues.
     """
+
+    # W-1b: process-lifetime cache for the G-4 traversal probe (PASS only).
+    _traversal_probe_passed: bool = False
 
     def __init__(
         self,
@@ -121,6 +125,8 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                 sandbox_type=SandboxType.LANDLOCK, actor=self.user
             )
         landlock_config = sbx_config.get_landlock_config()
+        # RR-4: tool venvs are refused in .41 (before any env, venv or file work)
+        refuse_tool_venv(landlock_config)
 
         # Prepare environment variables
         env = await self._gather_env_vars(agent_state, additional_env_vars, sbx_config.id, is_local=True)
@@ -151,17 +157,88 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
         code = await self.generate_execution_script(agent_state=agent_state, wrap_print_with_markers=True)
 
         exec_dir = await asyncio.to_thread(tempfile.mkdtemp, dir=sandbox_dir, prefix="exec-")
+        # v0.16.41 (interim-4 G-4, interim-5 note): the sandbox uid must be
+        # able to REACH the exec dir (every parent traversable by uid 1000).
+        # On a pre-.41 /root/.letta volume, /root is mode 700 — the
+        # subprocess would die opaquely at exec. Fail HERE with the named
+        # error instead. Cached per process: /root's mode doesn't change
+        # while the server runs, and the probe spawns setpriv+cat — once
+        # is enough (one process spawn per SERVER lifetime, not per call).
+        # v0.16.41 (I25-3 root cause): the chown MUST precede the traversal
+        # probe (the probe setpriv's to the sandbox uid).
+        # v0.16.41 (I33-4): the ORDER is write-script -> fchown script (via
+        # its own fd, while exec_dir is still root 0700) -> fchown exec_dir
+        # -> probe. There is NO window where exec_dir is letta-owned while
+        # root writes into it by path, and the script is never reopened by
+        # path (O_NOFOLLOW on the mkstemp fd makes the fchown structural).
+        import pwd as _pwd
+
+        try:
+            _pw = _pwd.getpwnam("letta")
+        except KeyError as exc:
+            raise RuntimeError(
+                "Sandbox uid unavailable: the 'letta' user does not exist. "
+                "Sandboxed tool execution requires the separate sandbox uid "
+                "(S-2/U-5); refusing to run tools as the server uid."
+            ) from exc
 
         async def write_temp_file(dir, content):
+            """I33-4: create the script, fchown it THROUGH the mkstemp fd
+            (no path reopen — O_NOFOLLOW on the fd we already hold), while
+            the parent dir is still root-owned 0700. No letta-uid process
+            can reach it in this state, so there is no hardlink race."""
             def _write():
-                with tempfile.NamedTemporaryFile(mode="w", dir=dir, suffix=".py", delete=False) as temp_file:
-                    temp_file.write(content)
-                    temp_file.flush()
-                    return temp_file.name
+                # I34-1: fchown/fchmod on the mkstemp fd BEFORE fdopen — no
+                # path reopen at all (the comment and the code now agree;
+                # the guarantee doesn't depend on the dir's mode).
+                # I35-2: fd ownership tracking — os.fdopen takes ownership
+                # of fd; a close after that would close a reused fd number
+                # in another thread. Close only when still unowned.
+                fd, path = tempfile.mkstemp(dir=dir, suffix=".py")
+                fd_owned_by_fdopen = False
+                try:
+                    os.fchown(fd, _pw.pw_uid, _pw.pw_gid)
+                    os.fchmod(fd, 0o644)  # the wrapper (uid 1000) reads it
+                    with os.fdopen(fd, "w") as temp_file:
+                        fd_owned_by_fdopen = True
+                        temp_file.write(content)
+                        temp_file.flush()
+                except Exception:
+                    if not fd_owned_by_fdopen:
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
+                    try:
+                        os.unlink(path)
+                    except OSError:
+                        pass
+                    raise
+                return path
 
             return await asyncio.to_thread(_write)
 
         temp_file_path = await write_temp_file(exec_dir, code)
+
+        # I33-4 step 2: fchown exec_dir to letta AFTER the script is written
+        # and owned. The dir was root 0700 during the write — no letta-uid
+        # window onto the script.
+        try:
+            fd = await asyncio.to_thread(
+                os.open, exec_dir, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
+            )
+            try:
+                await asyncio.to_thread(os.fchown, fd, _pw.pw_uid, _pw.pw_gid)
+            finally:
+                await asyncio.to_thread(os.close, fd)
+        except PermissionError as exc:
+            raise RuntimeError(
+                f"Cannot chown exec dir {exec_dir} to the sandbox uid (running "
+                "unprivileged?). Refusing to run the tool with an unwritable exec dir."
+            ) from exc
+
+        # I33-4 step 3: the traversal probe runs AFTER both chowns.
+        await self._ensure_traversal(exec_dir)
 
         try:
             # Wait for venv preparation if started
@@ -221,11 +298,55 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                     from letta.settings import file_persistence_settings, settings
                     base = file_persistence_settings.agent_files_dir or os.path.join(str(settings.letta_dir), "agent_files")
                 except Exception:
-                    base = os.path.expanduser("~/.letta/agent_files")
+                    base = str(settings.letta_dir / "agent_files")
                 staging_dir = os.path.join(base, self.agent_id, ".staging")
+                # I60-1: the shared helper creates the per-agent dir (leaf
+                # mkdir, symlink refusal, fd checks, chown) BEFORE .staging
+                # is made — the previous makedirs side-effect created the
+                # parent as root (28b's entry).
+                from letta.helpers.agent_files import ensure_agent_dir
+
+                os.makedirs(base, exist_ok=True)  # I62-2: the base must exist
+                ensure_agent_dir(os.path.join(base, self.agent_id))
                 # Ensure staging dir exists so Landlock can grant write access
                 os.makedirs(staging_dir, exist_ok=True)
-                staging_write_paths = [staging_dir]
+                # I68-1: the staging dir itself gets the same fd-identity
+                # check (lstat → open O_NOFOLLOW → fstat inode match).
+                import stat as _stat_stg
+
+                _lst_stg = os.lstat(staging_dir)
+                if _stat_stg.S_ISLNK(_lst_stg.st_mode) or not _stat_stg.S_ISDIR(_lst_stg.st_mode):
+                    raise ValueError(f"{staging_dir} is a symlink or not a directory — refusing (I68-1)")
+                _fd_stg = os.open(staging_dir, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
+                try:
+                    _fst_stg = os.fstat(_fd_stg)
+                    if not _stat_stg.S_ISDIR(_fst_stg.st_mode) or (_fst_stg.st_dev, _fst_stg.st_ino) != (_lst_stg.st_dev, _lst_stg.st_ino):
+                        raise ValueError(f"{staging_dir} changed between lstat and open — refusing (I68-1)")
+                finally:
+                    os.close(_fd_stg)
+                # v0.16.41 (S-2/U-5): the sandbox uid writes here; the
+                # promotion (server-side, root) still reads it after the
+                # run. Chown failure = refusal (same rule as exec_dir).
+                import pwd as _pwd
+
+                try:
+                    _pw = _pwd.getpwnam("letta")
+                    os.chown(staging_dir, _pw.pw_uid, _pw.pw_gid)
+                except KeyError as exc:
+                    raise RuntimeError(
+                        "Sandbox uid unavailable (staging chown): the 'letta' user "
+                        "does not exist. Refusing (S-2/U-5)."
+                    ) from exc
+                except PermissionError:
+                    # Staging is optional (file-persistence tools only): a
+                    # permission failure means no staging WRITE grant, but
+                    # the tool can still run without file persistence. Log
+                    # loudly and continue WITHOUT granting staging.
+                    logger.warning(
+                        f"Cannot chown staging dir {staging_dir} to the sandbox uid; "
+                        "file-persistence staging will be unavailable for this agent"
+                    )
+                staging_write_paths = [staging_dir] if os.stat(staging_dir).st_uid == _pw.pw_uid else []
                 # file_read/file_list need READ access to the agent's promoted
                 # files dir (without this, Path.exists() swallows the Landlock
                 # EACCES as False and the tools silently return empty/missing)
@@ -288,6 +409,65 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                 await asyncio.to_thread(os.remove, temp_file_path)
                 await asyncio.to_thread(shutil.rmtree, exec_dir, True)
 
+    async def _traversal_probe(self, exec_dir: str) -> None:
+        """G-4 (W-1 fixed): prove the sandbox uid can traverse to (and read
+        from) the exec dir. A named RuntimeError (with the migration
+        instruction) on failure; silent pass on success. setpriv absence
+        (macOS dev) also passes — the container always has it.
+
+        W-1: the original `await asyncio.to_thread(open, _probe, "w").close()`
+        was `await (coroutine.close())` — the coroutine was closed without
+        running (TypeError: NoneType can't be awaited), the probe file was
+        never created, and the finally's os.remove raised FileNotFoundError
+        from OUTSIDE the except clauses. Reproduced and fixed with a lambda
+        (the whole open/close runs INSIDE the thread)."""
+        import contextlib
+        import pwd as _pwd
+        import subprocess as _sp
+
+        try:
+            _pw = _pwd.getpwnam("letta")
+        except KeyError:
+            return  # U-5's named refusal fires later in the exec path
+        _probe = os.path.join(exec_dir, ".uid_probe")
+        try:
+            await asyncio.to_thread(lambda: open(_probe, "w").close())
+            await asyncio.to_thread(os.chown, _probe, _pw.pw_uid, _pw.pw_gid)
+            _r = await asyncio.to_thread(
+                _sp.run,
+                ["setpriv", "--reuid", str(_pw.pw_uid), "--regid", str(_pw.pw_gid),
+                 "--clear-groups", "cat", _probe],
+                capture_output=True,
+            )
+            if _r.returncode != 0:
+                raise PermissionError(_r.stderr.decode()[:200] if _r.stderr else "traversal failed")
+        except FileNotFoundError:
+            return  # setpriv absent (macOS dev)
+        except PermissionError as exc:
+            raise RuntimeError(
+                "Sandbox exec directory is unreachable by the sandbox uid (an old "
+                "/root/.letta volume mount? /root is mode 700 — the sandbox uid cannot "
+                "traverse it). Move the volume to /data/letta per the startup banner; "
+                f"tool execution is disabled until then. Detail: {exc}"
+            ) from exc
+        finally:
+            # W-1: tolerant removal — if the probe file was never created
+            # (the binding bug, or an early failure), don't raise from the
+            # finally and mask the real error.
+            with contextlib.suppress(FileNotFoundError):
+                await asyncio.to_thread(os.remove, _probe)
+
+    async def _ensure_traversal(self, exec_dir: str) -> None:
+        """X-2 (interim-7): the cache gate lives HERE, not at the call
+        site, so tests exercise the real logic instead of a copied if.
+        CLASS-level cache — the executor builds a new sandbox per tool
+        call, so an instance flag would re-run the probe (setpriv+cat)
+        every call. Only the PASS is cached: a failing probe keeps
+        raising the named error on every call (visible, actionable)."""
+        if not AsyncToolSandboxLandlock._traversal_probe_passed:
+            await self._traversal_probe(exec_dir)
+            AsyncToolSandboxLandlock._traversal_probe_passed = True
+
     async def _prepare_venv(self, landlock_config, venv_path: str, env: Dict[str, str]):
         """Prepare virtual environment asynchronously (in a background thread).
 
@@ -349,9 +529,88 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
             log_event(name="start landlock subprocess")
 
             # Launch wrapper via asyncio.create_subprocess_exec with close_fds=True
-            # The wrapper applies Landlock + seccomp, then execs the tool script
+            # The wrapper applies Landlock + seccomp, then execs the tool script.
+            #
+            # v0.16.41 (S-2, F-5 + U-1/U-2/U-5): the sandbox subprocess runs
+            # as the non-root `letta` uid (1000) via user=/group=/extra_groups
+            # — applied in C after fork (thread-safe; preexec_fn ran Python
+            # between fork and exec, unsafe with the parent's asyncio threads
+            # — U-2). extra_groups=[] also drops the server's supplementary
+            # groups (root's gid-0 membership kept 640 root:root secrets
+            # group-readable — U-1). The server stays root (it owns the
+            # Postgres socket dir, the venv, the data). The sandboxed code
+            # cannot: read the server's /proc environ, reach the datastore
+            # socket dirs, or chmod/chown/truncate server-owned files.
+            #
+            # U-5: REFUSE, don't fall back. If the image lacks the `letta`
+            # user (or we cannot determine the drop), the tool call fails
+            # with a named error — never silently runs as root.
+            import pwd
+
+            sandbox_uid = None
+            sandbox_gid = None
+            try:
+                pw = pwd.getpwnam("letta")
+                sandbox_uid, sandbox_gid = pw.pw_uid, pw.pw_gid
+            except KeyError:
+                raise RuntimeError(
+                    "Sandbox uid unavailable: the 'letta' user does not exist in this "
+                    "environment. Sandboxed tool execution requires the separate sandbox "
+                    "uid (S-2/U-5); refusing to run tools as the server uid. Use the "
+                    "published container image, or create the user (uid 1000) first."
+                )
+            if os.getuid() == sandbox_uid:
+                # Already unprivileged (e.g. the whole server runs as uid 1000):
+                # no drop needed, but supplementary groups still get cleared.
+                pass
+
+            # S-F1 (.41): the wrapper runs BEFORE Landlock and seccomp are
+            # applied, so nothing a tool's configuration can set may reach
+            # it. The tool env (sandbox/agent/runtime layers: LD_PRELOAD,
+            # PYTHONPATH, LETTA_ALLOW_UNSANDBOXED, ...) previously became the
+            # wrapper's own environment — a preloaded library or a shadowing
+            # module ran as the sandbox uid with no sandbox. Now:
+            #   - the wrapper gets a fixed, server-built environment
+            #     (an allowlist, not a denylist);
+            #   - its interpreter runs with -I (no PYTHON* variables, no user
+            #     site, no script dir on sys.path);
+            #   - the tool env is sent on the wrapper's stdin and applied
+            #     only at execve, after both restrictions are in place;
+            #   - the unsandboxed opt-in comes from the SERVER environment
+            #     through the config, never from the tool env.
+            # RR-1: accept the same values as the LOCAL executor and /health
+            # ("1", "true", "yes"); the wrapper sees only "true" or "".
+            _opt_in = os.environ.get("LETTA_ALLOW_UNSANDBOXED", "").strip().lower() in ("1", "true", "yes")
+            wrapper_config = dict(
+                wrapper_config,
+                env_from_stdin=True,
+                allow_unsandboxed="true" if _opt_in else "",
+            )
+            wrapper_env = {
+                "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+                "HOME": cwd,
+                "TMPDIR": cwd,
+                "NO_COLOR": "1",
+                "TERM": "dumb",
+                "OPENBLAS_NUM_THREADS": "1",
+                "OMP_NUM_THREADS": "1",
+                "LETTA_SANDBOXED_TOOL_EXECUTION": "1",
+            }
+            for _k in ("LANG", "LC_ALL", "LC_CTYPE"):
+                if _k in os.environ:
+                    wrapper_env[_k] = os.environ[_k]
+            tool_env_payload = json.dumps(dict(env)).encode("utf-8")
+
+            # RR-1 (.41 security re-review): the wrapper ALWAYS runs on the
+            # server's own interpreter (root-owned, letta installed). In venv
+            # mode `python_executable` is the tool venv's python, whose
+            # site-packages is filled from tool pip_requirements: its .pth
+            # files run and its packages import even under -I, i.e. before
+            # Landlock and seccomp. The venv python is exec'd only as the
+            # tool interpreter, after both restrictions (argv after "--").
             process = await asyncio.create_subprocess_exec(
-                python_executable,
+                sys.executable,
+                "-I",
                 wrapper_path,
                 "--config", json.dumps(wrapper_config),
                 "--",
@@ -370,16 +629,20 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                 python_executable,
                 "-P",
                 temp_file_path,
+                stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                env=env,
+                env=wrapper_env,
                 cwd=cwd,
                 close_fds=True,  # CRITICAL: prevent FD leakage
+                user=sandbox_uid,
+                group=sandbox_gid,
+                extra_groups=[],  # U-1: no supplementary groups (esp. gid 0)
             )
 
             try:
                 stdout_bytes, stderr_bytes = await asyncio.wait_for(
-                    process.communicate(), timeout=timeout
+                    process.communicate(input=tool_env_payload), timeout=timeout
                 )
             except asyncio.TimeoutError:
                 # Terminate the process on timeout

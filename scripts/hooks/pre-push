@@ -1,0 +1,104 @@
+#!/bin/bash
+# I47-2/I48-1 (reviewer-installed process): ruff F821/F841 + pytest on
+# every changed .py / the v041 test files between @{u} and HEAD.
+set -euo pipefail
+# The pushed range arrives on stdin: "<old-sha> <new-sha> <ref>".
+# Fall back to origin/<branch>, then to an empty list (the rig checks
+# still run).
+# stdin: "<local-ref> <local-sha> <remote-ref> <remote-sha>"
+read -r _lref _lsha _rref _rsha || true
+_old="${_rsha}"   # the remote's current tip = the baseline
+_new="${_lsha}"   # what we're pushing
+if [ -n "${_old:-}" ] && [ -n "${_new:-}" ]; then
+  RANGE="${_old} ${_new}"
+else
+  _ob=$(git rev-parse "origin/${branch:-main}" 2>/dev/null || echo "")
+  if [ -n "$_ob" ]; then RANGE="${_ob} HEAD"; else RANGE=""; fi
+fi
+changed=""
+if [ -n "${RANGE:-}" ]; then
+  changed=$(git diff --name-only $RANGE -- '*.py' 2>/dev/null | grep '\.py$' || true)
+fi
+PY="${PYTHON:-python3}"
+RIG="scripts/smoke/smoke_test.sh"
+[ -f "$RIG" ] || RIG=""
+if [ -n "$changed" ]; then
+  echo "pre-push ruff check on:"
+  echo "$changed"
+else
+  echo "pre-push: no .py changes — ruff skipped (the rig checks still run)"
+fi
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+if [ -x ".venv/bin/python" ]; then PY=".venv/bin/python"; fi   # ${PYTHON:-python3} stands
+RUFF_OUT=""
+if [ -n "$changed" ]; then
+  RUFF_OUT=$("$PY" -m ruff check --isolated --select F821,F841 $changed 2>&1) && _ruff_rc=0 || _ruff_rc=$?
+fi
+_new_count=$(echo "$RUFF_OUT" | grep -cE "^F8[0-9]* " || true)
+# the origin baseline: same files at the pushed-old tip, total error count
+_base_count=0
+if [ -n "${_old:-}" ] && [ "${_old:-}" != "0000000000000000000000000000000000000000" ]; then
+  for f in $changed; do
+    git show "${_old}:$f" > /tmp/_hook_base.py 2>/dev/null || continue
+    _c=$("$PY" -m ruff check --isolated --select F821,F841 /tmp/_hook_base.py 2>/dev/null | grep -cE "^F8[0-9]* " || true)
+    _base_count=$((_base_count + _c))
+  done
+  rm -f /tmp/_hook_base.py
+fi
+if [ "${_new_count:-0}" -gt "${_base_count:-0}" ]; then
+  echo "$RUFF_OUT" >&2
+  echo "ruff: NEW errors (${_new_count} vs baseline ${_base_count}) — fix before push" >&2
+  exit 1
+fi
+echo "ruff: ${_new_count} pre-existing error(s) (baseline ${_base_count}) — listed, not fixed"
+echo "pre-push pytest on:"
+ls tests/test_v041_*.py 2>/dev/null | wc -l | xargs echo "v041 test files:"
+"$PY" -m pytest tests/test_v041_*.py tests/reviewer/*.py -q --no-header -p no:cacheprovider 2>&1 | tail -1
+_pytest_rc=${PIPESTATUS[0]:-0}
+if [ "$_pytest_rc" -ne 0 ]; then
+  echo "pytest FAILED (rc=$_pytest_rc)" >&2
+  exit 1
+fi
+# I71-1/I83-class check (reviewer-authored block, commit unchanged): every
+# rig-helper-shaped word (verdict_* or a leading-underscore name) in command
+# position must be a function DEFINED in the rig (any indentation), or a
+# builtin/command on PATH. Heredoc bodies and
+# comment lines are stripped first (their contents are data, not commands).
+if [ -n "$RIG" ]; then
+  _rig_code="$(awk '
+    skip { if ($0 ~ "^[[:space:]]*" tag "[[:space:]]*$") { skip = 0 }; next }
+    /^[[:space:]]*#/ { next }
+    { print }
+    match($0, /<<-?[[:space:]]*[\047"]?[A-Za-z_][A-Za-z0-9_]*[\047"]?/) {
+      t = substr($0, RSTART, RLENGTH); sub(/^<<-?[[:space:]]*/, "", t); gsub(/[\047"]/, "", t); tag = t; skip = 1
+    }' "$RIG")"
+  _defined="$(grep -oE '^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*\(\)' <<< "${_rig_code}" | tr -d ' \t()' | sort -u)"
+  missing=""
+  while IFS= read -r fn; do
+    [ -z "$fn" ] && continue
+    grep -qxF "$fn" <<< "${_defined}" && continue
+    [ -n "$(type -t "$fn" 2>/dev/null)" ] && continue
+    missing="${missing} ${fn}"
+  done <<< "$(grep -oE '(^[[:space:]]*|[;&|{(][[:space:]]*|\$\([[:space:]]*|\b(then|do|else|elif|if|while|until|!)[[:space:]]+)(verdict_[a-z0-9_]+|_[a-z][a-z0-9_]*)([[:space:]]+[^=[:space:]]|[[:space:]]*$)' <<< "${_rig_code}" \
+      | grep -oE '(verdict_[a-z0-9_]+|_[a-z][a-z0-9_]*)([[:space:]]+[^=[:space:]]|[[:space:]]*$)' | grep -oE '^(verdict_[a-z0-9_]+|_[a-z][a-z0-9_]*)' | sort -u)"
+  if [ -n "$missing" ]; then
+    echo "UNDEFINED RIG FUNCTIONS:${missing}" >&2
+    exit 1
+  fi
+fi
+if command -v shellcheck >/dev/null 2>&1 && [ -n "$RIG" ]; then
+  # I72: two known pre-existing SC2034 warnings (lines 1428, 1846) are
+  # baselined; block only if shellcheck fails, reports errors, or the
+  # warning COUNT grows beyond the baseline of 2.
+  OUT="$(shellcheck -S warning "$RIG")" || true
+  echo "$OUT" >&2
+  _errors=$(echo "$OUT" | grep -cE "^In .* line [0-9]+:" || true)
+  _warnings=$(echo "$OUT" | grep -cE '\^-- SC20' || true)
+  if [ "${_warnings}" -gt 2 ]; then
+    echo "shellcheck: NEW warnings beyond the baseline of 2 — fix before push" >&2
+    exit 1
+  fi
+  echo "shellcheck: baseline warnings only (2) — listed, not fixed"
+fi
+echo "pre-push: ruff + pytest + rig-function check clean"

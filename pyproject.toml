@@ -1,6 +1,6 @@
 [project]
 name = "letta"
-version = "0.16.40.1"
+version = "0.16.41"
 description = "Create LLM agents with long-term memory and custom tools"
 authors = [
     {name = "Letta Team", email = "contact@letta.com"},
@@ -12,6 +12,7 @@ dependencies = [
     "aiohttp>=3.14.4",
     "pillow>=13.0.0",
     "pypdf>=6.21.4",
+    "regex>=2024.11.6",
     "urllib3>=2.8.0",
     "typer>=0.15.2",
     "questionary>=2.0.1",

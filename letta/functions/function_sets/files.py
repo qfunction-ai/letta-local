@@ -1,5 +1,6 @@
 import os
 import re
+import importlib.util
 from typing import TYPE_CHECKING, List, Optional
 
 from letta.functions.types import FileOpenRequest
@@ -85,19 +86,50 @@ async def grep_files(
     if offset is None:
         offset = 0
 
-    # Compile the search pattern
-    try:
-        pattern_re = re.compile(pattern)
-    except re.error as e:
-        return f"Invalid regex pattern: {e}"
+    # Compile the search pattern.
+    # S-5: use the `regex` module when available — its timeout= actually
+    # STOPS a pathological match (re's own timeout does not exist; the old
+    # "timeout" was just the subprocess wall-clock and didn't stop the
+    # match). Falls back to re when regex isn't installed (matching
+    # semantics are compatible for the patterns grep_files sees).
+    _search_timeout = 5.0  # seconds, per-search match budget (S-5)
+    _use_regex_mod = importlib.util.find_spec("regex") is not None
+    if _use_regex_mod:
+        import regex as _regex_mod
+
+        try:
+            pattern_re = _regex_mod.compile(pattern)
+        except _regex_mod.error as e:
+            return f"Invalid regex pattern: {e}"
+
+        def _search_with_timeout(re_, line):
+            # S-5: the regex module's timeout kwarg actually STOPS the
+            # match (raises TimeoutError) — unlike re, which has no such
+            # control.
+            return re_.search(line, timeout=_search_timeout)
+
+    else:
+        try:
+            pattern_re = re.compile(pattern)
+        except re.error as e:
+            return f"Invalid regex pattern: {e}"
+
+        def _search_with_timeout(re_, line):
+            return re_.search(line)
 
     # Compile the include filter if provided
     include_re = None
     if include:
         try:
-            include_re = re.compile(include)
-        except re.error as e:
+            # I53-2 item 3: timeout is a SEARCH-time kwarg, not compile-time
+            include_re = _regex_mod.compile(include) if _use_regex_mod else re.compile(include)
+        except Exception as e:
             return f"Invalid include regex pattern: {e}"
+
+    # I53-2 item 4: an overall budget for the whole call (not just per search)
+    import time as _time
+
+    _deadline = _time.monotonic() + 30.0  # 30s total for the entire grep
 
     # Collect all matches
     all_matches = []  # List of (rel_path, line_num, line_text, context_before, context_after)
@@ -112,9 +144,18 @@ async def grep_files(
             fpath = os.path.join(dirpath, fname)
             rel_path = os.path.relpath(fpath, base_dir)
 
+            # I53-2 item 4: the total-deadline check
+            if _time.monotonic() > _deadline:
+                return f"grep_files exceeded the 30s total budget (S-5); results may be partial"
+
             # Apply include filter
-            if include_re and not include_re.search(rel_path):
-                continue
+            if include_re:
+                try:
+                    _inc_matched = _search_with_timeout(include_re, rel_path)
+                except TimeoutError:
+                    return f"Regex pattern exceeded the {_search_timeout}s match timeout (S-5)"
+                if not _inc_matched:
+                    continue
 
             # Skip binary files (detect via null bytes in first 8KB)
             try:
@@ -134,7 +175,11 @@ async def grep_files(
 
             file_count = 0
             for i, line in enumerate(lines):
-                if pattern_re.search(line):
+                try:
+                    _matched = _search_with_timeout(pattern_re, line)
+                except TimeoutError:
+                    return f"Regex pattern exceeded the {_search_timeout}s match timeout (S-5)"
+                if _matched:
                     # Collect context
                     ctx_before = []
                     ctx_after = []

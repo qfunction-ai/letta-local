@@ -18,16 +18,23 @@ _UNREADY_STATES = {"degraded", "manual_disable", "warming"}
 @router.get("/health/", response_model=Health, operation_id="check_health")
 async def check_health():
     """Liveness endpoint; returns 200 when process is responsive."""
+    import os as _os
     from letta.security.audit import get_audit_write_failures
+    from letta.settings import tool_settings
     from letta.services.tool_sandbox._landlock_detect import detect_sandbox_health
 
     sandbox = detect_sandbox_health()
+    from letta.settings import settings as _settings
+
+    allow_unsandboxed = _os.environ.get("LETTA_ALLOW_UNSANDBOXED", "").lower() in ("1", "true", "yes")
     return Health(
         version=__version__,
         status="ok",
         landlock_abi=sandbox["landlock_abi"],
         landlock_net_rules_enforced=sandbox["landlock_net_rules_enforced"],
         audit_write_failures=get_audit_write_failures(),
+        sandbox_executor=tool_settings.sandbox_type.value,
+        allow_unsandboxed=allow_unsandboxed,
     )
 
 

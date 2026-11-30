@@ -49,14 +49,23 @@ class TestWrapperFailsClosed:
             _run_apply_landlock(0, {"allowed_read_paths": []})
         assert exc.value.code == 1
 
+    # S-F1 (.41): the opt-in reaches the wrapper through the config, which
+    # the server fills from ITS environment. The wrapper's own environment
+    # is never consulted (it used to be the tool's environment).
     def test_abi_zero_with_flag_proceeds_unsandboxed(self, monkeypatch, capsys):
-        monkeypatch.setenv("LETTA_ALLOW_UNSANDBOXED", "true")
-        _run_apply_landlock(0, {"allowed_read_paths": []})  # must NOT raise
+        monkeypatch.delenv("LETTA_ALLOW_UNSANDBOXED", raising=False)
+        _run_apply_landlock(0, {"allowed_read_paths": [], "allow_unsandboxed": "true"})  # must NOT raise
         assert "explicit operator opt-in" in capsys.readouterr().err
 
     def test_abi_zero_flag_is_case_insensitive(self, monkeypatch):
-        monkeypatch.setenv("LETTA_ALLOW_UNSANDBOXED", "TRUE")
-        _run_apply_landlock(0, {"allowed_read_paths": []})  # must NOT raise
+        monkeypatch.delenv("LETTA_ALLOW_UNSANDBOXED", raising=False)
+        _run_apply_landlock(0, {"allowed_read_paths": [], "allow_unsandboxed": "TRUE"})  # must NOT raise
+
+    def test_abi_zero_env_var_alone_does_not_opt_in(self, monkeypatch):
+        monkeypatch.setenv("LETTA_ALLOW_UNSANDBOXED", "true")
+        with pytest.raises(SystemExit) as exc:
+            _run_apply_landlock(0, {"allowed_read_paths": []})
+        assert exc.value.code == 1
 
     def test_abi_one_proceeds_normally(self, monkeypatch):
         monkeypatch.delenv("LETTA_ALLOW_UNSANDBOXED", raising=False)

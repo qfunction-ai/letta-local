@@ -1,7 +1,7 @@
 import hashlib
 import json
 import os
-from typing import Any, Dict, List, Literal, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Union, ClassVar
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -13,6 +13,26 @@ from letta.schemas.pip_requirement import PipRequirement
 from letta.settings import tool_settings
 
 # Sandbox Config
+
+
+# UPG-1 (v0.16.41): v0.16.40.1 persisted the DEFAULT sandbox_dir into the
+# sandbox_config row as ~/.letta/tool_execution_dir (/root/.letta/... in the
+# container; /root is mode 700, so the sandbox uid cannot traverse it). .41
+# moved LETTA_DIR to /data/letta, but the stored row kept the old default, so
+# after the documented migration every tool call hit the traversal refusal.
+# A stored value that is EXACTLY the legacy default (any spelling: ~, trailing
+# slash) is treated as unset and resolves to the current default; every other
+# stored path is the operator's choice and is kept. When the current default
+# IS the legacy path (the old-layout banner boot) nothing changes, so the
+# named refusal still fires there.
+def _resolve_sandbox_dir(stored: Optional[str]) -> str:
+    current = tool_settings.tool_exec_dir or LETTA_TOOL_EXECUTION_DIR
+    if stored is None:
+        return current
+    legacy = os.path.normpath(os.path.join(os.path.expanduser("~"), ".letta", "tool_execution_dir"))
+    if os.path.normpath(os.path.expanduser(stored)) == legacy:
+        return current
+    return stored
 
 
 class SandboxRunResult(BaseModel):
@@ -47,11 +67,7 @@ class LocalSandboxConfig(BaseModel):
         if not isinstance(data, dict):
             return data
 
-        if data.get("sandbox_dir") is None:
-            if tool_settings.tool_exec_dir:
-                data["sandbox_dir"] = tool_settings.tool_exec_dir
-            else:
-                data["sandbox_dir"] = LETTA_TOOL_EXECUTION_DIR
+        data["sandbox_dir"] = _resolve_sandbox_dir(data.get("sandbox_dir"))  # UPG-1
 
         return data
 
@@ -128,14 +144,28 @@ class LandlockSandboxConfig(BaseModel):
     )
 
     # Syscall filtering (via libseccomp)
+    # v0.16.41 (interim-4 G-1): MANDATORY set — always applied, NOT
+    # user-replaceable. io_uring creates and connects sockets INSIDE the
+    # kernel (IORING_OP_SOCKET/CONNECT) — seccomp never sees socket()/
+    # connect() for those, so a network-enabled tool could reach the
+    # Postgres socket or send UDP around the R-2 condition-2 filter.
+    # blocked below for EVERY sandbox, network or not. The user list
+    # (blocked_syscalls) is ADDITIVE on top of this set.
+    mandatory_blocked_syscalls: ClassVar[List[str]] = [
+        "ptrace", "mount", "umount2", "chroot",
+        "pivot_root", "reboot", "swapon", "swapoff",
+        "init_module", "finit_module", "delete_module",
+        "kexec_load", "kexec_file_load",
+        # io_uring family (G-1): socket creation/connect in-kernel bypass
+        "io_uring_setup", "io_uring_enter", "io_uring_register",
+    ]
     blocked_syscalls: List[str] = Field(
-        default_factory=lambda: [
-            "ptrace", "mount", "umount2", "chroot",
-            "pivot_root", "reboot", "swapon", "swapoff",
-            "init_module", "finit_module", "delete_module",
-            "kexec_load", "kexec_file_load",
-        ],
-        description="Additional syscalls to block via seccomp-BPF.",
+        default_factory=lambda: [],
+        description=(
+            "ADDITIONAL syscalls to block via seccomp-BPF, applied on top of "
+            "the mandatory set (which includes the io_uring family and cannot "
+            "be replaced by config)."
+        ),
     )
     block_fork: bool = Field(
         True,
@@ -158,12 +188,8 @@ class LandlockSandboxConfig(BaseModel):
     def set_defaults_from_env(cls, data):
         if not isinstance(data, dict):
             return data
-        # Sandbox dir
-        if data.get("sandbox_dir") is None:
-            if tool_settings.tool_exec_dir:
-                data["sandbox_dir"] = tool_settings.tool_exec_dir
-            else:
-                data["sandbox_dir"] = LETTA_TOOL_EXECUTION_DIR
+        # Sandbox dir (UPG-1: a stored legacy default resolves to the current one)
+        data["sandbox_dir"] = _resolve_sandbox_dir(data.get("sandbox_dir"))
         # Network access: deny-by-default, but allow opt-in via env var.
         # This lets deployments (e.g. Delta) enable TCP for tools that call
         # external APIs without changing the secure default for all users.
