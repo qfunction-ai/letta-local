@@ -1,4 +1,7 @@
-# tests/reviewer/test_c3_llm_config_routing.py  (reviewer-authored, Protocol v1.1; commit unchanged)
+# tests/reviewer/test_c3_llm_config_routing.py  v2 (reviewer-authored, Protocol v1.1; commit unchanged)
+# v2 (RR-2): the server's max_tokens differs from the validators' slot-insurance
+# value (v1's unset-field test was vacuous); return_token_ids/return_logprobs are
+# server fields; values the validators inject are not user settings.
 # C-3 (Ryan 19:37 PT: fix in .41): validate_llm_config_routing rebuilt the
 # llm_config from the handle and copied back only temperature (+ P-1's
 # tool_calling_mode), so reasoning, max_tokens, parallel_tool_calls and the
@@ -27,7 +30,7 @@ def _server(LLMConfig, ProviderCategory):
     return LLMConfig(model="claude-sonnet-4-5", model_endpoint_type="anthropic",
                      model_endpoint="https://api.anthropic.com/v1", context_window=200000,
                      handle=HANDLE, provider_name="anthropic", provider_category=ProviderCategory.base,
-                     max_tokens=16384)
+                     max_tokens=8192, return_token_ids=True, return_logprobs=True)
 
 
 def _run(monkeypatch, incoming):
@@ -57,7 +60,7 @@ def _user_config(LLMConfig, **over):
 
 USER_SETTINGS = ["temperature", "max_tokens", "enable_reasoner", "max_reasoning_tokens", "reasoning_effort",
                  "effort", "put_inner_thoughts_in_kwargs", "verbosity", "strict", "parallel_tool_calls",
-                 "frequency_penalty", "tool_calling_mode", "return_logprobs", "top_logprobs"]
+                 "frequency_penalty", "tool_calling_mode", "top_logprobs"]
 
 
 @pytest.mark.parametrize("field", USER_SETTINGS)
@@ -107,8 +110,18 @@ def test_c3_unset_user_field_keeps_server_value(monkeypatch):
     _, LLMConfig, _, _ = _mods()
     incoming = LLMConfig(model="claude-sonnet-4-5", model_endpoint_type="openai", model_endpoint=ATTACKER,
                          context_window=100000, handle=HANDLE)  # max_tokens NOT set
+    assert incoming.max_tokens == 16384, "precondition: the validators' slot insurance set max_tokens"
     server, out = _run(monkeypatch, incoming)
-    assert out.max_tokens == server.max_tokens == 16384
+    assert out.max_tokens == server.max_tokens == 8192, (
+        f"a validator-injected max_tokens ({incoming.max_tokens}) must not override the server's (RR-2)")
+
+
+def test_rr2_sglang_fields_come_from_the_server(monkeypatch):
+    _, LLMConfig, _, _ = _mods()
+    incoming = _user_config(LLMConfig, return_token_ids=False, return_logprobs=False, top_logprobs=None)
+    server, out = _run(monkeypatch, incoming)
+    assert out.return_token_ids is True and out.return_logprobs is True, (
+        "return_token_ids/return_logprobs are server-derived (sglang) and must not be overridden (RR-2)")
 
 
 def test_c3_every_llm_config_field_is_classified():
