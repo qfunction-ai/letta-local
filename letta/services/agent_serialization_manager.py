@@ -754,8 +754,15 @@ class AgentSerializationManager:
             # and provider binding and rebuilds from a handle through the
             # provider manager (which sets model_endpoint to the server's
             # configured base URL). An unknown handle refuses the import.
-            from sqlalchemy.exc import NoResultFound
+            from sqlalchemy.exc import NoResultFound as _SANoResultFound
+            from letta.orm.errors import NoResultFound as _LettaNoResultFound
             from letta.services.provider_manager import ProviderManager
+
+            # C-4: the provider manager's handle lookups raise
+            # letta.orm.errors.NoResultFound, which is not a subclass of
+            # SQLAlchemy's; catch both so an unknown handle gets the
+            # named refusal below.
+            NoResultFound = (_SANoResultFound, _LettaNoResultFound)
 
             provider_manager = ProviderManager()
             _resolved_llm_cache: dict = {}
@@ -812,36 +819,47 @@ class AgentSerializationManager:
                 agent_schema.model = _handle
 
                 # Same treatment for embedding_config
-                _emb_handle = (
-                    override_embedding_config.handle
-                    if override_embedding_config
-                    else agent_schema.embedding_config.handle
-                    if agent_schema.embedding_config is not None
-                    else None
-                )
-                # I37-3: embedding_config is OPTIONAL. Refuse only when a
-                # config is PRESENT without a handle; None (no embedding)
-                # imports fine as None.
-                if agent_schema.embedding_config is not None and not _emb_handle:
+                # C-4: the handle comes from the override, else the file's
+                # embedding_config, else the file's `embedding` handle
+                # string. Every one of them is resolved server-side below,
+                # so none carries a file-supplied endpoint.
+                if override_embedding_config is not None:
+                    _emb_handle = override_embedding_config.handle
+                    _emb_from = "the override embedding config"
+                elif agent_schema.embedding_config is not None:
+                    _emb_handle = agent_schema.embedding_config.handle
+                    _emb_from = "the file's embedding config"
+                else:
+                    _emb_handle = agent_schema.embedding
+                    _emb_from = None
+                # I37-3: embedding is OPTIONAL. Refuse only when a config is
+                # PRESENT (file or override) without a handle.
+                if _emb_from is not None and not _emb_handle:
                     raise ValueError(
-                        "Import refused: the file's agent has an embedding config "
-                        "without an embedding handle (R2S-1 fail-closed — the server "
-                        "cannot rebuild a trusted endpoint for it)."
+                        f"Import refused: {_emb_from} has no embedding handle "
+                        "(R2S-1 fail-closed — the server cannot rebuild a "
+                        "trusted endpoint for it)."
                     )
-                if _emb_handle not in _resolved_emb_cache:
-                    try:
-                        _resolved_emb_cache[_emb_handle] = await provider_manager.get_embedding_config_from_handle(
-                            handle=_emb_handle, actor=actor
-                        )
-                    except NoResultFound:
-                        raise ValueError(
-                            f"Import refused: unknown embedding handle '{_emb_handle}' "
-                            "(R2S-1)."
-                        ) from None
-                # I36-1: the cache lookup (the NameError was assigning an
-                # undefined _resolved_emb); I36-3: model_copy per agent.
-                agent_schema.embedding_config = _resolved_emb_cache[_emb_handle].model_copy()
-                agent_schema.embedding = _emb_handle
+                if not _emb_handle:
+                    # C-4: no embedding at all — import with none. A None
+                    # handle is never looked up (that crashed the import).
+                    agent_schema.embedding_config = None
+                    agent_schema.embedding = None
+                else:
+                    if _emb_handle not in _resolved_emb_cache:
+                        try:
+                            _resolved_emb_cache[_emb_handle] = await provider_manager.get_embedding_config_from_handle(
+                                handle=_emb_handle, actor=actor
+                            )
+                        except NoResultFound:
+                            raise ValueError(
+                                f"Import refused: unknown embedding handle '{_emb_handle}' "
+                                "(R2S-1)."
+                            ) from None
+                    # I36-1: the cache lookup (the NameError was assigning an
+                    # undefined _resolved_emb); I36-3: model_copy per agent.
+                    agent_schema.embedding_config = _resolved_emb_cache[_emb_handle].model_copy()
+                    agent_schema.embedding = _emb_handle
 
                 # Convert AgentSchema back to CreateAgent, remapping tool/block IDs
                 agent_data = agent_schema.model_dump(exclude={"id", "in_context_message_ids", "messages"})
