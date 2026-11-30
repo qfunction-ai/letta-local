@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# C-1 / C-2 witness (reviewer-authored, Protocol v1.1; commit unchanged as
-# scripts/smoke/pg_password_witness.sh).
+# C-1 / C-2 witness v2 (reviewer-authored, Protocol v1.1; commit unchanged as
+# scripts/smoke/pg_password_witness.sh). v2: boot() pins the environment
+# (v1 inherited the image's PGDATA and failed inside the image).
 #
 # Runs letta/server/startup.sh (or $STARTUP) against a simulated Postgres
 # (stub entrypoint / psql / pg_isready / alembic that keep the database's
@@ -67,7 +68,14 @@ legacy_db() {  # $1 = db password, $2 = hba (trust|scram)
   else printf 'local all all scram-sha-256\nhost all all 127.0.0.1/32 scram-sha-256\n' > "$T/pgdata/pg_hba.conf"; fi
 }
 boot() {  # extra env as args; prints the boot's key lines; sets OUT
-  OUT="$(timeout 30 env "$@" PATH="$T/bin:$PATH" PGDATA_SIM="$T/pgdata" LETTA_REDIS_HOST=ext HOME="$T" sh "$T/startup.sh" </dev/null 2>&1)"
+  # v2: pin every variable startup.sh reads from the environment. The image
+  # sets PGDATA, POSTGRES_USER and POSTGRES_PASSWORD (ENV); v1 left PGDATA
+  # pointing at the container's real data dir, so scenarios shared one
+  # password file. -u first, then the scenario's own assignments ("$@").
+  OUT="$(timeout 30 env -u LETTA_PG_URI -u LETTA_DIR -u LEGACY_PG_PASSWORD -u PGPASSWORD \
+      -u POSTGRES_HOST_AUTH_METHOD -u POSTGRES_INITDB_ARGS \
+      PGDATA="$T/pgdata" POSTGRES_USER=letta POSTGRES_PASSWORD=letta POSTGRES_DB=letta \
+      "$@" PATH="$T/bin:$PATH" PGDATA_SIM="$T/pgdata" LETTA_REDIS_HOST=ext HOME="$T" sh "$T/startup.sh" </dev/null 2>&1)"
   OUT="$OUT
 [rc=$?]"
 }
