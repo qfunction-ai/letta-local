@@ -392,43 +392,40 @@ earlier "parent is the letta server" claim was also wrong and is
 withdrawn.
 
 
-## I12-11 (corrected, 2026-11-29): every REV 4 + interim item, honest state
+## Release notes: the two required lines (Ryan, 2026-11-29)
 
-| item | status | sha / evidence |
+These appear verbatim in `plans/V016_41_CONSUMER_NOTICE.md`:
+
+- Network-enabled tools' port restrictions were not enforced before v0.16.41 (Landlock net-rule struct order); fixed.
+- **Single-container setup:** if you run the single-container image without a named volume for the database (`/var/lib/postgresql/data`), rebuilding the container starts with an empty database, and existing agents and data are lost. Mount a named volume at that path (for example, `- pgdata:/var/lib/postgresql/data` under the service's `volumes:`), or use `compose.yaml`, which runs Postgres as a separate service with persistent storage.
+
+
+## I12-11 (rewritten 2026-11-29): mirrors the reviewer's acceptance list
+
+This table mirrors the acceptance list (review issue #1, comment 7258313171) item by item. It replaces the earlier REV 4 table, whose "DONE" marks weren't backed by the current acceptance criteria. Where the two differ, **the acceptance list is authoritative.** Items that can only be done at the final head (I65-4, EVID) are recorded there, and in the evidence comments posted by `scripts/smoke/post_evidence.sh`, not here.
+
+| ID | Status | Evidence |
 |---|---|---|
-| R2S-1 import/create/PATCH/resolve/client-guards | DONE | 38637ef9c, 3e0a8f3cc, 907e9016b, 8e58687bd, 22f44cb80; rig 4.9 green |
-| R2S-2 both managers + import | DONE | d40d31904, 84fe016a9; Interim-61 accepted |
-| R2S-3 single + bulk policy | DONE | 0e501a90f, 4a471d5f4 (check_import_tool_overwrites); Interim-60 acknowledged |
-| I36-*, I37-*, I38-*, I39-1, I40/I41/I42 | DONE | d40d31904..8d2e51ace; tests in-repo |
-| I44-2 (the 307), I44-3 (probes) | DONE | cbecfe0a4; probes in the header since d6d4cbaf8 |
-| I44-1 ledger | DONE | b3c92a68f + 2d3340c8a (v53/v56 reconciled) |
-| I45/I46 (helper extraction) | DONE | 4a471d5f4, 72102e4b7 (ensure_agent_dir) |
-| I47/I48 (hook + counts) | DONE | 5c30460d8, 8ac37139f (four-count summary) |
-| I49 resolution | DONE | 8e58687bd; rig 4.9 green |
-| I50-2 create-level test | DONE | 979091cf1 |
-| I52/I53/I54 S-4 rewrite | DONE | 23ddc1e96 + de52884d0 + 68872ee8f-era fixes; the I55-1 pinning via per-session adapters |
-| S-5 per I53-2 | DONE | 5a1fb1160 (grep_files-level tests, direct dep, include timeout, total budget) |
-| I55-3 load re-validation (fail closed) | DONE | 716799de8 |
-| I55-4 subshell pipes | DONE | 0cf4b23e2 |
-| I56 revert + I56-2 confirmation | DONE | 1abc31cfa; the root-mkdir explanation confirmed (landlock staging makedirs) |
-| I57-1 find form | DONE | f0bfad049 |
-| I57-2 repair path | DONE | 1bc831b2b (PATCH/DELETE bypass the validating loader — verified) |
-| I58-1 symlink-safe chown | DONE | 4b4c69c2b |
-| I58-2 adapter signatures | DONE | 4b4c69c2b |
-| I58-3 check-0 canaries (28a/28b/hardlink) | DONE | 8ac37139f |
-| I59-1..I59-4 | DONE | 2c2fadb42 (get_connection sig, fstat inode check, real-path tests) |
-| I60-1 ensure_agent_dir | DONE | 72102e4b7 + 68872ee8f (shared helper, both paths wired) |
-| I60-2 promotion makedirs | DONE | 72102e4b7 (per-component walk) |
-| I60-4/I60-5 tests | DONE | 68872ee8f-era + this table's test list |
-| I61 pw_gid + docstring | DONE | e16ab974b |
-| I12-8 check 28 | DONE | 990445356 + fixed forms (I53-3) |
-| I12-9 check 29 | DONE | 990445356 + the URI patterns (debe840c3) |
-| I12-10 rig on /data/letta | DONE | v45+ |
-| I26-2 witness + wording + notice | DONE | a0e5bf180 + 41b64d172 (the executed same-volume-remount witness) |
-| Evidence run | **DONE — v64** | PASS=46 FAIL=0 SKIP=0 (expected 46) at a28b3c0c3, clean tree, four-count summary |
-| I58-3 rig canaries run | **DONE — v63/v64** | the canaries (28a/28b/28c + the invalid-gate) executed in check 0 |
+| P-1 tool_calling_mode kept through re-validation | CLOSED | 971f9a6e (test) + 9b53cdcd (fix); live check 19 prompt-mode PASS |
+| UPG-1 legacy stored sandbox_dir | CLOSED | 7336aa67 (test) + f2b61961 (fix); live upg3 7/7 PASS |
+| RN-1 port-restrictions line | in the notice | `plans/V016_41_CONSUMER_NOTICE.md` + the section above |
+| RN-2 single-container database line | in the notice | `plans/V016_41_CONSUMER_NOTICE.md` + the section above |
+| SSRF fetch_webpage refusals (I71-6) | CLOSED | rig check 23b 3/3 PASS, run v77 (script-posted) |
+| UPG upgrade witness | CLOSED | `upg_witness.sh` v2 (96b96a74); upg3 7/7 PASS (script-posted); wording revert a685349b |
+| R-1 staged multi-link files not promoted | CLOSED | tests e040fe67; fix 2986ed55 |
+| R-2 fallbacks never read outside the agent dir | CLOSED | reviewer test T-1 v2; fix b9f96f59 |
+| R-2b download serves from a checked descriptor | CLOSED | cee41641 + 9769384a |
+| R-3 list hides symlinks | CLOSED | tests e040fe67; fix 2986ed55 |
+| R-4 reads never create the agent dir | CLOSED | 657ad119 (test) + b690d1c6 (fix) |
+| I72-1 pinned HTTPS keeps the hostname for SNI | CLOSED | reviewer test T-2 |
+| I71-1 / I71-2 / I75-1 INVALID accounting and gate | CLOSED | 7eb10844 + 98e85ee7 and follow-ups |
+| I79-1 fallback line splitting | CLOSED | reviewer test T-5b |
+| I70-1 checks 17/19/20 classified from tool calls | CLOSED | live run v74 |
+| I62-1 / I62-2 / TestI602 | CLOSED | tests b263bc12 / 66cd8f67 |
+| I62-4 bad stored config refused, repairable, deletable | CLOSED | live check 30, six PASS (v74) |
+| I67-2 | CLOSED (superseded by T-2) | |
+| I65-4 self-test as root at the final head | at the final head | the evidence comment for that run |
+| EVID clean-tree run at the final head | at the final head | the evidence comment for that run |
+| TBL this table | this commit | |
 
-**Carried post-.41:** the symlink/path-traversal review of the
-server-side agent_files routes (I58-1 follow-up), I55-5 item 2 (the
-non-vacuous include assertion is in), I54-3 remainder, I52-5 (.letta/
-untracked), I55-6 (the Postgres data location).
+**Deferred by Ryan (2026-11-28):** I54-3 (the rest: the `server_hostname` assertion and the >5 MB test), I55-5, I52-5.
