@@ -1,4 +1,6 @@
-# tests/reviewer/test_c3_llm_config_routing.py  v2 (reviewer-authored, Protocol v1.1; commit unchanged)
+# tests/reviewer/test_c3_llm_config_routing.py  v3 (reviewer-authored, Protocol v1.1; commit unchanged)
+# v3 (RR-3): return_logprobs is a user setting again (OpenAI uses it); a value a
+# validator injected (e.g. put_inner_thoughts_in_kwargs) must not override the server's.
 # v2 (RR-2): the server's max_tokens differs from the validators' slot-insurance
 # value (v1's unset-field test was vacuous); return_token_ids/return_logprobs are
 # server fields; values the validators inject are not user settings.
@@ -33,9 +35,11 @@ def _server(LLMConfig, ProviderCategory):
                      max_tokens=8192, return_token_ids=True, return_logprobs=True)
 
 
-def _run(monkeypatch, incoming):
+def _run(monkeypatch, incoming, **server_over):
     pm, LLMConfig, User, ProviderCategory = _mods()
     server = _server(LLMConfig, ProviderCategory)
+    if server_over:
+        server = server.model_copy(update=server_over)
 
     async def _from_handle(self, handle, actor):
         assert handle == HANDLE
@@ -60,7 +64,7 @@ def _user_config(LLMConfig, **over):
 
 USER_SETTINGS = ["temperature", "max_tokens", "enable_reasoner", "max_reasoning_tokens", "reasoning_effort",
                  "effort", "put_inner_thoughts_in_kwargs", "verbosity", "strict", "parallel_tool_calls",
-                 "frequency_penalty", "tool_calling_mode", "top_logprobs"]
+                 "frequency_penalty", "tool_calling_mode", "return_logprobs", "top_logprobs"]
 
 
 @pytest.mark.parametrize("field", USER_SETTINGS)
@@ -116,12 +120,29 @@ def test_c3_unset_user_field_keeps_server_value(monkeypatch):
         f"a validator-injected max_tokens ({incoming.max_tokens}) must not override the server's (RR-2)")
 
 
-def test_rr2_sglang_fields_come_from_the_server(monkeypatch):
+def test_rr2_sglang_routing_field_comes_from_the_server(monkeypatch):
     _, LLMConfig, _, _ = _mods()
     incoming = _user_config(LLMConfig, return_token_ids=False, return_logprobs=False, top_logprobs=None)
     server, out = _run(monkeypatch, incoming)
-    assert out.return_token_ids is True and out.return_logprobs is True, (
-        "return_token_ids/return_logprobs are server-derived (sglang) and must not be overridden (RR-2)")
+    assert out.return_token_ids is True, "return_token_ids is server-derived (sglang routing) (RR-2)"
+    assert out.return_logprobs is False, "return_logprobs is the user's setting (RR-3: OpenAI uses it too)"
+
+
+def test_rr3_injected_put_inner_thoughts_keeps_server_value(monkeypatch):
+    _, LLMConfig, _, _ = _mods()
+    incoming = LLMConfig(model="claude-sonnet-4-5", model_endpoint_type="anthropic", model_endpoint=ATTACKER,
+                         context_window=100000, handle=HANDLE)  # put_inner_thoughts_in_kwargs NOT sent
+    assert "put_inner_thoughts_in_kwargs" in incoming.model_fields_set, "precondition: a validator injected it"
+    _, out = _run(monkeypatch, incoming, put_inner_thoughts_in_kwargs=True)
+    assert out.put_inner_thoughts_in_kwargs is True, (
+        "a validator-injected put_inner_thoughts_in_kwargs must not override the server's value (RR-3)")
+
+
+def test_rr3_explicit_put_inner_thoughts_still_kept(monkeypatch):
+    _, LLMConfig, _, _ = _mods()
+    incoming = _user_config(LLMConfig, put_inner_thoughts_in_kwargs=True)
+    _, out = _run(monkeypatch, incoming, put_inner_thoughts_in_kwargs=False)
+    assert out.put_inner_thoughts_in_kwargs is True
 
 
 def test_c3_every_llm_config_field_is_classified():
