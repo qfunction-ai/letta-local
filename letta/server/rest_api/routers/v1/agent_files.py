@@ -106,6 +106,18 @@ async def list_agent_files(
     return AgentFileListResponse(agent_id=agent_id, files=files, total_size=total_size)
 
 
+def _content_disposition(name: str) -> str:
+    """R-2b: the header FileResponse used to build (starlette's rule): a name
+    that needs quoting (non-ASCII, quotes, CR/LF, ...) goes out percent-encoded
+    as filename*=utf-8'' so it can never break or inject into the header."""
+    from urllib.parse import quote
+
+    quoted = quote(name)
+    if quoted != name:
+        return f"attachment; filename*=utf-8''{quoted}"
+    return f'attachment; filename="{name}"'
+
+
 @router.get(
     "/{agent_id}/files/{path:path}",
     operation_id="get_agent_file",
@@ -151,14 +163,12 @@ async def get_agent_file(
             raise OSError("identity mismatch after open")
         # O_NOFOLLOW only protects the last component: check what was
         # ACTUALLY opened is still inside base_dir (Linux only).
-        try:
-            real = os.readlink(f"/proc/self/fd/{fd}")
-        except OSError:
-            real = None
-        if real is not None:
-            from pathlib import Path as _Path
-
-            real_p = _Path(real).resolve()
+        # Fail closed: where /proc/self/fd exists, a readlink failure refuses
+        # (the OSError reaches the 404 below); only macOS dev skips this.
+        # The link target is the kernel's path for the open file; it is not
+        # resolve()d again, which would re-walk the current (swappable) tree.
+        if os.path.isdir("/proc/self/fd"):
+            real_p = Path(os.path.normpath(os.readlink(f"/proc/self/fd/{fd}")))
             base_p = Path(base_dir).resolve()
             if real_p != base_p and base_p not in real_p.parents:
                 raise OSError("opened file escaped the agent dir")
@@ -188,7 +198,7 @@ async def get_agent_file(
         return StreamingResponse(
             _chunks(),
             media_type=content_type,
-            headers={"Content-Disposition": f'attachment; filename="{name}"'},
+            headers={"Content-Disposition": _content_disposition(name)},
             background=BackgroundTask(f.close),
         )
     except OSError as e:
