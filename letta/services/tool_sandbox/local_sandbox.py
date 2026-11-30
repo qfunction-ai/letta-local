@@ -20,6 +20,7 @@ from letta.services.helpers.tool_execution_helper import (
     create_venv_for_local_sandbox,
     find_python_executable,
     install_pip_requirements_for_sandbox,
+    refuse_tool_venv,
 )
 from letta.services.helpers.tool_parser_helper import parse_stdout_best_effort
 from letta.services.tool_sandbox.base import AsyncToolSandboxBase
@@ -96,6 +97,8 @@ class AsyncToolSandboxLocal(AsyncToolSandboxBase):
                 sandbox_type=SandboxType.LOCAL, actor=self.user
             )
         local_configs = sbx_config.get_local_config()
+        # RR-4: tool venvs are refused in .41
+        refuse_tool_venv(local_configs)
         use_venv = local_configs.use_venv
 
         # Prepare environment variables using standardized gathering logic

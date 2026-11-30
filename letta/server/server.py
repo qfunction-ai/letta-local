@@ -79,7 +79,6 @@ from letta.services.block_manager_git import GIT_MEMORY_ENABLED_TAG, GitEnabledB
 from letta.services.file_manager import FileManager
 from letta.services.files_agents_manager import FileAgentManager
 from letta.services.group_manager import GroupManager
-from letta.services.helpers.tool_execution_helper import build_pip_subprocess_env, prepare_local_sandbox
 from letta.services.identity_manager import IdentityManager
 from letta.services.job_manager import JobManager
 from letta.services.llm_batch_manager import LLMBatchManager
@@ -414,12 +413,12 @@ class SyncServer(object):
                 )
                 logger.debug(f"Successfully created default local sandbox config:\n{sandbox_config.get_local_config().model_dump()}")
 
-                if use_venv and tool_settings.tool_exec_autoreload_venv:
-                    prepare_local_sandbox(
-                        sandbox_config.get_local_config(),
-                        env=build_pip_subprocess_env(),
-                        force_recreate=True,
-                    )
+                if use_venv:
+                    # RR-4: tool venvs are refused in .41 — no venv is created
+                    # or filled at startup; tool calls refuse with a named error.
+                    from letta.services.helpers.tool_execution_helper import TOOL_VENV_DISABLED_MESSAGE
+
+                    logger.error(f"tool_exec_venv_name is set ({venv_name!r}). {TOOL_VENV_DISABLED_MESSAGE}")
 
         # B-2 (v0.16.39): report agents whose stored configs still point at
         # removed upstream endpoints. Report-only — never rewrites configs.

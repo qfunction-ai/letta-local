@@ -124,6 +124,31 @@ _PIP_ARCHIVE_SUFFIXES = (
 _PIP_SPACE_RE = re.compile(r"\s*([<>=!~,\[\]])\s*")
 
 
+# RR-4 (Ryan, 2026-11-29 22:21 PT): tool virtual environments are refused in
+# v0.16.41. A tool venv installs pip packages as the server user (root in the
+# single-container image), and the venv's own python then runs that code
+# (e.g. a wheel's .pth file) outside the sandbox — on every tool call. Fail
+# closed at every entry point (tool runs in both sandboxes, the
+# recreate-venv route, the startup autoreload) until package installs run
+# inside the sandbox.
+TOOL_VENV_DISABLED_MESSAGE = (
+    "use_venv is disabled in v0.16.41: tool virtual environments install pip packages as the "
+    "server user, and a package could run code outside the sandbox. Set the sandbox config's "
+    "use_venv to false (and unset the tool_exec_venv_name setting, env TOOL_EXEC_VENV_NAME); "
+    "tools then run on the server's interpreter without per-tool pip requirements."
+)
+
+
+class ToolVenvDisabledError(RuntimeError):
+    """RR-4: raised wherever a tool venv would be created or used."""
+
+
+def refuse_tool_venv(config) -> None:
+    """RR-4: fail closed when a sandbox config asks for a tool venv."""
+    if getattr(config, "use_venv", False):
+        raise ToolVenvDisabledError(TOOL_VENV_DISABLED_MESSAGE)
+
+
 def run_subprocess(command: list, env: Optional[Dict[str, str]] = None, fail_msg: str = "Command failed"):
     """
     Helper to execute a subprocess with logging and error handling.
@@ -200,7 +225,10 @@ def install_pip_requirements_for_sandbox(
         if version is not None and (not isinstance(version, str) or not _PIP_VERSION_RE.fullmatch(version)):
             raise ValueError(f"Refusing pip requirement {name!r} with an invalid version: {version!r}")
         requirement = f"{name}=={version}" if version else name
-        if requirement.lower().endswith(_PIP_ARCHIVE_SUFFIXES):
+        # pip strips a trailing extras group before its own archive test
+        # ("evil-1.0.tar.gz[x]" is still the local file evil-1.0.tar.gz)
+        _bare = re.sub(r"\[[^\]]*\]$", "", requirement)
+        if _bare.lower().endswith(_PIP_ARCHIVE_SUFFIXES):
             raise ValueError(
                 f"Refusing pip requirement {requirement!r}: pip would read it as a local archive file"
             )

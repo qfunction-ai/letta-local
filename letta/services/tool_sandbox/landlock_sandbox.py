@@ -33,6 +33,7 @@ from letta.services.helpers.tool_execution_helper import (
     create_venv_for_local_sandbox,
     find_python_executable,
     install_pip_requirements_for_sandbox,
+    refuse_tool_venv,
 )
 from letta.services.helpers.tool_parser_helper import parse_stdout_best_effort
 from letta.services.tool_sandbox.base import AsyncToolSandboxBase
@@ -124,6 +125,8 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                 sandbox_type=SandboxType.LANDLOCK, actor=self.user
             )
         landlock_config = sbx_config.get_landlock_config()
+        # RR-4: tool venvs are refused in .41 (before any env, venv or file work)
+        refuse_tool_venv(landlock_config)
 
         # Prepare environment variables
         env = await self._gather_env_vars(agent_state, additional_env_vars, sbx_config.id, is_local=True)
