@@ -41,4 +41,3 @@ def test_list_excludes_symlinks(tmp_path, monkeypatch):
     names = sorted(f.name for f in resp.files)
     assert names == ["real.txt"], names
     assert resp.total_size == 5, resp.total_size
-

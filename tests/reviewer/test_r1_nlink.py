@@ -38,4 +38,3 @@ def test_two_link_file_rejected_one_link_sibling_promoted(tmp_path, monkeypatch)
     assert not (agent_dir / "linked.txt").exists(), "a two-link staged file was promoted (R-1)"
     assert (agent_dir / "single.txt").read_bytes() == b"ok\n", "the one-link sibling was not promoted"
     assert outside.read_bytes() == b"root-only content\n", "the outside file was changed"
-
