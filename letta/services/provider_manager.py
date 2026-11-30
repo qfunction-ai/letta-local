@@ -24,6 +24,31 @@ logger = get_logger(__name__)
 # Auto mode model handles
 AUTO_MODE_HANDLES = ["letta/auto", "letta/auto-fast", "letta/auto-chat"]
 
+# C-3 (v0.16.41 adversarial review): validate_llm_config_routing keeps the
+# USER's settings and takes only the ROUTING/server-derived fields from the
+# config the server rebuilds from the handle. Every LLMConfig field must be in
+# exactly one of these sets: tests/reviewer/test_c3_llm_config_routing.py
+# fails on an unclassified field, so a new upstream field is classified
+# before it ships. An unclassified field is taken from the server (fail
+# closed).
+_LLM_SERVER_FIELDS = frozenset({
+    "model", "display_name", "model_endpoint_type", "model_endpoint",
+    "provider_name", "provider_category", "model_wrapper", "handle",
+    "compatibility_type", "constraints", "tier",
+    # runtime-only (exclude=True): set by the agent loop, never from a request
+    "resolved_tool_calling_mode", "valid_tool_names",
+})
+_LLM_USER_FIELDS = frozenset({
+    "temperature", "tool_calling_mode", "max_tokens", "enable_reasoner",
+    "reasoning_effort", "max_reasoning_tokens", "effort", "frequency_penalty",
+    "put_inner_thoughts_in_kwargs", "verbosity", "parallel_tool_calls",
+    "response_format", "strict", "return_logprobs", "top_logprobs",
+    "return_token_ids", "tool_call_parser",
+})
+# capped at the server's resolved value (I38-4): a requested or imported
+# window must not exceed what the server-configured model supports
+_LLM_CAPPED_FIELDS = frozenset({"context_window"})
+
 
 class ProviderManager:
     @enforce_types
@@ -967,9 +992,11 @@ class ProviderManager:
         binding points at a SERVER-held endpoint whenever a server-held key
         would be attached.
 
-        Semantics: rebuild from the handle (or refuse if unknown) and copy
-        back only non-routing fields, capped at the server's resolved
-        values — the file's endpoint/provider fields never survive.
+        Semantics: rebuild from the handle (or refuse if unknown), then copy
+        back the USER fields the incoming config carries (C-3:
+        _LLM_USER_FIELDS) and the capped context_window; the routing and
+        server-derived fields (_LLM_SERVER_FIELDS: endpoint, endpoint type,
+        provider, handle, ...) always come from the server.
         Callers: create (agent_manager.create_agent_async) and PATCH
         (agent_manager.update_agent_async). Import uses its own inline
         strip/rebuild (same semantics); group/sleeptime copies route
@@ -977,24 +1004,31 @@ class ProviderManager:
         docstring corrected — the earlier claim listed callers that
         weren't wired.)"""
         rebuilt = await self.get_llm_config_from_handle(handle=llm_config.handle, actor=actor)
-        # copy back non-routing fields from the incoming config, where set.
-        # I38-4: context_window/max_tokens/max_reasoning_tokens are CAPPED at
-        # the server's resolved values (min) — an imported/requested giant
-        # window must not exceed what the server-configured model supports.
-        # P-1: tool_calling_mode is a non-routing user choice (prompt vs
-        # native tool calling) and must survive the rebuild.
-        for field in ("temperature", "tool_calling_mode"):
-            incoming = getattr(llm_config, field, None)
-            if incoming is not None and hasattr(rebuilt, field):
-                setattr(rebuilt, field, incoming)
-        for field in ("context_window", "max_tokens", "max_reasoning_tokens"):
-            incoming = getattr(llm_config, field, None)
-            server_value = getattr(rebuilt, field, None)
-            if incoming is not None and server_value is not None:
-                setattr(rebuilt, field, min(incoming, server_value))
-            elif incoming is not None:
-                setattr(rebuilt, field, incoming)
-        return rebuilt
+        # C-3: start from the server's config (routing, endpoint, provider,
+        # handle, server-derived fields) and copy back every USER field the
+        # incoming config actually carries. The old copy-back list (only
+        # temperature, plus tool_calling_mode after P-1) silently reset
+        # reasoning, max_tokens, parallel_tool_calls and the rest to defaults
+        # on create, PATCH and every load. max_tokens / max_reasoning_tokens
+        # are user choices, not caps: the rebuilt values are provider
+        # DEFAULTS (16384 / 0), so min() against them was wrong.
+        import warnings
+
+        incoming_set = llm_config.model_fields_set
+        updates = {}
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)  # parallel_tool_calls is deprecated
+            for field in _LLM_USER_FIELDS:
+                if field in incoming_set:
+                    updates[field] = getattr(llm_config, field)
+            for field in _LLM_CAPPED_FIELDS:
+                incoming = getattr(llm_config, field, None)
+                server_value = getattr(rebuilt, field, None)
+                if incoming is not None and server_value is not None:
+                    updates[field] = min(incoming, server_value)
+                elif incoming is not None:
+                    updates[field] = incoming
+        return rebuilt.model_copy(update=updates)
 
     async def resolve_handle_llm(self, llm_config: LLMConfig, actor: PydanticUser) -> str:
         """I49-1/I49-2: resolve a handle for a config with no handle —
