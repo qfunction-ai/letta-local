@@ -19,3 +19,7 @@ docs/
 !README.md
 otel/otel-collector-config-*-dev.yaml
 otel/start-otel-collector.sh
+
+# v0.16.42 S-15: the repository's localhost TLS key is public; never ship it in the image.
+# LOCAL_HTTPS in a container needs the operator's own pair (LETTA_SSL_KEYFILE / LETTA_SSL_CERTFILE).
+certs/

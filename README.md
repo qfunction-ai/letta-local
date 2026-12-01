@@ -96,6 +96,10 @@ LETTA_PG_URI="postgresql+asyncpg://letta:letta@localhost:5433/letta" \
 python -c "from letta.server.rest_api.app import start_server; start_server(port=8383)"
 ```
 
+The password is a single shared credential. There are no per-user accounts or scopes: everyone who has it has full access to the API, every agent and every stored secret. Give it only to people you'd give the server itself, never to tools, and rotate it by restarting with a new `LETTA_SERVER_PASSWORD`.
+
+HTTPS: `LOCAL_HTTPS=true` serves TLS with the key and certificate named by `LETTA_SSL_KEYFILE` and `LETTA_SSL_CERTFILE` (default `certs/localhost-key.pem` and `certs/localhost.pem` in a checkout). The image doesn't include those files, and the repository's localhost key is public, so in a container mount your own pair. For anything beyond one machine, terminate TLS at a reverse proxy.
+
 ### 5. Create an agent
 
 ```python
