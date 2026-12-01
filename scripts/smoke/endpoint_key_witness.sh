@@ -225,7 +225,9 @@ api() {  # method path [json] -> prints "<code> <body>"
   else
     code="$(curl -s -o "$out" -w '%{http_code}' --max-time 120 -X "$1" "${BASE}$2" -H "Authorization: Bearer ${SRV_PW}" -H "$UA" || true)"
   fi
-  echo "${code:-000} $(head -c 4000 "$out")"; rm -f "$out"
+  # The whole body: a model list or a new agent runs past 4 KB, and a cut body is not JSON (run 2).
+  # Printed bodies are shortened by k8_scrub instead.
+  echo "${code:-000} $(cat "$out")"; rm -f "$out"
 }
 json_id() { python3 -c 'import json,sys
 try: print(json.loads(sys.stdin.read().split(" ",1)[1])["id"])
@@ -257,12 +259,14 @@ sink_since 0 "$W/k80"
 verdict "K8.0 control: the configured base (8080) received the server key" "$(k8_judge control "$W/k80" "$K8_SERVER_CANARY" "$BYOK")"
 
 # ---- handles, read from the server (never assumed)
-r="$(api GET /v1/models/)"; LLM_LIST="${r#* }"
+r="$(api GET /v1/models/)"; LLM_CODE="${r%% *}"; LLM_LIST="${r#* }"
 LLM="$(k8_pick provider_name=openai model=k8-model <<< "$LLM_LIST")"
-r="$(api GET /v1/models/embedding)"
+# If the server's provider has another name, match the model by its configured endpoint instead.
+[ -n "$LLM" ] || LLM="$(k8_pick model=k8-model 'model_endpoint=http://keysink:8080*' <<< "$LLM_LIST")"
+r="$(api GET /v1/models/embedding)"; EMB_CODE="${r%% *}"
 EMBED="$(k8_pick embedding_model=text-embedding-3-small 'handle=openai/*' <<< "${r#* }")"
-echo "   server LLM handle: ${LLM:-none} (all k8-model entries: $(k8_handles k8-model <<< "$LLM_LIST"))"
-echo "   server embedding handle: ${EMBED:-none}"
+echo "   server LLM handle: ${LLM:-none} (list HTTP ${LLM_CODE}; all k8-model entries: $(k8_handles k8-model <<< "$LLM_LIST"))"
+echo "   server embedding handle: ${EMBED:-none} (list HTTP ${EMB_CODE})"
 
 # ---- K8.1 stored embedding endpoint rewritten to 8081
 agent_body() { echo "{\"model\": \"$1\", \"embedding\": \"${EMBED}\", \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"helper\"}, {\"label\": \"human\", \"value\": \"student\"}]}"; }
@@ -298,7 +302,7 @@ else
   r="$(api GET "/v1/models/?provider_name=k8byok")"
   BYOK_LISTED="$(k8_pick provider_name=k8byok model=k8-model <<< "${r#* }")"
   r="$(api GET /v1/models/)"
-  echo "   with the BYOK provider, k8-model entries: $(k8_handles k8-model <<< "${r#* }")"
+  echo "   with the BYOK provider (list HTTP ${r%% *}), k8-model entries: $(k8_handles k8-model <<< "${r#* }")"
   AID=""; TRIED=""
   for h in "k8byok/k8-model" ${BYOK_LISTED:+"$BYOK_LISTED"}; do
     r="$(api POST /v1/agents/ "$(agent_body "$h")")"; AID="$(json_id <<< "$r")"
