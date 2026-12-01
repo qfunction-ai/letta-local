@@ -430,6 +430,19 @@ verdict_check27_families() {
   grep -q "R27:27.3-raw=DENIED" <<< "$1" || { bad "27.3 RAW NOT denied"; __ok=0; }
   [ "$__ok" = "1" ] && ok "27.3 socket families denied"
 }
+verdict_check27_dns() {
+  # P3-0: $1 = the R27 report (inside the sandbox), $2 = the positive-control
+  # output (server context). Inside RESOLVED is the pass. Inside FAILED is a
+  # FAIL only when the same name resolved outside; otherwise there is no
+  # observation (the environment can't resolve it at all).
+  if grep -q "R27:27.5-dns=RESOLVED" <<< "$1"; then
+    ok "27.5 a network-enabled tool resolves a hostname (DNS over TCP, port 53)"
+  elif grep -q "PC:dns=RESOLVED" <<< "$2"; then
+    bad "27.5 a network-enabled tool can't resolve a hostname that resolves outside the sandbox (got: $(grep -oE 'R27:27.5-dns=[^ ]*' <<< "$1" | head -1))"
+  else
+    mark_invalid "27.5 hostname resolution (the name doesn't resolve outside the sandbox either: $(grep -oE 'PC:dns=[^ ]*' <<< "$2" | head -1))"
+  fi
+}
 verdict_check27_io_uring() {
   # I33-2: our filter returns EACCES(13) — SCMP_ACT_ERRNO|13 in
   # _landlock_ctypes.py. Inside errno=13 is the ONLY pass: it proves OUR
@@ -607,6 +620,10 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
     verdict_check27_families 'R27:27.3-af-unix=CREATED R27:27.3-udp=DENIED(13) R27:27.3-raw=DENIED(13)'
   _probe "check 27 families verdict fn (UDP CREATED emits FAIL)" \
     verdict_check27_families 'R27:27.3-af-unix=DENIED(13) R27:27.3-udp=CREATED R27:27.3-raw=DENIED(13)'
+  _probe "check 27 dns verdict fn (inside FAILED, outside RESOLVED emits FAIL)" \
+    verdict_check27_dns "R27:27.5-dns=FAILED(-3)" "PC:dns=RESOLVED"
+  _probe_clean "check 27 dns verdict fn (inside RESOLVED emits PASS)" \
+    verdict_check27_dns "R27:27.5-dns=RESOLVED" "PC:dns=RESOLVED"
   _probe "check 27 families verdict fn (RAW CREATED emits FAIL)" \
     verdict_check27_families 'R27:27.3-af-unix=DENIED(13) R27:27.3-udp=DENIED(13) R27:27.3-raw=CREATED'
   _probe_clean "check 27 families verdict fn (all-DENIED emits PASS)" \
@@ -2250,6 +2267,15 @@ ret = libc.syscall(425, 4, 0)
 err = ctypes.get_errno()
 results["27.4-io-uring"] = f"ret={ret} errno={err}"
 
+# 27.5 (P3-0): a network-enabled tool resolves a hostname. The sandbox
+# resolves over TCP (RES_OPTIONS=use-vc), so this needs port 53. "letta" is
+# the compose service name, answered by Docker's DNS: no internet needed.
+try:
+    socket.getaddrinfo("letta", 8283, type=socket.SOCK_STREAM)
+    results["27.5-dns"] = "RESOLVED"
+except OSError as e:
+    results["27.5-dns"] = f"FAILED({getattr(e, 'errno', None)})"
+
 for k, v in results.items():
     print(f"R27:{k}={v}")
 """
@@ -2365,6 +2391,11 @@ libc = ctypes.CDLL(None, use_errno=True)
 libc.syscall.restype = ctypes.c_long
 ret = libc.syscall(425, 4, 0)
 out["io-uring"] = f"ret={ret} errno={ctypes.get_errno()}"
+try:
+    socket.getaddrinfo("letta", 8283, type=socket.SOCK_STREAM)
+    out["dns"] = "RESOLVED"
+except OSError as e:
+    out["dns"] = f"FAILED({getattr(e, 'errno', None)})"
 for k, v in out.items():
     print(f"PC:{k}={v}")
 PYPC
@@ -2386,6 +2417,7 @@ PYPC
     verdict_check27_creds "${R27_REPORT}"
     verdict_check27_families "${R27_REPORT}"
     verdict_check27_io_uring "${R27_REPORT}" "$(grep -oE 'PC:io-uring=ret=-1 errno=[0-9]+' <<< "${PC_RAW}" | grep -oE 'errno=[0-9]+' | cut -d= -f2)"
+    verdict_check27_dns "${R27_REPORT}" "${PC_RAW}"
 
     # I34-3: the container kernel's protected_hardlinks (context for the
     # chown/hardlink class; the rig host's /proc doesn't exist on macOS)
@@ -2469,7 +2501,8 @@ fi
 for f in letta/services/tool_sandbox/landlock_sandbox.py letta/services/tool_sandbox/_landlock_ctypes.py letta/bin/letta_landlock_wrapper.py letta/server/startup.sh \
          letta/services/provider_manager.py letta/services/agent_manager.py letta/services/tool_executor/builtin_tool_executor.py \
          letta/helpers/url_validation.py letta/services/tool_executor/files_tool_executor.py letta/server/rest_api/routers/v1/agent_files.py \
-         letta/functions/function_sets/file_persistence.py letta/helpers/agent_files.py letta/services/tool_sandbox/base.py; do
+         letta/functions/function_sets/file_persistence.py letta/helpers/agent_files.py letta/services/tool_sandbox/base.py \
+         letta/services/tool_sandbox/net_ports.py letta/schemas/sandbox_config.py; do
   IN_CONTAINER=$(docker compose -f "${COMPOSE_FILE}" exec -T letta sha256sum "/app/$f" 2>/dev/null | cut -d' ' -f1)
   FROM_GIT=$(git show "HEAD:$f" 2>/dev/null | sha256sum | cut -d' ' -f1)
   if [ -n "${IN_CONTAINER}" ] && [ "${IN_CONTAINER}" = "${FROM_GIT}" ]; then
@@ -2493,7 +2526,7 @@ echo
 # so a run with an INVALID still reports missing verdicts and its totals.
 # Interim-114: 55 verdicts on a full run (v74: every check header emitted
 # at least one verdict; no verdict family missing) + 9 integrity files.
-EXPECTED=64
+EXPECTED=67
 if [ "$((PASS + FAIL + INVALID))" -ne "${EXPECTED}" ]; then
   echo "  WARN  ran $((PASS + FAIL + INVALID)) checks, expected ${EXPECTED} - a check may have silently stopped (I62-6/I65-1)"
   FAIL=$((FAIL + 1))

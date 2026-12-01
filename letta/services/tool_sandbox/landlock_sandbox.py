@@ -374,6 +374,7 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                     + ([venv_path] if use_venv else [])
                 ),
                 "allow_tcp_connect": landlock_config.allow_tcp_connect,
+                "allowed_tcp_connect_ports": landlock_config.allowed_tcp_connect_ports,
                 "allow_tcp_bind": landlock_config.allow_tcp_bind,
                 "blocked_syscalls": landlock_config.blocked_syscalls,
                 "block_fork": landlock_config.block_fork,

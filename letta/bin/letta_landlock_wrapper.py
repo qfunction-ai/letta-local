@@ -267,13 +267,22 @@ def apply_landlock(config):
         # Add network rules if kernel actually supports them.
         # I30-1 (I29-1 follow-up): with the struct fix, a rule's port is
         # LITERAL — the old port-less calls allowed ONLY port 0. Connect is
-        # granted per allowed port from allowed_tcp_connect_ports
-        # (default [80, 443]); each rule is one (right, port) pair.
+        # granted per allowed port from allowed_tcp_connect_ports; each rule
+        # is one (right, port) pair. P3-0: the default (net_ports) includes
+        # 53 for DNS over TCP, and the list is validated here too, so a
+        # reserved port (internal datastores, server API) is refused even if
+        # a config reached the wrapper without the schema's check.
         if net_supported:
             if config.get("allow_tcp_connect"):
+                from letta.services.tool_sandbox.net_ports import DEFAULT_TCP_CONNECT_PORTS, validate_connect_ports
+
                 ports = config.get("allowed_tcp_connect_ports")
-                if not ports:
-                    ports = [80, 443]
+                try:
+                    ports = validate_connect_ports(list(ports) if ports else list(DEFAULT_TCP_CONNECT_PORTS))
+                except ValueError as e:
+                    print(f"ERROR: network-enabled tool refused: {e}", file=sys.stderr)
+                    print(f"LandlockConfigError: {e}", file=sys.stderr)
+                    sys.exit(1)
                 for _p in ports:
                     landlock_add_net_rule(ruleset_fd, NET_CONNECT_TCP, port=_p)
             # Bind: network tools don't need it (they connect out). Handle

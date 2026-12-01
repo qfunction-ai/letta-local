@@ -3,13 +3,14 @@ import json
 import os
 from typing import Any, Dict, List, Literal, Optional, Union, ClassVar
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from letta.constants import LETTA_TOOL_EXECUTION_DIR, MODAL_DEFAULT_TIMEOUT
 from letta.schemas.agent import AgentState
 from letta.schemas.enums import PrimitiveType, SandboxType
 from letta.schemas.letta_base import LettaBase, OrmMetadataBase
 from letta.schemas.pip_requirement import PipRequirement
+from letta.services.tool_sandbox.net_ports import DEFAULT_TCP_CONNECT_PORTS, ENV_VAR as TCP_CONNECT_PORTS_ENV, parse_ports, validate_connect_ports
 from letta.settings import tool_settings
 
 # Sandbox Config
@@ -142,6 +143,14 @@ class LandlockSandboxConfig(BaseModel):
         False,
         description="Allow TCP bind (listen). Default: deny. Requires Landlock ABI >= 4.",
     )
+    allowed_tcp_connect_ports: List[int] = Field(
+        default_factory=lambda: list(DEFAULT_TCP_CONNECT_PORTS),
+        description=(
+            "TCP ports a network-enabled tool may connect to, on any address (v0.16.42 P3-0). Default 53, 80, 443: "
+            "53 because the sandbox resolves hostnames over TCP. Replace with LETTA_LANDLOCK_TCP_CONNECT_PORTS "
+            "(comma-separated). The internal PostgreSQL (5432), Redis (6379) and server API (8283) ports are refused."
+        ),
+    )
 
     # Syscall filtering (via libseccomp)
     # v0.16.41 (interim-4 G-1): MANDATORY set — always applied, NOT
@@ -197,7 +206,18 @@ class LandlockSandboxConfig(BaseModel):
             env_val = os.environ.get("LETTA_LANDLOCK_ALLOW_TCP_CONNECT", "").lower()
             if env_val in ("1", "true", "yes"):
                 data["allow_tcp_connect"] = True
+        # P3-0: the connect ports, from the env var when the config doesn't set them.
+        if "allowed_tcp_connect_ports" not in data and os.environ.get(TCP_CONNECT_PORTS_ENV, "").strip():
+            data["allowed_tcp_connect_ports"] = parse_ports(os.environ[TCP_CONNECT_PORTS_ENV])
         return data
+
+    @field_validator("allowed_tcp_connect_ports", mode="before")
+    @classmethod
+    def _check_connect_ports(cls, ports):
+        # Before coercion, so true/false or "443" can't pass as ports.
+        if not isinstance(ports, (list, tuple)):
+            raise ValueError("allowed_tcp_connect_ports must be a list of TCP ports")
+        return validate_connect_ports(list(ports))
 
 
 class SandboxConfigBase(OrmMetadataBase):
