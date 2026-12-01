@@ -39,12 +39,12 @@ kind, rig, log, rc, outdir = sys.argv[1:6]
 dry = os.environ.get("EVIDENCE_DRY_RUN") == "1"
 raw = open(log, "rb").read()
 text = raw.decode("utf-8", errors="replace")
-SECRET = re.compile(r"gh[opsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[bpas]-[0-9A-Za-z-]{10,}"
-                    r"|BEGIN [A-Z ]*PRIVATE KEY|postgres(?:ql)?(?:\+asyncpg)?://[^:@\s/]+:[^@\s]+@"
-                    r"|\bsk-[A-Za-z0-9_-]{20,}|\bAKIA[0-9A-Z]{16}\b|PGPASSWORD=[^\s\"']{6,}")
-hits = [i + 1 for i, l in enumerate(text.splitlines()) if SECRET.search(l)]
-if hits:
-    print(f"REFUSED: possible secret material on log line(s) {hits[:20]} - nothing posted", file=sys.stderr)
+# P0-4: the one secret scan (scripts/secret_scan.py) runs on the log before anything is built or posted.
+# A missing or failing scanner refuses too (fail closed).
+_scan = subprocess.run([sys.executable, os.path.join("scripts", "secret_scan.py"), log], capture_output=True, text=True)
+if _scan.returncode != 0:
+    _why = (_scan.stdout.strip() or _scan.stderr.strip() or f"exit {_scan.returncode}")[:300]
+    print(f"REFUSED: secret scan ({_why}) - nothing posted", file=sys.stderr)
     sys.exit(2)
 def sh(*cmd):
     try: return subprocess.run(cmd, capture_output=True, text=True, timeout=60).stdout.strip()
