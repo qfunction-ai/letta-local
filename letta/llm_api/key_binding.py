@@ -119,6 +119,14 @@ def _owned_host(url, pattern):
     return pattern.fullmatch(a["host"]) is not None
 
 
+def is_server_configured(url):
+    """True when url is a server-configured endpoint: a provider's configured base, a keyless local
+    server's setting, or a provider-owned host (v0.16.42 K-6, used by the startup report)."""
+    if any(url_matches_base(url, u) for u in _server_configured_urls()):
+        return True
+    return any(_owned_host(url, pattern) for pattern in PROVIDER_HOSTS.values())
+
+
 def resolve_api_key(provider, url, *, byok=False, byok_key=None):
     """Return the key to send to url for provider, or raise KeyBindingRefused."""
     if byok:

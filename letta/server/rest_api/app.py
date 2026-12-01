@@ -277,6 +277,15 @@ async def lifespan(app_: FastAPI):
     except Exception as e:
         logger.warning(f"[Worker {worker_id}] unmarked-secret-row report failed: {e}")
 
+    # v0.16.42 (K-6): report-only count of stored configs whose endpoint isn't server-configured
+    # (they are refused by the key binding until repaired). Logs ids, never endpoints.
+    try:
+        from letta.services.endpoint_report import report_unconfigured_endpoints
+
+        await report_unconfigured_endpoints()
+    except Exception as e:
+        logger.warning(f"[Worker {worker_id}] endpoint report failed: {type(e).__name__}")
+
     set_readiness_state(reason="ready", source="lifespan_startup_complete")
     logger.info(f"[Worker {worker_id}] Lifespan startup completed")
     yield
