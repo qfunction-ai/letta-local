@@ -146,14 +146,19 @@ def _function(rel, name):
     return found[0]
 
 
+# K-5 (test maintenance): the update routes go through ProviderManager.embedding_config_for_update, which
+# calls validate_embedding_config_routing and owns the same-model/dimension rule (tested in test_k5_*).
+REBUILDERS = {"validate_embedding_config_routing", "embedding_config_for_update"}
+
+
 @pytest.mark.parametrize("rel,name", WRITE_PATHS, ids=[n for _r, n in WRITE_PATHS])
 def test_write_path_rebuilds_embedding_config(rel, name):
     fn = _function(rel, name)
-    calls = [n for n in ast.walk(fn) if isinstance(n, ast.Attribute) and n.attr == "validate_embedding_config_routing"]
+    calls = [n for n in ast.walk(fn) if isinstance(n, ast.Attribute) and n.attr in REBUILDERS]
     assert calls, f"{rel}:{name} stores an embedding config without validate_embedding_config_routing"
 
 
 @pytest.mark.parametrize("rel,name", [p for p in WRITE_PATHS if "modify_" in p[1]], ids=["modify_source", "modify_folder"])
 def test_update_paths_keep_model_and_dimension(rel, name):
-    src = ast.unparse(_function(rel, name))
-    assert "embedding_dim" in src and "embedding_model" in src
+    calls = [n for n in ast.walk(_function(rel, name)) if isinstance(n, ast.Attribute) and n.attr == "embedding_config_for_update"]
+    assert calls, f"{rel}:{name} must use embedding_config_for_update (same model and dimension only)"
