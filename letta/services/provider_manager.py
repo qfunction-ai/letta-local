@@ -1133,6 +1133,47 @@ class ProviderManager:
         }
         return rebuilt.model_copy(update=updates)
 
+    @trace_method
+    async def embedding_config_for_update(
+        self,
+        current: Optional[EmbeddingConfig],
+        embedding_config: Optional[EmbeddingConfig],
+        handle: Optional[str],
+        actor: PydanticUser,
+    ) -> Optional[EmbeddingConfig]:
+        """v0.16.42 K-4/K-5: the embedding config to store on a source, folder or archive update, or None
+        when the update doesn't touch it. A handle (the repair route) or a supplied config is resolved to
+        the server's config for that model. Existing passages were embedded with the current model and
+        dimension, so only a config with the same model and dimension is accepted, and there must be a
+        current one to repair. The user fields (chunk size, batch size) are kept from the current config
+        on a handle repair, or taken from the supplied config."""
+        from sqlalchemy.exc import NoResultFound as _SANoResultFound
+
+        from letta.errors import LettaInvalidArgumentError
+        from letta.orm.errors import NoResultFound
+
+        if handle is None and embedding_config is None:
+            return None
+        if current is None:
+            raise LettaInvalidArgumentError(
+                "There is no embedding model to repair here; the embedding model is set at creation.",
+                argument_name="embedding",
+            )
+        if handle is not None:
+            try:
+                rebuilt = await self.get_embedding_config_from_handle(handle=handle, actor=actor)
+            except (NoResultFound, _SANoResultFound):
+                raise LettaInvalidArgumentError(f"Unknown embedding handle '{handle}'.", argument_name="embedding") from None
+            rebuilt = rebuilt.model_copy(update={field: getattr(current, field) for field in _EMBEDDING_USER_FIELDS})
+        else:
+            rebuilt = await self.validate_embedding_config_routing(embedding_config, actor)
+        if (rebuilt.embedding_model, rebuilt.embedding_dim) != (current.embedding_model, current.embedding_dim):
+            raise LettaInvalidArgumentError(
+                "The embedding model and dimension can't change on update (existing passages use them).",
+                argument_name="embedding",
+            )
+        return rebuilt
+
     async def resolve_handle_llm(self, llm_config: LLMConfig, actor: PydanticUser) -> str:
         """I49-1/I49-2: resolve a handle for a config with no handle —
         match ProviderModel rows on name == model AND model_endpoint_type ==

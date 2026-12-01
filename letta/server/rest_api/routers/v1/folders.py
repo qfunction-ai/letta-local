@@ -194,16 +194,12 @@ async def modify_folder(
     # TODO: allow updating the handle/embedding config
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     existing = await server.source_manager.get_source_by_id(source_id=folder_id, actor=actor)
-    if folder.embedding_config is not None:
-        # v0.16.42 K-4: rebuilt from its handle; the stored passages fix the model and dimension.
-        rebuilt = await server.provider_manager.validate_embedding_config_routing(folder.embedding_config, actor)
-        current = existing.embedding_config
-        if current is not None and (rebuilt.embedding_model, rebuilt.embedding_dim) != (current.embedding_model, current.embedding_dim):
-            raise LettaInvalidArgumentError(
-                "The embedding model and dimension can't change on update (existing passages use them).",
-                argument_name="embedding_config",
-            )
-        folder.embedding_config = rebuilt
+    # v0.16.42 K-4/K-5: an embedding config or handle is rebuilt from the server's config; the stored
+    # passages fix the model and dimension (repair only).
+    rebuilt = await server.provider_manager.embedding_config_for_update(
+        existing.embedding_config, folder.embedding_config, folder.embedding, actor
+    )
+    folder = folder.model_copy(update={"embedding_config": rebuilt, "embedding": None})
     return await server.source_manager.update_source(source_id=folder_id, source_update=folder, actor=actor)
 
 

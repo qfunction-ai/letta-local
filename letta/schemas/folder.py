@@ -62,4 +62,7 @@ class FolderUpdate(BaseFolder):
     metadata: Optional[dict] = Field(None, description="Metadata associated with the folder.")
 
     # Additional update-specific fields
+    embedding: Optional[str] = Field(
+        None, description="Embedding model handle to repair the stored config with; same model and dimension only."
+    )
     embedding_config: Optional[EmbeddingConfig] = Field(None, description="The embedding configuration used by the folder.")
