@@ -53,7 +53,8 @@ def test_self_test_passes_with_the_p03_canaries(tmp_path):
     assert "== self-test: 0 failed ==" in r.stdout
     for name in ("P0-3 one row, latest", "P0-3 one row, wrong one", "P0-3 two rows left", "P0-3 audit event",
                  "P0-3 no audit event", "P0-3 constraint", "P0-3 no constraint", "alembic clean", "alembic drift",
-                 "alembic did not run", "alembic verdict masks the password"):
+                 "alembic did not run", "alembic verdict masks the password", "K-9 renamed", "K-9 still shared",
+                 "K-9 no answer"):
         assert re.search(rf"^  ok    {re.escape(name)}$", r.stdout, re.M), name
     assert log == ""
 
@@ -104,7 +105,7 @@ def test_gen2_runs_the_five_p03_verdicts_and_expects_12():
                  'verdict_upg_get "P0-3 policy API on the upgraded agent"', "verdict_upg_alembic"):
         assert call in gen2, call
     assert "id = 'sevt-p03-tcp-upg-planted'" in gen2 and "event_data->>'method' = 'migration_dedup'" in gen2
-    assert "(expected 12 PASS)" in text and '[ "${PASS}" -eq 12 ]' in text
+    assert "(expected 16 PASS)" in text and '[ "${PASS}" -eq 16 ]' in text
     assert "unset R_OUT" in gen2
 
 
@@ -138,3 +139,19 @@ def test_post_evidence_upg_requires_upg_from(tmp_path):
                        capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stdout + r.stderr
     assert mark.exists()
+
+
+def test_gen1_plants_a_k9_collision_and_gen2_checks_the_migration():
+    # v4 (K-9): migration c41f9e2a7b3d runs on a real upgraded database with a BYOK model under a server prefix.
+    text = UPG.read_text()
+    plant = text[text.index("# v4 (K-9): a BYOK model listed"):text.index("compose down >/dev/null 2>&1   # NO -v")]
+    assert "provider_category = 'byok'" in plant and "handle = 'openai-proxy/k9-model'" in plant
+    assert "SELECT * FROM providers WHERE organization_id IS NULL" in plant  # copied from the old version's own rows
+    assert "'{provider_name}'" in plant and "_created_by_id = (SELECT _created_by_id FROM agents" in plant
+    gen2 = text[text.index('echo "== gen 2: K-9 on the upgraded database =="'):text.index("R_OUT=")]
+    assert 'if [ "${K9_PLANT}" = "1|1|openai-proxy/k9-model" ]; then' in gen2
+    assert gen2.count("verdict_upg_k9 ") == 3 and 'verdict_upg_get "K-9 the pinned agent loads"' in gen2
+    assert "id = 'sevt-k9-${K9_ID}'" in gen2 and "event_data->>'method' = 'pinned_to_byok'" in gen2
+    assert gen2.count('"k9upg/k9-model"') == 3
+    # the plant failing is INVALID for all four, not a silent pass
+    assert 'for _k9 in "model renamed" "agent pinned" "audit event" "agent loads"; do' in gen2
