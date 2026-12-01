@@ -400,6 +400,23 @@ verdict_32() {
   esac
 }
 
+# v0.16.42 release gate (reviewer-authored): check 33's verdict. $1 = the letta
+# container's log. The server logs one "Tool sandbox:" line at startup saying
+# what tool execution does on this kernel. The rig runs sandboxed tools and
+# network-enabled tools (checks 17, 23, 27), so the line must say both run
+# sandboxed. The line holds no secrets; it is printed.
+verdict_33() {
+  local __l
+  __l="$(grep -oE 'Tool sandbox: .*' <<< "$1" | tail -n 1 | tr -d '\r' | head -c 400)"
+  if [ -z "${__l}" ]; then
+    mark_invalid "33. no 'Tool sandbox:' line in the server log — nothing observed"
+  elif grep -qE '\. Tools: run sandboxed\. Network-enabled tools: run sandboxed, ' <<< "${__l}"; then
+    ok "33. startup sandbox report (${__l})"
+  else
+    bad "33. startup sandbox report says tools won't run sandboxed here (${__l})"
+  fi
+}
+
 verdict_20() {   # $1 = response JSON, $2 = gate (PRE_38|POST_38), $3 = the R-1 API status code
   local __resp="${1:-}" __gate="$2" __api="${3:-}" __v
   __v="$(python3 -c '
@@ -1021,6 +1038,15 @@ Database migration completed successfully."; }
   _probe_exact FAIL    "(32-3) collector on the old /root/.letta path → FAIL"     _t9_3
   _probe_exact INVALID "(32-4) process probe gave no answer → INVALID"           _t9_4
   # --- end T-9 ---
+
+  # --- T-10 (release gate, reviewer canaries): verdict_33 ---
+  _t10_1() { verdict_33 "Letta.letta.server.server - WARNING - Tool sandbox: executor landlock, Landlock ABI 8, network rules enforced. Tools: run sandboxed. Network-enabled tools: run sandboxed, TCP connect to ports 53, 80, 443 only (the default; a sandbox config can set its own)."; }
+  _t10_2() { verdict_33 "WARNING - Tool sandbox: executor landlock, Landlock ABI 6, network rules rejected by the kernel. Tools: run sandboxed. Network-enabled tools: refused: Landlock ABI 6, but this kernel rejects Landlock network rules."; }
+  _t10_3() { verdict_33 "Database migration completed successfully."; }
+  _probe_exact PASS    "(33-1) tools and network tools run sandboxed → PASS"      _t10_1
+  _probe_exact FAIL    "(33-2) network tools refused on this kernel → FAIL"       _t10_2
+  _probe_exact INVALID "(33-3) no 'Tool sandbox:' line → INVALID"                 _t10_3
+  # --- end T-10 ---
 
   # A-10: a planted SKIP through the REAL bad() emission.
   _probe "skip-is-failure verdict fn (planted SKIP via skip() emits FAIL)" \
@@ -2057,6 +2083,10 @@ verdict_32 "$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c '
   done
   printf "%s|%s" "$n" "$d"' 2>/dev/null | tr -d '\r')"
 
+# ---------------------------------------------------------------- check 33
+echo "== check 33: the startup sandbox report =="
+verdict_33 "$(docker compose -f "${COMPOSE_FILE}" logs --no-color letta 2>&1)"
+
 echo "== check 23: real public HTTPS image fetch (redirect + real cert chain) =="
 CTR="$(docker compose -f "${COMPOSE_FILE}" ps -q letta 2>/dev/null | head -1)"
 if [ -n "${CTR}" ]; then
@@ -2759,7 +2789,7 @@ echo
 # Interim-114: 55 verdicts on a full run (v74: every check header emitted
 # at least one verdict; no verdict family missing) + 9 integrity files.
 # P0-3: 69 (check 31 adds 31a and 31b). Phase 4: 70 (check 32).
-EXPECTED=70
+EXPECTED=71
 if [ "$((PASS + FAIL + INVALID))" -ne "${EXPECTED}" ]; then
   echo "  WARN  ran $((PASS + FAIL + INVALID)) checks, expected ${EXPECTED} - a check may have silently stopped (I62-6/I65-1)"
   FAIL=$((FAIL + 1))

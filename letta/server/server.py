@@ -420,6 +420,12 @@ class SyncServer(object):
 
                     logger.error(f"tool_exec_venv_name is set ({venv_name!r}). {TOOL_VENV_DISABLED_MESSAGE}")
 
+        # v0.16.42: one line on what tool execution will do on this kernel (report only). Logged
+        # at WARNING, once per start, so it shows at the default console level (WARNING).
+        from letta.services.tool_sandbox.sandbox_report import startup_report
+
+        logger.warning(startup_report())
+
         # B-2 (v0.16.39): report agents whose stored configs still point at
         # removed upstream endpoints. Report-only — never rewrites configs.
         await self._report_stored_upstream_endpoints_async()
