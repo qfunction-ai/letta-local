@@ -7,7 +7,9 @@ from google.genai.types import HttpOptions
 from letta.errors import ErrorCode, LLMAuthenticationError, LLMError
 from letta.llm_api.google_constants import GOOGLE_MODEL_FOR_API_KEY_CHECK
 from letta.llm_api.google_vertex_client import GoogleVertexClient
+from letta.llm_api.key_binding import KeyBindingRefused
 from letta.log import get_logger
+from letta.schemas.enums import ProviderCategory
 from letta.schemas.llm_config import LLMConfig
 from letta.settings import model_settings
 
@@ -22,6 +24,9 @@ class GoogleAIClient(GoogleVertexClient):
         api_key = None
         if llm_config:
             api_key, _, _ = self.get_byok_overrides(llm_config)
+            # v0.16.42 K-1: a BYOK config uses only its own key; the server key is never substituted.
+            if llm_config.provider_category == ProviderCategory.byok and not api_key:
+                raise KeyBindingRefused("BYOK Google AI provider has no key; the server key is never substituted.")
         if not api_key:
             api_key = model_settings.gemini_api_key
         return genai.Client(
@@ -34,6 +39,9 @@ class GoogleAIClient(GoogleVertexClient):
         api_key = None
         if llm_config:
             api_key, _, _ = await self.get_byok_overrides_async(llm_config)
+            # v0.16.42 K-1: a BYOK config uses only its own key; the server key is never substituted.
+            if llm_config.provider_category == ProviderCategory.byok and not api_key:
+                raise KeyBindingRefused("BYOK Google AI provider has no key; the server key is never substituted.")
         if not api_key:
             api_key = model_settings.gemini_api_key
         return genai.Client(
