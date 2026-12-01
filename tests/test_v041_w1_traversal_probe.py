@@ -31,6 +31,10 @@ async def test_probe_positive_control_traversable():
     must be present, else the 'pass' only proves the file step ran."""
     if not shutil.which("setpriv"):
         pytest.skip("setpriv absent — a pass here would not prove the setpriv step ran")
+    if os.geteuid() != 0:
+        # setpriv --clear-groups needs CAP_SETGID even for our own uid. The server runs the probe as root in its
+        # container; an unprivileged runner (CI's) can't run it at all. The smoke's check 4.95 runs it for real.
+        pytest.skip("the probe's setpriv --clear-groups needs root, as the server has in its container")
     with tempfile.TemporaryDirectory() as d:
         probe_path = os.path.join(d, ".uid_probe")
         pw = _current_pw()
