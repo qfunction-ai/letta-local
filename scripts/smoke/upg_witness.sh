@@ -36,6 +36,7 @@
 # v4.1: a refused GET prints the whole refusal (the cause is at its end; v4 cut
 # it at 160 characters), and a K-9 load refusal prints the provider, model and
 # agent rows it was rebuilt from as diag lines (not verdicts).
+# v4.2: the planted provider and model get ids in the server's id shape.
 # Verdicts: PASS / FAIL / INVALID (no observation). Exit 0 only when every
 # verdict PASSes; 3 when any is INVALID; 1 otherwise. The ledger lines
 # (images, volumes, agent ID) are printed for the evidence file.
@@ -322,22 +323,26 @@ echo "  gen-1 policy rows for the agent (planted; want 2): ${G1_ROWS:-none}"
 K9_ID="$(curl -s -f -X POST "${BASE}/v1/agents/" "${H[@]}" -H "Content-Type: application/json" \
   -d '{"model": "ollama/nemotron-3-nano:4b", "embedding": "ollama/embeddinggemma:latest", "memory_blocks": [{"label": "persona", "value": "k9"}, {"label": "human", "value": "k9"}]}' \
   | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)"
+# v4.2: ids in the shape the server validates on load (^model-[a-fA-F0-9]{8}); v4.1 showed that
+# "model-k9upg" was refused by the ProviderModel schema, which failed the load check.
+K9_PROV="provider-c41f9e2a-0000-4000-8000-000000000009"
+K9_MODEL="model-c41f9e2a-0000-4000-8000-000000000009"
 K9_PLANT=""
 if [ -n "${K9_ID}" ]; then
   K9_PLANT="$(upg_psql <<< "CREATE TEMP TABLE k9p AS SELECT * FROM providers WHERE organization_id IS NULL AND is_deleted = FALSE LIMIT 1;
-  UPDATE k9p SET id = 'provider-k9upg', name = 'k9upg', provider_type = 'openai', provider_category = 'byok',
+  UPDATE k9p SET id = '${K9_PROV}', name = 'k9upg', provider_type = 'openai', provider_category = 'byok',
     base_url = 'http://k9upg.invalid/v1',
     organization_id = (SELECT organization_id FROM agents WHERE id = '${K9_ID}'),
     _created_by_id = (SELECT _created_by_id FROM agents WHERE id = '${K9_ID}');
   INSERT INTO providers SELECT * FROM k9p;
   CREATE TEMP TABLE k9m AS SELECT * FROM provider_models WHERE model_type = 'llm' AND is_deleted = FALSE LIMIT 1;
-  UPDATE k9m SET id = 'model-k9upg', handle = 'openai-proxy/k9-model', name = 'k9-model', display_name = 'k9-model',
-    provider_id = 'provider-k9upg', organization_id = (SELECT organization_id FROM agents WHERE id = '${K9_ID}');
+  UPDATE k9m SET id = '${K9_MODEL}', handle = 'openai-proxy/k9-model', name = 'k9-model', display_name = 'k9-model',
+    provider_id = '${K9_PROV}', organization_id = (SELECT organization_id FROM agents WHERE id = '${K9_ID}');
   INSERT INTO provider_models SELECT * FROM k9m;
   UPDATE agents SET llm_config = jsonb_set(jsonb_set(llm_config::jsonb, '{handle}', '\"openai-proxy/k9-model\"'),
     '{provider_name}', '\"k9upg\"')::json WHERE id = '${K9_ID}';
-  SELECT (SELECT count(*) FROM providers WHERE id = 'provider-k9upg') || '|' ||
-         (SELECT count(*) FROM provider_models WHERE id = 'model-k9upg') || '|' ||
+  SELECT (SELECT count(*) FROM providers WHERE id = '${K9_PROV}') || '|' ||
+         (SELECT count(*) FROM provider_models WHERE id = '${K9_MODEL}') || '|' ||
          (SELECT llm_config->>'handle' FROM agents WHERE id = '${K9_ID}');" 2>/dev/null | tail -1 | tr -d '[:space:]')"
 fi
 echo "  gen-1 K-9 plant (want 1|1|openai-proxy/k9-model): ${K9_PLANT:-none} (agent ${K9_ID:-none})"
@@ -379,7 +384,7 @@ G2_PCODE="$(curl -s -o "${G2_BODY}" -w '%{http_code}' "${H[@]}" "${BASE}/v1/agen
 verdict_upg_get "P0-3 policy API on the upgraded agent" "${G2_PCODE}" "$(cat "${G2_BODY}")" "${KEEP}"
 echo "== gen 2: K-9 on the upgraded database =="
 if [ "${K9_PLANT}" = "1|1|openai-proxy/k9-model" ]; then
-  verdict_upg_k9 "$(upg_psql <<< "SELECT handle FROM provider_models WHERE id = 'model-k9upg';" 2>/dev/null | tr -d '[:space:]')" \
+  verdict_upg_k9 "$(upg_psql <<< "SELECT handle FROM provider_models WHERE id = '${K9_MODEL}';" 2>/dev/null | tr -d '[:space:]')" \
     "k9upg/k9-model" "K-9 BYOK model renamed to its provider's name"
   verdict_upg_k9 "$(upg_psql <<< "SELECT llm_config->>'handle' FROM agents WHERE id = '${K9_ID}';" 2>/dev/null | tr -d '[:space:]')" \
     "k9upg/k9-model" "K-9 the BYOK provider's creator's agent pinned to it"
@@ -392,11 +397,11 @@ if [ "${K9_PLANT}" = "1|1|openai-proxy/k9-model" ]; then
     echo "  diag  K-9 provider row: $(upg_psql <<< "SELECT name || '|' || provider_type || '|' || provider_category || '|' || coalesce(base_url, '-')
       || '|org=' || (organization_id = (SELECT organization_id FROM agents WHERE id = '${K9_ID}'))::text
       || '|key=' || (api_key_enc IS NOT NULL OR api_key IS NOT NULL)::text || '|deleted=' || is_deleted::text
-      FROM providers WHERE id = 'provider-k9upg';" 2>&1 | tr -s '[:space:]' ' ' | head -c 400)"
+      FROM providers WHERE id = '${K9_PROV}';" 2>&1 | tr -s '[:space:]' ' ' | head -c 400)"
     echo "  diag  K-9 model row: $(upg_psql <<< "SELECT handle || '|' || name || '|' || model_endpoint_type || '|' || provider_id
       || '|org=' || (organization_id = (SELECT organization_id FROM agents WHERE id = '${K9_ID}'))::text
       || '|enabled=' || coalesce(enabled::text, '-') || '|deleted=' || is_deleted::text
-      FROM provider_models WHERE id = 'model-k9upg';" 2>&1 | tr -s '[:space:]' ' ' | head -c 400)"
+      FROM provider_models WHERE id = '${K9_MODEL}';" 2>&1 | tr -s '[:space:]' ' ' | head -c 400)"
     echo "  diag  K-9 agent llm_config: $(upg_psql <<< "SELECT (llm_config::jsonb - 'model_endpoint')::text FROM agents WHERE id = '${K9_ID}';" 2>&1 | tr -s '[:space:]' ' ' | head -c 700)"
   fi
 else
