@@ -66,16 +66,11 @@ class TestGuardCoverage:
     """I38-2: every client file's construction sites call the guard."""
 
     def test_guard_call_counts(self):
+        # v0.16.42 K-1b.2: deepseek, groq, zai, fireworks and baseten now bind keys through
+        # letta.llm_api.key_binding (tests/reviewer/test_k1b2_compat_clients.py). Only MiniMax
+        # still uses this guard until K-1b.3.
         expectations = {
-            "deepseek_client.py": 3,
-            "groq_client.py": 4,      # 3 llm + 1 embedding
-            "zai_client.py": 5,       # 3 llm + 1 embedding + 1 sync/async pair overlap
-            "fireworks_client.py": 3,
-            "minimax_client.py": 1,   # single chokepoint
-            "baseten_client.py": 2,
-            "openai_client.py": 0,    # I39-1: no fixed base URL — the
-            # openai-compatible path is protected by the write-path rebuild
-            # (routing validator), not the endpoint guard
+            "minimax_client.py": 1,  # single chokepoint
         }
         from pathlib import Path
         base = Path(__file__).resolve().parents[1] / "letta" / "llm_api"
