@@ -231,7 +231,7 @@ Without the circuit breaker, a context overflow causes another overflow on retry
 
 ## Landlock sandbox
 
-Kernel-level isolation for tool execution subprocesses. No Docker socket, no external dependencies, no C compilation. Works inside Docker Desktop containers (kernel 6.12.76-linuxkit, Landlock ABI v6) and on bare Linux 5.13+.
+Kernel-level isolation for tool execution subprocesses. No Docker socket, no external dependencies, no C compilation. Works inside Docker Desktop containers (kernel 6.12.76-linuxkit, Landlock ABI v6) and on bare Linux 6.2+ (Landlock ABI 3). Older kernels with Landlock ABI 1-2 can't restrict file truncation, so tools are refused there unless the operator sets `LETTA_ALLOW_LANDLOCK_ABI_BELOW_3=true` in the server environment (v0.16.42). Network-enabled tools need ABI 4 (Linux 6.7+) and are refused below it.
 
 **How it works:** A wrapper script (`letta/bin/letta_landlock_wrapper.py`) is launched as a separate process via `asyncio.create_subprocess_exec(close_fds=True)`. The wrapper applies Landlock filesystem/network restrictions and a seccomp-BPF syscall filter, then execs the tool script. Restrictions are irreversible once applied.
 

@@ -91,6 +91,12 @@ def _unsandboxed_opt_in(config):
     return str(config.get("allow_unsandboxed") or "").lower() == "true"
 
 
+def _weak_abi_opt_in(config):
+    """R2A-3: the opt-in for Landlock ABI 1-2 is the SERVER's
+    LETTA_ALLOW_LANDLOCK_ABI_BELOW_3, copied into the config (as S-F1)."""
+    return str(config.get("allow_landlock_abi_below_3") or "").lower() == "true"
+
+
 def _probe_net_rules(abi, NET_BIND_TCP, NET_CONNECT_TCP, landlock_create_ruleset, landlock_add_net_rule, config):
     """Probe whether the kernel actually supports Landlock network rules.
 
@@ -225,6 +231,31 @@ def apply_landlock(config):
             file=sys.stderr,
         )
         sys.exit(1)
+
+    # v0.16.42 R2A-3: ABI 1-2 can't restrict truncate (ABI 3 adds it), so
+    # sandboxed code could truncate any file the sandbox uid may write. Refuse
+    # by default; the operator can accept the gap with the server's
+    # LETTA_ALLOW_LANDLOCK_ABI_BELOW_3=true. (chmod, chown, xattr and utime
+    # aren't Landlock rights on any ABI; the separate sandbox uid covers them.)
+    if abi < 3:
+        if not _weak_abi_opt_in(config):
+            print(
+                f"ERROR: tool refused: this kernel has Landlock ABI {abi}, which can't restrict file "
+                "truncation (needs ABI >= 3, Linux 6.2+). Set LETTA_ALLOW_LANDLOCK_ABI_BELOW_3=true in the "
+                "server environment to accept that gap.",
+                file=sys.stderr,
+            )
+            print(
+                f"LandlockABITooOldError: Landlock ABI {abi} < 3; refusing (fail-closed). "
+                "Resolution: a kernel with Landlock ABI >= 3, or LETTA_ALLOW_LANDLOCK_ABI_BELOW_3=true.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        print(
+            f"Landlock ABI {abi} < 3: file truncation is not restricted; "
+            "LETTA_ALLOW_LANDLOCK_ABI_BELOW_3=true set by the operator",
+            file=sys.stderr,
+        )
 
     scope = 0
     if abi >= 6:
