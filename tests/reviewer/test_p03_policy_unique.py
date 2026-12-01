@@ -76,22 +76,46 @@ def test_migration_is_the_single_head_after_b8c9d0e1f2a3():
     assert re.search(r"^down_revision[^=]*=\s*['\"]b8c9d0e1f2a3['\"]", MIGRATION.read_text(), re.M)
 
 
-def test_no_duplicates_locks_then_adds_the_named_constraint(monkeypatch):
-    mod, calls, _ = _load(monkeypatch)
-    mod.upgrade()
-    assert calls[0] == ("execute", mod.LOCK_SQL)
-    assert "LOCK TABLE tool_call_policies IN SHARE ROW EXCLUSIVE MODE" in mod.LOCK_SQL
-    assert calls[-1] == ("create_unique_constraint", ("uq_tool_call_policies_agent_id", "tool_call_policies", ["agent_id"]), {})
-    assert len(calls) == 2, calls  # nothing archived or deleted
+def _steps(sql):
+    """The DO block's statements, in order, whitespace-normalised."""
+    body = re.search(r"DO \$\$\s*BEGIN(.*)END\s*\$\$", sql, re.S)
+    assert body, sql
+    return [" ".join(st.split()) for st in body.group(1).split(";") if st.strip()]
 
 
-def test_duplicates_are_archived_before_they_are_deleted(monkeypatch):
-    mod, calls, bind = _load(monkeypatch, duplicates=(3, 2))
-    mod.upgrade()
-    assert [c[0] for c in calls] == ["execute", "execute", "execute", "create_unique_constraint"]
-    assert calls[1] == ("execute", mod.ARCHIVE_SQL)
-    assert calls[2] == ("execute", mod.DELETE_SQL)
-    assert bind.queries == [mod.COUNT_SQL]  # counted after the lock (the lock is calls[0])
+def test_the_whole_change_is_one_do_block(monkeypatch):
+    # At e064cc4a a bare LOCK TABLE failed at startup ("can only be used in transaction blocks"): two upstream
+    # migrations leave alembic's connection in AUTOCOMMIT for the rest of a fresh install's run. One DO block
+    # is one statement, so it is atomic and its LOCK is inside a transaction in either mode.
+    for dup in ((0, 0), (3, 2)):
+        mod, calls, bind = _load(monkeypatch, duplicates=dup)
+        mod.upgrade()
+        assert calls == [("execute", mod.DEDUP_SQL)], calls
+        assert bind.queries == [mod.COUNT_SQL]  # read-only, for the log line
+
+
+def test_the_block_locks_archives_deletes_then_constrains(monkeypatch):
+    mod, _, _ = _load(monkeypatch)
+    steps = _steps(mod.DEDUP_SQL)
+    assert len(steps) == 4, steps
+    assert steps[0] == "LOCK TABLE tool_call_policies IN SHARE ROW EXCLUSIVE MODE"
+    assert steps[1].startswith("INSERT INTO security_events")
+    assert steps[2].startswith("DELETE FROM tool_call_policies")
+    assert steps[3] == "ALTER TABLE tool_call_policies ADD CONSTRAINT uq_tool_call_policies_agent_id UNIQUE (agent_id)"
+    assert steps[1] == " ".join(mod.ARCHIVE_SQL.split()) and steps[2] == " ".join(mod.DELETE_SQL.split())
+
+
+def test_no_colon_names_in_the_block(monkeypatch):
+    # op.execute wraps the string in text(), where ":name" would become a bind parameter
+    mod, _, _ = _load(monkeypatch)
+    assert not re.search(r"(?:^|[^:\w]):\w", mod.DEDUP_SQL)
+
+
+def test_why_autocommit_upstream_migrations_still_switch_the_connection():
+    # if these ever stop doing it, the DO block is still correct; this records why it is needed
+    for name in ("45402909a46b_add_concurrent_indexes_for_messages_.py", "a08c972e781b_add_index_on_agents_organization_id_and_.py"):
+        text = (VERSIONS / name).read_text()
+        assert 'connection.execution_options(isolation_level="AUTOCOMMIT")' in text, name
 
 
 def test_not_postgres_does_nothing(monkeypatch):
