@@ -1,7 +1,7 @@
 """Tests for v0.16.33 fixes: streaming flag merge, injection-event run_id,
 canary read_only upgrade.
 
-The centerpiece (Delta-required): a STREAMING-path run-metadata flag
+The centerpiece (a downstream consumer-required): a STREAMING-path run-metadata flag
 assertion — the 0.16.32 gap lived precisely between the emission test
 (SSE event proves emission) and the merge test (which proved the WRONG
 path's finalization). These assert the finalization ARTIFACT on the
@@ -84,7 +84,7 @@ class TestStreamingSourceGuard:
         assert "from letta.services.streaming_service import _merge_security_flags" in ag
 
     def test_generator_ordering_comment(self):
-        """The Epsilon-review pin: a comment marks the :805 finally as
+        """The another consumer-review pin: a comment marks the :805 finally as
         post-GeneratorExit with flags-complete semantics."""
         src = Path("letta/services/streaming_service.py").read_text()
         assert "GeneratorExit" in src
@@ -144,7 +144,7 @@ class TestCanaryReadOnlyUpgrade:
 
     @pytest.mark.asyncio
     async def test_upgrade_fires_on_writable_block(self, monkeypatch):
-        """Pre-fix Epsilon pattern: __canary__ block with read_only unset —
+        """Pre-fix another consumer pattern: __canary__ block with read_only unset —
         load_canary upgrades in-memory AND calls the persist helper."""
         from letta.security import agent_security as _sec
         from letta.security.canary import CanaryChecker

@@ -1,5 +1,5 @@
 # tests/reviewer/test_rr4_venv_refused.py  (reviewer-authored, Protocol v1.1; commit unchanged)
-# RR-4 (Ryan, 2026-11-29 22:21 PT: "We'll refuse use_venv in .41"):
+# RR-4 (the maintainer, 2026-11-29 22:21 PT: "We'll refuse use_venv in .41"):
 #   a tool venv installs pip packages as the server user, and its python then runs
 #   that code outside the sandbox on every call. v0.16.41 refuses use_venv at every
 #   entry point: tool runs in the Landlock and LOCAL sandboxes (before any env, venv

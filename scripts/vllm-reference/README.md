@@ -1,6 +1,6 @@
 # vLLM reference deployment (DRAFT — v0.16.43 A3 stage material)
 
-**Provenance:** extracted verbatim from `vllm-reference.zip` (Ryan, 2026-11-26).
+**Provenance:** extracted verbatim from `vllm-reference.zip` (the maintainer, 2026-11-26).
 **Status: untested draft** — written with no GPU and no Docker daemon. Only
 `fetch_models.py`'s verifier and `check_vllm_isolation.sh`'s canary logic have
 been exercised. `sh -n` / `bash -n` / `py_compile` pass on all files.

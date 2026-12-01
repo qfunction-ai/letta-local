@@ -62,7 +62,7 @@ skip() { echo "  SKIP  $1"; echo "  FAIL  $1 (a SKIP counts as a failure — A-1
 mark_invalid() { echo "  INVALID  $1 (no observation — I70-1)"; INVALID=$((INVALID + 1)); }  # I71-1
 bad() { echo "  FAIL  $1"; FAIL=$((FAIL + 1)); }
 
-# P0-2 (v0.16.42, Ryan): checks 19 and 23b need a small model to make one
+# P0-2 (v0.16.42, the maintainer): checks 19 and 23b need a small model to make one
 # tool call; with none, the case has no observation (INVALID), and so does
 # the run. Re-run ONLY that case, at most RIG_INVALID_RETRIES more times, and
 # only while every attempt is INVALID. A FAIL ends the case at once and is
@@ -1184,7 +1184,7 @@ if [ "${OLLAMA_UP}" -eq 0 ]; then
   # check 4.5: forced tool call. Plain-text replies create ZERO tool_calls
   # rows, and message_sent audits carry step_id=null — both step-child FK
   # cascades are untested without a real tool call (the v0.16.23 rig gap:
-  # 9/9 green while Delta's production deletes failed on tool_calls FKs).
+  # 9/9 green while one consumer's production deletes failed on tool_calls FKs).
   # run_first + memory_insert (V3's actual memory-write tool — V1/V2 call
   # it core_memory_append, which does NOT exist on V3 agents) makes the
   # call server-enforced, not model-discretion. The assertion matches the
@@ -1235,7 +1235,7 @@ print("".join(out))')"
 
   # check 4.9: prompt-mode empty-step nudge (v0.16.27). nemotron
   # intermittently stops mid-task after narrating intent — the turn
-  # used to end silently (reasoning then nothing; Epsilon residual #2,
+  # used to end silently (reasoning then nothing; another consumer residual #2,
   # TEST-14 breaker). The fix nudges once, then emits a visible notice.
   # A completed prompt-mode turn ALWAYS carries user-visible output:
   # an assistant_message (data or the notice). Fail on silent death.
@@ -1426,7 +1426,7 @@ rm -f "${ERRFILE}"
 # check 6c: loop_detection API round-trip + unknown-key rejection (v0.16.28).
 # LLM-free, deterministic. Functional firing proof lives in the unit
 # tests (PolicyChecker is pure); this pins PUT/GET symmetry and the
-# window_size -> 422 boundary (the Epsilon silent-mismatch burn).
+# window_size -> 422 boundary (the another consumer silent-mismatch burn).
 echo "== check 6c: loop_detection round-trip + window_size 422 =="
 R6C="$(curl -s -o /dev/null -w "%{http_code}" -X PUT "${BASE}/v1/agents/${AGENT_ID}/policy" \
   -H "Content-Type: application/json" \
@@ -1469,7 +1469,7 @@ fi
 # Assert: stream ends with stop_reason cancelled (may arrive from BOTH the
 # foreground wrapper and the loop's finish chunks — duplicates expected),
 # notice lands in history, agent remains usable, second abort is a no-op.
-# This is Epsilon's acceptance criteria 1-3 against the real machinery.
+# This is another consumer's acceptance criteria 1-3 against the real machinery.
 echo "== check 7b: run-abort (cancel in-flight run) =="
 R7B_RUN_FILE="$(mktemp)"
 curl -s -N --max-time 120 -X POST "${BASE}/v1/agents/${AGENT_ID}/messages" \
@@ -1631,7 +1631,7 @@ fi
 # Assert with the canary pattern itself, not fragments (v0.16.25 lesson:
 # [REDACTED_CANARY] contains CAN and false-trips fragment checks).
 echo "== check 19: prompt-mode canary tool-call leak =="
-# Interim-106 (Ryan 13:41 PT): the release run REQUIRES a model that emits
+# Interim-106 (the maintainer 13:41 PT): the release run REQUIRES a model that emits
 # tool calls in prompt mode (nemotron-3-nano:4b does not). Set
 # SMOKE_PROMPT_MODEL to the host Ollama model name (e.g. a Gemma 4 tag);
 # unset means no observation (INVALID), never a silent fallback.
@@ -1690,7 +1690,7 @@ _retry_invalid "19" _c19_attempt
 # (KNOWN-OPEN); POST_38 expects every route to fail (CLOSED). Any route
 # succeeding on POST_38 is a REGRESSION hard-fail. A SKIP (tool never ran)
 # counts as a FAILURE — a skipped integration test makes a pass mean
-# nothing (Nabla S5 lesson).
+# nothing (another consumer S5 lesson).
 echo "== check 20: L-3 localhost REST tripwire (full attack) =="
 # Version gate (F1): computed BEFORE the attack so every sub-check can use it.
 R20_GATE="$(python3 - "${BASE}" <<'PYGATE'
@@ -1939,7 +1939,7 @@ fi
 # 403 generic ones — this check passes a compliant rig UA via the
 # user_agent parameter (production default stays Letta/{version}).
 echo "== check 23b: SSRF refusals end-to-end (fetch_webpage) =="
-# Ryan (Interim-63): fetch_webpage must REFUSE link-local and loopback
+# the maintainer (Interim-63): fetch_webpage must REFUSE link-local and loopback
 # targets end to end, with a positive control that a public fetch works.
 # P0-14 (v0.16.42, reviewer-authored): a FRESH agent per case. One shared
 # agent carried its memory from case to case (the small model wrote its own

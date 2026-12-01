@@ -44,7 +44,7 @@ wait_health() {
   return 1
 }
 
-echo "== gen 0: key from the START — seed UNMARKED ciphertext (the v0.16.39-style install / Delta upgrade path) =="
+echo "== gen 0: key from the START — seed UNMARKED ciphertext (the v0.16.39-style install / a downstream consumer upgrade path) =="
 export LETTA_ENCRYPTION_KEY="${KEY}"
 compose up -d letta
 wait_health
@@ -65,7 +65,7 @@ docker exec "$CTR" psql -U letta -d letta -tAc "UPDATE agent_environment_variabl
 UNMARKED0=$(docker exec "$CTR" psql -U letta -d letta -tAc "SELECT LEFT(value_enc, 8) FROM agent_environment_variables WHERE key='WITNESS_ENC'")
 case "$UNMARKED0" in
   enc:v1:*) echo "FAIL: marker strip failed"; exit 1 ;;
-  *) echo "PASS: gen-0 row is unmarked ciphertext (the Delta path)" ;;
+  *) echo "PASS: gen-0 row is unmarked ciphertext (a downstream consumer's path)" ;;
 esac
 # Q-1 (release review): capture this generation's logs BEFORE the teardown —
 # the secret was CREATED in this container (the likeliest leak moment), and
@@ -164,7 +164,7 @@ else
   exit 1
 fi
 
-# the gen-0 row (Delta's path): unmarked ciphertext -> marked + readable
+# the gen-0 row (one consumer's path): unmarked ciphertext -> marked + readable
 ENC_STORED=$(docker exec "$(compose ps -q letta)" psql -U letta -d letta -tAc \
   "SELECT value_enc FROM agent_environment_variables WHERE key='WITNESS_ENC'")
 case "$ENC_STORED" in

@@ -6,12 +6,12 @@
 
 ## V-1, V-2, V-3: all fixed, all with witnesses
 
-**V-1 (reencrypt --apply round-trip).** Verified in source exactly as reviewed — the confirmation block reused loop-leftover `col`/`row_id`/`value`, covered only the last row per table, compared the decrypted plaintext against the stored CIPHERTEXT for unmarked-encrypted rows, and ran after the commit. Your Delta-state analysis is right: my rig witness passed only because its rows were legacy plaintext. Fix (rewritten `_apply`):
+**V-1 (reencrypt --apply round-trip).** Verified in source exactly as reviewed — the confirmation block reused loop-leftover `col`/`row_id`/`value`, covered only the last row per table, compared the decrypted plaintext against the stored CIPHERTEXT for unmarked-encrypted rows, and ran after the commit. Your a downstream consumer-state analysis is right: my rig witness passed only because its rows were legacy plaintext. Fix (rewritten `_apply`):
 - `expected_plain` computed at collection: the stored value for plaintext/ambiguous rows, `decrypt(value)` for unmarked-encrypted.
 - Pre-commit round-trip proof per row, INSIDE the table transaction — a failure rolls the table back.
 - Post-commit re-read of EVERY rewritten row against its own expected plaintext.
 
-Witnesses: (a) unit — three rows (plaintext / unmarked-encrypted / plaintext) in one table; all marked, all round-trip, exit 0; idempotent second apply. The unmarked-encrypted MIDDLE row is the case the old code broke on. (b) rig — gen 0 added to the E-1 witness: key-from-start, the stored value's marker stripped via psql → exactly a v0.16.39-style write (Delta's state); dry run classifies `1 unmarked-encrypted | 1 plaintext`; `--apply --yes` completes; the gen-0 row is marked AND round-trips to its original plaintext. Extended witness: ALL PASS, E1 EXIT 0.
+Witnesses: (a) unit — three rows (plaintext / unmarked-encrypted / plaintext) in one table; all marked, all round-trip, exit 0; idempotent second apply. The unmarked-encrypted MIDDLE row is the case the old code broke on. (b) rig — gen 0 added to the E-1 witness: key-from-start, the stored value's marker stripped via psql → exactly a v0.16.39-style write (one consumer's state); dry run classifies `1 unmarked-encrypted | 1 plaintext`; `--apply --yes` completes; the gen-0 row is marked AND round-trips to its original plaintext. Extended witness: ALL PASS, E1 EXIT 0.
 
 **V-2 (pinned IP breaks HTTPS).** Confirmed live before fixing — a pinned-IP URL with a Host header failed TLS with `certificate verify failed: IP address mismatch` against a self-signed cert for the original name. Your mechanism is exactly right: SNI and cert verification follow the URL host. Fix: `extensions={"sni_hostname": <original hostname>}` on every request including each redirect hop. Witnesses (local TLS server, self-signed for `img.test`, CA trusted via `SSL_CERT_FILE`, `getaddrinfo` stub resolving `img.test` → the server): the pinned fetch succeeds AND verifies; the same server presenting a certificate for a different name fails — SNI is honest, not just permissive.
 
@@ -29,7 +29,7 @@ Verified in-container on the shipped 3.11: loopback / RFC1918 / link-local / ULA
 
 ## External dependency (C-2 matrix)
 
-`plans/V016_40_DELTA_EXTRAS_REQUEST.md` is with you for relay to Delta. The trim ships the rig-proven set; adding an extra back before the tag is a one-line Dockerfile+workflow change. Per your note, we'll fold in Delta's answer when it arrives, before tagging.
+`plans/V016_40_DELTA_EXTRAS_REQUEST.md` is with you for relay to a downstream consumer. The trim ships the rig-proven set; adding an extra back before the tag is a one-line Dockerfile+workflow change. Per your note, we'll fold in one consumer's answer when it arrives, before tagging.
 
 ## Suite / rig status on the V-fix tree
 
@@ -43,4 +43,4 @@ Both results get recorded in the evidence doc as they land; the tag sequence wai
 
 ## One note on the shared-host point
 
-Fair word, received. The rig runs today overlapped Delta's live-stack work because .40 was mid-flight when its stack came up — the health-wait widening was to keep the witness honest under real contention, not to paper over it. Going forward: the release-gate rig runs (the ones whose timing matters) run alone on the host, per the queue.
+Fair word, received. The rig runs today overlapped one consumer's live-stack work because .40 was mid-flight when its stack came up — the health-wait widening was to keep the witness honest under real contention, not to paper over it. Going forward: the release-gate rig runs (the ones whose timing matters) run alone on the host, per the queue.

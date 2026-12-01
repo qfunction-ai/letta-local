@@ -50,7 +50,7 @@ COPY . .
 # `uv sync` above ran before the source existed, so the project install it
 # recorded is metadata-only (dist-info, no modules) — the `letta` console
 # script then fails with ModuleNotFoundError unless PYTHONPATH=/app is set
-# externally (which is how Epsilon's compose happened to boot it). Installing
+# externally (which is how another consumer's compose happened to boot it). Installing
 # from the now-present source makes the image self-contained. --no-deps:
 # dependencies are already synced and cached.
 RUN uv pip install --python /app/.venv/bin/python --no-deps .

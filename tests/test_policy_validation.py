@@ -2,7 +2,7 @@
 
 The v0.16.22 bug report: a policy PUT with one invalid regex value
 returned 400 "Invalid regex pattern: nothing to repeat at position 0"
-with no indication WHICH rule failed. Epsilon's client swallowed the
+with no indication WHICH rule failed. another consumer's client swallowed the
 error and the agent ran with no policy at all.
 
 The fix: _to_policy_rule wraps validate_regex_pattern and prefixes the
@@ -52,7 +52,7 @@ class TestRuleNameInError:
 
     def test_valid_contains_rule_passes(self):
         """Plain substring operator accepts glob-style values — this is the
-        documented fix for Epsilon's config."""
+        documented fix for another consumer's config."""
         rule = _to_policy_rule(_rule("block-sensitive-file", "contains", "*confidential*"))
         assert rule.name == "block-sensitive-file"
         assert rule.condition.value == "*confidential*"
@@ -68,7 +68,7 @@ class TestLoopDetectionApi:
     The engine-side control existed but no API schema could carry it —
     a fully-built security feature unreachable by every real consumer.
     These tests pin the three-field contract, the enabled=True API
-    default (Delta review: an API default of False would re-ship the
+    default (a downstream consumer review: an API default of False would re-ship the
     silently-decorative control), boundary rejection of unknown keys,
     and — the only test that proves the control FIRES — a functional
     PolicyChecker denial.
@@ -80,7 +80,7 @@ class TestLoopDetectionApi:
         return LoopDetectionRequest(**overrides)
 
     def test_functional_loop_detection_fires(self):
-        """THE firing proof (Delta review): PolicyChecker is pure. With
+        """THE firing proof (a downstream consumer review): PolicyChecker is pure. With
         threshold=2, the third identical call denies with
         matched_rule='loop_detection'."""
         from letta.security.policy import LoopDetectionConfig, PolicyChecker, ToolCallPolicy
@@ -132,7 +132,7 @@ class TestLoopDetectionApi:
 
     def test_unknown_key_rejected(self):
         """window_size must 422 at the boundary, not silently match
-        nothing (the Epsilon audit-cycle burn)."""
+        nothing (the another consumer audit-cycle burn)."""
         import pytest
         from pydantic import ValidationError
 

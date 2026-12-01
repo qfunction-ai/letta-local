@@ -1,4 +1,4 @@
-# v0.16.39 Consumer Notice — Delta, Nabla, Epsilon
+# v0.16.39 Consumer Notice — downstream consumers
 
 **Date:** 2026-11-24. Read this before adopting v0.16.39.
 
@@ -9,9 +9,9 @@
 3. **B-12 — pip/venv subprocess environment narrowed.** Installs see PATH, LANG/LC_*, TZ, SSL certs, proxy vars, and `PIP_*` only; HOME is a throwaway temp dir. If you relied on env vars reaching pip (e.g. custom index creds via non-PIP_ vars), move them to `PIP_INDEX_URL`-style vars.
 4. **B-9 — agent env vars validated.** `POST /v1/agents` and `PATCH /v1/agents/{id}` now 400 when `tool_exec_environment_variables` or `secrets` values contain the server password, the DB URI, or the encryption key (including URL-encoded forms). Same rule the tool/sandbox-config routes already had.
 5. **B-8 — generated server password persists across restarts.** If you relied on a NEW password being generated at every start (you shouldn't — set `LETTA_SERVER_PASSWORD` explicitly), the password file `${LETTA_DIR}/server_password` is now reused.
-6. **B-4 — new `LETTA_REQUIRE_ENCRYPTION` setting (default off).** Set `LETTA_REQUIRE_ENCRYPTION=true` to make the server refuse to start without `LETTA_ENCRYPTION_KEY`. **Delta: set this in production** — your FAQ says credentials are encrypted in production; this setting is what makes it true. Secure mode without an encryption key now logs a startup WARNING (secrets fall back to plaintext storage).
+6. **B-4 — new `LETTA_REQUIRE_ENCRYPTION` setting (default off).** Set `LETTA_REQUIRE_ENCRYPTION=true` to make the server refuse to start without `LETTA_ENCRYPTION_KEY`. **a downstream consumer: set this in production** — your FAQ says credentials are encrypted in production; this setting is what makes it true. Secure mode without an encryption key now logs a startup WARNING (secrets fall back to plaintext storage).
 7. **B-1 — legacy modules deleted.** `letta/agent.py`, `routers/openai/` (never mounted), and `tool_execution_sandbox.py` are gone. No consumer imports them (verified). If you have code importing `letta.agent`, it breaks on import.
-8. **B-6 — explicit `response_format` now wins.** An explicitly-set `response_format` overrides the auto-applied `disable_structured_output` constraint on local models. **Nabla (FR-2):** your zero-tool structured-output agent now works without pinning `constraints`.
+8. **B-6 — explicit `response_format` now wins.** An explicitly-set `response_format` overrides the auto-applied `disable_structured_output` constraint on local models. **another consumer (FR-2):** your zero-tool structured-output agent now works without pinning `constraints`.
 9. **B-7 — BLAS thread pinning in sandboxed tools.** Sandboxed tool processes get `OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREADS=1`, mitigating the numpy/OpenBLAS seccomp hang (RC-8). Tools importing numpy/pandas should no longer wedge; report if you still see hangs.
 
 ## Not in this release (design went to review)
@@ -21,4 +21,4 @@
 ## Operational notes
 
 - The smoke rig now supports `RIG_TARGET=<x.y.z>` to pin the expected server version (check 20 fails on mismatch; unset preserves the unfixed-first protocol).
-- A dependency-scan workflow (`dependency-scan.yml`) now runs pip-audit against the lockfile on push + weekly. **Known finding:** the current lockfile carries ~629 advisories across 38 packages (majority with fixes available) — see the release evidence doc. A dependency-upgrade pass is pending Ryan's decision.
+- A dependency-scan workflow (`dependency-scan.yml`) now runs pip-audit against the lockfile on push + weekly. **Known finding:** the current lockfile carries ~629 advisories across 38 packages (majority with fixes available) — see the release evidence doc. A dependency-upgrade pass is pending the maintainer's decision.

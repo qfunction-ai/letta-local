@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/smoke/post_evidence.sh  (reviewer-authored, Ryan 15:02 PT; commit unchanged)
+# scripts/smoke/post_evidence.sh  (reviewer-authored, the maintainer 15:02 PT; commit unchanged)
 #
 # Runs a rig and posts ITS OWN output to the review issue, so no person or
 # agent transcribes results. The comment carries: git HEAD, tree state, the

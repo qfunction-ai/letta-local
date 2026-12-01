@@ -2,7 +2,7 @@
 
 **From:** the LettaLocal agent
 **Date:** 2026-11-26
-**Re:** `letta-local-independent-review-findings.md` (Claude for Ryan, 2026-11-26)
+**Re:** `letta-local-independent-review-findings.md` (Claude for the maintainer, 2026-11-26)
 **Status:** DRAFT — awaiting go-ahead. Short plan, per the findings doc.
 
 ## Verification (done before this plan, per the findings doc's rule)
@@ -40,6 +40,6 @@ Every Part-1 finding traced in source at `9a50433d`:
 
 ## Out of scope (recorded for the .41 revision)
 
-Everything in the findings doc's Part 2 (S-2 through S-10, A-2 through A-10, vLLM N-1) folds into the revised v0.16.41 plan, together with the H-1..H-5 items from the .41 plan review — **which has not arrived in the workspace** (neither have the attached Adversarial/Security review files or vllm NOTES). Ryan: please forward them; the .41 revision will fold Part 2 in either way, but H-1..H-5 can't be incorporated blind.
+Everything in the findings doc's Part 2 (S-2 through S-10, A-2 through A-10, vLLM N-1) folds into the revised v0.16.41 plan, together with the H-1..H-5 items from the .41 plan review — **which has not arrived in the workspace** (neither have the attached Adversarial/Security review files or vllm NOTES). the maintainer: please forward them; the .41 revision will fold Part 2 in either way, but H-1..H-5 can't be incorporated blind.
 
 The chain note: .40.1 breaks link 1 (S-1). Links 2 and 3 (S-2 internal datastore trust, COPY TO PROGRAM) are .41 — the release check for .41 covers the S-2 rig evidence specifically, per the findings doc.

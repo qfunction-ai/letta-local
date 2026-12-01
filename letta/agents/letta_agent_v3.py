@@ -92,7 +92,7 @@ from letta.utils import safe_create_task_with_return, validate_function_response
 # Visible notice emitted when a prompt-mode turn ends empty after the
 # bounded continuation nudge (model produced reasoning but no tool call
 # and no message output). Persisted AND streamed so clients get
-# something instead of silent nothing (Epsilon residual #2).
+# something instead of silent nothing (another consumer residual #2).
 EMPTY_RESPONSE_NOTICE = (
     "[No response: the model produced reasoning but no tool call or "
     "message output. Re-run the turn or rephrase.]"
@@ -1792,7 +1792,7 @@ class LettaAgentV3(LettaAgentV2):
             )
 
             # v0.16.32: emit security-flag events for THIS step before the
-            # token/step branch point — covers both adapter modes (Epsilon
+            # token/step branch point — covers both adapter modes (another consumer
             # review finding 3). Detection already fired during execution
             # (flags accumulated at the validator call site above). Flows
             # through stream()'s loop like LettaStopReason (pydantic model,
@@ -2066,7 +2066,7 @@ class LettaAgentV3(LettaAgentV2):
                     # ("Now search for growth.") and stops — no content, no
                     # tool-call envelope in either channel. Ending silently
                     # here broke turns with only reasoning and nothing else
-                    # (Epsilon residual #2). In prompt mode, a reasoning-only
+                    # (another consumer residual #2). In prompt mode, a reasoning-only
                     # MID-TURN completion is never a legitimate final answer
                     # (answers travel in content): nudge ONCE with a
                     # continuation heartbeat; if the model stops again, end
@@ -2720,7 +2720,7 @@ class LettaAgentV3(LettaAgentV2):
         # 5f. Create messages using parallel message creation (works for both single and multi)
         # v0.16.37 (A8, review P-14): storage-time redaction. Blocked calls'
         # args are redacted HERE — the single persist point — so every read
-        # path (message list API, Delta's chat-history reload, future context)
+        # path (message list API, one consumer's chat-history reload, future context)
         # sees the marker, never the canary. Raw args are not recoverable
         # client-readable anywhere, by design; forensics live in the security
         # event, not the message history.

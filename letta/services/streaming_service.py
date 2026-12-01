@@ -335,7 +335,7 @@ class StreamingService:
                 # v0.16.33 path-first enumeration: this finally is METRIC-ONLY
                 # (admission-wait histogram) — NOT a run-finalization site;
                 # no RunUpdate exists here, documented-skip for the security-
-                # flag merge (Epsilon review finding).
+                # flag merge (another consumer review finding).
                 admission_wait_ms = (get_utc_timestamp_ns() - admission_wait_start_ns) / 1_000_000
                 MetricRegistry().request_admission_wait_ms_histogram.record(
                     admission_wait_ms,

@@ -183,7 +183,7 @@ class LoopDetectionConfig(BaseModel):
     threshold: int = Field(default=3, ge=2, description="Number of identical calls within the window that triggers a denial.")
 
     # Unknown keys (e.g. window_size) must fail loudly, not silently
-    # match nothing - a silent mismatch here burned an Epsilon audit cycle.
+    # match nothing - a silent mismatch here burned an another consumer audit cycle.
     model_config = ConfigDict(extra="forbid")
 
 

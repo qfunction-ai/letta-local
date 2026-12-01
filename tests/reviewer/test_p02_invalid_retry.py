@@ -1,7 +1,7 @@
 """v0.16.42 P0-2: the rig re-runs an INVALID case of check 19 or 23b, at most twice (reviewer-authored).
 
 Checks 19 and 23b need a small model to make one tool call. When it makes none, the case has no observation
-and is INVALID, and so is the whole run. Ryan's rule: retry up to 2 times, on INVALID only, for checks 19 and
+and is INVALID, and so is the whole run. the maintainer's rule: retry up to 2 times, on INVALID only, for checks 19 and
 23b only; FAIL is final. So only the INVALID case is re-run (not the run), a FAIL or PASS ends the case at
 once, and each discarded INVALID attempt stays in the log as a RETRY line that is not counted as a verdict.
 """
@@ -30,7 +30,7 @@ def _harness():
     lines = [l for l in text.splitlines() if re.match(r"^(ok|bad|skip|mark_invalid)\(\)\s+\{", l)]
     assert len(lines) == 4, lines
     limit = re.search(r"^RIG_INVALID_RETRIES=2$", text, re.M)
-    assert limit, "the retry limit must be the constant 2 (Ryan: up to 2)"
+    assert limit, "the retry limit must be the constant 2 (the maintainer: up to 2)"
     return "\n".join(
         ["set -uo pipefail", "PASS=0; FAIL=0; INVALID=0; SKIP=0; RETRIED=0", limit.group(0)]
         + lines

@@ -1,4 +1,4 @@
-"""v0.16.42 MCP SDK upgrade (Ryan, 2026-12-01): mcp out of the redirect advisory's range, and no major jump
+"""v0.16.42 MCP SDK upgrade (the maintainer, 2026-12-01): mcp out of the redirect advisory's range, and no major jump
 (reviewer-authored).
 
 mcp 1.8.0 through 1.29.1 follow HTTP redirects to any host in their HTTP/SSE clients and OAuth providers; 1.30.0
@@ -6,7 +6,7 @@ is the fixed 1.x release. Our own guard (R2S-6, letta/services/mcp/http_guard.py
 checks every request URL; this moves the dependency out of the range too. The pins were open-ended
 (`mcp[cli]>=1.9.4`, `fastmcp>=2.12.5`), and mcp 2.x and fastmcp 3.x/4.x now exist with breaking changes, so
 any fresh lock could have jumped a major version. Both are now bounded to the line the code is written for.
-mcp 1.30.0 requires uvicorn>=0.31.1, and the server and desktop extras pinned uvicorn==0.29.0 exactly; Ryan chose
+mcp 1.30.0 requires uvicorn>=0.31.1, and the server and desktop extras pinned uvicorn==0.29.0 exactly; the maintainer chose
 the smallest step, uvicorn==0.31.1 (2026-12-01). These tests read pyproject.toml and uv.lock; they import nothing.
 """
 

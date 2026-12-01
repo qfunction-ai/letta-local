@@ -1,5 +1,5 @@
 # tests/reviewer/test_upg1_legacy_sandbox_dir.py  (reviewer-authored, Protocol v1.1; commit unchanged)
-# UPG-1 (Ryan 15:58 PT: fix in .41): v0.16.40.1 persisted the default Landlock /
+# UPG-1 (the maintainer 15:58 PT: fix in .41): v0.16.40.1 persisted the default Landlock /
 # Local sandbox_dir as ~/.letta/tool_execution_dir (/root/.letta/... in the
 # container, /root mode 700). .41 reuses the stored sandbox_config row, so after
 # the documented migration every tool call hits the traversal refusal (upg2,

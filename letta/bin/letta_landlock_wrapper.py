@@ -195,7 +195,7 @@ def apply_landlock(config):
     if net_supported:
         handled_net = NET_BIND_TCP | NET_CONNECT_TCP
     elif config.get("allow_tcp_connect") or config.get("allow_tcp_bind"):
-        # I28-2 (Ryan decision): FAIL CLOSED for network-enabled tools. A
+        # I28-2 (the maintainer decision): FAIL CLOSED for network-enabled tools. A
         # kernel that cannot enforce Landlock net-port rules cannot enforce
         # the network boundary this tool was configured with. Degrading to
         # unrestricted networking would silently strip the sandbox's
