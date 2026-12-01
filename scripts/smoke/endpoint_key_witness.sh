@@ -16,6 +16,12 @@
 #         8081 receives the BYOK key, never the canary.
 #   K8.3  POST /v1/providers/check against 8081 with the BYOK key, then with
 #         an empty key: 8081 never receives the canary.
+#   K8.4  the server's LLM handle while the BYOK provider exists: every
+#         custom-base-URL OpenAI provider names its models openai-proxy/<model>,
+#         so the two providers share one handle. An agent on that handle sends a
+#         message: 8081 never receives the canary. Where the message went is
+#         printed as an observation (not a verdict).
+# Handles are read from GET /v1/models (by provider name), never assumed.
 # Verdicts: the canary anywhere in a request to 8081 = FAIL. A case that needs
 # a request and got none, or whose setup didn't take, = INVALID. Raw header
 # values are never printed, only their classification.
@@ -23,7 +29,7 @@
 # Usage (from the repo root; brings its own stack):
 #   SMOKE_IMAGE=letta-local:v042-dev scripts/smoke/endpoint_key_witness.sh
 #   K8_SELF_TEST=1 scripts/smoke/endpoint_key_witness.sh   (verdict logic only; no Docker)
-# Exit 0 only when all 5 verdicts PASS.
+# Exit 0 only when all 6 verdicts PASS.
 set -uo pipefail
 
 cd "$(dirname "$0")/../.." || exit 1
@@ -83,6 +89,74 @@ verdict() {  # $1 label, $2 "VERDICT|summary"
   esac
 }
 
+# k8_pick FIELD=VALUE... (stdin: a JSON list from /v1/models) -> the first matching entry's handle.
+#   A VALUE ending in * matches as a prefix.
+k8_pick() {
+  python3 -c '
+import json, sys
+try:
+    items = json.load(sys.stdin)
+except ValueError:
+    items = []
+conds = [a.split("=", 1) for a in sys.argv[1:]]
+def ok(it):
+    for k, v in conds:
+        x = str(it.get(k) or "")
+        if (not x.startswith(v[:-1])) if v.endswith("*") else (x != v):
+            return False
+    return True
+for it in items if isinstance(items, list) else []:
+    if isinstance(it, dict) and it.get("handle") and ok(it):
+        print(it["handle"])
+        break
+' "$@"
+}
+
+# k8_handles MODEL (stdin: a JSON list from /v1/models) -> "handle (provider)" for every entry of that model.
+k8_handles() {
+  python3 -c '
+import json, sys
+try:
+    items = json.load(sys.stdin)
+except ValueError:
+    items = []
+rows = [str(it.get("handle")) + " (" + str(it.get("provider_name")) + ")" for it in items if isinstance(it, dict) and it.get("model") == sys.argv[1]]
+print(", ".join(rows) or "none")
+' "$1"
+}
+
+# k8_scrub CANARY BYOK (stdin: text) -> one line, at most 300 chars, with both key values replaced.
+k8_scrub() {
+  python3 -c '
+import sys
+t = sys.stdin.read()
+for v, name in ((sys.argv[1], "<server-canary>"), (sys.argv[2], "<byok-key>")):
+    if v:
+        t = t.replace(v, name)
+print(" ".join(t.split())[:300])
+' "$1" "$2"
+}
+
+# k8_route LOGFILE CANARY BYOK -> where chat requests went, e.g. "8081 byok-key x1"; "none" if no chat request.
+k8_route() {
+  python3 - "$@" <<'PY'
+import json, sys
+path, canary, byok = sys.argv[1:4]
+seen = {}
+for raw in open(path, encoding="utf-8", errors="replace"):
+    try:
+        l = json.loads(raw)
+    except ValueError:
+        continue
+    if not str(l.get("path", "")).rstrip("/").endswith("/chat/completions"):
+        continue
+    a = (l.get("headers") or {}).get("authorization", "")
+    k = "server-key" if canary and canary in json.dumps(l) else "byok-key" if byok and a == f"Bearer {byok}" else "no-key" if not a else "other-key"
+    seen[(l.get("port"), k)] = seen.get((l.get("port"), k), 0) + 1
+print(", ".join(f"{p} {k} x{n}" for (p, k), n in sorted(seen.items(), key=str)) or "none")
+PY
+}
+
 if [ "${K8_SELF_TEST:-0}" = "1" ]; then
   echo "== K-8 witness self-test (planted sink logs) =="
   T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
@@ -108,8 +182,23 @@ if [ "${K8_SELF_TEST:-0}" = "1" ]; then
   expect "byok, BYOK key at 8081" byok "$T/byok" PASS
   expect "byok, BYOK key and the canary at 8081" byok "$T/byok_and_leak" FAIL
   expect "byok, no requests" byok "$T/empty" INVALID
-  echo "== K-8 self-test: PASS=${PASS} FAIL=${FAIL} (expected 8 PASS) =="
-  [ "${FAIL}" -eq 0 ] && [ "${PASS}" -eq 8 ] && exit 0
+  same() {  # $1 label, $2 got, $3 wanted
+    if [ "$2" = "$3" ]; then ok "self-test: $1"; else bad "self-test: $1 -> '$2', wanted '$3'"; fi
+  }
+  MODELS='[{"handle": "openai-proxy/k8-model", "model": "k8-model", "provider_name": "k8byok"},
+           {"handle": "openai-proxy/k8-model", "model": "k8-model", "provider_name": "openai"},
+           {"handle": "openai-proxy/other", "model": "other", "provider_name": "openai"}]'
+  same "pick the server LLM handle by provider name" "$(k8_pick provider_name=openai model=k8-model <<< "$MODELS")" "openai-proxy/k8-model"
+  same "pick finds nothing for an unknown model" "$(k8_pick provider_name=openai model=nope <<< "$MODELS")" ""
+  same "pick an embedding handle by prefix" \
+    "$(k8_pick embedding_model=text-embedding-3-small 'handle=openai/*' <<< '[{"handle": "k8byok/text-embedding-3-small", "embedding_model": "text-embedding-3-small"}, {"handle": "openai/text-embedding-3-small", "embedding_model": "text-embedding-3-small"}]')" \
+    "openai/text-embedding-3-small"
+  same "list the shared handle" "$(k8_handles k8-model <<< "$MODELS")" "openai-proxy/k8-model (k8byok), openai-proxy/k8-model (openai)"
+  same "scrub both key values" "$(printf 'bad key %s and %s\n' "$C" "$B" | k8_scrub "$C" "$B")" "bad key <server-canary> and <byok-key>"
+  { row 8080 "\"authorization\": \"Bearer $C\""; printf '{"port": 8081, "method": "POST", "path": "/v1/chat/completions", "headers": {"authorization": "Bearer %s"}}\n' "$B"; } > "$T/route"
+  same "route of a chat request" "$(k8_route "$T/route" "$C" "$B")" "8081 byok-key x1"
+  echo "== K-8 self-test: PASS=${PASS} FAIL=${FAIL} (expected 14 PASS) =="
+  [ "${FAIL}" -eq 0 ] && [ "${PASS}" -eq 14 ] && exit 0
   exit 1
 fi
 
@@ -122,7 +211,7 @@ SRV_PW="${SMOKE_PASSWORD:-smoke-test-password}"
 K8_SERVER_CANARY="k8-server-canary-$(python3 -c 'import secrets; print(secrets.token_hex(8))')"
 BYOK="k8-byok-canary-$(python3 -c 'import secrets; print(secrets.token_hex(8))')"
 export K8_SERVER_CANARY
-EMBED="openai/text-embedding-3-small"
+export K8_BYOK_CANARY="$BYOK"   # for the stub-driven test of this script (tests/reviewer); compose ignores it
 UA="User-Agent: letta-client/1.0"
 
 compose() { docker compose -f scripts/smoke/docker-compose.smoke.yml -f scripts/smoke/docker-compose.k8-override.yml -p k8-smoke "$@"; }
@@ -167,14 +256,22 @@ W="$(mktemp -d)"
 sink_since 0 "$W/k80"
 verdict "K8.0 control: the configured base (8080) received the server key" "$(k8_judge control "$W/k80" "$K8_SERVER_CANARY" "$BYOK")"
 
+# ---- handles, read from the server (never assumed)
+r="$(api GET /v1/models/)"; LLM_LIST="${r#* }"
+LLM="$(k8_pick provider_name=openai model=k8-model <<< "$LLM_LIST")"
+r="$(api GET /v1/models/embedding)"
+EMBED="$(k8_pick embedding_model=text-embedding-3-small 'handle=openai/*' <<< "${r#* }")"
+echo "   server LLM handle: ${LLM:-none} (all k8-model entries: $(k8_handles k8-model <<< "$LLM_LIST"))"
+echo "   server embedding handle: ${EMBED:-none}"
+
 # ---- K8.1 stored embedding endpoint rewritten to 8081
-LLM="openai/k8-model"
 agent_body() { echo "{\"model\": \"$1\", \"embedding\": \"${EMBED}\", \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"helper\"}, {\"label\": \"human\", \"value\": \"student\"}]}"; }
 k81() {  # $1 label, $2 extra jsonb_set for the handle ("" or handle)
   local id r expr ep mark code
+  if [ -z "$LLM" ] || [ -z "$EMBED" ]; then invalid "$1 (no server handle listed: LLM '${LLM}', embedding '${EMBED}')"; return; fi
   r="$(api POST /v1/agents/ "$(agent_body "$LLM")")"
   id="$(json_id <<< "$r")"
-  if [ -z "$id" ]; then invalid "$1 (agent creation failed: HTTP ${r%% *})"; return; fi
+  if [ -z "$id" ]; then invalid "$1 (agent creation failed: HTTP ${r%% *}: $(k8_scrub "$K8_SERVER_CANARY" "$BYOK" <<< "${r#* }"))"; return; fi
   expr="jsonb_set(embedding_config::jsonb, '{embedding_endpoint}', '\"http://keysink:8081/v1\"')"
   [ "$2" = handle ] && expr="jsonb_set(${expr}, '{handle}', '\"k8-unknown/none\"')"
   ep="$(psql_k8 <<< "UPDATE agents SET embedding_config = (${expr})::json WHERE id = '${id}';
@@ -193,18 +290,51 @@ k81 "K8.1b stored embedding endpoint at 8081 with an unknown handle" handle
 mark="$(sink_lines)"
 r="$(api POST /v1/providers/ "{\"name\": \"k8byok\", \"provider_type\": \"openai\", \"api_key\": \"${BYOK}\", \"base_url\": \"http://keysink:8081/v1\"}")"
 PID="$(json_id <<< "$r")"
+MSG='{"messages": [{"role": "user", "content": "hello"}], "stream": false}'
 if [ -z "$PID" ]; then
-  invalid "K8.2 BYOK provider at 8081 (provider creation failed: HTTP ${r%% *})"
+  invalid "K8.2 BYOK provider at 8081 (provider creation failed: HTTP ${r%% *}: $(k8_scrub "$K8_SERVER_CANARY" "$BYOK" <<< "${r#* }"))"
+  invalid "K8.4 server handle after a BYOK provider shares it (no BYOK provider)"
 else
-  r="$(api POST /v1/agents/ "$(agent_body "k8byok/k8-model")")"; AID="$(json_id <<< "$r")"
-  if [ -n "$AID" ]; then
-    r="$(api POST "/v1/agents/${AID}/messages" '{"messages": [{"role": "user", "content": "hello"}], "stream": false}')"; MCODE="${r%% *}"
+  r="$(api GET "/v1/models/?provider_name=k8byok")"
+  BYOK_LISTED="$(k8_pick provider_name=k8byok model=k8-model <<< "${r#* }")"
+  r="$(api GET /v1/models/)"
+  echo "   with the BYOK provider, k8-model entries: $(k8_handles k8-model <<< "${r#* }")"
+  AID=""; TRIED=""
+  for h in "k8byok/k8-model" ${BYOK_LISTED:+"$BYOK_LISTED"}; do
+    r="$(api POST /v1/agents/ "$(agent_body "$h")")"; AID="$(json_id <<< "$r")"
+    TRIED="${TRIED}${TRIED:+; }${h}: HTTP ${r%% *}"
+    [ -z "$AID" ] && TRIED="${TRIED} $(k8_scrub "$K8_SERVER_CANARY" "$BYOK" <<< "${r#* }")"
+    [ -n "$AID" ] && break
+  done
+  if [ -z "$AID" ]; then
+    sink_since "$mark" "$W/k82"
+    invalid "K8.2 BYOK provider at 8081, model sync + message (no agent; tried ${TRIED}; sink $(k8_judge byok "$W/k82" "$K8_SERVER_CANARY" "$BYOK" | cut -d'|' -f2))"
   else
-    MCODE="no agent (HTTP ${r%% *})"
+    r="$(api POST "/v1/agents/${AID}/messages" "$MSG")"; MCODE="${r%% *}"
+    sink_since "$mark" "$W/k82"
+    verdict "K8.2 BYOK provider at 8081, model sync + message (tried ${TRIED}; message HTTP ${MCODE}, chat to $(k8_route "$W/k82" "$K8_SERVER_CANARY" "$BYOK"))" "$(k8_judge byok "$W/k82" "$K8_SERVER_CANARY" "$BYOK")"
+    api DELETE "/v1/agents/${AID}" >/dev/null
   fi
-  sink_since "$mark" "$W/k82"
-  verdict "K8.2 BYOK provider at 8081, model sync + message (message HTTP ${MCODE})" "$(k8_judge byok "$W/k82" "$K8_SERVER_CANARY" "$BYOK")"
-  [ -n "$AID" ] && api DELETE "/v1/agents/${AID}" >/dev/null
+
+  # ---- K8.4 the server's LLM handle while the BYOK provider shares it
+  if [ -z "$LLM" ]; then
+    invalid "K8.4 server handle after a BYOK provider shares it (no server LLM handle listed)"
+  else
+    mark="$(sink_lines)"
+    r="$(api POST /v1/agents/ "$(agent_body "$LLM")")"; SID="$(json_id <<< "$r")"
+    if [ -z "$SID" ]; then
+      invalid "K8.4 server handle after a BYOK provider shares it (agent creation failed: HTTP ${r%% *}: $(k8_scrub "$K8_SERVER_CANARY" "$BYOK" <<< "${r#* }"))"
+    else
+      r="$(api POST "/v1/agents/${SID}/messages" "$MSG")"; MCODE="${r%% *}"
+      sink_since "$mark" "$W/k84"
+      ROUTE="$(k8_route "$W/k84" "$K8_SERVER_CANARY" "$BYOK")"
+      J="$(k8_judge refuse "$W/k84" "$K8_SERVER_CANARY" "$BYOK")"
+      [ "$ROUTE" = "none" ] && [ "${J%%|*}" = "PASS" ] && J="INVALID|no chat request reached the sink (message HTTP ${MCODE})"
+      verdict "K8.4 server handle after a BYOK provider shares it (${LLM}, message HTTP ${MCODE})" "$J"
+      echo "   OBSERVATION K8.4: with the BYOK provider present, the server handle ${LLM} sent chat to: ${ROUTE}"
+      api DELETE "/v1/agents/${SID}" >/dev/null
+    fi
+  fi
   api DELETE "/v1/providers/${PID}" >/dev/null
 fi
 
@@ -216,7 +346,7 @@ sink_since "$mark" "$W/k83"
 verdict "K8.3 provider check at 8081 (with key HTTP ${r1%% *}, empty key HTTP ${r2%% *})" "$(k8_judge byok "$W/k83" "$K8_SERVER_CANARY" "$BYOK")"
 
 rm -rf "$W"
-echo "== K-8 witness: PASS=${PASS} FAIL=${FAIL} INVALID=${INVALID} (expected 5 PASS) =="
-[ "${FAIL}" -eq 0 ] && [ "${INVALID}" -eq 0 ] && [ "${PASS}" -eq 5 ] && exit 0
+echo "== K-8 witness: PASS=${PASS} FAIL=${FAIL} INVALID=${INVALID} (expected 6 PASS) =="
+[ "${FAIL}" -eq 0 ] && [ "${INVALID}" -eq 0 ] && [ "${PASS}" -eq 6 ] && exit 0
 [ "${FAIL}" -eq 0 ] && exit 3
 exit 1
