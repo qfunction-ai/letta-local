@@ -8,6 +8,7 @@ URL is refused. A BYOK config uses only its own key, and an empty BYOK key is
 refused rather than replaced. Base URLs stored in the database never count.
 """
 
+import re
 from urllib.parse import urlsplit
 
 PLACEHOLDER_KEY = "DUMMY_API_KEY"
@@ -41,6 +42,13 @@ KEYLESS_URL_SETTINGS = (
     "mlx_base_url",
     "openai_compatible_base_url",
 )
+
+
+# Provider-owned hosts outside a provider's base URL (v0.16.42 K-1b.2). Baseten custom deployments
+# are served from https://model-<id>.api.baseten.co/..., a Baseten host, so the Baseten key may go there.
+PROVIDER_HOSTS = {
+    "baseten": re.compile(r"model-[a-z0-9]{1,64}\.api\.baseten\.co"),
+}
 
 
 class KeyBindingRefused(ValueError):
@@ -103,6 +111,14 @@ def url_matches_base(url, base):
     return not b["path"] or a["path"] == b["path"] or a["path"].startswith(b["path"] + "/")
 
 
+def _owned_host(url, pattern):
+    """True when url is https on port 443, has no userinfo, and its host fully matches pattern."""
+    a = _parts(url)
+    if a is None or a["userinfo"] or a["scheme"] != "https" or a["port"] != 443:
+        return False
+    return pattern.fullmatch(a["host"]) is not None
+
+
 def resolve_api_key(provider, url, *, byok=False, byok_key=None):
     """Return the key to send to url for provider, or raise KeyBindingRefused."""
     if byok:
@@ -113,6 +129,9 @@ def resolve_api_key(provider, url, *, byok=False, byok_key=None):
         raise KeyBindingRefused(f"Unknown provider '{provider}': no server-configured endpoint to bind a key to.")
     base = server_base_url(provider)
     if base and url_matches_base(url, base):
+        return _server_key(provider) or PLACEHOLDER_KEY
+    pattern = PROVIDER_HOSTS.get(provider)
+    if pattern is not None and _owned_host(url, pattern):
         return _server_key(provider) or PLACEHOLDER_KEY
     if any(url_matches_base(url, u) for u in _server_configured_urls()):
         return PLACEHOLDER_KEY

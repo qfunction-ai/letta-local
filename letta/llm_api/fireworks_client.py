@@ -12,8 +12,6 @@ from letta.schemas.enums import AgentType
 from letta.schemas.llm_config import LLMConfig
 from letta.schemas.message import Message as PydanticMessage
 from letta.schemas.openai.chat_completion_response import ChatCompletionResponse
-from letta.settings import model_settings
-from letta.llm_api.r2s1_endpoint_guard import validate_provider_endpoint
 
 
 class FireworksClient(OpenAIClient):
@@ -107,28 +105,21 @@ class FireworksClient(OpenAIClient):
 
     @trace_method
     def request(self, request_data: dict, llm_config: LLMConfig) -> dict:
-        api_key = model_settings.fireworks_api_key
-        validate_provider_endpoint(llm_config, "fireworks_client")
-        validate_provider_endpoint(llm_config, "fireworks")
-        client = OpenAI(api_key=api_key, base_url=llm_config.model_endpoint)
+        client = OpenAI(**self._prepare_client_kwargs(llm_config))
         response: ChatCompletion = client.chat.completions.create(**request_data)
         return response.model_dump()
 
     @trace_method
     async def request_async(self, request_data: dict, llm_config: LLMConfig) -> dict:
         request_data = sanitize_unicode_surrogates(request_data)
-        api_key = model_settings.fireworks_api_key
-        validate_provider_endpoint(llm_config, "fireworks")
-        client = AsyncOpenAI(api_key=api_key, base_url=llm_config.model_endpoint)
+        client = AsyncOpenAI(**await self._prepare_client_kwargs_async(llm_config))
         response: ChatCompletion = await client.chat.completions.create(**request_data)
         return response.model_dump()
 
     @trace_method
     async def stream_async(self, request_data: dict, llm_config: LLMConfig) -> AsyncStream[ChatCompletionChunk]:
         request_data = sanitize_unicode_surrogates(request_data)
-        api_key = model_settings.fireworks_api_key
-        validate_provider_endpoint(llm_config, "fireworks")
-        client = AsyncOpenAI(api_key=api_key, base_url=llm_config.model_endpoint)
+        client = AsyncOpenAI(**await self._prepare_client_kwargs_async(llm_config))
         response_stream: AsyncStream[ChatCompletionChunk] = await client.chat.completions.create(
             **request_data, stream=True, stream_options={"include_usage": True}
         )

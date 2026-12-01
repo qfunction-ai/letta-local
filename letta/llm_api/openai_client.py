@@ -183,7 +183,7 @@ class OpenAIClient(LLMClientBase):
             return "openrouter"
         return self.KEY_PROVIDER
 
-    def _build_client_kwargs(self, llm_config: LLMConfig, byok_key: Optional[str]) -> dict:
+    def _bound_client_kwargs(self, llm_config: LLMConfig, byok_key: Optional[str]) -> dict:
         provider = self._key_provider(llm_config)
         api_key = resolve_api_key(
             provider,
@@ -206,14 +206,14 @@ class OpenAIClient(LLMClientBase):
 
     def _prepare_client_kwargs(self, llm_config: LLMConfig) -> dict:
         byok_key, _, _ = self.get_byok_overrides(llm_config)
-        return self._build_client_kwargs(llm_config, byok_key)
+        return self._bound_client_kwargs(llm_config, byok_key)
 
     def _prepare_client_kwargs_embedding(self, embedding_config: EmbeddingConfig) -> dict:
         # v0.16.42 K-1: an embedding config carries no provider category, so it never gets a BYOK key.
-        # No endpoint means the server-configured OpenAI base, stated explicitly rather than left to
-        # the openai library's own default.
-        endpoint = embedding_config.embedding_endpoint or server_base_url("openai")
-        api_key = resolve_api_key("openai", endpoint)
+        # No endpoint means this client's server-configured base, stated explicitly rather than left
+        # to the openai library's own default. Subclasses bind their own provider (KEY_PROVIDER).
+        endpoint = embedding_config.embedding_endpoint or server_base_url(self.KEY_PROVIDER)
+        api_key = resolve_api_key(self.KEY_PROVIDER, endpoint)
         # v0.16.40 (R-7): never default a CLOUD embedding endpoint to a dummy key.
         # The fallback preset points at api.openai.com; with a dummy key the
         # request still leaves the machine with uploaded document chunks in
@@ -233,7 +233,7 @@ class OpenAIClient(LLMClientBase):
 
     async def _prepare_client_kwargs_async(self, llm_config: LLMConfig) -> dict:
         byok_key, _, _ = await self.get_byok_overrides_async(llm_config)
-        return self._build_client_kwargs(llm_config, byok_key)
+        return self._bound_client_kwargs(llm_config, byok_key)
 
     def requires_auto_tool_choice(self, llm_config: LLMConfig) -> bool:
         return requires_auto_tool_choice(llm_config)

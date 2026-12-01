@@ -1,4 +1,3 @@
-import os
 from typing import List
 
 from openai import AsyncOpenAI, OpenAI
@@ -9,7 +8,6 @@ from letta.llm_api.openai_client import OpenAIClient
 from letta.otel.tracing import trace_method
 from letta.schemas.embedding_config import EmbeddingConfig
 from letta.schemas.llm_config import LLMConfig
-from letta.settings import model_settings
 
 
 class TogetherClient(OpenAIClient):
@@ -23,11 +21,7 @@ class TogetherClient(OpenAIClient):
         """
         Performs underlying synchronous request to OpenAI API and returns raw response dict.
         """
-        api_key, _, _ = self.get_byok_overrides(llm_config)
-
-        if not api_key:
-            api_key = model_settings.together_api_key or os.environ.get("TOGETHER_API_KEY")
-        client = OpenAI(api_key=api_key, base_url=llm_config.model_endpoint)
+        client = OpenAI(**self._prepare_client_kwargs(llm_config))
 
         response: ChatCompletion = client.chat.completions.create(**request_data)
         return response.model_dump()
@@ -39,11 +33,7 @@ class TogetherClient(OpenAIClient):
         """
         request_data = sanitize_unicode_surrogates(request_data)
 
-        api_key, _, _ = await self.get_byok_overrides_async(llm_config)
-
-        if not api_key:
-            api_key = model_settings.together_api_key or os.environ.get("TOGETHER_API_KEY")
-        client = AsyncOpenAI(api_key=api_key, base_url=llm_config.model_endpoint)
+        client = AsyncOpenAI(**await self._prepare_client_kwargs_async(llm_config))
 
         response: ChatCompletion = await client.chat.completions.create(**request_data)
         return response.model_dump()
@@ -51,8 +41,7 @@ class TogetherClient(OpenAIClient):
     @trace_method
     async def request_embeddings(self, inputs: List[str], embedding_config: EmbeddingConfig) -> List[List[float]]:
         """Request embeddings given texts and embedding config"""
-        api_key = model_settings.together_api_key or os.environ.get("TOGETHER_API_KEY")
-        client = AsyncOpenAI(api_key=api_key, base_url=embedding_config.embedding_endpoint)
+        client = AsyncOpenAI(**self._prepare_client_kwargs_embedding(embedding_config))
         response = await client.embeddings.create(model=embedding_config.embedding_model, input=inputs)
 
         # TODO: add total usage
