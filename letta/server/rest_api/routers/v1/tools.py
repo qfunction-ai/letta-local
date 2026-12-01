@@ -546,18 +546,19 @@ async def add_mcp_server_to_config(
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
 
+    # v0.16.42 R2S-8: the stdio check comes first, for both storage modes. With
+    # MCP_READ_FROM_CONFIG=true it used to be skipped.
+    if isinstance(request, StdioServerConfig) and tool_settings.mcp_disable_stdio:
+        raise HTTPException(
+            status_code=400,
+            detail="stdio is not supported in the current environment, please use a self-hosted Letta server in order to add a stdio MCP server",
+        )
+
     if tool_settings.mcp_read_from_config:
         # write to config file
         return await server.add_mcp_server_to_config(server_config=request, allow_upsert=True)
     else:
         # log to DB
-        # Check if stdio servers are disabled
-        if isinstance(request, StdioServerConfig) and tool_settings.mcp_disable_stdio:
-            raise HTTPException(
-                status_code=400,
-                detail="stdio is not supported in the current environment, please use a self-hosted Letta server in order to add a stdio MCP server",
-            )
-
         # Create MCP server and optimistically sync tools
         # The mcp_manager will handle encryption of sensitive fields
         await server.mcp_manager.create_mcp_server_from_config_with_tools(request, actor=actor)

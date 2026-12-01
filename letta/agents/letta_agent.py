@@ -1942,7 +1942,9 @@ class LettaAgent(BaseAgent):
         )
         # Security: check tool call policy FIRST
         _audit_run_id = run_id
-        policy_decision = _sec.check_policy(self, tool_call_name, tool_args, step_id, _audit_run_id)
+        # v0.16.42 R2A-7: check_policy is async; without the await this was a coroutine, and every
+        # V1 tool call (group and sleeptime agents) failed on `.allowed`.
+        policy_decision = await _sec.check_policy(self, tool_call_name, tool_args, step_id, _audit_run_id)
         if not policy_decision.allowed:
             tool_execution_result = ToolExecutionResult(
                 status="error",

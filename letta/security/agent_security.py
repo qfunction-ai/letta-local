@@ -15,7 +15,7 @@ Usage in agent files:
     _sec.init_security(self)                  # BaseAgentV2._initialize_state
     await _sec.load_tool_call_policy(self)     # step start
     await _sec.load_canary(self)               # step start
-    decision = _sec.check_policy(self, name, args, step_id, run_id)
+    decision = await _sec.check_policy(self, name, args, step_id, run_id)
 """
 
 from __future__ import annotations
