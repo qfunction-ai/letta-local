@@ -59,7 +59,7 @@ dependencies = [
     "colorama>=0.4.6",
     "marshmallow-sqlalchemy>=1.4.1",
     "datamodel-code-generator[http]>=0.25.0",
-    "mcp[cli]>=1.9.4",
+    "mcp[cli]>=1.30.0,<2",  # v0.16.42: 1.30.0 fixes the redirect advisory (1.8.0-1.29.1); 2.x is a breaking major
     "exa-py>=1.15.4",
     "apscheduler>=3.11.0",
     "aiomultiprocess>=0.9.1",
@@ -79,7 +79,7 @@ dependencies = [
     "google-genai>=1.52.0",
     "datadog>=0.49.1",
     "psutil>=5.9.0",
-    "fastmcp>=2.12.5",
+    "fastmcp>=2.12.5,<3",  # v0.16.42: 3.x/4.x are breaking majors (4.x needs mcp 2.x)
     "ddtrace>=4.2.1",
     "clickhouse-connect>=0.10.0",
     "aiofiles>=24.1.0",
@@ -111,7 +111,7 @@ experimental = [
 server = [
     "websockets",
     "fastapi>=0.115.6",
-    "uvicorn==0.29.0",
+    "uvicorn==0.31.1",  # v0.16.42: mcp 1.30.0 (the redirect fix) needs uvicorn>=0.31.1; smallest step from 0.29.0
 ]
 
 # ====== LLM Providers ======
@@ -147,7 +147,7 @@ external-tools = [
 desktop = [
     "websockets",
     "fastapi>=0.115.6",
-    "uvicorn==0.29.0",
+    "uvicorn==0.31.1",  # v0.16.42: mcp 1.30.0 (the redirect fix) needs uvicorn>=0.31.1; smallest step from 0.29.0
     "langchain>=0.3.7",
     "wikipedia>=1.4.0",
     "langchain-community>=0.3.7",
