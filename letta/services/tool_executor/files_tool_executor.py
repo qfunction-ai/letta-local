@@ -27,6 +27,7 @@ from letta.services.message_manager import MessageManager
 from letta.services.passage_manager import PassageManager
 from letta.services.run_manager import RunManager
 from letta.services.source_manager import SourceManager
+from letta.services.tool_executor.regex_guard import Deadline, compile_guarded
 from letta.services.tool_executor.tool_executor_base import ToolExecutor
 from letta.utils import get_friendly_error_msg
 
@@ -360,7 +361,8 @@ class LettaFileToolExecutor(ToolExecutor):
                 include_pattern = include
 
             self._validate_regex_pattern(include_pattern)
-            include_regex = re.compile(include_pattern, re.IGNORECASE)
+            # S-17: the regex engine with a timeout (see regex_guard)
+            include_regex = compile_guarded(include_pattern, multiline=False)
 
         # Get all attached files for this agent
         file_agents = await self.files_agents_manager.list_files_for_agent(
@@ -373,10 +375,14 @@ class LettaFileToolExecutor(ToolExecutor):
             # that exist on disk but aren't in the FileAgent table yet.
             return await self._grep_files_filesystem(agent_state, pattern, include_regex, context_lines, offset)
 
+        # S-17: one time budget for every search of this call. asyncio.wait_for (below)
+        # cannot interrupt a regex that is running; the per-call timeout can.
+        deadline = Deadline(self.GREP_TIMEOUT_SECONDS)
+
         # Filter files by filename pattern if include is specified
         if include_regex:
             original_count = len(file_agents)
-            file_agents = [fa for fa in file_agents if include_regex.search(fa.file_name)]
+            file_agents = [fa for fa in file_agents if deadline.search(include_regex, fa.file_name)]
             if not file_agents:
                 return f"No files match the filename pattern '{include}' (filtered {original_count} files)"
 
@@ -384,11 +390,8 @@ class LettaFileToolExecutor(ToolExecutor):
         if offset is not None and offset < 0:
             offset = 0  # Treat negative offsets as 0
 
-        # Compile regex pattern with appropriate flags
-        regex_flags = re.MULTILINE
-        regex_flags |= re.IGNORECASE
-
-        pattern_regex = re.compile(pattern, regex_flags)
+        # Compile regex pattern with appropriate flags (S-17: time-bounded engine)
+        pattern_regex = compile_guarded(pattern)
 
         # Collect all matches first (up to a reasonable limit)
         all_matches = []  # List of tuples: (file_name, line_num, context_lines)
@@ -439,7 +442,9 @@ class LettaFileToolExecutor(ToolExecutor):
                     formatted_lines = formatted_lines[1:]
 
                 # Search for matches in formatted lines
-                for formatted_line in formatted_lines:
+                for line_index, formatted_line in enumerate(formatted_lines):
+                    if line_index % 500 == 0:
+                        await asyncio.sleep(0)  # S-17: let other requests run during a long search
                     if len(all_matches) >= self.MAX_TOTAL_COLLECTED:
                         # Stop collecting if we hit the upper limit
                         break
@@ -453,7 +458,7 @@ class LettaFileToolExecutor(ToolExecutor):
                         except (ValueError, IndexError):
                             continue
 
-                        if pattern_regex.search(line_content):
+                        if deadline.search(pattern_regex, line_content):
                             # Mark this file as having matches for LRU tracking
                             files_with_matches.add(file.file_name)
                             context = self._get_context_lines(formatted_lines, match_line_num=line_num, context_lines=context_lines or 0)
@@ -646,7 +651,7 @@ class LettaFileToolExecutor(ToolExecutor):
         self,
         agent_state: AgentState,
         pattern: str,
-        include_regex: Optional[re.Pattern] = None,
+        include_regex: Optional[Any] = None,  # compiled by regex_guard.compile_guarded
         context_lines: int = 1,
         offset: Optional[int] = None,
     ) -> str:
@@ -665,9 +670,9 @@ class LettaFileToolExecutor(ToolExecutor):
         if offset is None:
             offset = 0
 
-        # Compile regex
-        regex_flags = re.MULTILINE | re.IGNORECASE
-        pattern_regex = re.compile(pattern, regex_flags)
+        # Compile regex (S-17: time-bounded engine, one budget for the whole walk)
+        pattern_regex = compile_guarded(pattern)
+        deadline = Deadline(self.GREP_TIMEOUT_SECONDS)
 
         page_size = self.GREP_PAGE_SIZE
         all_matches = []
@@ -683,7 +688,7 @@ class LettaFileToolExecutor(ToolExecutor):
                 rel_path = os.path.relpath(fpath, base_dir)
 
                 # Apply include filter
-                if include_regex and not include_regex.search(rel_path):
+                if include_regex and not deadline.search(include_regex, rel_path):
                     continue
 
                 # Skip binary files (detect via null bytes in first 8KB)
@@ -731,9 +736,11 @@ class LettaFileToolExecutor(ToolExecutor):
 
                 file_count = 0
                 for i, line in enumerate(lines):
+                    if i % 500 == 0:
+                        await asyncio.sleep(0)  # S-17: let other requests run during a long search
                     if len(all_matches) >= self.MAX_TOTAL_COLLECTED:
                         break
-                    if pattern_regex.search(line):
+                    if deadline.search(pattern_regex, line):
                         # Collect context
                         ctx_before = []
                         ctx_after = []
