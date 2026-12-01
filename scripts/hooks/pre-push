@@ -31,6 +31,13 @@ fi
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 if [ -x ".venv/bin/python" ]; then PY=".venv/bin/python"; fi   # ${PYTHON:-python3} stands
+# P0-7: fail closed when ruff can't run. `python -m ruff` exits 1 for a missing module, the same code as
+# "violations found", so the version check comes first.
+_ruff_ver="$("$PY" -m ruff --version 2>&1)" && _ruff_ver_rc=0 || _ruff_ver_rc=$?
+case "${_ruff_ver_rc}:${_ruff_ver}" in
+  0:ruff\ *) ;;
+  *) echo "pre-push: ruff can't run with ${PY} (rc=${_ruff_ver_rc}: ${_ruff_ver:0:200}) — fix the environment before pushing" >&2; exit 1 ;;
+esac
 RUFF_OUT=""
 if [ -n "$changed" ]; then
   RUFF_OUT=$("$PY" -m ruff check --isolated --select F821,F841 $changed 2>&1) && _ruff_rc=0 || _ruff_rc=$?
@@ -52,6 +59,17 @@ if [ "${_new_count:-0}" -gt "${_base_count:-0}" ]; then
   exit 1
 fi
 echo "ruff: ${_new_count} pre-existing error(s) (baseline ${_base_count}) — listed, not fixed"
+# P0-7: undefined names (F821) in the product tree stay at zero, checked tree-wide with the repository's
+# own ruff config (not --isolated: the project targets Python 3.11). Any finding, or ruff failing, blocks.
+if [ -d letta ]; then
+  _f821="$("$PY" -m ruff check --select F821 --output-format concise letta 2>&1)" && _f821_rc=0 || _f821_rc=$?
+  if [ "${_f821_rc}" -ne 0 ]; then
+    echo "${_f821}" >&2
+    echo "ruff: F821 (undefined names) in letta/ (rc=${_f821_rc}) — the tree must stay at zero (P0-7)" >&2
+    exit 1
+  fi
+  echo "ruff: letta/ F821-clean (tree-wide)"
+fi
 echo "pre-push pytest on:"
 ls tests/test_v041_*.py 2>/dev/null | wc -l | xargs echo "v041 test files:"
 _pt_out="$(mktemp)"
