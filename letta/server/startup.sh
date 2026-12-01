@@ -137,8 +137,10 @@ REDISCONF
     chmod 600 "$REDIS_CONF"
     redis-server "$REDIS_CONF" --daemonize yes
 
-    # Wait for Redis to be ready (authenticated ping)
-    until redis-cli -a "$REDIS_PASSWORD" ping 2>/dev/null | grep -q PONG; do
+    # Wait for Redis to be ready (authenticated ping). v0.16.42: the
+    # password goes in REDISCLI_AUTH, not argv (-a would put it in
+    # /proc/<pid>/cmdline, which every uid can read).
+    until REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping 2>/dev/null | grep -q PONG; do
         echo "Waiting for Redis to be ready..."
         sleep 1
     done
