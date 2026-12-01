@@ -51,6 +51,29 @@ _LLM_USER_FIELDS = frozenset({
 _LLM_CAPPED_FIELDS = frozenset({"context_window"})
 
 
+def provider_endpoint(typed_provider, provider_type: ProviderType) -> Optional[str]:
+    """The endpoint a model handle resolves to (v0.16.42 K-3).
+
+    From the provider record (its OpenAI-compatible base for Ollama/vLLM-style providers, else its
+    base_url), then the server's configured base for that provider type, else None. Never a URL
+    guessed from the provider type (the old `https://api.{type}.com/v1`): SDK-based providers
+    (Google, Bedrock) don't use the endpoint, and a guessed host is neither configured nor owned.
+    """
+    if hasattr(typed_provider, "openai_compat_base_url"):
+        # For providers like ollama/vllm/lmstudio that need /v1 appended for OpenAI compatibility
+        return typed_provider.openai_compat_base_url
+    if typed_provider.base_url:
+        return typed_provider.base_url
+    if provider_type == ProviderType.chatgpt_oauth:
+        # ChatGPT OAuth uses the ChatGPT backend API, not a generic endpoint pattern
+        from letta.schemas.providers.chatgpt_oauth import CHATGPT_CODEX_ENDPOINT
+
+        return CHATGPT_CODEX_ENDPOINT
+    from letta.llm_api.key_binding import server_base_url
+
+    return server_base_url(provider_type.value)
+
+
 class ProviderManager:
     @enforce_types
     @trace_method
@@ -1171,21 +1194,8 @@ class ProviderManager:
         # Get the default max_output_tokens from the provider (provider-specific logic)
         max_tokens = typed_provider.get_default_max_output_tokens(model.name)
 
-        # Determine the model endpoint - use provider's OpenAI-compatible base_url if available,
-        # otherwise fall back to raw base_url or provider-specific defaults
-
-        if hasattr(typed_provider, "openai_compat_base_url"):
-            # For providers like ollama/vllm/lmstudio that need /v1 appended for OpenAI compatibility
-            model_endpoint = typed_provider.openai_compat_base_url
-        elif typed_provider.base_url:
-            model_endpoint = typed_provider.base_url
-        elif provider.provider_type == ProviderType.chatgpt_oauth:
-            # ChatGPT OAuth uses the ChatGPT backend API, not a generic endpoint pattern
-            from letta.schemas.providers.chatgpt_oauth import CHATGPT_CODEX_ENDPOINT
-
-            model_endpoint = CHATGPT_CODEX_ENDPOINT
-        else:
-            model_endpoint = f"https://api.{provider.provider_type.value}.com/v1"
+        # Determine the model endpoint (v0.16.42 K-3: one helper for LLM and embedding handles)
+        model_endpoint = provider_endpoint(typed_provider, provider.provider_type)
 
         # Construct the LLMConfig from the model and provider data.
         # SGLang providers get return_token_ids/return_logprobs=True so the native
@@ -1257,12 +1267,15 @@ class ProviderManager:
 
         # Get the provider for this model
         provider = await self.get_provider_async(provider_id=model.provider_id, actor=actor)
+        typed_provider = provider.cast_to_subtype()
 
-        # Construct the EmbeddingConfig from the model and provider data
+        # Construct the EmbeddingConfig from the model and provider data. v0.16.42 K-3: the same
+        # endpoint the LLM path uses (Ollama: its OpenAI-compatible /v1 base, as Ollama's own
+        # embedding listing does), never a URL guessed from the provider type.
         embedding_config = EmbeddingConfig(
             embedding_model=model.name,
             embedding_endpoint_type=model.model_endpoint_type,
-            embedding_endpoint=provider.base_url or f"https://api.{provider.provider_type.value}.com/v1",
+            embedding_endpoint=provider_endpoint(typed_provider, provider.provider_type),
             embedding_dim=model.embedding_dim or 1536,  # Use model's dimension or default
             embedding_chunk_size=300,  # Default chunk size
             handle=model.handle,
