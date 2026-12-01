@@ -27,7 +27,12 @@
 # (1877043c8c52) runs on a real upgraded database with work to do. Five more
 # verdicts: one row left and it is the API's (the latest), the removed row is
 # in the audit log, the uniqueness constraint exists, the policy API answers,
-# and `alembic check` passes on the upgraded database. 12 verdicts in all.
+# and `alembic check` passes on the upgraded database.
+# v4 (K-9): gen 1 also gets a BYOK model under a server handle prefix
+# (openai-proxy/k9-model, as before K-9) and a second agent on it, made by the
+# same user. Gen 2's migration c41f9e2a7b3d must rename the model to
+# k9upg/k9-model, pin the agent to it, record a model_route_migrated event, and
+# the agent must still load. 16 verdicts in all.
 # Verdicts: PASS / FAIL / INVALID (no observation). Exit 0 only when every
 # verdict PASSes; 3 when any is INVALID; 1 otherwise. The ledger lines
 # (images, volumes, agent ID) are printed for the evidence file.
@@ -123,6 +128,15 @@ verdict_upg_constraint() {
     *) inv "P0-3 constraint (psql gave no answer)" ;;
   esac
 }
+# K-9: $1 = psql answer, $2 = the wanted answer, $3 = label
+verdict_upg_k9() {
+  case "$1" in
+    "") inv "$3 (psql gave no answer)" ;;
+    "$2") ok "$3" ;;
+    *) bad "$3 (got: $(head -c 120 <<< "$1"))" ;;
+  esac
+}
+
 # $1 = `alembic check` exit code, $2 = its output (masked here before printing)
 verdict_upg_alembic() {
   local __o
@@ -172,6 +186,9 @@ if [ "${UPG_SELF_TEST:-0}" = "1" ]; then
   _want PASS    "P0-3 constraint"         verdict_upg_constraint 1
   _want FAIL    "P0-3 no constraint"      verdict_upg_constraint 0
   _want INVALID "P0-3 constraint, none"   verdict_upg_constraint ""
+  _want PASS    "K-9 renamed"             verdict_upg_k9 "k9upg/k9-model" "k9upg/k9-model" "K-9 model"
+  _want FAIL    "K-9 still shared"        verdict_upg_k9 "openai-proxy/k9-model" "k9upg/k9-model" "K-9 model"
+  _want INVALID "K-9 no answer"           verdict_upg_k9 "" "k9upg/k9-model" "K-9 model"
   _want PASS    "alembic clean"           verdict_upg_alembic 0 "No new upgrade operations detected."
   _want FAIL    "alembic drift"           verdict_upg_alembic 255 "INFO Detected removed index 'ix' on 't'
 FAILED: New upgrade operations detected: [x]"
@@ -292,6 +309,32 @@ upg_psql <<< "INSERT INTO tool_call_policies (id, agent_id, organization_id, pol
 G1_ROWS="$(upg_psql <<< "SELECT count(*) FROM tool_call_policies WHERE agent_id = '${AGENT_ID}';" 2>/dev/null | tr -d '[:space:]')"
 echo "  gen-1 policy rows for the agent (planted; want 2): ${G1_ROWS:-none}"
 [ "${G1_ROWS}" = "2" ] || { inv "P0-3 the duplicate policy was not planted in gen 1 (rows: ${G1_ROWS:-none}; PUT HTTP ${P_CODE})"; exit 3; }
+
+# v4 (K-9): a BYOK model listed under the server's handle prefix, and a second agent on it. The rows
+# are copied from the old version's own (a base provider and one of its models), so every column the
+# old schema requires is filled; only the ids, names, category, org and owner change.
+K9_ID="$(curl -s -f -X POST "${BASE}/v1/agents/" "${H[@]}" -H "Content-Type: application/json" \
+  -d '{"model": "ollama/nemotron-3-nano:4b", "embedding": "ollama/embeddinggemma:latest", "memory_blocks": [{"label": "persona", "value": "k9"}, {"label": "human", "value": "k9"}]}' \
+  | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)"
+K9_PLANT=""
+if [ -n "${K9_ID}" ]; then
+  K9_PLANT="$(upg_psql <<< "CREATE TEMP TABLE k9p AS SELECT * FROM providers WHERE organization_id IS NULL AND is_deleted = FALSE LIMIT 1;
+  UPDATE k9p SET id = 'provider-k9upg', name = 'k9upg', provider_type = 'openai', provider_category = 'byok',
+    base_url = 'http://k9upg.invalid/v1',
+    organization_id = (SELECT organization_id FROM agents WHERE id = '${K9_ID}'),
+    _created_by_id = (SELECT _created_by_id FROM agents WHERE id = '${K9_ID}');
+  INSERT INTO providers SELECT * FROM k9p;
+  CREATE TEMP TABLE k9m AS SELECT * FROM provider_models WHERE model_type = 'llm' AND is_deleted = FALSE LIMIT 1;
+  UPDATE k9m SET id = 'model-k9upg', handle = 'openai-proxy/k9-model', name = 'k9-model', display_name = 'k9-model',
+    provider_id = 'provider-k9upg', organization_id = (SELECT organization_id FROM agents WHERE id = '${K9_ID}');
+  INSERT INTO provider_models SELECT * FROM k9m;
+  UPDATE agents SET llm_config = jsonb_set(jsonb_set(llm_config::jsonb, '{handle}', '\"openai-proxy/k9-model\"'),
+    '{provider_name}', '\"k9upg\"')::json WHERE id = '${K9_ID}';
+  SELECT (SELECT count(*) FROM providers WHERE id = 'provider-k9upg') || '|' ||
+         (SELECT count(*) FROM provider_models WHERE id = 'model-k9upg') || '|' ||
+         (SELECT llm_config->>'handle' FROM agents WHERE id = '${K9_ID}');" 2>/dev/null | tail -1 | tr -d '[:space:]')"
+fi
+echo "  gen-1 K-9 plant (want 1|1|openai-proxy/k9-model): ${K9_PLANT:-none} (agent ${K9_ID:-none})"
 compose down >/dev/null 2>&1   # NO -v: the named volumes must survive
 echo "  volumes: $(docker volume ls --filter "label=com.docker.compose.project=${PROJECT}" --format '{{.Name}}' | tr '\n' ' ')"
 
@@ -328,13 +371,29 @@ verdict_upg_dedup_event "$(upg_psql <<< "SELECT count(*) FROM security_events WH
 verdict_upg_constraint "$(upg_psql <<< "SELECT count(*) FROM pg_constraint WHERE conname = 'uq_tool_call_policies_agent_id';" 2>/dev/null | tr -d '[:space:]')"
 G2_PCODE="$(curl -s -o "${G2_BODY}" -w '%{http_code}' "${H[@]}" "${BASE}/v1/agents/${AGENT_ID}/policy" || true)"
 verdict_upg_get "P0-3 policy API on the upgraded agent" "${G2_PCODE}" "$(cat "${G2_BODY}")" "${KEEP}"
+echo "== gen 2: K-9 on the upgraded database =="
+if [ "${K9_PLANT}" = "1|1|openai-proxy/k9-model" ]; then
+  verdict_upg_k9 "$(upg_psql <<< "SELECT handle FROM provider_models WHERE id = 'model-k9upg';" 2>/dev/null | tr -d '[:space:]')" \
+    "k9upg/k9-model" "K-9 BYOK model renamed to its provider's name"
+  verdict_upg_k9 "$(upg_psql <<< "SELECT llm_config->>'handle' FROM agents WHERE id = '${K9_ID}';" 2>/dev/null | tr -d '[:space:]')" \
+    "k9upg/k9-model" "K-9 the BYOK provider's creator's agent pinned to it"
+  verdict_upg_k9 "$(upg_psql <<< "SELECT count(*) FROM security_events WHERE id = 'sevt-k9-${K9_ID}'
+    AND event_type = 'model_route_migrated' AND event_data->>'method' = 'pinned_to_byok';" 2>/dev/null | tr -d '[:space:]')" \
+    "1" "K-9 audit event (model_route_migrated, pinned_to_byok)"
+  G2_KCODE="$(curl -s -o "${G2_BODY}" -w '%{http_code}' "${H[@]}" "${BASE}/v1/agents/${K9_ID}" || true)"
+  verdict_upg_get "K-9 the pinned agent loads" "${G2_KCODE}" "$(cat "${G2_BODY}")" "k9upg/k9-model"
+else
+  for _k9 in "model renamed" "agent pinned" "audit event" "agent loads"; do
+    inv "K-9 ${_k9} (the gen-1 plant did not take: ${K9_PLANT:-none})"
+  done
+fi
 R_OUT="$(compose exec -T letta sh -c \
   'cd /app && LETTA_PG_URI="postgresql://letta:$(cat "${LETTA_DIR:-/data/letta}/pg_password" 2>/dev/null)@localhost:5432/letta" exec alembic check' 2>&1)"
 verdict_upg_alembic "$?" "${R_OUT}"
 unset R_OUT
 rm -f "${G2_BODY}"
 
-echo "== upg: PASS=${PASS} FAIL=${FAIL} INVALID=${INVALID} (expected 12 PASS) =="
+echo "== upg: PASS=${PASS} FAIL=${FAIL} INVALID=${INVALID} (expected 16 PASS) =="
 [ "${INVALID}" -gt 0 ] && exit 3
-[ "${FAIL}" -eq 0 ] && [ "${PASS}" -eq 12 ] && exit 0
+[ "${FAIL}" -eq 0 ] && [ "${PASS}" -eq 16 ] && exit 0
 exit 1
