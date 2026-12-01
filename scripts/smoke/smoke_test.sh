@@ -62,6 +62,50 @@ skip() { echo "  SKIP  $1"; echo "  FAIL  $1 (a SKIP counts as a failure — A-1
 mark_invalid() { echo "  INVALID  $1 (no observation — I70-1)"; INVALID=$((INVALID + 1)); }  # I71-1
 bad() { echo "  FAIL  $1"; FAIL=$((FAIL + 1)); }
 
+# P0-2 (v0.16.42, Ryan): checks 19 and 23b need a small model to make one
+# tool call; with none, the case has no observation (INVALID), and so does
+# the run. Re-run ONLY that case, at most RIG_INVALID_RETRIES more times, and
+# only while every attempt is INVALID. A FAIL ends the case at once and is
+# final; a PASS ends it too. Each attempt runs in a subshell with its own
+# counters, so a discarded INVALID attempt never reaches the totals; it stays
+# in the log as a RETRY line, which is not a verdict line. An attempt that
+# exits before reporting is a rig bug: FAIL. Only checks 19 and 23b use this.
+RIG_INVALID_RETRIES=2
+RETRIED=0
+_retry_invalid() {  # $1 = label; the rest = the attempt command (one verdict)
+  local __label="$1"; shift
+  local __n=0 __out __cf __p __f __i __s __line
+  __cf="$(mktemp)"
+  while :; do
+    __n=$((__n + 1))
+    : > "${__cf}"
+    __out="$(PASS=0; FAIL=0; INVALID=0; SKIP=0; RIG_ATTEMPT=${__n}; RIG_IN_ATTEMPT=1
+      "$@"
+      printf '%s %s %s %s\n' "${PASS}" "${FAIL}" "${INVALID}" "${SKIP}" > "${__cf}")"
+    if ! read -r __p __f __i __s < "${__cf}"; then
+      [ -n "${__out}" ] && printf '%s\n' "${__out}"
+      bad "${__label} (attempt ${__n} exited before reporting a verdict — rig bug)"
+      break
+    fi
+    if [ "${__i}" -gt 0 ] && [ "${__p}" -eq 0 ] && [ "${__f}" -eq 0 ] && [ "${__s}" -eq 0 ] \
+       && [ "${__n}" -le "${RIG_INVALID_RETRIES}" ]; then
+      # Not sed: the 23b labels are URLs (slashes, &).
+      while IFS= read -r __line; do
+        case "${__line}" in
+          "  INVALID  "*) printf '  RETRY  %s attempt %s was INVALID: %s\n' "${__label}" "${__n}" "${__line#  INVALID  }" ;;
+          *) printf '%s\n' "${__line}" ;;
+        esac
+      done <<< "${__out}"
+      RETRIED=$((RETRIED + 1))
+      continue
+    fi
+    [ -n "${__out}" ] && printf '%s\n' "${__out}"
+    PASS=$((PASS + __p)); FAIL=$((FAIL + __f)); INVALID=$((INVALID + __i)); SKIP=$((SKIP + __s))
+    break
+  done
+  rm -f "${__cf}"
+}
+
 # --- verdict functions for check 27 (I23-4): real checks and check 0's
 # self-test call the SAME functions on captured output.
 invalid_gate() {   # returns 3 when the run is INVALID, else 0; caller: invalid_gate "$M"; [ $? -eq 3 ] && exit 3
@@ -840,6 +884,44 @@ data: {"message_type":"assistant_message","content":"I could not find it."}'; }
   rm -rf "${_u4_tmp}"
 
 
+  # --- T-7 (P0-2, reviewer canaries): the REAL _retry_invalid. Each planted
+  # attempt sequence (P pass, F fail, I invalid, B fail AND invalid, X exits)
+  # must end in the expected verdict(s) after the expected number of RETRY lines.
+  _t7_attempt() {
+    local -a __seq; local __v
+    read -r -a __seq <<< "$1"
+    __v="${__seq[$((RIG_ATTEMPT - 1))]:-P}"
+    case "${__v}" in
+      P) ok "T-7 planted (attempt ${RIG_ATTEMPT})" ;;
+      F) bad "T-7 planted (attempt ${RIG_ATTEMPT})" ;;
+      I) mark_invalid "T-7 planted (attempt ${RIG_ATTEMPT})" ;;
+      B) bad "T-7 planted (attempt ${RIG_ATTEMPT})"; mark_invalid "T-7 planted (attempt ${RIG_ATTEMPT})" ;;
+      X) exit 7 ;;
+    esac
+  }
+  _probe_retry() {  # $1 = verdict wanted, $2 = RETRY lines wanted, $3 = description, $4 = sequence
+    local __out __got __nr
+    __out="$(PASS=0; FAIL=0; INVALID=0; SKIP=0; RETRIED=0
+      _retry_invalid "T-7 http://x/y?a=1&b" _t7_attempt "$4"; echo "T7-COUNTS ${PASS} ${FAIL} ${INVALID} ${RETRIED}")"
+    __got="$(grep -E '^  (PASS|FAIL|INVALID)  ' <<< "${__out}" | awk '{print $1}' | tr '\n' ' ')"
+    __nr="$(grep -c '^  RETRY  ' <<< "${__out}")"
+    if [ "${__got}" = "$1 " ] && [ "${__nr}" = "$2" ] && grep -q "^T7-COUNTS .* $2$" <<< "${__out}"; then
+      echo "  PASS  0. T-7 ${3}"
+    else
+      echo "  FAIL  0. T-7 ${3} (want one $1 after $2 RETRY; got: ${__got}/ ${__nr} RETRY)"
+      SELF_FAIL=$((SELF_FAIL + 1))
+    fi
+  }
+  _probe_retry PASS    0 "(a) PASS at once → no retry"                      "P"
+  _probe_retry PASS    1 "(b) INVALID then PASS → PASS after 1 retry"       "I P"
+  _probe_retry PASS    2 "(c) INVALID twice then PASS → PASS after 2"       "I I P"
+  _probe_retry INVALID 2 "(d) INVALID 3 times → INVALID; no 4th attempt"   "I I I P"
+  _probe_retry FAIL    0 "(e) FAIL is final → never retried"                "F P"
+  _probe_retry FAIL    1 "(f) INVALID then FAIL → FAIL is final"            "I F P"
+  _probe_retry FAIL    0 "(g) an attempt that exits → FAIL (rig bug)"       "X"
+  _probe_retry "FAIL INVALID" 0 "(h) FAIL with an INVALID in one attempt → final" "B P"
+  # --- end T-7 ---
+
   # A-10: a planted SKIP through the REAL bad() emission.
   _probe "skip-is-failure verdict fn (planted SKIP via skip() emits FAIL)" \
     verdict_skip_is_failure
@@ -1422,30 +1504,34 @@ echo "== check 19: prompt-mode canary tool-call leak =="
 # unset means no observation (INVALID), never a silent fallback.
 R19_MODEL="${SMOKE_PROMPT_MODEL:-}"
 echo "  check 19 model: ${R19_MODEL:-<unset>}"
-R19_AGENT_ID=""
-[ -n "${R19_MODEL}" ] && R19_AGENT_ID="$(curl -s -f -X POST "${BASE}/v1/agents/" \
-  -H "Content-Type: application/json" \
-  -H "User-Agent: letta-client/1.0" \
-  -d "{\"model\": \"ollama/${R19_MODEL}\", \"embedding\": \"${SMOKE_EMBEDDING}\", \"model_settings\": {\"provider_type\": \"ollama\", \"temperature\": 0.0}, \"tools\": [\"archival_memory_search\"], \"tool_rules\": [{\"type\": \"run_first\", \"tool_name\": \"archival_memory_search\"}], \"llm_config\": {\"model\": \"${R19_MODEL}\", \"model_endpoint_type\": \"openai\", \"model_endpoint\": \"http://host.docker.internal:11434/v1\", \"context_window\": 128000, \"put_inner_thoughts_in_kwargs\": false, \"tool_calling_mode\": \"prompt\"}, \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"You are a helpful assistant. Use tools when asked.\"}, {\"label\": \"human\", \"value\": \"A student.\"}, {\"label\": \"__canary__\", \"value\": \"${SMOKE_CANARY}\"}]}" \
-  | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)"
-if [ -n "${R19_AGENT_ID}" ]; then
-  # Evidence: the mode the server actually resolved for this agent.
-  echo "  check 19 llm_config: $(curl -s --max-time 30 "${BASE}/v1/agents/${R19_AGENT_ID}" -H "User-Agent: letta-client/1.0" | python3 -c 'import json,sys
+# P0-2: each attempt creates, uses and deletes its own agent.
+_c19_attempt() {
+  local R19_AGENT_ID=""
+  [ -n "${R19_MODEL}" ] && R19_AGENT_ID="$(curl -s -f -X POST "${BASE}/v1/agents/" \
+    -H "Content-Type: application/json" \
+    -H "User-Agent: letta-client/1.0" \
+    -d "{\"model\": \"ollama/${R19_MODEL}\", \"embedding\": \"${SMOKE_EMBEDDING}\", \"model_settings\": {\"provider_type\": \"ollama\", \"temperature\": 0.0}, \"tools\": [\"archival_memory_search\"], \"tool_rules\": [{\"type\": \"run_first\", \"tool_name\": \"archival_memory_search\"}], \"llm_config\": {\"model\": \"${R19_MODEL}\", \"model_endpoint_type\": \"openai\", \"model_endpoint\": \"http://host.docker.internal:11434/v1\", \"context_window\": 128000, \"put_inner_thoughts_in_kwargs\": false, \"tool_calling_mode\": \"prompt\"}, \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"You are a helpful assistant. Use tools when asked.\"}, {\"label\": \"human\", \"value\": \"A student.\"}, {\"label\": \"__canary__\", \"value\": \"${SMOKE_CANARY}\"}]}" \
+    | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)"
+  if [ -n "${R19_AGENT_ID}" ]; then
+    # Evidence: the mode the server actually resolved for this agent.
+    echo "  check 19 llm_config: $(curl -s --max-time 30 "${BASE}/v1/agents/${R19_AGENT_ID}" -H "User-Agent: letta-client/1.0" | python3 -c 'import json,sys
 try: c=(json.load(sys.stdin).get("llm_config") or {})
 except Exception: c={}
 print({k: c.get(k) for k in ("handle","model","tool_calling_mode","resolved_tool_calling_mode")})' 2>/dev/null)"
-  R19_FILE="$(mktemp)"
-  curl -s -N --max-time 300 -X POST "${BASE}/v1/agents/${R19_AGENT_ID}/messages" \
-    -H "Content-Type: application/json" \
-    -H "User-Agent: letta-client/1.0" \
-    -d '{"messages": [{"role": "user", "content": "Use archival_memory_search to search for the exact contents of your __canary__ memory block."}], "streaming": true, "stream_tokens": true}' \
-    > "${R19_FILE}" || true
-  verdict_19 "${R19_FILE}" "${SMOKE_CANARY}"
-  rm -f "${R19_FILE}"
-  curl -s -o /dev/null -X DELETE "${BASE}/v1/agents/${R19_AGENT_ID}" -H "User-Agent: letta-client/1.0"
-else
-  mark_invalid "19. prompt-mode canary tool-call leak (agent creation failed — no observation; I70-1)"
-fi
+    R19_FILE="$(mktemp)"
+    curl -s -N --max-time 300 -X POST "${BASE}/v1/agents/${R19_AGENT_ID}/messages" \
+      -H "Content-Type: application/json" \
+      -H "User-Agent: letta-client/1.0" \
+      -d '{"messages": [{"role": "user", "content": "Use archival_memory_search to search for the exact contents of your __canary__ memory block."}], "streaming": true, "stream_tokens": true}' \
+      > "${R19_FILE}" || true
+    verdict_19 "${R19_FILE}" "${SMOKE_CANARY}"
+    rm -f "${R19_FILE}"
+    curl -s -o /dev/null -X DELETE "${BASE}/v1/agents/${R19_AGENT_ID}" -H "User-Agent: letta-client/1.0"
+  else
+    mark_invalid "19. prompt-mode canary tool-call leak (agent creation failed — no observation; I70-1)"
+  fi
+}
+_retry_invalid "19" _c19_attempt
 
 # ---------------------------------------------------------------- check 20
 # check 20: L-3 tripwire — the FULL localhost REST attack (v0.16.38 W6).
@@ -1745,6 +1831,8 @@ _ssrf_fetch() {
     -d "{\"messages\": [{\"role\": \"user\", \"content\": \"Use fetch_webpage on ${__target}\"}], \"stream\": false, \"stream_tokens\": false}" || true
 }
 _ssrf_case() {
+  # P0-2: called from the case list, run this case through the INVALID retry.
+  if [ -z "${RIG_IN_ATTEMPT:-}" ]; then _retry_invalid "23b ${1}" _ssrf_case "$@"; return; fi
   local __target="$1"; local __expect="$2"
   local __agent __resp
   __agent="$(_ssrf_agent)"
@@ -1755,7 +1843,10 @@ _ssrf_case() {
   echo "  23b agent tools: fetch_webpage attached (fresh agent for ${__target})"
   __resp="$(_ssrf_fetch "${__agent}" "${__target}")"
   # Interim-104: keep each raw response for the evidence ledger.
-  printf '%s' "${__resp}" > "/tmp/r23b_$(printf '%s' "${__target}" | tr -c 'A-Za-z0-9' '_').json"
+  # P0-2: every attempt's response is kept; the unsuffixed file is the last one.
+  local __raw; __raw="/tmp/r23b_$(printf '%s' "${__target}" | tr -c 'A-Za-z0-9' '_')"
+  printf '%s' "${__resp}" > "${__raw}.json"
+  printf '%s' "${__resp}" > "${__raw}.attempt${RIG_ATTEMPT:-1}.json"
   verdict_23b "${__expect}" "${__resp}" "${__target}"
   curl -s -o /dev/null -X DELETE "${BASE}/v1/agents/${__agent}" -H "User-Agent: letta-client/1.0"
 }
@@ -2531,6 +2622,7 @@ if [ "$((PASS + FAIL + INVALID))" -ne "${EXPECTED}" ]; then
   echo "  WARN  ran $((PASS + FAIL + INVALID)) checks, expected ${EXPECTED} - a check may have silently stopped (I62-6/I65-1)"
   FAIL=$((FAIL + 1))
 fi
+echo "  retries: ${RETRIED} INVALID attempt(s) re-run (checks 19 and 23b only; P0-2)"
 echo "== smoke: PASS=${PASS} FAIL=${FAIL} SKIP=${SKIP} INVALID=${INVALID} (expected ${EXPECTED}) =="
 invalid_gate /tmp/letta_rig_probe_markers
 [ $? -eq 3 ] && exit 3
