@@ -54,7 +54,7 @@ def test_self_test_passes_with_the_p03_canaries(tmp_path):
     for name in ("P0-3 one row, latest", "P0-3 one row, wrong one", "P0-3 two rows left", "P0-3 audit event",
                  "P0-3 no audit event", "P0-3 constraint", "P0-3 no constraint", "alembic clean", "alembic drift",
                  "alembic did not run", "alembic verdict masks the password", "K-9 renamed", "K-9 still shared",
-                 "K-9 no answer"):
+                 "K-9 no answer", "GET 400 shows the whole refusal"):
         assert re.search(rf"^  ok    {re.escape(name)}$", r.stdout, re.M), name
     assert log == ""
 
@@ -155,3 +155,19 @@ def test_gen1_plants_a_k9_collision_and_gen2_checks_the_migration():
     assert gen2.count('"k9upg/k9-model"') == 3
     # the plant failing is INVALID for all four, not a silent pass
     assert 'for _k9 in "model renamed" "agent pinned" "audit event" "agent loads"; do' in gen2
+
+
+def test_a_k9_load_refusal_prints_the_rows_it_was_rebuilt_from():
+    # v4.1: both v4 runs failed "K-9 the pinned agent loads" with the cause cut off at 160 characters.
+    text = UPG.read_text()
+    assert 'head -c 160 <<< "$3"' not in text
+    assert "tr -s '[:space:]' ' ' <<< \"$3\" | head -c 700" in text
+    gen2 = text[text.index('echo "== gen 2: K-9 on the upgraded database =="'):text.index("R_OUT=")]
+    diag = gen2[gen2.index('if [ "${G2_KCODE}" != 200 ]; then'):gen2.index("else\n  for _k9 in")]
+    for row in ("K-9 provider row", "K-9 model row", "K-9 agent llm_config"):
+        assert f'echo "  diag  {row}: ' in diag, row
+    assert "FROM providers WHERE id = 'provider-k9upg'" in diag and "FROM provider_models WHERE id = 'model-k9upg'" in diag
+    assert "(api_key_enc IS NOT NULL OR api_key IS NOT NULL)::text" in diag  # whether a key is set, never the key
+    assert "llm_config::jsonb - 'model_endpoint'" in diag
+    # diag lines are not verdicts: the count stays 16
+    assert not any(v in diag for v in ("ok ", "bad ", "inv ")), diag
