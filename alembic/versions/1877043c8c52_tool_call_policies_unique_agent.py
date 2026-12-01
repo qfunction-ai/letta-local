@@ -6,8 +6,13 @@ two rows, every read of that agent's policy raises (scalar_one_or_none): the
 agent fails closed to deny-all, and the policy can't be read, saved or deleted
 through the API.
 
-This migration:
-1. Locks the table against writes for the rest of the transaction.
+This migration runs one statement, a DO block, so it is atomic on its own: it
+does not rely on alembic's transaction. Two upstream migrations (45402909a46b,
+a08c972e781b) commit and switch the shared connection to AUTOCOMMIT, and that
+setting stays for every later migration in the same run (a fresh install, or
+an upgrade that crosses them). A bare LOCK TABLE then fails ("can only be used
+in transaction blocks"), and separate statements would not be atomic. The block:
+1. Locks the table against writes until the block's transaction ends.
 2. Keeps one row per agent: the most recently written (updated_at, or
    created_at when updated_at is empty; then the latest created_at, then the
    highest id), which is what "last write wins" would have kept without the
@@ -44,6 +49,7 @@ depends_on: Union[str, Sequence[str], None] = None
 CONSTRAINT = "uq_tool_call_policies_agent_id"
 
 LOCK_SQL = "LOCK TABLE tool_call_policies IN SHARE ROW EXCLUSIVE MODE"
+CONSTRAINT_SQL = f"ALTER TABLE tool_call_policies ADD CONSTRAINT {CONSTRAINT} UNIQUE (agent_id)"
 
 _RANKED = """
     SELECT id, agent_id, organization_id, policy, created_at, updated_at,
@@ -79,6 +85,18 @@ USING ({_RANKED}) r
 WHERE t.id = r.id AND r.rn > 1
 """
 
+# One statement: atomic whether or not the connection is in AUTOCOMMIT (see the docstring).
+DEDUP_SQL = f"""
+DO $$
+BEGIN
+    {LOCK_SQL};
+    {ARCHIVE_SQL.strip()};
+    {DELETE_SQL.strip()};
+    {CONSTRAINT_SQL};
+END
+$$
+"""
+
 log = logging.getLogger("alembic.runtime.migration")
 
 
@@ -86,7 +104,7 @@ def upgrade() -> None:
     bind = op.get_bind()
     if bind.dialect.name != "postgresql":
         return
-    op.execute(LOCK_SQL)
+    # informational only: the locked block below decides what is removed
     rows, agents = bind.execute(sa.text(COUNT_SQL)).one()
     if rows:
         log.warning(
@@ -95,9 +113,7 @@ def upgrade() -> None:
             rows,
             agents,
         )
-        op.execute(ARCHIVE_SQL)
-        op.execute(DELETE_SQL)
-    op.create_unique_constraint(CONSTRAINT, "tool_call_policies", ["agent_id"])
+    op.execute(DEDUP_SQL)
 
 
 def downgrade() -> None:
