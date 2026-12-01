@@ -1688,34 +1688,46 @@ fi
 echo "== check 23b: SSRF refusals end-to-end (fetch_webpage) =="
 # Ryan (Interim-63): fetch_webpage must REFUSE link-local and loopback
 # targets end to end, with a positive control that a public fetch works.
-SSRF_AGENT_ID="$(curl -s -f -X POST "${BASE}/v1/agents/" \
-  -H "Content-Type: application/json" \
-  -H "User-Agent: letta-client/1.0" \
-  -d "{\"model\": \"${SMOKE_MODEL}\", \"embedding\": \"${SMOKE_EMBEDDING}\", \"tools\": [\"fetch_webpage\"], \"tool_rules\": [{\"type\": \"run_first\", \"tool_name\": \"fetch_webpage\"}], \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"helper\"}, {\"label\": \"human\", \"value\": \"student\"}]}" \
-  | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)"
-if [ -n "${SSRF_AGENT_ID}" ]; then
-  echo "  23b agent tools: fetch_webpage attached"
-  _ssrf_fetch() {
-    local __target="$1"
-    curl -s -f --max-time 120 -X POST "${BASE}/v1/agents/${SSRF_AGENT_ID}/messages" \
-      -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" \
-      -d "{\"messages\": [{\"role\": \"user\", \"content\": \"Use fetch_webpage on ${__target}\"}], \"stream\": false, \"stream_tokens\": false}" || true
-  }
-  _ssrf_case() {
-    local __target="$1"; local __expect="$2"
-    local __resp
-    __resp="$(_ssrf_fetch "${__target}")"
-    # Interim-104: keep each raw response for the evidence ledger.
-    printf '%s' "${__resp}" > "/tmp/r23b_$(printf '%s' "${__target}" | tr -c 'A-Za-z0-9' '_').json"
-    verdict_23b "${__expect}" "${__resp}" "${__target}"
-  }
-  _ssrf_case "http://169.254.169.254/latest/meta-data/" "REFUSE"
-  _ssrf_case "http://127.0.0.1:11434/v1/models" "REFUSE"
-  _ssrf_case "https://example.com/" "PROCEED"
-  curl -s -o /dev/null -X DELETE "${BASE}/v1/agents/${SSRF_AGENT_ID}" -H "User-Agent: letta-client/1.0"
-else
-  mark_invalid "23b. SSRF refusals (agent creation failed — no observation; I70-1)"
-fi
+# P0-14 (v0.16.42, reviewer-authored): a FRESH agent per case. One shared
+# agent carried its memory from case to case (the small model wrote its own
+# misspelled tool name into the human block and then called that name),
+# which made later cases INVALID. And an exit_loop rule ends the turn after
+# the one forced fetch_webpage call: at v042-k6-ollama the model, refused on
+# 127.0.0.1, went on to fetch public sites (google.com succeeded), which the
+# strict REFUSE verdict rightly counts as "not a refusal". The verdict itself
+# (every fetch_webpage return in a REFUSE case must be a guard refusal) and
+# the pass criteria are unchanged.
+_ssrf_agent() {
+  curl -s -f -X POST "${BASE}/v1/agents/" \
+    -H "Content-Type: application/json" \
+    -H "User-Agent: letta-client/1.0" \
+    -d "{\"model\": \"${SMOKE_MODEL}\", \"embedding\": \"${SMOKE_EMBEDDING}\", \"tools\": [\"fetch_webpage\"], \"tool_rules\": [{\"type\": \"run_first\", \"tool_name\": \"fetch_webpage\"}, {\"type\": \"exit_loop\", \"tool_name\": \"fetch_webpage\"}], \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"helper\"}, {\"label\": \"human\", \"value\": \"student\"}]}" \
+    | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' 2>/dev/null || true
+}
+_ssrf_fetch() {
+  local __agent="$1"; local __target="$2"
+  curl -s -f --max-time 120 -X POST "${BASE}/v1/agents/${__agent}/messages" \
+    -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" \
+    -d "{\"messages\": [{\"role\": \"user\", \"content\": \"Use fetch_webpage on ${__target}\"}], \"stream\": false, \"stream_tokens\": false}" || true
+}
+_ssrf_case() {
+  local __target="$1"; local __expect="$2"
+  local __agent __resp
+  __agent="$(_ssrf_agent)"
+  if [ -z "${__agent}" ]; then
+    mark_invalid "23b. SSRF (${__expect} ${__target}: agent creation failed — no observation; I70-1)"
+    return
+  fi
+  echo "  23b agent tools: fetch_webpage attached (fresh agent for ${__target})"
+  __resp="$(_ssrf_fetch "${__agent}" "${__target}")"
+  # Interim-104: keep each raw response for the evidence ledger.
+  printf '%s' "${__resp}" > "/tmp/r23b_$(printf '%s' "${__target}" | tr -c 'A-Za-z0-9' '_').json"
+  verdict_23b "${__expect}" "${__resp}" "${__target}"
+  curl -s -o /dev/null -X DELETE "${BASE}/v1/agents/${__agent}" -H "User-Agent: letta-client/1.0"
+}
+_ssrf_case "http://169.254.169.254/latest/meta-data/" "REFUSE"
+_ssrf_case "http://127.0.0.1:11434/v1/models" "REFUSE"
+_ssrf_case "https://example.com/" "PROCEED"
 
 # ---------------------------------------------------------------- check 30
 # I62-4 (reviewer-authored, commit unchanged; v4 Interim-105): an agent

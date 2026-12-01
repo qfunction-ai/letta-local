@@ -54,12 +54,46 @@ fi
 echo "ruff: ${_new_count} pre-existing error(s) (baseline ${_base_count}) — listed, not fixed"
 echo "pre-push pytest on:"
 ls tests/test_v041_*.py 2>/dev/null | wc -l | xargs echo "v041 test files:"
-"$PY" -m pytest tests/test_v041_*.py tests/reviewer/*.py -q --no-header -p no:cacheprovider 2>&1 | tail -1
-_pytest_rc=${PIPESTATUS[0]:-0}
+_pt_out="$(mktemp)"
+set +e  # P0-10: the pytest exit code and empty greps are handled explicitly below
+"$PY" -m pytest tests/test_v041_*.py tests/reviewer/*.py -q --no-header -p no:cacheprovider -rfE > "${_pt_out}" 2>&1
+_pytest_rc=$?
+tail -1 "${_pt_out}"
 if [ "$_pytest_rc" -ne 0 ]; then
-  echo "pytest FAILED (rc=$_pytest_rc)" >&2
-  exit 1
+  # P0-10 (v0.16.42, reviewer-authored): like the ruff step, compare against the remote tip and block
+  # only on failures that are NEW. Fails closed: anything but "tests failed" (rc 1), no parsable
+  # failure list, or no remote tip to compare with (a new branch) still blocks.
+  _now="$(grep -E '^(FAILED|ERROR) ' "${_pt_out}" | sed -E 's/ - .*//' | sort -u)"
+  if [ "$_pytest_rc" -ne 1 ] || [ -z "${_now}" ] || [ -z "${_old:-}" ] || [ "${_old}" = "0000000000000000000000000000000000000000" ]; then
+    cat "${_pt_out}" >&2
+    rm -f "${_pt_out}"
+    echo "pytest FAILED (rc=$_pytest_rc; no baseline comparison possible)" >&2
+    exit 1
+  fi
+  _bwt="$(mktemp -d)"
+  if ! git worktree add -q --detach "${_bwt}" "${_old}" 2>/dev/null; then
+    cat "${_pt_out}" >&2
+    rm -f "${_pt_out}"
+    echo "pytest FAILED (rc=$_pytest_rc; could not check out the remote tip ${_old} for the baseline)" >&2
+    exit 1
+  fi
+  case "$PY" in /*) _pyabs="$PY" ;; */*) _pyabs="${ROOT}/$PY" ;; *) _pyabs="$PY" ;; esac
+  ( cd "${_bwt}" && PYTHONPATH="${_bwt}" "${_pyabs}" -m pytest tests/test_v041_*.py tests/reviewer/*.py -q --no-header -p no:cacheprovider -rfE ) > "${_bwt}.out" 2>&1
+  _base="$(grep -E '^(FAILED|ERROR) ' "${_bwt}.out" | sed -E 's/ - .*//' | sort -u)"
+  git worktree remove --force "${_bwt}" >/dev/null 2>&1 || true
+  rm -f "${_bwt}.out"
+  _new="$(comm -23 <(printf '%s\n' "${_now}") <(printf '%s\n' "${_base}"))"
+  if [ -n "${_new}" ]; then
+    printf '%s\n' "${_new}" >&2
+    rm -f "${_pt_out}"
+    echo "pytest: NEW failure(s) vs the remote tip ${_old:0:9} - fix before push" >&2
+    exit 1
+  fi
+  echo "pytest: $(printf '%s\n' "${_now}" | wc -l | tr -d ' ') failure(s), all present at the remote tip ${_old:0:9} - listed, not fixed"
+  printf '%s\n' "${_now}"
 fi
+rm -f "${_pt_out}"
+set -e
 # I71-1/I83-class check (reviewer-authored block, commit unchanged): every
 # rig-helper-shaped word (verdict_* or a leading-underscore name) in command
 # position must be a function DEFINED in the rig (any indentation), or a
@@ -70,8 +104,11 @@ if [ -n "$RIG" ]; then
     skip { if ($0 ~ "^[[:space:]]*" tag "[[:space:]]*$") { skip = 0 }; next }
     /^[[:space:]]*#/ { next }
     { print }
-    match($0, /<<-?[[:space:]]*[\047"]?[A-Za-z_][A-Za-z0-9_]*[\047"]?/) {
-      t = substr($0, RSTART, RLENGTH); sub(/^<<-?[[:space:]]*/, "", t); gsub(/[\047"]/, "", t); tag = t; skip = 1
+    # P0-15: a here-string (<<<) is not a heredoc. Treating `<<< "SELECT ..."` as a heredoc tagged
+    # SELECT skipped every line after the first here-string, so most of the rig went unchecked.
+    { l = $0; gsub(/<<</, "", l) }
+    match(l, /<<-?[[:space:]]*[\047"]?[A-Za-z_][A-Za-z0-9_]*[\047"]?/) {
+      t = substr(l, RSTART, RLENGTH); sub(/^<<-?[[:space:]]*/, "", t); gsub(/[\047"]/, "", t); tag = t; skip = 1
     }' "$RIG")"
   _defined="$(grep -oE '^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*\(\)' <<< "${_rig_code}" | tr -d ' \t()' | sort -u)"
   missing=""
