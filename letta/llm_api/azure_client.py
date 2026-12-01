@@ -1,5 +1,4 @@
 import json
-import os
 from typing import List, Optional, Tuple
 
 from openai import AsyncAzureOpenAI, AsyncOpenAI, AsyncStream, AzureOpenAI, OpenAI
@@ -8,6 +7,7 @@ from openai.types.chat.chat_completion_chunk import ChatCompletionChunk
 from openai.types.responses.response_stream_event import ResponseStreamEvent
 
 from letta.helpers.json_helpers import sanitize_unicode_surrogates
+from letta.llm_api.key_binding import KeyBindingRefused, resolve_api_key, server_base_url
 from letta.llm_api.openai_client import OpenAIClient
 from letta.log import get_logger
 from letta.otel.tracing import trace_method
@@ -42,14 +42,25 @@ class AzureClient(OpenAIClient):
 
         return None, None, None
 
-    def _resolve_credentials(self, api_key, base_url, api_version):
-        """Resolve credentials, falling back to env vars. For v1 endpoints, api_version is not required."""
-        if not api_key:
-            api_key = model_settings.azure_api_key or os.environ.get("AZURE_API_KEY")
-        if not base_url:
-            base_url = model_settings.azure_base_url or os.environ.get("AZURE_BASE_URL")
+    KEY_PROVIDER = "azure"  # v0.16.42 K-1: inherited OpenAIClient paths bind this provider's key
+
+    def _resolve_credentials(self, llm_config: Optional[LLMConfig], api_key, base_url, api_version):
+        """v0.16.42 K-1b.3: a BYOK config uses only its own key AND its own base URL; anything else uses
+        only the server's key AND the server's base URL. Never a mix. For v1 endpoints, api_version is
+        not required."""
+        if llm_config is not None and llm_config.provider_category == ProviderCategory.byok:
+            if not api_key:
+                raise KeyBindingRefused("BYOK Azure provider has no key; the server key is never substituted.")
+            if not base_url:
+                raise KeyBindingRefused("BYOK Azure provider has no base URL; the server's is never substituted.")
+        else:
+            base_url = server_base_url("azure")
+            if not base_url:
+                raise KeyBindingRefused("No Azure base URL is configured (AZURE_BASE_URL).")
+            api_key = resolve_api_key("azure", base_url)
+            api_version = None
         if not api_version and not self._is_v1_endpoint(base_url):
-            api_version = model_settings.azure_api_version or os.environ.get("AZURE_API_VERSION")
+            api_version = model_settings.azure_api_version
         return api_key, base_url, api_version
 
     @trace_method
@@ -58,7 +69,7 @@ class AzureClient(OpenAIClient):
         Performs underlying synchronous request to OpenAI API and returns raw response dict.
         """
         api_key, base_url, api_version = self.get_byok_overrides(llm_config)
-        api_key, base_url, api_version = self._resolve_credentials(api_key, base_url, api_version)
+        api_key, base_url, api_version = self._resolve_credentials(llm_config, api_key, base_url, api_version)
 
         if self._is_v1_endpoint(base_url):
             client = OpenAI(api_key=api_key, base_url=base_url)
@@ -81,7 +92,7 @@ class AzureClient(OpenAIClient):
         request_data = sanitize_unicode_surrogates(request_data)
 
         api_key, base_url, api_version = await self.get_byok_overrides_async(llm_config)
-        api_key, base_url, api_version = self._resolve_credentials(api_key, base_url, api_version)
+        api_key, base_url, api_version = self._resolve_credentials(llm_config, api_key, base_url, api_version)
 
         try:
             if self._is_v1_endpoint(base_url):
@@ -107,7 +118,7 @@ class AzureClient(OpenAIClient):
         request_data = sanitize_unicode_surrogates(request_data)
 
         api_key, base_url, api_version = await self.get_byok_overrides_async(llm_config)
-        api_key, base_url, api_version = self._resolve_credentials(api_key, base_url, api_version)
+        api_key, base_url, api_version = self._resolve_credentials(llm_config, api_key, base_url, api_version)
 
         if self._is_v1_endpoint(base_url):
             client = AsyncOpenAI(api_key=api_key, base_url=base_url)
@@ -139,9 +150,8 @@ class AzureClient(OpenAIClient):
     @trace_method
     async def request_embeddings(self, inputs: List[str], embedding_config: EmbeddingConfig) -> List[List[float]]:
         """Request embeddings given texts and embedding config"""
-        api_key = model_settings.azure_api_key or os.environ.get("AZURE_API_KEY")
-        base_url = model_settings.azure_base_url or os.environ.get("AZURE_BASE_URL")
-        api_version = model_settings.azure_api_version or os.environ.get("AZURE_API_VERSION")
+        # Embedding configs carry no provider category: server credentials only.
+        api_key, base_url, api_version = self._resolve_credentials(None, None, None, None)
 
         if self._is_v1_endpoint(base_url):
             client = AsyncOpenAI(api_key=api_key, base_url=base_url)

@@ -36,6 +36,7 @@ from letta.helpers.json_helpers import sanitize_unicode_surrogates
 from letta.llm_api.anthropic_constants import ANTHROPIC_MAX_STRICT_TOOLS, ANTHROPIC_STRICT_MODE_ALLOWLIST
 from letta.llm_api.error_utils import is_insufficient_credits_message
 from letta.llm_api.helpers import add_inner_thoughts_to_functions, unpack_all_inner_thoughts_from_kwargs
+from letta.llm_api.key_binding import KeyBindingRefused
 from letta.llm_api.llm_client_base import LLMClientBase
 from letta.local_llm.constants import INNER_THOUGHTS_KWARG, INNER_THOUGHTS_KWARG_DESCRIPTION
 from letta.log import get_logger
@@ -429,6 +430,10 @@ class AnthropicClient(LLMClientBase):
         self, llm_config: LLMConfig, async_client: bool = False
     ) -> Union[anthropic.AsyncAnthropic, anthropic.Anthropic]:
         api_key, _, _ = self.get_byok_overrides(llm_config)
+        # v0.16.42 K-1b.3: a BYOK config uses only its own key. Without one, the SDK would fall back
+        # to the server's ANTHROPIC_API_KEY, so refuse instead.
+        if llm_config.provider_category == ProviderCategory.byok and not api_key:
+            raise KeyBindingRefused("BYOK Anthropic provider has no key; the server key is never substituted.")
 
         # For claude-pro-max provider, use OAuth Bearer token instead of api_key
         is_oauth_provider = llm_config.provider_name == "claude-pro-max"
@@ -465,6 +470,10 @@ class AnthropicClient(LLMClientBase):
         self, llm_config: LLMConfig, async_client: bool = False
     ) -> Union[anthropic.AsyncAnthropic, anthropic.Anthropic]:
         api_key, _, _ = await self.get_byok_overrides_async(llm_config)
+        # v0.16.42 K-1b.3: a BYOK config uses only its own key. Without one, the SDK would fall back
+        # to the server's ANTHROPIC_API_KEY, so refuse instead.
+        if llm_config.provider_category == ProviderCategory.byok and not api_key:
+            raise KeyBindingRefused("BYOK Anthropic provider has no key; the server key is never substituted.")
 
         # For claude-pro-max provider, use OAuth Bearer token instead of api_key
         is_oauth_provider = llm_config.provider_name == "claude-pro-max"
