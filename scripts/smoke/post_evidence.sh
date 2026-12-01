@@ -8,17 +8,24 @@
 # GitHub's comment limit are split into numbered parts, each with its sha256.
 #
 # Usage:
-#   EVIDENCE_LABEL=v76 scripts/smoke/post_evidence.sh smoke   # runs scripts/smoke/smoke_test.sh
-#   EVIDENCE_LABEL=upg1 scripts/smoke/post_evidence.sh upg    # runs scripts/smoke/upg_witness.sh
+#   EVIDENCE_ISSUE=2 EVIDENCE_LABEL=v76 SMOKE_IMAGE=... SMOKE_PROMPT_MODEL=... scripts/smoke/post_evidence.sh smoke
+#   EVIDENCE_ISSUE=2 EVIDENCE_LABEL=upg1 OLD_IMAGE=... NEW_IMAGE=... scripts/smoke/post_evidence.sh upg
 #   EVIDENCE_DRY_RUN=1 ...       # write the comment bodies to a temp dir (or $EVIDENCE_OUT) instead of posting
 #   scripts/smoke/post_evidence.sh self-test                  # fixtures only; never posts
 # The run's environment passes through (SMOKE_IMAGE, SMOKE_MODEL,
 # SMOKE_PROMPT_MODEL, OLD_IMAGE, NEW_IMAGE, ...). The secret scan runs on the
 # log BEFORE anything is posted; on a hit nothing is posted (exit 2).
+# A failed post exits 3. P0-1/P0-13: before the rig runs, a preflight
+# refuses (exit 4, nothing run, nothing posted) when the rig's inputs are
+# missing, when EVIDENCE_ISSUE is unset (no default issue), or when the
+# GitHub credentials can't read the issue. GitHub access comes from
+# GH_TOKEN, or from GH_TOKEN_CMD (a command that prints a token), which
+# runs before the preflight and again before posting, so an hourly token
+# minted at the start of a long run is not stale by the time it posts.
 set -uo pipefail
 
 REPO="${EVIDENCE_REPO:-qfunction-ai/review-lettalocal}"
-ISSUE="${EVIDENCE_ISSUE:-1}"
+ISSUE="${EVIDENCE_ISSUE:-}"
 cd "$(dirname "$0")/../.." || exit 1
 
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
@@ -88,6 +95,22 @@ for n, b in enumerate(bodies, 1):
 PY
 }
 
+fresh_token() { if [ -n "${GH_TOKEN_CMD:-}" ]; then GH_TOKEN="$(sh -c "$GH_TOKEN_CMD")" || return 1; export GH_TOKEN; fi; }
+
+preflight() {  # $1 = smoke|upg. Returns 4 with nothing run when a requirement is missing.
+  local kind="$1" missing="" v
+  case "$kind" in
+    smoke) for v in SMOKE_IMAGE SMOKE_PROMPT_MODEL; do [ -n "${!v:-}" ] || missing="$missing $v"; done ;;
+    upg)   for v in OLD_IMAGE NEW_IMAGE; do [ -n "${!v:-}" ] || missing="$missing $v"; done ;;
+  esac
+  [ "${EVIDENCE_DRY_RUN:-}" = "1" ] || [ -n "$ISSUE" ] || missing="$missing EVIDENCE_ISSUE"
+  if [ -n "$missing" ]; then echo "REFUSED: set$missing (nothing was run)" >&2; return 4; fi
+  [ "${EVIDENCE_DRY_RUN:-}" = "1" ] && return 0
+  fresh_token || { echo "REFUSED: GH_TOKEN_CMD failed (nothing was run)" >&2; return 4; }
+  gh api "repos/$REPO/issues/$ISSUE" --jq .number >/dev/null 2>&1 \
+    || { echo "REFUSED: the GitHub credentials can't read $REPO#$ISSUE; set GH_TOKEN or GH_TOKEN_CMD (nothing was run)" >&2; return 4; }
+}
+
 run_kind() {  # $1 = smoke|upg
   local kind="$1" rig
   case "$kind" in
@@ -96,9 +119,11 @@ run_kind() {  # $1 = smoke|upg
     *) echo "usage: $0 smoke|upg|self-test" >&2; return 1 ;;
   esac
   [ -f "$rig" ] || { echo "missing $rig" >&2; return 1; }
+  preflight "$kind" || return 4
   local log; log="$(mktemp)"
   bash "$rig" > "$log" 2>&1
   local rc=$?
+  [ "${EVIDENCE_DRY_RUN:-}" = "1" ] || fresh_token || echo "warning: GH_TOKEN_CMD failed before posting; using the current token" >&2
   EVIDENCE_REPO_RESOLVED="$REPO" EVIDENCE_ISSUE_RESOLVED="$ISSUE" build_and_post "$kind" "$rig" "$log" "$rc" "${EVIDENCE_OUT:-$(mktemp -d)}"
   local prc=$?
   echo "rig exit code: $rc; post exit code: $prc; local log: $log"

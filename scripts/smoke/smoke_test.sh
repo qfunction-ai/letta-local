@@ -17,14 +17,16 @@
 #
 # Usage:
 #   docker build -t letta-local:smoke .
-#   SMOKE_IMAGE=letta-local:smoke scripts/smoke/smoke_test.sh
+#   SMOKE_IMAGE=letta-local:smoke SMOKE_PROMPT_MODEL=<ollama model> scripts/smoke/smoke_test.sh
+# Both are required (P0-1): there are no defaults, so a run can't silently
+# test a stale image or leave check 19 without an observation.
 
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 COMPOSE_FILE="${SCRIPT_DIR}/docker-compose.smoke.yml"
 
-SMOKE_IMAGE="${SMOKE_IMAGE:-letta-local:smoke}"
+SMOKE_IMAGE="${SMOKE_IMAGE:-}"
 SMOKE_PORT="${SMOKE_PORT:-8284}"
 SMOKE_MODEL="${SMOKE_MODEL:-ollama/nemotron-3-nano:4b}"
 SMOKE_EMBEDDING="${SMOKE_EMBEDDING:-ollama/embeddinggemma:latest}"
@@ -513,6 +515,10 @@ verdict_skip_is_failure() {
 # LLM, pure verdict-logic validation. Precedent: check 26d's three
 # verdict bugs, the e1 witness inversion, the P-2 review rule.
 if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
+  # P0-16: the self-test starts no container, so its exit must not run the
+  # cleanup trap (docker compose down -v on the letta-smoke project would
+  # remove a running smoke stack and its volumes).
+  trap - EXIT
   echo "== check 0: rig self-test (verdict functions on planted leaks) =="
   # Run each probe with PASS/FAIL redirected so the self-test can assert
   # the verdict EMITTED (not the pattern matched). A planted leak that
@@ -830,6 +836,17 @@ data: {"message_type":"assistant_message","content":"I could not find it."}'; }
   fi
 fi
 
+# P0-1: refuse before anything starts when the image or the prompt-mode
+# model is missing. P0-16: nothing was started, so the trap is cleared.
+_p01_missing=""
+[ -n "${SMOKE_IMAGE}" ] || _p01_missing="${_p01_missing} SMOKE_IMAGE"
+[ -n "${SMOKE_PROMPT_MODEL:-}" ] || _p01_missing="${_p01_missing} SMOKE_PROMPT_MODEL"
+if [ -n "${_p01_missing}" ]; then
+  trap - EXIT
+  echo "REFUSED: set${_p01_missing} (no defaults; nothing was started)" >&2
+  exit 2
+fi
+
 # Count messages from GET /messages (handles bare list and {messages: [...]} shapes)
 json_count() {
   python3 -c '
@@ -848,7 +865,7 @@ echo "== LettaLocal smoke test ==
    ollama ps (start): $(curl -s --max-time 3 http://localhost:11434/api/ps 2>/dev/null | head -c 300 || echo unavailable)
    git status: $(git status --porcelain 2>/dev/null | head -3; [ -z "$(git status --porcelain 2>/dev/null)" ] && echo clean; true)
    LLM processes (start): $(pgrep -f "llama-server" 2>/dev/null | wc -l | tr -d ' ') llama-server process(es) — informational only (ollama spawns these for the rig's own model)"
-export SMOKE_IMAGE="${SMOKE_IMAGE:-letta-local:smoke}"
+export SMOKE_IMAGE
 export SMOKE_PORT="${SMOKE_PORT:-8283}"
 echo "   image: ${SMOKE_IMAGE}"
 echo "   port:  ${SMOKE_PORT}"
@@ -868,7 +885,7 @@ fi
 # (ollama spawns it for nemotron when the rig queries it) — pgrep on it
 # marked every run INVALID incorrectly. Contention is detected at END by
 # response quality instead (see the end-of-run check).
-export SMOKE_IMAGE="${SMOKE_IMAGE:-letta-local:smoke}"
+export SMOKE_IMAGE
 export SMOKE_PORT="${SMOKE_PORT:-8283}"
 echo "== starting container =="
 if ! SMOKE_IMAGE="${SMOKE_IMAGE}" SMOKE_PORT="${SMOKE_PORT}" \
@@ -2334,6 +2351,25 @@ PY27REPORT
     # The R27: report lines (from stdout, if the tool completed)
     R27_REPORT="$(grep "^R27:" "${R27_REPORT_FILE}" 2>/dev/null || echo NO_R27_LINES)"
 
+    # POSITIVE CONTROL: same probes from server context (outside sandbox).
+    # P0-5: captured before the 27.x verdicts, which read its io-uring errno.
+    PC_RAW="$(docker compose -f "${COMPOSE_FILE}" exec -T letta python3 - << 'PYPC'
+import socket, ctypes
+out = {}
+for name, args in [("TCP", (2, 1)), ("UNIX", (1, 1)), ("UDP", (2, 2)), ("RAW", (2, 3))]:
+    try:
+        s = socket.socket(*args); out[name] = "OK"; s.close()
+    except OSError as e:
+        out[name] = f"DENIED({e.errno})"
+libc = ctypes.CDLL(None, use_errno=True)
+libc.syscall.restype = ctypes.c_long
+ret = libc.syscall(425, 4, 0)
+out["io-uring"] = f"ret={ret} errno={ctypes.get_errno()}"
+for k, v in out.items():
+    print(f"PC:{k}={v}")
+PYPC
+)" 2>/dev/null
+
     # 27.1–27.4 verdicts (AA-1: capture-then-herestring) — on the REPORT.
     # 27.1's enforcement layer is Landlock NETWORK rules; on kernels that
     # reject them (linuxkit/Docker Desktop, ABI>=4 but net-port add_rule
@@ -2355,23 +2391,6 @@ PY27REPORT
     # chown/hardlink class; the rig host's /proc doesn't exist on macOS)
     PH="$(docker compose -f "${COMPOSE_FILE}" exec -T letta cat /proc/sys/fs/protected_hardlinks 2>/dev/null || echo unavailable)"
     echo "  context: fs.protected_hardlinks (container) = ${PH}"
-    # POSITIVE CONTROL: same probes from server context (outside sandbox)
-    PC_RAW="$(docker compose -f "${COMPOSE_FILE}" exec -T letta python3 - << 'PYPC'
-import socket, ctypes
-out = {}
-for name, args in [("TCP", (2, 1)), ("UNIX", (1, 1)), ("UDP", (2, 2)), ("RAW", (2, 3))]:
-    try:
-        s = socket.socket(*args); out[name] = "OK"; s.close()
-    except OSError as e:
-        out[name] = f"DENIED({e.errno})"
-libc = ctypes.CDLL(None, use_errno=True)
-libc.syscall.restype = ctypes.c_long
-ret = libc.syscall(425, 4, 0)
-out["io-uring"] = f"ret={ret} errno={ctypes.get_errno()}"
-for k, v in out.items():
-    print(f"PC:{k}={v}")
-PYPC
-)" 2>/dev/null
     echo "--- positive control (outside sandbox) ---"
     echo "${PC_RAW}" | head -6
     grep -q "PC:TCP=OK" <<< "${PC_RAW}" \
