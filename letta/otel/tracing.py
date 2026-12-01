@@ -117,8 +117,10 @@ async def _update_trace_attributes(request: Request):
         try:
             with tracer.start_as_current_span("trace.request_body"):
                 body = await request.json()
+                from letta.otel.redact import redact_param  # v0.16.42 R2S-4
+
                 for key, value in body.items():
-                    span.set_attribute(f"http.request.body.{key}", str(value))
+                    span.set_attribute(f"http.request.body.{key}", str(redact_param(key, value)))
         except Exception:
             # Ignore JSON parsing errors (empty body, invalid JSON, etc.)
             pass
@@ -277,8 +279,16 @@ def trace_method(func):
             MAX_TOTAL_SIZE = 1024 * 1024 * 4  # 4MB
             total_size = 0
 
+            from letta.otel.redact import REDACTED, is_secret_name, redact  # v0.16.42 R2S-4
+
             for name, value in param_items:
                 try:
+                    # R2S-4: a secret-named parameter is recorded as redacted; anything else is
+                    # recorded with the secrets inside it (dict keys, model fields, Secret objects) redacted.
+                    if is_secret_name(name):
+                        span.set_attribute(f"parameter.{name}", REDACTED)
+                        total_size += len(REDACTED)
+                        continue
                     # Check if we've exceeded total size limit (except for priority params)
                     if total_size > MAX_TOTAL_SIZE and name not in NEVER_SKIP_PARAMS:
                         span.set_attribute("parameters.truncated", True)
@@ -327,6 +337,10 @@ def trace_method(func):
                         span.set_attribute(f"parameter.{name}", param_value)
                         total_size += len(param_value)
                         continue
+
+                    # R2S-4: secrets inside the value (dict keys, model fields, Secret objects) are redacted
+                    # before it is turned into a string.
+                    value = redact(value)
 
                     # Try repr first with length limit, fallback to str if needed
                     str_value = None
@@ -478,7 +492,9 @@ def safe_json_dumps(data) -> str:
 def log_attributes(attributes: Dict[str, Any]) -> None:
     current_span = trace.get_current_span()
     if current_span:
-        current_span.set_attributes(attributes)
+        from letta.otel.redact import REDACTED, is_secret_name  # v0.16.42 R2S-4
+
+        current_span.set_attributes({k: (REDACTED if is_secret_name(k) else v) for k, v in attributes.items()})
 
 
 def log_event(name: str, attributes: Optional[Dict[str, Any]] = None, timestamp: Optional[int] = None) -> None:
@@ -492,7 +508,9 @@ def log_event(name: str, attributes: Optional[Dict[str, Any]] = None, timestamp:
                 return v
             return str(v)
 
-        attributes = {k: _safe_convert(v) for k, v in attributes.items()} if attributes else None
+        from letta.otel.redact import redact_param  # v0.16.42 R2S-4
+
+        attributes = {k: _safe_convert(redact_param(k, v)) for k, v in attributes.items()} if attributes else None
         current_span.add_event(name=name, attributes=attributes, timestamp=timestamp)
 
 
