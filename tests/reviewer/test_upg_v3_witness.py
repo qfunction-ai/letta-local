@@ -166,8 +166,22 @@ def test_a_k9_load_refusal_prints_the_rows_it_was_rebuilt_from():
     diag = gen2[gen2.index('if [ "${G2_KCODE}" != 200 ]; then'):gen2.index("else\n  for _k9 in")]
     for row in ("K-9 provider row", "K-9 model row", "K-9 agent llm_config"):
         assert f'echo "  diag  {row}: ' in diag, row
-    assert "FROM providers WHERE id = 'provider-k9upg'" in diag and "FROM provider_models WHERE id = 'model-k9upg'" in diag
+    assert "FROM providers WHERE id = '${K9_PROV}'" in diag and "FROM provider_models WHERE id = '${K9_MODEL}'" in diag
     assert "(api_key_enc IS NOT NULL OR api_key IS NOT NULL)::text" in diag  # whether a key is set, never the key
     assert "llm_config::jsonb - 'model_endpoint'" in diag
     # diag lines are not verdicts: the count stays 16
     assert not any(v in diag for v in ("ok ", "bad ", "inv ")), diag
+
+
+def test_the_planted_ids_have_the_shape_the_server_validates():
+    # v4.2: v4.1's run showed the load refused by the ProviderModel schema: 'model-k9upg' does not match
+    # ^model-[a-fA-F0-9]{8}. The plant must use ids the server itself could have made.
+    text = UPG.read_text()
+    prov = re.search(r'^K9_PROV="([^"]+)"$', text, re.M).group(1)
+    model = re.search(r'^K9_MODEL="([^"]+)"$', text, re.M).group(1)
+    assert re.match(r"^provider-[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$", prov), prov
+    assert re.match(r"^model-[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$", model), model
+    assert "k9upg'" not in text.replace("name = 'k9upg'", "")  # no hand-made id left anywhere
+    plant = text[text.index("# v4 (K-9): a BYOK model listed"):text.index("compose down >/dev/null 2>&1   # NO -v")]
+    assert "UPDATE k9p SET id = '${K9_PROV}'" in plant and "UPDATE k9m SET id = '${K9_MODEL}'" in plant
+    assert "provider_id = '${K9_PROV}'" in plant
