@@ -7,6 +7,7 @@ from mcp.client.sse import sse_client
 from letta.functions.mcp_client.types import SSEServerConfig
 from letta.log import get_logger
 from letta.services.mcp.base_client import AsyncBaseMCPClient
+from letta.services.mcp.http_guard import guarded_mcp_http_client
 from letta.settings import tool_settings
 
 # see: https://modelcontextprotocol.io/quickstart/user
@@ -38,10 +39,19 @@ class AsyncSSEMCPClient(AsyncBaseMCPClient):
         timeout = tool_settings.mcp_connect_to_server_timeout
         if self.oauth_provider:
             sse_cm = sse_client(
-                url=server_config.server_url, headers=headers if headers else None, auth=self.oauth_provider, timeout=timeout
+                url=server_config.server_url,
+                headers=headers if headers else None,
+                auth=self.oauth_provider,
+                timeout=timeout,
+                httpx_client_factory=guarded_mcp_http_client,  # v0.16.42 R2S-6
             )
         else:
-            sse_cm = sse_client(url=server_config.server_url, headers=headers if headers else None, timeout=timeout)
+            sse_cm = sse_client(
+                url=server_config.server_url,
+                headers=headers if headers else None,
+                timeout=timeout,
+                httpx_client_factory=guarded_mcp_http_client,  # v0.16.42 R2S-6
+            )
 
         sse_transport = await self.exit_stack.enter_async_context(sse_cm)
         self.stdio, self.write = sse_transport

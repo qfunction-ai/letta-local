@@ -20,6 +20,7 @@ from letta.errors import LettaMCPConnectionError
 from letta.functions.mcp_client.types import SSEServerConfig, StreamableHTTPServerConfig
 from letta.log import get_logger
 from letta.services.mcp.base_client import _log_mcp_tool_error
+from letta.services.mcp.http_guard import guarded_mcp_http_client
 from letta.services.mcp.server_side_oauth import ServerSideOAuth
 
 logger = get_logger(__name__)
@@ -72,6 +73,7 @@ class AsyncFastMCPSSEClient:
                 url=self.server_config.server_url,
                 headers=headers if headers else None,
                 auth=self.oauth,  # Pass ServerSideOAuth instance (or None)
+                httpx_client_factory=guarded_mcp_http_client,  # v0.16.42 R2S-6: no redirects; every request validated
             )
 
             self.client = Client(transport)
@@ -229,6 +231,7 @@ class AsyncFastMCPStreamableHTTPClient:
                 url=self.server_config.server_url,
                 headers=headers if headers else None,
                 auth=self.oauth,  # Pass ServerSideOAuth instance (or None)
+                httpx_client_factory=guarded_mcp_http_client,  # v0.16.42 R2S-6: no redirects; every request validated
             )
 
             self.client = Client(transport)
