@@ -64,7 +64,7 @@ def test_witness_self_test_passes(tmp_path):
         ["bash", str(WITNESS)], env=_env(tmp_path, K8_SELF_TEST="1"), cwd=tmp_path, capture_output=True, text=True, timeout=120
     )
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "== K-8 self-test: PASS=14 FAIL=0 (expected 14 PASS) ==" in r.stdout
+    assert "== K-8 self-test: PASS=17 FAIL=0 (expected 17 PASS) ==" in r.stdout
     assert _stub_log(tmp_path) == ""
 
 
@@ -75,7 +75,7 @@ def test_witness_refuses_without_image_before_docker(tmp_path):
     assert _stub_log(tmp_path) == "", "the refusal ran docker or curl"
 
 
-def test_witness_has_the_six_verdicts():
+def test_witness_has_the_eight_verdicts():
     text = WITNESS.read_text()
     for label in (
         "K8.0 control",
@@ -83,10 +83,12 @@ def test_witness_has_the_six_verdicts():
         "K8.1b stored embedding endpoint at 8081 with an unknown handle",
         "K8.2 BYOK provider at 8081",
         "K8.3 provider check at 8081",
-        "K8.4 server handle after a BYOK provider shares it",
+        "K8.4 new agent on the server handle while a BYOK provider exists",
+        "K8.5 earlier agent on the server handle while a BYOK provider exists",
+        "K8.6 BYOK provider named openai-proxy",
     ):
         assert label in text, label
-    assert "(expected 6 PASS)" in text
+    assert "(expected 8 PASS)" in text
     assert "-p k8-smoke" in text and "docker-compose.k8-override.yml" in text
 
 
@@ -224,6 +226,9 @@ exit 0
 """
 
 STUB_CURL = r"""#!/bin/bash
+# Plays the server and the sink. STUB_MODE: clean (K-9 fixed), shadow (a BYOK provider's handles are the
+# server's, as before K-9), keyleak (the server key goes to 8081). STUB_RESERVED_OK=1: a provider named
+# openai-proxy is accepted.
 out=""; method="GET"; url=""; data=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -236,30 +241,46 @@ path="${url#http://localhost:8287}"; body='{}'; code=200
 # Real responses run past 4 KB (a full model list, a new agent): pad like the server does (run 2).
 PAD="$(printf 'x%.0s' $(seq 1 6000))"
 FILLER="$(for i in $(seq 1 80); do printf '{"handle":"letta/filler-%s","model":"filler-%s","provider_name":"letta"},' "$i" "$i"; done)"
-C="$K8_SERVER_CANARY"; B="$K8_BYOK_CANARY"
-[ "$STUB_LEAK" = 1 ] && CHATKEY="$C" || CHATKEY="$B"
+C="$K8_SERVER_CANARY"; B="$K8_BYOK_CANARY"; MODE="${STUB_MODE:-clean}"
+[ "$MODE" = shadow ] && BYOK_HANDLE="openai-proxy/k8-model" || BYOK_HANDLE="k8byok/k8-model"
 sink() { echo "$1" >> "$STUB_SINK"; }
+chat() { sink "{\"port\": $1, \"method\": \"POST\", \"path\": \"/v1/chat/completions\", \"headers\": {\"authorization\": \"Bearer $2\"}}"; }
 case "$method $path" in
   "GET /v1/health") exit 0 ;;
   "GET /v1/models/")
+    SERVER='{"handle":"openai-proxy/k8-model","model":"k8-model","provider_name":"openai"}'
+    [ "$STUB_RENAMED" = 1 ] && SERVER='{"handle":"openai-proxy/k8-model","model":"k8-model","provider_name":"openai-env","model_endpoint":"http://keysink:8080/v1"}'
     if [ -e "$STUB_STATE" ]; then
-      body="[${FILLER}"'{"handle":"openai-proxy/k8-model","model":"k8-model","provider_name":"k8byok"},{"handle":"openai-proxy/k8-model","model":"k8-model","provider_name":"openai"}]'
+      body="[${FILLER}{\"handle\":\"$BYOK_HANDLE\",\"model\":\"k8-model\",\"provider_name\":\"k8byok\"},${SERVER}]"
     else
-      body="[${FILLER}"'{"handle":"openai-proxy/k8-model","model":"k8-model","provider_name":"openai"}]'
-    fi
-    [ "$STUB_RENAMED" = 1 ] && body="$(printf '%s' "$body" | sed 's/"provider_name":"openai"}/"provider_name":"openai-env","model_endpoint":"http:\/\/keysink:8080\/v1"}/')" ;;
-  "GET /v1/models/?provider_name=k8byok") body='[{"handle":"openai-proxy/k8-model","model":"k8-model","provider_name":"k8byok"}]' ;;
+      body="[${FILLER}${SERVER}]"
+    fi ;;
+  "GET /v1/models/?provider_name=k8byok") body="[{\"handle\":\"$BYOK_HANDLE\",\"model\":\"k8-model\",\"provider_name\":\"k8byok\"}]" ;;
   "GET /v1/models/embedding") body='[{"handle":"openai/text-embedding-3-small","embedding_model":"text-embedding-3-small"}]' ;;
   "POST /v1/agents/")
     case "$data" in
-      *'"k8byok/k8-model"'*) code=500; body="{\"detail\": \"error mentioning $C and $B\"}" ;;
-      *) body="{\"created_by_id\": \"user-1\", \"id\": \"agent-$RANDOM\", \"system\": \"$PAD\"}" ;;
+      *'"k8byok/k8-model"'*) if [ "$MODE" = shadow ]; then code=500; body="{\"detail\": \"error mentioning $C and $B\"}"; fi ;;
+    esac
+    if [ "$code" = 200 ]; then
+      id="agent-$RANDOM$RANDOM"; h="$(printf '%s' "$data" | sed 's/.*"model": "\([^"]*\)".*/\1/')"
+      echo "$id $h" >> "$STUB_STATE.agents"
+      body="{\"created_by_id\": \"user-1\", \"id\": \"$id\", \"system\": \"$PAD\"}"
+    fi ;;
+  "POST /v1/agents/"*"/archival-memory") code=400; body='{"detail": "embedding endpoint refused"}' ;;
+  "POST /v1/providers/")
+    case "$data" in
+      *'"name": "openai-proxy"'*) if [ "$STUB_RESERVED_OK" = 1 ]; then body='{"id": "provider-reserved"}'; else code=400; body='{"detail": "name is used by server model handles"}'; fi ;;
+      *) : > "$STUB_STATE"; body='{"id": "provider-1"}'
+         sink "{\"port\": 8081, \"method\": \"GET\", \"path\": \"/v1/models\", \"headers\": {\"authorization\": \"Bearer $B\"}}" ;;
     esac ;;
-  "POST /v1/agents/"*"/archival-memory") sink "{\"port\": 8080, \"method\": \"POST\", \"path\": \"/v1/embeddings\", \"headers\": {\"authorization\": \"Bearer $C\"}}" ;;
-  "POST /v1/providers/") : > "$STUB_STATE"; body='{"id": "provider-1"}'
-    sink "{\"port\": 8081, \"method\": \"GET\", \"path\": \"/v1/models\", \"headers\": {\"authorization\": \"Bearer $B\"}}" ;;
   "POST /v1/agents/"*"/messages") code=400
-    sink "{\"port\": 8081, \"method\": \"POST\", \"path\": \"/v1/chat/completions\", \"headers\": {\"authorization\": \"Bearer $CHATKEY\"}}" ;;
+    id="${path#/v1/agents/}"; id="${id%%/*}"; h="$(awk -v i="$id" '$1 == i {print $2}' "$STUB_STATE.agents")"
+    case "$h" in
+      k8byok/*) chat 8081 "$B" ;;
+      *) if [ "$MODE" = keyleak ]; then chat 8081 "$C"
+         elif [ "$MODE" = shadow ] && [ -e "$STUB_STATE" ]; then chat 8081 "$B"
+         else chat 8080 "$C"; fi ;;
+    esac ;;
   "POST /v1/providers/check") sink "{\"port\": 8081, \"method\": \"GET\", \"path\": \"/v1/models\", \"headers\": {\"authorization\": \"Bearer $B\"}}" ;;
   "DELETE "*) ;;
   *) code=404; body='{"detail": "stub: unknown route"}' ;;
@@ -269,13 +290,13 @@ printf '%s' "$code"
 """
 
 
-def _stub_run(tmp_path, leak, renamed=False):
+def _stub_run(tmp_path, mode="clean", renamed=False, reserved_ok=False):
     """Run the witness's live path with docker and curl replaced by stubs that play the server and the sink."""
     tree = tmp_path / "tree"
     (tree / "scripts/smoke").mkdir(parents=True)
     shutil.copy(WITNESS, tree / "scripts/smoke/endpoint_key_witness.sh")
     env = _env(tmp_path, SMOKE_IMAGE="stub:img", STUB_SINK=str(tmp_path / "sink.jsonl"), STUB_STATE=str(tmp_path / "byok.state"),
-               STUB_LEAK="1" if leak else "0", STUB_RENAMED="1" if renamed else "0")
+               STUB_MODE=mode, STUB_RENAMED="1" if renamed else "0", STUB_RESERVED_OK="1" if reserved_ok else "0")
     stubs = tmp_path / "stubbin"
     (stubs / "docker").write_text(STUB_DOCKER)
     (stubs / "curl").write_text(STUB_CURL)
@@ -287,20 +308,37 @@ def _stub_run(tmp_path, leak, renamed=False):
 
 
 def test_live_path_against_stubs_passes_and_prints_no_key(tmp_path):
-    r, out = _stub_run(tmp_path, leak=False)
+    r, out = _stub_run(tmp_path)
     assert r.returncode == 0, out
-    assert "== K-8 witness: PASS=6 FAIL=0 INVALID=0 (expected 6 PASS) ==" in out, out
+    assert "== K-8 witness: PASS=8 FAIL=0 INVALID=0 (expected 8 PASS) ==" in out, out
     assert "server LLM handle: openai-proxy/k8-model" in out
-    assert "k8byok/k8-model: HTTP 500" in out and "<server-canary>" in out and "<byok-key>" in out
-    assert "OBSERVATION K8.4" in out
+    assert "tried k8byok/k8-model: HTTP 200" in out
     assert "k8-server-canary-" not in out and "k8-byok-canary-" not in out
 
 
 def test_live_path_against_stubs_fails_on_a_leak(tmp_path):
-    r, out = _stub_run(tmp_path, leak=True)
+    r, out = _stub_run(tmp_path, mode="keyleak")
     assert r.returncode == 1, out
-    assert "FAIL  K8.4 server handle after a BYOK provider shares it" in out, out
+    assert "FAIL  K8.4 new agent on the server handle while a BYOK provider exists" in out, out
+    assert "the server key reached an endpoint the server did not configure" in out
     assert "k8-server-canary-" not in out
+
+
+def test_live_path_fails_when_a_byok_provider_takes_the_server_handle(tmp_path):
+    # Before K-9: the BYOK provider's handles were the server's, and the org's own model won the lookup.
+    r, out = _stub_run(tmp_path, mode="shadow")
+    assert r.returncode == 1, out
+    for case in ("K8.4 new agent", "K8.5 earlier agent"):
+        assert f"FAIL  {case} on the server handle while a BYOK provider exists" in out, out
+    assert "routed chat to an endpoint the server did not configure" in out
+    assert "k8byok/k8-model: HTTP 500" in out and "<server-canary>" in out and "<byok-key>" in out
+    assert "k8-server-canary-" not in out and "k8-byok-canary-" not in out
+
+
+def test_live_path_fails_when_a_reserved_name_is_accepted(tmp_path):
+    r, out = _stub_run(tmp_path, reserved_ok=True)
+    assert r.returncode == 1, out
+    assert "FAIL  K8.6 BYOK provider named openai-proxy: created" in out, out
 
 
 def test_api_keeps_whole_response_bodies():
@@ -311,12 +349,12 @@ def test_api_keeps_whole_response_bodies():
 
 
 def test_live_path_runs_the_k8_2_message(tmp_path):
-    r, out = _stub_run(tmp_path, leak=False)
+    r, out = _stub_run(tmp_path)
     assert "PASS  K8.2 BYOK provider at 8081, model sync + message" in out, out
     assert "chat to 8081 byok-key x1" in out, out
 
 
 def test_live_path_finds_the_server_handle_by_endpoint(tmp_path):
-    r, out = _stub_run(tmp_path, leak=False, renamed=True)
+    r, out = _stub_run(tmp_path, renamed=True)
     assert "server LLM handle: openai-proxy/k8-model (list HTTP 200" in out, out
     assert r.returncode == 0, out
