@@ -49,6 +49,9 @@ _LLM_USER_FIELDS = frozenset({
 # capped at the server's resolved value (I38-4): a requested or imported
 # window must not exceed what the server-configured model supports
 _LLM_CAPPED_FIELDS = frozenset({"context_window"})
+# v0.16.42 K-4: an embedding config's user fields; everything else (endpoint, endpoint type, model,
+# dimension, handle, Azure routing) always comes from the server's handle lookup.
+_EMBEDDING_USER_FIELDS = ("embedding_chunk_size", "batch_size")
 
 
 def provider_endpoint(typed_provider, provider_type: ProviderType) -> Optional[str]:
@@ -1079,6 +1082,55 @@ class ProviderManager:
                     updates[field] = min(incoming, server_value)
                 elif incoming is not None:
                     updates[field] = incoming
+        return rebuilt.model_copy(update=updates)
+
+    async def resolve_handle_embedding(self, embedding_config: EmbeddingConfig, actor: PydanticUser) -> str:
+        """K-4: resolve a handle for an embedding config with no handle, matching embedding
+        models on name == embedding_model AND model_endpoint_type == embedding_endpoint_type.
+        Exactly one match required; zero or ambiguous raises NoResultFound."""
+        candidates = await self.list_models_async(actor, model_type="embedding")
+        matches = [
+            c
+            for c in candidates
+            if getattr(c, "name", None) == embedding_config.embedding_model
+            and getattr(c, "model_endpoint_type", None) == embedding_config.embedding_endpoint_type
+        ]
+        if len(matches) == 1:
+            return matches[0].handle
+        from letta.orm.errors import NoResultFound
+
+        raise NoResultFound(
+            f"no embedding handle for model='{embedding_config.embedding_model}' "
+            f"embedding_endpoint_type='{embedding_config.embedding_endpoint_type}' (matches={len(matches)})"
+        )
+
+    @trace_method
+    async def validate_embedding_config_routing(self, embedding_config: EmbeddingConfig, actor: PydanticUser) -> EmbeddingConfig:
+        """v0.16.42 K-4: the one function every write of an embedding config goes through
+        (agents create/PATCH, sources and folders create/PATCH, archives create; imports use the
+        same handle rule in agent_serialization_manager). The config is rebuilt from its handle
+        (resolved from model + endpoint type when absent) so the endpoint is always server-configured;
+        only the user fields (_EMBEDDING_USER_FIELDS) are copied back. Unknown or ambiguous: refused."""
+        from sqlalchemy.exc import NoResultFound as _SANoResultFound
+
+        from letta.errors import LettaInvalidArgumentError
+        from letta.orm.errors import NoResultFound
+
+        handle = embedding_config.handle
+        try:
+            if not handle:
+                handle = await self.resolve_handle_embedding(embedding_config, actor)
+            rebuilt = await self.get_embedding_config_from_handle(handle=handle, actor=actor)
+        except (NoResultFound, _SANoResultFound) as exc:
+            raise LettaInvalidArgumentError(
+                f"Embedding config refused: the server cannot resolve it to a configured embedding model ({exc}).",
+                argument_name="embedding_config",
+            ) from None
+        updates = {
+            field: getattr(embedding_config, field)
+            for field in _EMBEDDING_USER_FIELDS
+            if field in embedding_config.model_fields_set and getattr(embedding_config, field) is not None
+        }
         return rebuilt.model_copy(update=updates)
 
     async def resolve_handle_llm(self, llm_config: LLMConfig, actor: PydanticUser) -> str:

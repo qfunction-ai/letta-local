@@ -373,6 +373,11 @@ class AgentManager:
                 f"Unknown model handle '{agent_create.llm_config.handle}' (R2S-1: "
                 "the server cannot rebuild a trusted endpoint for it)."
             ) from None
+        # v0.16.42 K-4: the embedding config is rebuilt from its handle too.
+        if agent_create.embedding_config is not None:
+            agent_create.embedding_config = await ProviderManager().validate_embedding_config_routing(
+                agent_create.embedding_config, actor
+            )
 
         # Minimum context window validation — Letta's system prompt requires
         # at least 4K tokens to function. Models below this threshold will
@@ -862,6 +867,14 @@ class AgentManager:
                     raise LettaInvalidArgumentError(
                         f"Unknown model handle '{agent_update.llm_config.handle}' (R2S-1)."
                     ) from None
+
+            # v0.16.42 K-4: the embedding config is rebuilt from its handle too.
+            if agent_update.embedding_config is not None:
+                from letta.services.provider_manager import ProviderManager as _PM
+
+                agent_update.embedding_config = await _PM().validate_embedding_config_routing(
+                    agent_update.embedding_config, actor
+                )
 
             # Set new default compaction model if needed
             # But respect explicit compaction model updates

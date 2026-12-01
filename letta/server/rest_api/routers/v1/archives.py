@@ -78,6 +78,9 @@ async def create_archive(
                 actor=actor,
             )
         # Otherwise, embedding_config remains None (text search only)
+    else:
+        # v0.16.42 K-4: a supplied embedding config is rebuilt from its handle (server endpoint only).
+        embedding_config = await server.provider_manager.validate_embedding_config_routing(embedding_config, actor)
 
     return await server.archive_manager.create_archive_async(
         name=archive.name,
