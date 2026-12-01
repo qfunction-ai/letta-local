@@ -376,6 +376,14 @@ if [ "${SECURE:-false}" = "true" ]; then
     CMD="$CMD --secure"
 fi
 
+# v0.16.42 (Phase 4): the collector's configs read LETTA_LOG_DIR. They named
+# /root/.letta/logs, which v0.16.41 stopped using (LETTA_DIR is /data/letta),
+# so the file exporter's directory did not exist and the filelog receiver
+# tailed a file the server no longer writes. The app logs to
+# ${LETTA_DIR:-~/.letta}/logs (letta/log.py); the collector now uses the same.
+export LETTA_LOG_DIR="${LETTA_DIR:-${HOME:-/root}/.letta}/logs"
+mkdir -p "${LETTA_LOG_DIR}" 2>/dev/null || true
+
 # Start OpenTelemetry Collector in the background
 if [ -n "$CLICKHOUSE_ENDPOINT" ] && [ -n "$CLICKHOUSE_PASSWORD" ]; then
     echo "Starting OpenTelemetry Collector with Clickhouse export..."

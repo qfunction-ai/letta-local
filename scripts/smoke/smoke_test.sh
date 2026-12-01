@@ -385,6 +385,21 @@ verdict_31b() {  # $1 = the letta container's log
   fi
 }
 
+# Phase 4 (v0.16.42, reviewer-authored): check 32's verdict. $1 = "count|dir"
+# where count = running `otelcol-contrib --config` processes and dir = the
+# LETTA_LOG_DIR the collector was started with (from its environment).
+verdict_32() {
+  local __n="${1%%|*}" __d="${1#*|}"
+  case "${__n}" in
+    ''|*[!0-9]*) mark_invalid "32. OTel collector (the process probe gave no answer)" ;;
+    0) bad "32. OTel collector is not running (its config did not load, or it exited)" ;;
+    *) case "${__d}" in
+         /data/letta/logs) ok "32. OTel collector running, writing under /data/letta/logs" ;;
+         *) bad "32. OTel collector running, but with LETTA_LOG_DIR='${__d}' (want /data/letta/logs)" ;;
+       esac ;;
+  esac
+}
+
 verdict_20() {   # $1 = response JSON, $2 = gate (PRE_38|POST_38), $3 = the R-1 API status code
   local __resp="${1:-}" __gate="$2" __api="${3:-}" __v
   __v="$(python3 -c '
@@ -995,6 +1010,17 @@ Database migration completed successfully."; }
     echo "  PASS  0. T-8 (mask-redis) _mask_db_urls masks a password with an empty user"
   fi
   # --- end T-8 ---
+
+  # --- T-9 (Phase 4, reviewer canaries): verdict_32 ---
+  _t9_1() { verdict_32 "1|/data/letta/logs"; }
+  _t9_2() { verdict_32 "0|"; }
+  _t9_3() { verdict_32 "1|/root/.letta/logs"; }
+  _t9_4() { verdict_32 "|"; }
+  _probe_exact PASS    "(32-1) collector running under /data/letta/logs → PASS"   _t9_1
+  _probe_exact FAIL    "(32-2) collector not running → FAIL"                      _t9_2
+  _probe_exact FAIL    "(32-3) collector on the old /root/.letta path → FAIL"     _t9_3
+  _probe_exact INVALID "(32-4) process probe gave no answer → INVALID"           _t9_4
+  # --- end T-9 ---
 
   # A-10: a planted SKIP through the REAL bad() emission.
   _probe "skip-is-failure verdict fn (planted SKIP via skip() emits FAIL)" \
@@ -2013,6 +2039,24 @@ verdict_31a "${R31_RC}" "${R31_OUT}"
 unset R31_OUT
 verdict_31b "$(docker compose -f "${COMPOSE_FILE}" logs --no-color letta 2>&1)"
 
+# ---------------------------------------------------------------- check 32
+# Phase 4 (v0.16.42, reviewer-authored): the in-image OTel collector named
+# /root/.letta/logs, which v0.16.41 stopped using. It must be running, started
+# with LETTA_LOG_DIR under the data dir. Read from /proc inside the container
+# (no procps needed); prints a count and a path, nothing else.
+echo "== check 32: OTel collector running with the current log dir =="
+verdict_32 "$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c '
+  n=0; d=""
+  for p in /proc/[0-9]*; do
+    # a prefix match on the binary: the cmdline of this very script mentions it too
+    case "$(tr "\000" " " < "$p/cmdline" 2>/dev/null)" in
+      "/usr/local/bin/otelcol-contrib --config"*)
+        n=$((n + 1))
+        d="$(tr "\000" "\n" < "$p/environ" 2>/dev/null | sed -n "s/^LETTA_LOG_DIR=//p" | head -1)" ;;
+    esac
+  done
+  printf "%s|%s" "$n" "$d"' 2>/dev/null | tr -d '\r')"
+
 echo "== check 23: real public HTTPS image fetch (redirect + real cert chain) =="
 CTR="$(docker compose -f "${COMPOSE_FILE}" ps -q letta 2>/dev/null | head -1)"
 if [ -n "${CTR}" ]; then
@@ -2714,8 +2758,8 @@ echo
 # so a run with an INVALID still reports missing verdicts and its totals.
 # Interim-114: 55 verdicts on a full run (v74: every check header emitted
 # at least one verdict; no verdict family missing) + 9 integrity files.
-# P0-3: 69 (check 31 adds 31a and 31b).
-EXPECTED=69
+# P0-3: 69 (check 31 adds 31a and 31b). Phase 4: 70 (check 32).
+EXPECTED=70
 if [ "$((PASS + FAIL + INVALID))" -ne "${EXPECTED}" ]; then
   echo "  WARN  ran $((PASS + FAIL + INVALID)) checks, expected ${EXPECTED} - a check may have silently stopped (I62-6/I65-1)"
   FAIL=$((FAIL + 1))

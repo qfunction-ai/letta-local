@@ -13,7 +13,7 @@ processors:
 
 exporters:
   file:
-    path: /root/.letta/logs/traces.json
+    path: ${env:LETTA_LOG_DIR}/traces.json
     rotation:
       max_megabytes: 100
       max_days: 7
