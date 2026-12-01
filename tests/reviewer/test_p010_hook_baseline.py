@@ -173,14 +173,25 @@ def test_rig_function_check_still_skips_real_heredoc_bodies(toy):
 
 def test_runs_isolated_even_inside_a_git_hook(toy, tmp_path, monkeypatch):
     # Simulate being run by the hook during `git push` from another repository.
+    # This test's own git calls must not inherit GIT_* either: inside a real push, a bare `git init` here
+    # would re-initialise the repository being pushed (and set core.bare there).
+    clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     victim = tmp_path / "victim"
-    subprocess.run(["git", "init", "-q", str(victim)], check=True, capture_output=True)
+    subprocess.run(["git", "init", "-q", str(victim)], check=True, capture_output=True, env=clean)
     monkeypatch.setenv("GIT_DIR", str(victim / ".git"))
     base = _base(toy)
     toy.commit({"tests/reviewer/test_r2.py": PASS_T}, "unrelated")
     toy.push(base)
-    clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     out = subprocess.run(["git", "-C", str(victim), "log", "--oneline"], capture_output=True, text=True, env=clean)
     assert out.stdout == ""  # no commits landed in the other repository
     cfg = subprocess.run(["git", "-C", str(victim), "config", "--get", "core.bare"], capture_output=True, text=True, env=clean)
     assert cfg.stdout.strip() != "true"
+
+
+def test_every_git_call_in_this_file_passes_an_explicit_env():
+    import ast
+
+    tree = ast.parse(pathlib.Path(__file__).read_text())
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and ast.unparse(node.func) == "subprocess.run":
+            assert any(k.arg == "env" for k in node.keywords), ast.unparse(node)[:120]
