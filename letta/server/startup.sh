@@ -130,10 +130,12 @@ else
     REDIS_PASSWORD="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
     REDIS_CONF="${LETTA_DIR:-/data/letta}/redis.conf"
     mkdir -p "$(dirname "$REDIS_CONF")"
-    cat > "$REDIS_CONF" <<REDISCONF
+    # v0.16.42 (P0-8 P4): created 0600 from the start (umask), not chmod'ed after the write.
+    ( umask 077; cat > "$REDIS_CONF" <<REDISCONF
 bind 127.0.0.1
 requirepass ${REDIS_PASSWORD}
 REDISCONF
+    )
     chmod 600 "$REDIS_CONF"
     redis-server "$REDIS_CONF" --daemonize yes
 
@@ -183,7 +185,7 @@ else
         else
             POSTGRES_PASSWORD="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
             mkdir -p "${LETTA_DIR:-/data/letta}"
-            printf '%s' "$POSTGRES_PASSWORD" > "${LETTA_DIR:-/data/letta}/pg_password"
+            ( umask 077; printf '%s' "$POSTGRES_PASSWORD" > "${LETTA_DIR:-/data/letta}/pg_password" )  # P0-8 P4
             chmod 600 "${LETTA_DIR:-/data/letta}/pg_password"
         fi
         export POSTGRES_PASSWORD
@@ -308,7 +310,7 @@ PSQLALTER
                 # paired with an old db volume needs it for later boots).
                 if [ ! -f "${LETTA_DIR:-/data/letta}/pg_password" ]; then
                     mkdir -p "${LETTA_DIR:-/data/letta}"
-                    printf '%s' "$POSTGRES_PASSWORD" > "${LETTA_DIR:-/data/letta}/pg_password"
+                    ( umask 077; printf '%s' "$POSTGRES_PASSWORD" > "${LETTA_DIR:-/data/letta}/pg_password" )  # P0-8 P4
                     chmod 600 "${LETTA_DIR:-/data/letta}/pg_password"
                 fi
             else
