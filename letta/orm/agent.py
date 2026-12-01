@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from letta.orm.sandbox_config import AgentEnvironmentVariable
     from letta.orm.source import Source
     from letta.orm.tool import Tool
+    from letta.orm.tool_call_policy import ToolCallPolicyModel  # v0.16.42 P0-7: annotation only
 
 
 class Agent(SqlalchemyBase, OrganizationMixin, ProjectMixin, TemplateEntityMixin, TemplateMixin, AsyncAttrs):

@@ -2363,7 +2363,10 @@ async def send_message_async(
 
                 _md = {"error": error_str}
                 _bg_update = RunUpdate(metadata=_md)
-                _msf_bg(_bg_update, agent_loop)
+                # v0.16.42 P0-7 (F821): no agent loop exists in this callback (it lives inside
+                # _process_message_background, which merges its own flags); `agent_loop` here was an
+                # undefined name, so this failure path raised NameError and the run was never marked failed.
+                _msf_bg(_bg_update, None)
                 _md = _bg_update.metadata
                 await runs_manager.update_run_by_id_async(
                     run_id=run.id,

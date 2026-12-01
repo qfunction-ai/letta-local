@@ -1544,7 +1544,7 @@ class LettaAgentV3(LettaAgentV2):
                                     agent_step_span=agent_step_span,
                                     step_id=step_id,
                                     run_id=run_id,
-                                    use_summary_role=use_summary_role,
+                                    use_summary_role=include_compaction_messages,  # v0.16.42 P0-7 (F821): was an undefined name
                                     trigger="circuit_breaker_llm_error",
                                     context_tokens_before=self.context_token_estimate,
                                     messages_count_before=_msgs_before_cb,
@@ -2914,7 +2914,7 @@ class LettaAgentV3(LettaAgentV2):
                     allowed_tools = essential + non_essential[:remaining]
                 else:
                     allowed_tools = essential
-                logger.info(
+                self.logger.info(  # v0.16.42 P0-7 (F821): module has no `logger`
                     f"max_tools={constraints.max_tools}: kept {len(allowed_tools)} of "
                     f"{len(essential) + len(non_essential)} tools"
                 )

@@ -7,6 +7,7 @@ from pydantic import Field
 from letta.data_sources.redis_client import NoopAsyncRedisClient, get_redis_client
 from letta.errors import LettaExpiredError, LettaInvalidArgumentError
 from letta.helpers.datetime_helpers import get_utc_time
+from letta.orm.errors import NoResultFound  # v0.16.42 P0-7 (F821): the 404 path raised NameError
 from letta.schemas.enums import RunStatus
 from letta.schemas.letta_message import LettaMessageUnion
 from letta.schemas.letta_request import RetrieveStreamRequest
