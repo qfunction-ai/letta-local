@@ -169,9 +169,9 @@ def test_each_attempt_keeps_its_raw_23b_response():
     assert "${RIG_ATTEMPT" in case and "/tmp/r23b_" in case
 
 
-def test_summary_reports_retries_and_the_expected_count_is_unchanged():
+def test_summary_reports_retries_and_the_expected_count():
     text = _rig()
-    assert "\nEXPECTED=67\n" in text
+    assert "\nEXPECTED=69\n" in text  # P0-3 added check 31 (31a, 31b); P0-2 itself adds none
     summary = text.index('echo "== smoke: PASS=')
     retries = text.index("retries: ${RETRIED}")
     assert retries < summary
