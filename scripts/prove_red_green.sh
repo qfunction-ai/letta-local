@@ -10,7 +10,9 @@ set -euo pipefail
 # v1.2: no bytecode caches. RED and GREEN rewrite product files within the same second, and a
 # stale __pycache__ entry with a matching mtime and size would be loaded in place of the new source.
 export PYTHONDONTWRITEBYTECODE=1
-fix="$1"; shift
+# v1.3: resolve <fix-commit> to a sha here. The worktree commands below run with -C "$wt", where a
+# relative rev such as HEAD~1 would resolve against the worktree's HEAD (the fix), not the caller's.
+fix="$(git rev-parse --verify --quiet "$1^{commit}")" || { echo "not a commit: $1"; exit 2; }; shift
 wt="$(mktemp -d)"; trap 'git worktree remove --force "$wt" >/dev/null 2>&1 || true' EXIT
 git worktree add -q --detach "$wt" "$fix"
 if [ -n "${TESTS_FROM:-}" ]; then
