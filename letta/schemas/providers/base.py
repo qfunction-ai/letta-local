@@ -168,6 +168,12 @@ class Provider(ProviderBase):
         Returns:
             str: The handle for the model.
         """
+        # v0.16.42 K-9: a BYOK provider's handles always start with its own name. The fixed
+        # prefixes (openai-proxy, baseten, a vLLM/SGLang/OpenAI-compatible handle_base) name
+        # server providers' models; a BYOK provider using one would share the server's handles,
+        # and an org's own model wins a handle lookup, so it would take over the server's model.
+        if self.provider_category == ProviderCategory.byok:
+            base_name = self.name
         base_name = base_name if base_name else self.name
 
         overrides = EMBEDDING_HANDLE_OVERRIDES if is_embedding else LLM_HANDLE_OVERRIDES

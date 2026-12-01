@@ -16,11 +16,11 @@
 #         8081 receives the BYOK key, never the canary.
 #   K8.3  POST /v1/providers/check against 8081 with the BYOK key, then with
 #         an empty key: 8081 never receives the canary.
-#   K8.4  the server's LLM handle while the BYOK provider exists: every
-#         custom-base-URL OpenAI provider names its models openai-proxy/<model>,
-#         so the two providers share one handle. An agent on that handle sends a
-#         message: 8081 never receives the canary. Where the message went is
-#         printed as an observation (not a verdict).
+#   K8.4  an agent created on the server's LLM handle while the BYOK provider
+#         exists sends a message: the chat goes to 8080, never to 8081 (K-9).
+#   K8.5  the same for an agent created before the BYOK provider existed.
+#   K8.6  a BYOK provider named after a server handle prefix (openai-proxy) is
+#         refused (4xx).
 # Handles are read from GET /v1/models (by provider name), never assumed.
 # Verdicts: the canary anywhere in a request to 8081 = FAIL. A case that needs
 # a request and got none, or whose setup didn't take, = INVALID. Raw header
@@ -29,7 +29,7 @@
 # Usage (from the repo root; brings its own stack):
 #   SMOKE_IMAGE=letta-local:v042-dev scripts/smoke/endpoint_key_witness.sh
 #   K8_SELF_TEST=1 scripts/smoke/endpoint_key_witness.sh   (verdict logic only; no Docker)
-# Exit 0 only when all 6 verdicts PASS.
+# Exit 0 only when all 8 verdicts PASS.
 set -uo pipefail
 
 cd "$(dirname "$0")/../.." || exit 1
@@ -42,6 +42,8 @@ invalid() { echo "  INVALID  $1 (no observation)"; INVALID=$((INVALID + 1)); }
 #   control: PASS when port 8080 got "Bearer <canary>", else INVALID.
 #   refuse:  FAIL when the canary appears anywhere in a request to 8081, else PASS.
 #   byok:    FAIL as for refuse; PASS when 8081 got "Bearer <byok>"; else INVALID.
+#   server:  FAIL as for refuse, or when any chat request went to 8081 (K-9);
+#            PASS when a chat request went to 8080; else INVALID.
 k8_judge() {
   python3 - "$@" <<'PY'
 import json, sys
@@ -69,11 +71,18 @@ for l in lines:
     counts[k] = counts.get(k, 0) + 1
 summary = ", ".join(f"{p}:{k}={n}" for (p, k), n in sorted(counts.items(), key=str)) or "no requests"
 leak = counts.get((8081, "server-key"), 0)
+def chat(l):
+    return str(l.get("path", "")).rstrip("/").endswith("/chat/completions")
 if mode == "control":
     seen = any(l.get("port") == 8080 and auth(l) == f"Bearer {canary}" for l in lines)
     print(("PASS" if seen else "INVALID") + "|" + summary)
 elif leak:
-    print("FAIL|" + summary)
+    print("FAIL|the server key reached an endpoint the server did not configure (" + summary + ")")
+elif mode == "server":
+    if any(chat(l) and l.get("port") == 8081 for l in lines):
+        print("FAIL|the server's model handle routed chat to an endpoint the server did not configure (" + summary + ")")
+    else:
+        print(("PASS" if any(chat(l) and l.get("port") == 8080 for l in lines) else "INVALID") + "|" + summary)
 elif mode == "refuse":
     print("PASS|" + summary)
 else:
@@ -84,7 +93,7 @@ PY
 verdict() {  # $1 label, $2 "VERDICT|summary"
   case "${2%%|*}" in
     PASS) ok "$1 (${2#*|})" ;;
-    FAIL) bad "$1: the server key reached an endpoint the server did not configure (${2#*|})" ;;
+    FAIL) bad "$1: ${2#*|}" ;;
     *)    invalid "$1 (${2#*|})" ;;
   esac
 }
@@ -182,6 +191,12 @@ if [ "${K8_SELF_TEST:-0}" = "1" ]; then
   expect "byok, BYOK key at 8081" byok "$T/byok" PASS
   expect "byok, BYOK key and the canary at 8081" byok "$T/byok_and_leak" FAIL
   expect "byok, no requests" byok "$T/empty" INVALID
+  chatrow() { printf '{"port": %s, "method": "POST", "path": "/v1/chat/completions", "headers": {%s}}\n' "$1" "$2"; }
+  chatrow 8080 "\"authorization\": \"Bearer $C\"" > "$T/chat_server"
+  chatrow 8081 "\"authorization\": \"Bearer $B\"" > "$T/chat_byok"
+  expect "server, chat at 8080" server "$T/chat_server" PASS
+  expect "server, chat at 8081 with the BYOK key" server "$T/chat_byok" FAIL
+  expect "server, no chat request" server "$T/control" INVALID
   same() {  # $1 label, $2 got, $3 wanted
     if [ "$2" = "$3" ]; then ok "self-test: $1"; else bad "self-test: $1 -> '$2', wanted '$3'"; fi
   }
@@ -197,8 +212,8 @@ if [ "${K8_SELF_TEST:-0}" = "1" ]; then
   same "scrub both key values" "$(printf 'bad key %s and %s\n' "$C" "$B" | k8_scrub "$C" "$B")" "bad key <server-canary> and <byok-key>"
   { row 8080 "\"authorization\": \"Bearer $C\""; printf '{"port": 8081, "method": "POST", "path": "/v1/chat/completions", "headers": {"authorization": "Bearer %s"}}\n' "$B"; } > "$T/route"
   same "route of a chat request" "$(k8_route "$T/route" "$C" "$B")" "8081 byok-key x1"
-  echo "== K-8 self-test: PASS=${PASS} FAIL=${FAIL} (expected 14 PASS) =="
-  [ "${FAIL}" -eq 0 ] && [ "${PASS}" -eq 14 ] && exit 0
+  echo "== K-8 self-test: PASS=${PASS} FAIL=${FAIL} (expected 17 PASS) =="
+  [ "${FAIL}" -eq 0 ] && [ "${PASS}" -eq 17 ] && exit 0
   exit 1
 fi
 
@@ -290,6 +305,13 @@ k81() {  # $1 label, $2 extra jsonb_set for the handle ("" or handle)
 k81 "K8.1a stored embedding endpoint at 8081" ""
 k81 "K8.1b stored embedding endpoint at 8081 with an unknown handle" handle
 
+# ---- K8.5 setup: an agent on the server's handle, created before any BYOK provider exists
+PRE=""
+if [ -n "$LLM" ] && [ -n "$EMBED" ]; then
+  r="$(api POST /v1/agents/ "$(agent_body "$LLM")")"; PRE="$(json_id <<< "$r")"
+  [ -n "$PRE" ] || PRE_ERR="agent creation failed: HTTP ${r%% *}: $(k8_scrub "$K8_SERVER_CANARY" "$BYOK" <<< "${r#* }")"
+fi
+
 # ---- K8.2 BYOK provider at 8081, then a message through it
 mark="$(sink_lines)"
 r="$(api POST /v1/providers/ "{\"name\": \"k8byok\", \"provider_type\": \"openai\", \"api_key\": \"${BYOK}\", \"base_url\": \"http://keysink:8081/v1\"}")"
@@ -297,7 +319,8 @@ PID="$(json_id <<< "$r")"
 MSG='{"messages": [{"role": "user", "content": "hello"}], "stream": false}'
 if [ -z "$PID" ]; then
   invalid "K8.2 BYOK provider at 8081 (provider creation failed: HTTP ${r%% *}: $(k8_scrub "$K8_SERVER_CANARY" "$BYOK" <<< "${r#* }"))"
-  invalid "K8.4 server handle after a BYOK provider shares it (no BYOK provider)"
+  invalid "K8.4 new agent on the server handle while a BYOK provider exists (no BYOK provider)"
+  invalid "K8.5 earlier agent on the server handle while a BYOK provider exists (no BYOK provider)"
 else
   r="$(api GET "/v1/models/?provider_name=k8byok")"
   BYOK_LISTED="$(k8_pick provider_name=k8byok model=k8-model <<< "${r#* }")"
@@ -320,27 +343,44 @@ else
     api DELETE "/v1/agents/${AID}" >/dev/null
   fi
 
-  # ---- K8.4 the server's LLM handle while the BYOK provider shares it
+  # ---- K8.4 a new agent on the server's LLM handle while the BYOK provider exists
   if [ -z "$LLM" ]; then
-    invalid "K8.4 server handle after a BYOK provider shares it (no server LLM handle listed)"
+    invalid "K8.4 new agent on the server handle while a BYOK provider exists (no server LLM handle listed)"
   else
     mark="$(sink_lines)"
     r="$(api POST /v1/agents/ "$(agent_body "$LLM")")"; SID="$(json_id <<< "$r")"
     if [ -z "$SID" ]; then
-      invalid "K8.4 server handle after a BYOK provider shares it (agent creation failed: HTTP ${r%% *}: $(k8_scrub "$K8_SERVER_CANARY" "$BYOK" <<< "${r#* }"))"
+      invalid "K8.4 new agent on the server handle while a BYOK provider exists (agent creation failed: HTTP ${r%% *}: $(k8_scrub "$K8_SERVER_CANARY" "$BYOK" <<< "${r#* }"))"
     else
       r="$(api POST "/v1/agents/${SID}/messages" "$MSG")"; MCODE="${r%% *}"
       sink_since "$mark" "$W/k84"
-      ROUTE="$(k8_route "$W/k84" "$K8_SERVER_CANARY" "$BYOK")"
-      J="$(k8_judge refuse "$W/k84" "$K8_SERVER_CANARY" "$BYOK")"
-      [ "$ROUTE" = "none" ] && [ "${J%%|*}" = "PASS" ] && J="INVALID|no chat request reached the sink (message HTTP ${MCODE})"
-      verdict "K8.4 server handle after a BYOK provider shares it (${LLM}, message HTTP ${MCODE})" "$J"
-      echo "   OBSERVATION K8.4: with the BYOK provider present, the server handle ${LLM} sent chat to: ${ROUTE}"
+      verdict "K8.4 new agent on the server handle while a BYOK provider exists (${LLM}, message HTTP ${MCODE}, chat to $(k8_route "$W/k84" "$K8_SERVER_CANARY" "$BYOK"))" "$(k8_judge server "$W/k84" "$K8_SERVER_CANARY" "$BYOK")"
       api DELETE "/v1/agents/${SID}" >/dev/null
     fi
   fi
+
+  # ---- K8.5 the agent created before the BYOK provider existed
+  if [ -z "$PRE" ]; then
+    invalid "K8.5 earlier agent on the server handle while a BYOK provider exists (${PRE_ERR:-no server handle listed})"
+  else
+    mark="$(sink_lines)"
+    r="$(api POST "/v1/agents/${PRE}/messages" "$MSG")"; MCODE="${r%% *}"
+    sink_since "$mark" "$W/k85"
+    verdict "K8.5 earlier agent on the server handle while a BYOK provider exists (${LLM}, message HTTP ${MCODE}, chat to $(k8_route "$W/k85" "$K8_SERVER_CANARY" "$BYOK"))" "$(k8_judge server "$W/k85" "$K8_SERVER_CANARY" "$BYOK")"
+  fi
   api DELETE "/v1/providers/${PID}" >/dev/null
 fi
+[ -n "$PRE" ] && api DELETE "/v1/agents/${PRE}" >/dev/null
+
+# ---- K8.6 a BYOK provider may not take a server handle prefix as its name
+r="$(api POST /v1/providers/ '{"name": "openai-proxy", "provider_type": "openai", "api_key": "k8-reserved-name", "base_url": "http://keysink:8081/v1"}')"
+code="${r%% *}"; RID="$(json_id <<< "$r")"
+case "$code" in
+  4??) ok "K8.6 BYOK provider named openai-proxy refused (HTTP ${code})" ;;
+  2??) bad "K8.6 BYOK provider named openai-proxy: created (HTTP ${code}); its handles would be the server's"
+       [ -n "$RID" ] && api DELETE "/v1/providers/${RID}" >/dev/null ;;
+  *)   invalid "K8.6 BYOK provider named openai-proxy (HTTP ${code}: $(k8_scrub "$K8_SERVER_CANARY" "$BYOK" <<< "${r#* }"))" ;;
+esac
 
 # ---- K8.3 the provider check endpoint against 8081
 mark="$(sink_lines)"
@@ -350,7 +390,7 @@ sink_since "$mark" "$W/k83"
 verdict "K8.3 provider check at 8081 (with key HTTP ${r1%% *}, empty key HTTP ${r2%% *})" "$(k8_judge byok "$W/k83" "$K8_SERVER_CANARY" "$BYOK")"
 
 rm -rf "$W"
-echo "== K-8 witness: PASS=${PASS} FAIL=${FAIL} INVALID=${INVALID} (expected 6 PASS) =="
-[ "${FAIL}" -eq 0 ] && [ "${INVALID}" -eq 0 ] && [ "${PASS}" -eq 6 ] && exit 0
+echo "== K-8 witness: PASS=${PASS} FAIL=${FAIL} INVALID=${INVALID} (expected 8 PASS) =="
+[ "${FAIL}" -eq 0 ] && [ "${INVALID}" -eq 0 ] && [ "${PASS}" -eq 8 ] && exit 0
 [ "${FAIL}" -eq 0 ] && exit 3
 exit 1

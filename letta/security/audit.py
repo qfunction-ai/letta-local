@@ -51,6 +51,10 @@ class SecurityEventType(str, Enum):
     # Agent output events
     MESSAGE_SENT = "message_sent"
 
+    # Written only by migration c41f9e2a7b3d (v0.16.42 K-9), once per agent whose stored model
+    # handle the migration re-pointed; nothing in the agent loop emits it.
+    MODEL_ROUTE_MIGRATED = "model_route_migrated"
+
 
 # Tool classification: maps tool names to categories for audit event_data.
 # Used by classify_tool() to add a tool_category field to tool_executed events.

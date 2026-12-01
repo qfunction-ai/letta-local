@@ -24,6 +24,34 @@ logger = get_logger(__name__)
 # Auto mode model handles
 AUTO_MODE_HANDLES = ["letta/auto", "letta/auto-fast", "letta/auto-chat"]
 
+# v0.16.42 K-9: handle prefixes that name server (base) providers' models even when no base
+# provider has that name ("openai-proxy" for any custom OpenAI base URL, "baseten"). A BYOK
+# provider may not take one of these, or any prefix a base provider's models already use, as its
+# name: its handles are "<name>/<model>", and a shared handle would take over the server's model.
+RESERVED_HANDLE_PREFIXES = frozenset({"openai-proxy", "baseten", "letta"})
+
+
+def byok_name_conflict(name: str, base_provider_names, base_handle_prefixes) -> Optional[str]:
+    """Why a BYOK provider may not be called `name`, or None when it may (K-9)."""
+    if name in base_provider_names:
+        return f"Provider name '{name}' conflicts with an existing base provider. Please choose a different name."
+    if name in RESERVED_HANDLE_PREFIXES or name in base_handle_prefixes:
+        return f"Provider name '{name}' is used by server model handles ('{name}/...'). Please choose a different name."
+    return None
+
+
+def pick_model_for_handle(models, organization_id):
+    """The model a handle resolves to: a server (global) model before an org's own (K-9).
+
+    Before K-9 the org's own model won, so a BYOK provider whose models shared a server handle
+    took over every agent on that handle, on its next run. A BYOK handle now starts with the
+    provider's own name and can't collide; this ordering keeps the server's model if one ever does.
+    """
+    global_model = next((m for m in models if m.organization_id is None), None)
+    if global_model is not None:
+        return global_model
+    return next((m for m in models if m.organization_id == organization_id), None)
+
 # C-3 (v0.16.41 adversarial review): validate_llm_config_routing keeps the
 # USER's settings and takes only the ROUTING/server-derived fields from the
 # config the server rebuilds from the handle. Every LLMConfig field must be in
@@ -91,17 +119,30 @@ class ProviderManager:
         async with db_registry.async_session() as session:
             # Check for name conflicts
             if is_byok:
-                # BYOK providers cannot use the same name as base providers
+                # BYOK providers cannot use the same name as base providers, nor a prefix that
+                # the server's model handles use (K-9: the BYOK provider's handles start with its name)
                 existing_base_providers = await ProviderModel.list_async(
                     db_session=session,
                     name=request.name,
                     organization_id=None,  # Base providers have NULL organization_id
                     limit=1,
                 )
-                if existing_base_providers:
-                    raise ValueError(
-                        f"Provider name '{request.name}' conflicts with an existing base provider. Please choose a different name."
-                    )
+                base_prefix_rows = await session.execute(
+                    select(ProviderModelORM.id).where(
+                        and_(
+                            ProviderModelORM.organization_id.is_(None),
+                            ProviderModelORM.is_deleted == False,
+                            ProviderModelORM.handle.startswith(f"{request.name}/", autoescape=True),
+                        )
+                    ).limit(1)
+                )
+                conflict = byok_name_conflict(
+                    request.name,
+                    {request.name} if existing_base_providers else set(),
+                    {request.name} if base_prefix_rows.first() is not None else set(),
+                )
+                if conflict:
+                    raise ValueError(conflict)
             else:
                 # Base providers must have unique names among themselves
                 # (the DB constraint won't catch this because NULL != NULL)
@@ -911,24 +952,9 @@ class ProviderManager:
             result = await session.execute(stmt)
             models = list(result.scalars().all())
 
-            # Find the model the user has access to
-            # Prioritize org-specific models over global models
-            org_model = None
-            global_model = None
-
-            for model in models:
-                if model.organization_id == actor.organization_id:
-                    org_model = model
-                elif model.organization_id is None:
-                    global_model = model
-
-            # Return org-specific model if it exists, otherwise return global model
-            if org_model:
-                return org_model.to_pydantic()
-            elif global_model:
-                return global_model.to_pydantic()
-
-            return None
+            # K-9: a server (global) model wins over an org's own model on the same handle
+            model = pick_model_for_handle(models, actor.organization_id)
+            return model.to_pydantic() if model is not None else None
 
     @enforce_types
     @trace_method
