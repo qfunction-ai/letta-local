@@ -54,7 +54,8 @@ def test_self_test_passes_with_the_p03_canaries(tmp_path):
     for name in ("P0-3 one row, latest", "P0-3 one row, wrong one", "P0-3 two rows left", "P0-3 audit event",
                  "P0-3 no audit event", "P0-3 constraint", "P0-3 no constraint", "alembic clean", "alembic drift",
                  "alembic did not run", "alembic verdict masks the password", "K-9 renamed", "K-9 still shared",
-                 "K-9 no answer", "GET 400 shows the whole refusal"):
+                 "K-9 no answer", "GET 400 shows the whole refusal",
+                 "tool unparsable shows the response"):
         assert re.search(rf"^  ok    {re.escape(name)}$", r.stdout, re.M), name
     assert log == ""
 
@@ -185,3 +186,11 @@ def test_the_planted_ids_have_the_shape_the_server_validates():
     plant = text[text.index("# v4 (K-9): a BYOK model listed"):text.index("compose down >/dev/null 2>&1   # NO -v")]
     assert "UPDATE k9p SET id = '${K9_PROV}'" in plant and "UPDATE k9m SET id = '${K9_MODEL}'" in plant
     assert "provider_id = '${K9_PROV}'" in plant
+
+
+def test_an_unparsable_tool_run_prints_what_came_back():
+    # v4.3: the 0.16.40.1 v4.2 run gave "gen-2 tool run … unparsable response" with nothing to tell a
+    # timeout (empty) from an error page. The verdict now prints the size and the start of the response.
+    text = UPG.read_text()
+    assert '(unparsable response — nothing observed)"' not in text
+    assert "unparsable response — nothing observed; ${#2} bytes: $(tr -s '[:space:]' ' ' <<< \"$2\" | head -c 300)" in text
