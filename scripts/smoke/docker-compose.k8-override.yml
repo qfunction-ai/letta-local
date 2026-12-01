@@ -1,0 +1,19 @@
+# K-8 witness override (reviewer-authored, v0.16.42): used only by
+# scripts/smoke/endpoint_key_witness.sh, as its own compose project.
+# The server gets a canary OpenAI key and an OpenAI base URL that points at the
+# key sink's first port. The sink runs from the same image (no extra pulls).
+services:
+  letta:
+    environment:
+      - OPENAI_API_KEY=${K8_SERVER_CANARY:?set by the witness}
+      - OPENAI_BASE_URL=http://keysink:8080/v1
+    depends_on:
+      - keysink
+  keysink:
+    image: ${SMOKE_IMAGE:?set SMOKE_IMAGE}
+    entrypoint: ["python3", "/k8/key_sink.py"]
+    environment:
+      - K8_SINK_PORTS=8080,8081
+      - K8_SINK_LOG=/tmp/key_sink.jsonl
+    volumes:
+      - ./key_sink.py:/k8/key_sink.py:ro

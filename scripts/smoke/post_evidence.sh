@@ -10,6 +10,7 @@
 # Usage:
 #   EVIDENCE_ISSUE=2 EVIDENCE_LABEL=v76 SMOKE_IMAGE=... SMOKE_PROMPT_MODEL=... scripts/smoke/post_evidence.sh smoke
 #   EVIDENCE_ISSUE=2 EVIDENCE_LABEL=upg1 OLD_IMAGE=... NEW_IMAGE=... scripts/smoke/post_evidence.sh upg
+#   EVIDENCE_ISSUE=2 EVIDENCE_LABEL=k8 SMOKE_IMAGE=... scripts/smoke/post_evidence.sh keys   # runs scripts/smoke/endpoint_key_witness.sh
 #   EVIDENCE_DRY_RUN=1 ...       # write the comment bodies to a temp dir (or $EVIDENCE_OUT) instead of posting
 #   scripts/smoke/post_evidence.sh self-test                  # fixtures only; never posts
 # The run's environment passes through (SMOKE_IMAGE, SMOKE_MODEL,
@@ -101,6 +102,7 @@ preflight() {  # $1 = smoke|upg. Returns 4 with nothing run when a requirement i
   local kind="$1" missing="" v
   case "$kind" in
     smoke) for v in SMOKE_IMAGE SMOKE_PROMPT_MODEL; do [ -n "${!v:-}" ] || missing="$missing $v"; done ;;
+    keys)  [ -n "${SMOKE_IMAGE:-}" ] || missing="$missing SMOKE_IMAGE" ;;
     upg)   for v in OLD_IMAGE NEW_IMAGE; do [ -n "${!v:-}" ] || missing="$missing $v"; done ;;
   esac
   [ "${EVIDENCE_DRY_RUN:-}" = "1" ] || [ -n "$ISSUE" ] || missing="$missing EVIDENCE_ISSUE"
@@ -111,12 +113,13 @@ preflight() {  # $1 = smoke|upg. Returns 4 with nothing run when a requirement i
     || { echo "REFUSED: the GitHub credentials can't read $REPO#$ISSUE; set GH_TOKEN or GH_TOKEN_CMD (nothing was run)" >&2; return 4; }
 }
 
-run_kind() {  # $1 = smoke|upg
+run_kind() {  # $1 = smoke|upg|keys
   local kind="$1" rig
   case "$kind" in
     smoke) rig="scripts/smoke/smoke_test.sh" ;;
     upg)   rig="scripts/smoke/upg_witness.sh" ;;
-    *) echo "usage: $0 smoke|upg|self-test" >&2; return 1 ;;
+    keys)  rig="scripts/smoke/endpoint_key_witness.sh" ;;
+    *) echo "usage: $0 smoke|upg|keys|self-test" >&2; return 1 ;;
   esac
   [ -f "$rig" ] || { echo "missing $rig" >&2; return 1; }
   preflight "$kind" || return 4
@@ -164,6 +167,6 @@ PY
 
 case "${1:-}" in
   self-test) self_test ;;
-  smoke|upg) run_kind "$1" ;;
-  *) echo "usage: $0 smoke|upg|self-test" >&2; exit 1 ;;
+  smoke|upg|keys) run_kind "$1" ;;
+  *) echo "usage: $0 smoke|upg|keys|self-test" >&2; exit 1 ;;
 esac
