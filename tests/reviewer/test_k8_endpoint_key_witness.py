@@ -157,6 +157,9 @@ def tree(tmp_path):
     smoke = tmp_path / "tree/scripts/smoke"
     smoke.mkdir(parents=True)
     shutil.copy(POST, smoke / "post_evidence.sh")
+    scanner = ROOT / "scripts/secret_scan.py"  # P0-4: post_evidence.sh runs the shared scan
+    if scanner.exists():
+        shutil.copy(scanner, smoke.parent / "secret_scan.py")
     (smoke / "endpoint_key_witness.sh").write_text(FAKE_RIG)
     return tmp_path / "tree"
 
