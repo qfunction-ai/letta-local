@@ -33,6 +33,9 @@
 # same user. Gen 2's migration c41f9e2a7b3d must rename the model to
 # k9upg/k9-model, pin the agent to it, record a model_route_migrated event, and
 # the agent must still load. 16 verdicts in all.
+# v4.1: a refused GET prints the whole refusal (the cause is at its end; v4 cut
+# it at 160 characters), and a K-9 load refusal prints the provider, model and
+# agent rows it was rebuilt from as diag lines (not verdicts).
 # Verdicts: PASS / FAIL / INVALID (no observation). Exit 0 only when every
 # verdict PASSes; 3 when any is INVALID; 1 otherwise. The ledger lines
 # (images, volumes, agent ID) are printed for the evidence file.
@@ -81,7 +84,7 @@ verdict_upg_get() {
   case "$2" in
     ''|000) inv "$1 (no HTTP response)" ;;
     200) if grep -qF -- "$4" <<< "$3"; then ok "$1 (HTTP 200, marker intact)"; else bad "$1 (HTTP 200 but the gen-1 marker is missing)"; fi ;;
-    *) bad "$1 (HTTP $2: $(head -c 160 <<< "$3"))" ;;
+    *) bad "$1 (HTTP $2: $(tr -s '[:space:]' ' ' <<< "$3" | head -c 700))" ;;
   esac
 }
 
@@ -168,6 +171,9 @@ if [ "${UPG_SELF_TEST:-0}" = "1" ]; then
   _want FAIL    "GET 200, marker lost"    verdict_upg_get "g" 200 '{"id":"agent-1"}' upg-marker-1
   _want FAIL    "GET 400 (refused)"       verdict_upg_get "g" 400 '{"detail":"stored llm_config failed re-validation"}' upg-marker-1
   _want FAIL    "GET 404 (agent gone)"    verdict_upg_get "g" 404 '{"detail":"not found"}' upg-marker-1
+  _upg_long="{\"detail\":\"INVALID_ARGUMENT: Agent agent-1: stored llm_config failed re-validation against the provider row (R2S-1/I55-3 fail-closed): upg-cause-at-the-end\"}"
+  if verdict_upg_get "g" 400 "${_upg_long}" upg-marker-1 | grep -qF "upg-cause-at-the-end"; then
+    echo "  ok    GET 400 shows the whole refusal"; else echo "  BAD   GET 400 cut the refusal's cause"; SF=$((SF + 1)); fi
   _want INVALID "GET no response"         verdict_upg_get "g" 000 '' upg-marker-1
   _want PASS    "file intact"             verdict_upg_file "f" "upg-marker-1" upg-marker-1
   _want FAIL    "file lost"               verdict_upg_file "f" "" upg-marker-1
@@ -382,6 +388,17 @@ if [ "${K9_PLANT}" = "1|1|openai-proxy/k9-model" ]; then
     "1" "K-9 audit event (model_route_migrated, pinned_to_byok)"
   G2_KCODE="$(curl -s -o "${G2_BODY}" -w '%{http_code}' "${H[@]}" "${BASE}/v1/agents/${K9_ID}" || true)"
   verdict_upg_get "K-9 the pinned agent loads" "${G2_KCODE}" "$(cat "${G2_BODY}")" "k9upg/k9-model"
+  if [ "${G2_KCODE}" != 200 ]; then  # v4.1: the rows the load was rebuilt from (diagnostic lines, not verdicts)
+    echo "  diag  K-9 provider row: $(upg_psql <<< "SELECT name || '|' || provider_type || '|' || provider_category || '|' || coalesce(base_url, '-')
+      || '|org=' || (organization_id = (SELECT organization_id FROM agents WHERE id = '${K9_ID}'))::text
+      || '|key=' || (api_key_enc IS NOT NULL OR api_key IS NOT NULL)::text || '|deleted=' || is_deleted::text
+      FROM providers WHERE id = 'provider-k9upg';" 2>&1 | tr -s '[:space:]' ' ' | head -c 400)"
+    echo "  diag  K-9 model row: $(upg_psql <<< "SELECT handle || '|' || name || '|' || model_endpoint_type || '|' || provider_id
+      || '|org=' || (organization_id = (SELECT organization_id FROM agents WHERE id = '${K9_ID}'))::text
+      || '|enabled=' || coalesce(enabled::text, '-') || '|deleted=' || is_deleted::text
+      FROM provider_models WHERE id = 'model-k9upg';" 2>&1 | tr -s '[:space:]' ' ' | head -c 400)"
+    echo "  diag  K-9 agent llm_config: $(upg_psql <<< "SELECT (llm_config::jsonb - 'model_endpoint')::text FROM agents WHERE id = '${K9_ID}';" 2>&1 | tr -s '[:space:]' ' ' | head -c 700)"
+  fi
 else
   for _k9 in "model renamed" "agent pinned" "audit event" "agent loads"; do
     inv "K-9 ${_k9} (the gen-1 plant did not take: ${K9_PLANT:-none})"
