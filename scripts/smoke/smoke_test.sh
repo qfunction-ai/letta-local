@@ -360,7 +360,7 @@ print("CALLED" if called else "NO_CALL")
 # P0-3 / S-16 (v0.16.42, reviewer-authored): check 31's verdicts. Output that
 # may hold a database URL is masked before anything is printed
 # (://user:<redacted>@), and the 31b verdict prints counts, never log lines.
-_mask_db_urls() { sed -E 's#(://[^:@/[:space:]]+:)[^@[:space:]]+@#\1<redacted>@#g'; }
+_mask_db_urls() { sed -E 's#(://[^:@/[:space:]]*:)[^@[:space:]]+@#\1<redacted>@#g'; }  # user may be empty (redis://:pw@)
 verdict_31a() {  # $1 = `alembic check` exit code, $2 = its output
   local __o
   __o="$(printf '%s\n' "$2" | _mask_db_urls)"
@@ -987,6 +987,13 @@ Database migration completed successfully."; }
   else
     echo "  PASS  0. T-8 (31-mask) no check-31 verdict prints the planted password"
   fi
+  _t8_redis="$(printf 'redis://:%s@cache:6379/0' "${_t8_pw}" | _mask_db_urls)"
+  if grep -qF "${_t8_pw}" <<< "${_t8_redis}"; then
+    echo "  FAIL  0. T-8 (mask-redis) _mask_db_urls left a password with an empty user"
+    SELF_FAIL=$((SELF_FAIL + 1))
+  else
+    echo "  PASS  0. T-8 (mask-redis) _mask_db_urls masks a password with an empty user"
+  fi
   # --- end T-8 ---
 
   # A-10: a planted SKIP through the REAL bad() emission.
@@ -1069,6 +1076,13 @@ if [ "${READY}" -eq 0 ]; then
   ok "1. server healthy"
 else
   bad "1. server healthy (no response on ${BASE} after 120s)"
+  # P0-3 follow-up (reviewer-authored): say why BEFORE the cleanup trap removes
+  # the stack: the container's state, then its last 80 log lines with database
+  # URLs masked (an image older than S-16 prints the password at startup).
+  _r1_ctr="$(docker compose -f "${COMPOSE_FILE}" ps -aq letta 2>/dev/null | head -1)"
+  echo "  container state: $(docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}} restarts={{.RestartCount}}' "${_r1_ctr:-none}" 2>&1 | head -c 200)"
+  echo "  container log (last 80 lines, database URLs masked):"
+  docker compose -f "${COMPOSE_FILE}" logs --no-color --tail 80 letta 2>&1 | _mask_db_urls | sed 's/^/    | /'
   echo "aborting" >&2
   exit 1
 fi
