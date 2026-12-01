@@ -41,7 +41,7 @@ jobs:
 
       - name: Install Dependencies
         run: |
-          uv sync --all-extras
+          uv sync --locked --all-extras
 
       - name: Test alembic migration
         env:
