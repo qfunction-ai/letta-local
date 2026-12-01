@@ -54,12 +54,37 @@ def test_a_catastrophic_pattern_returns_or_stops_quickly():
     assert _bounded(lambda: deadline.search(g.compile_guarded(r"^(\w+\s?)*$"), "word " * 40 + "!")) < 5
 
 
-def test_a_slow_search_raises_regex_timeout():
-    # A long scan with a tiny budget: the engine's own timeout must surface as RegexTimeout.
+class _Compiled:
+    """Stands in for a compiled pattern: records the timeout it is given, and can time out on demand."""
+
+    def __init__(self, raise_timeout=False):
+        self.timeouts = []
+        self._raise = raise_timeout
+
+    def search(self, text, timeout=None):
+        self.timeouts.append(timeout)
+        if self._raise:
+            raise TimeoutError("regex timed out")
+        return None
+
+
+def test_an_engine_timeout_surfaces_as_regex_timeout():
+    # Deterministic (no timing): the engine's TimeoutError becomes RegexTimeout. A real slow scan was flaky
+    # here: whether the engine checks its clock before a 10 MB scan finishes depends on machine load
+    # (Interim-219 step 4).
     g = _guard()
-    deadline = g.Deadline(30, call_timeout=0.000001)
     with pytest.raises(g.RegexTimeout):
-        deadline.search(g.compile_guarded(SLOW), LONG)
+        g.Deadline(30).search(_Compiled(raise_timeout=True), "x")
+
+
+def test_each_call_gets_the_smaller_of_the_cap_and_the_time_left():
+    g = _guard()
+    capped = _Compiled()
+    g.Deadline(30, call_timeout=0.2).search(capped, "x")
+    assert capped.timeouts == [0.2]
+    budget = _Compiled()
+    g.Deadline(0.5, call_timeout=10).search(budget, "x")
+    assert 0 < budget.timeouts[0] <= 0.5
 
 
 def test_the_overall_deadline_caps_every_call():
