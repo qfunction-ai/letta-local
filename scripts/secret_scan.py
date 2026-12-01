@@ -24,7 +24,8 @@ PATTERNS = [
     ("slack-token", r"xox[abprs]-[A-Za-z0-9-]{10,}"),
     ("bearer", r"[Bb]earer [A-Za-z0-9._~+/-]{20,}"),
     ("jwt", r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\."),
-    ("db-url-password", r"postgres(?:ql)?(?:\+asyncpg)?://[^:@\s/]+:[^@\s]+@"),
+    # any driver suffix (+pg8000, +psycopg, +asyncpg); a "***" password is SQLAlchemy's redacted form
+    ("db-url-password", r"postgres(?:ql)?(?:\+[a-z0-9_]+)?://[^:@\s/]+:(?!\*\*\*@)[^@\s]+@"),
     ("pgpassword", r"PGPASS" r"WORD=[^\s\"'$]{6,}"),  # split so this file does not match itself
     ("secret-assign", r"(?:PASSWORD|PASSWD|SECRET|TOKEN|API_KEY)[A-Z_]*[=:]\s*[^\s$-]\S{5,}"),
 ]

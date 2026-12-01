@@ -357,6 +357,34 @@ print("CALLED" if called else "NO_CALL")
   esac
 }
 
+# P0-3 / S-16 (v0.16.42, reviewer-authored): check 31's verdicts. Output that
+# may hold a database URL is masked before anything is printed
+# (://user:<redacted>@), and the 31b verdict prints counts, never log lines.
+_mask_db_urls() { sed -E 's#(://[^:@/[:space:]]+:)[^@[:space:]]+@#\1<redacted>@#g'; }
+verdict_31a() {  # $1 = `alembic check` exit code, $2 = its output
+  local __o
+  __o="$(printf '%s\n' "$2" | _mask_db_urls)"
+  if [ "$1" = "0" ] && grep -q "No new upgrade operations detected" <<< "${__o}"; then
+    ok "31a. alembic check: the models match the migrated database"
+  elif grep -q "New upgrade operations detected" <<< "${__o}"; then
+    bad "31a. alembic check: model drift ($(grep -oE 'Detected [^[]*' <<< "${__o}" | head -8 | tr '\n' ';' | head -c 600))"
+  else
+    mark_invalid "31a. alembic check did not run (exit $1): $(tail -n 3 <<< "${__o}" | tr '\n' ' ' | head -c 300)"
+  fi
+}
+verdict_31b() {  # $1 = the letta container's log
+  local __n
+  # a database URL with a password that isn't SQLAlchemy's redacted "***"
+  __n="$(grep -oE '://[^:@/[:space:]]+:[^@[:space:]]+@' <<< "$1" | grep -cvE ':[*]{3}@$')"
+  if [ "${__n}" -gt 0 ]; then
+    bad "31b. the server log carries a database password (${__n} URL(s); lines not printed)"
+  elif ! grep -q "Using database:" <<< "$1"; then
+    mark_invalid "31b. no 'Using database:' line in the server log — nothing observed"
+  else
+    ok "31b. the server log has no database password (the alembic URL is redacted)"
+  fi
+}
+
 verdict_20() {   # $1 = response JSON, $2 = gate (PRE_38|POST_38), $3 = the R-1 API status code
   local __resp="${1:-}" __gate="$2" __api="${3:-}" __v
   __v="$(python3 -c '
@@ -921,6 +949,45 @@ data: {"message_type":"assistant_message","content":"I could not find it."}'; }
   _probe_retry FAIL    0 "(g) an attempt that exits → FAIL (rig bug)"       "X"
   _probe_retry "FAIL INVALID" 0 "(h) FAIL with an INVALID in one attempt → final" "B P"
   # --- end T-7 ---
+
+  # --- T-8 (P0-3 / S-16, reviewer canaries): verdict_31a / verdict_31b. The
+  # planted password is assembled at run time; no verdict line may contain it.
+  _t8_pw="$(printf 'pl%s' 'anted-pw-31')"
+  _t8_uri="postgresql+pg8000://letta:"  # split so the secret scans don't match this line
+  _t8_uri+="${_t8_pw}@localhost:5432/letta"
+  _t8_red="postgresql+pg8000://letta:***@localhost:5432/letta"
+  _t8_1() { verdict_31a 0 "INFO  [alembic.runtime.migration] Will assume transactional DDL.
+No new upgrade operations detected."; }
+  _t8_2() { verdict_31a 255 "INFO  [alembic.autogenerate.compare] Detected added unique constraint None on '('agent_id',)'
+ERROR [alembic.util.messaging] New upgrade operations detected: [('add_constraint', ...)]
+FAILED: New upgrade operations detected: [('add_constraint', ...)]"; }
+  _t8_3() { verdict_31a 1 "Using database:  ${_t8_uri}
+sqlalchemy.exc.OperationalError: connection refused"; }
+  _t8_4() { verdict_31a 0 "Using database:  ${_t8_red}"; }
+  _t8_5() { verdict_31b "Attempting to migrate database...
+Using database:  ${_t8_red}
+Database migration completed successfully."; }
+  _t8_6() { verdict_31b "Attempting to migrate database...
+Using database:  ${_t8_uri}"; }
+  _t8_7() { verdict_31b "Attempting to migrate database...
+Database migration completed successfully."; }
+  _probe_exact PASS    "(31a-1) alembic check clean → PASS"                         _t8_1
+  _probe_exact FAIL    "(31a-2) alembic check reports drift → FAIL"                 _t8_2
+  _probe_exact INVALID "(31a-3) alembic check could not connect → INVALID"          _t8_3
+  _probe_exact INVALID "(31a-4) exit 0 without alembic's verdict line → INVALID"    _t8_4
+  _probe_exact PASS    "(31b-5) only the redacted URL in the log → PASS"            _t8_5
+  _probe_exact FAIL    "(31b-6) a URL with the password in the log → FAIL"          _t8_6
+  _probe_exact INVALID "(31b-7) no 'Using database:' line → INVALID"                _t8_7
+  # captured first: under pipefail, `| grep -q` can end the pipeline early (SIGPIPE)
+  # and turn a hit into a miss
+  _t8_out="$({ _t8_3; _t8_6; } 2>&1)"
+  if grep -qF "${_t8_pw}" <<< "${_t8_out}"; then
+    echo "  FAIL  0. T-8 (31-mask) a check-31 verdict printed the planted password"
+    SELF_FAIL=$((SELF_FAIL + 1))
+  else
+    echo "  PASS  0. T-8 (31-mask) no check-31 verdict prints the planted password"
+  fi
+  # --- end T-8 ---
 
   # A-10: a planted SKIP through the REAL bad() emission.
   _probe "skip-is-failure verdict fn (planted SKIP via skip() emits FAIL)" \
@@ -1916,6 +1983,22 @@ fi
 [ -n "${C30_C}" ] && curl -s -o /dev/null -X DELETE "${BASE}/v1/agents/${C30_C}" -H "User-Agent: letta-client/1.0" || true
 # ---------------------------------------------------------------- end check 30
 
+# ---------------------------------------------------------------- check 31
+# P0-3 (v0.16.42, reviewer-authored): the Alembic Migration Tester's `alembic
+# check`, run on the rig's own freshly migrated database. The CI job waits on
+# the GitHub App's workflows permission, so the rig runs it: PASS only when
+# alembic reports no new upgrade operations. The connection URI is built INSIDE
+# the container from the generated password file (never argv, never printed).
+# S-16: the server log must not carry the database password (alembic/env.py
+# printed the full URI on every start).
+echo "== check 31: alembic check on the migrated database; no DB password in the server log =="
+R31_OUT="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c \
+  'cd /app && LETTA_PG_URI="postgresql://letta:$(cat "${LETTA_DIR:-/data/letta}/pg_password" 2>/dev/null)@localhost:5432/letta" exec alembic check' 2>&1)"
+R31_RC=$?
+verdict_31a "${R31_RC}" "${R31_OUT}"
+unset R31_OUT
+verdict_31b "$(docker compose -f "${COMPOSE_FILE}" logs --no-color letta 2>&1)"
+
 echo "== check 23: real public HTTPS image fetch (redirect + real cert chain) =="
 CTR="$(docker compose -f "${COMPOSE_FILE}" ps -q letta 2>/dev/null | head -1)"
 if [ -n "${CTR}" ]; then
@@ -2617,7 +2700,8 @@ echo
 # so a run with an INVALID still reports missing verdicts and its totals.
 # Interim-114: 55 verdicts on a full run (v74: every check header emitted
 # at least one verdict; no verdict family missing) + 9 integrity files.
-EXPECTED=67
+# P0-3: 69 (check 31 adds 31a and 31b).
+EXPECTED=69
 if [ "$((PASS + FAIL + INVALID))" -ne "${EXPECTED}" ]; then
   echo "  WARN  ran $((PASS + FAIL + INVALID)) checks, expected ${EXPECTED} - a check may have silently stopped (I62-6/I65-1)"
   FAIL=$((FAIL + 1))

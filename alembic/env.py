@@ -21,7 +21,12 @@ if settings.database_engine is DatabaseChoice.POSTGRES:
     sync_pg_uri = get_database_uri_for_context(settings.letta_pg_uri, "alembic")
 
     config.set_main_option("sqlalchemy.url", sync_pg_uri)
-    print("Using database: ", sync_pg_uri)
+    # v0.16.42 S-16: never print the password. This line runs on every server start
+    # (startup.sh runs `alembic upgrade head`), so the full URI reached the container
+    # log, and from there any log collector.
+    from sqlalchemy.engine import make_url
+
+    print("Using database: ", make_url(sync_pg_uri).render_as_string(hide_password=True))
 else:
     config.set_main_option("sqlalchemy.url", "sqlite:///" + os.path.join(letta_config.recall_storage_path, "sqlite.db"))
 
