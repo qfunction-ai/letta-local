@@ -37,6 +37,7 @@
 # it at 160 characters), and a K-9 load refusal prints the provider, model and
 # agent rows it was rebuilt from as diag lines (not verdicts).
 # v4.2: the planted provider and model get ids in the server's id shape.
+# v4.3: an unparsable tool-run response prints its size and start (0 bytes = no answer in 300 s).
 # Verdicts: PASS / FAIL / INVALID (no observation). Exit 0 only when every
 # verdict PASSes; 3 when any is INVALID; 1 otherwise. The ledger lines
 # (images, volumes, agent ID) are printed for the evidence file.
@@ -76,7 +77,7 @@ else:
     RAN)     ok "$1 ($3 ran: success tool_return)" ;;
     ERROR:*) bad "$1 ($3 returned an error: ${__v#ERROR:})" ;;
     NO_CALL) inv "$1 (no $3 tool call/return — nothing observed)" ;;
-    *)       inv "$1 (unparsable response — nothing observed)" ;;
+    *)       inv "$1 (unparsable response — nothing observed; ${#2} bytes: $(tr -s '[:space:]' ' ' <<< "$2" | head -c 300))" ;;
   esac
 }
 
@@ -168,6 +169,8 @@ if [ "${UPG_SELF_TEST:-0}" = "1" ]; then
   _want FAIL    "tool error"              verdict_upg_tool "t" '{"messages":['"${_tc}"',{"message_type":"tool_return_message","tool_return":"PermissionError","status":"error","tool_call_id":"u1"}]}' file_write
   _want INVALID "no tool call (prose)"    verdict_upg_tool "t" '{"messages":[{"message_type":"assistant_message","content":"I wrote the file (file_write ran)."}]}' file_write
   _want INVALID "empty response"          verdict_upg_tool "t" '' file_write
+  if verdict_upg_tool "t" '<html>upg-proxy-error-page</html>' file_write | grep -qF "upg-proxy-error-page"; then
+    echo "  ok    tool unparsable shows the response"; else echo "  BAD   tool unparsable hid the response"; SF=$((SF + 1)); fi
   _want PASS    "GET 200 + marker"        verdict_upg_get "g" 200 '{"id":"agent-1","memory":"upg-marker-1"}' upg-marker-1
   _want FAIL    "GET 200, marker lost"    verdict_upg_get "g" 200 '{"id":"agent-1"}' upg-marker-1
   _want FAIL    "GET 400 (refused)"       verdict_upg_get "g" 400 '{"detail":"stored llm_config failed re-validation"}' upg-marker-1
