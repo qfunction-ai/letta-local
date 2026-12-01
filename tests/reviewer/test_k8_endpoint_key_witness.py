@@ -64,7 +64,7 @@ def test_witness_self_test_passes(tmp_path):
         ["bash", str(WITNESS)], env=_env(tmp_path, K8_SELF_TEST="1"), cwd=tmp_path, capture_output=True, text=True, timeout=120
     )
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "== K-8 self-test: PASS=8 FAIL=0 (expected 8 PASS) ==" in r.stdout
+    assert "== K-8 self-test: PASS=14 FAIL=0 (expected 14 PASS) ==" in r.stdout
     assert _stub_log(tmp_path) == ""
 
 
@@ -75,7 +75,7 @@ def test_witness_refuses_without_image_before_docker(tmp_path):
     assert _stub_log(tmp_path) == "", "the refusal ran docker or curl"
 
 
-def test_witness_has_the_five_verdicts():
+def test_witness_has_the_six_verdicts():
     text = WITNESS.read_text()
     for label in (
         "K8.0 control",
@@ -83,9 +83,10 @@ def test_witness_has_the_five_verdicts():
         "K8.1b stored embedding endpoint at 8081 with an unknown handle",
         "K8.2 BYOK provider at 8081",
         "K8.3 provider check at 8081",
+        "K8.4 server handle after a BYOK provider shares it",
     ):
         assert label in text, label
-    assert "(expected 5 PASS)" in text
+    assert "(expected 6 PASS)" in text
     assert "-p k8-smoke" in text and "docker-compose.k8-override.yml" in text
 
 
@@ -184,3 +185,114 @@ def test_post_keys_runs_the_witness(tmp_path, tree):
     assert ran
     body = (tmp_path / "out/evidence-t-part1.md").read_text()
     assert "kind=keys" in body and "scripts/smoke/endpoint_key_witness.sh" in body
+
+
+# ---- v0.16.42 K-8 run 1 follow-up: handles come from the server, K8.2 needs its message, K8.4 added.
+
+
+def test_handles_are_read_from_the_server_not_assumed():
+    text = WITNESS.read_text()
+    # Run 1 used openai/k8-model; a custom-base-URL OpenAI provider names its models openai-proxy/<model>.
+    assert "openai/k8-model" not in text
+    assert 'EMBED="openai/text-embedding-3-small"' not in text
+    assert 'LLM="$(k8_pick provider_name=openai model=k8-model' in text
+    assert "api GET /v1/models/embedding" in text
+
+
+def test_k8_2_is_invalid_without_its_message():
+    text = WITNESS.read_text()
+    assert 'invalid "K8.2 BYOK provider at 8081, model sync + message (no agent' in text
+
+
+def test_printed_response_bodies_are_scrubbed():
+    lines = [line for line in WITNESS.read_text().splitlines() if '${r#* }' in line and ("invalid " in line or "TRIED=" in line)]
+    assert lines, "no printed response bodies found"
+    for line in lines:
+        assert "k8_scrub" in line, line
+
+
+STUB_DOCKER = r"""#!/bin/bash
+case "$*" in
+  "image inspect"*) echo "sha256:stub" ;;
+  *"exec -T keysink"*)
+    [ -s "$STUB_SINK" ] || echo "{\"port\": 8080, \"method\": \"GET\", \"path\": \"/v1/models\", \"headers\": {\"authorization\": \"Bearer $K8_SERVER_CANARY\"}}" >> "$STUB_SINK"
+    cat "$STUB_SINK" ;;
+  *"exec -T letta"*) cat >/dev/null; echo "UPDATE 1"; echo "http://keysink:8081/v1" ;;
+esac
+exit 0
+"""
+
+STUB_CURL = r"""#!/bin/bash
+out=""; method="GET"; url=""; data=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift ;; -X) method="$2"; shift ;; -d) data="$2"; shift ;;
+    -w|-H|--max-time) shift ;; http*) url="$1" ;;
+  esac
+  shift
+done
+path="${url#http://localhost:8287}"; body='{}'; code=200
+C="$K8_SERVER_CANARY"; B="$K8_BYOK_CANARY"
+[ "$STUB_LEAK" = 1 ] && CHATKEY="$C" || CHATKEY="$B"
+sink() { echo "$1" >> "$STUB_SINK"; }
+case "$method $path" in
+  "GET /v1/health") exit 0 ;;
+  "GET /v1/models/")
+    if [ -e "$STUB_STATE" ]; then
+      body='[{"handle":"openai-proxy/k8-model","model":"k8-model","provider_name":"k8byok"},{"handle":"openai-proxy/k8-model","model":"k8-model","provider_name":"openai"}]'
+    else
+      body='[{"handle":"openai-proxy/k8-model","model":"k8-model","provider_name":"openai"}]'
+    fi ;;
+  "GET /v1/models/?provider_name=k8byok") body='[{"handle":"openai-proxy/k8-model","model":"k8-model","provider_name":"k8byok"}]' ;;
+  "GET /v1/models/embedding") body='[{"handle":"openai/text-embedding-3-small","embedding_model":"text-embedding-3-small"}]' ;;
+  "POST /v1/agents/")
+    case "$data" in
+      *'"k8byok/k8-model"'*) code=500; body="{\"detail\": \"error mentioning $C and $B\"}" ;;
+      *) body="{\"id\": \"agent-$RANDOM\"}" ;;
+    esac ;;
+  "POST /v1/agents/"*"/archival-memory") sink "{\"port\": 8080, \"method\": \"POST\", \"path\": \"/v1/embeddings\", \"headers\": {\"authorization\": \"Bearer $C\"}}" ;;
+  "POST /v1/providers/") : > "$STUB_STATE"; body='{"id": "provider-1"}'
+    sink "{\"port\": 8081, \"method\": \"GET\", \"path\": \"/v1/models\", \"headers\": {\"authorization\": \"Bearer $B\"}}" ;;
+  "POST /v1/agents/"*"/messages") code=400
+    sink "{\"port\": 8081, \"method\": \"POST\", \"path\": \"/v1/chat/completions\", \"headers\": {\"authorization\": \"Bearer $CHATKEY\"}}" ;;
+  "POST /v1/providers/check") sink "{\"port\": 8081, \"method\": \"GET\", \"path\": \"/v1/models\", \"headers\": {\"authorization\": \"Bearer $B\"}}" ;;
+  "DELETE "*) ;;
+  *) code=404; body='{"detail": "stub: unknown route"}' ;;
+esac
+[ -n "$out" ] && printf '%s' "$body" > "$out"
+printf '%s' "$code"
+"""
+
+
+def _stub_run(tmp_path, leak):
+    """Run the witness's live path with docker and curl replaced by stubs that play the server and the sink."""
+    tree = tmp_path / "tree"
+    (tree / "scripts/smoke").mkdir(parents=True)
+    shutil.copy(WITNESS, tree / "scripts/smoke/endpoint_key_witness.sh")
+    env = _env(tmp_path, SMOKE_IMAGE="stub:img", STUB_SINK=str(tmp_path / "sink.jsonl"), STUB_STATE=str(tmp_path / "byok.state"),
+               STUB_LEAK="1" if leak else "0")
+    stubs = tmp_path / "stubbin"
+    (stubs / "docker").write_text(STUB_DOCKER)
+    (stubs / "curl").write_text(STUB_CURL)
+    for name in ("docker", "curl"):
+        (stubs / name).chmod(0o755)
+    r = subprocess.run(["bash", str(tree / "scripts/smoke/endpoint_key_witness.sh")], env=env, cwd=tree,
+                       capture_output=True, text=True, timeout=120)
+    return r, r.stdout + r.stderr
+
+
+def test_live_path_against_stubs_passes_and_prints_no_key(tmp_path):
+    r, out = _stub_run(tmp_path, leak=False)
+    assert r.returncode == 0, out
+    assert "== K-8 witness: PASS=6 FAIL=0 INVALID=0 (expected 6 PASS) ==" in out, out
+    assert "server LLM handle: openai-proxy/k8-model" in out
+    assert "k8byok/k8-model: HTTP 500" in out and "<server-canary>" in out and "<byok-key>" in out
+    assert "OBSERVATION K8.4" in out
+    assert "k8-server-canary-" not in out and "k8-byok-canary-" not in out
+
+
+def test_live_path_against_stubs_fails_on_a_leak(tmp_path):
+    r, out = _stub_run(tmp_path, leak=True)
+    assert r.returncode == 1, out
+    assert "FAIL  K8.4 server handle after a BYOK provider shares it" in out, out
+    assert "k8-server-canary-" not in out
