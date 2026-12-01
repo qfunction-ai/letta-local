@@ -60,7 +60,7 @@ def test_dev_compose_mounts_the_current_data_dir():
 
 def test_rig_check32_and_its_canaries():
     text = RIG.read_text()
-    assert "\nEXPECTED=70\n" in text
+    assert "\nEXPECTED=71\n" in text
     block = text[text.index('echo "== check 32:'):]
     assert '"/usr/local/bin/otelcol-contrib --config"*)' in block  # a prefix match: the probe's own cmdline mentions it
     assert 'sed -n "s/^LETTA_LOG_DIR=//p"' in block
