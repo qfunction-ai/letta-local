@@ -19,12 +19,22 @@
 # smoke-data at /root/.letta (a .40-era line) ON TOP of the base /data/letta
 # mount, so gen 2 booted on the old layout and refused tools BY DESIGN
 # (upg1). v2 writes its own per-generation overrides instead.
+# v3 (v0.16.42 P0-3, reviewer-authored): UPG_FROM=0.16.40.1|0.16.41 picks the
+# shipped version (provenance: OLD_IMAGE's startup.sh must match that tag's).
+# From 0.16.41 there is no layout move (both generations use /data/letta).
+# Both paths plant a duplicate tool-call policy in gen 1 (one saved through
+# the API, one older row inserted with psql), so gen 2's startup migration
+# (1877043c8c52) runs on a real upgraded database with work to do. Five more
+# verdicts: one row left and it is the API's (the latest), the removed row is
+# in the audit log, the uniqueness constraint exists, the policy API answers,
+# and `alembic check` passes on the upgraded database. 12 verdicts in all.
 # Verdicts: PASS / FAIL / INVALID (no observation). Exit 0 only when every
 # verdict PASSes; 3 when any is INVALID; 1 otherwise. The ledger lines
 # (images, volumes, agent ID) are printed for the evidence file.
 #
 # Usage (from repo root; the images must already exist):
-#   OLD_IMAGE=letta-local:v0.16.40.1 NEW_IMAGE=letta-local:smoke scripts/smoke/upg_witness.sh
+#   UPG_FROM=0.16.40.1 OLD_IMAGE=letta-local:v0.16.40.1 NEW_IMAGE=letta-local:smoke scripts/smoke/upg_witness.sh
+#   UPG_FROM=0.16.41   OLD_IMAGE=letta-local:v0.16.41   NEW_IMAGE=letta-local:smoke scripts/smoke/upg_witness.sh
 #   UPG_SELF_TEST=1 scripts/smoke/upg_witness.sh      # verdict canaries only, no Docker
 set -uo pipefail
 
@@ -84,6 +94,48 @@ verdict_upg_28b() {
   else bad "28b after upgrade (non-letta-owned entries: $(head -3 <<< "$1" | tr '\n' ' '))"; fi
 }
 
+# v3: database URLs are masked before anything from alembic is printed.
+_mask_db_urls() { sed -E 's#(://[^:@/[:space:]]*:)[^@[:space:]]+@#\1<redacted>@#g'; }
+
+# $1 = psql output "rows|kept-marker-found(t/f)" for the agent's policies
+verdict_upg_policy_rows() {
+  case "$1" in
+    "1|t") ok "P0-3 one policy row left for the agent, and it is the latest (the API's)" ;;
+    "1|f") bad "P0-3 one policy row left, but not the latest (the API-saved policy is gone)" ;;
+    [0-9]*"|"*) bad "P0-3 the agent has ${1%%|*} policy rows after the upgrade (want 1)" ;;
+    *) inv "P0-3 policy rows (psql gave no answer)" ;;
+  esac
+}
+# $1 = psql count of migration_dedup events for the planted row with both markers in place
+verdict_upg_dedup_event() {
+  case "$1" in
+    1) ok "P0-3 the removed row is in the audit log (policy_updated / migration_dedup, both policies recorded)" ;;
+    0) bad "P0-3 no audit event for the removed row" ;;
+    [0-9]*) bad "P0-3 $1 audit events for one removed row (want 1)" ;;
+    *) inv "P0-3 audit event (psql gave no answer)" ;;
+  esac
+}
+# $1 = psql count of the named constraint
+verdict_upg_constraint() {
+  case "$1" in
+    1) ok "P0-3 uq_tool_call_policies_agent_id exists on the upgraded database" ;;
+    0) bad "P0-3 uq_tool_call_policies_agent_id missing on the upgraded database" ;;
+    *) inv "P0-3 constraint (psql gave no answer)" ;;
+  esac
+}
+# $1 = `alembic check` exit code, $2 = its output (masked here before printing)
+verdict_upg_alembic() {
+  local __o
+  __o="$(printf '%s\n' "$2" | _mask_db_urls)"
+  if [ "$1" = "0" ] && grep -q "No new upgrade operations detected" <<< "${__o}"; then
+    ok "alembic check on the upgraded database: no drift"
+  elif grep -q "New upgrade operations detected" <<< "${__o}"; then
+    bad "alembic check on the upgraded database: drift ($(grep -oE 'Detected [^[]*' <<< "${__o}" | head -8 | tr '\n' ';' | head -c 600))"
+  else
+    inv "alembic check on the upgraded database did not run (exit $1): $(tail -n 3 <<< "${__o}" | tr '\n' ' ' | head -c 300)"
+  fi
+}
+
 if [ "${UPG_SELF_TEST:-0}" = "1" ]; then
   echo "== upg_witness self-test (verdict canaries) =="
   SF=0
@@ -109,11 +161,33 @@ if [ "${UPG_SELF_TEST:-0}" = "1" ]; then
   _want PASS    "28b clean"               verdict_upg_28b ""
   _want FAIL    "28b root-owned entry"    verdict_upg_28b "/data/letta/agent_files/agent-1/upg/notes.txt"
   _want INVALID "28b dump failed"         verdict_upg_28b "U4-FAILED"
+  _want PASS    "P0-3 one row, latest"    verdict_upg_policy_rows "1|t"
+  _want FAIL    "P0-3 one row, wrong one" verdict_upg_policy_rows "1|f"
+  _want FAIL    "P0-3 two rows left"      verdict_upg_policy_rows "2|t"
+  _want INVALID "P0-3 rows, no answer"    verdict_upg_policy_rows ""
+  _want PASS    "P0-3 audit event"        verdict_upg_dedup_event 1
+  _want FAIL    "P0-3 no audit event"     verdict_upg_dedup_event 0
+  _want FAIL    "P0-3 two audit events"   verdict_upg_dedup_event 2
+  _want INVALID "P0-3 event, no answer"   verdict_upg_dedup_event "psql: error"
+  _want PASS    "P0-3 constraint"         verdict_upg_constraint 1
+  _want FAIL    "P0-3 no constraint"      verdict_upg_constraint 0
+  _want INVALID "P0-3 constraint, none"   verdict_upg_constraint ""
+  _want PASS    "alembic clean"           verdict_upg_alembic 0 "No new upgrade operations detected."
+  _want FAIL    "alembic drift"           verdict_upg_alembic 255 "INFO Detected removed index 'ix' on 't'
+FAILED: New upgrade operations detected: [x]"
+  _want INVALID "alembic did not run"     verdict_upg_alembic 1 "OperationalError"
+  _upw="$(printf 'pl%s' 'anted-upg')"
+  _upu="postgresql+pg8000://letta:"  # split so the secret scans don't match this line
+  _upu+="${_upw}@localhost:5432/letta"
+  if verdict_upg_alembic 1 "Using database:  ${_upu}" | grep -F "${_upw}" >/dev/null; then
+    echo "  BAD   alembic verdict printed the planted password"; SF=$((SF + 1)); else echo "  ok    alembic verdict masks the password"; fi
   echo "== self-test: ${SF} failed =="
   [ "${SF}" = 0 ] && exit 0 || exit 1
 fi
 
-: "${OLD_IMAGE:?set OLD_IMAGE (the shipped image, e.g. built from tag v0.16.40.1)}"
+: "${UPG_FROM:?set UPG_FROM to the shipped version: 0.16.40.1 or 0.16.41}"
+case "${UPG_FROM}" in 0.16.40.1|0.16.41) ;; *) echo "UPG_FROM must be 0.16.40.1 or 0.16.41 (got ${UPG_FROM})" >&2; exit 2 ;; esac
+: "${OLD_IMAGE:?set OLD_IMAGE (the shipped image, built from tag v${UPG_FROM})}"
 : "${NEW_IMAGE:?set NEW_IMAGE (the release-head image)}"
 PORT="${UPG_PORT:-8287}"
 export SMOKE_PORT="${PORT}"
@@ -127,6 +201,16 @@ H=(-H "Authorization: Bearer ${PASSWORD}" -H "User-Agent: letta-client/1.0")
 cd "$(dirname "$0")/../.."
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 OVR="$(mktemp -d)"
+if [ "${UPG_FROM}" = "0.16.41" ]; then OLD_DIR=/data/letta; else OLD_DIR=/root/.letta; fi
+cat > "${OVR}/gen1-0.16.41.yml" <<'YML'
+services:
+  letta:
+    volumes:
+      - e1-pgdata:/var/lib/postgresql/data
+volumes:
+  upg-old:
+  e1-pgdata:
+YML
 cat > "${OVR}/gen1.yml" <<'YML'
 services:
   letta:
@@ -145,6 +229,7 @@ services:
 volumes:
   e1-pgdata:
 YML
+GEN1=gen1; [ "${UPG_FROM}" = "0.16.41" ] && GEN1=gen1-0.16.41
 GEN=gen1
 compose() { docker compose -f scripts/smoke/docker-compose.smoke.yml -f "${OVR}/${GEN}.yml" -p "${PROJECT}" "$@"; }
 reset_volumes() {  # gen1's file declares every volume the run uses
@@ -164,20 +249,26 @@ say_tool() {  # $1 agent id, $2 text
     -d "$(python3 -c 'import json,sys; print(json.dumps({"messages":[{"role":"user","content":sys.argv[1]}],"stream":False}))' "$2")" || true
 }
 
+upg_psql() {  # SQL on stdin, inside the letta container. 0.16.41+: the generated password
+  # file; 0.16.40.1: the image's POSTGRES_PASSWORD. Read inside the container; never argv.
+  compose exec -T letta sh -c 'PGPASSWORD=$(cat "${LETTA_DIR:-/data/letta}/pg_password" 2>/dev/null || printf %s "${POSTGRES_PASSWORD:-letta}") exec psql -h localhost -U letta -d letta -tA -v ON_ERROR_STOP=1'
+}
+
 echo "== ledger =="
 echo "  OLD_IMAGE=${OLD_IMAGE} id=$(docker image inspect --format '{{.Id}}' "${OLD_IMAGE}" 2>/dev/null || echo MISSING)"
 echo "  NEW_IMAGE=${NEW_IMAGE} id=$(docker image inspect --format '{{.Id}}' "${NEW_IMAGE}" 2>/dev/null || echo MISSING)"
-# v2: OLD_IMAGE provenance — its startup.sh must be v0.16.40.1's, byte for byte.
+echo "  UPG_FROM=${UPG_FROM} (old data dir ${OLD_DIR})"
+# v2/v3: OLD_IMAGE provenance — its startup.sh must be the UPG_FROM tag's, byte for byte.
 OLD_SS="$(docker run --rm --entrypoint sha256sum "${OLD_IMAGE}" /app/letta/server/startup.sh 2>/dev/null | cut -c1-64)"
-TAG_SS="$(git show v0.16.40.1:letta/server/startup.sh 2>/dev/null | sha256 | cut -c1-64)"
-echo "  OLD_IMAGE startup.sh sha256=${OLD_SS:-unavailable}; tag v0.16.40.1 startup.sh sha256=${TAG_SS:-unavailable}"
+TAG_SS="$(git show "v${UPG_FROM}:letta/server/startup.sh" 2>/dev/null | sha256 | cut -c1-64)"
+echo "  OLD_IMAGE startup.sh sha256=${OLD_SS:-unavailable}; tag v${UPG_FROM} startup.sh sha256=${TAG_SS:-unavailable}"
 if [ -z "${OLD_SS}" ] || [ -z "${TAG_SS}" ] || [ "${OLD_SS}" != "${TAG_SS}" ]; then
-  inv "OLD_IMAGE is not proven to be v0.16.40.1 (startup.sh hash missing or different)"; exit 3
+  inv "OLD_IMAGE is not proven to be v${UPG_FROM} (startup.sh hash missing or different)"; exit 3
 fi
 reset_volumes
 
-echo "== gen 1: ${OLD_IMAGE} (.40.1 layout: upg-old at /root/.letta) =="
-GEN=gen1
+echo "== gen 1: ${OLD_IMAGE} (v${UPG_FROM}: data at ${OLD_DIR}) =="
+GEN="${GEN1}"
 SMOKE_IMAGE="${OLD_IMAGE}" compose up -d letta >/dev/null || { inv "gen-1 compose up failed"; exit 3; }
 wait_health || { inv "gen-1 server never became healthy"; exit 3; }
 AGENT_ID="$(curl -s -f -X POST "${BASE}/v1/agents/" "${H[@]}" -H "Content-Type: application/json" \
@@ -186,15 +277,32 @@ AGENT_ID="$(curl -s -f -X POST "${BASE}/v1/agents/" "${H[@]}" -H "Content-Type: 
 [ -n "${AGENT_ID}" ] || { inv "gen-1 agent creation failed"; exit 3; }
 echo "  AGENT_ID=${AGENT_ID}"
 verdict_upg_tool "gen-1 tool run" "$(say_tool "${AGENT_ID}" "Call file_write with path upg/notes.txt and content ${MARK}")" file_write
-G1_FILE="$(compose exec -T letta sh -c "cat /root/.letta/agent_files/${AGENT_ID}/upg/notes.txt" 2>/dev/null || echo UPG-READ-FAILED)"
+G1_FILE="$(compose exec -T letta sh -c "cat ${OLD_DIR}/agent_files/${AGENT_ID}/upg/notes.txt" 2>/dev/null || echo UPG-READ-FAILED)"
 verdict_upg_file "gen-1 file written" "${G1_FILE}" "${MARK}"
+
+# v3 (P0-3): a duplicate policy in gen 1. The API saves one (the latest); psql
+# adds an older row for the same agent, as a lost save race would have.
+KEEP="upg-kept-${MARK}"; GONE="upg-removed-${MARK}"
+P_CODE="$(curl -s -o /dev/null -w '%{http_code}' -X PUT "${BASE}/v1/agents/${AGENT_ID}/policy" "${H[@]}" \
+  -H "Content-Type: application/json" -d "{\"denied_tools\": [\"${KEEP}\"]}" || true)"
+echo "  gen-1 policy PUT: HTTP ${P_CODE}"
+upg_psql <<< "INSERT INTO tool_call_policies (id, agent_id, organization_id, policy, created_at, updated_at)
+  SELECT 'tcp-upg-planted', agent_id, organization_id, '{\"denied_tools\": [\"${GONE}\"]}', '2020-01-01', '2020-01-01'
+  FROM tool_call_policies WHERE agent_id = '${AGENT_ID}' LIMIT 1;" >/dev/null 2>&1
+G1_ROWS="$(upg_psql <<< "SELECT count(*) FROM tool_call_policies WHERE agent_id = '${AGENT_ID}';" 2>/dev/null | tr -d '[:space:]')"
+echo "  gen-1 policy rows for the agent (planted; want 2): ${G1_ROWS:-none}"
+[ "${G1_ROWS}" = "2" ] || { inv "P0-3 the duplicate policy was not planted in gen 1 (rows: ${G1_ROWS:-none}; PUT HTTP ${P_CODE})"; exit 3; }
 compose down >/dev/null 2>&1   # NO -v: the named volumes must survive
 echo "  volumes: $(docker volume ls --filter "label=com.docker.compose.project=${PROJECT}" --format '{{.Name}}' | tr '\n' ' ')"
 
-echo "== migration (the startup banner's steps): cp -a upg-old -> smoke-data =="
-docker run --rm --entrypoint sh -v "${PROJECT}_upg-old:/from" -v "${PROJECT}_smoke-data:/to" "${NEW_IMAGE}" \
-  -c 'cp -a /from/. /to/' || { inv "migration copy failed"; exit 3; }
-echo "  migrated: ${PROJECT}_upg-old -> ${PROJECT}_smoke-data"
+if [ "${UPG_FROM}" = "0.16.40.1" ]; then
+  echo "== migration (the startup banner's steps): cp -a upg-old -> smoke-data =="
+  docker run --rm --entrypoint sh -v "${PROJECT}_upg-old:/from" -v "${PROJECT}_smoke-data:/to" "${NEW_IMAGE}" \
+    -c 'cp -a /from/. /to/' || { inv "migration copy failed"; exit 3; }
+  echo "  migrated: ${PROJECT}_upg-old -> ${PROJECT}_smoke-data"
+else
+  echo "== no layout move from 0.16.41 (both generations use /data/letta) =="
+fi
 
 echo "== gen 2: ${NEW_IMAGE} (.41 layout: smoke-data at /data/letta, no /root/.letta mount) =="
 GEN=gen2
@@ -211,9 +319,22 @@ verdict_upg_file "gen-2 gen-1 file still present" "${G2_FILE}" "${MARK}"
 verdict_upg_tool "gen-2 tool run on the upgraded agent" "$(say_tool "${AGENT_ID}" "Call file_write with path upg/after.txt and content ${MARK2}")" file_write
 U4="$(compose exec -T letta sh -c 'find /data/letta/agent_files -xdev ! -user letta 2>/dev/null' || echo U4-FAILED)"
 verdict_upg_28b "${U4}"
+
+echo "== gen 2: P0-3 on the upgraded database =="
+verdict_upg_policy_rows "$(upg_psql <<< "SELECT count(*) || '|' || CASE WHEN bool_or(policy::text LIKE '%${KEEP}%') THEN 't' ELSE 'f' END FROM tool_call_policies WHERE agent_id = '${AGENT_ID}';" 2>/dev/null | tr -d '[:space:]')"
+verdict_upg_dedup_event "$(upg_psql <<< "SELECT count(*) FROM security_events WHERE id = 'sevt-p03-tcp-upg-planted'
+  AND event_type = 'policy_updated' AND event_data->>'method' = 'migration_dedup'
+  AND (event_data->'removed_policy')::text LIKE '%${GONE}%' AND (event_data->'policy')::text LIKE '%${KEEP}%';" 2>/dev/null | tr -d '[:space:]')"
+verdict_upg_constraint "$(upg_psql <<< "SELECT count(*) FROM pg_constraint WHERE conname = 'uq_tool_call_policies_agent_id';" 2>/dev/null | tr -d '[:space:]')"
+G2_PCODE="$(curl -s -o "${G2_BODY}" -w '%{http_code}' "${H[@]}" "${BASE}/v1/agents/${AGENT_ID}/policy" || true)"
+verdict_upg_get "P0-3 policy API on the upgraded agent" "${G2_PCODE}" "$(cat "${G2_BODY}")" "${KEEP}"
+R_OUT="$(compose exec -T letta sh -c \
+  'cd /app && LETTA_PG_URI="postgresql://letta:$(cat "${LETTA_DIR:-/data/letta}/pg_password" 2>/dev/null)@localhost:5432/letta" exec alembic check' 2>&1)"
+verdict_upg_alembic "$?" "${R_OUT}"
+unset R_OUT
 rm -f "${G2_BODY}"
 
-echo "== upg: PASS=${PASS} FAIL=${FAIL} INVALID=${INVALID} (expected 7 PASS) =="
+echo "== upg: PASS=${PASS} FAIL=${FAIL} INVALID=${INVALID} (expected 12 PASS) =="
 [ "${INVALID}" -gt 0 ] && exit 3
-[ "${FAIL}" -eq 0 ] && [ "${PASS}" -eq 7 ] && exit 0
+[ "${FAIL}" -eq 0 ] && [ "${PASS}" -eq 12 ] && exit 0
 exit 1

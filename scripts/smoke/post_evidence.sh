@@ -9,7 +9,7 @@
 #
 # Usage:
 #   EVIDENCE_ISSUE=2 EVIDENCE_LABEL=v76 SMOKE_IMAGE=... SMOKE_PROMPT_MODEL=... scripts/smoke/post_evidence.sh smoke
-#   EVIDENCE_ISSUE=2 EVIDENCE_LABEL=upg1 OLD_IMAGE=... NEW_IMAGE=... scripts/smoke/post_evidence.sh upg
+#   EVIDENCE_ISSUE=2 EVIDENCE_LABEL=upg1 UPG_FROM=0.16.41 OLD_IMAGE=... NEW_IMAGE=... scripts/smoke/post_evidence.sh upg
 #   EVIDENCE_ISSUE=2 EVIDENCE_LABEL=k8 SMOKE_IMAGE=... scripts/smoke/post_evidence.sh keys   # runs scripts/smoke/endpoint_key_witness.sh
 #   EVIDENCE_DRY_RUN=1 ...       # write the comment bodies to a temp dir (or $EVIDENCE_OUT) instead of posting
 #   scripts/smoke/post_evidence.sh self-test                  # fixtures only; never posts
@@ -103,7 +103,7 @@ preflight() {  # $1 = smoke|upg. Returns 4 with nothing run when a requirement i
   case "$kind" in
     smoke) for v in SMOKE_IMAGE SMOKE_PROMPT_MODEL; do [ -n "${!v:-}" ] || missing="$missing $v"; done ;;
     keys)  [ -n "${SMOKE_IMAGE:-}" ] || missing="$missing SMOKE_IMAGE" ;;
-    upg)   for v in OLD_IMAGE NEW_IMAGE; do [ -n "${!v:-}" ] || missing="$missing $v"; done ;;
+    upg)   for v in UPG_FROM OLD_IMAGE NEW_IMAGE; do [ -n "${!v:-}" ] || missing="$missing $v"; done ;;
   esac
   [ "${EVIDENCE_DRY_RUN:-}" = "1" ] || [ -n "$ISSUE" ] || missing="$missing EVIDENCE_ISSUE"
   if [ -n "$missing" ]; then echo "REFUSED: set$missing (nothing was run)" >&2; return 4; fi
