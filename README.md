@@ -2,7 +2,7 @@
 
 An independently maintained fork of [Letta's V1 API server](https://github.com/letta-ai/letta). Letta retired the V1 server in August 2026 and moved its active development to Letta Code, a different architecture. QFunction maintains this V1 lineage for self-hosted, local-model use, including all of its security fixes. There are no upstream merges.
 
-> **Security posture:** production-ready for trusted tools. Secure mode is **on by default**: the REST API requires password authentication, and sandboxed tool environments are allowlisted (no inherited server secrets). L-3, L-1 and L-2 are closed as of v0.16.38. L-10 (SSRF in the image fetch) is closed as of v0.16.40. Still open, each with a tracking ID: L-7, L-8, L-9, and approval run-scoping (RC-7). The numpy/OpenBLAS sandbox hang (RC-8) is mitigated as of v0.16.39. See [Known security holes](#known-security-holes).
+> **Security posture:** production-ready for trusted tools. Secure mode is **on by default**: the REST API requires password authentication, and sandboxed tool environments are allowlisted (no inherited server secrets). L-3, L-1 and L-2 are closed as of v0.16.38. L-10 (SSRF in the image fetch) is closed as of v0.16.40. Still open, each with a tracking ID: L-7, L-8 (kernels without Landlock network rules only), L-9, and approval run-scoping (RC-7). The numpy/OpenBLAS sandbox hang (RC-8) is mitigated as of v0.16.39. See [Known security holes](#known-security-holes).
 
 The upstream Letta project is built for cloud models (OpenAI, Anthropic, etc.). This fork makes Letta's stateful agent framework work with local inference servers — Ollama, vLLM, SGLang, LocalAI, llama.cpp, and MLX — without requiring a cloud API key.
 
@@ -231,7 +231,7 @@ Without the circuit breaker, a context overflow causes another overflow on retry
 
 ## Landlock sandbox
 
-Kernel-level isolation for tool execution subprocesses. No Docker socket, no external dependencies, no C compilation. Works inside Docker Desktop containers (kernel 6.12.76-linuxkit, Landlock ABI v6) and on bare Linux 6.2+ (Landlock ABI 3). Older kernels with Landlock ABI 1-2 can't restrict file truncation, so tools are refused there unless the operator sets `LETTA_ALLOW_LANDLOCK_ABI_BELOW_3=true` in the server environment (v0.16.42). Network-enabled tools need ABI 4 (Linux 6.7+) and are refused below it.
+Kernel-level isolation for tool execution subprocesses. No Docker socket, no external dependencies, no C compilation. Works inside Docker Desktop containers (tested on kernel 7.0.14-linuxkit, Landlock ABI 8; older Docker Desktop kernels such as 6.12.76 have ABI 6) and on bare Linux 6.2+ (Landlock ABI 3). Older kernels with Landlock ABI 1-2 can't restrict file truncation, so tools are refused there unless the operator sets `LETTA_ALLOW_LANDLOCK_ABI_BELOW_3=true` in the server environment (v0.16.42). Network-enabled tools need ABI 4 (Linux 6.7+) and are refused below it.
 
 **How it works:** A wrapper script (`letta/bin/letta_landlock_wrapper.py`) is launched as a separate process via `asyncio.create_subprocess_exec(close_fds=True)`. The wrapper applies Landlock filesystem/network restrictions and a seccomp-BPF syscall filter, then execs the tool script. Restrictions are irreversible once applied.
 
@@ -391,7 +391,7 @@ pytest tests/integration_test_local_model_agent.py -v
 - **L-1 — local sandbox environment inheritance.** Sandboxed tools received a copy of the server's process environment, including `LETTA_SERVER_PASSWORD`, database URIs, encryption keys, and provider API keys. Closed: tool environments are an explicit allowlist plus DB-provided variables (the intended credential channel); password-valued env vars are rejected at the API (R-1) and scrubbed at spawn.
 - **L-2 — `/data/config` readable from the sandbox.** Closed in v0.16.38.
 
-**Design consequence that remains:** authentication is now the only barrier for sandboxed tools reaching the local API, because tools can still *open connections* (L-8, open). **The server password must never be given to tools.** Agent-aware and multi-agent tools fail under secure mode with a visible 401 until scoped tool credentials exist (v0.16.39 design item).
+**Design consequence that remains:** on kernels without Landlock network rules (L-8), sandboxed tools can still *open connections* to the local API, so authentication is the only barrier there. **The server password must never be given to tools.** Agent-aware and multi-agent tools fail under secure mode with a visible 401 until scoped tool credentials exist (v0.16.39 design item).
 
 **U-7 note (Origin/Host guard):** the Host header check is advisory when the server binds a wildcard address (`0.0.0.0` — the container default). That is safe *because* U-6 forces secure mode in the container: a DNS-rebinding page hitting a wildcard bind still faces password authentication, and a browser rebinding attack has no password to present. Named (loopback) binds enforce the Host allowlist strictly.
 
@@ -402,7 +402,7 @@ pytest tests/integration_test_local_model_agent.py -v
 ### Open holes
 
 - **L-7 — encryption key handling.**
-- **L-8 — Landlock network rules are not enforced on Docker Desktop** (the health endpoint reports this honestly as `landlock_net_rules_enforced: false`); TCP restrictions currently rely on seccomp. **Plainly: with L-8 unresolved, sandboxed tools can still CONNECT to the localhost API — after v0.16.38, authentication is the only thing stopping them.**
+- **L-8 — Landlock network rules depend on the kernel.** Where the kernel accepts them (Docker Desktop with kernel 7.0.14 / ABI 8 in our tests; Linux 6.7+), sandboxed tools can connect only to the allowed ports (default 53, 80, 443); the database, Redis and server ports are always refused, and the release rig checks this on every run. Where the kernel rejects them (seen on older Docker Desktop kernels; the health endpoint reports `landlock_net_rules_enforced: false`), network-enabled tools are refused, and other tools' connections are not port-restricted by Landlock, so authentication is what protects the local API.
 - **L-9 — seccomp filter coverage.**
 - **Approval run-scoping (RC-7).** Approval binding matches `tool_call_id` only, with no run_id check; the last-two-messages gate is the only temporal scope.
 - **numpy/OpenBLAS sandbox hang (RC-8) — mitigated in v0.16.39.** Sandboxed tools now run with single-threaded BLAS; confirmed live (numpy 2.3.2 import + compute under Landlock). See [Known issues](#known-issues).
