@@ -232,3 +232,29 @@ def test_vllm_key_never_logged_during_client_and_listing(monkeypatch, caplog):
         asyncio.run(_patched_list(provider, fake_get_model_list_async, captured_ref))
     hits = [r.message for r in caplog.records if VLLM_KEY in (r.message or "")]
     assert hits == [], hits
+
+
+# ---- 299.1: user-registered (BYOK) vLLM providers keep their own key ----
+
+def test_byok_vllm_provider_keeps_its_own_key(monkeypatch):
+    """A user-created VLLMProvider config (BYOK) with its own base_url and api_key,
+    pointing somewhere other than vllm_api_base, goes through the BYOK path: its own
+    key is used — not refused, not the placeholder, never the server's vllm_api_key."""
+    monkeypatch.setattr(model_settings, "vllm_api_base", VLLM_BASE, raising=False)
+    object.__setattr__(model_settings, "vllm_api_key", VLLM_KEY)
+    from letta.llm_api.openai_client import OpenAIClient
+    from letta.schemas.enums import ProviderCategory
+
+    user_key = "user-vllm-key-0004"
+    user_base = "http://my-own-vllm.lan:8000/v1"
+    cfg = LLMConfig(
+        model="my-finetune",
+        model_endpoint_type="vllm",
+        model_endpoint=user_base,
+        context_window=8192,
+        enable_reasoner=True,
+        provider_category=ProviderCategory.byok,
+    )
+    kwargs = OpenAIClient()._bound_client_kwargs(cfg, byok_key=user_key)
+    assert kwargs["api_key"] == user_key
+    assert kwargs["base_url"] == user_base
