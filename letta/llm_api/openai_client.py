@@ -178,6 +178,11 @@ class OpenAIClient(LLMClientBase):
     KEY_PROVIDER = "openai"
 
     def _key_provider(self, llm_config: LLMConfig) -> str:
+        # Interim-297 (N-1): a vLLM-typed config binds to the vllm server provider
+        # (model_endpoint_type, never the handle string), so vllm_api_key goes only
+        # to the operator's vllm_api_base.
+        if self.KEY_PROVIDER == "openai" and llm_config.model_endpoint_type == "vllm":
+            return "vllm"
         # OpenRouter is recognised by its server-configured base URL, never by a substring or a name.
         # v0.16.42 (adversarial review M-6): an endpoint that is the operator's own OPENAI_BASE_URL keeps
         # the OpenAI key, even when that base is OpenRouter's address.
