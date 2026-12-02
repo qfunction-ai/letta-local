@@ -382,7 +382,12 @@ class LettaFileToolExecutor(ToolExecutor):
         # Filter files by filename pattern if include is specified
         if include_regex:
             original_count = len(file_agents)
-            file_agents = [fa for fa in file_agents if deadline.search(include_regex, fa.file_name)]
+            kept = []
+            for fa in file_agents:
+                await deadline.pace()  # F4: yield on time, not on a line count
+                if deadline.search(include_regex, fa.file_name):
+                    kept.append(fa)
+            file_agents = kept
             if not file_agents:
                 return f"No files match the filename pattern '{include}' (filtered {original_count} files)"
 
@@ -443,8 +448,7 @@ class LettaFileToolExecutor(ToolExecutor):
 
                 # Search for matches in formatted lines
                 for line_index, formatted_line in enumerate(formatted_lines):
-                    if line_index % 500 == 0:
-                        await asyncio.sleep(0)  # S-17: let other requests run during a long search
+                    await deadline.pace()  # S-17/F4: let other requests run during a long search
                     if len(all_matches) >= self.MAX_TOTAL_COLLECTED:
                         # Stop collecting if we hit the upper limit
                         break
@@ -688,6 +692,7 @@ class LettaFileToolExecutor(ToolExecutor):
                 rel_path = os.path.relpath(fpath, base_dir)
 
                 # Apply include filter
+                await deadline.pace()  # F4
                 if include_regex and not deadline.search(include_regex, rel_path):
                     continue
 
@@ -736,8 +741,7 @@ class LettaFileToolExecutor(ToolExecutor):
 
                 file_count = 0
                 for i, line in enumerate(lines):
-                    if i % 500 == 0:
-                        await asyncio.sleep(0)  # S-17: let other requests run during a long search
+                    await deadline.pace()  # S-17/F4: let other requests run during a long search
                     if len(all_matches) >= self.MAX_TOTAL_COLLECTED:
                         break
                     if deadline.search(pattern_regex, line):

@@ -117,10 +117,10 @@ async def _update_trace_attributes(request: Request):
         try:
             with tracer.start_as_current_span("trace.request_body"):
                 body = await request.json()
-                from letta.otel.redact import redact_param  # v0.16.42 R2S-4
-
-                for key, value in body.items():
-                    span.set_attribute(f"http.request.body.{key}", str(redact_param(key, value)))
+                # F4 (independent review): the key names only. A body value can be a secret whose key
+                # says nothing (an environment variable's "value"), so no body value is recorded.
+                if isinstance(body, dict):
+                    span.set_attribute("http.request.body.keys", ",".join(sorted(str(k) for k in body)))
         except Exception:
             # Ignore JSON parsing errors (empty body, invalid JSON, etc.)
             pass
