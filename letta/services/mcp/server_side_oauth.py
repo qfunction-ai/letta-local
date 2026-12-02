@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 import httpx
 from fastmcp.client.auth.oauth import OAuth
+from mcp.client.auth.oauth2 import OAuthContext
 from pydantic import AnyHttpUrl
 
 from letta.log import get_logger
