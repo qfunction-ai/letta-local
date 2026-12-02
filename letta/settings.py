@@ -3,7 +3,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Optional
 
-from pydantic import field_validator, AliasChoices, Field
+from pydantic import field_validator, AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Load config file and apply to environment before settings are created
@@ -249,6 +249,7 @@ class ModelSettings(BaseSettings):
 
     # vLLM
     vllm_api_base: Optional[str] = None
+    vllm_api_key: Optional[SecretStr] = None
     vllm_handle_base: Optional[str] = None
 
     # SGLang

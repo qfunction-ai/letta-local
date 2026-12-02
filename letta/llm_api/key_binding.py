@@ -28,13 +28,13 @@ SERVER_PROVIDERS = {
     "baseten": ("baseten_api_key", None, "https://inference.baseten.co/v1"),
     "together": ("together_api_key", None, "https://api.together.xyz/v1"),
     "azure": ("azure_api_key", "azure_base_url", None),
+    "vllm": ("vllm_api_key", "vllm_api_base", None),
 }
 
 # Server settings naming keyless local servers. Requests to these get the placeholder key.
 KEYLESS_URL_SETTINGS = (
     "ollama_base_url",
     "lmstudio_base_url",
-    "vllm_api_base",
     "sglang_api_base",
     "localai_base_url",
     "llamacpp_base_url",

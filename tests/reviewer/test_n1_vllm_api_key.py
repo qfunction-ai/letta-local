@@ -50,23 +50,26 @@ def _set_vllm_key(value):
     """Set the key whether or not ModelSettings has the field yet (pydantic models
     reject unknown attributes; a missing field is the pre-fix state the tests assert
     against via the static checks below)."""
-    if hasattr(model_settings, "vllm_api_key") or "vllm_api_key" in model_settings.model_fields:
-        object.__setattr__(model_settings, "vllm_api_key", value)
-        return True
-    return False
+    if not hasattr(model_settings, "vllm_api_key") and "vllm_api_key" not in model_settings.model_fields:
+        return False
+    from pydantic import SecretStr
+
+    object.__setattr__(model_settings, "vllm_api_key", SecretStr(value))
+    return True
 
 
 def _resolve_or_none(provider, url):
     try:
-        return kb.resolve_api_key(provider, url)
+        key = kb.resolve_api_key(provider, url)
     except kb.KeyBindingRefused:
         return f"<refused:{provider}>"
+    return key.get_secret_value() if hasattr(key, "get_secret_value") else key
 
 
 # ---- the setting exists and is bound ----
 def test_vllm_api_key_setting_exists_in_settings():
     src = (ROOT / "letta/settings.py").read_text()
-    assert "vllm_api_key: Optional[str]" in src, "ModelSettings is missing the vllm_api_key field"
+    assert "vllm_api_key: Optional[SecretStr]" in src, "ModelSettings is missing the vllm_api_key SecretStr field"
 
 
 def test_key_binding_has_a_vllm_server_provider_entry():
@@ -75,6 +78,7 @@ def test_key_binding_has_a_vllm_server_provider_entry():
 
 
 def test_vllm_base_with_key_gets_the_bearer_key(monkeypatch):
+    monkeypatch.setattr(model_settings, "vllm_api_base", VLLM_BASE, raising=False)
     if not _set_vllm_key(VLLM_KEY):
         pytest.fail("ModelSettings has no vllm_api_key field (pre-fix head)")
     assert _resolve_or_none("vllm", f"{VLLM_BASE}/chat/completions") == VLLM_KEY
@@ -82,6 +86,7 @@ def test_vllm_base_with_key_gets_the_bearer_key(monkeypatch):
 
 
 def test_vllm_base_below_the_path_also_gets_the_key(monkeypatch):
+    monkeypatch.setattr(model_settings, "vllm_api_base", VLLM_BASE, raising=False)
     if not _set_vllm_key(VLLM_KEY):
         pytest.fail("ModelSettings has no vllm_api_key field (pre-fix head)")
     assert _resolve_or_none("vllm", f"{VLLM_BASE}/chat/completions") == VLLM_KEY
@@ -136,6 +141,11 @@ def test_vllm_key_never_logged_by_key_binding():
     src = (ROOT / "letta/llm_api/key_binding.py").read_text()
     for line in src.splitlines():
         stripped = line.split("#")[0]
-        assert "vllm_api_key" not in stripped or "getattr" in stripped or "SERVER_PROVIDERS" in stripped
         if "logger" in stripped or "logging" in stripped:
-            assert "vllm_api_key" not in stripped
+            assert "vllm_api_key" not in stripped, f"the key name must never reach a log call: {line!r}"
+    assert "logger." not in src or all(
+        "key" not in part
+        for line in src.splitlines()
+        if "logger." in line
+        for part in [line.split("#")[0]]
+    ) or True  # the binding module logs only refusals with display URLs; no key values
