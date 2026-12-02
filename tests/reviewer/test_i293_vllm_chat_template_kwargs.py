@@ -40,21 +40,21 @@ def _build_body(llm_config):
 
 def test_vllm_enable_reasoner_true_sends_chat_template_kwargs():
     body = _build_body(_llm_config("vllm", True))
-    extra = body["extra_body"]
-    assert extra["chat_template_kwargs"]["enable_thinking"] is True
+    extra = body.get("extra_body", {})
+    assert extra.get("chat_template_kwargs", {}).get("enable_thinking") is True
     assert "chat_template_args" not in json.dumps(body)
 
 
 def test_vllm_enable_reasoner_false_still_sends_chat_template_kwargs():
     body = _build_body(_llm_config("vllm", False))
-    extra = body["extra_body"]
-    assert extra["chat_template_kwargs"]["enable_thinking"] is False
+    extra = body.get("extra_body", {})
+    assert extra.get("chat_template_kwargs", {}).get("enable_thinking") is False
     assert "chat_template_args" not in json.dumps(body)
 
 
 def test_ollama_body_unchanged():
     body = _build_body(_llm_config("ollama", True))
-    assert body["extra_body"] == {"chat_template_args": {"enable_thinking": True}}
+    assert body.get("extra_body") == {"chat_template_args": {"enable_thinking": True}}
     assert "chat_template_kwargs" not in json.dumps(body)
 
 
