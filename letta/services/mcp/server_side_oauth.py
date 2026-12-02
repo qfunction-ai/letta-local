@@ -121,14 +121,6 @@ class ServerSideOAuth(OAuth):
         if logo_uri:
             self.context.client_metadata.logo_uri = logo_uri
 
-    async def _initialize(self) -> None:
-        """Load stored tokens and client info, properly setting token expiry."""
-        await super()._initialize()
-
-        # (The RFC 8707 resource parameter is now excluded by the context subclass below,
-        # at mcp's own decision point — mcp 1.30 assigns the metadata after _initialize and
-        # never calls the old hook. See _ExcludedResourceContext.should_include_resource_param.)
-
     async def _handle_token_response(self, response: httpx.Response) -> None:
         """Handle token exchange response, accepting both 200 and 201 status codes.
 
