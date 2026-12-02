@@ -159,7 +159,7 @@ def test_check31_builds_the_uri_inside_the_container():
 
 
 def test_expected_counts_check31():
-    assert "\nEXPECTED=71\n" in _rig()  # Phase 4 added check 32
+    assert "\nEXPECTED=72\n" in _rig()  # Phase 4 added check 32
 
 
 def test_self_test_has_check31_canaries():
