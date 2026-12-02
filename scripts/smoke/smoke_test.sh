@@ -1142,10 +1142,10 @@ if [ -n "${SMOKE_IMAGE}" ]; then
   __USE="$(printf '%s' "${__DF_LINE}" | awk '{print $5}')"
   echo "Docker disk (start): ${__AVAIL:-unknown} available (${__USE:-unknown} used)"
   if [ -n "${__AVAIL}" ]; then
-    case "${__AVAIL}" in
-      *[0-9]G) : ;;  # GB and up: fine (a T suffix also ends in G)
-      *) echo "  WARN  Docker disk is low: ${__AVAIL} available (< 5 GB) — fresh-init smokes can time out" ;;
-    esac
+    __AVAIL_GB="$(printf '%s' "${__AVAIL}" | awk '{v=$1; sub(/[A-Za-z]+$/, "", v); if ($1 ~ /T$/) v=v*1024; else if ($1 ~ /M$/) v=v/1024; printf "%.2f", v}')"
+    if awk "BEGIN{exit !(${__AVAIL_GB} < 5)}"; then
+      echo "  WARN  Docker disk is low: ${__AVAIL} available (< 5 GB) — fresh-init smokes can time out"
+    fi
   fi
 fi
 echo "== starting container =="

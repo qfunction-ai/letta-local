@@ -34,8 +34,9 @@ def test_disk_line_prints_and_warns_under_5gb():
     assert "WARN" in RIG.read_text()
 
 
-def test_rig_disk_line_via_stub_docker(tmp_path, monkeypatch, capsys):
+def test_rig_disk_line_via_stub_docker(tmp_path, monkeypatch):
     # Run the rig's disk-line block with a stub docker that answers df and exits on compose.
+    # 1.3G (< 5 GB) must WARN.
     stub = tmp_path / "bin"
     stub.mkdir()
     (stub / "docker").write_text(
@@ -50,7 +51,7 @@ def test_rig_disk_line_via_stub_docker(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("AVAIL", "1.3G")
     monkeypatch.setenv("USE", "98")
     text = RIG.read_text()
-    block = text[text.index("if [ -n \"${SMOKE_IMAGE}\" ]; then"):text.index("echo \"== starting container ==")]
+    block = text[text.index('if [ -n "${SMOKE_IMAGE}" ]; then'):text.index("echo \"== starting container ==")]
     out = __import__("subprocess").run(["bash", "-c", block], capture_output=True, text=True,
                                        env={**_clean_env(), "SMOKE_IMAGE": "stub:img"})
     assert "Docker disk (start): 1.3G available (98% used)" in out.stdout
