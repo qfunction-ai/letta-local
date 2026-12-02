@@ -190,6 +190,8 @@ async def test_model_listing_carries_the_vllm_key(monkeypatch):
         captured["api_key"] = api_key
         return {"data": [{"id": "qwen3-30b", "max_model_len": 8192}]}
 
+    monkeypatch.setattr(model_settings, "vllm_api_base", VLLM_BASE, raising=False)
+    _set_vllm_key(VLLM_KEY)
     monkeypatch.setattr(openai_api, "openai_get_model_list_async", fake_get_model_list_async)
     provider = _build_server_vllm_provider()
     assert captured == {}  # nothing sent yet
@@ -209,6 +211,7 @@ async def test_model_listing_without_key_sends_none(monkeypatch):
         captured["api_key"] = api_key
         return {"data": []}
 
+    monkeypatch.setattr(model_settings, "vllm_api_base", VLLM_BASE, raising=False)
     monkeypatch.setattr(openai_api, "openai_get_model_list_async", fake_get_model_list_async)
     provider = _build_server_vllm_provider()
     await provider.list_llm_models_async()
@@ -226,6 +229,7 @@ async def test_vllm_key_never_logged_during_client_and_listing(monkeypatch, capl
     async def fake_get_model_list_async(base_url, api_key=None):
         return {"data": [{"id": "qwen3-30b", "max_model_len": 8192}]}
 
+    monkeypatch.setattr(model_settings, "vllm_api_base", VLLM_BASE, raising=False)
     monkeypatch.setattr(openai_api, "openai_get_model_list_async", fake_get_model_list_async)
     with caplog.at_level(logging.DEBUG):
         _set_vllm_key(VLLM_KEY)

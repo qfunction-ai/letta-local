@@ -72,7 +72,9 @@ def server_base_url(provider):
 
 def _server_key(provider):
     key_setting = SERVER_PROVIDERS[provider][0]
-    return getattr(_settings(), key_setting, None) or None
+    key = getattr(_settings(), key_setting, None)
+    # SecretStr settings unwrap to their value: the key goes out as Bearer <value>.
+    return key.get_secret_value() if hasattr(key, "get_secret_value") else (key or None)
 
 
 def _server_configured_urls():

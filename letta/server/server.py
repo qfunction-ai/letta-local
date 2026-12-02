@@ -110,6 +110,26 @@ config = LettaConfig.load()
 logger = get_logger(__name__)
 
 
+def build_server_vllm_provider(settings=None) -> "VLLMProvider | None":
+    """The server's vLLM provider, built from settings (Interim-297 N-1). None when
+    vllm_api_base is unset. The vllm_api_key SecretStr is unwrapped into api_key so
+    list_llm_models_async sends it as Authorization: Bearer (vllm.py)."""
+    from letta.schemas.providers.vllm import VLLMProvider
+
+    settings = settings or model_settings
+    if not settings.vllm_api_base:
+        return None
+    key = settings.vllm_api_key.get_secret_value() if settings.vllm_api_key else None
+    vllm_url = settings.vllm_api_base if settings.vllm_api_base.endswith("/v1") else settings.vllm_api_base + "/v1"
+    return VLLMProvider(
+        name="vllm",
+        base_url=vllm_url,
+        api_key=key,
+        default_prompt_formatter=settings.default_prompt_formatter,
+        handle_base=settings.vllm_handle_base,
+    )
+
+
 class SyncServer(object):
     """Simple single-threaded / blocking server process"""
 
@@ -281,17 +301,9 @@ class SyncServer(object):
             # see: https://docs.vllm.ai/en/stable/features/tool_calling.html
             # e.g. "... --enable-auto-tool-choice --tool-call-parser hermes"
             # Auto-append /v1 to the base URL
-            vllm_url = (
-                model_settings.vllm_api_base if model_settings.vllm_api_base.endswith("/v1") else model_settings.vllm_api_base + "/v1"
-            )
-            self._enabled_providers.append(
-                VLLMProvider(
-                    name="vllm",
-                    base_url=vllm_url,
-                    default_prompt_formatter=model_settings.default_prompt_formatter,
-                    handle_base=model_settings.vllm_handle_base,
-                )
-            )
+            from letta.server.server import build_server_vllm_provider
+
+            self._enabled_providers.append(build_server_vllm_provider(model_settings))
 
         if model_settings.sglang_api_base:
             # Auto-append /v1 to the base URL
