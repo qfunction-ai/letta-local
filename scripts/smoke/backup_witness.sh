@@ -186,8 +186,8 @@ K1="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
 K2="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
 H=(-H "Authorization: Bearer ${BEARER}" -H "User-Agent: letta-client/1.0")
 
-cd "$(dirname "$0")/../.."
-sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+cd "$(dirname "$0")/../.." || exit 1
+sha256() { if command -v sha256sum >/dev/null 2>&1 && [ "$#" -gt 0 ]; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 OVR="$(mktemp -d)"
 ARCH="$(mktemp -d)"
 cat > "${OVR}/bkp.yml" <<'YML'

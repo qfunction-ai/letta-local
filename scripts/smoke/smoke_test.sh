@@ -1135,6 +1135,19 @@ fi
 # response quality instead (see the end-of-run check).
 export SMOKE_IMAGE
 export SMOKE_PORT="${SMOKE_PORT:-8283}"
+# Interim-273: an informational disk line at start. No new verdict; EXPECTED unchanged.
+if [ -n "${SMOKE_IMAGE}" ]; then
+  __DF_LINE="$(docker run --rm --entrypoint df "${SMOKE_IMAGE}" -h / 2>/dev/null | tail -1)"
+  __AVAIL="$(printf '%s' "${__DF_LINE}" | awk '{print $4}')"
+  __USE="$(printf '%s' "${__DF_LINE}" | awk '{print $5}')"
+  echo "Docker disk (start): ${__AVAIL:-unknown} available (${__USE:-unknown} used)"
+  if [ -n "${__AVAIL}" ]; then
+    case "${__AVAIL}" in
+      *[0-9]G) : ;;  # GB and up: fine (a T suffix also ends in G)
+      *) echo "  WARN  Docker disk is low: ${__AVAIL} available (< 5 GB) — fresh-init smokes can time out" ;;
+    esac
+  fi
+fi
 echo "== starting container =="
 if ! SMOKE_IMAGE="${SMOKE_IMAGE}" SMOKE_PORT="${SMOKE_PORT}" \
      docker compose -f "${COMPOSE_FILE}" up -d >/dev/null; then
@@ -1152,12 +1165,18 @@ if [ "${READY}" -eq 0 ]; then
 else
   bad "1. server healthy (no response on ${BASE} after 120s)"
   # P0-3 follow-up (reviewer-authored): say why BEFORE the cleanup trap removes
-  # the stack: the container's state, then its last 80 log lines with database
-  # URLs masked (an image older than S-16 prints the password at startup).
-  _r1_ctr="$(docker compose -f "${COMPOSE_FILE}" ps -aq letta 2>/dev/null | head -1)"
-  echo "  container state: $(docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}} restarts={{.RestartCount}}' "${_r1_ctr:-none}" 2>&1 | head -c 200)"
-  echo "  container log (last 80 lines, database URLs masked):"
-  docker compose -f "${COMPOSE_FILE}" logs --no-color --tail 80 letta 2>&1 | _mask_db_urls | sed 's/^/    | /'
+  # the stack: the container's state, then the FIRST 60 lines of the container's
+  # log (where Postgres reports why it didn't start) and its last 80 lines, all
+  # with database URLs masked (an image older than S-16 prints the password).
+  _dump_container_log() {
+    _r1_ctr="$(docker compose -f "${COMPOSE_FILE}" ps -aq letta 2>/dev/null | head -1)"
+    echo "  container state: $(docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}} restarts={{.RestartCount}}' "${_r1_ctr:-none}" 2>&1 | head -c 200)"
+    echo "  container log (first 60 lines, database URLs masked):"
+    docker compose -f "${COMPOSE_FILE}" logs --no-color letta 2>&1 | _mask_db_urls | head -60 | sed 's/^/    | /'
+    echo "  container log (last 80 lines, database URLs masked):"
+    docker compose -f "${COMPOSE_FILE}" logs --no-color --tail 80 letta 2>&1 | _mask_db_urls | sed 's/^/    | /'
+  }
+  _dump_container_log
   echo "aborting" >&2
   exit 1
 fi
