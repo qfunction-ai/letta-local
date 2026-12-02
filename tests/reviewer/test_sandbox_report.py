@@ -99,7 +99,7 @@ def test_ports_come_from_the_same_setting_as_the_sandbox_config():
     from letta.services.tool_sandbox.sandbox_report import decide
 
     assert decide("landlock", 8, True, {})[1] == (
-        "run sandboxed, TCP connect to ports 53, 80, 443 only (the default; a sandbox config can set its own)"
+        "run sandboxed, TCP connect to ports 53, 80, 443 only (the default; a sandbox config can narrow it)"
     )
     assert "ports 443, 3128 only (LETTA_LANDLOCK_TCP_CONNECT_PORTS;" in decide("landlock", 8, True, {"LETTA_LANDLOCK_TCP_CONNECT_PORTS": "3128, 443"})[1]
     refused = decide("landlock", 8, True, {"LETTA_LANDLOCK_TCP_CONNECT_PORTS": "443,5432"})[1]
@@ -112,7 +112,7 @@ def test_the_line_on_the_rig_host_and_on_weaker_kernels():
     assert report_line("landlock", 8, True, {}) == (
         "Tool sandbox: executor landlock, Landlock ABI 8, network rules enforced. Tools: run sandboxed. "
         "Network-enabled tools: run sandboxed, TCP connect to ports 53, 80, 443 only (the default; a sandbox "
-        "config can set its own)."
+        "config can narrow it)."
     )
     assert report_line("landlock", 6, False, {}).endswith(
         "Landlock ABI 6, network rules rejected by the kernel. Tools: run sandboxed. Network-enabled tools: "
