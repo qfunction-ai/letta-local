@@ -49,9 +49,11 @@ class MCPRequestBlocked(ValueError):
     """An MCP request URL failed validation (internal, private or malformed target)."""
 
 
-# The resolver seam: tests replace this to fake DNS. The REAL validation rules run
-# regardless — check_resolved_addresses validates every returned address.
-_resolver = socket.getaddrinfo
+# The resolver seam: reads socket.getaddrinfo at CALL time, so a test (or an
+# environment) patching socket.getaddrinfo reaches every lookup. The REAL validation
+# rules run regardless — check_resolved_addresses validates every returned address.
+def _resolver(*args, **kwargs):
+    return socket.getaddrinfo(*args, **kwargs)
 
 
 def _env_proxies(env) -> dict:
@@ -78,13 +80,6 @@ def _no_proxy_covers(host: str, env=None, port: int | None = None) -> bool:
         return True
     host = host.lower()
     host_with_port = f"{host}:{port}" if port else host
-    proxies = _env_proxies(env)
-    import urllib.request as _ur
-
-    if _ur.proxy_bypass_environment(host_with_port, proxies):
-        return True
-    if _ur.proxy_bypass_environment(host, proxies):
-        return True
     for entry in no_proxy.split(","):
         entry = entry.strip().lower()
         if not entry:
@@ -225,7 +220,7 @@ class _MCPTransport(httpx.AsyncHTTPTransport):
                     request.url = httpx.URL(logical)
                     return response  # downgrade: handed back unfollowed
                 hops += 1
-                if hops >= 3:
+                if hops >= 4:  # 3 follows allowed (original + 3 = 4 requests); the 4th redirect hands back
                     request.url = httpx.URL(logical)
                     return response  # capped after 3 follows
                 logical = str(next_url)  # keep the HOSTNAME form for the next hop
@@ -252,10 +247,13 @@ def guarded_mcp_http_client(
     transport = _MCPTransport()
 
     async def validate_request(request: httpx.Request) -> None:
-        # bare-IP URLs (IPv4/IPv6) and blocked hostnames without DNS (r2s6 contract;
-        # also the only name-level guard on the proxy path, where the proxy does the
-        # final lookup). The transport's per-hop checks cover hostnames normally.
-        await _validate_request(request)
+        # scheme, blocklisted names and literal IPs WITHOUT DNS (r2s6 contract; the
+        # only name-level guard on the proxy path, where the proxy does the final
+        # lookup). The transport's per-hop resolve+check covers hostnames normally.
+        try:
+            await asyncio.to_thread(validate_mcp_server_url, str(request.url), resolve_hostname=False)
+        except ValueError as e:
+            raise MCPRequestBlocked(f"MCP request blocked: {e}") from None
 
     hooks = client.event_hooks
     client.event_hooks = {
