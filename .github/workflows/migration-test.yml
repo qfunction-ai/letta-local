@@ -11,6 +11,8 @@ permissions:
 
 jobs:
   test:
+    # The check name the main-gate ruleset requires; unique across workflows, so no other job can satisfy it.
+    name: alembic-migration-test
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
