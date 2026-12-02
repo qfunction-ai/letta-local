@@ -87,9 +87,9 @@ def test_one_lookup_and_rebinding_answer_ignored(monkeypatch):
     client, inner = _client([httpx.Response(200)])
     import asyncio
 
-    resp = asyncio.run(client._transport.handle_async_request(httpx.Request("GET", MCP_URL)))
+    resp = asyncio.run(client.get(MCP_URL))  # through the client: the hook is in the path
     assert resp.status_code == 200
-    assert calls["count"] == 1  # ONE lookup per hop
+    assert calls["count"] == 1  # ONE lookup TOTAL (hook included) — catches a hook that does its own DNS
     wire = inner.requests[0]
     assert wire["url"].startswith(f"https://{PIN}/")  # the VALIDATED pin, not the rebind
     assert wire["host_header"] == MCP_HOST

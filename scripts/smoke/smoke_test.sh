@@ -2809,7 +2809,8 @@ for f in letta/services/tool_sandbox/landlock_sandbox.py letta/services/tool_san
          letta/services/provider_manager.py letta/services/agent_manager.py letta/services/tool_executor/builtin_tool_executor.py \
          letta/helpers/url_validation.py letta/services/tool_executor/files_tool_executor.py letta/server/rest_api/routers/v1/agent_files.py \
          letta/functions/function_sets/file_persistence.py letta/helpers/agent_files.py letta/services/tool_sandbox/base.py \
-         letta/services/tool_sandbox/net_ports.py letta/schemas/sandbox_config.py; do
+         letta/services/tool_sandbox/net_ports.py letta/schemas/sandbox_config.py \
+         letta/services/mcp/http_guard.py; do
   IN_CONTAINER=$(docker compose -f "${COMPOSE_FILE}" exec -T letta sha256sum "/app/$f" 2>/dev/null | cut -d' ' -f1)
   FROM_GIT=$(git show "HEAD:$f" 2>/dev/null | sha256sum | cut -d' ' -f1)
   if [ -n "${IN_CONTAINER}" ] && [ "${IN_CONTAINER}" = "${FROM_GIT}" ]; then
