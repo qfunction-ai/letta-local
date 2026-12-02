@@ -5,11 +5,11 @@ One accumulated source (agent._security_flags), three derived surfaces
 tests pin:
 - the validator's new (warning, label) return shape
 - accumulation on detection only
-- the BINDING SSE event shape (message_type discriminator, per Epsilon
+- the BINDING SSE event shape (message_type discriminator, per the teaching-app consumer
   Addendum A — a refactor must not silently flip to `type:`)
 - emission in BOTH adapter modes (yield before the token-streaming
-  branch point — Epsilon review finding 3)
-- SecurityFlagMessage excluded from LettaResponse builds (Delta review)
+  branch point — the teaching-app consumer's review finding 3)
+- SecurityFlagMessage excluded from LettaResponse builds (the orchestrator consumer's review)
 - the merge into RunUpdate metadata across finalization paths
 """
 from pathlib import Path

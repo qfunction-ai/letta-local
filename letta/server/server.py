@@ -420,6 +420,12 @@ class SyncServer(object):
 
                     logger.error(f"tool_exec_venv_name is set ({venv_name!r}). {TOOL_VENV_DISABLED_MESSAGE}")
 
+        # v0.16.42: one line on what tool execution will do on this kernel (report only). Logged
+        # at WARNING, once per start, so it shows at the default console level (WARNING).
+        from letta.services.tool_sandbox.sandbox_report import startup_report
+
+        logger.warning(startup_report())
+
         # B-2 (v0.16.39): report agents whose stored configs still point at
         # removed upstream endpoints. Report-only — never rewrites configs.
         await self._report_stored_upstream_endpoints_async()
@@ -563,9 +569,12 @@ class SyncServer(object):
 
     async def init_mcp_clients(self):
         # TODO: remove this
-        mcp_server_configs = self.get_mcp_servers()
+        mcp_server_configs = await self.get_mcp_servers()  # v0.16.42 R2S-8: get_mcp_servers is async
 
         for server_name, server_config in mcp_server_configs.items():
+            if server_config.type == MCPServerType.STDIO and tool_settings.mcp_disable_stdio:
+                logger.warning(f"Skipping stdio MCP server '{server_name}' from the config file: MCP_DISABLE_STDIO is set")
+                continue
             if server_config.type == MCPServerType.SSE:
                 self.mcp_clients[server_name] = AsyncFastMCPSSEClient(server_config)
             elif server_config.type == MCPServerType.STDIO:
@@ -1854,6 +1863,11 @@ class SyncServer(object):
         # TODO implement non-flatfile mechanism
         if not tool_settings.mcp_read_from_config:
             raise RuntimeError("MCP config file disabled. Enable it in settings.")
+        # v0.16.42 R2S-8: the stdio check applies to the config file too (the route checks first as well).
+        if server_config.type == MCPServerType.STDIO and tool_settings.mcp_disable_stdio:
+            raise LettaInvalidArgumentError(
+                "MCP stdio servers are disabled. Set MCP_DISABLE_STDIO=false to enable them.", argument_name="server_config"
+            )
 
         # If the config file doesn't exist, throw an error.
         mcp_config_path = os.path.join(constants.LETTA_DIR, constants.MCP_CONFIG_NAME)
@@ -1863,7 +1877,7 @@ class SyncServer(object):
 
         # If the file does exist, attempt to parse it get calling get_mcp_servers
         try:
-            current_mcp_servers = self.get_mcp_servers()
+            current_mcp_servers = await self.get_mcp_servers()  # v0.16.42 R2S-8: get_mcp_servers is async
         except Exception as e:
             # Raise an error telling the user to fix the config file
             logger.error(f"Failed to parse MCP config file at {mcp_config_path}: {e}")

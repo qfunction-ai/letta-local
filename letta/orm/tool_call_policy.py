@@ -3,7 +3,7 @@
 import uuid
 from typing import Optional
 
-from sqlalchemy import DateTime, ForeignKey, JSON, String, func
+from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from letta.orm.mixins import OrganizationMixin
@@ -40,14 +40,20 @@ class ToolCallPolicyModel(SqlalchemyBase, OrganizationMixin):
     """
 
     __tablename__ = "tool_call_policies"
+    # v0.16.42 P0-3: both match the migrations (1877043c8c52 adds the constraint;
+    # 69253882cec8 added the index), so `alembic check` reports no drift.
+    __table_args__ = (
+        UniqueConstraint("agent_id", name="uq_tool_call_policies_agent_id"),
+        Index("ix_tool_call_policies_organization_id", "organization_id"),
+    )
 
     id: Mapped[str] = mapped_column(
         String, primary_key=True, default=lambda: f"tcp-{uuid.uuid4()}",
         doc="Primary key.",
     )
     agent_id: Mapped[str] = mapped_column(
-        String, ForeignKey("agents.id", ondelete="CASCADE"), unique=True,
-        doc="The agent this policy belongs to.",
+        String, ForeignKey("agents.id", ondelete="CASCADE"),
+        doc="The agent this policy belongs to (one policy per agent: uq_tool_call_policies_agent_id).",
     )
     policy: Mapped[Optional[dict]] = mapped_column(
         JSON, nullable=True,

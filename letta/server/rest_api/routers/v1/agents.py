@@ -389,7 +389,7 @@ def import_agent_legacy(
     server: "SyncServer",
     actor: User,
     append_copy_suffix: bool = True,
-    override_existing_tools: bool = True,
+    override_existing_tools: bool = False,  # v0.16.42 S-12: an import never rewrites existing tools unless asked
     project_id: str | None = None,
     strip_messages: bool = False,
     env_vars: Optional[dict[str, Any]] = None,
@@ -427,7 +427,7 @@ async def _import_agent(
     # TODO: Support these fields for new agent file
     append_copy_suffix: bool = True,
     override_name: Optional[str] = None,
-    override_existing_tools: bool = True,
+    override_existing_tools: bool = False,  # v0.16.42 S-12: an import never rewrites existing tools unless asked
     project_id: str | None = None,
     strip_messages: bool = False,
     env_vars: Optional[dict[str, Any]] = None,
@@ -485,8 +485,12 @@ async def import_agent(
     x_override_embedding_model: str | None = Header(None, alias="x-override-embedding-model"),
     # New fields (all optional)
     override_existing_tools: bool = Form(
-        True,
-        description="If set to True, existing tools can get their source code overwritten by the uploaded tool definitions. Note that Letta core tools can never be updated externally.",
+        False,
+        description=(
+            "If set to True, existing tools can get their source code overwritten by the uploaded tool definitions. "
+            "Default False (v0.16.42 S-12): an imported file can't silently replace the code of a tool other agents use. "
+            "Note that Letta core tools can never be updated externally."
+        ),
     ),
     strip_messages: bool = Form(
         False,
@@ -2359,7 +2363,10 @@ async def send_message_async(
 
                 _md = {"error": error_str}
                 _bg_update = RunUpdate(metadata=_md)
-                _msf_bg(_bg_update, agent_loop)
+                # v0.16.42 P0-7 (F821): no agent loop exists in this callback (it lives inside
+                # _process_message_background, which merges its own flags); `agent_loop` here was an
+                # undefined name, so this failure path raised NameError and the run was never marked failed.
+                _msf_bg(_bg_update, None)
                 _md = _bg_update.metadata
                 await runs_manager.update_run_by_id_async(
                     run_id=run.id,

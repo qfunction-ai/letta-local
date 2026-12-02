@@ -38,6 +38,9 @@ class ArchiveUpdateRequest(BaseModel):
 
     name: Optional[str] = None
     description: Optional[str] = None
+    embedding: Optional[str] = Field(
+        None, description="Embedding model handle to repair the stored config with; same model and dimension only."
+    )
 
 
 class PassageCreateRequest(BaseModel):
@@ -78,6 +81,9 @@ async def create_archive(
                 actor=actor,
             )
         # Otherwise, embedding_config remains None (text search only)
+    else:
+        # v0.16.42 K-4: a supplied embedding config is rebuilt from its handle (server endpoint only).
+        embedding_config = await server.provider_manager.validate_embedding_config_routing(embedding_config, actor)
 
     return await server.archive_manager.create_archive_async(
         name=archive.name,
@@ -150,10 +156,18 @@ async def modify_archive(
     Update an existing archive's name and/or description.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    embedding_config = None
+    if archive.embedding is not None:
+        # v0.16.42 K-5: repair route; same model and dimension only.
+        existing = await server.archive_manager.get_archive_by_id_async(archive_id=archive_id, actor=actor)
+        embedding_config = await server.provider_manager.embedding_config_for_update(
+            existing.embedding_config, None, archive.embedding, actor
+        )
     return await server.archive_manager.update_archive_async(
         archive_id=archive_id,
         name=archive.name,
         description=archive.description,
+        embedding_config=embedding_config,
         actor=actor,
     )
 

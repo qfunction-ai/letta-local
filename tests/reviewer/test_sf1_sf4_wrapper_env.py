@@ -98,7 +98,9 @@ def test_sf4_bind_only_tool_refused_below_abi4(monkeypatch, capsys, abi):
 
 @pytest.mark.parametrize("abi", [1, 3])
 def test_sf4_plain_tool_still_runs_below_abi4(monkeypatch, capsys, abi):
-    code, calls, _ = _drive(monkeypatch, capsys, PLAIN_TOOL, abi=abi)
+    # v0.16.42 R2A-3: below ABI 3 a tool runs only with the operator's opt-in.
+    cfg = dict(PLAIN_TOOL, allow_landlock_abi_below_3="true") if abi < 3 else PLAIN_TOOL
+    code, calls, _ = _drive(monkeypatch, capsys, cfg, abi=abi)
     assert code is None and calls["restrict"] == 1
     assert calls["execvp"] is not None
 

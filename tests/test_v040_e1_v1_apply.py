@@ -3,7 +3,7 @@
 The original defect: the confirmation loop covered only the LAST row per
 table (loop-leftover variables), compared decrypted plaintext against the
 stored CIPHERTEXT for unmarked-encrypted rows (failing on always-had-a-key
-installs — Delta's state), and ran after the commit. This test builds that
+installs — the orchestrator consumer's state), and ran after the commit. This test builds that
 exact state: three rows in one table — plaintext, unmarked-encrypted,
 plaintext — and applies.
 

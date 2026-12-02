@@ -125,7 +125,7 @@ class TestReset:
 
 class TestSourceGuards:
     def test_detection_inside_simple_class(self):
-        """WRONG-TWIN GUARD (Epsilon review finding 1): the detection code
+        """WRONG-TWIN GUARD (the teaching-app consumer's review finding 1): the detection code
         must live in class SimpleOpenAIStreamingInterface — the file has
         three copy-paste process loops; landing in a sibling passes
         synthetic tests while production stays unprotected."""

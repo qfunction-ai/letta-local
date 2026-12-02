@@ -124,7 +124,7 @@ _PIP_ARCHIVE_SUFFIXES = (
 _PIP_SPACE_RE = re.compile(r"\s*([<>=!~,\[\]])\s*")
 
 
-# RR-4 (Ryan, 2026-11-29 22:21 PT): tool virtual environments are refused in
+# RR-4 (the maintainer, 2026-11-29 22:21 PT): tool virtual environments are refused in
 # v0.16.41. A tool venv installs pip packages as the server user (root in the
 # single-container image), and the venv's own python then runs that code
 # (e.g. a wheel's .pth file) outside the sandbox — on every tool call. Fail

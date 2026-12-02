@@ -600,7 +600,7 @@ class OpenAIStreamingInterface:
 # v0.16.35: degenerate-generation watchdog constants.
 # Signature: consecutive identical reasoning deltas >= _WATCHDOG_RUN_LIMIT
 # (incident-2 class: token-level repetition collapse, thousands deep).
-# Cost asymmetry (the safety argument — Delta review): a FALSE POSITIVE costs
+# Cost asymmetry (the safety argument — the orchestrator consumer's review): a FALSE POSITIVE costs
 # a gracefully-truncated turn (partial reasoning, normal end); a MISS costs a
 # wedged run only the Stop button ends. The design absorbs its own
 # false-positive class. Named false-positive class: punctuation-run dividers
@@ -1071,7 +1071,7 @@ class SimpleOpenAIStreamingInterface:
                     # v0.16.35: degenerate-generation watchdog. Counts CONSECUTIVE
                     # IDENTICAL deltas (equivalent to consecutive identical tokens
                     # for the single-token repetition class — see module constant
-                    # notes). Delta-granularity contract pinned by test.
+                    # notes). delta-granularity contract pinned by test.
                     if self._watchdog_on:
                         _tok = reasoning_content.strip() or reasoning_content
                         if _tok == self._watchdog_run_token:

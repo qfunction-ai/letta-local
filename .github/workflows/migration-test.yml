@@ -1,14 +1,18 @@
 name: Alembic Migration Tester
 on:
+  # P0-3: no path filter. As a required check it must run on every PR, and a migration can
+  # break without a .py change (alembic.ini, a dependency bump in uv.lock).
   pull_request:
-    paths:
-      - '**.py'
+  push:
+    branches: [ main, 'letta/**' ]
   workflow_dispatch:
 permissions:
   contents: read
 
 jobs:
   test:
+    # The check name the main-gate ruleset requires; unique across workflows, so no other job can satisfy it.
+    name: alembic-migration-test
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -27,12 +31,12 @@ jobs:
           --health-retries 5
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4 (C7: pinned 2026-12-01)
       - run: psql -h localhost -U postgres -d postgres -c 'CREATE EXTENSION vector'
 
       - name: Set up python 3.11
         id: setup-python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5 (C7: pinned 2026-12-01)
         with:
           python-version: 3.11
 
@@ -41,7 +45,7 @@ jobs:
 
       - name: Install Dependencies
         run: |
-          uv sync --all-extras
+          uv sync --locked --all-extras
 
       - name: Test alembic migration
         env:
@@ -53,3 +57,9 @@ jobs:
         run: |
           uv run alembic upgrade head
           uv run alembic check
+
+      - name: Migration data tests (the SQL on seeded rows)
+        env:
+          LETTA_TEST_PG_URI: postgresql://postgres@localhost:5432/postgres  # the service trusts local connections
+        run: |
+          uv run pytest tests/reviewer/test_k9_migration_data.py -q --no-header -p no:cacheprovider -rfEs

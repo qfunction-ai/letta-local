@@ -6,13 +6,12 @@ from openai.types.chat.chat_completion import ChatCompletion
 from openai.types.chat.chat_completion_chunk import ChatCompletionChunk
 
 from letta.helpers.json_helpers import sanitize_unicode_surrogates
+from letta.llm_api.key_binding import resolve_api_key
 from letta.llm_api.openai_client import OpenAIClient
 from letta.otel.tracing import trace_method
-from letta.schemas.enums import AgentType
+from letta.schemas.enums import AgentType, ProviderCategory
 from letta.schemas.llm_config import LLMConfig
 from letta.schemas.message import Message as PydanticMessage
-from letta.settings import model_settings
-from letta.llm_api.r2s1_endpoint_guard import validate_provider_endpoint
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +29,8 @@ def _build_base_url(model_endpoint: str) -> str:
 
 class BasetenClient(OpenAIClient):
     """Baseten client — serves models via OpenAI-compatible Engine-Builder API."""
+
+    KEY_PROVIDER = "baseten"  # v0.16.42 K-1: inherited OpenAIClient paths bind this provider's key
 
     def requires_auto_tool_choice(self, llm_config: LLMConfig) -> bool:
         return False
@@ -103,16 +104,20 @@ class BasetenClient(OpenAIClient):
 
         return data
 
-    def _build_client_kwargs(self, llm_config: LLMConfig) -> dict:
-        """Build OpenAI client kwargs for Baseten.
+    def _bound_client_kwargs(self, llm_config: LLMConfig, byok_key: Optional[str]) -> dict:
+        """Build OpenAI client kwargs for Baseten (v0.16.42 K-1b.2: the key is bound by resolve_api_key).
 
-        Custom deployments use Api-Key header auth.
-        Serverless uses standard Bearer token auth.
+        Custom deployments use Api-Key header auth; their URL is built from the model ID and must be
+        a Baseten-owned host. Serverless uses standard Bearer token auth at the configured base.
         """
-        validate_provider_endpoint(llm_config, "baseten")
-        api_key = model_settings.baseten_api_key
-        base_url = _build_base_url(llm_config.model_endpoint)
-        is_serverless = llm_config.model_endpoint.startswith("https://")
+        base_url = _build_base_url(llm_config.model_endpoint or "")
+        api_key = resolve_api_key(
+            "baseten",
+            base_url,
+            byok=llm_config.provider_category == ProviderCategory.byok,
+            byok_key=byok_key,
+        )
+        is_serverless = (llm_config.model_endpoint or "").startswith("https://")
 
         if is_serverless:
             return {"api_key": api_key, "base_url": base_url}
@@ -153,22 +158,21 @@ class BasetenClient(OpenAIClient):
 
     @trace_method
     def request(self, request_data: dict, llm_config: LLMConfig) -> dict:
-        validate_provider_endpoint(llm_config, "baseten_client")
-        client = OpenAI(**self._build_client_kwargs(llm_config))
+        client = OpenAI(**self._prepare_client_kwargs(llm_config))
         response: ChatCompletion = client.chat.completions.create(**request_data)
         return response.model_dump()
 
     @trace_method
     async def request_async(self, request_data: dict, llm_config: LLMConfig) -> dict:
         request_data = sanitize_unicode_surrogates(request_data)
-        client = AsyncOpenAI(**self._build_client_kwargs(llm_config))
+        client = AsyncOpenAI(**await self._prepare_client_kwargs_async(llm_config))
         response: ChatCompletion = await client.chat.completions.create(**request_data)
         return response.model_dump()
 
     @trace_method
     async def stream_async(self, request_data: dict, llm_config: LLMConfig) -> AsyncStream[ChatCompletionChunk]:
         request_data = sanitize_unicode_surrogates(request_data)
-        client = AsyncOpenAI(**self._build_client_kwargs(llm_config))
+        client = AsyncOpenAI(**await self._prepare_client_kwargs_async(llm_config))
         response_stream: AsyncStream[ChatCompletionChunk] = await client.chat.completions.create(
             **request_data, stream=True, stream_options={"include_usage": True}
         )

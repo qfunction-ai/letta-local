@@ -12,8 +12,6 @@ from letta.schemas.enums import AgentType
 from letta.schemas.llm_config import LLMConfig
 from letta.schemas.message import Message as PydanticMessage
 from letta.schemas.openai.chat_completion_response import ChatCompletionResponse
-from letta.settings import model_settings
-from letta.llm_api.r2s1_endpoint_guard import validate_provider_endpoint
 
 
 def is_zai_reasoning_model(model_name: str) -> bool:
@@ -29,6 +27,8 @@ def is_zai_reasoning_model(model_name: str) -> bool:
 class ZAIClient(OpenAIClient):
     """Z.ai (ZhipuAI) client - uses OpenAI-compatible API."""
 
+    KEY_PROVIDER = "zai"  # v0.16.42 K-1: inherited OpenAIClient paths bind this provider's key
+
     def requires_auto_tool_choice(self, llm_config: LLMConfig) -> bool:
         return False
 
@@ -38,20 +38,6 @@ class ZAIClient(OpenAIClient):
     def is_reasoning_model(self, llm_config: LLMConfig) -> bool:
         """Returns True if the model is a ZAI reasoning model (GLM-4.5+)."""
         return is_zai_reasoning_model(llm_config.model)
-
-    def _get_api_key(self, llm_config: LLMConfig) -> str | None:
-        """Resolve API key, preferring BYOK overrides when available."""
-        api_key, _, _ = self.get_byok_overrides(llm_config)
-        if not api_key:
-            api_key = model_settings.zai_api_key
-        return api_key
-
-    async def _get_api_key_async(self, llm_config: LLMConfig) -> str | None:
-        """Resolve API key asynchronously, preferring BYOK overrides when available."""
-        api_key, _, _ = await self.get_byok_overrides_async(llm_config)
-        if not api_key:
-            api_key = model_settings.zai_api_key
-        return api_key
 
     @trace_method
     def build_request_data(
@@ -144,10 +130,7 @@ class ZAIClient(OpenAIClient):
         """
         Performs underlying synchronous request to Z.ai API and returns raw response dict.
         """
-        api_key = self._get_api_key(llm_config)
-        validate_provider_endpoint(llm_config, "zai_client")
-        validate_provider_endpoint(llm_config, "zai")
-        client = OpenAI(api_key=api_key, base_url=llm_config.model_endpoint)
+        client = OpenAI(**self._prepare_client_kwargs(llm_config))
 
         response: ChatCompletion = client.chat.completions.create(**request_data)
         return response.model_dump()
@@ -159,9 +142,7 @@ class ZAIClient(OpenAIClient):
         """
         request_data = sanitize_unicode_surrogates(request_data)
 
-        api_key = await self._get_api_key_async(llm_config)
-        validate_provider_endpoint(llm_config, "zai")
-        client = AsyncOpenAI(api_key=api_key, base_url=llm_config.model_endpoint)
+        client = AsyncOpenAI(**await self._prepare_client_kwargs_async(llm_config))
 
         response: ChatCompletion = await client.chat.completions.create(**request_data)
         return response.model_dump()
@@ -173,9 +154,7 @@ class ZAIClient(OpenAIClient):
         """
         request_data = sanitize_unicode_surrogates(request_data)
 
-        api_key = await self._get_api_key_async(llm_config)
-        validate_provider_endpoint(llm_config, "zai")
-        client = AsyncOpenAI(api_key=api_key, base_url=llm_config.model_endpoint)
+        client = AsyncOpenAI(**await self._prepare_client_kwargs_async(llm_config))
         response_stream: AsyncStream[ChatCompletionChunk] = await client.chat.completions.create(
             **request_data, stream=True, stream_options={"include_usage": True}
         )
@@ -184,12 +163,9 @@ class ZAIClient(OpenAIClient):
     @trace_method
     async def request_embeddings(self, inputs: List[str], embedding_config: EmbeddingConfig) -> List[List[float]]:
         """Request embeddings given texts and embedding config"""
-        api_key = model_settings.zai_api_key
-        validate_provider_endpoint(llm_config, "zai")
-        client = AsyncOpenAI(api_key=api_key, base_url=embedding_config.embedding_endpoint)
-        response = await client.embeddings.create(model=embedding_config.embedding_model, input=inputs)
-
-        return [r.embedding for r in response.data]
+        # v0.16.42 K-7: this path referenced an undefined name and never worked (Z.ai embeddings were never wired up).
+        # Refuse plainly instead of building a client.
+        raise NotImplementedError("Z.ai embeddings are not supported.")
 
     @trace_method
     async def convert_response_to_chat_completion(

@@ -374,6 +374,7 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                     + ([venv_path] if use_venv else [])
                 ),
                 "allow_tcp_connect": landlock_config.allow_tcp_connect,
+                "allowed_tcp_connect_ports": landlock_config.allowed_tcp_connect_ports,
                 "allow_tcp_bind": landlock_config.allow_tcp_bind,
                 "blocked_syscalls": landlock_config.blocked_syscalls,
                 "block_fork": landlock_config.block_fork,
@@ -581,10 +582,13 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
             # RR-1: accept the same values as the LOCAL executor and /health
             # ("1", "true", "yes"); the wrapper sees only "true" or "".
             _opt_in = os.environ.get("LETTA_ALLOW_UNSANDBOXED", "").strip().lower() in ("1", "true", "yes")
+            # v0.16.42 R2A-3: the Landlock ABI 1-2 opt-in, from the server environment too.
+            _weak_abi = os.environ.get("LETTA_ALLOW_LANDLOCK_ABI_BELOW_3", "").strip().lower() in ("1", "true", "yes")
             wrapper_config = dict(
                 wrapper_config,
                 env_from_stdin=True,
                 allow_unsandboxed="true" if _opt_in else "",
+                allow_landlock_abi_below_3="true" if _weak_abi else "",
             )
             wrapper_env = {
                 "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),

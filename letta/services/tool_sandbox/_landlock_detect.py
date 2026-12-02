@@ -65,10 +65,11 @@ def detect_sandbox_health() -> dict:
 
         net_enforced = None
         if abi >= 4:
-            # Mirror the wrapper's probe: can the kernel accept NET rules?
+            # Mirror the wrapper's probe: can the kernel accept NET rules? Port 443, as the wrapper's
+            # _probe_net_rules (I30-1: port 0 is a literal port in Landlock, not a wildcard).
             test_fd = landlock_create_ruleset(0, NET_BIND_TCP | NET_CONNECT_TCP, 0)
             try:
-                landlock_add_net_rule(test_fd, NET_CONNECT_TCP)
+                landlock_add_net_rule(test_fd, NET_CONNECT_TCP, port=443)
                 net_enforced = True
             except OSError:
                 net_enforced = False

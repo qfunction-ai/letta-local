@@ -1004,3 +1004,6 @@ tests/test_tool_sandbox/restaurant_management_system/venv
 
 ## custom scripts
 test
+
+# v0.16.42 (P0-8, I52-5): a local Letta data dir (keys, passwords, the database) must never be committed
+.letta/

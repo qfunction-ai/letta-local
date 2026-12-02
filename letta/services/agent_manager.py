@@ -373,6 +373,11 @@ class AgentManager:
                 f"Unknown model handle '{agent_create.llm_config.handle}' (R2S-1: "
                 "the server cannot rebuild a trusted endpoint for it)."
             ) from None
+        # v0.16.42 K-4: the embedding config is rebuilt from its handle too.
+        if agent_create.embedding_config is not None:
+            agent_create.embedding_config = await ProviderManager().validate_embedding_config_routing(
+                agent_create.embedding_config, actor
+            )
 
         # Minimum context window validation — Letta's system prompt requires
         # at least 4K tokens to function. Models below this threshold will
@@ -863,6 +868,14 @@ class AgentManager:
                         f"Unknown model handle '{agent_update.llm_config.handle}' (R2S-1)."
                     ) from None
 
+            # v0.16.42 K-4: the embedding config is rebuilt from its handle too.
+            if agent_update.embedding_config is not None:
+                from letta.services.provider_manager import ProviderManager as _PM
+
+                agent_update.embedding_config = await _PM().validate_embedding_config_routing(
+                    agent_update.embedding_config, actor
+                )
+
             # Set new default compaction model if needed
             # But respect explicit compaction model updates
             explicit_compaction_model_update = (
@@ -1022,7 +1035,7 @@ class AgentManager:
                 # modes must both re-encrypt:
                 #   - fallback reads (legacy plaintext stored without a key): the stored
                 #     value equals the incoming value, but the ROW is still plaintext —
-                #     re-encrypting is the entire point of re-sending it (Delta's D-3);
+                #     re-encrypting is the entire point of re-sending it (the orchestrator consumer's D-3);
                 #   - ambiguous reads (high-entropy plaintext that passes the base64
                 #     heuristic): get_plaintext_async RAISES on these — the update would
                 #     500 before reaching the reuse logic. Catch, treat as changed,

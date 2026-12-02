@@ -6,7 +6,8 @@ Covers:
   creds; new creds in the same request are kept;
 - the bulk-path hijack guard (I37-2/I38-5) — non-custom override refused,
   server_id mismatch refused, names-based query (limit bypass closed);
-- the client endpoint guard (I38-1) — bypass shapes raise;
+- (the client endpoint guard (I38-1) was replaced by letta.llm_api.key_binding in v0.16.42 K-1b;
+  its bypass shapes are covered by tests/reviewer/test_k1_key_binding.py and test_k1b*.py);
 - the routing helper (I38-4) — caps context_window/max_tokens;
 - the R2S-1 import strip (I36-1/I36-2) — attacker endpoint stripped,
   no-handle refuses, embedding_config=None imports fine (I37-3);
@@ -72,25 +73,6 @@ class TestR2S2CredentialClear:
         import logging
         r2s2_clear_credentials_on_identity_change(srv, update, logging.getLogger("t"), "mcp-1")
         assert srv.token_enc is None, "server_type change must also clear"
-
-
-class TestI381Guard:
-    def _guard(self, endpoint, hint):
-        from letta.llm_api.r2s1_endpoint_guard import validate_provider_endpoint
-
-        class C:
-            model_endpoint = endpoint
-            embedding_endpoint = endpoint
-
-        validate_provider_endpoint(C(), hint)
-
-    def test_sibling_domain_raises(self):
-        with pytest.raises(ValueError):
-            self._guard("https://api.deepseek.com.attacker.example/v1", "deepseek")
-
-    def test_userinfo_trick_raises(self):
-        with pytest.raises(ValueError):
-            self._guard("https://api.groq.com/openai@attacker.example/v1", "groq")
 
 
 class TestI385BulkGuard:

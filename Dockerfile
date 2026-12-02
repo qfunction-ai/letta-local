@@ -27,7 +27,7 @@ RUN python3 -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
 # Now install uv and uvx in the virtual environment
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
+COPY --from=ghcr.io/astral-sh/uv:0.9.18@sha256:5713fa8217f92b80223bc83aac7db36ec80a84437dbc0d04bbc659cae030d8c9 /uv /uvx /usr/local/bin/
 
 
 # Copy dependency files first (cached unless pyproject.toml or uv.lock change)
@@ -37,7 +37,7 @@ COPY pyproject.toml uv.lock README.md ./
 # v0.16.40 C-2 step 1: explicit extras, not --all-extras. The dev extra is
 # GONE (test tooling in a production image; 43 advisory IDs of noise — pytest,
 # virtualenv, tornado, filelock). Remaining extras pending the consumer matrix
-# (plans/V016_40_DELTA_EXTRAS_REQUEST.md): postgres+sqlite+server+external-tools
+# (plans/V016_40_CONSUMER_EXTRAS_REQUEST.md): postgres+sqlite+server+external-tools
 # are load-bearing for the rig; desktop/experimental/modal/profiling/bedrock/
 # pinecone/redis/cloud-tool-sandbox await KEEP/DROP answers.
 RUN uv sync --frozen --no-dev --python 3.11 \
@@ -50,7 +50,7 @@ COPY . .
 # `uv sync` above ran before the source existed, so the project install it
 # recorded is metadata-only (dist-info, no modules) — the `letta` console
 # script then fails with ModuleNotFoundError unless PYTHONPATH=/app is set
-# externally (which is how Epsilon's compose happened to boot it). Installing
+# externally (which is how the teaching-app consumer's compose happened to boot it). Installing
 # from the now-present source makes the image self-contained. --no-deps:
 # dependencies are already synced and cached.
 RUN uv pip install --python /app/.venv/bin/python --no-deps .

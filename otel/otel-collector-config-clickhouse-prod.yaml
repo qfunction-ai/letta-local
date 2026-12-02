@@ -7,7 +7,7 @@ receivers:
         endpoint: 127.0.0.1:4318
   filelog:
     include:
-      - /root/.letta/logs/Letta.log
+      - ${env:LETTA_LOG_DIR}/Letta.log
     multiline:
       line_start_pattern: '^[\{\[]|^[0-9]{4}-[0-9]{2}-[0-9]{2}'
     operators:

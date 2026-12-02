@@ -166,6 +166,11 @@ async def create_folder(
             embedding_chunk_size=folder_create.embedding_chunk_size or constants.DEFAULT_EMBEDDING_CHUNK_SIZE,
             actor=actor,
         )
+    else:
+        # v0.16.42 K-4: a supplied embedding config is rebuilt from its handle (server endpoint only).
+        folder_create.embedding_config = await server.provider_manager.validate_embedding_config_routing(
+            folder_create.embedding_config, actor
+        )
     folder = Source(
         name=folder_create.name,
         embedding_config=folder_create.embedding_config,
@@ -188,7 +193,13 @@ async def modify_folder(
     """
     # TODO: allow updating the handle/embedding config
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
-    await server.source_manager.get_source_by_id(source_id=folder_id, actor=actor)
+    existing = await server.source_manager.get_source_by_id(source_id=folder_id, actor=actor)
+    # v0.16.42 K-4/K-5: an embedding config or handle is rebuilt from the server's config; the stored
+    # passages fix the model and dimension (repair only).
+    rebuilt = await server.provider_manager.embedding_config_for_update(
+        existing.embedding_config, folder.embedding_config, folder.embedding, actor
+    )
+    folder = folder.model_copy(update={"embedding_config": rebuilt, "embedding": None})
     return await server.source_manager.update_source(source_id=folder_id, source_update=folder, actor=actor)
 
 

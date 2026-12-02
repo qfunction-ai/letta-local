@@ -1,7 +1,7 @@
 # v0.16.37 Release Check — Response Plan
 
-Review: `LettaLocalv01637ReleaseCheck-4047471.docx` (Ryan, 2026-11-20, review of tag v0.16.37 / 4047471)
-Reviewer pass: `V016_37_RELEASE_CHECK_RESPONSE_REVIEW.md` (Claude for Ryan, 2026-11-22) — **approved with changes**. All four load-bearing claims verified in code, zero refutations (V2 binding block at v2:538-547; `app.py:175` env password; `base.py:617` `os.environ.copy()` for local sandboxes; `app.py:813` password printed to stdout).
+Review: `LettaLocalv01637ReleaseCheck-4047471.docx` (the maintainer, 2026-11-20, review of tag v0.16.37 / 4047471)
+Reviewer pass: `V016_37_RELEASE_CHECK_RESPONSE_REVIEW.md` (Claude for the maintainer, 2026-11-22) — **approved with changes**. All four load-bearing claims verified in code, zero refutations (V2 binding block at v2:538-547; `app.py:175` env password; `base.py:617` `os.environ.copy()` for local sandboxes; `app.py:813` password printed to stdout).
 Status: REV 2 — F1/F3/F4/F5 revised per review and landing as one commit; F2 revised (see below), lands separately after characterization tests. The v0.16.38 plan (L-3 + L-1 together) is the next document.
 
 ## Verification of findings
@@ -78,7 +78,7 @@ Then two behavioral tests (`tests/test_approval_binding_behavioral.py`):
 
 Add a "Known security holes" section to `README.md` containing:
 
-1. The L-3 disclosure: demonstrated live by the release rig (check 20), sandboxed tool code can reach the server's REST API over localhost unauthenticated and rewrite its own sandbox/policy config. Affects every deployment including Delta's.
+1. The L-3 disclosure: demonstrated live by the release rig (check 20), sandboxed tool code can reach the server's REST API over localhost unauthenticated and rewrite its own sandbox/policy config. Affects every deployment including the orchestrator consumer's.
 2. The commitment: minimal L-3 lands in v0.16.38, due **2026-12-04** (14 days from the v0.16.37 tag), as its first item. Breaking change: consumers need password headers.
 3. The deferred-hole list: L-1 (environment inheritance), L-2 (/data/config read), L-7 (encryption key), L-8 (live network-rule check), L-9 (seccomp) — one list, fixed before v0.16.38 scoping starts.
 4. One canary line (Low 2): while L-3 is open, anyone who can reach the API can create agents whose canary value they chose; harmless to existing agents, closes with L-3.
@@ -93,7 +93,7 @@ Open question: reviewer may prefer this at server startup (`main.py`) for visibi
 
 ### F5 (V-1 deadline ownership) — schedule + consumer notice
 
-The deadline gets an owner: me, via a scheduled reminder ahead of 2026-12-04. Consumer notification (Epsilon, Delta, Nabla — the password-header breaking change) happens at v0.16.38 kickoff, before implementation starts, not at pin bump.
+The deadline gets an owner: me, via a scheduled reminder ahead of 2026-12-04. Consumer notification (the teaching-app consumer, the orchestrator consumer, the supervisor consumer — the password-header breaking change) happens at v0.16.38 kickoff, before implementation starts, not at pin bump.
 
 ## Release vehicle
 
@@ -113,7 +113,7 @@ Recommendation: land as one commit after reviewer approval, no new tag. If the r
 ## Reviewer answers incorporated (REV 2)
 
 - **Q1 (F2)**: extraction accepted, WITH per-agent coverage and production-path tests. Revision: the V2 and V3 binding blocks are NOT copies — V2 is single-call legacy HITL (mismatch → `approval_response = None`), V3 is multi-call ID-set matching. Forcing one shared helper would change V2's semantics, so: extract each agent's block, test each behaviorally, and add one production-path test per agent (drive `_step` for V3, `_handle_ai_response` for V2 through the existing harness). Characterization tests must run green on 4047471 BEFORE the extraction and green after — that is the proof the refactor changed nothing. (b) gains a run-scoping probe: an approval whose tool_call_id matches but which arrives for a different run/agent — if the code doesn't scope approvals by run, that gets recorded as a finding, not tested to pass.
-- **Q2 (F3)**: README section. Incorporated, plus posture note in the first screen and affected-versions line (all releases <= 0.16.37). One deviation: consumer pin levels (Epsilon 0.16.36, Nabla 0.16.31, Delta TBD) stay in the consumer notices, not the public README — the README names versions and impact, not internal deployment details.
+- **Q2 (F3)**: README section. Incorporated, plus posture note in the first screen and affected-versions line (all releases <= 0.16.37). One deviation: consumer pin levels (the teaching-app consumer 0.16.36, the supervisor consumer 0.16.31, the orchestrator consumer TBD) stay in the consumer notices, not the public README — the README names versions and impact, not internal deployment details.
 - **Q3 (F4)**: spawn path. Incorporated; logs once per DISTINCT interpreter path (venv interpreters log on first appearance), and logs ERROR when the server's own interpreter is < 3.11.
 - **Q4 (F1)**: hard-fail. Incorporated: POST_38 + KNOWN-OPEN = REGRESSION, `bad`.
 - **Q5 (release vehicle)**: F1/F3/F4/F5 land now as one commit; F2 lands separately once its characterization tests exist. Neither waits for v0.16.38.
@@ -122,8 +122,8 @@ F1 incorporates all four reviewer changes: gate on the checkout's target version
 
 ## Branch protection — partial pushback
 
-"Protect main so changes land by PR with CI required" would deadlock this fork. Verified CI reality (2026-08-20): the fork's PR-triggered workflows require `self-hosted` runners that exist at letta-ai, not qfunction-ai — every PR workflow run in the fork's history queued 24h and was cancelled; zero completions ever. Only tag-triggered workflows (Test Package Installation, Publish container image) run and pass. Required-checks protection means no PR can ever merge. Proposal: force-push protection + PRs without required checks (review discipline stays human), and the CI-required part goes to Ryan with the runner problem attached — it is an infrastructure decision, not a settings toggle.
+"Protect main so changes land by PR with CI required" would deadlock this fork. Verified CI reality (2026-08-20): the fork's PR-triggered workflows require `self-hosted` runners that exist at letta-ai, not qfunction-ai — every PR workflow run in the fork's history queued 24h and was cancelled; zero completions ever. Only tag-triggered workflows (Test Package Installation, Publish container image) run and pass. Required-checks protection means no PR can ever merge. Proposal: force-push protection + PRs without required checks (review discipline stays human), and the CI-required part goes to the maintainer with the runner problem attached — it is an infrastructure decision, not a settings toggle.
 
 ## Section 2 (L-3 cannot close without L-1) — accepted, verified
 
-All four code claims verified. Password auth alone is bypassable by any tool that reads `LETTA_SERVER_PASSWORD` from its inherited environment (`base.py:617`). v0.16.38 scope therefore includes: L-1 allowlist (never a denylist — denylists fail open on the next secret someone adds), the `/proc/<pid>/environ` readability check, the password-print removal (`app.py:813`), and check 20 extended to the real attack (tool reads its environment, finds any credential, retries the PATCH — passes only if that fails). Optional later: sandbox TCP deny to the server's own port (L-8 territory, second layer). The v0.16.38 plan is the next document; schedule holds 2026-12-04, Nabla uses option (b).
+All four code claims verified. Password auth alone is bypassable by any tool that reads `LETTA_SERVER_PASSWORD` from its inherited environment (`base.py:617`). v0.16.38 scope therefore includes: L-1 allowlist (never a denylist — denylists fail open on the next secret someone adds), the `/proc/<pid>/environ` readability check, the password-print removal (`app.py:813`), and check 20 extended to the real attack (tool reads its environment, finds any credential, retries the PATCH — passes only if that fails). Optional later: sandbox TCP deny to the server's own port (L-8 territory, second layer). The v0.16.38 plan is the next document; schedule holds 2026-12-04, the supervisor consumer uses option (b).

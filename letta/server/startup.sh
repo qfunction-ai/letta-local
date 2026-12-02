@@ -130,15 +130,19 @@ else
     REDIS_PASSWORD="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
     REDIS_CONF="${LETTA_DIR:-/data/letta}/redis.conf"
     mkdir -p "$(dirname "$REDIS_CONF")"
-    cat > "$REDIS_CONF" <<REDISCONF
+    # v0.16.42 (P0-8 P4): created 0600 from the start (umask), not chmod'ed after the write.
+    ( umask 077; cat > "$REDIS_CONF" <<REDISCONF
 bind 127.0.0.1
 requirepass ${REDIS_PASSWORD}
 REDISCONF
+    )
     chmod 600 "$REDIS_CONF"
     redis-server "$REDIS_CONF" --daemonize yes
 
-    # Wait for Redis to be ready (authenticated ping)
-    until redis-cli -a "$REDIS_PASSWORD" ping 2>/dev/null | grep -q PONG; do
+    # Wait for Redis to be ready (authenticated ping). v0.16.42: the
+    # password goes in REDISCLI_AUTH, not argv (-a would put it in
+    # /proc/<pid>/cmdline, which every uid can read).
+    until REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping 2>/dev/null | grep -q PONG; do
         echo "Waiting for Redis to be ready..."
         sleep 1
     done
@@ -181,7 +185,7 @@ else
         else
             POSTGRES_PASSWORD="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
             mkdir -p "${LETTA_DIR:-/data/letta}"
-            printf '%s' "$POSTGRES_PASSWORD" > "${LETTA_DIR:-/data/letta}/pg_password"
+            ( umask 077; printf '%s' "$POSTGRES_PASSWORD" > "${LETTA_DIR:-/data/letta}/pg_password" )  # P0-8 P4
             chmod 600 "${LETTA_DIR:-/data/letta}/pg_password"
         fi
         export POSTGRES_PASSWORD
@@ -306,7 +310,7 @@ PSQLALTER
                 # paired with an old db volume needs it for later boots).
                 if [ ! -f "${LETTA_DIR:-/data/letta}/pg_password" ]; then
                     mkdir -p "${LETTA_DIR:-/data/letta}"
-                    printf '%s' "$POSTGRES_PASSWORD" > "${LETTA_DIR:-/data/letta}/pg_password"
+                    ( umask 077; printf '%s' "$POSTGRES_PASSWORD" > "${LETTA_DIR:-/data/letta}/pg_password" )  # P0-8 P4
                     chmod 600 "${LETTA_DIR:-/data/letta}/pg_password"
                 fi
             else
@@ -373,6 +377,14 @@ CMD="letta server --host $HOST --port $PORT"
 if [ "${SECURE:-false}" = "true" ]; then
     CMD="$CMD --secure"
 fi
+
+# v0.16.42 (Phase 4): the collector's configs read LETTA_LOG_DIR. They named
+# /root/.letta/logs, which v0.16.41 stopped using (LETTA_DIR is /data/letta),
+# so the file exporter's directory did not exist and the filelog receiver
+# tailed a file the server no longer writes. The app logs to
+# ${LETTA_DIR:-~/.letta}/logs (letta/log.py); the collector now uses the same.
+export LETTA_LOG_DIR="${LETTA_DIR:-${HOME:-/root}/.letta}/logs"
+mkdir -p "${LETTA_LOG_DIR}" 2>/dev/null || true
 
 # Start OpenTelemetry Collector in the background
 if [ -n "$CLICKHOUSE_ENDPOINT" ] && [ -n "$CLICKHOUSE_PASSWORD" ]; then

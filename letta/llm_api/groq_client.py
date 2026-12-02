@@ -1,4 +1,3 @@
-import os
 from typing import List, Optional
 
 from openai import AsyncOpenAI, AsyncStream, OpenAI
@@ -12,11 +11,11 @@ from letta.schemas.embedding_config import EmbeddingConfig
 from letta.schemas.enums import AgentType
 from letta.schemas.llm_config import LLMConfig
 from letta.schemas.message import Message as PydanticMessage
-from letta.settings import model_settings
-from letta.llm_api.r2s1_endpoint_guard import validate_provider_endpoint
 
 
 class GroqClient(OpenAIClient):
+    KEY_PROVIDER = "groq"  # v0.16.42 K-1: inherited OpenAIClient paths bind this provider's key
+
     def requires_auto_tool_choice(self, llm_config: LLMConfig) -> bool:
         return False
 
@@ -75,10 +74,7 @@ class GroqClient(OpenAIClient):
         """
         Performs underlying synchronous request to Groq API and returns raw response dict.
         """
-        api_key = model_settings.groq_api_key or os.environ.get("GROQ_API_KEY")
-        validate_provider_endpoint(llm_config, "groq_client")
-        validate_provider_endpoint(llm_config, "groq")
-        client = OpenAI(api_key=api_key, base_url=llm_config.model_endpoint)
+        client = OpenAI(**self._prepare_client_kwargs(llm_config))
 
         response: ChatCompletion = client.chat.completions.create(**request_data)
         return response.model_dump()
@@ -90,9 +86,7 @@ class GroqClient(OpenAIClient):
         """
         request_data = sanitize_unicode_surrogates(request_data)
 
-        api_key = model_settings.groq_api_key or os.environ.get("GROQ_API_KEY")
-        validate_provider_endpoint(llm_config, "groq")
-        client = AsyncOpenAI(api_key=api_key, base_url=llm_config.model_endpoint)
+        client = AsyncOpenAI(**await self._prepare_client_kwargs_async(llm_config))
 
         response: ChatCompletion = await client.chat.completions.create(**request_data)
         return response.model_dump()
@@ -100,13 +94,9 @@ class GroqClient(OpenAIClient):
     @trace_method
     async def request_embeddings(self, inputs: List[str], embedding_config: EmbeddingConfig) -> List[List[float]]:
         """Request embeddings given texts and embedding config"""
-        api_key = model_settings.groq_api_key or os.environ.get("GROQ_API_KEY")
-        validate_provider_endpoint(llm_config, "groq")
-        client = AsyncOpenAI(api_key=api_key, base_url=embedding_config.embedding_endpoint)
-        response = await client.embeddings.create(model=embedding_config.embedding_model, input=inputs)
-
-        # TODO: add total usage
-        return [r.embedding for r in response.data]
+        # v0.16.42 K-7: this path referenced an undefined name and never worked (Groq embeddings were never wired up).
+        # Refuse plainly instead of building a client.
+        raise NotImplementedError("Groq embeddings are not supported.")
 
     @trace_method
     async def stream_async(self, request_data: dict, llm_config: LLMConfig) -> AsyncStream[ChatCompletionChunk]:

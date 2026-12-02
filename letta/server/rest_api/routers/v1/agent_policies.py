@@ -335,6 +335,7 @@ async def _save_policy(agent_id: str, actor, policy: ToolCallPolicy, method: str
     but never at the cost of the save.
     """
     from sqlalchemy import select
+    from sqlalchemy.exc import IntegrityError
 
     from letta.orm.tool_call_policy import ToolCallPolicyModel
     from letta.server.db import db_registry
@@ -342,25 +343,36 @@ async def _save_policy(agent_id: str, actor, policy: ToolCallPolicy, method: str
     _org_id = actor.organization_id
     policy_dict = policy.model_dump()
 
-    async with db_registry.async_session() as session:
-        stmt = select(ToolCallPolicyModel).where(
-            ToolCallPolicyModel.agent_id == agent_id,
-            ToolCallPolicyModel.organization_id == _org_id,
-        )
-        result = await session.execute(stmt)
-        policy_model = result.scalar_one_or_none()
-
-        if policy_model:
-            policy_model.policy = policy_dict
-        else:
-            policy_model = ToolCallPolicyModel(
-                agent_id=agent_id,
-                organization_id=_org_id,
-                policy=policy_dict,
+    async def _create_or_update() -> None:
+        async with db_registry.async_session() as session:
+            stmt = select(ToolCallPolicyModel).where(
+                ToolCallPolicyModel.agent_id == agent_id,
+                ToolCallPolicyModel.organization_id == _org_id,
             )
-            session.add(policy_model)
+            result = await session.execute(stmt)
+            policy_model = result.scalar_one_or_none()
 
-        await session.flush()
+            if policy_model:
+                policy_model.policy = policy_dict
+            else:
+                policy_model = ToolCallPolicyModel(
+                    agent_id=agent_id,
+                    organization_id=_org_id,
+                    policy=policy_dict,
+                )
+                session.add(policy_model)
+
+            await session.flush()
+
+    # v0.16.42 P0-3: one policy per agent (UNIQUE agent_id). Two concurrent first saves
+    # used to insert two rows, after which the agent failed closed to deny-all and its
+    # policy could not be read, saved or deleted. Now the losing insert fails on the
+    # constraint (its transaction is rolled back) and is retried once: the retry finds
+    # the winner's row and updates it, so the later save wins, as for any two saves.
+    try:
+        await _create_or_update()
+    except IntegrityError:
+        await _create_or_update()
 
     # Audit the mutation (fail-open; see docstring for ordering rationale)
     from letta.security.audit import AuditLogger

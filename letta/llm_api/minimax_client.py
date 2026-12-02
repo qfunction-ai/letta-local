@@ -6,13 +6,14 @@ from anthropic.types.beta import BetaMessage, BetaRawMessageStreamEvent
 
 from letta.helpers.json_helpers import sanitize_unicode_surrogates
 from letta.llm_api.anthropic_client import AnthropicClient
+from letta.llm_api.key_binding import resolve_api_key
 from letta.log import get_logger
 from letta.otel.tracing import trace_method
 from letta.schemas.agent import AgentType
+from letta.schemas.enums import ProviderCategory
 from letta.schemas.llm_config import LLMConfig
 from letta.schemas.message import Message as PydanticMessage
 from letta.settings import model_settings
-from letta.llm_api.r2s1_endpoint_guard import validate_provider_endpoint
 
 logger = get_logger(__name__)
 
@@ -37,14 +38,18 @@ class MiniMaxClient(AnthropicClient):
         self, llm_config: LLMConfig, async_client: bool = False
     ) -> Union[anthropic.AsyncAnthropic, anthropic.Anthropic]:
         """Create Anthropic client configured for MiniMax API."""
-        api_key, _, _ = self.get_byok_overrides(llm_config)
+        byok_key, _, _ = self.get_byok_overrides(llm_config)
 
-        if not api_key:
-            api_key = model_settings.minimax_api_key
-
-        # Always use model_endpoint for base_url (works for both base and BYOK providers)
-        validate_provider_endpoint(llm_config, "minimax")
+        # Always use model_endpoint for base_url (works for both base and BYOK providers).
+        # v0.16.42 K-1b.3: the key is bound to it — the server MiniMax key only to the configured
+        # MiniMax base, a BYOK key only for its own config.
         base_url = llm_config.model_endpoint
+        api_key = resolve_api_key(
+            "minimax",
+            base_url,
+            byok=llm_config.provider_category == ProviderCategory.byok,
+            byok_key=byok_key,
+        )
 
         if async_client:
             return anthropic.AsyncAnthropic(api_key=api_key, base_url=base_url, max_retries=model_settings.anthropic_max_retries)
@@ -55,13 +60,18 @@ class MiniMaxClient(AnthropicClient):
         self, llm_config: LLMConfig, async_client: bool = False
     ) -> Union[anthropic.AsyncAnthropic, anthropic.Anthropic]:
         """Create Anthropic client configured for MiniMax API (async version)."""
-        api_key, _, _ = await self.get_byok_overrides_async(llm_config)
+        byok_key, _, _ = await self.get_byok_overrides_async(llm_config)
 
-        if not api_key:
-            api_key = model_settings.minimax_api_key
-
-        # Always use model_endpoint for base_url (works for both base and BYOK providers)
+        # Always use model_endpoint for base_url (works for both base and BYOK providers).
+        # v0.16.42 K-1b.3: the key is bound to it — the server MiniMax key only to the configured
+        # MiniMax base, a BYOK key only for its own config.
         base_url = llm_config.model_endpoint
+        api_key = resolve_api_key(
+            "minimax",
+            base_url,
+            byok=llm_config.provider_category == ProviderCategory.byok,
+            byok_key=byok_key,
+        )
 
         if async_client:
             return anthropic.AsyncAnthropic(api_key=api_key, base_url=base_url, max_retries=model_settings.anthropic_max_retries)

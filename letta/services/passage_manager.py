@@ -5,13 +5,11 @@ from typing import TYPE_CHECKING, Dict, List, Optional
 if TYPE_CHECKING:
     from letta.orm.sqlalchemy_base import SqlalchemyBase
 
-from openai import AsyncOpenAI
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import noload
 
 from letta.constants import MAX_EMBEDDING_DIM
-from letta.helpers.decorators import async_redis_cache
 from letta.llm_api.llm_client import LLMClient
 from letta.log import get_logger
 from letta.orm import ArchivesAgents
@@ -29,15 +27,6 @@ from letta.services.archive_manager import ArchiveManager
 from letta.utils import enforce_types
 
 logger = get_logger(__name__)
-
-
-@async_redis_cache(key_func=lambda text, model, endpoint: f"{model}:{endpoint}:{text}")
-async def get_openai_embedding_async(text: str, model: str, endpoint: str) -> list[float]:
-    from letta.settings import model_settings
-
-    client = AsyncOpenAI(api_key=model_settings.openai_api_key, base_url=endpoint, max_retries=0)
-    response = await client.embeddings.create(input=text, model=model)
-    return response.data[0].embedding
 
 
 class PassageManager:

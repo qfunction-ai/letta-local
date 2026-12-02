@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, Optional
 if TYPE_CHECKING:
     from letta.orm.block import Block
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String, UniqueConstraint, func, text
+from sqlalchemy import Boolean, DateTime, ForeignKey, String, func, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from letta.orm.base import Base
@@ -12,11 +12,10 @@ from letta.orm.base import Base
 
 class BlocksTags(Base):
     __tablename__ = "blocks_tags"
-    __table_args__ = (
-        UniqueConstraint("block_id", "tag", name="unique_block_tag"),
-        Index("ix_blocks_tags_block_id_tag", "block_id", "tag"),
-        Index("ix_blocks_tags_tag_block_id", "tag", "block_id"),
-    )
+    # v0.16.42 P0-3: no extra constraint or indexes. The migrations never created the
+    # unique constraint or the two indexes this model used to declare, so `alembic
+    # check` reported drift. The (block_id, tag) primary key already enforces
+    # uniqueness and serves block_id lookups.
 
     # Primary key columns
     block_id: Mapped[String] = mapped_column(String, ForeignKey("block.id"), primary_key=True)

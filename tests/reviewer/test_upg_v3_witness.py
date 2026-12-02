@@ -1,0 +1,196 @@
+"""v0.16.42 upgrade witness v3: from 0.16.41 as well as 0.16.40.1, with P0-3 on the upgraded database
+(reviewer-authored).
+
+The release gate needs upgrade tests from 0.16.41 and 0.16.40.1. upg_witness.sh covered only 0.16.40.1 and
+checked nothing about the new tool-call-policy migration. v3 takes UPG_FROM (the shipped version; the old
+image's startup.sh must match that tag's), skips the layout move from 0.16.41, and plants a duplicate policy in
+gen 1 so the migration runs with work to do. Gen 2 must leave one row (the latest), record the removed one in
+the audit log, have the constraint, serve the policy API, and pass `alembic check`. 12 verdicts.
+
+The witness is only run here on paths that stop before Docker (self-test, refusals); a stand-in `docker` logs
+any call. Every subprocess gets an explicit env with no GIT_* variables (this file runs inside the pre-push hook).
+"""
+
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+UPG = ROOT / "scripts/smoke/upg_witness.sh"
+POST = ROOT / "scripts/smoke/post_evidence.sh"
+SCAN = ROOT / "scripts/secret_scan.py"
+
+STUB = '#!/bin/sh\necho "$(basename "$0") $*" >> "$STUB_LOG"\nexit 1\n'
+
+
+def _env(tmp_path, **extra):
+    stub = tmp_path / "stub"
+    stub.mkdir(exist_ok=True)
+    for name in ("docker", "curl"):
+        (stub / name).write_text(STUB)
+        (stub / name).chmod(0o755)
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("GIT_", "PYTEST", "SMOKE_", "EVIDENCE_", "GH_", "UPG_"))}
+    env.pop("OLD_IMAGE", None)
+    env.pop("NEW_IMAGE", None)
+    env["PATH"] = f"{stub}{os.pathsep}{env.get('PATH', '')}"
+    env["STUB_LOG"] = str(tmp_path / "stub.log")
+    env.update(extra)
+    return env
+
+
+def _run(tmp_path, **extra):
+    r = subprocess.run(["bash", str(UPG)], cwd=ROOT, env=_env(tmp_path, **extra), capture_output=True, text=True, timeout=120)
+    log = (tmp_path / "stub.log").read_text() if (tmp_path / "stub.log").exists() else ""
+    return r, log
+
+
+def test_self_test_passes_with_the_p03_canaries(tmp_path):
+    r, log = _run(tmp_path, UPG_SELF_TEST="1")
+    assert r.returncode == 0, r.stdout[-1500:]
+    assert "== self-test: 0 failed ==" in r.stdout
+    for name in ("P0-3 one row, latest", "P0-3 one row, wrong one", "P0-3 two rows left", "P0-3 audit event",
+                 "P0-3 no audit event", "P0-3 constraint", "P0-3 no constraint", "alembic clean", "alembic drift",
+                 "alembic did not run", "alembic verdict masks the password", "K-9 renamed", "K-9 still shared",
+                 "K-9 no answer", "GET 400 shows the whole refusal",
+                 "tool unparsable shows the response"):
+        assert re.search(rf"^  ok    {re.escape(name)}$", r.stdout, re.M), name
+    assert log == ""
+
+
+def test_upg_from_is_required(tmp_path):
+    r, log = _run(tmp_path, OLD_IMAGE="img:old", NEW_IMAGE="img:new")
+    assert r.returncode != 0 and "UPG_FROM" in r.stderr
+    assert log == "", f"ran commands before refusing: {log}"
+
+
+def test_upg_from_must_be_a_known_version(tmp_path):
+    r, log = _run(tmp_path, UPG_FROM="0.16.39", OLD_IMAGE="img:old", NEW_IMAGE="img:new")
+    assert r.returncode == 2 and "0.16.40.1 or 0.16.41" in r.stderr
+    assert log == ""
+
+
+def test_provenance_is_checked_against_the_upg_from_tag():
+    text = UPG.read_text()
+    assert 'git show "v${UPG_FROM}:letta/server/startup.sh"' in text
+    assert "v0.16.40.1:letta/server/startup.sh" not in text
+
+
+def test_from_0_16_41_there_is_no_layout_move():
+    text = UPG.read_text()
+    gen1_41 = re.search(r'cat > "\$\{OVR\}/gen1-0\.16\.41\.yml" <<\'YML\'\n(.*?)\nYML\n', text, re.S).group(1)
+    assert "/root/.letta" not in gen1_41 and "e1-pgdata:/var/lib/postgresql/data" in gen1_41
+    copy = text.index("cp -a /from/. /to/")
+    guard = text.rfind('if [ "${UPG_FROM}" = "0.16.40.1" ]; then', 0, copy)
+    assert guard != -1 and text.index("fi", copy) > copy
+    assert 'if [ "${UPG_FROM}" = "0.16.41" ]; then OLD_DIR=/data/letta; else OLD_DIR=/root/.letta; fi' in text
+    assert 'cat ${OLD_DIR}/agent_files/${AGENT_ID}/upg/notes.txt' in text
+
+
+def test_gen1_plants_a_duplicate_and_checks_it_took():
+    text = UPG.read_text()
+    assert '-X PUT "${BASE}/v1/agents/${AGENT_ID}/policy"' in text
+    plant = text[text.index("INSERT INTO tool_call_policies"):text.index('[ "${G1_ROWS}" = "2" ]')]
+    assert "'tcp-upg-planted'" in plant and "'2020-01-01', '2020-01-01'" in plant
+    assert re.search(r'\[ "\$\{G1_ROWS\}" = "2" \] \|\| \{ inv "P0-3 the duplicate policy was not planted', text)
+    # planted before gen 1 goes down
+    assert text.index("tcp-upg-planted") < text.index("compose down >/dev/null 2>&1   # NO -v")
+
+
+def test_gen2_runs_the_five_p03_verdicts_and_expects_12():
+    text = UPG.read_text()
+    gen2 = text[text.index('echo "== gen 2: P0-3 on the upgraded database =="'):]
+    for call in ("verdict_upg_policy_rows", "verdict_upg_dedup_event", "verdict_upg_constraint",
+                 'verdict_upg_get "P0-3 policy API on the upgraded agent"', "verdict_upg_alembic"):
+        assert call in gen2, call
+    assert "id = 'sevt-p03-tcp-upg-planted'" in gen2 and "event_data->>'method' = 'migration_dedup'" in gen2
+    assert "(expected 16 PASS)" in text and '[ "${PASS}" -eq 16 ]' in text
+    assert "unset R_OUT" in gen2
+
+
+def test_psql_and_alembic_read_the_password_inside_the_container():
+    text = UPG.read_text()
+    helper = re.search(r"^upg_psql\(\) \{.*?^\}\n", text, re.S | re.M).group(0)
+    assert "compose exec -T letta sh -c '" in helper and "pg_password" in helper and "psql -h localhost" in helper
+    assert re.search(r"compose exec -T letta sh -c \\\n\s*'cd /app && LETTA_PG_URI=\"postgresql://letta:\$\(cat ", text)
+
+
+def _post_tree(tmp_path):
+    smoke = tmp_path / "tree/scripts/smoke"
+    smoke.mkdir(parents=True)
+    shutil.copy(POST, smoke / "post_evidence.sh")
+    shutil.copy(SCAN, smoke.parent / "secret_scan.py")
+    (smoke / "upg_witness.sh").write_text('#!/bin/bash\ntouch "$RIG_MARK"\necho "  PASS  1. fake"\n')
+    return tmp_path / "tree"
+
+
+def test_post_evidence_upg_requires_upg_from(tmp_path):
+    tree = _post_tree(tmp_path)
+    mark = tmp_path / "ran"
+    env = _env(tmp_path, EVIDENCE_DRY_RUN="1", EVIDENCE_LABEL="t", EVIDENCE_OUT=str(tmp_path / "out"),
+               OLD_IMAGE="img:old", NEW_IMAGE="img:new", RIG_MARK=str(mark), HOME=str(tmp_path))
+    r = subprocess.run(["bash", str(tree / "scripts/smoke/post_evidence.sh"), "upg"], cwd=tmp_path, env=env,
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 4, r.stdout + r.stderr
+    assert "UPG_FROM" in r.stderr and not mark.exists()
+    env["UPG_FROM"] = "0.16.41"
+    r = subprocess.run(["bash", str(tree / "scripts/smoke/post_evidence.sh"), "upg"], cwd=tmp_path, env=env,
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert mark.exists()
+
+
+def test_gen1_plants_a_k9_collision_and_gen2_checks_the_migration():
+    # v4 (K-9): migration c41f9e2a7b3d runs on a real upgraded database with a BYOK model under a server prefix.
+    text = UPG.read_text()
+    plant = text[text.index("# v4 (K-9): a BYOK model listed"):text.index("compose down >/dev/null 2>&1   # NO -v")]
+    assert "provider_category = 'byok'" in plant and "handle = 'openai-proxy/k9-model'" in plant
+    assert "SELECT * FROM providers WHERE organization_id IS NULL" in plant  # copied from the old version's own rows
+    assert "'{provider_name}'" in plant and "_created_by_id = (SELECT _created_by_id FROM agents" in plant
+    gen2 = text[text.index('echo "== gen 2: K-9 on the upgraded database =="'):text.index("R_OUT=")]
+    assert 'if [ "${K9_PLANT}" = "1|1|openai-proxy/k9-model" ]; then' in gen2
+    assert gen2.count("verdict_upg_k9 ") == 3 and 'verdict_upg_get "K-9 the pinned agent loads"' in gen2
+    assert "id = 'sevt-k9-${K9_ID}'" in gen2 and "event_data->>'method' = 'pinned_to_byok'" in gen2
+    assert gen2.count('"k9upg/k9-model"') == 3
+    # the plant failing is INVALID for all four, not a silent pass
+    assert 'for _k9 in "model renamed" "agent pinned" "audit event" "agent loads"; do' in gen2
+
+
+def test_a_k9_load_refusal_prints_the_rows_it_was_rebuilt_from():
+    # v4.1: both v4 runs failed "K-9 the pinned agent loads" with the cause cut off at 160 characters.
+    text = UPG.read_text()
+    assert 'head -c 160 <<< "$3"' not in text
+    assert "tr -s '[:space:]' ' ' <<< \"$3\" | head -c 700" in text
+    gen2 = text[text.index('echo "== gen 2: K-9 on the upgraded database =="'):text.index("R_OUT=")]
+    diag = gen2[gen2.index('if [ "${G2_KCODE}" != 200 ]; then'):gen2.index("else\n  for _k9 in")]
+    for row in ("K-9 provider row", "K-9 model row", "K-9 agent llm_config"):
+        assert f'echo "  diag  {row}: ' in diag, row
+    assert "FROM providers WHERE id = '${K9_PROV}'" in diag and "FROM provider_models WHERE id = '${K9_MODEL}'" in diag
+    assert "(api_key_enc IS NOT NULL OR api_key IS NOT NULL)::text" in diag  # whether a key is set, never the key
+    assert "llm_config::jsonb - 'model_endpoint'" in diag
+    # diag lines are not verdicts: the count stays 16
+    assert not any(v in diag for v in ("ok ", "bad ", "inv ")), diag
+
+
+def test_the_planted_ids_have_the_shape_the_server_validates():
+    # v4.2: v4.1's run showed the load refused by the ProviderModel schema: 'model-k9upg' does not match
+    # ^model-[a-fA-F0-9]{8}. The plant must use ids the server itself could have made.
+    text = UPG.read_text()
+    prov = re.search(r'^K9_PROV="([^"]+)"$', text, re.M).group(1)
+    model = re.search(r'^K9_MODEL="([^"]+)"$', text, re.M).group(1)
+    assert re.match(r"^provider-[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$", prov), prov
+    assert re.match(r"^model-[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$", model), model
+    assert "k9upg'" not in text.replace("name = 'k9upg'", "")  # no hand-made id left anywhere
+    plant = text[text.index("# v4 (K-9): a BYOK model listed"):text.index("compose down >/dev/null 2>&1   # NO -v")]
+    assert "UPDATE k9p SET id = '${K9_PROV}'" in plant and "UPDATE k9m SET id = '${K9_MODEL}'" in plant
+    assert "provider_id = '${K9_PROV}'" in plant
+
+
+def test_an_unparsable_tool_run_prints_what_came_back():
+    # v4.3: the 0.16.40.1 v4.2 run gave "gen-2 tool run … unparsable response" with nothing to tell a
+    # timeout (empty) from an error page. The verdict now prints the size and the start of the response.
+    text = UPG.read_text()
+    assert '(unparsable response — nothing observed)"' not in text
+    assert "unparsable response — nothing observed; ${#2} bytes: $(tr -s '[:space:]' ' ' <<< \"$2\" | head -c 300)" in text

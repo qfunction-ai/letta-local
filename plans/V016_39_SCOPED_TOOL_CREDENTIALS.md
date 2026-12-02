@@ -110,7 +110,7 @@ Check 20's attack tool gains a valid tool credential (minted for it) and retries
 - Approval responses carry `run_id` (the run that requested approval).
 - `_extract_approval_actions` / `_approval_response_matches_request` gain: the response's run_id must equal the current run's id, else the approval is ignored (logged as a security event: APPROVAL_RUN_MISMATCH).
 - Stored approval records bind (tool_call_id, run_id) — the DB record already carries run_id via the run relationship.
-- Backward compatibility: responses without run_id (older clients) are scoped by the existing last-two-messages gate and a new WARNING — Delta/Epsilon/Nabla clients all go through the SDK, which will populate run_id.
+- Backward compatibility: responses without run_id (older clients) are scoped by the existing last-two-messages gate and a new WARNING — the orchestrator consumer/the teaching-app consumer/the supervisor consumer clients all go through the SDK, which will populate run_id.
 
 ## 4. Design: sandboxed installs (B-12 Part C)
 
@@ -124,7 +124,7 @@ Sequencing note: layer 1 depends on L-8 (network rules behind auth) landing firs
 ## 5. Open questions for the review round
 
 1. Per-run vs per-agent credential granularity (per-run is tighter; per-agent survives the run-abort flow — recommend per-run with run_id in the token).
-2. Should `messages:send` allow cross-agent sends within a group by default, or require explicit opt-in per target agent? (Epsilon's teaching scenarios want group sends; Delta's multi-agent orchestrator wants them too.)
+2. Should `messages:send` allow cross-agent sends within a group by default, or require explicit opt-in per target agent? (the teaching-app consumer's teaching scenarios want group sends; the orchestrator consumer's multi-agent orchestrator wants them too.)
 3. Token registry: in-memory + DB-revocation row, or pure DB? (Multi-worker deployments need the DB row regardless.)
 4. RC-7: ignore-and-log vs hard-fail on run_id mismatch. (Recommend ignore-and-log — a mismatched approval should not kill the run, just not approve anything.)
 5. B-12 Part C layer 1: is the Landlock-with-network profile acceptable before L-8 lands, or strictly gated on L-8? (Recommend strictly gated.)

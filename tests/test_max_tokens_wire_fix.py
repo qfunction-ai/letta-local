@@ -5,7 +5,7 @@ cap field ChatCompletionRequest carries — is silently ignored by Ollama
 0.40.4 on both thinking and non-thinking models; legacy max_tokens is
 what binds. Our client sent only the ignored param, making
 llm_config.max_tokens a no-op against Ollama (including the v0.16.35
-Part-B claim and the would-be insurance default — caught by Epsilon's
+Part-B claim and the would-be insurance default — caught by the teaching-app consumer's
 gate 1b pre-ship).
 
 These pin: the both-never matrix (local/proxy/cloud x cap-set/unset),

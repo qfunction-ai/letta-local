@@ -12,7 +12,7 @@ in tool arguments using two signals:
    by design — entropy handles the long tail.
 
 This module is the Letta fork's counterpart to shared/code_safety.py
-in the Delta codebase. The entropy + regex logic is duplicated because
+in the orchestrator consumer's codebase. The entropy + regex logic is duplicated because
 the two codebases can't share imports. Changes to one should be
 mirrored in the other. See: shared/code_safety.py SECRET_PATTERNS.
 

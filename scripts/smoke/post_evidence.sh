@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/smoke/post_evidence.sh  (reviewer-authored, Ryan 15:02 PT; commit unchanged)
+# scripts/smoke/post_evidence.sh  (reviewer-authored, the maintainer 15:02 PT; commit unchanged)
 #
 # Runs a rig and posts ITS OWN output to the review issue, so no person or
 # agent transcribes results. The comment carries: git HEAD, tree state, the
@@ -8,17 +8,25 @@
 # GitHub's comment limit are split into numbered parts, each with its sha256.
 #
 # Usage:
-#   EVIDENCE_LABEL=v76 scripts/smoke/post_evidence.sh smoke   # runs scripts/smoke/smoke_test.sh
-#   EVIDENCE_LABEL=upg1 scripts/smoke/post_evidence.sh upg    # runs scripts/smoke/upg_witness.sh
+#   EVIDENCE_ISSUE=2 EVIDENCE_LABEL=v76 SMOKE_IMAGE=... SMOKE_PROMPT_MODEL=... scripts/smoke/post_evidence.sh smoke
+#   EVIDENCE_ISSUE=2 EVIDENCE_LABEL=upg1 UPG_FROM=0.16.41 OLD_IMAGE=... NEW_IMAGE=... scripts/smoke/post_evidence.sh upg
+#   EVIDENCE_ISSUE=2 EVIDENCE_LABEL=k8 SMOKE_IMAGE=... scripts/smoke/post_evidence.sh keys   # runs scripts/smoke/endpoint_key_witness.sh
 #   EVIDENCE_DRY_RUN=1 ...       # write the comment bodies to a temp dir (or $EVIDENCE_OUT) instead of posting
 #   scripts/smoke/post_evidence.sh self-test                  # fixtures only; never posts
 # The run's environment passes through (SMOKE_IMAGE, SMOKE_MODEL,
 # SMOKE_PROMPT_MODEL, OLD_IMAGE, NEW_IMAGE, ...). The secret scan runs on the
 # log BEFORE anything is posted; on a hit nothing is posted (exit 2).
+# A failed post exits 3. P0-1/P0-13: before the rig runs, a preflight
+# refuses (exit 4, nothing run, nothing posted) when the rig's inputs are
+# missing, when EVIDENCE_ISSUE is unset (no default issue), or when the
+# GitHub credentials can't read the issue. GitHub access comes from
+# GH_TOKEN, or from GH_TOKEN_CMD (a command that prints a token), which
+# runs before the preflight and again before posting, so an hourly token
+# minted at the start of a long run is not stale by the time it posts.
 set -uo pipefail
 
 REPO="${EVIDENCE_REPO:-qfunction-ai/review-lettalocal}"
-ISSUE="${EVIDENCE_ISSUE:-1}"
+ISSUE="${EVIDENCE_ISSUE:-}"
 cd "$(dirname "$0")/../.." || exit 1
 
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
@@ -31,12 +39,12 @@ kind, rig, log, rc, outdir = sys.argv[1:6]
 dry = os.environ.get("EVIDENCE_DRY_RUN") == "1"
 raw = open(log, "rb").read()
 text = raw.decode("utf-8", errors="replace")
-SECRET = re.compile(r"gh[opsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[bpas]-[0-9A-Za-z-]{10,}"
-                    r"|BEGIN [A-Z ]*PRIVATE KEY|postgres(?:ql)?(?:\+asyncpg)?://[^:@\s/]+:[^@\s]+@"
-                    r"|\bsk-[A-Za-z0-9_-]{20,}|\bAKIA[0-9A-Z]{16}\b|PGPASSWORD=[^\s\"']{6,}")
-hits = [i + 1 for i, l in enumerate(text.splitlines()) if SECRET.search(l)]
-if hits:
-    print(f"REFUSED: possible secret material on log line(s) {hits[:20]} - nothing posted", file=sys.stderr)
+# P0-4: the one secret scan (scripts/secret_scan.py) runs on the log before anything is built or posted.
+# A missing or failing scanner refuses too (fail closed).
+_scan = subprocess.run([sys.executable, os.path.join("scripts", "secret_scan.py"), log], capture_output=True, text=True)
+if _scan.returncode != 0:
+    _why = (_scan.stdout.strip() or _scan.stderr.strip() or f"exit {_scan.returncode}")[:300]
+    print(f"REFUSED: secret scan ({_why}) - nothing posted", file=sys.stderr)
     sys.exit(2)
 def sh(*cmd):
     try: return subprocess.run(cmd, capture_output=True, text=True, timeout=60).stdout.strip()
@@ -88,17 +96,37 @@ for n, b in enumerate(bodies, 1):
 PY
 }
 
-run_kind() {  # $1 = smoke|upg
+fresh_token() { if [ -n "${GH_TOKEN_CMD:-}" ]; then GH_TOKEN="$(sh -c "$GH_TOKEN_CMD")" || return 1; export GH_TOKEN; fi; }
+
+preflight() {  # $1 = smoke|upg. Returns 4 with nothing run when a requirement is missing.
+  local kind="$1" missing="" v
+  case "$kind" in
+    smoke) for v in SMOKE_IMAGE SMOKE_PROMPT_MODEL; do [ -n "${!v:-}" ] || missing="$missing $v"; done ;;
+    keys)  [ -n "${SMOKE_IMAGE:-}" ] || missing="$missing SMOKE_IMAGE" ;;
+    upg)   for v in UPG_FROM OLD_IMAGE NEW_IMAGE; do [ -n "${!v:-}" ] || missing="$missing $v"; done ;;
+  esac
+  [ "${EVIDENCE_DRY_RUN:-}" = "1" ] || [ -n "$ISSUE" ] || missing="$missing EVIDENCE_ISSUE"
+  if [ -n "$missing" ]; then echo "REFUSED: set$missing (nothing was run)" >&2; return 4; fi
+  [ "${EVIDENCE_DRY_RUN:-}" = "1" ] && return 0
+  fresh_token || { echo "REFUSED: GH_TOKEN_CMD failed (nothing was run)" >&2; return 4; }
+  gh api "repos/$REPO/issues/$ISSUE" --jq .number >/dev/null 2>&1 \
+    || { echo "REFUSED: the GitHub credentials can't read $REPO#$ISSUE; set GH_TOKEN or GH_TOKEN_CMD (nothing was run)" >&2; return 4; }
+}
+
+run_kind() {  # $1 = smoke|upg|keys
   local kind="$1" rig
   case "$kind" in
     smoke) rig="scripts/smoke/smoke_test.sh" ;;
     upg)   rig="scripts/smoke/upg_witness.sh" ;;
-    *) echo "usage: $0 smoke|upg|self-test" >&2; return 1 ;;
+    keys)  rig="scripts/smoke/endpoint_key_witness.sh" ;;
+    *) echo "usage: $0 smoke|upg|keys|self-test" >&2; return 1 ;;
   esac
   [ -f "$rig" ] || { echo "missing $rig" >&2; return 1; }
+  preflight "$kind" || return 4
   local log; log="$(mktemp)"
   bash "$rig" > "$log" 2>&1
   local rc=$?
+  [ "${EVIDENCE_DRY_RUN:-}" = "1" ] || fresh_token || echo "warning: GH_TOKEN_CMD failed before posting; using the current token" >&2
   EVIDENCE_REPO_RESOLVED="$REPO" EVIDENCE_ISSUE_RESOLVED="$ISSUE" build_and_post "$kind" "$rig" "$log" "$rc" "${EVIDENCE_OUT:-$(mktemp -d)}"
   local prc=$?
   echo "rig exit code: $rc; post exit code: $prc; local log: $log"
@@ -139,6 +167,6 @@ PY
 
 case "${1:-}" in
   self-test) self_test ;;
-  smoke|upg) run_kind "$1" ;;
-  *) echo "usage: $0 smoke|upg|self-test" >&2; exit 1 ;;
+  smoke|upg|keys) run_kind "$1" ;;
+  *) echo "usage: $0 smoke|upg|keys|self-test" >&2; exit 1 ;;
 esac

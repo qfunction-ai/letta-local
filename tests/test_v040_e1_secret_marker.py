@@ -122,7 +122,7 @@ class TestWritePathLogic:
         return s.was_decrypted_with_key() and plain == incoming
 
     def test_legacy_plaintext_same_value_not_reused(self, key_on):
-        # the Delta D-3 case: re-sending the same value MUST re-encrypt
+        # The orchestrator consumer's D-3 case: re-sending the same value MUST re-encrypt
         assert self._reuse_decision("legacy-plain-value", "legacy-plain-value") is False
 
     def test_marked_same_value_reused(self, key_on):

@@ -8,6 +8,7 @@ from mcp.client.streamable_http import streamablehttp_client
 from letta.functions.mcp_client.types import BaseServerConfig, StreamableHTTPServerConfig
 from letta.log import get_logger
 from letta.services.mcp.base_client import AsyncBaseMCPClient
+from letta.services.mcp.http_guard import guarded_mcp_http_client
 from letta.settings import tool_settings
 
 logger = get_logger(__name__)
@@ -44,14 +45,19 @@ class AsyncStreamableHTTPMCPClient(AsyncBaseMCPClient):
             timeout = timedelta(seconds=tool_settings.mcp_connect_to_server_timeout)
             if self.oauth_provider:
                 streamable_http_cm = streamablehttp_client(
-                    server_config.server_url, headers=headers if headers else None, auth=self.oauth_provider, timeout=timeout
+                    server_config.server_url,
+                    headers=headers if headers else None,
+                    auth=self.oauth_provider,
+                    timeout=timeout,
+                    httpx_client_factory=guarded_mcp_http_client,  # v0.16.42 R2S-6
                 )
             else:
-                # Use streamablehttp_client context manager with headers if provided
-                if headers:
-                    streamable_http_cm = streamablehttp_client(server_config.server_url, headers=headers, timeout=timeout)
-                else:
-                    streamable_http_cm = streamablehttp_client(server_config.server_url, timeout=timeout)
+                streamable_http_cm = streamablehttp_client(
+                    server_config.server_url,
+                    headers=headers if headers else None,
+                    timeout=timeout,
+                    httpx_client_factory=guarded_mcp_http_client,  # v0.16.42 R2S-6
+                )
 
             read_stream, write_stream, _ = await self.exit_stack.enter_async_context(streamable_http_cm)
 

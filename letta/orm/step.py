@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from letta.orm.provider import Provider
     from letta.orm.run import Run
     from letta.orm.step_metrics import StepMetrics
+    from letta.orm.tool_call import ToolCall  # v0.16.42 P0-7: annotation only
 
 
 class Step(SqlalchemyBase, ProjectMixin):

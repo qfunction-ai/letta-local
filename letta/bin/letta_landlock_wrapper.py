@@ -91,6 +91,12 @@ def _unsandboxed_opt_in(config):
     return str(config.get("allow_unsandboxed") or "").lower() == "true"
 
 
+def _weak_abi_opt_in(config):
+    """R2A-3: the opt-in for Landlock ABI 1-2 is the SERVER's
+    LETTA_ALLOW_LANDLOCK_ABI_BELOW_3, copied into the config (as S-F1)."""
+    return str(config.get("allow_landlock_abi_below_3") or "").lower() == "true"
+
+
 def _probe_net_rules(abi, NET_BIND_TCP, NET_CONNECT_TCP, landlock_create_ruleset, landlock_add_net_rule, config):
     """Probe whether the kernel actually supports Landlock network rules.
 
@@ -189,7 +195,7 @@ def apply_landlock(config):
     if net_supported:
         handled_net = NET_BIND_TCP | NET_CONNECT_TCP
     elif config.get("allow_tcp_connect") or config.get("allow_tcp_bind"):
-        # I28-2 (Ryan decision): FAIL CLOSED for network-enabled tools. A
+        # I28-2 (maintainer decision): FAIL CLOSED for network-enabled tools. A
         # kernel that cannot enforce Landlock net-port rules cannot enforce
         # the network boundary this tool was configured with. Degrading to
         # unrestricted networking would silently strip the sandbox's
@@ -225,6 +231,31 @@ def apply_landlock(config):
             file=sys.stderr,
         )
         sys.exit(1)
+
+    # v0.16.42 R2A-3: ABI 1-2 can't restrict truncate (ABI 3 adds it), so
+    # sandboxed code could truncate any file the sandbox uid may write. Refuse
+    # by default; the operator can accept the gap with the server's
+    # LETTA_ALLOW_LANDLOCK_ABI_BELOW_3=true. (chmod, chown, xattr and utime
+    # aren't Landlock rights on any ABI; the separate sandbox uid covers them.)
+    if abi < 3:
+        if not _weak_abi_opt_in(config):
+            print(
+                f"ERROR: tool refused: this kernel has Landlock ABI {abi}, which can't restrict file "
+                "truncation (needs ABI >= 3, Linux 6.2+). Set LETTA_ALLOW_LANDLOCK_ABI_BELOW_3=true in the "
+                "server environment to accept that gap.",
+                file=sys.stderr,
+            )
+            print(
+                f"LandlockABITooOldError: Landlock ABI {abi} < 3; refusing (fail-closed). "
+                "Resolution: a kernel with Landlock ABI >= 3, or LETTA_ALLOW_LANDLOCK_ABI_BELOW_3=true.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        print(
+            f"Landlock ABI {abi} < 3: file truncation is not restricted; "
+            "LETTA_ALLOW_LANDLOCK_ABI_BELOW_3=true set by the operator",
+            file=sys.stderr,
+        )
 
     scope = 0
     if abi >= 6:
@@ -267,13 +298,22 @@ def apply_landlock(config):
         # Add network rules if kernel actually supports them.
         # I30-1 (I29-1 follow-up): with the struct fix, a rule's port is
         # LITERAL — the old port-less calls allowed ONLY port 0. Connect is
-        # granted per allowed port from allowed_tcp_connect_ports
-        # (default [80, 443]); each rule is one (right, port) pair.
+        # granted per allowed port from allowed_tcp_connect_ports; each rule
+        # is one (right, port) pair. P3-0: the default (net_ports) includes
+        # 53 for DNS over TCP, and the list is validated here too, so a
+        # reserved port (internal datastores, server API) is refused even if
+        # a config reached the wrapper without the schema's check.
         if net_supported:
             if config.get("allow_tcp_connect"):
+                from letta.services.tool_sandbox.net_ports import DEFAULT_TCP_CONNECT_PORTS, validate_connect_ports
+
                 ports = config.get("allowed_tcp_connect_ports")
-                if not ports:
-                    ports = [80, 443]
+                try:
+                    ports = validate_connect_ports(list(ports) if ports else list(DEFAULT_TCP_CONNECT_PORTS))
+                except ValueError as e:
+                    print(f"ERROR: network-enabled tool refused: {e}", file=sys.stderr)
+                    print(f"LandlockConfigError: {e}", file=sys.stderr)
+                    sys.exit(1)
                 for _p in ports:
                     landlock_add_net_rule(ruleset_fd, NET_CONNECT_TCP, port=_p)
             # Bind: network tools don't need it (they connect out). Handle

@@ -277,6 +277,15 @@ async def lifespan(app_: FastAPI):
     except Exception as e:
         logger.warning(f"[Worker {worker_id}] unmarked-secret-row report failed: {e}")
 
+    # v0.16.42 (K-6): report-only count of stored configs whose endpoint isn't server-configured
+    # (they are refused by the key binding until repaired). Logs ids, never endpoints.
+    try:
+        from letta.services.endpoint_report import report_unconfigured_endpoints
+
+        await report_unconfigured_endpoints()
+    except Exception as e:
+        logger.warning(f"[Worker {worker_id}] endpoint report failed: {type(e).__name__}")
+
     set_readiness_state(reason="ready", source="lifespan_startup_complete")
     logger.info(f"[Worker {worker_id}] Lifespan startup completed")
     yield
@@ -1012,6 +1021,9 @@ def start_server(
         pass
 
     if (os.getenv("LOCAL_HTTPS") == "true") or "--localhttps" in sys.argv:
+        from letta.server.rest_api.local_tls import local_tls_paths
+
+        ssl_keyfile, ssl_certfile = local_tls_paths()  # v0.16.42 S-15: no shipped key; named error if missing
         print(f"▶ Server running at: https://{host or 'localhost'}:{port or REST_DEFAULT_PORT}")
         if importlib.util.find_spec("granian") is not None and settings.use_granian:
             from granian import Granian
@@ -1031,8 +1043,8 @@ def start_server(
                 reload_ignore_worker_failure=True,
                 reload_tick=4000,  # set to 4s to prevent crashing on weird state
                 # log_level="info"
-                ssl_keyfile="certs/localhost-key.pem",
-                ssl_cert="certs/localhost.pem",
+                ssl_keyfile=ssl_keyfile,
+                ssl_cert=ssl_certfile,
             ).serve()
         else:
             uvicorn.run(
@@ -1042,8 +1054,8 @@ def start_server(
                 workers=settings.uvicorn_workers,
                 reload=reload or settings.uvicorn_reload,
                 timeout_keep_alive=settings.uvicorn_timeout_keep_alive,
-                ssl_keyfile="certs/localhost-key.pem",
-                ssl_certfile="certs/localhost.pem",
+                ssl_keyfile=ssl_keyfile,
+                ssl_certfile=ssl_certfile,
                 access_log=False,
             )
 

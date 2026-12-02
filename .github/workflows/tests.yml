@@ -4,7 +4,8 @@ on:
   pull_request:
     branches: [ main ]
   push:
-    branches: [ main ]
+    # P0-6: release branches get the same checks before their PR is opened.
+    branches: [ main, 'letta/**' ]
 
 permissions:
   contents: read
@@ -15,14 +16,17 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4 (C7: pinned 2026-12-01)
 
       - name: Install uv
         uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990  # v8.3.2
 
       - name: Install dependencies
         shell: bash
-        run: uv sync --extra sqlite --extra postgres --extra external-tools --extra dev
+        # P0-12: --locked fails on a stale uv.lock. The extras are the image's
+        # (Dockerfile: postgres sqlite server redis) plus dev, so CI tests
+        # what ships.
+        run: uv sync --locked --extra postgres --extra sqlite --extra server --extra redis --extra dev
 
       - name: Run test suites
         shell: bash
@@ -30,8 +34,37 @@ jobs:
           LETTA_TESTS_LETTA_DIR: /tmp/letta-tests
         run: |
           # Suites that exist on main and pass without services or keys.
-          # (The v041 suites land with the .41 branch merge and extend this list.)
           uv run --frozen pytest -q \
             tests/test_v01640_1_hotfix.py \
             tests/test_policy_engine.py \
             tests/test_approval_binding_behavioral.py
+
+  host-suite:
+    # P0-6: the pre-push hook's test set, on Linux. A separate job, so the
+    # suites above keep their own status while this one is brought to green.
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4 (C7: pinned 2026-12-01)
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990  # v8.3.2
+
+      - name: Install dependencies
+        shell: bash
+        run: uv sync --locked --extra postgres --extra sqlite --extra server --extra redis --extra dev
+
+      - name: Run the pre-push test set
+        shell: bash
+        env:
+          LETTA_TESTS_LETTA_DIR: /tmp/letta-tests
+        run: |
+          uv run --frozen pytest tests/test_v041_*.py tests/reviewer/*.py -q --no-header -p no:cacheprovider -rfE
+
+      - name: Rig and evidence self-tests
+        shell: bash
+        run: |
+          SMOKE_SELF_TEST=1 bash scripts/smoke/smoke_test.sh
+          bash scripts/smoke/post_evidence.sh self-test
+          K8_SELF_TEST=1 bash scripts/smoke/endpoint_key_witness.sh

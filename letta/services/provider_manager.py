@@ -24,6 +24,38 @@ logger = get_logger(__name__)
 # Auto mode model handles
 AUTO_MODE_HANDLES = ["letta/auto", "letta/auto-fast", "letta/auto-chat"]
 
+# v0.16.42 K-9: handle prefixes that name server (base) providers' models even when no base
+# provider has that name ("openai-proxy" for any custom OpenAI base URL, "baseten"). A BYOK
+# provider may not take one of these, or any prefix a base provider's models already use, as its
+# name: its handles are "<name>/<model>", and a shared handle would take over the server's model.
+RESERVED_HANDLE_PREFIXES = frozenset({"openai-proxy", "baseten", "letta"})
+
+
+def byok_name_conflict(name: str, base_provider_names, base_handle_prefixes) -> Optional[str]:
+    """Why a BYOK provider may not be called `name`, or None when it may (K-9)."""
+    # A handle is "<provider name>/<model>" and is split at the first "/": a name containing "/" makes
+    # its own handles ambiguous (independent review F2).
+    if "/" in name:
+        return f"Provider name '{name}' contains '/', which model handles use as a separator. Please choose a different name."
+    if name in base_provider_names:
+        return f"Provider name '{name}' conflicts with an existing base provider. Please choose a different name."
+    if name in RESERVED_HANDLE_PREFIXES or name in base_handle_prefixes:
+        return f"Provider name '{name}' is used by server model handles ('{name}/...'). Please choose a different name."
+    return None
+
+
+def pick_model_for_handle(models, organization_id):
+    """The model a handle resolves to: a server (global) model before an org's own (K-9).
+
+    Before K-9 the org's own model won, so a BYOK provider whose models shared a server handle
+    took over every agent on that handle, on its next run. A BYOK handle now starts with the
+    provider's own name and can't collide; this ordering keeps the server's model if one ever does.
+    """
+    global_model = next((m for m in models if m.organization_id is None), None)
+    if global_model is not None:
+        return global_model
+    return next((m for m in models if m.organization_id == organization_id), None)
+
 # C-3 (v0.16.41 adversarial review): validate_llm_config_routing keeps the
 # USER's settings and takes only the ROUTING/server-derived fields from the
 # config the server rebuilds from the handle. Every LLMConfig field must be in
@@ -49,6 +81,32 @@ _LLM_USER_FIELDS = frozenset({
 # capped at the server's resolved value (I38-4): a requested or imported
 # window must not exceed what the server-configured model supports
 _LLM_CAPPED_FIELDS = frozenset({"context_window"})
+# v0.16.42 K-4: an embedding config's user fields; everything else (endpoint, endpoint type, model,
+# dimension, handle, Azure routing) always comes from the server's handle lookup.
+_EMBEDDING_USER_FIELDS = ("embedding_chunk_size", "batch_size")
+
+
+def provider_endpoint(typed_provider, provider_type: ProviderType) -> Optional[str]:
+    """The endpoint a model handle resolves to (v0.16.42 K-3).
+
+    From the provider record (its OpenAI-compatible base for Ollama/vLLM-style providers, else its
+    base_url), then the server's configured base for that provider type, else None. Never a URL
+    guessed from the provider type (the old `https://api.{type}.com/v1`): SDK-based providers
+    (Google, Bedrock) don't use the endpoint, and a guessed host is neither configured nor owned.
+    """
+    if hasattr(typed_provider, "openai_compat_base_url"):
+        # For providers like ollama/vllm/lmstudio that need /v1 appended for OpenAI compatibility
+        return typed_provider.openai_compat_base_url
+    if typed_provider.base_url:
+        return typed_provider.base_url
+    if provider_type == ProviderType.chatgpt_oauth:
+        # ChatGPT OAuth uses the ChatGPT backend API, not a generic endpoint pattern
+        from letta.schemas.providers.chatgpt_oauth import CHATGPT_CODEX_ENDPOINT
+
+        return CHATGPT_CODEX_ENDPOINT
+    from letta.llm_api.key_binding import server_base_url
+
+    return server_base_url(provider_type.value)
 
 
 class ProviderManager:
@@ -65,17 +123,30 @@ class ProviderManager:
         async with db_registry.async_session() as session:
             # Check for name conflicts
             if is_byok:
-                # BYOK providers cannot use the same name as base providers
+                # BYOK providers cannot use the same name as base providers, nor a prefix that
+                # the server's model handles use (K-9: the BYOK provider's handles start with its name)
                 existing_base_providers = await ProviderModel.list_async(
                     db_session=session,
                     name=request.name,
                     organization_id=None,  # Base providers have NULL organization_id
                     limit=1,
                 )
-                if existing_base_providers:
-                    raise ValueError(
-                        f"Provider name '{request.name}' conflicts with an existing base provider. Please choose a different name."
-                    )
+                base_prefix_rows = await session.execute(
+                    select(ProviderModelORM.id).where(
+                        and_(
+                            ProviderModelORM.organization_id.is_(None),
+                            ProviderModelORM.is_deleted == False,
+                            ProviderModelORM.handle.startswith(f"{request.name}/", autoescape=True),
+                        )
+                    ).limit(1)
+                )
+                conflict = byok_name_conflict(
+                    request.name,
+                    {request.name} if existing_base_providers else set(),
+                    {request.name} if base_prefix_rows.first() is not None else set(),
+                )
+                if conflict:
+                    raise ValueError(conflict)
             else:
                 # Base providers must have unique names among themselves
                 # (the DB constraint won't catch this because NULL != NULL)
@@ -885,24 +956,9 @@ class ProviderManager:
             result = await session.execute(stmt)
             models = list(result.scalars().all())
 
-            # Find the model the user has access to
-            # Prioritize org-specific models over global models
-            org_model = None
-            global_model = None
-
-            for model in models:
-                if model.organization_id == actor.organization_id:
-                    org_model = model
-                elif model.organization_id is None:
-                    global_model = model
-
-            # Return org-specific model if it exists, otherwise return global model
-            if org_model:
-                return org_model.to_pydantic()
-            elif global_model:
-                return global_model.to_pydantic()
-
-            return None
+            # K-9: a server (global) model wins over an org's own model on the same handle
+            model = pick_model_for_handle(models, actor.organization_id)
+            return model.to_pydantic() if model is not None else None
 
     @enforce_types
     @trace_method
@@ -1058,6 +1114,96 @@ class ProviderManager:
                     updates[field] = incoming
         return rebuilt.model_copy(update=updates)
 
+    async def resolve_handle_embedding(self, embedding_config: EmbeddingConfig, actor: PydanticUser) -> str:
+        """K-4: resolve a handle for an embedding config with no handle, matching embedding
+        models on name == embedding_model AND model_endpoint_type == embedding_endpoint_type.
+        Exactly one match required; zero or ambiguous raises NoResultFound."""
+        candidates = await self.list_models_async(actor, model_type="embedding")
+        matches = [
+            c
+            for c in candidates
+            if getattr(c, "name", None) == embedding_config.embedding_model
+            and getattr(c, "model_endpoint_type", None) == embedding_config.embedding_endpoint_type
+        ]
+        if len(matches) == 1:
+            return matches[0].handle
+        from letta.orm.errors import NoResultFound
+
+        raise NoResultFound(
+            f"no embedding handle for model='{embedding_config.embedding_model}' "
+            f"embedding_endpoint_type='{embedding_config.embedding_endpoint_type}' (matches={len(matches)})"
+        )
+
+    @trace_method
+    async def validate_embedding_config_routing(self, embedding_config: EmbeddingConfig, actor: PydanticUser) -> EmbeddingConfig:
+        """v0.16.42 K-4: the one function every write of an embedding config goes through
+        (agents create/PATCH, sources and folders create/PATCH, archives create; imports use the
+        same handle rule in agent_serialization_manager). The config is rebuilt from its handle
+        (resolved from model + endpoint type when absent) so the endpoint is always server-configured;
+        only the user fields (_EMBEDDING_USER_FIELDS) are copied back. Unknown or ambiguous: refused."""
+        from sqlalchemy.exc import NoResultFound as _SANoResultFound
+
+        from letta.errors import LettaInvalidArgumentError
+        from letta.orm.errors import NoResultFound
+
+        handle = embedding_config.handle
+        try:
+            if not handle:
+                handle = await self.resolve_handle_embedding(embedding_config, actor)
+            rebuilt = await self.get_embedding_config_from_handle(handle=handle, actor=actor)
+        except (NoResultFound, _SANoResultFound) as exc:
+            raise LettaInvalidArgumentError(
+                f"Embedding config refused: the server cannot resolve it to a configured embedding model ({exc}).",
+                argument_name="embedding_config",
+            ) from None
+        updates = {
+            field: getattr(embedding_config, field)
+            for field in _EMBEDDING_USER_FIELDS
+            if field in embedding_config.model_fields_set and getattr(embedding_config, field) is not None
+        }
+        return rebuilt.model_copy(update=updates)
+
+    @trace_method
+    async def embedding_config_for_update(
+        self,
+        current: Optional[EmbeddingConfig],
+        embedding_config: Optional[EmbeddingConfig],
+        handle: Optional[str],
+        actor: PydanticUser,
+    ) -> Optional[EmbeddingConfig]:
+        """v0.16.42 K-4/K-5: the embedding config to store on a source, folder or archive update, or None
+        when the update doesn't touch it. A handle (the repair route) or a supplied config is resolved to
+        the server's config for that model. Existing passages were embedded with the current model and
+        dimension, so only a config with the same model and dimension is accepted, and there must be a
+        current one to repair. The user fields (chunk size, batch size) are kept from the current config
+        on a handle repair, or taken from the supplied config."""
+        from sqlalchemy.exc import NoResultFound as _SANoResultFound
+
+        from letta.errors import LettaInvalidArgumentError
+        from letta.orm.errors import NoResultFound
+
+        if handle is None and embedding_config is None:
+            return None
+        if current is None:
+            raise LettaInvalidArgumentError(
+                "There is no embedding model to repair here; the embedding model is set at creation.",
+                argument_name="embedding",
+            )
+        if handle is not None:
+            try:
+                rebuilt = await self.get_embedding_config_from_handle(handle=handle, actor=actor)
+            except (NoResultFound, _SANoResultFound):
+                raise LettaInvalidArgumentError(f"Unknown embedding handle '{handle}'.", argument_name="embedding") from None
+            rebuilt = rebuilt.model_copy(update={field: getattr(current, field) for field in _EMBEDDING_USER_FIELDS})
+        else:
+            rebuilt = await self.validate_embedding_config_routing(embedding_config, actor)
+        if (rebuilt.embedding_model, rebuilt.embedding_dim) != (current.embedding_model, current.embedding_dim):
+            raise LettaInvalidArgumentError(
+                "The embedding model and dimension can't change on update (existing passages use them).",
+                argument_name="embedding",
+            )
+        return rebuilt
+
     async def resolve_handle_llm(self, llm_config: LLMConfig, actor: PydanticUser) -> str:
         """I49-1/I49-2: resolve a handle for a config with no handle —
         match ProviderModel rows on name == model AND model_endpoint_type ==
@@ -1171,21 +1317,8 @@ class ProviderManager:
         # Get the default max_output_tokens from the provider (provider-specific logic)
         max_tokens = typed_provider.get_default_max_output_tokens(model.name)
 
-        # Determine the model endpoint - use provider's OpenAI-compatible base_url if available,
-        # otherwise fall back to raw base_url or provider-specific defaults
-
-        if hasattr(typed_provider, "openai_compat_base_url"):
-            # For providers like ollama/vllm/lmstudio that need /v1 appended for OpenAI compatibility
-            model_endpoint = typed_provider.openai_compat_base_url
-        elif typed_provider.base_url:
-            model_endpoint = typed_provider.base_url
-        elif provider.provider_type == ProviderType.chatgpt_oauth:
-            # ChatGPT OAuth uses the ChatGPT backend API, not a generic endpoint pattern
-            from letta.schemas.providers.chatgpt_oauth import CHATGPT_CODEX_ENDPOINT
-
-            model_endpoint = CHATGPT_CODEX_ENDPOINT
-        else:
-            model_endpoint = f"https://api.{provider.provider_type.value}.com/v1"
+        # Determine the model endpoint (v0.16.42 K-3: one helper for LLM and embedding handles)
+        model_endpoint = provider_endpoint(typed_provider, provider.provider_type)
 
         # Construct the LLMConfig from the model and provider data.
         # SGLang providers get return_token_ids/return_logprobs=True so the native
@@ -1257,12 +1390,15 @@ class ProviderManager:
 
         # Get the provider for this model
         provider = await self.get_provider_async(provider_id=model.provider_id, actor=actor)
+        typed_provider = provider.cast_to_subtype()
 
-        # Construct the EmbeddingConfig from the model and provider data
+        # Construct the EmbeddingConfig from the model and provider data. v0.16.42 K-3: the same
+        # endpoint the LLM path uses (Ollama: its OpenAI-compatible /v1 base, as Ollama's own
+        # embedding listing does), never a URL guessed from the provider type.
         embedding_config = EmbeddingConfig(
             embedding_model=model.name,
             embedding_endpoint_type=model.model_endpoint_type,
-            embedding_endpoint=provider.base_url or f"https://api.{provider.provider_type.value}.com/v1",
+            embedding_endpoint=provider_endpoint(typed_provider, provider.provider_type),
             embedding_dim=model.embedding_dim or 1536,  # Use model's dimension or default
             embedding_chunk_size=300,  # Default chunk size
             handle=model.handle,

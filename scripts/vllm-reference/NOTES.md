@@ -1,7 +1,7 @@
 # vLLM reference deployment — draft notes
 
 **Date:** 2026-11-26
-**For:** the LettaLocal agent's v0.16.42 vLLM stage (relay via Ryan), with the "vLLM Testing Process" doc
+**For:** the LettaLocal agent's v0.16.42 vLLM stage (relay via the maintainer), with the "vLLM Testing Process" doc
 **Status: untested draft.** It was written with no GPU and no Docker daemon. The verifier script was exercised locally; nothing else was run.
 
 Labels: **Verified** = I ran it. **Read** = traced in code (LettaLocal `9a50433d`) or vLLM docs. **Inferred** = reasoning, not run.
@@ -42,11 +42,11 @@ Options:
 - (a) keep embeddings on another local server (Ollama today) and test them in the existing rig, not the vLLM stage;
 - (b) add embedding support to the provider in .42, which needs a second vLLM instance or a pooling-capable one, plus `/v1/embeddings` in the proxy allowlist.
 
-I'd take (a) for .42. **I'll correct stage 2.4 in the doc to match whichever Ryan picks.**
+I'd take (a) for .42. **I'll correct stage 2.4 in the doc to match whichever the maintainer picks.**
 
 ### N-3 — The sandbox shares the server's network position (Read + Inferred; shapes stage 3)
 
-Tool code runs in a Landlock sandbox **inside the letta container**, so it has the same network namespace. Delta's tools call `http://backend:8000` from the sandbox, so the sandbox has network access (Read, Delta compose and tool templates).
+Tool code runs in a Landlock sandbox **inside the letta container**, so it has the same network namespace. The orchestrator consumer's tools call `http://backend:8000` from the sandbox, so the sandbox has network access (Read, the orchestrator consumer compose and tool templates).
 
 Network rules therefore can't tell the server from tool code:
 - The **direct** path to vLLM is still closed, because the letta container isn't on the `inference` network.

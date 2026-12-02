@@ -501,7 +501,7 @@ class AgentSerializationManager:
         actor: User,
         append_copy_suffix: bool = False,
         override_name: Optional[str] = None,
-        override_existing_tools: bool = True,
+        override_existing_tools: bool = False,  # v0.16.42 S-12
         dry_run: bool = False,
         env_vars: Optional[Dict[str, Any]] = None,
         override_embedding_config: Optional[EmbeddingConfig] = None,

@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Optional
 if TYPE_CHECKING:
     from letta.orm.organization import Organization
 
-from sqlalchemy import JSON, DateTime, Index, String, UniqueConstraint, func
+from sqlalchemy import JSON, DateTime, Index, String, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from letta.orm.mixins import OrganizationMixin
@@ -20,7 +20,9 @@ class ProviderTraceMetadata(SqlalchemyBase, OrganizationMixin):
     __pydantic_model__ = PydanticProviderTraceMetadata
     __table_args__ = (
         Index("ix_provider_trace_metadata_step_id", "step_id"),
-        UniqueConstraint("id", name="uq_provider_trace_metadata_id"),
+        # v0.16.42 P0-3: a unique INDEX, as migration a1b2c3d4e5f8 created it (not a
+        # constraint), so `alembic check` reports no drift. Same uniqueness.
+        Index("ix_provider_trace_metadata_id", "id", unique=True),
     )
 
     created_at: Mapped[datetime] = mapped_column(
