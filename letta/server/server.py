@@ -14,6 +14,7 @@ import letta.server.utils as server_utils
 from letta.config import LettaConfig
 from letta.constants import LETTA_TOOL_EXECUTION_DIR
 from letta.data_sources.connectors import DataConnector, load_data
+from letta.llm_api.provider_posture import ProviderDisabled, check_config, provider_allowed
 from letta.errors import (
     HandleNotFoundError,
     LettaInvalidArgumentError,
@@ -368,6 +369,12 @@ class SyncServer(object):
                 )
             )
 
+        # v0.16.43 item 1: local first. Cloud providers configured in the environment stay off unless the
+        # operator lists them in LETTA_CLOUD_PROVIDERS; init_async logs what is on.
+        from letta.llm_api.provider_posture import filter_providers
+
+        self._enabled_providers, self._providers_off = filter_providers(self._enabled_providers)
+
     async def init_async(self, init_with_default_org_and_user: bool = True):
         # unfortunately we must always create default org/user
         self.default_org = await self.organization_manager.create_default_organization_async()
@@ -425,6 +432,9 @@ class SyncServer(object):
         from letta.services.tool_sandbox.sandbox_report import startup_report
 
         logger.warning(startup_report())
+        from letta.llm_api.provider_posture import startup_line as provider_posture_line
+
+        logger.warning(provider_posture_line(self._enabled_providers, self._providers_off))
 
         # B-2 (v0.16.39): report agents whose stored configs still point at
         # removed upstream endpoints. Report-only — never rewrites configs.
@@ -1404,6 +1414,8 @@ class SyncServer(object):
             )
 
             for provider in byok_providers:
+                if not provider_allowed(provider.provider_type, provider.base_url):
+                    continue  # v0.16.43 item 1: a cloud provider the operator hasn't turned on
                 try:
                     # Get typed provider to access schema defaults (e.g., base_url)
                     typed_provider = provider.cast_to_subtype()
@@ -1460,6 +1472,9 @@ class SyncServer(object):
                 except Exception as e:
                     logger.warning(f"Failed to fetch models from BYOK provider {provider.name}: {e}")
 
+        # v0.16.43 item 1: leave out models of cloud providers the operator hasn't turned on (rows from earlier)
+        llm_models = [m for m in llm_models if provider_allowed(m.model_endpoint_type, m.model_endpoint)]
+
         # Sort by provider order (matching old _enabled_providers order), then by model name
         llm_models.sort(key=self._get_provider_sort_key)
 
@@ -1505,6 +1520,8 @@ class SyncServer(object):
         )
 
         for provider in byok_providers:
+            if not provider_allowed(provider.provider_type, provider.base_url):
+                continue  # v0.16.43 item 1: a cloud provider the operator hasn't turned on
             try:
                 # Get typed provider to access schema defaults (e.g., base_url)
                 typed_provider = provider.cast_to_subtype()
@@ -1540,6 +1557,9 @@ class SyncServer(object):
                     embedding_models.append(embedding_config)
             except Exception as e:
                 logger.warning(f"Failed to fetch embedding models from BYOK provider {provider.name}: {e}")
+
+        # v0.16.43 item 1: leave out models of cloud providers the operator hasn't turned on (rows from earlier)
+        embedding_models = [m for m in embedding_models if provider_allowed(m.embedding_endpoint_type, m.embedding_endpoint)]
 
         # Sort by provider order (matching old _enabled_providers order), then by model name
         embedding_models.sort(key=self._get_embedding_provider_sort_key)
@@ -1590,6 +1610,10 @@ class SyncServer(object):
             if isinstance(e, NoResultFound):
                 raise HandleNotFoundError(handle, [])
             raise
+        try:
+            check_config(llm_config)  # v0.16.43 item 1
+        except ProviderDisabled as e:
+            raise LettaInvalidArgumentError(str(e), argument_name="model")
 
         if context_window_limit is not None:
             # if context_window_limit > llm_config.context_window:
@@ -1634,6 +1658,10 @@ class SyncServer(object):
             if isinstance(e, NoResultFound):
                 raise LettaInvalidArgumentError(f"Embedding model {handle} not found", argument_name="handle")
             raise
+        try:
+            check_config(embedding_config)  # v0.16.43 item 1
+        except ProviderDisabled as e:
+            raise LettaInvalidArgumentError(str(e), argument_name="handle")
 
         # Override chunk size if provided
         embedding_config.embedding_chunk_size = embedding_chunk_size

@@ -120,6 +120,11 @@ class ProviderManager:
             actor: User creating the provider
             is_byok: If True, creates a BYOK provider (default). If False, creates a base provider.
         """
+        if is_byok:
+            # v0.16.43 item 1: an org member can't add a cloud provider the operator hasn't turned on
+            from letta.llm_api.provider_posture import check_allowed
+
+            check_allowed(request.provider_type, request.base_url)
         async with db_registry.async_session() as session:
             # Check for name conflicts
             if is_byok:

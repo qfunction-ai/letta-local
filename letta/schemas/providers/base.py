@@ -39,6 +39,15 @@ class Provider(ProviderBase):
     api_key_enc: Secret | None = Field(None, description="Encrypted API key as Secret object")
     access_key_enc: Secret | None = Field(None, description="Encrypted access key as Secret object")
 
+    @classmethod
+    def __pydantic_init_subclass__(cls, **kwargs):
+        # v0.16.43 item 1: a provider the operator hasn't turned on (LETTA_CLOUD_PROVIDERS) can't be checked or
+        # listed: these methods call the provider. See letta/llm_api/provider_posture.py.
+        super().__pydantic_init_subclass__(**kwargs)
+        from letta.llm_api.provider_posture import PROVIDER_GATED, gate_class, gate_provider_method
+
+        gate_class(cls, PROVIDER_GATED, gate_provider_method)
+
     # TODO: remove these checks once fully migrated to encrypted fields
     def __setattr__(self, name: str, value) -> None:
         if name in ("api_key", "access_key"):

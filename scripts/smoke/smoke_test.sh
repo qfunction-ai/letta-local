@@ -417,6 +417,18 @@ verdict_33() {
   fi
 }
 
+verdict_34() {   # $1 = server log (v0.16.43 item 1: local-first provider posture)
+  local __l
+  __l="$(grep -oE 'Model providers: .*' <<< "$1" | tail -n 1 | tr -d '\r' | head -c 400)"
+  if [ -z "${__l}" ]; then
+    mark_invalid "34. no 'Model providers:' line in the server log — nothing observed"
+  elif grep -qE '^Model providers: on: ([^.]*, )?ollama[,.]' <<< "${__l}" && grep -qE 'Cloud providers: off \(LETTA_CLOUD_PROVIDERS unset\)' <<< "${__l}"; then
+    ok "34. local-first provider posture (${__l})"
+  else
+    bad "34. provider posture line doesn't show ollama on with cloud providers off (${__l})"
+  fi
+}
+
 verdict_20() {   # $1 = response JSON, $2 = gate (PRE_38|POST_38), $3 = the R-1 API status code
   local __resp="${1:-}" __gate="$2" __api="${3:-}" __v
   __v="$(python3 -c '
@@ -1047,6 +1059,17 @@ Database migration completed successfully."; }
   _probe_exact FAIL    "(33-2) network tools refused on this kernel → FAIL"       _t10_2
   _probe_exact INVALID "(33-3) no 'Tool sandbox:' line → INVALID"                 _t10_3
   # --- end T-10 ---
+
+  # --- T-11 (v0.16.43 item 1, reviewer canaries): verdict_34 ---
+  _t11_1() { verdict_34 "Letta.letta.server.server - WARNING - Model providers: on: ollama. Cloud providers: off (LETTA_CLOUD_PROVIDERS unset)."; }
+  _t11_2() { verdict_34 "WARNING - Model providers: on: ollama. Cloud providers: on: anthropic (LETTA_CLOUD_PROVIDERS)."; }
+  _t11_3() { verdict_34 "WARNING - Model providers: on: none. Cloud providers: off (LETTA_CLOUD_PROVIDERS unset)."; }
+  _t11_4() { verdict_34 "Database migration completed successfully."; }
+  _probe_exact PASS    "(34-1) ollama on, cloud off → PASS"                        _t11_1
+  _probe_exact FAIL    "(34-2) a cloud provider on → FAIL"                         _t11_2
+  _probe_exact FAIL    "(34-3) ollama not on → FAIL"                               _t11_3
+  _probe_exact INVALID "(34-4) no 'Model providers:' line → INVALID"               _t11_4
+  # --- end T-11 ---
 
   # A-10: a planted SKIP through the REAL bad() emission.
   _probe "skip-is-failure verdict fn (planted SKIP via skip() emits FAIL)" \
@@ -2087,6 +2110,9 @@ verdict_32 "$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c '
 echo "== check 33: the startup sandbox report =="
 verdict_33 "$(docker compose -f "${COMPOSE_FILE}" logs --no-color letta 2>&1)"
 
+echo "== check 34: local-first provider posture (v0.16.43 item 1) =="
+verdict_34 "$(docker compose -f "${COMPOSE_FILE}" logs --no-color letta 2>&1)"
+
 echo "== check 23: real public HTTPS image fetch (redirect + real cert chain) =="
 CTR="$(docker compose -f "${COMPOSE_FILE}" ps -q letta 2>/dev/null | head -1)"
 if [ -n "${CTR}" ]; then
@@ -2788,8 +2814,8 @@ echo
 # so a run with an INVALID still reports missing verdicts and its totals.
 # Interim-114: 55 verdicts on a full run (v74: every check header emitted
 # at least one verdict; no verdict family missing) + 9 integrity files.
-# P0-3: 69 (check 31 adds 31a and 31b). Phase 4: 70 (check 32).
-EXPECTED=71
+# P0-3: 69 (check 31 adds 31a and 31b). Phase 4: 70 (check 32). 71: check 33. 72: check 34 (v0.16.43 item 1).
+EXPECTED=72
 if [ "$((PASS + FAIL + INVALID))" -ne "${EXPECTED}" ]; then
   echo "  WARN  ran $((PASS + FAIL + INVALID)) checks, expected ${EXPECTED} - a check may have silently stopped (I62-6/I65-1)"
   FAIL=$((FAIL + 1))

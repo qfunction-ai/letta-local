@@ -40,6 +40,19 @@ Upstream assumes models support native OpenAI-style tool calling. Most local mod
 | llama.cpp | Code ready, untested | /v1/models | Auto (generic probe) |
 | MLX | Code ready, untested | /v1/models | Auto (generic probe) |
 | BitNet | Stub | — | — |
+| Generic OpenAI-compatible endpoint | Supported (rig test pending) | /v1/models | Auto (generic probe) |
+
+A generic endpoint is provider type `openai` with a base URL that isn't OpenAI's own host: `OPENAI_API_BASE` on the server, or a bring-your-own-key `openai` provider with its own `base_url` (an enterprise gateway, a local server).
+
+### Cloud providers are off by default
+
+Local model servers and generic endpoints are always on. The named cloud providers (Anthropic, OpenAI's own API, Gemini, Vertex, Azure, Bedrock, Groq, Together, DeepSeek, xAI, OpenRouter and the rest) stay in the code but are off unless the operator lists them:
+
+```bash
+LETTA_CLOUD_PROVIDERS=anthropic,openai   # comma-separated provider types; "openai" means OpenAI's own host
+```
+
+While a provider type is off, its environment configuration is ignored, a bring-your-own-key provider of that type can't be created, its models aren't listed, and any request to it is refused with a message naming `LETTA_CLOUD_PROVIDERS`. The server logs one `Model providers:` line at startup saying what is on. The setting governs LettaLocal's provider integrations only; it is not an egress control. Use network policy to restrict outbound traffic.
 
 ## Quick start
 
