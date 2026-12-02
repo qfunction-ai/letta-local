@@ -60,14 +60,20 @@ def test_redirect_still_strips_resource_from_authorization_url():
 
     client = _build(exclude=True)
     url = "https://auth.example.com/authorize?response_type=code&resource=https%3A%2F%2Fmcp.example.com%2Fmcp"
-    # the class's redirect handler writes through _url_callback
     captured = {}
     client._url_callback = lambda u: captured.update(url=u)
+    # persistence needs a real manager; a no-op stub keeps the test unit-level
+    client.mcp_manager = type("M", (), {"update_oauth_session": lambda *a, **k: _async_none()})()
+
     import asyncio
 
+    async def _async_none():
+            return None
+
     asyncio.run(client.redirect_handler(url))
-    parsed = urllib.parse.parse_qs(urllib.parse.urlparse(captured["url"]).query)
-    assert "resource" not in parsed
+    assert captured, "the redirect handler must hand the stripped URL to the callback"
+    qs = urllib.parse.parse_qs(urllib.parse.urlparse(captured["url"]).query)
+    assert "resource" not in qs
 
 
 def test_token_request_body_excludes_resource_when_set():
