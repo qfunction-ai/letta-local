@@ -225,11 +225,18 @@ def guarded_mcp_http_client(
     transport = _MCPTransport()
 
     async def validate_request(request: httpx.Request) -> None:
-        # bare-IP URLs and blocked hostnames without DNS (r2s6 contract)
-        if request.url.host and any(c.isdigit() or c == ":" or c == "." for c in request.url.host) and not request.url.host.replace(".", "").replace(":", "").isdigit():
-            pass  # hostname form: the transport's per-hop validation covers it
-        if request.url.host and request.url.host.count(".") == 3 and all(part.isdigit() for part in request.url.host.split(".")):
-            await _validate_request(request)  # a literal IP in the URL: r2s6 rules apply
+        # bare-IP URLs (IPv4 or IPv6) and blocked hostnames without DNS (r2s6 contract);
+        # hostname form: the transport's per-hop resolve+validate covers it
+        import ipaddress as _ip
+
+        host = request.url.host or ""
+        try:
+            parsed = _ip.ip_address(host)
+        except ValueError:
+            return  # a hostname: the transport validates it per hop
+        if not parsed.is_global or not (host.count(".") == 4 - 1 or ":" in host):
+            pass  # fall through to _validate_request for the r2s6 rules (non-public refused)
+        await _validate_request(request)
 
     hooks = client.event_hooks
     client.event_hooks = {
