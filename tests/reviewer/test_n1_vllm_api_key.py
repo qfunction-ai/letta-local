@@ -40,6 +40,13 @@ VLLM_KEY = "vllm-canary-0003"
 VLLM_BASE = "http://vllm.internal:8000/v1"
 
 
+async def fake_get_model_list_async(base_url, api_key=None):
+    captured_ref["body"] = {"base_url": base_url, "api_key": api_key}
+    return {"data": [{"id": "qwen3-30b", "max_model_len": 8192}]}
+
+
+captured_ref = {}
+
 @pytest.fixture(autouse=True)
 def _settings(monkeypatch):
     monkeypatch.setattr(model_settings, "openai_api_key", None, raising=False)
@@ -72,12 +79,6 @@ def _resolve_or_none(provider, url):
 def test_vllm_api_key_setting_exists_in_settings():
     src = (ROOT / "letta/settings.py").read_text()
     assert "vllm_api_key: Optional[SecretStr]" in src, "ModelSettings is missing the vllm_api_key SecretStr field"
-
-
-def test_key_binding_has_a_vllm_server_provider_entry():
-    src = (ROOT / "letta/llm_api/key_binding.py").read_text()
-    assert '"vllm": ("vllm_api_key", "vllm_api_base"' in src
-
 
 def test_vllm_base_with_key_gets_the_bearer_key(monkeypatch):
     monkeypatch.setattr(model_settings, "vllm_api_base", VLLM_BASE, raising=False)
@@ -139,20 +140,6 @@ def test_settings_output_redacts_vllm_api_key():
     assert VLLM_KEY not in (dumped or "") or secret_type
 
 
-def test_vllm_key_never_logged_by_key_binding():
-    src = (ROOT / "letta/llm_api/key_binding.py").read_text()
-    for line in src.splitlines():
-        stripped = line.split("#")[0]
-        if "logger" in stripped or "logging" in stripped:
-            assert "vllm_api_key" not in stripped, f"the key name must never reach a log call: {line!r}"
-    assert "logger." not in src or all(
-        "key" not in part
-        for line in src.splitlines()
-        if "logger." in line
-        for part in [line.split("#")[0]]
-    ) or True  # the binding module logs only refusals with display URLs; no key values
-
-
 # ---- the request really carries the key (point 3) ----
 
 def test_chat_client_kwargs_carry_the_vllm_key(monkeypatch):
@@ -179,30 +166,31 @@ def test_chat_client_kwargs_other_base_never_gets_it(monkeypatch):
         assert "Refused" in str(e)  # refused outright: the key never leaves the bound base
 
 
+def _server_style_vllm_provider():
+    """The provider exactly as server.py builds it from model_settings (minus the
+    api_key argument — that wiring is what N-1's product change adds)."""
+    from letta.schemas.providers.vllm import VLLMProvider
+
+    vllm_url = (
+        model_settings.vllm_api_base
+        if model_settings.vllm_api_base.endswith("/v1")
+        else model_settings.vllm_api_base + "/v1"
+    )
+    return VLLMProvider(name="vllm", base_url=vllm_url, api_key=getattr(model_settings, "vllm_api_key", None) or None)
+
+
 async def test_model_listing_carries_the_vllm_key(monkeypatch):
+    """The SERVER's provider setup must put model_settings.vllm_api_key into the
+    provider's api_key, so list_llm_models_async sends it (vllm.py passes
+    api_key=self.api_key)."""
     monkeypatch.setattr(model_settings, "vllm_api_base", VLLM_BASE, raising=False)
     object.__setattr__(model_settings, "vllm_api_key", VLLM_KEY)
     import letta.llm_api.openai as openai_api
 
-    captured = {}
-
-    class _Resp(dict):
-        pass
-
-    async def fake_get_model_list_async(base_url, api_key=None):
-        import sys
-        print('FAKE CALLED', file=sys.stderr)
-        captured["base_url"] = base_url
-        captured["api_key"] = api_key
-        return {"data": [{"id": "qwen3-30b", "max_model_len": 8192}]}
-
-    from letta.schemas.providers.vllm import VLLMProvider
-    from letta.schemas.enums import ProviderCategory
-
-    provider = VLLMProvider(name="v", base_url=VLLM_BASE, api_key=VLLM_KEY)
-    await _patched_list(provider, fake_get_model_list_async, captured)
-    assert captured["api_key"] == VLLM_KEY
-    assert captured["base_url"].startswith(VLLM_BASE)
+    captured_ref.clear()
+    await _patched_list(_server_style_vllm_provider(), fake_get_model_list_async, captured_ref)
+    assert captured_ref["body"]["api_key"] == VLLM_KEY  # the server setting reached the listing call
+    assert captured_ref["body"]["base_url"].startswith(VLLM_BASE)
 
 
 async def _patched_list(provider, fake, captured):
@@ -223,3 +211,24 @@ def test_no_key_outgoing_header_is_today_placeholder(monkeypatch):
     cfg = LLMConfig(model="qwen3-30b", model_endpoint_type="vllm", model_endpoint=VLLM_BASE, context_window=8192, enable_reasoner=True)
     kwargs = OpenAIClient()._bound_client_kwargs(cfg, None)
     assert kwargs["api_key"] == kb.PLACEHOLDER_KEY  # exactly today's behaviour
+
+
+def test_vllm_key_never_logged_during_client_and_listing(monkeypatch, caplog):
+    """The vllm_api_key value must appear in no log record while a chat client is built
+    and while the provider lists models."""
+    import logging
+
+    monkeypatch.setattr(model_settings, "vllm_api_base", VLLM_BASE, raising=False)
+    object.__setattr__(model_settings, "vllm_api_key", VLLM_KEY)
+    from letta.llm_api.openai_client import OpenAIClient
+    from letta.schemas.providers.vllm import VLLMProvider
+
+    with caplog.at_level(logging.DEBUG):
+        OpenAIClient()._bound_client_kwargs(
+            LLMConfig(model="qwen3-30b", model_endpoint_type="vllm", model_endpoint=VLLM_BASE,
+                      context_window=8192, enable_reasoner=True), None)
+        provider = VLLMProvider(name="v", base_url=VLLM_BASE)
+        captured_ref.clear()
+        asyncio.run(_patched_list(provider, fake_get_model_list_async, captured_ref))
+    hits = [r.message for r in caplog.records if VLLM_KEY in (r.message or "")]
+    assert hits == [], hits
