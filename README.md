@@ -157,6 +157,10 @@ On first request, the probe sends a test request with one tool:
 
 Results are cached in-memory. The probe only runs once per model per process.
 
+## Backup and restore
+
+Back up the database, the `/data/letta` volume and `LETTA_ENCRYPTION_KEY` (which is in neither volume). The procedure, and the witness that tests it, are in [docs/backup-restore.md](docs/backup-restore.md).
+
 ## Turning on encryption on an existing install
 
 If the server ran without `LETTA_ENCRYPTION_KEY`, secrets (agent API keys, provider keys, MCP tokens) are stored as plaintext in the database. Setting a key later does **not** re-encrypt them. Fix:
