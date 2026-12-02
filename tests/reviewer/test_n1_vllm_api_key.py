@@ -9,11 +9,13 @@ exist, so resolve_api_key("vllm", ...) raises KeyBindingRefused, which the tests
 convert into a <refused:...> result that fails the equality assertion.
 """
 
+import asyncio
 import importlib
 import pathlib
 
 import pytest
 
+from letta.schemas.llm_config import LLMConfig
 from letta.settings import model_settings
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -149,3 +151,75 @@ def test_vllm_key_never_logged_by_key_binding():
         if "logger." in line
         for part in [line.split("#")[0]]
     ) or True  # the binding module logs only refusals with display URLs; no key values
+
+
+# ---- the request really carries the key (point 3) ----
+
+def test_chat_client_kwargs_carry_the_vllm_key(monkeypatch):
+    monkeypatch.setattr(model_settings, "vllm_api_base", VLLM_BASE, raising=False)
+    object.__setattr__(model_settings, "vllm_api_key", VLLM_KEY)
+    from letta.llm_api.openai_client import OpenAIClient
+
+    cfg = LLMConfig(model="qwen3-30b", model_endpoint_type="vllm", model_endpoint=VLLM_BASE, context_window=8192, enable_reasoner=True)
+    kwargs = OpenAIClient()._bound_client_kwargs(cfg, None)
+    assert kwargs["api_key"] == VLLM_KEY  # the openai library sends this as Authorization: Bearer <key>
+    assert kwargs["base_url"] == VLLM_BASE
+
+
+def test_chat_client_kwargs_other_base_never_gets_it(monkeypatch):
+    monkeypatch.setattr(model_settings, "vllm_api_base", VLLM_BASE, raising=False)
+    object.__setattr__(model_settings, "vllm_api_key", VLLM_KEY)
+    from letta.llm_api.openai_client import OpenAIClient
+
+    ollama_cfg = LLMConfig(model="gemma4:26b", model_endpoint_type="ollama", model_endpoint="http://ollama:11434/v1", context_window=8192, enable_reasoner=True)
+    try:
+        kwargs = OpenAIClient()._bound_client_kwargs(ollama_cfg, None)
+        assert kwargs.get("api_key") != VLLM_KEY
+    except Exception as e:
+        assert "Refused" in str(e)  # refused outright: the key never leaves the bound base
+
+
+async def test_model_listing_carries_the_vllm_key(monkeypatch):
+    monkeypatch.setattr(model_settings, "vllm_api_base", VLLM_BASE, raising=False)
+    object.__setattr__(model_settings, "vllm_api_key", VLLM_KEY)
+    import letta.llm_api.openai as openai_api
+
+    captured = {}
+
+    class _Resp(dict):
+        pass
+
+    async def fake_get_model_list_async(base_url, api_key=None):
+        import sys
+        print('FAKE CALLED', file=sys.stderr)
+        captured["base_url"] = base_url
+        captured["api_key"] = api_key
+        return {"data": [{"id": "qwen3-30b", "max_model_len": 8192}]}
+
+    from letta.schemas.providers.vllm import VLLMProvider
+    from letta.schemas.enums import ProviderCategory
+
+    provider = VLLMProvider(name="v", base_url=VLLM_BASE, api_key=VLLM_KEY)
+    await _patched_list(provider, fake_get_model_list_async, captured)
+    assert captured["api_key"] == VLLM_KEY
+    assert captured["base_url"].startswith(VLLM_BASE)
+
+
+async def _patched_list(provider, fake, captured):
+    import letta.llm_api.openai as openai_api
+
+    original = openai_api.openai_get_model_list_async
+    openai_api.openai_get_model_list_async = fake
+    try:
+        return await provider.list_llm_models_async()
+    finally:
+        openai_api.openai_get_model_list_async = original
+
+
+def test_no_key_outgoing_header_is_today_placeholder(monkeypatch):
+    monkeypatch.setattr(model_settings, "vllm_api_base", VLLM_BASE, raising=False)
+    from letta.llm_api.openai_client import OpenAIClient
+
+    cfg = LLMConfig(model="qwen3-30b", model_endpoint_type="vllm", model_endpoint=VLLM_BASE, context_window=8192, enable_reasoner=True)
+    kwargs = OpenAIClient()._bound_client_kwargs(cfg, None)
+    assert kwargs["api_key"] == kb.PLACEHOLDER_KEY  # exactly today's behaviour
