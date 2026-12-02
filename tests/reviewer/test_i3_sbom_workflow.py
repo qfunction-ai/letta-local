@@ -71,7 +71,7 @@ def test_every_inspect_call_uses_the_published_tag_and_selects_the_platform(tmp_
             'case "$*" in *".SBOM"*) echo \'{"x":{}}\' ;; *".Provenance"*) echo \'{"y":{}}\' ;; esac')
     env = {"TMP": str(tmp_path), "CALLS": str(tmp_path / "calls")}
     (tmp_path / "calls").write_text("")
-    r = _run_verify(env, stub)
+    _run_verify(env, stub)
     calls = (tmp_path / "calls").read_text()
     assert "ghcr.io/qfunction-ai/letta-local:0.16.43" in calls, calls
     assert "linux/amd64" in calls and "linux/arm64" in calls
