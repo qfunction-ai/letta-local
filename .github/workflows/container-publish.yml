@@ -53,6 +53,8 @@ jobs:
           context: .
           platforms: ${{ matrix.platform }}
           outputs: type=registry,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
+          sbom: true
+          provenance: mode=max
           cache-from: type=gha,scope=${{ matrix.platform }}
           cache-to: type=gha,scope=${{ matrix.platform }},mode=max
 
@@ -104,10 +106,26 @@ jobs:
 
       - name: Create manifest list and push
         working-directory: /tmp/digests
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
         run: |
           docker buildx imagetools create \
-            $(echo "${{ steps.meta.outputs.tags }}" | sed 's/^/-t /') \
+            $(echo "$TAGS" | sed 's/^/-t /') \
             $(printf '${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@sha256:%s ' *)
+
+      - name: Verify SBOM and provenance for both platforms
+        run: |
+          set -e
+          for platform in linux/amd64 linux/arm64; do
+            platform_tag=$(printf '${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@sha256:%s ' *)
+            echo "Verifying SBOM and provenance for $platform"
+            for attestation in SBOM Provenance; do
+              if ! docker buildx imagetools inspect "${platform_tag%% }" --format "{{ json .$attestation }}" > /dev/null 2>&1; then
+                echo "MISSING: $attestation for $platform" >&2
+                exit 1
+              fi
+            done
+          done
 
       - name: Inspect image
         run: |
