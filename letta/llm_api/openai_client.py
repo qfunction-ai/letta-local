@@ -754,6 +754,13 @@ class OpenAIClient(LLMClientBase):
             request_data["extra_body"] = {
                 "chat_template_args": {"enable_thinking": True},
             }
+        # vLLM reads chat_template_kwargs (not chat_template_args), and Qwen3-style
+        # models think BY DEFAULT — so false must be sent too, not omitted.
+        # vLLM is identified by model_endpoint_type, never by the handle string.
+        if llm_config.model_endpoint_type == "vllm":
+            extra = request_data.setdefault("extra_body", {})
+            extra.pop("chat_template_args", None)  # vLLM ignores this key; send only kwargs
+            extra["chat_template_kwargs"] = {"enable_thinking": bool(llm_config.enable_reasoner)}
 
         # Add OpenRouter reasoning configuration via extra_body
         if is_openrouter and llm_config.enable_reasoner:

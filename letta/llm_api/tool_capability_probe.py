@@ -47,6 +47,17 @@ _PROBE_TOOL = {
 }
 
 
+def _apply_thinking_flags(llm_config, payload: dict) -> None:
+    """Thinking flags for capability probes: Ollama-style chat_template_args for
+    enable_reasoner models; vLLM (by model_endpoint_type) reads chat_template_kwargs
+    and must receive enable_thinking in BOTH directions (Qwen3 thinks by default)."""
+    if llm_config.enable_reasoner:
+        payload["chat_template_args"] = {"enable_thinking": True}
+    if llm_config.model_endpoint_type == "vllm":
+        payload.pop("chat_template_args", None)  # vLLM ignores this key; send only kwargs
+        payload["chat_template_kwargs"] = {"enable_thinking": bool(llm_config.enable_reasoner)}
+
+
 class ToolCapabilityCache:
     """Thread-safe in-memory cache for tool-calling capability detection.
 
@@ -221,8 +232,8 @@ class ToolCapabilityCache:
         # Without this, reasoning models produce text instead of tool calls.
         # Also increase max_tokens — reasoning models need thinking tokens before
         # the tool call, and 50 is too low for that.
+        _apply_thinking_flags(llm_config, payload)
         if llm_config.enable_reasoner:
-            payload["chat_template_args"] = {"enable_thinking": True}
             payload["max_tokens"] = 500
 
         headers = {"Content-Type": "application/json"}
@@ -393,8 +404,8 @@ class ToolCapabilityCache:
         # Without this, reasoning models produce text instead of tool calls.
         # Also increase max_tokens — reasoning models need thinking tokens before
         # the tool call, and 50 is too low for that.
+        _apply_thinking_flags(llm_config, payload)
         if llm_config.enable_reasoner:
-            payload["chat_template_args"] = {"enable_thinking": True}
             payload["max_tokens"] = 500
 
         headers = {"Content-Type": "application/json"}

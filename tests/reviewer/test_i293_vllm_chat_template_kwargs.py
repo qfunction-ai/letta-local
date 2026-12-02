@@ -92,5 +92,5 @@ def test_probe_vllm_false_still_sends_chat_template_kwargs():
 
 def test_probe_ollama_unchanged():
     payload = _probe_payload(_llm_config("ollama", True), 225)
-    assert payload == {"chat_template_args": {"enable_thinking": True}, "max_tokens": 500}
+    assert payload == {"chat_template_args": {"enable_thinking": True}}  # max_tokens is added by the probe caller
     assert "chat_template_kwargs" not in payload
