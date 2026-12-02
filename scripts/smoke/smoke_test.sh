@@ -1040,7 +1040,7 @@ Database migration completed successfully."; }
   # --- end T-9 ---
 
   # --- T-10 (release gate, reviewer canaries): verdict_33 ---
-  _t10_1() { verdict_33 "Letta.letta.server.server - WARNING - Tool sandbox: executor landlock, Landlock ABI 8, network rules enforced. Tools: run sandboxed. Network-enabled tools: run sandboxed, TCP connect to ports 53, 80, 443 only (the default; a sandbox config can set its own)."; }
+  _t10_1() { verdict_33 "Letta.letta.server.server - WARNING - Tool sandbox: executor landlock, Landlock ABI 8, network rules enforced. Tools: run sandboxed. Network-enabled tools: run sandboxed, TCP connect to ports 53, 80, 443 only (the default; a sandbox config can narrow it)."; }
   _t10_2() { verdict_33 "WARNING - Tool sandbox: executor landlock, Landlock ABI 6, network rules rejected by the kernel. Tools: run sandboxed. Network-enabled tools: refused: Landlock ABI 6, but this kernel rejects Landlock network rules."; }
   _t10_3() { verdict_33 "Database migration completed successfully."; }
   _probe_exact PASS    "(33-1) tools and network tools run sandboxed → PASS"      _t10_1

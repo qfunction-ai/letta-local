@@ -10,7 +10,14 @@ from letta.schemas.agent import AgentState
 from letta.schemas.enums import PrimitiveType, SandboxType
 from letta.schemas.letta_base import LettaBase, OrmMetadataBase
 from letta.schemas.pip_requirement import PipRequirement
-from letta.services.tool_sandbox.net_ports import DEFAULT_TCP_CONNECT_PORTS, ENV_VAR as TCP_CONNECT_PORTS_ENV, parse_ports, validate_connect_ports
+from letta.services.tool_sandbox.net_ports import (
+    DEFAULT_TCP_CONNECT_PORTS,
+    ENV_VAR as TCP_CONNECT_PORTS_ENV,
+    check_within_operator_ports,
+    operator_connect_ports,
+    parse_ports,
+    validate_connect_ports,
+)
 from letta.settings import tool_settings
 
 # Sandbox Config
@@ -146,9 +153,12 @@ class LandlockSandboxConfig(BaseModel):
     allowed_tcp_connect_ports: List[int] = Field(
         default_factory=lambda: list(DEFAULT_TCP_CONNECT_PORTS),
         description=(
-            "TCP ports a network-enabled tool may connect to, on any address (v0.16.42 P3-0). Default 53, 80, 443: "
-            "53 because the sandbox resolves hostnames over TCP. Replace with LETTA_LANDLOCK_TCP_CONNECT_PORTS "
-            "(comma-separated). The internal PostgreSQL (5432), Redis (6379) and server API (8283) ports are refused."
+            "TCP ports a network-enabled tool may connect to, on any address (v0.16.42 P3-0). The operator's list "
+            "applies: LETTA_LANDLOCK_TCP_CONNECT_PORTS (comma-separated), or the default 53, 80, 443 (53 because the "
+            "sandbox resolves hostnames over TCP). A config may narrow that list, not add to it; a config that lists "
+            "exactly the operator's ports is stored without them and follows later changes. The container's own "
+            "services are refused: PostgreSQL (5432), Redis (6379), the server API (8283, and PORT when set) and the "
+            "OpenTelemetry collector (4317, 4318, 8888)."
         ),
     )
 
@@ -217,7 +227,19 @@ class LandlockSandboxConfig(BaseModel):
         # Before coercion, so true/false or "443" can't pass as ports.
         if not isinstance(ports, (list, tuple)):
             raise ValueError("allowed_tcp_connect_ports must be a list of TCP ports")
-        return validate_connect_ports(list(ports))
+        # F3 (independent security review L-1): any org user can write a sandbox config, so it may only
+        # narrow the operator's list.
+        return check_within_operator_ports(validate_connect_ports(list(ports)))
+
+
+def sandbox_config_to_store(config, **dump_kwargs) -> dict:
+    """The dict to persist for a sandbox config. A Landlock config whose connect ports are the operator's list
+    is stored without them, so it follows LETTA_LANDLOCK_TCP_CONNECT_PORTS when that changes (independent
+    adversarial review M-4: the auto-created default froze the ports it was created with)."""
+    data = config.model_dump(exclude_none=True, **dump_kwargs)
+    if isinstance(config, LandlockSandboxConfig) and data.get("allowed_tcp_connect_ports") == operator_connect_ports():
+        data.pop("allowed_tcp_connect_ports")
+    return data
 
 
 class SandboxConfigBase(OrmMetadataBase):

@@ -5,12 +5,16 @@ loopback included. The default adds 53 to 80 and 443: glibc resolves over TCP in
 (RES_OPTIONS=use-vc, because the seccomp filter denies UDP), and without 53 a network-enabled tool
 couldn't resolve any hostname (.41 regression, probe P3-0).
 
-Operators can replace the list (a proxy port, an internal API) with LETTA_LANDLOCK_TCP_CONNECT_PORTS,
-a comma-separated list, or a sandbox config's allowed_tcp_connect_ports. The ports of the container's
-own datastores and server API are refused: allowing one would open them to every tool.
+The operator can replace the list (a proxy port, an internal API) with LETTA_LANDLOCK_TCP_CONNECT_PORTS,
+a comma-separated list. Any org user can create a sandbox config, so a config's allowed_tcp_connect_ports
+may only narrow the operator's list, never add to it (independent review F3). The ports of the
+container's own services are refused: the datastores, the server API (8283, and PORT when it differs)
+and the OpenTelemetry collector. Allowing one would open it to every network-enabled tool.
 
 Kept free of other letta imports: the Landlock wrapper imports it before applying the sandbox.
 """
+
+import os
 
 DEFAULT_TCP_CONNECT_PORTS = (53, 80, 443)
 
@@ -18,9 +22,22 @@ RESERVED_TCP_PORTS = {
     5432: "the internal PostgreSQL",
     6379: "the internal Redis",
     8283: "the Letta server API",
+    4317: "the internal OpenTelemetry collector (OTLP gRPC)",
+    4318: "the internal OpenTelemetry collector (OTLP HTTP)",
+    8888: "the OpenTelemetry collector's metrics endpoint",
 }
 
 ENV_VAR = "LETTA_LANDLOCK_TCP_CONNECT_PORTS"
+
+
+def reserved_tcp_ports(env=None):
+    """RESERVED_TCP_PORTS plus the server's PORT (startup.sh serves the API on it) when it is set."""
+    env = os.environ if env is None else env
+    out = dict(RESERVED_TCP_PORTS)
+    port = str(env.get("PORT", "")).strip()
+    if port.isdigit() and 1 <= int(port) <= 65535:
+        out.setdefault(int(port), "the Letta server API (PORT)")
+    return out
 
 
 def parse_ports(value):
@@ -34,18 +51,40 @@ def parse_ports(value):
         raise ValueError(f"{ENV_VAR} must be a comma-separated list of TCP ports, got {value!r}") from None
 
 
-def validate_connect_ports(ports):
+def validate_connect_ports(ports, env=None):
     """Return the ports as a sorted list without duplicates, or raise ValueError."""
+    reserved = reserved_tcp_ports(env)
     if ports is None or len(ports) == 0:
         raise ValueError("allowed_tcp_connect_ports must list at least one port")
     out = set()
     for port in ports:
         if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
             raise ValueError(f"allowed_tcp_connect_ports: {port!r} is not a TCP port (1-65535)")
-        if port in RESERVED_TCP_PORTS:
+        if port in reserved:
             raise ValueError(
-                f"allowed_tcp_connect_ports: port {port} is refused: it is {RESERVED_TCP_PORTS[port]}, and a Landlock "
+                f"allowed_tcp_connect_ports: port {port} is refused: it is {reserved[port]}, and a Landlock "
                 "port rule would open it to every network-enabled tool on every address, loopback included"
             )
         out.add(port)
     return sorted(out)
+
+
+def operator_connect_ports(env=None):
+    """The operator's list: LETTA_LANDLOCK_TCP_CONNECT_PORTS, or the default. Raises ValueError when the
+    variable is invalid (every Landlock tool run then fails, since each config is checked against it)."""
+    env = os.environ if env is None else env
+    raw = str(env.get(ENV_VAR, "")).strip()
+    return validate_connect_ports(parse_ports(raw) if raw else list(DEFAULT_TCP_CONNECT_PORTS), env)
+
+
+def check_within_operator_ports(ports, env=None):
+    """Raise ValueError when a config's ports add to the operator's list."""
+    allowed = operator_connect_ports(env)
+    extra = [p for p in ports if p not in allowed]
+    if extra:
+        raise ValueError(
+            f"allowed_tcp_connect_ports: {', '.join(str(p) for p in extra)} not in the operator's list "
+            f"({', '.join(str(p) for p in allowed)}; {ENV_VAR} or the default). A sandbox config can narrow "
+            "the list, not add to it"
+        )
+    return ports

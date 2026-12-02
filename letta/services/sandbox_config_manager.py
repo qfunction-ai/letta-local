@@ -19,6 +19,7 @@ from letta.schemas.sandbox_config import (
     SandboxConfig as PydanticSandboxConfig,
     SandboxConfigCreate,
     SandboxConfigUpdate,
+    sandbox_config_to_store,
 )
 from letta.schemas.user import User as PydanticUser
 from letta.server.db import db_registry
@@ -86,7 +87,7 @@ class SandboxConfigManager:
         config = sandbox_config_create.config
         sandbox_type = config.type
         sandbox_config = PydanticSandboxConfig(
-            type=sandbox_type, config=config.model_dump(exclude_none=True), organization_id=actor.organization_id
+            type=sandbox_type, config=sandbox_config_to_store(config), organization_id=actor.organization_id
         )
 
         # Attempt to retrieve the existing sandbox configuration by type within the organization
@@ -129,6 +130,9 @@ class SandboxConfigManager:
                 )
 
             update_data = sandbox_update.model_dump(exclude_unset=True, exclude_none=True)
+            if "config" in update_data:
+                # F3: connect ports equal to the operator's list are not stored (see sandbox_config_to_store)
+                update_data["config"] = sandbox_config_to_store(sandbox_update.config, exclude_unset=True)
             update_data = {key: value for key, value in update_data.items() if getattr(sandbox, key) != value}
 
             if update_data:

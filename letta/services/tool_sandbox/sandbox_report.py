@@ -10,7 +10,7 @@ Report only: nothing here changes what runs.
 
 import os
 
-from letta.services.tool_sandbox.net_ports import DEFAULT_TCP_CONNECT_PORTS, ENV_VAR as PORTS_ENV, parse_ports, validate_connect_ports
+from letta.services.tool_sandbox.net_ports import ENV_VAR as PORTS_ENV, operator_connect_ports
 
 _TRUE = ("1", "true", "yes")
 
@@ -20,14 +20,13 @@ def _flag(env, name):
 
 
 def _ports_text(env):
-    """The default connect ports for network-enabled tools, as the sandbox config would set them."""
-    raw = str(env.get(PORTS_ENV, "")).strip()
+    """The operator's connect ports for network-enabled tools (a sandbox config can only narrow them)."""
     try:
-        ports = validate_connect_ports(parse_ports(raw)) if raw else list(DEFAULT_TCP_CONNECT_PORTS)
+        ports = operator_connect_ports(env)
     except ValueError as e:
         return None, f"refused: {e}"
-    source = PORTS_ENV if raw else "the default"
-    return ports, f"run sandboxed, TCP connect to ports {', '.join(str(p) for p in ports)} only ({source}; a sandbox config can set its own)"
+    source = PORTS_ENV if str(env.get(PORTS_ENV, "")).strip() else "the default"
+    return ports, f"run sandboxed, TCP connect to ports {', '.join(str(p) for p in ports)} only ({source}; a sandbox config can narrow it)"
 
 
 def decide(executor, abi, net_rules_ok, env):
@@ -67,8 +66,13 @@ def decide(executor, abi, net_rules_ok, env):
             )
     else:
         tools = "run sandboxed"
+    # Every Landlock config is checked against the operator's port list (F3), so an invalid
+    # LETTA_LANDLOCK_TCP_CONNECT_PORTS fails every Landlock tool run, network or not.
+    ports, ports_text = _ports_text(env)
+    if ports is None and tools.startswith("run"):
+        tools = f"{ports_text} (every Landlock tool run fails until {PORTS_ENV} is fixed)"
     if network is None:
-        network = _ports_text(env)[1]
+        network = ports_text
     return tools, network
 
 
