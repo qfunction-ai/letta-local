@@ -14,6 +14,7 @@
 # Verdicts: PASS / FAIL / INVALID (no observation). Exit 0 only when all 12 PASS; 3 when any is
 # INVALID; 1 otherwise. The ledger (image, volumes, archive hashes, agent id) is for the evidence file.
 #
+# v1.1: the log verdict scans the container log too, and needs a non-empty log (a positive control).
 # Usage (from repo root; the image must already exist):
 #   IMAGE=letta-local:v043-dev scripts/smoke/backup_witness.sh
 #   BKP_SELF_TEST=1 scripts/smoke/backup_witness.sh     # verdict canaries only, no Docker
@@ -96,13 +97,18 @@ verdict_bkp_wrongkey() {
   esac
 }
 
-# $1 = count of log lines holding the database password (the probe prints a number)
+# $1 = "<lines holding the database password>|<bytes of log scanned>" (v1.1: the byte count is the positive
+# control: an empty or missing log can't pass as clean)
 verdict_bkp_log() {
+  local __n="${1%%|*}" __b="${1#*|}"
   case "$1" in
-    0) ok "the restored server's log holds no database password" ;;
-    [0-9]*) bad "the restored server's log holds the database password ($1 lines)" ;;
-    *) inv "log scan (no count: $(head -c 120 <<< "$1"))" ;;
+    *"|"*) ;;
+    *) inv "log scan (no count: $(head -c 120 <<< "$1"))"; return ;;
   esac
+  if ! [[ "${__n}" =~ ^[0-9]+$ && "${__b}" =~ ^[0-9]+$ ]]; then inv "log scan (no count: $(head -c 120 <<< "$1"))";
+  elif [ "${__b}" -eq 0 ]; then inv "log scan (no log was written to scan — nothing observed)";
+  elif [ "${__n}" -eq 0 ]; then ok "the restored server's logs (${__b} bytes) hold no database password";
+  else bad "the restored server's logs hold the database password (${__n} lines)"; fi
 }
 
 _mask_db_urls() { sed -E 's#(://[^:@/[:space:]]*:)[^@[:space:]]+@#\1<redacted>@#g'; }
@@ -152,8 +158,9 @@ if [ "${BKP_SELF_TEST:-0}" = "1" ]; then
   _want FAIL    "wrong key still decrypts"  verdict_bkp_wrongkey "PLAIN:bkp-canary-1" bkp-canary-1
   _want FAIL    "wrong key garbage"         verdict_bkp_wrongkey "PLAIN:x9#garbage" bkp-canary-1
   _want INVALID "wrong key no answer"       verdict_bkp_wrongkey "" bkp-canary-1
-  _want PASS    "log clean"                 verdict_bkp_log 0
-  _want FAIL    "log leaks"                 verdict_bkp_log 2
+  _want PASS    "log clean"                 verdict_bkp_log "0|5120"
+  _want FAIL    "log leaks"                 verdict_bkp_log "2|5120"
+  _want INVALID "log empty (no control)"    verdict_bkp_log "0|0"
   _want INVALID "log no count"              verdict_bkp_log "grep: error"
   _want PASS    "alembic clean"             verdict_bkp_alembic 0 "No new upgrade operations detected."
   _want FAIL    "alembic drift"             verdict_bkp_alembic 255 "FAILED: New upgrade operations detected: [x]"
@@ -283,7 +290,20 @@ R_OUT="$(compose exec -T letta sh -c \
   'cd /app && LETTA_PG_URI="postgresql://letta:$(cat "${LETTA_DIR:-/data/letta}/pg_password" 2>/dev/null)@localhost:5432/letta" exec alembic check' 2>&1)"
 verdict_bkp_alembic "$?" "${R_OUT}"
 unset R_OUT
-verdict_bkp_log "$(compose exec -T letta sh -c 'pw=$(cat "${LETTA_DIR:-/data/letta}/pg_password"); [ -n "$pw" ] || { echo none; exit; }; grep -rF -- "$pw" "${LETTA_DIR:-/data/letta}/logs" 2>/dev/null | wc -l | tr -d " "' 2>/dev/null || echo BKP-LOG-FAILED)"
+# v1.1: the server's file logs (scanned in the container) and its container log (scanned on the host, with the
+# password in a 0600 temp file passed to grep -f, never argv); the byte counts are the positive control.
+LOG_FILE="$(mktemp)"; PW_FILE="$(mktemp)"; chmod 600 "${PW_FILE}"
+compose logs --no-color letta > "${LOG_FILE}" 2>&1
+compose exec -T letta sh -c 'cat "${LETTA_DIR:-/data/letta}/pg_password"' > "${PW_FILE}" 2>/dev/null
+IN_C="$(compose exec -T letta sh -c 'pw=$(cat "${LETTA_DIR:-/data/letta}/pg_password"); [ -n "$pw" ] || { echo none; exit; }; d="${LETTA_DIR:-/data/letta}/logs"; n=$(grep -rF -- "$pw" "$d" 2>/dev/null | wc -l | tr -d " "); b=$(cat "$d"/* 2>/dev/null | wc -c | tr -d " "); echo "$n|$b"' 2>/dev/null || echo BKP-LOG-FAILED)"
+if [ -s "${PW_FILE}" ] && [[ "${IN_C}" =~ ^[0-9]+\|[0-9]+$ ]]; then
+  H_N="$(grep -cFf "${PW_FILE}" "${LOG_FILE}" || true)"; H_B="$(wc -c < "${LOG_FILE}" | tr -d ' ')"
+  LOG_ARG="$(( ${IN_C%%|*} + H_N ))|$(( ${IN_C#*|} + H_B ))"
+else
+  LOG_ARG="${IN_C:-none}"
+fi
+verdict_bkp_log "${LOG_ARG}"
+rm -f "${LOG_FILE}" "${PW_FILE}"
 
 echo "== gen 3: the restored volumes with a different key K2 =="
 compose down >/dev/null 2>&1   # NO -v
