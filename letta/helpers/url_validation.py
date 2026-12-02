@@ -67,16 +67,30 @@ def validate_mcp_server_url(url: str, *, resolve_hostname: bool = True) -> str:
     except socket.gaierror as exc:
         raise ValueError(f"Cannot resolve hostname: {parsed.hostname}") from exc
 
-    seen_ips = set()
+    seen_ips = []
     for _, _, _, _, sockaddr in infos:
         ip_text = sockaddr[0]
+        if ip_text in seen_ips:
+            continue
+        seen_ips.append(ip_text)
+    check_resolved_addresses(hostname, seen_ips)
+
+    return url
+
+
+def check_resolved_addresses(hostname: str, ips: list) -> None:
+    """Every resolved address must be public (RFC 8707-safe pinning, M-2).
+
+    Same rules as validate_mcp_server_url's resolve step, factored out so the
+    MCP pinned transport can validate every address of its ONE lookup without
+    a second resolve (a second lookup reopens the rebinding window).
+    """
+    if not ips:
+        raise ValueError(f"Cannot resolve hostname: {hostname}")
+    seen_ips = set()
+    for ip_text in ips:
         if ip_text in seen_ips:
             continue
         seen_ips.add(ip_text)
         if not ipaddress.ip_address(ip_text).is_global:
             raise ValueError(f"Hostname resolves to non-public IP: {ip_text}")
-
-    if not seen_ips:
-        raise ValueError(f"Cannot resolve hostname: {parsed.hostname}")
-
-    return url

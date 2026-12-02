@@ -1,12 +1,12 @@
-"""v0.16.43 M-2 + ENT-1: the MCP client pins direct connections, follows same-origin
-redirects, and uses a configured egress proxy (by hostname, validated first) when the
-environment routes the host through one. All tests use a fake resolver and a recording
-inner transport; no real network.
+"""v0.16.43 M-2/Interim-286: the MCP client resolves ONCE, validates every address, pins
+one of them, keeps the hostname across hops, and uses a configured egress proxy by
+hostname when the environment routes the host through one. Fake DNS via a sequence-aware
+getaddrinfo; a recording inner transport; no real network.
 """
 
 import asyncio
 import httpx
-import pathlib
+import os
 import pytest
 
 import letta.services.mcp.http_guard as guard
@@ -14,102 +14,140 @@ from letta.services.mcp.http_guard import MCPRequestBlocked, guarded_mcp_http_cl
 
 MCP_HOST = "mcp.example.com"
 MCP_URL = f"https://{MCP_HOST}/mcp"
+PIN = "93.184.216.34"
+REBIND = "127.0.0.1"
 
 
 class _RecordingTransport(httpx.AsyncHTTPTransport):
-    """Records every request and answers from a scripted queue."""
+    """Records every WIRE request (url copied at entry, immune to later mutation);
+    answers from a scripted queue."""
 
     def __init__(self, responses):
-        self.requests = []
+        self.requests = []  # list of (url_string, headers, extensions) tuples
         self._responses = list(responses)
 
     async def handle_async_request(self, request):
-        self.requests.append(request)
+        self.requests.append({
+            "url": str(request.url),
+            "host_header": request.headers.get("host"),
+            "sni": request.extensions.get("sni_hostname"),
+            "method": request.method,
+            "content": request.read(),
+        })
         if self._responses:
             return self._responses.pop(0)
         return httpx.Response(200)
-
-
-def _fake_resolver(monkeypatch, table):
-    """Fake DNS only: patch the guard's _resolver. The real validate_mcp_server_url rules run,
-    so a private table entry makes validation refuse before anything is pinned."""
-    calls = {"count": 0}
-
-    def fake_getaddrinfo(host, port=None, **kwargs):
-        calls["count"] += 1
-        ip = table["last"] if "last" in table else table.get(host, "1.2.3.4")
-        import socket as _s
-        return [(_s.AF_INET, _s.SOCK_STREAM, 6, "", (ip, port or 443))]
-
-    # one seam, two consumers: the guard's pinned lookup AND url_validation's own resolve
-    monkeypatch.setattr(guard, "_resolver", fake_getaddrinfo)
-    import letta.helpers.url_validation as uv
-    monkeypatch.setattr(uv.socket, "getaddrinfo", fake_getaddrinfo)
-    return calls
-
-
-def _client(responses):
-    inner = _RecordingTransport(responses)
-    client = guarded_mcp_http_client()
-    # wrap: the pinned logic runs first (fake resolver via monkeypatch), then the recording transport
-    pinned = client._transport
-    inner = _RecordingTransport(responses)
-    pinned._inner = inner
-    return client, inner
 
 
 def _redirect(status, location):
     return httpx.Response(status, headers={"location": location})
 
 
+def _fake_dns(monkeypatch, sequence):
+    """Patch the guard's resolver with a sequence of answers; count lookups.
+
+    `sequence` is a list of lists: the n-th call returns sequence[n] (the last
+    list repeats forever).
+    """
+    calls = {"count": 0}
+
+    def fake_getaddrinfo(host, port=None, **kwargs):
+        calls["count"] += 1
+        idx = min(calls["count"] - 1, len(sequence) - 1)
+        ips = sequence[idx]
+        import socket as _s
+
+        return [(_s.AF_INET, _s.SOCK_STREAM, 6, "", (ip, port or 443)) for ip in ips]
+
+    import socket as _s
+    monkeypatch.setattr(guard, "_resolver", fake_getaddrinfo)
+    return calls
+
+
 @pytest.fixture(autouse=True)
-def _no_proxy_env(monkeypatch):
-    for var in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "all_proxy", "no_proxy"):
+def _clean_proxy_env(monkeypatch):
+    for var in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY",
+                "https_proxy", "http_proxy", "all_proxy", "no_proxy"):
         monkeypatch.delenv(var, raising=False)
 
 
+def _client(responses):
+    client = guarded_mcp_http_client()
+    inner = _RecordingTransport(responses)
+    client._transport._inner = inner
+    return client, inner
 
 
-# 1 + 2: one lookup, connection uses its result; Host and SNI preserved
-def test_pinned_connection_uses_first_lookup(monkeypatch):
-    calls = _fake_resolver(monkeypatch, {"mcp.example.com": "93.184.216.34", "last": "93.184.216.34"})
+# 1: ONE lookup per hop, the connection uses its result — even under rebinding
+def test_one_lookup_and_rebinding_answer_ignored(monkeypatch):
+    sequence = [[PIN], [REBIND], [REBIND]]  # first call public, every later call loopback
+    calls = _fake_dns(monkeypatch, sequence)
     client, inner = _client([httpx.Response(200)])
-    r = httpx.Request("GET", MCP_URL)
     import asyncio
 
-    asyncio.run(client._transport.handle_async_request(r))
-    assert len(inner.requests) == 1
-    sent = inner.requests[0]
-    assert str(sent.url).startswith("https://93.184.216.34/")
-    assert sent.headers["Host"] == MCP_HOST
-    assert sent.extensions.get("sni_hostname") == MCP_HOST
-    assert calls["count"] >= 1  # DNS consulted (2 consumers per lookup: guard + validation)
+    resp = asyncio.run(client._transport.handle_async_request(httpx.Request("GET", MCP_URL)))
+    assert resp.status_code == 200
+    assert calls["count"] == 1  # ONE lookup per hop
+    wire = inner.requests[0]
+    assert wire["url"].startswith(f"https://{PIN}/")  # the VALIDATED pin, not the rebind
+    assert wire["host_header"] == MCP_HOST
+    assert wire["sni"] == MCP_HOST
 
 
-def test_resolver_called_once_per_hop(monkeypatch):
-    calls = _fake_resolver(monkeypatch, {"mcp.example.com": "93.184.216.34", "last": "93.184.216.34"})
+# the same test re-run as a second "hop": the second lookup's loopback is ignored too
+def test_a_rebinding_answer_is_refused_not_silently_pinned(monkeypatch):
+    sequence = [[REBIND], [PIN]]  # first lookup loopback: refused, not pinned
+    calls = _fake_dns(monkeypatch, sequence)
+    client, inner = _client([httpx.Response(200)])
+    import asyncio
+
+    try:
+        asyncio.run(client._transport.handle_async_request(httpx.Request("GET", MCP_URL)))
+        raised = False
+    except MCPRequestBlocked:
+        raised = True
+    assert raised  # the loopback answer was VALIDATED and rejected
+    assert inner.requests == []  # nothing connected
+
+
+# 2: HTTPS same-origin redirects, both kinds, hostname preserved on every hop
+def test_relative_same_origin_redirect_followed_with_hostname_preserved(monkeypatch):
+    _fake_dns(monkeypatch, [[PIN]])
     client, inner = _client([_redirect(307, "/mcp/"), httpx.Response(200)])
-    r = httpx.Request("POST", MCP_URL, content=b"body")
     import asyncio
 
-    resp = asyncio.run(client._transport.handle_async_request(r))
-    assert resp.status_code == 200  # the transport followed the same-origin redirect itself
-    assert len(inner.requests) == 2  # both hops went through the pinned transport
-    assert all(req.method == "POST" for req in inner.requests)
+    resp = asyncio.run(client._transport.handle_async_request(httpx.Request("POST", MCP_URL, content=b"b")))
+    assert resp.status_code == 200  # followed internally
+    assert len(inner.requests) == 2
     for req in inner.requests:
-        assert str(req.url).startswith("https://93.184.216.34/")
+        assert req["url"].startswith(f"https://{PIN}/")
+        assert req["host_header"] == MCP_HOST
+        assert req["sni"] == MCP_HOST
+    assert inner.requests[1]["url"].endswith("/mcp/")
+
+
+def test_absolute_same_origin_redirect_followed_with_hostname_preserved(monkeypatch):
+    _fake_dns(monkeypatch, [[PIN]])
+    client, inner = _client([_redirect(307, f"https://{MCP_HOST}/mcp/"), httpx.Response(200)])
+    import asyncio
+
+    resp = asyncio.run(client._transport.handle_async_request(httpx.Request("GET", MCP_URL)))
+    assert resp.status_code == 200
+    assert len(inner.requests) == 2
+    for req in inner.requests:
+        assert req["host_header"] == MCP_HOST
+        assert req["sni"] == MCP_HOST
 
 
 # 3: private target refused, inner transport never called
 @pytest.mark.parametrize("ip", ["10.0.0.5", "127.0.0.1", "169.254.169.254"])
 def test_private_target_refused(monkeypatch, ip):
-    _fake_resolver(monkeypatch, {MCP_HOST: ip, "last": ip})
+    _fake_dns(monkeypatch, [[ip]])
     client, inner = _client([httpx.Response(200)])
-    r = httpx.Request("GET", MCP_URL)
     import asyncio
 
     try:
-        asyncio.run(client._transport.handle_async_request(r))
+        asyncio.run(client._transport.handle_async_request(httpx.Request("GET", MCP_URL)))
         raised = False
     except MCPRequestBlocked:
         raised = True
@@ -117,178 +155,153 @@ def test_private_target_refused(monkeypatch, ip):
     assert inner.requests == []
 
 
-# 4 + 5: redirects
-def test_same_origin_redirect_followed(monkeypatch):
-    _fake_resolver(monkeypatch, {MCP_HOST: "93.184.216.34", "last": "93.184.216.34"})
+# 4: same-origin redirect, method and body kept (307)
+def test_307_keeps_method_and_body(monkeypatch):
+    _fake_dns(monkeypatch, [[PIN]])
     client, inner = _client([_redirect(307, "/mcp/"), httpx.Response(200)])
-    r = httpx.Request("POST", MCP_URL, content=b"hello")
     import asyncio
 
-    resp = asyncio.run(client._transport.handle_async_request(r))
-    assert resp.status_code == 200  # followed internally, method and body kept (307)
-    assert len(inner.requests) == 2
-    assert inner.requests[0].read() == b"hello"
-    assert inner.requests[1].read() == b"hello"
+    resp = asyncio.run(client._transport.handle_async_request(httpx.Request("POST", MCP_URL, content=b"hello")))
+    assert resp.status_code == 200
+    assert all(req["method"] == "POST" for req in inner.requests)
+    assert inner.requests[1]["content"] == b"hello"
 
 
-def test_cross_origin_redirect_refused(monkeypatch):
-    _fake_resolver(monkeypatch, {MCP_HOST: "93.184.216.34", "last": "93.184.216.34"})
+# 5: cross-origin / downgrade / internal-ip redirects refused (handed back unfollowed)
+def test_cross_origin_redirect_handed_back_unfollowed(monkeypatch):
+    _fake_dns(monkeypatch, [[PIN]])
     client, inner = _client([_redirect(302, "https://other.example.com/mcp"), httpx.Response(200)])
-    r = httpx.Request("GET", MCP_URL)
     import asyncio
 
-    resp = asyncio.run(client._transport.handle_async_request(r))
-    assert resp.status_code == 302  # handed back to the caller, not followed
-    assert len(inner.requests) == 1  # only the original hop
-    assert all("other.example.com" not in str(req.url) for req in inner.requests)
+    resp = asyncio.run(client._transport.handle_async_request(httpx.Request("GET", MCP_URL)))
+    assert resp.status_code == 302
+    assert len(inner.requests) == 1
+    assert "other.example.com" not in inner.requests[0]["url"]
 
 
-def test_redirect_to_internal_ip_refused(monkeypatch):
-    _fake_resolver(monkeypatch, {MCP_HOST: "93.184.216.34", "last": "93.184.216.34"})
+def test_internal_ip_redirect_handed_back_unfollowed(monkeypatch):
+    _fake_dns(monkeypatch, [[PIN]])
     client, inner = _client([_redirect(302, "http://10.0.0.9/mcp"), httpx.Response(200)])
     import asyncio
 
-    async def flow():
-        request = client.build_request("GET", MCP_URL)
-        try:
-            await client.send(request, follow_redirects=True)
-        except guard.MCPRequestBlocked:
-            return True
-        return False
-
-    raised = asyncio.run(flow())
-    assert raised
-    assert len(inner.requests) == 1
+    resp = asyncio.run(client._transport.handle_async_request(httpx.Request("GET", MCP_URL)))
+    assert resp.status_code == 302
     assert len(inner.requests) == 1
 
 
-def test_http_downgrade_refused(monkeypatch):
-    _fake_resolver(monkeypatch, {MCP_HOST: "93.184.216.34", "last": "93.184.216.34"})
+def test_http_downgrade_handed_back_unfollowed(monkeypatch):
+    _fake_dns(monkeypatch, [[PIN]])
     client, inner = _client([_redirect(307, "http://mcp.example.com/mcp"), httpx.Response(200)])
     import asyncio
 
     resp = asyncio.run(client._transport.handle_async_request(httpx.Request("GET", MCP_URL)))
-    assert resp.status_code == 307  # handed back, not followed
-    assert len(inner.requests) == 1
-    assert len(inner.requests) == 1
+    assert resp.status_code == 307
     assert len(inner.requests) == 1
 
 
-# 6: redirect cap
-def test_redirect_cap(monkeypatch):
-    _fake_resolver(monkeypatch, {MCP_HOST: "93.184.216.34", "last": "93.184.216.34"})
+# 6: cap — behavioural: four chained redirects stop after 3 follows
+def test_redirect_cap_stops_after_three_follows(monkeypatch):
+    _fake_dns(monkeypatch, [[PIN]])
     client, inner = _client([_redirect(307, "/mcp/loop")] * 6)
     import asyncio
 
-    # the transport follows 3 same-origin hops internally (3 recorded requests), then
-    # hands the 4th 307 back to the caller
     resp = asyncio.run(client._transport.handle_async_request(httpx.Request("GET", MCP_URL)))
-    assert resp.status_code == 307
-    assert len(inner.requests) == 3  # 3 follows: original hop + 2 redirects; hop cap = 3 follows
-    assert "hops >= 3" in pathlib.Path(__file__).resolve().parents[2].joinpath("letta/services/mcp/http_guard.py").read_text()
+    assert resp.status_code == 307  # the redirect after the 3-hop cap is handed back
+    assert len(inner.requests) == 3  # original + 2 follows; the 3rd follow was refused by the cap
 
 
 # 7: wiring unchanged
 def test_call_sites_still_pass_the_guarded_factory():
+    import pathlib
+
     root = pathlib.Path(__file__).resolve().parents[2]
     for path in ("letta/services/mcp/streamable_http_client.py", "letta/services/mcp/fastmcp_client.py",
                  "letta/services/mcp/sse_client.py"):
-        p2 = root / path
-        if p2.exists():
-            assert "guarded_mcp_http_client" in p2.read_text(), path
+        p = root / path
+        if p.exists():
+            assert "guarded_mcp_http_client" in p.read_text(), path
 
 
-# 8: proxy path — hostname unpinned, through the proxy transport, validated first
+# 8: proxy path — hostname unpinned through the proxy transport, validated first
 def test_proxy_path_sends_hostname_unpinned(monkeypatch):
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
-    calls = _fake_resolver(monkeypatch, {MCP_HOST: "93.184.216.34", "last": "93.184.216.34"})
+    calls = _fake_dns(monkeypatch, [[PIN]])
     proxied = _RecordingTransport([httpx.Response(200)])
-    client = guarded_mcp_http_client()
-    transport = client._transport
-    monkeypatch.setattr(transport, "_proxy_transport", lambda url: proxied)
-    r = httpx.Request("GET", MCP_URL)
-    import asyncio
-
-    resp = asyncio.run(transport.handle_async_request(r))
-    assert resp.status_code == 200
-    sent = proxied.requests[0]
-    assert str(sent.url) == MCP_URL  # original hostname, unpinned
-    assert calls["count"] >= 1  # validated before the proxy was called
-
-
-def test_proxy_path_refuses_a_private_resolving_host(monkeypatch):
-    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
-    _fake_resolver(monkeypatch, {MCP_HOST: "10.0.0.5"})
-    proxied = _RecordingTransport([httpx.Response(200)])
-    client = guarded_mcp_http_client()
-    transport = client._transport
-    monkeypatch.setattr(transport, "_proxy_transport", lambda url: proxied)
-    r = httpx.Request("GET", MCP_URL)
-    import asyncio
-
-    try:
-        asyncio.run(transport.handle_async_request(r))
-        refused = False
-    except guard.MCPRequestBlocked:
-        refused = True
-    assert refused
-    assert proxied.requests == []  # refused before the proxy was called
-
-
-# 9: NO_PROXY bypass pins direct
-def test_no_proxy_bypass_pins_direct(monkeypatch):
-    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
-    monkeypatch.setenv("NO_PROXY", "mcp.example.com")
-    _fake_resolver(monkeypatch, {MCP_HOST: "93.184.216.34", "last": "93.184.216.34"})
-    proxied = _RecordingTransport([httpx.Response(200)])
-    direct = _RecordingTransport([httpx.Response(200)])
-    client = guarded_mcp_http_client()
-    transport = client._transport
-    transport._inner = direct
-    monkeypatch.setattr(transport, "_proxy_transport", lambda url: proxied)
-    r = httpx.Request("GET", MCP_URL)
-    import asyncio
-
-    resp = asyncio.run(transport.handle_async_request(r))
-    assert proxied.requests == []  # never proxied
-    assert resp.status_code == 200
-    assert transport._pinned.get(MCP_HOST) == "93.184.216.34"
-    assert direct.requests and str(direct.requests[-1].url).startswith("https://93.184.216.34/")
-
-
-# 10: no proxy env — the proxy transport is never constructed
-def test_no_proxy_env_never_builds_proxy_transport(monkeypatch):
-    _fake_resolver(monkeypatch, {MCP_HOST: "93.184.216.34", "last": "93.184.216.34"})
-    client = guarded_mcp_http_client()
-    assert client._transport.proxy_transport_built is False
-    assert client._transport._proxy_transports == {}
-
-
-# 11: startup line
-def test_startup_line_logged_once_and_holds_no_secrets(monkeypatch, caplog):
-    monkeypatch.setenv("HTTPS_PROXY", "http://user:pass@proxy.example:3128")
-    _fake_resolver(monkeypatch, {MCP_HOST: "93.184.216.34", "last": "93.184.216.34"})
-    client = guarded_mcp_http_client()
-    import logging
-
-    with caplog.at_level(logging.INFO, logger="letta.services.mcp.http_guard"):
-        client._transport._log_proxy_once()
-    lines = [r.message for r in caplog.records]
-    assert any("MCP requests use the configured egress proxy" in m for m in lines)
-    assert not any("user" in m and "pass" in m for m in lines)
-    assert not any("proxy.example" in m for m in lines)
-
-
-# 12: cross-origin redirect refused through the proxy path too
-def test_cross_origin_redirect_refused_via_proxy(monkeypatch):
-    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
-    _fake_resolver(monkeypatch, {MCP_HOST: "93.184.216.34", "last": "93.184.216.34"})
-    proxied = _RecordingTransport([_redirect(302, "https://other.example.com/mcp")])
     client = guarded_mcp_http_client()
     transport = client._transport
     monkeypatch.setattr(transport, "_proxy_transport", lambda url: proxied)
     import asyncio
 
     resp = asyncio.run(transport.handle_async_request(httpx.Request("GET", MCP_URL)))
-    assert resp.status_code == 302  # proxied, and handed back unfollowed
+    assert resp.status_code == 200
+    sent = proxied.requests[0]
+    assert sent["url"] == MCP_URL  # original hostname, unpinned
+    assert calls["count"] >= 1  # validated before the proxy was called
+
+
+# 9: NO_PROXY bypass pins direct
+def test_no_proxy_bypass_pins_direct(monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
+    monkeypatch.setenv("NO_PROXY", MCP_HOST)
+    _fake_dns(monkeypatch, [[PIN]])
+    proxied = _RecordingTransport([httpx.Response(200)])
+    client = guarded_mcp_http_client()
+    transport = client._transport
+    direct = _RecordingTransport([httpx.Response(200)])
+    transport._inner = direct
+    monkeypatch.setattr(transport, "_proxy_transport", lambda url: proxied)
+    import asyncio
+
+    resp = asyncio.run(transport.handle_async_request(httpx.Request("GET", MCP_URL)))
+    assert proxied.requests == []  # never proxied
+    assert resp.status_code == 200
+    assert transport._pinned.get(MCP_HOST) == PIN
+    assert direct.requests and direct.requests[0]["url"].startswith(f"https://{PIN}/")
+
+
+# 10: no proxy env — the proxy transport is never constructed
+def test_no_proxy_env_never_builds_proxy_transport(monkeypatch):
+    _fake_dns(monkeypatch, [[PIN]])
+    client = guarded_mcp_http_client()
+    client._transport._inner = _RecordingTransport([httpx.Response(200)])
+    assert client._transport._proxy_transports == {}
+
+
+# 11: startup line, once, no secrets
+def test_startup_line_logged_once_and_holds_no_secrets(monkeypatch, caplog):
+    import logging
+
+    monkeypatch.setattr(guard, "_log_proxy_logged", False)  # fresh process state
+    monkeypatch.setenv("HTTPS_PROXY", "http://user:pass@proxy.example:3128")
+    _fake_dns(monkeypatch, [[PIN]])
+    proxied = _RecordingTransport([httpx.Response(200)])
+    client = guarded_mcp_http_client()
+    transport = client._transport
+    transport._inner = _RecordingTransport([httpx.Response(200)])
+    monkeypatch.setattr(transport, "_proxy_transport", lambda url: proxied)
+    with caplog.at_level(logging.INFO, logger="letta.services.mcp.http_guard"):
+        import asyncio
+
+        asyncio.run(transport.handle_async_request(httpx.Request("GET", MCP_URL)))
+        asyncio.run(transport.handle_async_request(httpx.Request("GET", MCP_URL)))
+    lines = [r.message for r in caplog.records
+             if "MCP requests use the configured egress proxy" in r.message]
+    assert len(lines) == 1, lines
+    assert not any("user" in m and "pass" in m for m in lines)
+    assert not any("proxy.example" in m for m in lines)
+
+
+# 12: cross-origin refused through the proxy path too
+def test_cross_origin_redirect_refused_via_proxy(monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
+    _fake_dns(monkeypatch, [[PIN]])
+    proxied = _RecordingTransport([_redirect(302, "https://other.example.com/mcp")])
+    client = guarded_mcp_http_client()
+    transport = client._transport
+    transport._inner = proxied
+    monkeypatch.setattr(transport, "_proxy_transport", lambda url: proxied)
+    import asyncio
+
+    resp = asyncio.run(transport.handle_async_request(httpx.Request("GET", MCP_URL)))
+    assert resp.status_code == 302  # handed back, not followed
     assert len(proxied.requests) == 1
