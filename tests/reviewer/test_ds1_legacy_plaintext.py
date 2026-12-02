@@ -140,7 +140,8 @@ def test_the_migration_is_wired_and_the_only_head():
     assert 'down_revision: Union[str, None] = "c41f9e2a7b3d"' in text
     assert "for stmt in CLEAR_SQL:" in text
     children = [p.name for p in (ROOT / "alembic/versions").glob("*.py") if '"e7d1a3b5c9f2"' in p.read_text() and p != MIGRATION]
-    assert children == [], children
+    # DS-2 follows it (test_ds2_audit_survives_agent_delete.py keeps that one the only head)
+    assert children == ["f1c3d5e7a9b2_security_events_survive_agent_delete.py"], children
 
 
 # --- reencrypt and the report ---
