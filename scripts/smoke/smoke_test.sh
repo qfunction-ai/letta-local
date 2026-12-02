@@ -2835,7 +2835,8 @@ echo
 # Interim-114: 55 verdicts on a full run (v74: every check header emitted
 # at least one verdict; no verdict family missing) + 9 integrity files.
 # P0-3: 69 (check 31 adds 31a and 31b). Phase 4: 70 (check 32). 71: check 33. 72: check 34 (v0.16.43 item 1).
-EXPECTED=72
+# Interim-292 F2: 73 (the integrity list gains letta/services/mcp/http_guard.py).
+EXPECTED=73
 if [ "$((PASS + FAIL + INVALID))" -ne "${EXPECTED}" ]; then
   echo "  WARN  ran $((PASS + FAIL + INVALID)) checks, expected ${EXPECTED} - a check may have silently stopped (I62-6/I65-1)"
   FAIL=$((FAIL + 1))
