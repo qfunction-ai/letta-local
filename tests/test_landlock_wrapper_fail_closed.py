@@ -67,10 +67,17 @@ class TestWrapperFailsClosed:
             _run_apply_landlock(0, {"allowed_read_paths": []})
         assert exc.value.code == 1
 
-    def test_abi_one_proceeds_normally(self, monkeypatch):
+    def test_abi_one_refuses_without_the_abi3_opt_in(self, monkeypatch):
+        # v0.16.42 R2A-3: ABI 1-2 can't restrict truncation, so the wrapper refuses there too unless the
+        # server's LETTA_ALLOW_LANDLOCK_ABI_BELOW_3 reaches it through the config.
         monkeypatch.delenv("LETTA_ALLOW_UNSANDBOXED", raising=False)
-        _run_apply_landlock(1, {"allowed_read_paths": [], "allowed_write_paths": []})
-        # no SystemExit — the fail-closed branch is ABI<1 only
+        with pytest.raises(SystemExit) as exc:
+            _run_apply_landlock(1, {"allowed_read_paths": [], "allowed_write_paths": []})
+        assert exc.value.code == 1
+
+    def test_abi_one_proceeds_with_the_abi3_opt_in(self, monkeypatch):
+        monkeypatch.delenv("LETTA_ALLOW_UNSANDBOXED", raising=False)
+        _run_apply_landlock(1, {"allowed_read_paths": [], "allowed_write_paths": [], "allow_landlock_abi_below_3": "true"})
 
 
 class TestSandboxHealthReporting:
@@ -79,9 +86,12 @@ class TestSandboxHealthReporting:
 
         result = detect_sandbox_health()
         assert set(result.keys()) == {"landlock_abi", "landlock_net_rules_enforced"}
-        # on non-Linux dev machines: abi 0, net None
-        assert result["landlock_abi"] == 0
-        assert result["landlock_net_rules_enforced"] is None
+        assert isinstance(result["landlock_abi"], int) and result["landlock_abi"] >= 0
+        if result["landlock_abi"] < 4:
+            # no probe below ABI 4 (and none off Linux)
+            assert result["landlock_net_rules_enforced"] is None
+        else:
+            assert isinstance(result["landlock_net_rules_enforced"], bool)
 
     def test_health_schema_has_honest_fields(self):
         from letta.schemas.health import Health
