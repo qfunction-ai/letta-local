@@ -48,6 +48,102 @@ SECRET_TABLES: dict[str, list[tuple[str, str]]] = {
 }
 
 
+# v0.16.43 DS-1 (review A-3): legacy plaintext columns beside the encrypted ones.
+# (table, legacy column, encrypted column, kind): "text" clears to NULL, "json" holds a dict (custom headers,
+# encrypted as its JSON text) and clears to NULL, "notnull_text" is a NOT NULL column that clears to ''.
+LEGACY_COLUMNS: list[tuple[str, str, str, str]] = [
+    ("mcp_server", "token", "token_enc", "text"),
+    ("mcp_server", "custom_headers", "custom_headers_enc", "json"),
+    ("mcp_oauth", "authorization_code", "authorization_code_enc", "text"),
+    ("mcp_oauth", "access_token", "access_token_enc", "text"),
+    ("mcp_oauth", "refresh_token", "refresh_token_enc", "text"),
+    ("mcp_oauth", "client_secret", "client_secret_enc", "text"),
+    ("providers", "api_key", "api_key_enc", "text"),
+    ("providers", "access_key", "access_key_enc", "text"),
+    ("sandbox_environment_variables", "value", "value_enc", "notnull_text"),
+    ("agent_environment_variables", "value", "value_enc", "notnull_text"),
+]
+
+
+def legacy_action(kind: str, legacy_value, enc_value):
+    """What reencrypt does with a legacy value: "clear" (the encrypted column has it), "move" (encrypt it into
+    the encrypted column, then clear), or None (nothing stored)."""
+    if legacy_value is None or legacy_value == "":
+        return None
+    return "clear" if enc_value is not None else "move"
+
+
+def legacy_plaintext(kind: str, legacy_value) -> str:
+    """The plaintext the readers expect in the encrypted column (custom headers: their JSON text)."""
+    if kind == "json" and not isinstance(legacy_value, str):
+        import json
+
+        return json.dumps(legacy_value)
+    return str(legacy_value)
+
+
+def legacy_cleared(kind: str):
+    return "" if kind == "notnull_text" else None
+
+
+async def _legacy_rows():
+    """Yield (table, legacy, enc, kind, row_id, legacy_value, enc_value, action) for each legacy value stored."""
+    from sqlalchemy import text
+
+    async with db_registry.async_session() as session:
+        for table, legacy, enc, kind in LEGACY_COLUMNS:
+            result = await session.execute(text(f"SELECT id, {legacy}, {enc} FROM {table} WHERE {legacy} IS NOT NULL"))
+            for row_id, legacy_value, enc_value in result.all():
+                action = legacy_action(kind, legacy_value, enc_value)
+                if action:
+                    yield table, legacy, enc, kind, row_id, legacy_value, enc_value, action
+
+
+async def _legacy_counts() -> dict:
+    counts = {"clear": 0, "move": 0}
+    async for *_rest, action in _legacy_rows():
+        counts[action] += 1
+    return counts
+
+
+async def _apply_legacy() -> bool:
+    """Move legacy-only plaintext into the encrypted column (encrypted, marked, round-trip checked) and clear
+    every legacy copy. One transaction per table; every moved row is re-read after the commit. Never prints
+    values."""
+    from sqlalchemy import text
+
+    work: dict[str, list] = {}
+    async for table, legacy, enc, kind, row_id, legacy_value, enc_value, action in _legacy_rows():
+        work.setdefault(table, []).append((legacy, enc, kind, row_id, legacy_value, action))
+    for table, rows in work.items():
+        async with db_registry.async_session() as session:
+            async with session.begin():
+                for legacy, enc, kind, row_id, legacy_value, action in rows:
+                    cleared = legacy_cleared(kind)
+                    if action == "move":
+                        plain = legacy_plaintext(kind, legacy_value)
+                        new_value = CryptoUtils.encrypt(plain)
+                        if not new_value.startswith(ENCRYPTION_MARKER) or CryptoUtils.decrypt(new_value) != plain:
+                            typer.echo(f"::error::round-trip failed for {table}.{legacy} id={row_id}")
+                            raise typer.Exit(1)
+                        await session.execute(
+                            text(f"UPDATE {table} SET {enc} = :v, {legacy} = :c WHERE id = :id"),
+                            {"v": new_value, "c": cleared, "id": row_id},
+                        )
+                    else:
+                        await session.execute(text(f"UPDATE {table} SET {legacy} = :c WHERE id = :id"), {"c": cleared, "id": row_id})
+        async with db_registry.async_session() as session:
+            for legacy, enc, kind, row_id, legacy_value, action in rows:
+                stored = (await session.execute(text(f"SELECT {legacy}, {enc} FROM {table} WHERE id = :id"), {"id": row_id})).one()
+                if legacy_action(kind, stored[0], stored[1]) is not None:
+                    typer.echo(f"::error::legacy copy still present for {table}.{legacy} id={row_id}")
+                    raise typer.Exit(1)
+                if action == "move" and CryptoUtils.decrypt(stored[1]) != legacy_plaintext(kind, legacy_value):
+                    typer.echo(f"::error::post-commit round-trip mismatch for {table}.{enc} id={row_id}")
+                    raise typer.Exit(1)
+    return bool(work)
+
+
 class _RowClass(str, Enum):
     UNMARKED_ENCRYPTED = "unmarked-encrypted"
     PLAINTEXT = "plaintext"
@@ -102,7 +198,8 @@ async def _dry_run() -> dict:
         counts[cls] += 1
         if cls == _RowClass.AMBIGUOUS:
             ambiguous_rows.append(f"{table}.{col} id={row_id}")
-    return {"counts": counts, "marked": marked, "ambiguous_rows": ambiguous_rows}
+    legacy = await _legacy_counts()  # DS-1: plaintext copies in the legacy columns
+    return {"counts": counts, "marked": marked, "ambiguous_rows": ambiguous_rows, "legacy": legacy}
 
 
 async def _apply(treat_ambiguous: bool) -> bool:
@@ -166,6 +263,9 @@ async def _apply(treat_ambiguous: bool) -> bool:
                     typer.echo(f"::error::post-commit round-trip mismatch for {table}.{col} id={row_id}")
                     raise typer.Exit(1)
         changed_any = True
+    # DS-1: legacy plaintext copies, after the encrypted columns are done
+    if await _apply_legacy():
+        changed_any = True
     return changed_any
 
 
@@ -215,9 +315,14 @@ def reencrypt(
     )
     for ident in result["ambiguous_rows"]:
         typer.echo(f"  ambiguous: {ident}")
+    legacy = result["legacy"]
+    typer.echo(
+        f"legacy plaintext columns: {legacy['move']} to encrypt and move | {legacy['clear']} copies to clear "
+        "(the encrypted column already holds the value)"
+    )
 
     if not apply:
-        if counts[_RowClass.PLAINTEXT] or counts[_RowClass.UNMARKED_ENCRYPTED] or counts[_RowClass.AMBIGUOUS]:
+        if counts[_RowClass.PLAINTEXT] or counts[_RowClass.UNMARKED_ENCRYPTED] or counts[_RowClass.AMBIGUOUS] or legacy["move"] or legacy["clear"]:
             typer.echo("dry run — re-run with --apply --yes to change anything")
         else:
             typer.echo("nothing to do")
@@ -269,6 +374,11 @@ def report_unmarked_secret_rows() -> None:
                         {"m": ENCRYPTION_MARKER + "%"},
                     )
                     total += r.scalar_one()
+            # DS-1: plaintext left in the legacy columns
+            for table, legacy, enc, kind in LEGACY_COLUMNS:
+                cond = f"{legacy} <> ''" if kind == "notnull_text" else f"{legacy} IS NOT NULL"
+                r = await session.execute(text(f"SELECT COUNT(*) FROM {table} WHERE {cond}"))
+                total += r.scalar_one()
         return total
 
     try:

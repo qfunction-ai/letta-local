@@ -762,8 +762,7 @@ class MCPServerManager:
                 if existing_token != update_data["token"]:
                     token_secret = await Secret.from_plaintext_async(update_data["token"])
                     mcp_server.token_enc = token_secret.get_encrypted()
-                    # Keep plaintext for dual-write during migration
-                    mcp_server.token = update_data["token"]
+                    mcp_server.token = None  # DS-1 (A-3): the value lives only in token_enc
 
                 # Remove from update_data since we set directly on mcp_server
                 update_data.pop("token", None)
@@ -790,8 +789,7 @@ class MCPServerManager:
                     if existing_headers_json != json_str:
                         headers_secret = await Secret.from_plaintext_async(json_str)
                         mcp_server.custom_headers_enc = headers_secret.get_encrypted()
-                        # Keep plaintext for dual-write during migration
-                        mcp_server.custom_headers = update_data["custom_headers"]
+                        mcp_server.custom_headers = None  # DS-1 (A-3): the value lives only in custom_headers_enc
 
                     # Remove from update_data since we set directly on mcp_server
                     update_data.pop("custom_headers", None)
@@ -1226,8 +1224,7 @@ class MCPServerManager:
                 if existing_code != session_update.authorization_code:
                     code_secret = await Secret.from_plaintext_async(session_update.authorization_code)
                     oauth_session.authorization_code_enc = code_secret.get_encrypted()
-                    # Keep plaintext for dual-write during migration
-                    oauth_session.authorization_code = session_update.authorization_code
+                    oauth_session.authorization_code = None  # DS-1 (A-3): only authorization_code_enc
 
             # Handle encryption for access_token
             # Only re-encrypt if the value has actually changed
@@ -1244,8 +1241,7 @@ class MCPServerManager:
                 if existing_token != session_update.access_token:
                     token_secret = await Secret.from_plaintext_async(session_update.access_token)
                     oauth_session.access_token_enc = token_secret.get_encrypted()
-                    # Keep plaintext for dual-write during migration
-                    oauth_session.access_token = session_update.access_token
+                    oauth_session.access_token = None  # DS-1 (A-3): only access_token_enc
 
             # Handle encryption for refresh_token
             # Only re-encrypt if the value has actually changed
@@ -1262,8 +1258,7 @@ class MCPServerManager:
                 if existing_refresh != session_update.refresh_token:
                     refresh_secret = await Secret.from_plaintext_async(session_update.refresh_token)
                     oauth_session.refresh_token_enc = refresh_secret.get_encrypted()
-                    # Keep plaintext for dual-write during migration
-                    oauth_session.refresh_token = session_update.refresh_token
+                    oauth_session.refresh_token = None  # DS-1 (A-3): only refresh_token_enc
 
             if session_update.token_type is not None:
                 oauth_session.token_type = session_update.token_type
@@ -1289,8 +1284,7 @@ class MCPServerManager:
                 if existing_secret_val != session_update.client_secret:
                     client_secret_encrypted = await Secret.from_plaintext_async(session_update.client_secret)
                     oauth_session.client_secret_enc = client_secret_encrypted.get_encrypted()
-                    # Keep plaintext for dual-write during migration
-                    oauth_session.client_secret = session_update.client_secret
+                    oauth_session.client_secret = None  # DS-1 (A-3): only client_secret_enc
 
             if session_update.redirect_uri is not None:
                 oauth_session.redirect_uri = session_update.redirect_uri
