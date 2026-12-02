@@ -45,3 +45,12 @@ def test_the_doc_names_the_three_pieces_and_the_key():
     for needle in ("/var/lib/postgresql/data", "/data/letta", "LETTA_ENCRYPTION_KEY", "pg_password", "backup_witness.sh"):
         assert needle in doc, needle
     assert "docs/backup-restore.md" in (ROOT / "README.md").read_text()
+
+
+def test_the_log_verdict_needs_a_log_to_pass():
+    # v1.1: an empty or missing log is INVALID (nothing observed), not clean; the container log is scanned too,
+    # with the password in a 0600 file passed to grep -f (never on a command line).
+    text = WITNESS.read_text()
+    assert '_want INVALID "log empty (no control)"    verdict_bkp_log "0|0"' in text
+    assert 'grep -cFf "${PW_FILE}" "${LOG_FILE}"' in text and 'chmod 600 "${PW_FILE}"' in text
+    assert "compose logs --no-color letta" in text
