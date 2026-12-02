@@ -8,6 +8,7 @@ import asyncio
 import httpx
 import os
 import pytest
+import socket
 
 import letta.services.mcp.http_guard as guard
 from letta.services.mcp.http_guard import MCPRequestBlocked, guarded_mcp_http_client
@@ -44,10 +45,11 @@ def _redirect(status, location):
 
 
 def _fake_dns(monkeypatch, sequence):
-    """Patch the guard's resolver with a sequence of answers; count lookups.
+    """Patch socket.getaddrinfo globally with a sequence of answers; count TOTAL calls.
 
     `sequence` is a list of lists: the n-th call returns sequence[n] (the last
-    list repeats forever).
+    list repeats forever). Both consumers (the guard's seam and
+    validate_mcp_server_url's own resolve) go through the patched socket call.
     """
     calls = {"count": 0}
 
@@ -59,7 +61,7 @@ def _fake_dns(monkeypatch, sequence):
 
         return [(_s.AF_INET, _s.SOCK_STREAM, 6, "", (ip, port or 443)) for ip in ips]
 
-    import socket as _s
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
     monkeypatch.setattr(guard, "_resolver", fake_getaddrinfo)
     return calls
 
