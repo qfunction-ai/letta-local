@@ -4,7 +4,7 @@ Native-mode tool_call chunks used to stream to the client DURING generation;
 the policy/canary check ran at execution time — the exact canary reached the
 client before the call was blocked. Now chunks are buffered and released
 after the verdict; blocked calls' args are redacted at STORAGE time (single
-point, covers every read path — one consumer's history reload included).
+point, covers every read path — the orchestrator consumer's history reload included).
 
 P-13 ordering: a canary-bearing call under a require_approval rule is
 BLOCKED outright — never shown to a human in an approval request.

@@ -93,7 +93,7 @@ def init_security(agent: "BaseAgentV2") -> None:
     agent.tool_call_recorder = ToolCallRecorder()
 
     # Read content validation flag from agent metadata.
-    # another consumer sends enable_content_validation inside the metadata dict
+    # The teaching-app consumer sends enable_content_validation inside the metadata dict
     # (top-level field would be dropped by Pydantic extra="ignore").
     metadata = {}
     if hasattr(agent, "agent_state") and agent.agent_state:

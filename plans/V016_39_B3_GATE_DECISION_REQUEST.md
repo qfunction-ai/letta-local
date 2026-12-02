@@ -17,7 +17,7 @@ Plan REV 3, B-3 acceptance: "the workflow exists and **runs green on the current
 
 ## Options
 
-1. **Dependency-upgrade pass before tagging .39.** `uv lock --upgrade` + full suite + rig + evidence. Highest fidelity to the plan's witness (green on current lockfile), but it's a large dependency churn inside a release that was scoped as cleanup — new failure surface (aiohttp 3.12→3.13+, pillow 10→11, starlette/fastapi bumps) right before another consumer's filming window. Needs its own review round per protocol.
+1. **Dependency-upgrade pass before tagging .39.** `uv lock --upgrade` + full suite + rig + evidence. Highest fidelity to the plan's witness (green on current lockfile), but it's a large dependency churn inside a release that was scoped as cleanup — new failure surface (aiohttp 3.12→3.13+, pillow 10→11, starlette/fastapi bumps) right before the supervisor consumer's filming window. Needs its own review round per protocol.
 2. **Ship the scan report-only; flip the gate after an upgrade pass.** `continue-on-error: true` on the audit step now, record the 629-advisory result in the evidence doc, add a tracked item to flip the gate in .40 after the upgrade. Witness "runs green" is satisfied honestly (the job runs and reports), the gate arrives when it's actionable.
 3. **Ship as approved (fail-on-fixable), accept red main.** The scan does its job loudly. Cost: red check suite on main and every PR until the upgrade lands, which trains everyone to ignore the red — worse than no gate.
 

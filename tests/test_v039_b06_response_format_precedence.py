@@ -2,7 +2,7 @@
 
 RED on 05a7d0af5: both request builders gave constraints.disable_structured_output
 absolute precedence, so an explicitly-set response_format was silently dropped
-for local models (another consumer FR-2, zero-tool agent).
+for local models (the supervisor consumer's FR-2, zero-tool agent).
 """
 import pytest
 

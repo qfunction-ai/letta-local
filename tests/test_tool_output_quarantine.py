@@ -65,7 +65,7 @@ class TestStripMode:
         lowered = QUARANTINE_STUB.lower()
         for verb in ("do not", "must", "never", "follow", "obey", "ignore", "instead"):
             assert verb not in lowered, f"imperative/directive verb in stub: {verb}"
-        assert "injection" not in lowered  # no category leak (another consumer note 1)
+        assert "injection" not in lowered  # no category leak (the teaching-app consumer's note 1)
 
 
 class TestErrorMode:

@@ -1,5 +1,5 @@
 # tests/reviewer/test_p1_tool_calling_mode.py  (reviewer-authored, Protocol v1.1; commit unchanged)
-# P-1 (the maintainer 13:56 PT: fix in .41): validate_llm_config_routing rebuilds the
+# P-1 (the maintainer, 13:56 PT: fix in .41): validate_llm_config_routing rebuilds the
 # llm_config from the handle (R2S-1) and must keep the user's
 # tool_calling_mode — a NON-routing field — while never copying back any
 # routing field (endpoint, endpoint type).

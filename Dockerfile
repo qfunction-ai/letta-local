@@ -37,7 +37,7 @@ COPY pyproject.toml uv.lock README.md ./
 # v0.16.40 C-2 step 1: explicit extras, not --all-extras. The dev extra is
 # GONE (test tooling in a production image; 43 advisory IDs of noise — pytest,
 # virtualenv, tornado, filelock). Remaining extras pending the consumer matrix
-# (plans/V016_40_DELTA_EXTRAS_REQUEST.md): postgres+sqlite+server+external-tools
+# (plans/V016_40_CONSUMER_EXTRAS_REQUEST.md): postgres+sqlite+server+external-tools
 # are load-bearing for the rig; desktop/experimental/modal/profiling/bedrock/
 # pinecone/redis/cloud-tool-sandbox await KEEP/DROP answers.
 RUN uv sync --frozen --no-dev --python 3.11 \
@@ -50,7 +50,7 @@ COPY . .
 # `uv sync` above ran before the source existed, so the project install it
 # recorded is metadata-only (dist-info, no modules) — the `letta` console
 # script then fails with ModuleNotFoundError unless PYTHONPATH=/app is set
-# externally (which is how another consumer's compose happened to boot it). Installing
+# externally (which is how the teaching-app consumer's compose happened to boot it). Installing
 # from the now-present source makes the image self-contained. --no-deps:
 # dependencies are already synced and cached.
 RUN uv pip install --python /app/.venv/bin/python --no-deps .

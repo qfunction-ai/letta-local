@@ -7,7 +7,7 @@
 ## Verification — all five load-bearing claims confirmed, zero refutations
 
 1. **Plaintext fallback (Verified, `schemas/secret.py:35-66`)**: `from_plaintext` with no key stores the raw value in `encrypted_value` (the `_enc` column) with a WARNING. Exactly as described.
-2. **The reuse no-op (Verified, `services/agent_manager.py:952-996`)**: with a key later configured, `get_plaintext_async` on a legacy plaintext row falls back to returning the stored plaintext → it equals the incoming value → the key lands outside `to_encrypt` → the row is rewritten with `value_enc = existing_env_vars[k].value_enc` — the same plaintext. Re-sending identical secrets is a no-op for precisely the rows that need re-encryption. one consumer's Q-8 re-send approach is dead on arrival for those rows, as stated.
+2. **The reuse no-op (Verified, `services/agent_manager.py:952-996`)**: with a key later configured, `get_plaintext_async` on a legacy plaintext row falls back to returning the stored plaintext → it equals the incoming value → the key lands outside `to_encrypt` → the row is rewritten with `value_enc = existing_env_vars[k].value_enc` — the same plaintext. Re-sending identical secrets is a no-op for precisely the rows that need re-encryption. The orchestrator consumer's Q-8 re-send approach is dead on arrival for those rows, as stated.
 3. **The ambiguous-read hazard (Verified, `schemas/secret.py:215-266` + `helpers/crypto_utils.py:304-320`)**: key configured + decrypt fails + `is_encrypted()` true (valid base64, decoded ≥ 45 bytes, no `PLAINTEXT_PREFIXES` match) → `logger.error` + **raise**. A 64-char random base64 token qualifies. The hazard is real in code, not just inference.
 4. **Table inventory (Verified, `letta/orm/`)**: all five tables and every listed column exist — `AgentEnvironmentVariable.value_enc` (sandbox_config.py:64), `SandboxEnvironmentVariable.value_enc`, `Provider.api_key_enc`+`access_key_enc`, `MCPServer.token_enc`+`custom_headers_enc`, `MCPOAuth` ×4.
 5. **agent_manager is the only reuse path (Verified by grep)**: `to_encrypt` / reuse-existing-encrypted appears in `agent_manager.py` alone; `sandbox_config_manager` and `provider_manager` call `from_plaintext_async` on every write. The `was_decrypted_with_key()` helper placement is right — it fixes the next manager to copy the pattern, not just this one.
@@ -36,7 +36,7 @@ Both reduce to the same rule: a value counts as "unchanged" only if it decrypted
 
 ## Placement: include E-1 in v0.16.40
 
-The .41-alongside-B-5 placement was for review economy, not dependency — E-1 (storage encryption) and B-5 (credential handout scoping) touch different layers, and B-5's design review is still pending while E-1 is fully specified now. one consumer's Phase 1 needs E-1 (the D-3 two-step workaround is the cost of waiting), and .40 is already the security release.
+The .41-alongside-B-5 placement was for review economy, not dependency — E-1 (storage encryption) and B-5 (credential handout scoping) touch different layers, and B-5's design review is still pending while E-1 is fully specified now. The orchestrator consumer's Phase 1 needs E-1 (the D-3 two-step workaround is the cost of waiting), and .40 is already the security release.
 
 Proposed sequencing inside .40, after the P-3 batch: **C-1/C-2 → U-5/U-6 → R-7 → R-6/R-5/R-8 → E-1 → U-7/U-8**. E-1 lands as its own commit series (write-path helper + marker, command, startup report, witnesses) with the five witnesses RED-verified on v0.16.39 first, per the plan. B-5 stays gated on its design review regardless.
 

@@ -19,7 +19,7 @@ What this means for LettaLocal:
 The work below is documentation accuracy, one new security finding, and hardening ideas taken from Letta Code.
 
 **Rules that still hold:**
-- another consumer stays pinned to 0.16.38 through filming.
+- The supervisor consumer stays pinned to 0.16.38 through filming.
 - Release runs set `RIG_TARGET`.
 - B-5 waits for its design review.
 - Handoffs go through files, relayed by the maintainer.
@@ -148,7 +148,7 @@ Add two points to `V016_39_SCOPED_TOOL_CREDENTIALS.md` before it goes to review:
 
 ---
 
-## Part 3: design only. After the another consumer freeze (mid-January), with the openworker spec
+## Part 3: design only. After the supervisor consumer's freeze (mid-January), with the openworker spec
 
 ### U-10. An OpenAI-compatible "agent as model" facade (design doc only)
 
@@ -170,7 +170,7 @@ Letta Code serves `/v1/models`, `/v1/chat/completions` and `/v1/responses`, with
 
 ## Explicitly out of scope
 
-- **No migration to Letta Code, and no re-platforming.** downstream consumers rely on the V1 blocks, passages and messages APIs, and Letta Code doesn't have them.
+- **No migration to Letta Code, and no re-platforming.** The supervisor consumer and the orchestrator consumer rely on the V1 blocks, passages and messages APIs, and Letta Code doesn't have them.
 - **No changes driven by upstream's AGENTS.md.** It states Letta's position on the archive and has no bearing on how LettaLocal is built.
 - **Don't copy Letta Code's telemetry.** "No default phone-home" is a differentiator.
 
@@ -183,10 +183,10 @@ Letta Code serves `/v1/models`, `/v1/chat/completions` and `/v1/responses`, with
 | U-1 to U-4 (docs) | With the Part B fixes, before the v0.16.39 tag | Nothing |
 | U-9 (B-5 input) | Before the B-5 design review | B-5 review |
 | U-5 to U-8 | Add to the v0.16.40 plan as REV 2, next to C-1/C-2 and R-5 to R-8 | Nothing current |
-| U-10 | After the another consumer freeze, with the openworker spec | — |
+| U-10 | After the supervisor consumer's freeze, with the openworker spec | — |
 
 Send back two things:
 1. The Part B fix commits, with U-1 to U-4 included.
 2. v0.16.40 plan REV 2, with U-5 to U-8 and the R-items merged in.
 
-the maintainer will relay both to me for review.
+The maintainer will relay both to me for review.

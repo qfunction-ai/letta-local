@@ -182,7 +182,7 @@ class LandlockSandboxConfig(BaseModel):
     )
 
     # Subprocess settings (inherited from LocalSandboxConfig)
-    sandbox_dir: Optional[str] = Field(None, description="Directory for the sandbox environment. NOT /tmp (64MB size limit in a downstream consumer).")
+    sandbox_dir: Optional[str] = Field(None, description="Directory for the sandbox environment. NOT /tmp (some deployments mount /tmp as a 64MB tmpfs).")
     use_venv: bool = Field(False)
     venv_name: str = Field("venv")
     pip_requirements: List[PipRequirement] = Field(default_factory=list)
@@ -200,7 +200,7 @@ class LandlockSandboxConfig(BaseModel):
         # Sandbox dir (UPG-1: a stored legacy default resolves to the current one)
         data["sandbox_dir"] = _resolve_sandbox_dir(data.get("sandbox_dir"))
         # Network access: deny-by-default, but allow opt-in via env var.
-        # This lets deployments (e.g. a downstream consumer) enable TCP for tools that call
+        # This lets deployments (e.g. the orchestrator consumer) enable TCP for tools that call
         # external APIs without changing the secure default for all users.
         if "allow_tcp_connect" not in data:
             env_val = os.environ.get("LETTA_LANDLOCK_ALLOW_TCP_CONNECT", "").lower()

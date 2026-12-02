@@ -1,7 +1,7 @@
 """v0.16.42 P0-2: the rig re-runs an INVALID case of check 19 or 23b, at most twice (reviewer-authored).
 
 Checks 19 and 23b need a small model to make one tool call. When it makes none, the case has no observation
-and is INVALID, and so is the whole run. the maintainer's rule: retry up to 2 times, on INVALID only, for checks 19 and
+and is INVALID, and so is the whole run. The maintainer's rule: retry up to 2 times, on INVALID only, for checks 19 and
 23b only; FAIL is final. So only the INVALID case is re-run (not the run), a FAIL or PASS ends the case at
 once, and each discarded INVALID attempt stays in the log as a RETRY line that is not counted as a verdict.
 """

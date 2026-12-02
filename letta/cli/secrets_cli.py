@@ -112,7 +112,7 @@ async def _apply(treat_ambiguous: bool) -> bool:
     post-commit and compared to its OWN expected plaintext (v0.16.40 review
     V-1: the original confirmed only the last row per table, compared the
     decrypted plaintext against the stored CIPHERTEXT for unmarked-encrypted
-    rows — failing on exactly the always-had-a-key install state, one consumer's —
+    rows — failing on exactly the always-had-a-key install state, the orchestrator consumer's —
     and ran after the commit). Returns True if any row changed."""
     from sqlalchemy import text
 

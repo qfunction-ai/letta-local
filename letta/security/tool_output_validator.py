@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 # v0.16.34 tool-output action texts.
 # strip mode: generic, declarative, MINIMAL narrativization surface
-# (another consumer review note 1: naming the detection category is the same
+# (the teaching-app consumer's review note 1: naming the detection category is the same
 # category-level info the warning carried in the motivating trace —
 # the model quoted it, then attributed authority anyway. Stub-length
 # is a gauntlet variable; this is deliberately minimal.)
@@ -69,7 +69,7 @@ async def validate_tool_output(
         consumed by the security-flag propagation layer (v0.16.32).
     """
     try:
-        # Feature flag — default off (a downstream consumer unaffected)
+        # Feature flag — default off (the orchestrator consumer unaffected)
         enabled = getattr(agent, "tool_output_validation_enabled", False)
         if not enabled:
             return None, None

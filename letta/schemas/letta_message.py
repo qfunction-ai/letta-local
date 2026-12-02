@@ -762,7 +762,7 @@ class SecurityFlagMessage(BaseModel):
     rendering. Flows through the stream loop exactly like LettaStopReason
     (pydantic model, non-LettaMessage; excluded from LettaResponse builds).
 
-    Binding shape per a consumer addendum A: `message_type` is the
+    Binding shape per the teaching-app consumer's Addendum A: `message_type` is the
     discriminator key (matches consumer dispatch vocabulary); one flag
     per event; multi-tool turns emit multiple events.
     """

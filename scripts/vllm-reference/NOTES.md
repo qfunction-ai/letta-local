@@ -46,7 +46,7 @@ I'd take (a) for .42. **I'll correct stage 2.4 in the doc to match whichever the
 
 ### N-3 — The sandbox shares the server's network position (Read + Inferred; shapes stage 3)
 
-Tool code runs in a Landlock sandbox **inside the letta container**, so it has the same network namespace. one consumer's tools call `http://backend:8000` from the sandbox, so the sandbox has network access (Read, a downstream consumer compose and tool templates).
+Tool code runs in a Landlock sandbox **inside the letta container**, so it has the same network namespace. The orchestrator consumer's tools call `http://backend:8000` from the sandbox, so the sandbox has network access (Read, the orchestrator consumer compose and tool templates).
 
 Network rules therefore can't tell the server from tool code:
 - The **direct** path to vLLM is still closed, because the letta container isn't on the `inference` network.

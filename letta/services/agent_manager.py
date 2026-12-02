@@ -1035,7 +1035,7 @@ class AgentManager:
                 # modes must both re-encrypt:
                 #   - fallback reads (legacy plaintext stored without a key): the stored
                 #     value equals the incoming value, but the ROW is still plaintext —
-                #     re-encrypting is the entire point of re-sending it (one consumer's D-3);
+                #     re-encrypting is the entire point of re-sending it (the orchestrator consumer's D-3);
                 #   - ambiguous reads (high-entropy plaintext that passes the base64
                 #     heuristic): get_plaintext_async RAISES on these — the update would
                 #     500 before reaching the reuse logic. Catch, treat as changed,

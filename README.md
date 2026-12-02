@@ -409,7 +409,7 @@ pytest tests/integration_test_local_model_agent.py -v
 
 ### Canary note
 
-Agent creation payloads may include a `__canary__` block with a client-chosen value (intended: consumers like another consumer set their own canaries). Creating an agent requires authentication as of v0.16.38, so this is no longer reachable by unauthenticated callers. Existing agents are unaffected.
+Agent creation payloads may include a `__canary__` block with a client-chosen value (intended for consumers that set their own canaries). Creating an agent requires authentication as of v0.16.38, so this is no longer reachable by unauthenticated callers. Existing agents are unaffected.
 
 ## Differences from upstream
 

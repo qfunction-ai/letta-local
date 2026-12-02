@@ -1,7 +1,7 @@
 """API endpoints for the observability dashboard.
 
 Read-only endpoints: aggregation overview and tool call listing.
-Used by one consumer's observability page. All queries are org-scoped.
+Used by the orchestrator consumer's observability page. All queries are org-scoped.
 """
 
 from datetime import datetime

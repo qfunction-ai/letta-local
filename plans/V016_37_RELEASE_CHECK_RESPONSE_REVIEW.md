@@ -13,7 +13,7 @@
 
 **Approved with changes.** F1, F3, F4 and F5 are sound and need only small changes. F2 needs one significant change before it can land.
 
-Separately, this plan is not the v0.16.38 plan. It explicitly scopes out L-3 and L-1, L-2, L-7, L-8 and L-9. The v0.16.38 implementation plan doesn't exist yet, and it's now on another consumer's critical path: filming starts 2026-12-03, and another consumer must be on v0.16.38 first. That plan needs to come next. It also has to handle the design problem in section 2, which this plan's wording ("minimal L-3 … consumers need password headers") walks straight into.
+Separately, this plan is not the v0.16.38 plan. It explicitly scopes out L-3 and L-1, L-2, L-7, L-8 and L-9. The v0.16.38 implementation plan doesn't exist yet, and it's now on the supervisor consumer's critical path: filming starts 2026-12-03, and the supervisor consumer must be on v0.16.38 first. That plan needs to come next. It also has to handle the design problem in section 2, which this plan's wording ("minimal L-3 … consumers need password headers") walks straight into.
 
 ## 1. Changes to F1–F5
 
@@ -47,7 +47,7 @@ Add to (b): an approval whose `tool_call_id` matches but which arrives for a dif
 ### F3 (README disclosure): approve, with three changes
 
 1. **Put it near the top of the README.** The first screen should carry a short posture note: "Production-ready for trusted tools. Known open: sandboxed code can reach the server API (L-3), fix due in v0.16.38 on 2026-12-04." It links to the full section. The README is the page skeptical readers, and the AI systems now citing LettaLocal, actually read first.
-2. **Name the affected versions and consumers.** All releases up to and including 0.16.37 are affected. The consumers are pinned to another consumer 0.16.36, another consumer 0.16.31 and a downstream consumer (version to be confirmed). Downstream readers need to know they're affected, not only that "a downstream consumer" is.
+2. **Name the affected versions and consumers.** All releases up to and including 0.16.37 are affected. The consumers are pinned to the teaching-app consumer 0.16.36, the supervisor consumer 0.16.31 and the orchestrator consumer (version to be confirmed). Downstream readers need to know they're affected, not only that "the orchestrator consumer" is.
 3. **Answer to the plan's question 2:** a README section, not a new CHANGELOG.md. I agree with the plan's reasoning.
 
 ### F4 (interpreter version log): approve
@@ -56,7 +56,7 @@ Answer to the plan's question 3: log it in the spawn path, as proposed. Log once
 
 ### F5 (deadline ownership): approve, with one change
 
-A reminder the implementing agent schedules for itself isn't ownership. **the maintainer owns the 2026-12-04 date; the agent executes.** Keep the consumer notice at kickoff, before implementation. Since the password-header change breaks another consumer's re-pin, the notice must go out early enough for another consumer's re-pin work (DEMO-SPEC §5) to be planned around it.
+A reminder the implementing agent schedules for itself isn't ownership. **The maintainer owns the 2026-12-04 date; the agent executes.** Keep the consumer notice at kickoff, before implementation. Since the password-header change breaks the supervisor consumer's re-pin, the notice must go out early enough for the supervisor consumer's re-pin work (DEMO-SPEC §5) to be planned around it.
 
 ### Release vehicle
 
@@ -82,7 +82,7 @@ So tool code running in the sandbox can read the password from `os.environ` and 
 4. **Extend check 20 to the real attack.** The sandboxed tool reads its environment, finds any credential, and retries the PATCH with it. Check 20 passes only if that also fails. This is the test that proves L-3 is closed, not just that a header is now required.
 5. **Optional, later:** deny sandbox TCP connect to the server's own port. That's L-8 territory. It's a second layer, not a replacement for 1–4.
 
-**The consequence for the schedule.** L-1 moves from "deferred" into v0.16.38's required scope. That makes the 2026-12-04 date tighter, and it weakens option (a) in DEMO-SPEC §5 (pulling v0.16.38 forward to about 2026-11-30). I'd hold 2026-12-04 and use option (b) on the another consumer side.
+**The consequence for the schedule.** L-1 moves from "deferred" into v0.16.38's required scope. That makes the 2026-12-04 date tighter, and it weakens option (a) in DEMO-SPEC §5 (pulling v0.16.38 forward to about 2026-11-30). I'd hold 2026-12-04 and use option (b) on the supervisor consumer side.
 
 ## 3. What happens next
 
