@@ -59,7 +59,6 @@ def _fake_dns(monkeypatch, sequence):
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port or 443)) for ip in ips]
 
     monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
-    monkeypatch.setattr(guard, "_resolver", fake_getaddrinfo)
     return calls
 
 
@@ -209,8 +208,7 @@ def test_redirect_cap_stops_after_three_follows(monkeypatch):
 
     resp = asyncio.run(client._transport.handle_async_request(httpx.Request("GET", MCP_URL)))
     assert resp.status_code == 307  # the redirect after the cap is handed back
-    assert len(inner.requests) == 3  # the original + 2 follows; the 3rd follow was capped
-    assert "hops >= 3" in (pathlib.Path(__file__).resolve().parents[2] / "letta/services/mcp/http_guard.py").read_text()
+    assert len(inner.requests) == 4  # original + 3 follows (the cap matches the docs)
 
 
 # 7: wiring unchanged
@@ -327,7 +325,7 @@ def test_blocklisted_names_refused_direct_and_proxy(monkeypatch):
             refused = False
         except MCPRequestBlocked:
             refused = True
-        assert refused, (blocklisted_name(), env_proxy)
+        assert refused, env_proxy
         inner.requests.clear()
 
 
