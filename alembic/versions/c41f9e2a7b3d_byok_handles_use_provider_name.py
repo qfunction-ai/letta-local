@@ -9,13 +9,16 @@ provider's endpoint, from its next run on. The code now names BYOK handles
 "<provider name>/<model>" and resolves a shared handle to the server's model.
 This migration brings stored rows in line.
 
-For every BYOK model whose handle does not start with its provider's name:
+For every BYOK model whose handle does not start with "<its provider's name>/"
+(provider names may themselves contain "/"):
 
 1. Agents (llm_config, same org, same handle, provider_name = that BYOK
    provider) are decided one by one:
    - Re-pointed to "<provider>/<model>" (they keep using the BYOK provider)
-     when the agent's creator is the provider's creator, or when no server
-     model has the old handle (the agent can only have meant the BYOK model).
+     when the agent has a recorded creator and it is the provider's creator,
+     or when no server model has the old handle (the agent can only have
+     meant the BYOK model). A re-pointed agent's compaction model and its
+     conversations' model overrides move with it when they named the old handle.
    - Otherwise left on the old handle, which now resolves to the server's
      model again.
    Each decision is recorded in security_events as a model_route_migrated
@@ -23,12 +26,20 @@ For every BYOK model whose handle does not start with its provider's name:
 2. The model row is renamed to "<provider>/<model>". If that handle already
    exists for the org (a later sync made it), the old row is soft-deleted.
 
+A BYOK provider whose own name is a server handle prefix (created before
+v0.16.42 refused such names) keeps its rows, but its agents on a handle the
+server also has now resolve to the server's model. Each such agent is recorded
+as a model_route_migrated event ("shadowed_by_server"); the release notes tell
+operators to re-create such providers under another name.
+
 Agents' embedding configs are not touched: BYOK embedding handles already used
 the provider's name. llm_batch_items (in-flight batch state) is not touched.
 
 One statement (a DO block), so it is atomic whether or not the connection is in
 AUTOCOMMIT (see 1877043c8c52). Postgres only; on any other dialect it does
-nothing. The downgrade does nothing: the renamed handles stay valid.
+nothing. The downgrade does nothing, and is not a way back: on an older version,
+the renamed rows don't match the handles that version expects. Restore the
+pre-upgrade backup to go back.
 
 Revision ID: c41f9e2a7b3d
 Revises: 1877043c8c52
@@ -60,14 +71,14 @@ JOIN providers p ON p.id = pm.provider_id
 WHERE p.provider_category = 'byok'
   AND p.is_deleted = FALSE AND pm.is_deleted = FALSE
   AND strpos(pm.handle, '/') > 0
-  AND split_part(pm.handle, '/', 1) <> p.name
+  AND NOT starts_with(pm.handle, p.name || '/')
 """
 
 # Each affected agent, and whether it stays on the BYOK provider.
 DECIDE_SQL = """
 CREATE TEMP TABLE k9_agents ON COMMIT DROP AS
 SELECT a.id AS agent_id, a.organization_id AS org_id, m.old_handle, m.new_handle, m.provider_name,
-       (a._created_by_id IS NOT DISTINCT FROM m.provider_owner
+       ((a._created_by_id IS NOT NULL AND a._created_by_id = m.provider_owner)
         OR NOT EXISTS (SELECT 1 FROM provider_models g
                        WHERE g.organization_id IS NULL AND g.is_deleted = FALSE
                          AND g.handle = m.old_handle AND g.model_type = 'llm')) AS pin
@@ -100,6 +111,46 @@ FROM k9_agents k
 WHERE a.id = k.agent_id AND k.pin
 """
 
+# A pinned agent's compaction model and its conversations' model overrides follow it when they named
+# the old handle (at creation the compaction model defaults to the agent's own handle).
+COMPACTION_SQL = """
+UPDATE agents a
+SET compaction_settings = jsonb_set(a.compaction_settings::jsonb, '{model}', to_jsonb(k.new_handle))::json
+FROM k9_agents k
+WHERE a.id = k.agent_id AND k.pin
+  AND a.compaction_settings IS NOT NULL
+  AND a.compaction_settings::jsonb->>'model' = k.old_handle
+"""
+
+CONVERSATIONS_SQL = """
+UPDATE conversations c
+SET model = k.new_handle
+FROM k9_agents k
+WHERE c.agent_id = k.agent_id AND k.pin AND c.model = k.old_handle
+"""
+
+# BYOK providers whose own name is a server handle prefix: their agents on a handle the server also has
+# now resolve to the server's model. Recorded, not changed.
+SHADOWED_SQL = """
+INSERT INTO security_events (id, agent_id, organization_id, event_type, event_data, actor_id,
+                             created_at, updated_at, is_deleted)
+SELECT 'sevt-k9s-' || a.id, a.id, a.organization_id, 'model_route_migrated',
+       json_build_object('method', 'shadowed_by_server', 'migration', 'c41f9e2a7b3d',
+                         'byok_provider', p.name, 'old_handle', a.llm_config->>'handle',
+                         'new_handle', a.llm_config->>'handle'),
+       NULL, now(), now(), FALSE
+FROM agents a
+JOIN providers p ON p.organization_id = a.organization_id
+                AND p.provider_category = 'byok' AND p.is_deleted = FALSE
+                AND p.name = a.llm_config->>'provider_name'
+WHERE a.is_deleted = FALSE AND a.llm_config IS NOT NULL
+  AND starts_with(a.llm_config->>'handle', p.name || '/')
+  AND EXISTS (SELECT 1 FROM provider_models g
+              WHERE g.organization_id IS NULL AND g.is_deleted = FALSE AND g.model_type = 'llm'
+                AND g.handle = a.llm_config->>'handle')
+  AND NOT EXISTS (SELECT 1 FROM security_events e WHERE e.id = 'sevt-k9s-' || a.id)
+"""
+
 RETIRE_SQL = """
 UPDATE provider_models pm
 SET is_deleted = TRUE
@@ -128,6 +179,9 @@ BEGIN
     {DECIDE_SQL.strip()};
     {AUDIT_SQL.strip()};
     {PIN_SQL.strip()};
+    {COMPACTION_SQL.strip()};
+    {CONVERSATIONS_SQL.strip()};
+    {SHADOWED_SQL.strip()};
     {RETIRE_SQL.strip()};
     {RENAME_SQL.strip()};
 END

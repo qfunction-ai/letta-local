@@ -33,6 +33,10 @@ RESERVED_HANDLE_PREFIXES = frozenset({"openai-proxy", "baseten", "letta"})
 
 def byok_name_conflict(name: str, base_provider_names, base_handle_prefixes) -> Optional[str]:
     """Why a BYOK provider may not be called `name`, or None when it may (K-9)."""
+    # A handle is "<provider name>/<model>" and is split at the first "/": a name containing "/" makes
+    # its own handles ambiguous (independent review F2).
+    if "/" in name:
+        return f"Provider name '{name}' contains '/', which model handles use as a separator. Please choose a different name."
     if name in base_provider_names:
         return f"Provider name '{name}' conflicts with an existing base provider. Please choose a different name."
     if name in RESERVED_HANDLE_PREFIXES or name in base_handle_prefixes:
