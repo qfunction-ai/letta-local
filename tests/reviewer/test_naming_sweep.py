@@ -2,8 +2,9 @@
 
 The repository is public. Plans, evidence docs, code comments, tests and rig scripts named the maintainer and
 three internal consumer projects. The maintainer's decision (2026-12-01): sweep the whole tree, in file
-contents and in file names. This guard keeps them out. Generic uses of a word (a streaming "delta") are
-lowercase or part of a longer identifier and don't match; the one capitalized generic use is listed below.
+contents and in file names. This guard keeps them out, in any case and inside identifiers and file names
+(`_X_`), plus one lowercase repository-name form. Generic uses (a streaming "delta", `ToolCallDelta`, test tags)
+are lowercase or part of a longer word and don't match; the two generic all-caps uses are listed below.
 
 Every subprocess gets an explicit env with no GIT_* or PYTEST* variables and GIT_CONFIG_NOSYSTEM=1 (this file
 runs inside the pre-push hook; P0-10).
@@ -19,12 +20,14 @@ SELF = pathlib.Path(__file__).resolve().relative_to(ROOT).as_posix()
 
 # Assembled at run time so this file doesn't carry the words it bans.
 _WORDS = ["Ry" + "an", "Del" + "ta", "Nab" + "la", "Epsi" + "lon"]
-CONTENT = re.compile(r"\b(" + "|".join(_WORDS) + r")\b")
+_FORMS = _WORDS + [w.upper() for w in _WORDS]
+CONTENT = re.compile(r"(?:^|[^A-Za-z])(" + "|".join(_FORMS) + r")(?=[^a-z]|$)|" + ("del" + "ta") + r"[-_]release")
 PATHS = re.compile("|".join(w.lower() for w in _WORDS), re.I)
 
 # (path, text on the line) pairs where the word is generic.
 ALLOWED = {
-    ("letta/interfaces/openai_streaming_interface.py", "granularity contract pinned by test"),
+    ("letta/settings.py", "{0: UNSPECIFIED, 1: "),  # OTel metric temporality
+    ("tests/test_reasoning_watchdog.py", "the consecutive-identical-"),
 }
 
 
