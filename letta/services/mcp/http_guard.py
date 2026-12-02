@@ -79,10 +79,17 @@ def _no_proxy_covers(host: str, env=None) -> bool:
 
 
 def _proxy_applies(url: httpx.URL, env=None) -> str | None:
-    """The proxy for this URL, honouring NO_PROXY with httpx-like semantics. None = direct."""
+    """The proxy for this URL, honouring NO_PROXY. None = direct.
+
+    Uses urllib.request.getproxies() (httpx's own semantics: env vars + system
+    settings) via a module-level seam tests can drive with an explicit env. Chosen
+    over httpx's private helpers because our httpx 0.28 doesn't expose them publicly.
+    """
     scheme = url.scheme
-    env = env if env is not None else os.environ
-    proxies = _env_proxies(env)
+    if env is None:
+        proxies = urllib.request.getproxies()
+    else:
+        proxies = _env_proxies(env)
     proxy = proxies.get("all") or proxies.get(scheme)
     if not proxy:
         return None
@@ -145,6 +152,14 @@ def _log_proxy_line():
     )
 
 
+async def _validate_request(request: httpx.Request) -> None:
+    """URL-level check: bare-IP literals and blocked hostnames, without DNS (r2s6)."""
+    try:
+        await asyncio.to_thread(validate_mcp_server_url, str(request.url))
+    except ValueError as e:
+        raise MCPRequestBlocked(f"MCP request blocked: {e}") from None
+
+
 class _MCPTransport(httpx.AsyncHTTPTransport):
     """One transport, two paths, chosen per request (ENT-1 decision).
 
@@ -177,27 +192,45 @@ class _MCPTransport(httpx.AsyncHTTPTransport):
             self._proxy_logged = True
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        host = request.url.host or ""
-        proxy_url = _proxy_applies(request.url)
-        if proxy_url:
-            await _validate_host(host)
-            if not self.proxy_in_use:
-                self.proxy_in_use = "configured"
-                self.proxy_transport_built = True
-                _log_proxy_line()
-            return await self._proxy_transport(proxy_url).handle_async_request(request)
-        if host and host not in self._pinned:
-            self._pinned[host] = await _validate_host(host)
-        ip = self._pinned.get(host, "")
-        original = str(request.url)
-        if ip:
-            request.url = httpx.URL(_pinned_url(original, ip))
-            request.headers["Host"] = _host_header(original)
-            request.extensions["sni_hostname"] = host
-        inner = getattr(self, "_inner", None)
-        if inner is not None:
-            return await inner.handle_async_request(request)
-        return await super().handle_async_request(request)
+        hops = 0
+        while True:
+            host = request.url.host or ""
+            proxy_url = _proxy_applies(request.url)
+            if proxy_url:
+                await _validate_host(host)
+                if not self.proxy_in_use:
+                    self.proxy_in_use = "configured"
+                    self.proxy_transport_built = True
+                    _log_proxy_line()
+                return await self._proxy_transport(proxy_url).handle_async_request(request)
+            if host and host not in self._pinned:
+                self._pinned[host] = await _validate_host(host)
+            ip = self._pinned.get(host, "")
+            original = str(request.url)
+            if ip:
+                request.url = httpx.URL(_pinned_url(original, ip))
+                request.headers["Host"] = _host_header(original)
+                request.extensions["sni_hostname"] = host
+            inner = getattr(self, "_inner", None)
+            response = await (inner.handle_async_request(request) if inner is not None
+                              else super().handle_async_request(request))
+            location = response.headers.get("location", "")
+            if response.status_code in (301, 302, 307, 308) and location:
+                next_url = request.url.join(location)
+                if not _same_origin(request.url, next_url):
+                    return response  # hand cross-origin redirects back to the caller unfollowed
+                if next_url.scheme != request.url.scheme and next_url.host == request.url.host:
+                    return response  # http downgrades handed back too
+                hops += 1
+                if hops >= 3:
+                    return response  # cap: hand it back rather than loop
+                request = httpx.Request(
+                    request.method, next_url,
+                    content=request.read(),
+                    headers=dict(request.headers),
+                )
+                continue
+            return response
 
 
 def guarded_mcp_http_client(
@@ -207,30 +240,13 @@ def guarded_mcp_http_client(
 ) -> httpx.AsyncClient:
     """An McpHttpClientFactory: the SDK's client, pinned or proxied per ENT-1."""
     client = create_mcp_http_client(headers=headers, timeout=timeout, auth=auth)
-    client.follow_redirects = True
-    client.max_redirects = 3
+    client.follow_redirects = False  # same-origin redirects are followed by the transport
     transport = _MCPTransport()
-
-    async def check_redirect(response: httpx.Response) -> None:
-        location = response.headers.get("location", "")
-        if not location:
-            return
-        request = client._transport.last_request
-        if request is None:
-            return
-        next_url = request.url.join(location)
-        if not _same_origin(request.url, next_url):
-            raise MCPRequestBlocked(f"MCP redirect blocked: {response.status_code} to a different origin ({next_url})")
-        if next_url.scheme != request.url.scheme and next_url.host == request.url.host:
-            raise MCPRequestBlocked(f"MCP redirect blocked: http downgrade on {request.url.host}")
-
-    async def remember_request(request: httpx.Request) -> None:
-        transport.last_request = request
 
     hooks = client.event_hooks
     client.event_hooks = {
-        "request": [*hooks.get("request", []), remember_request],
-        "response": [*hooks.get("response", []), check_redirect],
+        "request": [*hooks.get("request", []), _validate_request],
+        "response": list(hooks.get("response", [])),
     }
     client._transport = transport
     client._mounts = {}

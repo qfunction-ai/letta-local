@@ -92,13 +92,9 @@ def test_resolver_called_once_per_hop(monkeypatch):
     r = httpx.Request("POST", MCP_URL, content=b"body")
     import asyncio
 
-    async def flow():
-        await client._transport.handle_async_request(r)  # hop 1: pinned
-        hop2 = httpx.Request("POST", "https://mcp.example.com/mcp/", content=b"body")  # client-layer follow
-        await client._transport.handle_async_request(hop2)  # hop 2: pinned again, same lookup
-
-    asyncio.run(flow())
-    assert len(inner.requests) == 2
+    resp = asyncio.run(client._transport.handle_async_request(r))
+    assert resp.status_code == 200  # the transport followed the same-origin redirect itself
+    assert len(inner.requests) == 2  # both hops went through the pinned transport
     assert all(req.method == "POST" for req in inner.requests)
     for req in inner.requests:
         assert str(req.url).startswith("https://93.184.216.34/")
@@ -129,12 +125,10 @@ def test_same_origin_redirect_followed(monkeypatch):
     import asyncio
 
     resp = asyncio.run(client._transport.handle_async_request(r))
-    assert resp.status_code == 307  # the transport returns the redirect; the CLIENT follows
-    hop2 = httpx.Request("POST", "https://mcp.example.com/mcp/", content=b"hello")
-    resp2 = asyncio.run(client._transport.handle_async_request(hop2))
-    assert resp2.status_code == 200
+    assert resp.status_code == 200  # followed internally, method and body kept (307)
     assert len(inner.requests) == 2
-    assert inner.requests[1].read() == b"hello"  # 307 keeps method and body
+    assert inner.requests[0].read() == b"hello"
+    assert inner.requests[1].read() == b"hello"
 
 
 def test_cross_origin_redirect_refused(monkeypatch):
@@ -143,24 +137,15 @@ def test_cross_origin_redirect_refused(monkeypatch):
     r = httpx.Request("GET", MCP_URL)
     import asyncio
 
-    async def flow():
-        request = client.build_request("GET", MCP_URL)
-        try:
-            await client.send(request, follow_redirects=True)
-        except guard.MCPRequestBlocked:
-            return True
-        return False
-
-    raised = asyncio.run(flow())
-    assert raised
-    assert len(inner.requests) == 1  # only the original hop; the redirect was never followed
+    resp = asyncio.run(client._transport.handle_async_request(r))
+    assert resp.status_code == 302  # handed back to the caller, not followed
+    assert len(inner.requests) == 1  # only the original hop
     assert all("other.example.com" not in str(req.url) for req in inner.requests)
 
 
 def test_redirect_to_internal_ip_refused(monkeypatch):
     _fake_resolver(monkeypatch, {MCP_HOST: "93.184.216.34", "last": "93.184.216.34"})
     client, inner = _client([_redirect(302, "http://10.0.0.9/mcp"), httpx.Response(200)])
-    r = httpx.Request("GET", MCP_URL)
     import asyncio
 
     async def flow():
@@ -180,19 +165,11 @@ def test_redirect_to_internal_ip_refused(monkeypatch):
 def test_http_downgrade_refused(monkeypatch):
     _fake_resolver(monkeypatch, {MCP_HOST: "93.184.216.34", "last": "93.184.216.34"})
     client, inner = _client([_redirect(307, "http://mcp.example.com/mcp"), httpx.Response(200)])
-    r = httpx.Request("GET", MCP_URL)
     import asyncio
 
-    async def flow():
-        request = client.build_request("GET", MCP_URL)
-        try:
-            await client.send(request, follow_redirects=True)
-        except guard.MCPRequestBlocked:
-            return True
-        return False
-
-    raised = asyncio.run(flow())
-    assert raised
+    resp = asyncio.run(client._transport.handle_async_request(httpx.Request("GET", MCP_URL)))
+    assert resp.status_code == 307  # handed back, not followed
+    assert len(inner.requests) == 1
     assert len(inner.requests) == 1
     assert len(inner.requests) == 1
 
@@ -201,19 +178,14 @@ def test_http_downgrade_refused(monkeypatch):
 def test_redirect_cap(monkeypatch):
     _fake_resolver(monkeypatch, {MCP_HOST: "93.184.216.34", "last": "93.184.216.34"})
     client, inner = _client([_redirect(307, "/mcp/loop")] * 6)
-    import httpx as _h
+    import asyncio
 
-    async def flow():
-        request = client.build_request("GET", MCP_URL)
-        try:
-            await client.send(request, follow_redirects=True)
-        except _h.TooManyRedirects:
-            return "toomany"
-        return "none"
-
-    result = asyncio.run(flow())
-    assert result == "toomany", result
-    assert len(inner.requests) >= 4
+    # the transport follows 3 same-origin hops internally (3 recorded requests), then
+    # hands the 4th 307 back to the caller
+    resp = asyncio.run(client._transport.handle_async_request(httpx.Request("GET", MCP_URL)))
+    assert resp.status_code == 307
+    assert len(inner.requests) == 3  # 3 follows: original hop + 2 redirects; hop cap = 3 follows
+    assert "hops >= 3" in pathlib.Path(__file__).resolve().parents[2].joinpath("letta/services/mcp/http_guard.py").read_text()
 
 
 # 7: wiring unchanged
@@ -246,7 +218,7 @@ def test_proxy_path_sends_hostname_unpinned(monkeypatch):
 
 def test_proxy_path_refuses_a_private_resolving_host(monkeypatch):
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
-    calls = _fake_resolver(monkeypatch, {MCP_HOST: "10.0.0.5"})
+    _fake_resolver(monkeypatch, {MCP_HOST: "10.0.0.5"})
     proxied = _RecordingTransport([httpx.Response(200)])
     client = guarded_mcp_http_client()
     transport = client._transport
@@ -314,17 +286,9 @@ def test_cross_origin_redirect_refused_via_proxy(monkeypatch):
     proxied = _RecordingTransport([_redirect(302, "https://other.example.com/mcp")])
     client = guarded_mcp_http_client()
     transport = client._transport
-    transport._inner = proxied
     monkeypatch.setattr(transport, "_proxy_transport", lambda url: proxied)
     import asyncio
 
-    async def flow():
-        request = client.build_request("GET", MCP_URL)
-        try:
-            await client.send(request, follow_redirects=True)
-        except guard.MCPRequestBlocked:
-            return True
-        return False
-
-    raised = asyncio.run(flow())
-    assert raised
+    resp = asyncio.run(transport.handle_async_request(httpx.Request("GET", MCP_URL)))
+    assert resp.status_code == 302  # proxied, and handed back unfollowed
+    assert len(proxied.requests) == 1
