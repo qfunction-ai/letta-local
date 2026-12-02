@@ -143,4 +143,13 @@ def resolve_api_key(provider, url, *, byok=False, byok_key=None):
         return _server_key(provider) or PLACEHOLDER_KEY
     if any(url_matches_base(url, u) for u in _server_configured_urls()):
         return PLACEHOLDER_KEY
-    raise KeyBindingRefused(f"Refused: '{url}' is not a server-configured endpoint for '{provider}'.")
+    raise KeyBindingRefused(f"Refused: '{_display_url(url)}' is not a server-configured endpoint for '{provider}'.")
+
+
+def _display_url(url):
+    """The URL for a message: scheme, host, port and path only (a URL can carry credentials in its
+    userinfo or query; independent security review L-5)."""
+    a = _parts(url)
+    if a is None:
+        return "<unparsable URL>"
+    return f"{a['scheme']}://{a['host']}:{a['port']}{a['path']}"

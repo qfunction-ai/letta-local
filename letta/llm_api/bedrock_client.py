@@ -46,6 +46,11 @@ class BedrockClient(AnthropicClient):
         self, llm_config: LLMConfig, async_client: bool = False
     ) -> Union[anthropic.AsyncAnthropic, anthropic.Anthropic, anthropic.AsyncAnthropicBedrock, anthropic.AnthropicBedrock]:
         override_access_key_id, override_secret_access_key, override_default_region = await self.get_byok_overrides_async(llm_config)
+        # v0.16.42 (adversarial review M-7): a BYOK config uses only its own credentials.
+        if llm_config.provider_category == ProviderCategory.byok and not (override_access_key_id and override_secret_access_key):
+            from letta.llm_api.key_binding import KeyBindingRefused
+
+            raise KeyBindingRefused("BYOK Bedrock provider has no credentials; the server's AWS credentials are never substituted.")
 
         session = Session()
         async with session.client(

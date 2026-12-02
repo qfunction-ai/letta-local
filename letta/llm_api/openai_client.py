@@ -179,8 +179,11 @@ class OpenAIClient(LLMClientBase):
 
     def _key_provider(self, llm_config: LLMConfig) -> str:
         # OpenRouter is recognised by its server-configured base URL, never by a substring or a name.
-        if self.KEY_PROVIDER == "openai" and url_matches_base(llm_config.model_endpoint, server_base_url("openrouter")):
-            return "openrouter"
+        # v0.16.42 (adversarial review M-6): an endpoint that is the operator's own OPENAI_BASE_URL keeps
+        # the OpenAI key, even when that base is OpenRouter's address.
+        if self.KEY_PROVIDER == "openai" and not url_matches_base(llm_config.model_endpoint, server_base_url("openai")):
+            if url_matches_base(llm_config.model_endpoint, server_base_url("openrouter")):
+                return "openrouter"
         return self.KEY_PROVIDER
 
     def _bound_client_kwargs(self, llm_config: LLMConfig, byok_key: Optional[str]) -> dict:
