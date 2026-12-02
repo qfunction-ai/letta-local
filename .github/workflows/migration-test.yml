@@ -57,3 +57,9 @@ jobs:
         run: |
           uv run alembic upgrade head
           uv run alembic check
+
+      - name: Migration data tests (the SQL on seeded rows)
+        env:
+          LETTA_TEST_PG_URI: postgresql://postgres@localhost:5432/postgres  # the service trusts local connections
+        run: |
+          uv run pytest tests/reviewer/test_k9_migration_data.py -q --no-header -p no:cacheprovider -rfEs
