@@ -1,23 +1,18 @@
-"""HTTP client for MCP connections (v0.16.43, M-2): one lookup, validated, pinned.
+"""HTTP client for MCP connections (v0.16.43, M-2 + ENT-1): one lookup, validated, pinned;
+one transport, two paths (direct/pinned and proxied-by-hostname); same-origin redirects
+followed internally, max 3 follows; cross-origin, downgrades and capped redirects handed
+back to the caller unfollowed. Host and sni_hostname always come from the logical
+(hostname-form) URL, tracked separately from the wire (IP-form) URL across hops.
 
-Direct path (default, local-first, and NO_PROXY hosts): the hostname is resolved ONCE,
-every returned address is validated (same rules as validate_mcp_server_url, via
-check_resolved_addresses), and the connection is pinned to one of THOSE addresses
-(IPv4 first) — a second lookup would reopen the rebinding window (see
-message_helper._validate_image_fetch_address's docstring). Host and sni_hostname stay
-on the original hostname across hops: the logical URL (hostname form) is tracked
-separately from the wire URL (IP form).
+Proxied path: validate the hostname first, then send THROUGH the configured egress proxy
+by hostname — the proxy does the final name resolution (documented limit; corporate
+proxies allow-list hostnames, so a CONNECT to a bare IP would break them). Proxy
+precedence: scheme-specific wins over ALL_PROXY; NO_PROXY honours '*', 'host' and
+'host:port' (checked against both the hostname and the hostname-with-default-port).
 
-Proxied path (HTTPS_PROXY / HTTP_PROXY / ALL_PROXY applies, scheme-specific first,
-honouring NO_PROXY): validate by hostname, then send through the proxy by hostname —
-the proxy does the final name resolution (documented limit; corporate proxies
-allow-list hostnames, so a CONNECT to a bare IP would break them).
-
-Same-origin redirects are followed in both paths, max 3 hops, each hop pinned;
-cross-origin redirects and http downgrades are handed back to the caller unfollowed.
-When a proxy applies, one line is logged per process: "MCP requests use the configured
-egress proxy; the proxy resolves server names." No proxy URL is printed (proxy URLs can
-carry credentials).
+When a proxy applies to MCP traffic, one line is logged per process: "MCP requests use
+the configured egress proxy; the proxy resolves server names." No proxy URL is printed
+(proxy URLs can carry credentials).
 """
 
 import asyncio
@@ -38,44 +33,25 @@ _log_proxy_logged = False
 
 
 def _log_proxy_line():
+    """Once per process, when a proxy applies. No proxy URL (it can carry credentials)."""
     global _log_proxy_logged
-    if not _log_proxy_logged:
-        import logging
+    if _log_proxy_logged:
+        return
+    import logging
 
-        logging.getLogger("letta.services.mcp.http_guard").info(
-            "MCP requests use the configured egress proxy; the proxy resolves server names."
-        )
-        _log_proxy_logged = True
+    logging.getLogger("letta.services.mcp.http_guard").info(
+        "MCP requests use the configured egress proxy; the proxy resolves server names."
+    )
+    _log_proxy_logged = True
 
 
 class MCPRequestBlocked(ValueError):
     """An MCP request URL failed validation (internal, private or malformed target)."""
 
 
-def _proxy_applies(url: httpx.URL, env=None) -> str | None:
-    """The proxy for this URL, honouring NO_PROXY. None = direct.
-
-    Uses urllib.request.getproxies() (httpx's own semantics: env vars + system
-    settings) via a module-level seam tests can drive with an explicit env.
-    httpx 0.28 doesn't expose its proxy helpers publicly, hence the stdlib.
-    Scheme-specific proxy wins over ALL_PROXY.
-    """
-    if env is None:
-        proxies = urllib.request.getproxies()
-    else:
-        proxies = {}
-        for scheme in ("https", "http", "all"):
-            for var in (f"{scheme.upper()}_PROXY", f"{scheme.lower()}_proxy"):
-                value = env.get(var)
-                if value:
-                    proxies[scheme] = value
-                    break
-    proxy = proxies.get(url.scheme) or proxies.get("all")
-    if not proxy:
-        return None
-    if _no_proxy_covers(url.host, env, url.port or (443 if url.scheme == "https" else 80)):
-        return None
-    return proxy
+# The resolver seam: tests replace this to fake DNS. The REAL validation rules run
+# regardless — check_resolved_addresses validates every returned address.
+_resolver = socket.getaddrinfo
 
 
 def _env_proxies(env) -> dict:
@@ -91,8 +67,9 @@ def _env_proxies(env) -> dict:
 
 
 def _no_proxy_covers(host: str, env=None, port: int | None = None) -> bool:
-    """NO_PROXY handling matching httpx: `*` bypasses everything; entries may be
-    `host`, `.domain`, or `host:port` (urllib.request.proxy_bypass_environment)."""
+    """NO_PROXY matching httpx's semantics: `*` bypasses everything; entries may be
+    `host`, `.domain` or `host:port` (checked against the hostname and the
+    hostname-with-default-port, since httpx normalises default ports to None)."""
     env = env if env is not None else os.environ
     no_proxy = env.get("NO_PROXY", env.get("no_proxy", ""))
     if not no_proxy:
@@ -120,17 +97,32 @@ def _no_proxy_covers(host: str, env=None, port: int | None = None) -> bool:
     return False
 
 
-# The resolver seam: tests replace this to fake DNS. The REAL validation rules run
-# regardless — check_resolved_addresses validates every returned address.
-_resolver = socket.getaddrinfo
+def _proxy_applies(url: httpx.URL, env=None) -> str | None:
+    """The proxy for this URL, honouring NO_PROXY. None = direct.
+
+    Scheme-specific proxy wins over ALL_PROXY (httpx's own precedence). Uses
+    urllib.request.getproxies() (httpx's semantics: env vars + system settings)
+    via a module-level seam tests can drive with an explicit env — httpx 0.28
+    doesn't expose its proxy helpers publicly.
+    """
+    if env is None:
+        proxies = urllib.request.getproxies()
+    else:
+        proxies = _env_proxies(env)
+    proxy = proxies.get(url.scheme) or proxies.get("all")
+    if not proxy:
+        return None
+    if _no_proxy_covers(url.host, env, url.port or (443 if url.scheme == "https" else 80)):
+        return None
+    return proxy
 
 
 async def _resolve_and_validate(host: str, port: int) -> tuple[str, list]:
-    """One DNS lookup; validate EVERY address; return (pinned_ip, all_ips).
+    """One DNS lookup; validate EVERY returned address; return (pinned_ip, all_ips).
 
-    Follows message_helper._validate_image_fetch_address's rationale: a second
-    lookup before connect reopens the rebinding window (validation answers
-    public, connect answers 127.0.0.1).
+    Follows message_helper._validate_image_fetch_address's rationale: a second lookup
+    before connect reopens the rebinding window (validation answers public, connect
+    answers 127.0.0.1).
     """
     infos = await asyncio.to_thread(_resolver, host, port)
     ips = []
@@ -156,25 +148,35 @@ def _pinned_url(url: str, ip: str) -> str:
 
 
 def _host_header(url: str) -> str:
-    from urllib.parse import urlparse
-
-    return urlparse(url).netloc
+    """host[:port] of the LOGICAL url, via httpx.URL (no user:pass@)."""
+    return httpx.URL(url).netloc.decode()
 
 
 def _same_origin(a: httpx.URL, b: httpx.URL) -> bool:
     return (a.scheme, a.host, a.port) == (b.scheme, b.host, b.port)
 
 
+async def _validate_request(request: httpx.Request) -> None:
+    """URL-level check: bare-IP literals (IPv4/IPv6) and blocked hostnames, without
+    DNS (the r2s6 contract; the hook must also work when the transport is a
+    MockTransport, which bypasses the transport-level checks)."""
+    try:
+        await asyncio.to_thread(validate_mcp_server_url, str(request.url))
+    except ValueError as e:
+        raise MCPRequestBlocked(f"MCP request blocked: {e}") from None
+
+
 class _MCPTransport(httpx.AsyncHTTPTransport):
-    """One transport, two paths (direct/pinned and proxied), same-origin redirects
-    followed internally, max 3 hops, every hop validated and pinned (direct) or
-    validated and sent by hostname (proxied)."""
+    """Pins direct connections to validated addresses; sends proxied connections by
+    hostname through a per-proxy inner transport. Same-origin redirects are followed
+    internally (max 3 follows; the 4th redirect response is handed back to the
+    caller). Cross-origin redirects, http downgrades and capped redirects are handed
+    back unfollowed. Host and sni_hostname always come from the logical URL."""
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        self._pinned: dict[str, str] = {}
+        self._pinned: dict[str, str] = {}  # test hook: the validated pin per host
         self._proxy_transports: dict[str, httpx.AsyncHTTPTransport] = {}
-        self.proxy_transport_built = False
         self.proxy_logged = False
         self._inner = None  # test sink: requests land here instead of the real pool
 
@@ -189,7 +191,7 @@ class _MCPTransport(httpx.AsyncHTTPTransport):
             self.proxy_logged = True
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        logical = str(request.url)
+        logical = str(request.url)  # the HOSTNAME form; kept across hops
         hops = 0
         while True:
             host = request.url.host or ""
@@ -218,14 +220,14 @@ class _MCPTransport(httpx.AsyncHTTPTransport):
                 next_url = logical_url.join(location)  # join against the HOSTNAME form
                 if not _same_origin(logical_url, next_url):
                     request.url = httpx.URL(logical)
-                    return response  # cross-origin: hand it back unfollowed
-                if next_url.scheme != logical_url.scheme and next_url.host == logical_url.host:
+                    return response  # cross-origin: handed back unfollowed
+                if next_url.scheme != logical_url.scheme:
                     request.url = httpx.URL(logical)
-                    return response  # downgrade: handed back too
+                    return response  # downgrade: handed back unfollowed
                 hops += 1
                 if hops >= 3:
                     request.url = httpx.URL(logical)
-                    return response  # cap: handed back after 3 follows
+                    return response  # capped after 3 follows
                 logical = str(next_url)  # keep the HOSTNAME form for the next hop
                 request = httpx.Request(
                     request.method, logical,
@@ -234,19 +236,9 @@ class _MCPTransport(httpx.AsyncHTTPTransport):
                     extensions=dict(request.extensions),  # carry the timeout (R3)
                 )
                 request.extensions["sni_hostname"] = httpx.URL(logical).host
+                await response.aclose()  # don't hold the connection across the hop
                 continue  # both paths loop: re-validate and re-send per hop
-            request.url = httpx.URL(logical)
             return response
-
-
-
-
-async def _validate_request(request: httpx.Request) -> None:
-    """URL-level check kept from r2s6: bare-IP literals and blocked hostnames."""
-    try:
-        await asyncio.to_thread(validate_mcp_server_url, str(request.url))
-    except ValueError as e:
-        raise MCPRequestBlocked(f"MCP request blocked: {e}") from None
 
 
 def guarded_mcp_http_client(
@@ -260,17 +252,9 @@ def guarded_mcp_http_client(
     transport = _MCPTransport()
 
     async def validate_request(request: httpx.Request) -> None:
-        # bare-IP URLs (IPv4 or IPv6) and blocked hostnames without DNS (r2s6 contract);
-        # hostname form: the transport's per-hop resolve+validate covers it
-        import ipaddress as _ip
-
-        host = request.url.host or ""
-        try:
-            parsed = _ip.ip_address(host)
-        except ValueError:
-            return  # a hostname: the transport validates it per hop
-        if not parsed.is_global or not (host.count(".") == 4 - 1 or ":" in host):
-            pass  # fall through to _validate_request for the r2s6 rules (non-public refused)
+        # bare-IP URLs (IPv4/IPv6) and blocked hostnames without DNS (r2s6 contract;
+        # also the only name-level guard on the proxy path, where the proxy does the
+        # final lookup). The transport's per-hop checks cover hostnames normally.
         await _validate_request(request)
 
     hooks = client.event_hooks
