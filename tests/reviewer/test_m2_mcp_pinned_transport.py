@@ -24,7 +24,7 @@ class _RecordingTransport(httpx.AsyncHTTPTransport):
     answers from a scripted queue."""
 
     def __init__(self, responses):
-        self.requests = []  # list of (url_string, headers, extensions) tuples
+        self.requests = []  # dicts: url, host_header, sni, method, content, extensions
         self._responses = list(responses)
 
     async def handle_async_request(self, request):
@@ -34,6 +34,7 @@ class _RecordingTransport(httpx.AsyncHTTPTransport):
             "sni": request.extensions.get("sni_hostname"),
             "method": request.method,
             "content": request.read(),
+            "extensions": dict(request.extensions),
         })
         if self._responses:
             return self._responses.pop(0)
@@ -307,3 +308,107 @@ def test_cross_origin_redirect_refused_via_proxy(monkeypatch):
     resp = asyncio.run(transport.handle_async_request(httpx.Request("GET", MCP_URL)))
     assert resp.status_code == 302  # handed back, not followed
     assert len(proxied.requests) == 1
+
+# ---- T2: Interim-287 additions ----
+
+def test_blocklisted_names_refused_direct_and_proxy(monkeypatch):
+    """T2 (a): blocklisted names refused on both paths when DNS answers public."""
+    blocklisted = "metadata.google.internal"
+    for env_proxy in (None, "http://proxy.example:3128"):
+        if env_proxy:
+            monkeypatch.setenv("HTTPS_PROXY", env_proxy)
+        else:
+            monkeypatch.delenv("HTTPS_PROXY", raising=False)
+        # real DNS can't resolve internal names in tests; give a public answer so the
+        # blocklist (not DNS) is what refuses
+        _fake_dns(monkeypatch, [["93.184.216.34"]])
+        client, inner = _client([httpx.Response(200)])
+        r = httpx.Request("GET", f"https://{blocklisted}/mcp")
+        import asyncio
+
+        try:
+            asyncio.run(client._transport.handle_async_request(r))
+            refused = False
+        except MCPRequestBlocked:
+            refused = True
+        assert refused, (blocklisted, env_proxy)
+        inner.requests.clear()
+
+
+def test_proxy_path_follows_same_origin_and_validates_each_hop(monkeypatch):
+    """T2 (b): a same-origin redirect on the proxy path is followed by hostname,
+    and each hop is re-validated."""
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
+    _fake_dns(monkeypatch, [[PIN]])
+    proxied = _RecordingTransport([_redirect(307, "/mcp/"), httpx.Response(200)])
+    client = guarded_mcp_http_client()
+    transport = client._transport
+    transport._inner = proxied
+    monkeypatch.setattr(transport, "_proxy_transport", lambda url: proxied)
+    import asyncio
+
+    resp = asyncio.run(transport.handle_async_request(httpx.Request("POST", MCP_URL, content=b"b")))
+    assert resp.status_code == 200  # the proxy path follows same-origin redirects too
+    assert len(proxied.requests) == 2
+    for req in proxied.requests:
+        assert req["url"].startswith("https://") and MCP_HOST in req["url"]
+
+
+def test_timeout_extension_present_on_every_hop(monkeypatch):
+    """T2 (c): the timeout extension carries across redirect hops (R3)."""
+    _fake_dns(monkeypatch, [[PIN]])
+    client, inner = _client([_redirect(307, "/mcp/"), httpx.Response(200)])
+    import asyncio
+
+    request = httpx.Request("GET", MCP_URL, extensions={"timeout": httpx.Timeout(5.0).as_dict()})
+    asyncio.run(client._transport.handle_async_request(request))
+    for req in inner.requests:
+        assert req["extensions"].get("timeout") is not None
+
+
+def test_no_proxy_star_and_host_port(monkeypatch):
+    """T2 (d): NO_PROXY='*' and 'host:443' go direct and pinned (R4)."""
+    for no_proxy in ("*", "mcp.example.com:443", "mcp.example.com"):
+        monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
+        monkeypatch.setenv("NO_PROXY", no_proxy)
+        _fake_dns(monkeypatch, [[PIN]])
+        proxied = _RecordingTransport([httpx.Response(200)])
+        direct = _RecordingTransport([httpx.Response(200)])
+        client = guarded_mcp_http_client()
+        transport = client._transport
+        transport._inner = direct
+        monkeypatch.setattr(transport, "_proxy_transport", lambda url: proxied)
+        import asyncio
+
+        resp = asyncio.run(transport.handle_async_request(httpx.Request("GET", MCP_URL)))
+        assert proxied.requests == [], (no_proxy, "was proxied")
+        assert resp.status_code == 200
+        assert transport._pinned.get(MCP_HOST) == PIN, no_proxy
+        direct.requests.clear()
+        proxied.requests.clear()
+
+
+def test_all_proxy_yields_to_https_proxy(monkeypatch):
+    """T2 (f): ALL_PROXY plus HTTPS_PROXY picks the HTTPS proxy — in _proxy_applies and end to end."""
+    monkeypatch.setenv("ALL_PROXY", "http://all-proxy.example:3128")
+    monkeypatch.setenv("HTTPS_PROXY", "http://https-proxy.example:3128")
+    url = httpx.URL(MCP_URL)
+    chosen = guard._proxy_applies(url)
+    assert "https-proxy.example" in chosen, chosen
+    _fake_dns(monkeypatch, [[PIN]])
+    https_proxied = _RecordingTransport([_redirect(307, "/mcp/"), httpx.Response(200)])
+    all_proxied = _RecordingTransport([httpx.Response(200)])
+    client = guarded_mcp_http_client()
+    transport = client._transport
+    built = {}
+    def fake_proxy_transport(proxy_url):
+        built[proxy_url] = True
+        return https_proxied if "https-proxy" in proxy_url else all_proxied
+    monkeypatch.setattr(transport, "_proxy_transport", fake_proxy_transport)
+    import asyncio
+
+    resp = asyncio.run(transport.handle_async_request(httpx.Request("GET", MCP_URL)))
+    assert resp.status_code == 200
+    assert all_proxied.requests == []  # ALL_PROXY never used
+    assert len(https_proxied.requests) == 2  # same-origin redirect followed via HTTPS proxy
+    assert any("https-proxy.example" in k for k in built)

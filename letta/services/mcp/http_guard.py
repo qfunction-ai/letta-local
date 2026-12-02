@@ -28,7 +28,11 @@ import urllib.request
 import httpx
 from mcp.shared._httpx_utils import create_mcp_http_client
 
-from letta.helpers.url_validation import check_resolved_addresses, validate_mcp_server_url
+from letta.helpers.url_validation import (
+    _is_blocked_hostname,
+    check_resolved_addresses,
+    validate_mcp_server_url,
+)
 
 _log_proxy_logged = False
 
@@ -69,7 +73,7 @@ def _proxy_applies(url: httpx.URL, env=None) -> str | None:
     proxy = proxies.get(url.scheme) or proxies.get("all")
     if not proxy:
         return None
-    if _no_proxy_covers(url.host, env, url.port):
+    if _no_proxy_covers(url.host, env, url.port or (443 if url.scheme == "https" else 80)):
         return None
     return proxy
 
@@ -105,10 +109,13 @@ def _no_proxy_covers(host: str, env=None, port: int | None = None) -> bool:
     if _ur.proxy_bypass_environment(host, proxies):
         return True
     for entry in no_proxy.split(","):
-        entry = entry.strip().lower().lstrip(".")
+        entry = entry.strip().lower()
         if not entry:
             continue
-        if host == entry or host.endswith("." + entry):
+        bare = entry.lstrip(".")
+        if host == bare or host.endswith("." + bare):
+            return True
+        if entry == host_with_port:
             return True
     return False
 
@@ -187,24 +194,24 @@ class _MCPTransport(httpx.AsyncHTTPTransport):
         while True:
             host = request.url.host or ""
             port = request.url.port or (443 if request.url.scheme == "https" else 80)
+            if _is_blocked_hostname(host):
+                raise MCPRequestBlocked(f"MCP request blocked: internal hostname {host}")
             proxy_url = _proxy_applies(httpx.URL(logical))
+            inner = getattr(self, "_inner", None)
             if proxy_url:
                 await _resolve_and_validate(host, port)
                 if not self.proxy_logged:
                     self._log_proxy_once()
-                inner = getattr(self, "_inner", None)
-                if inner is not None:
-                    return await inner.handle_async_request(request)
-                return await self._proxy_transport(proxy_url).handle_async_request(request)
-            pinned_ip, _ = await _resolve_and_validate(host, port)
-            self._pinned[host] = pinned_ip
-            wire = httpx.URL(_pinned_url(logical, pinned_ip))
-            request.url = wire
-            request.headers["Host"] = _host_header(logical)
-            request.extensions["sni_hostname"] = httpx.URL(logical).host
-            inner = getattr(self, "_inner", None)
-            response = await (inner.handle_async_request(request) if inner is not None
-                              else super().handle_async_request(request))
+                response = await (inner.handle_async_request(request) if inner is not None
+                                  else self._proxy_transport(proxy_url).handle_async_request(request))
+            else:
+                pinned_ip, _ = await _resolve_and_validate(host, port)
+                self._pinned[host] = pinned_ip
+                request.url = httpx.URL(_pinned_url(logical, pinned_ip))
+                request.headers["Host"] = _host_header(logical)
+                request.extensions["sni_hostname"] = httpx.URL(logical).host
+                response = await (inner.handle_async_request(request) if inner is not None
+                                  else super().handle_async_request(request))
             location = response.headers.get("location", "")
             if response.status_code in (301, 302, 307, 308) and location:
                 logical_url = httpx.URL(logical)
@@ -226,10 +233,12 @@ class _MCPTransport(httpx.AsyncHTTPTransport):
                     headers=dict(request.headers),
                     extensions=dict(request.extensions),  # carry the timeout (R3)
                 )
-                request.extensions["sni_hostname"] = next_url.host  # hostname, not IP
-                continue
+                request.extensions["sni_hostname"] = httpx.URL(logical).host
+                continue  # both paths loop: re-validate and re-send per hop
             request.url = httpx.URL(logical)
             return response
+
+
 
 
 async def _validate_request(request: httpx.Request) -> None:
