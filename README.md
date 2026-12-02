@@ -180,6 +180,10 @@ If the server ran without `LETTA_ENCRYPTION_KEY`, secrets (agent API keys, provi
 
 A second `--apply` changes nothing (idempotent). After a successful run, the startup unmarked-rows warning goes quiet.
 
+The command also encrypts and moves plaintext left in the legacy columns beside the encrypted ones (old MCP tokens, OAuth tokens, provider keys, environment variables), and clears those copies.
+
+It is safe to run against a live server. Each row is rewritten only if it still holds the value the scan read, so a secret changed through the API while the command runs keeps its new value. Such rows are listed as "changed while this ran"; run the command again for them.
+
 **Do not downgrade below v0.16.40 after secrets have been written (or after `--apply`) without restoring a database backup taken before the upgrade** — older versions read the marked ciphertext (`enc:v1:...`) as plaintext, silently handing garbage credentials to tools.
 
 ## Configuration

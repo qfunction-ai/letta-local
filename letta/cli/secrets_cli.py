@@ -106,34 +106,53 @@ async def _legacy_counts() -> dict:
     return counts
 
 
-async def _apply_legacy() -> bool:
+async def _apply_legacy(skipped: list | None = None) -> bool:
     """Move legacy-only plaintext into the encrypted column (encrypted, marked, round-trip checked) and clear
-    every legacy copy. One transaction per table; every moved row is re-read after the commit. Never prints
-    values."""
+    every legacy copy. Batches of APPLY_BATCH per transaction; every touched row is re-read after the commit.
+    Never prints values.
+
+    A-8: each UPDATE also checks the row is still in the state the scan saw (encrypted column empty for a move,
+    set for a clear; the same legacy text). A row the API changed meanwhile matches nothing, is left alone, and
+    is reported in `skipped`."""
     from sqlalchemy import text
 
+    skipped = skipped if skipped is not None else []
     work: dict[str, list] = {}
     async for table, legacy, enc, kind, row_id, legacy_value, enc_value, action in _legacy_rows():
         work.setdefault(table, []).append((legacy, enc, kind, row_id, legacy_value, action))
+    changed = False
     for table, rows in work.items():
+        done = []
+        for batch in _batches(rows):
+            async with db_registry.async_session() as session:
+                async with session.begin():
+                    for legacy, enc, kind, row_id, legacy_value, action in batch:
+                        cleared = legacy_cleared(kind)
+                        # JSON has no equality operator on Postgres: a JSON row is matched on its state only.
+                        same = "" if kind == "json" else f" AND {legacy} = :old"
+                        params = {"c": cleared, "id": row_id}
+                        if kind != "json":
+                            params["old"] = legacy_value
+                        if action == "move":
+                            plain = legacy_plaintext(kind, legacy_value)
+                            new_value = CryptoUtils.encrypt(plain)
+                            if not new_value.startswith(ENCRYPTION_MARKER) or CryptoUtils.decrypt(new_value) != plain:
+                                typer.echo(f"::error::round-trip failed for {table}.{legacy} id={row_id}")
+                                raise typer.Exit(1)
+                            result = await session.execute(
+                                text(f"UPDATE {table} SET {enc} = :v, {legacy} = :c WHERE id = :id AND {enc} IS NULL{same}"),
+                                {**params, "v": new_value},
+                            )
+                        else:
+                            result = await session.execute(
+                                text(f"UPDATE {table} SET {legacy} = :c WHERE id = :id AND {enc} IS NOT NULL{same}"), params
+                            )
+                        if result.rowcount == 1:
+                            done.append((legacy, enc, kind, row_id, legacy_value, action))
+                        else:
+                            skipped.append(f"{table}.{legacy} id={row_id}")
         async with db_registry.async_session() as session:
-            async with session.begin():
-                for legacy, enc, kind, row_id, legacy_value, action in rows:
-                    cleared = legacy_cleared(kind)
-                    if action == "move":
-                        plain = legacy_plaintext(kind, legacy_value)
-                        new_value = CryptoUtils.encrypt(plain)
-                        if not new_value.startswith(ENCRYPTION_MARKER) or CryptoUtils.decrypt(new_value) != plain:
-                            typer.echo(f"::error::round-trip failed for {table}.{legacy} id={row_id}")
-                            raise typer.Exit(1)
-                        await session.execute(
-                            text(f"UPDATE {table} SET {enc} = :v, {legacy} = :c WHERE id = :id"),
-                            {"v": new_value, "c": cleared, "id": row_id},
-                        )
-                    else:
-                        await session.execute(text(f"UPDATE {table} SET {legacy} = :c WHERE id = :id"), {"c": cleared, "id": row_id})
-        async with db_registry.async_session() as session:
-            for legacy, enc, kind, row_id, legacy_value, action in rows:
+            for legacy, enc, kind, row_id, legacy_value, action in done:
                 stored = (await session.execute(text(f"SELECT {legacy}, {enc} FROM {table} WHERE id = :id"), {"id": row_id})).one()
                 if legacy_action(kind, stored[0], stored[1]) is not None:
                     typer.echo(f"::error::legacy copy still present for {table}.{legacy} id={row_id}")
@@ -141,7 +160,9 @@ async def _apply_legacy() -> bool:
                 if action == "move" and CryptoUtils.decrypt(stored[1]) != legacy_plaintext(kind, legacy_value):
                     typer.echo(f"::error::post-commit round-trip mismatch for {table}.{enc} id={row_id}")
                     raise typer.Exit(1)
-    return bool(work)
+        if done:
+            changed = True
+    return changed
 
 
 class _RowClass(str, Enum):
@@ -202,21 +223,33 @@ async def _dry_run() -> dict:
     return {"counts": counts, "marked": marked, "ambiguous_rows": ambiguous_rows, "legacy": legacy}
 
 
-async def _apply(treat_ambiguous: bool) -> bool:
-    """Re-encrypt plaintext + unmarked-encrypted rows. One transaction per
-    table. Round-trip confirmation runs per row, INSIDE the transaction
-    (a failure rolls the table back), and every rewritten row is re-read
-    post-commit and compared to its OWN expected plaintext (v0.16.40 review
-    V-1: the original confirmed only the last row per table, compared the
-    decrypted plaintext against the stored CIPHERTEXT for unmarked-encrypted
-    rows — failing on exactly the always-had-a-key install state, the orchestrator consumer's —
-    and ran after the commit). Returns True if any row changed."""
+# v0.16.43 A-8: rows rewritten per transaction. Each row costs a PBKDF2 encrypt and a verify, so a whole table
+# in one transaction held its row locks for the length of the pass.
+APPLY_BATCH = 50
+
+
+def _batches(rows, size=None):
+    size = size or APPLY_BATCH
+    for i in range(0, len(rows), size):
+        yield rows[i : i + size]
+
+
+async def _apply(treat_ambiguous: bool, skipped: list | None = None) -> bool:
+    """Re-encrypt plaintext + unmarked-encrypted rows. Round-trip confirmation runs per row, INSIDE the
+    transaction (a failure rolls that batch back), and every rewritten row is re-read post-commit and compared
+    to its OWN expected plaintext (v0.16.40 review V-1).
+
+    v0.16.43 A-8: safe against a live server. Every UPDATE is a compare-and-swap on the value the scan read
+    (`AND col = :old`); a row changed meanwhile (a key rotated through the API) matches nothing, is left as the
+    API wrote it, and is reported in `skipped` (table.column id=...) for a re-run. Rows are rewritten in
+    batches of APPLY_BATCH per transaction. Returns True if any row changed."""
     from sqlalchemy import text
 
+    skipped = skipped if skipped is not None else []
     changed_any = False
     # collect work per table first (classification is read-only)
-    # (table, col, row_id, expected_plain, row_class)
-    work: dict[str, list[tuple[str, any, str, _RowClass]]] = {}
+    # (col, row_id, old stored value, expected_plain, row_class)
+    work: dict[str, list] = {}
     async for table, col, row_id, value in _scan_tables():
         if value.startswith(ENCRYPTION_MARKER):
             continue
@@ -229,29 +262,34 @@ async def _apply(treat_ambiguous: bool) -> bool:
             expected_plain = value
         else:
             expected_plain = CryptoUtils.decrypt(value)
-        work.setdefault(table, []).append((col, row_id, expected_plain, cls))
+        work.setdefault(table, []).append((col, row_id, value, expected_plain, cls))
 
     for table, rows in work.items():
-        # Phase 1: verify + rewrite, inside ONE transaction per table — a
-        # failed round-trip rolls the whole table back.
+        written = []
+        for batch in _batches(rows):
+            # Phase 1: verify + rewrite, one transaction per batch — a failed round-trip rolls the batch back.
+            async with db_registry.async_session() as session:
+                async with session.begin():
+                    for col, row_id, old, expected_plain, cls in batch:
+                        new_value = CryptoUtils.encrypt(expected_plain)
+                        # pre-commit round-trip proof for THIS row
+                        if not new_value.startswith(ENCRYPTION_MARKER):
+                            typer.echo(f"::error::encryption produced unmarked output for {table}.{col} id={row_id}")
+                            raise typer.Exit(1)
+                        if CryptoUtils.decrypt(new_value) != expected_plain:
+                            typer.echo(f"::error::round-trip mismatch for {table}.{col} id={row_id}")
+                            raise typer.Exit(1)
+                        result = await session.execute(
+                            text(f"UPDATE {table} SET {col} = :v WHERE id = :id AND {col} = :old"),
+                            {"v": new_value, "id": row_id, "old": old},
+                        )
+                        if result.rowcount == 1:
+                            written.append((col, row_id, expected_plain))
+                        else:
+                            skipped.append(f"{table}.{col} id={row_id}")
+        # Phase 2: post-commit re-read of EVERY rewritten row, compared to its own expected plaintext.
         async with db_registry.async_session() as session:
-            async with session.begin():
-                for col, row_id, expected_plain, cls in rows:
-                    new_value = CryptoUtils.encrypt(expected_plain)
-                    # pre-commit round-trip proof for THIS row
-                    if not new_value.startswith(ENCRYPTION_MARKER):
-                        typer.echo(f"::error::encryption produced unmarked output for {table}.{col} id={row_id}")
-                        raise typer.Exit(1)
-                    if CryptoUtils.decrypt(new_value) != expected_plain:
-                        typer.echo(f"::error::round-trip mismatch for {table}.{col} id={row_id}")
-                        raise typer.Exit(1)
-                    await session.execute(
-                        text(f"UPDATE {table} SET {col} = :v WHERE id = :id"), {"v": new_value, "id": row_id}
-                    )
-        # Phase 2: post-commit re-read of EVERY rewritten row, compared to
-        # its own expected plaintext.
-        async with db_registry.async_session() as session:
-            for col, row_id, expected_plain, cls in rows:
+            for col, row_id, expected_plain in written:
                 result = await session.execute(
                     text(f"SELECT {col} FROM {table} WHERE id = :id"), {"id": row_id}
                 )
@@ -262,9 +300,10 @@ async def _apply(treat_ambiguous: bool) -> bool:
                 if CryptoUtils.decrypt(stored) != expected_plain:
                     typer.echo(f"::error::post-commit round-trip mismatch for {table}.{col} id={row_id}")
                     raise typer.Exit(1)
-        changed_any = True
+        if written:
+            changed_any = True
     # DS-1: legacy plaintext copies, after the encrypted columns are done
-    if await _apply_legacy():
+    if await _apply_legacy(skipped):
         changed_any = True
     return changed_any
 
@@ -344,7 +383,12 @@ def reencrypt(
             "ciphertext and will be CORRUPTED by this run."
         )
 
-    changed = asyncio.run(_apply(treat_ambiguous=treat_ambiguous))
+    skipped: list[str] = []
+    changed = asyncio.run(_apply(treat_ambiguous=treat_ambiguous, skipped=skipped))
+    for ident in skipped:
+        typer.echo(f"  changed while this ran, left as it is: {ident}")
+    if skipped:
+        typer.echo(f"{len(skipped)} row(s) changed while this ran (for example a key updated through the API); run the command again for them.")
     typer.echo("apply complete" + ("" if changed else " (no changes — idempotent)"))
 
 
