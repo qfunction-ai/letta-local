@@ -69,17 +69,41 @@ def _proxy_applies(url: httpx.URL, env=None) -> str | None:
     proxy = proxies.get(url.scheme) or proxies.get("all")
     if not proxy:
         return None
-    if _no_proxy_covers(url.host, env):
+    if _no_proxy_covers(url.host, env, url.port):
         return None
     return proxy
 
 
-def _no_proxy_covers(host: str, env=None) -> bool:
+def _env_proxies(env) -> dict:
+    """getproxies_environment against an explicit env mapping (testable)."""
+    proxies = {}
+    for scheme in ("https", "http", "all"):
+        for var in (f"{scheme.upper()}_PROXY", f"{scheme.lower()}_proxy"):
+            value = env.get(var)
+            if value:
+                proxies[scheme] = value
+                break
+    return proxies
+
+
+def _no_proxy_covers(host: str, env=None, port: int | None = None) -> bool:
+    """NO_PROXY handling matching httpx: `*` bypasses everything; entries may be
+    `host`, `.domain`, or `host:port` (urllib.request.proxy_bypass_environment)."""
     env = env if env is not None else os.environ
     no_proxy = env.get("NO_PROXY", env.get("no_proxy", ""))
     if not no_proxy:
         return False
+    if no_proxy.strip() == "*":
+        return True
     host = host.lower()
+    host_with_port = f"{host}:{port}" if port else host
+    proxies = _env_proxies(env)
+    import urllib.request as _ur
+
+    if _ur.proxy_bypass_environment(host_with_port, proxies):
+        return True
+    if _ur.proxy_bypass_environment(host, proxies):
+        return True
     for entry in no_proxy.split(","):
         entry = entry.strip().lower().lstrip(".")
         if not entry:
@@ -200,7 +224,9 @@ class _MCPTransport(httpx.AsyncHTTPTransport):
                     request.method, logical,
                     content=request.read(),
                     headers=dict(request.headers),
+                    extensions=dict(request.extensions),  # carry the timeout (R3)
                 )
+                request.extensions["sni_hostname"] = next_url.host  # hostname, not IP
                 continue
             request.url = httpx.URL(logical)
             return response

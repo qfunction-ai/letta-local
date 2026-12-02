@@ -99,7 +99,7 @@ def test_one_lookup_and_rebinding_answer_ignored(monkeypatch):
 # the same test re-run as a second "hop": the second lookup's loopback is ignored too
 def test_a_rebinding_answer_is_refused_not_silently_pinned(monkeypatch):
     sequence = [[REBIND], [PIN]]  # first lookup loopback: refused, not pinned
-    calls = _fake_dns(monkeypatch, sequence)
+    _fake_dns(monkeypatch, sequence)
     client, inner = _client([httpx.Response(200)])
     import asyncio
 
