@@ -114,18 +114,27 @@ jobs:
             $(printf '${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@sha256:%s ' *)
 
       - name: Verify SBOM and provenance for both platforms
+        working-directory: /tmp/digests
+        env:
+          REG: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          set -e
+          set -euo pipefail
+          fail=0
           for platform in linux/amd64 linux/arm64; do
-            platform_tag=$(printf '${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@sha256:%s ' *)
-            echo "Verifying SBOM and provenance for $platform"
-            for attestation in SBOM Provenance; do
-              if ! docker buildx imagetools inspect "${platform_tag%% }" --format "{{ json .$attestation }}" > /dev/null 2>&1; then
-                echo "MISSING: $attestation for $platform" >&2
-                exit 1
-              fi
-            done
+            ref="${REG}:${VERSION}"
+            sbom=$(docker buildx imagetools inspect "$ref" --format "{{ json (index .SBOM \"$platform\") }}" 2>/dev/null || true)
+            prov=$(docker buildx imagetools inspect "$ref" --format "{{ json (index .Provenance \"$platform\") }}" 2>/dev/null || true)
+            if [ -z "$sbom" ] || [ "$sbom" = "null" ] || [ "$sbom" = "{}" ]; then
+              echo "MISSING: SBOM for $platform" >&2
+              fail=1
+            fi
+            if [ -z "$prov" ] || [ "$prov" = "null" ] || [ "$prov" = "{}" ]; then
+              echo "MISSING: Provenance for $platform" >&2
+              fail=1
+            fi
           done
+          if [ "$fail" -ne 0 ]; then exit 1; fi
 
       - name: Inspect image
         run: |

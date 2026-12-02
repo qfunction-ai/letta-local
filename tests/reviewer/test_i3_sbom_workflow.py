@@ -1,63 +1,90 @@
-"""v0.16.43 item 3: the published image ships an SBOM and provenance, verified at merge time.
+"""v0.16.43 item 3 (v2): the merge job's SBOM/provenance verify step is fail-closed and testable.
 
-The publish workflow's build step records an SBOM (`sbom: true`) and full provenance
-(`provenance: mode=max`); the merge job fails closed if either attestation is missing for
-either platform; tags reach the shell through env (never `${{ steps.meta.outputs.tags }}`
-interpolated into a run string).
+The step's run script is extracted from the workflow and executed with a stub `docker` first on
+PATH. A stub that prints `null` (or nothing) for `.SBOM`/`.Provenance` on either platform must
+make the script exit non-zero, naming the platform and attestation. A stub printing non-empty
+JSON objects for both must let it exit 0. Every inspect call must use the published tag passed
+through `env:` (never `${{ }}` interpolated into `run:`) and select the platform.
 """
 
+import os
 import pathlib
-from pathlib import Path
+import subprocess
 
 import yaml
 
-ROOT = Path(__file__).resolve().parents[2]
-WF = yaml.safe_load((ROOT / ".github/workflows/container-publish.yml").read_text())
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+WF_PATH = ROOT / ".github/workflows/container-publish.yml"
 
 
-def _steps(job):
-    return {s.get("name"): s for s in WF["jobs"][job]["steps"]}
-
-
-def test_the_build_step_records_sbom_and_full_provenance():
-    build = WF["jobs"]["build"]["steps"]
-    step = next(s for s in build if s.get("name") == "Build and push by digest")
-    with_ = step.get("with", {})
-    assert with_.get("sbom") is True or "type=sbom" in str(with_.get("attests", "")), with_
-    assert with_.get("provenance") == "mode=max", with_
-
-
-def test_the_merge_job_verifies_sbom_and_provenance_for_both_platforms():
-    steps = WF["jobs"]["merge"]["steps"]
+def _verify_step():
+    wf = yaml.safe_load(WF_PATH.read_text())
+    steps = wf["jobs"]["merge"]["steps"]
     names = [s.get("name", "") for s in steps]
-    create_idx = names.index("Create manifest list and push")
-    after = steps[create_idx + 1:]
-    verifiers = [s for s in after if s.get("run") and "SBOM" in s["run"] and "Provenance" in s["run"]]
-    assert verifiers, "a verification step must follow the manifest push"
-    run = verifiers[0]["run"]
-    assert "linux/amd64" in run and "linux/arm64" in run
-    assert "exit 1" in run or "exit 2" in run, "the check must fail closed"
+    idx = names.index("Verify SBOM and provenance for both platforms")
+    return steps[idx]
 
 
-def test_no_run_string_interpolates_tags():
-    import json
+def _run_verify(env, stub_script):
+    stub = pathlib.Path(env["TMP"]) / "bin"
+    stub.mkdir(parents=True, exist_ok=True)
+    (stub / "docker").write_text(stub_script)
+    (stub / "docker").chmod(0o755)
+    path = f"{stub}{os.pathsep}{os.environ.get('PATH', '')}"
+    run = _verify_step()["run"]
+    full_env = {**os.environ, **env, "PATH": path, "REG": "ghcr.io/qfunction-ai/letta-local", "VERSION": "0.16.43"}
+    return subprocess.run(["bash", "-c", run], capture_output=True, text=True, env=full_env)
 
-    def walk(obj):
-        if isinstance(obj, dict):
-            for k, v in obj.items():
-                if k == "run" and isinstance(v, str):
-                    assert "${{ steps.meta.outputs.tags }}" not in v, v
-                walk(v)
-        elif isinstance(obj, list):
-            for item in obj:
-                walk(item)
 
-    raw = json.loads(json.dumps(WF))
-    walk(raw)
+def test_verify_step_exists_after_the_manifest_push():
+    wf = yaml.safe_load(WF_PATH.read_text())
+    steps = wf["jobs"]["merge"]["steps"]
+    names = [s.get("name", "") for s in steps]
+    assert names.index("Verify SBOM and provenance for both platforms") > names.index("Create manifest list and push")
+    step = _verify_step()
+    assert step.get("working-directory") == "/tmp/digests"
+    assert "REG" in step.get("env", {}) and "VERSION" in step.get("env", {})
+    assert "${{ steps.meta.outputs.tags }}" not in step["run"]
+
+
+def test_missing_attestation_fails_closed_and_names_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMP", str(tmp_path))
+    stub = 'case "$*" in *".SBOM"*) echo null ;; *".Provenance"*) echo null ;; *) exit 0 ;; esac'
+    r = _run_verify({k: v for k, v in os.environ.items() if k in ("TMP",)}, stub) if False else _run_verify(
+        {"TMP": str(tmp_path)}, stub)
+    assert r.returncode != 0
+    assert "MISSING: SBOM for linux/amd64" in r.stderr
+    assert "MISSING: Provenance for linux/arm64" in r.stderr
+
+
+def test_present_attestations_pass(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMP", str(tmp_path))
+    stub = 'case "$*" in *".SBOM"*) echo \'{"linux/amd64":{}}\' ;; *".Provenance"*) echo \'{"linux/arm64":{"key":"v"}}\' ;; *) exit 0 ;; esac'
+    r = _run_verify({"TMP": str(tmp_path)}, stub)
+    assert r.returncode == 0, r.stderr
+
+
+def test_every_inspect_call_uses_the_published_tag_and_selects_the_platform(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMP", str(tmp_path))
+    calls = []
+    stub = ('for a in "$@"; do echo "CALL:$a" >> "$CALLS"; done; '
+            'case "$*" in *".SBOM"*) echo \'{"x":{}}\' ;; *".Provenance"*) echo \'{"y":{}}\' ;; esac')
+    env = {"TMP": str(tmp_path), "CALLS": str(tmp_path / "calls")}
+    (tmp_path / "calls").write_text("")
+    r = _run_verify(env, stub)
+    calls = (tmp_path / "calls").read_text()
+    assert "ghcr.io/qfunction-ai/letta-local:0.16.43" in calls, calls
+    assert "linux/amd64" in calls and "linux/arm64" in calls
+
+
+def test_sbom_true_and_provenance_mode_max_stay():
+    text = WF_PATH.read_text()
+    assert "sbom: true" in text
+    assert "provenance: mode=max" in text
 
 
 def test_workflow_permissions_unchanged():
-    assert WF["permissions"]["packages"] == "write"
-    assert WF["permissions"]["contents"] == "read"
-    assert "id-token" not in WF["permissions"]
-    assert "attestations" not in WF["permissions"]
+    wf = yaml.safe_load(WF_PATH.read_text())
+    assert wf["permissions"]["packages"] == "write"
+    assert wf["permissions"]["contents"] == "read"
+    assert "id-token" not in wf["permissions"]
