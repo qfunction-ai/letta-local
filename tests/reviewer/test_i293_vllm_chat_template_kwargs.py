@@ -64,33 +64,97 @@ def test_ollama_without_reasoner_unchanged():
     assert "chat_template_args" not in json.dumps(body)
 
 
-# ---- probe payloads (tool_capability_probe, both call sites) ----
+# ---- probe payloads: drive BOTH real probe methods with the HTTP call stubbed ----
 
-def _probe_payload(llm_config, source):
+class _CapturingResponse:
+    status_code = 200
+    text = '{"choices": [{"message": {"tool_calls": [{"id": "x", "type": "function", "function": {"name": "echo", "arguments": "{}"}}]}}]}'
+
+    def json(self):
+        return {"choices": [{"message": {"tool_calls": [{"id": "x", "type": "function", "function": {"name": "echo", "arguments": "{}"}}]}}]}
+
+
+def _sync_probe_payload(monkeypatch, llm_config):
+    """Run the SYNC generic probe with requests.post stubbed; return the JSON body sent."""
     import letta.llm_api.tool_capability_probe as probe
 
-    payload = {}
-    # build the payload the same way the probe does, through its helper
-    if source == 225:
-        probe._apply_thinking_flags(llm_config, payload)
-    else:
-        probe._apply_thinking_flags(llm_config, payload)
-    return payload
+    captured = {}
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        captured["body"] = json
+        return _CapturingResponse()
+
+    monkeypatch.setattr(probe.requests, "post", fake_post)
+    cache = probe.ToolCapabilityCache()
+    cache.reset()
+    probe.ToolCapabilityCache.reset()
+    probe.ToolCapabilityCache._instance = None
+    probe.ToolCapabilityCache()._probe_generic_once(llm_config)
+    return captured["body"]
 
 
-def test_probe_vllm_true_sends_chat_template_kwargs():
-    payload = _probe_payload(_llm_config("vllm", True), 225)
-    assert payload["chat_template_kwargs"]["enable_thinking"] is True
-    assert "chat_template_args" not in payload
+def _async_probe_payload(monkeypatch, llm_config):
+    """Run the ASYNC generic probe with httpx.AsyncClient.post stubbed; return the body."""
+    import letta.llm_api.tool_capability_probe as probe
+
+    captured = {}
+
+    class _FakeAsyncClient:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, json=None, headers=None):
+            captured["body"] = json
+            return _CapturingResponse()
+
+    monkeypatch.setattr(probe.httpx, "AsyncClient", _FakeAsyncClient)
+    probe.ToolCapabilityCache.reset()
+    probe.ToolCapabilityCache._instance = None
+    import asyncio
+
+    asyncio.run(probe.ToolCapabilityCache()._probe_generic_once_async(llm_config))
+    return captured["body"]
 
 
-def test_probe_vllm_false_still_sends_chat_template_kwargs():
-    payload = _probe_payload(_llm_config("vllm", False), 225)
-    assert payload["chat_template_kwargs"]["enable_thinking"] is False
-    assert "chat_template_args" not in payload
+def test_sync_probe_vllm_true_sends_chat_template_kwargs(monkeypatch):
+    body = _sync_probe_payload(monkeypatch, _llm_config("vllm", True))
+    assert body.get("chat_template_kwargs", {}).get("enable_thinking") is True
+    assert "chat_template_args" not in body
 
 
-def test_probe_ollama_unchanged():
-    payload = _probe_payload(_llm_config("ollama", True), 225)
-    assert payload == {"chat_template_args": {"enable_thinking": True}}  # max_tokens is added by the probe caller
-    assert "chat_template_kwargs" not in payload
+def test_sync_probe_vllm_false_still_sends_chat_template_kwargs(monkeypatch):
+    body = _sync_probe_payload(monkeypatch, _llm_config("vllm", False))
+    assert body.get("chat_template_kwargs", {}).get("enable_thinking") is False
+    assert "chat_template_args" not in body
+
+
+def test_sync_probe_ollama_unchanged(monkeypatch):
+    body = _sync_probe_payload(monkeypatch, _llm_config("ollama", True))
+    assert body.get("chat_template_args") == {"enable_thinking": True}
+    assert body.get("max_tokens") == 500
+    assert "chat_template_kwargs" not in body
+
+
+def test_async_probe_vllm_true_sends_chat_template_kwargs(monkeypatch):
+    body = _async_probe_payload(monkeypatch, _llm_config("vllm", True))
+    assert body.get("chat_template_kwargs", {}).get("enable_thinking") is True
+    assert "chat_template_args" not in body
+
+
+def test_async_probe_vllm_false_still_sends_chat_template_kwargs(monkeypatch):
+    body = _async_probe_payload(monkeypatch, _llm_config("vllm", False))
+    assert body.get("chat_template_kwargs", {}).get("enable_thinking") is False
+    assert "chat_template_args" not in body
+
+
+def test_async_probe_ollama_unchanged(monkeypatch):
+    body = _async_probe_payload(monkeypatch, _llm_config("ollama", True))
+    assert body.get("chat_template_args") == {"enable_thinking": True}
+    assert body.get("max_tokens") == 500
+    assert "chat_template_kwargs" not in body
