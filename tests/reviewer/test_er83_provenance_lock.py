@@ -353,8 +353,7 @@ def test_smoke_rig_scans_by_pattern_and_hash_not_by_value():
     rig = (ROOT / "scripts/smoke/smoke_test.sh").read_text()
     assert 'canary = "vllmkey-canary' not in rig  # no canary VALUE literal in the rig
     assert "openssl rand -hex 16" in rig  # runtime generation
-    assert "CANARY_PATTERN" in rig or "vllmkey-canary-[0-9a-f]{32}" in rig  # pattern scan
-    assert "_n3_hit" in rig  # hash-based match
+    assert "n3_probe.py" in rig  # the scan is the SHARED probe, spliced at rig-run time
 
 
 def test_check_vllm_isolation_n3_stub_fails_closed():
