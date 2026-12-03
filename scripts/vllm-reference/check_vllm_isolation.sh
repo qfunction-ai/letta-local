@@ -176,9 +176,13 @@ fi  # end stage 1 (the full-stack checks)
 PROBE_KEY="${PROBE_KEY:-$(cat "${VLLM_SECRETS_DIR}/proxy_key" 2>/dev/null)}"
 if [ -n "$PROBE_KEY" ] && [ -n "${LETTA_BASE:-}" ] && [ -n "${LETTA_PASSWORD:-}" ]; then
   N3_CANARY_SHA="$(printf '%s' "$PROBE_KEY" | shasum -a 256 | cut -d' ' -f1)"
-    fail "N-3 in-sandbox probe: not implemented yet (N-3c) — this check cannot pass until it is"
+  fail "N-3 in-sandbox probe: not implemented yet (N-3c) — this check cannot pass until it is"
+elif [ -n "$N3_ONLY" ]; then
+  # N3_ONLY: a deliberate local opt-out; SKIP is acceptable there
+  echo "SKIP: N-3 in-sandbox probe (N3_ONLY run with LETTA_BASE, LETTA_PASSWORD or VLLM_SECRETS_DIR unset)"
 else
-  echo "SKIP: N-3 in-sandbox probe (set LETTA_BASE, LETTA_PASSWORD and VLLM_SECRETS_DIR to enable)"
+  # stage-1 (GPU session): the N-3 check MUST run — unset inputs are a failure
+  fail "N-3 in-sandbox probe: inputs unset (PROBE_KEY/LETTA_BASE/LETTA_PASSWORD) — cannot skip in stage-1 mode"
 fi
 
 echo
