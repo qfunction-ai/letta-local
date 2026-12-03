@@ -1172,6 +1172,13 @@ if [ -n "${SMOKE_IMAGE}" ]; then
   fi
 fi
 echo "== starting container =="
+# Interim-311 (N-3): the canary is generated BEFORE compose up and exported, so
+# compose interpolation puts the runtime canary into the container's VLLM_API_KEY;
+# N3_CANARY_SHA reaches the PC block and the probe source.
+N3_CANARY="vllmkey-canary-$(openssl rand -hex 16)"
+export N3_CANARY
+N3_CANARY_SHA="$(printf '%s' "${N3_CANARY}" | shasum -a 256 | cut -d' ' -f1)"
+export N3_CANARY_SHA
 if ! SMOKE_IMAGE="${SMOKE_IMAGE}" SMOKE_PORT="${SMOKE_PORT}" \
      docker compose -f "${COMPOSE_FILE}" up -d >/dev/null; then
   echo "compose up failed" >&2
@@ -2818,6 +2825,18 @@ PYPC
     # there, proving a failure inside the sandbox is meaningful.
     N3_CANARY_SHA="$(printf '%s' "${N3_CANARY}" | shasum -a 256 | cut -d' ' -f1)"
     export N3_CANARY_SHA
+    # The mutation path needs a vector: plant the canary as a SANDBOX env var
+    # (the REST API refuses it on a fixed product; on the mutated image the
+    # scrub is absent so the value reaches tool code). Best-effort: if the
+    # API refuses (fixed product), the plant fails and 35.x stays ABSENT.
+    SBX_CFG="$(curl -s -X POST "${BASE}/v1/sandbox-config/local/default" \
+      -H "Authorization: Bearer ${SMOKE_PASSWORD}" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+    if [ -n "${SBX_CFG}" ]; then
+      curl -s -X POST "${BASE}/v1/sandbox-config/${SBX_CFG}/environment-variable" \
+        -H "Authorization: Bearer ${SMOKE_PASSWORD}" \
+        -H "Content-Type: application/json" \
+        -d "{\"key\": \"VLLM_N3_PLANT\", \"value\": \"${N3_CANARY}\"}" >/dev/null 2>&1 || true
+    fi
     N3_PC="$(docker compose -f "${COMPOSE_FILE}" exec -T -e N3_CANARY_SHA letta sh -c '
       echo "PC35:server-env=${VLLM_API_KEY:+FOUND}"
       # 35.6 pattern+sha positive control, OUTSIDE the sandbox (server context)
