@@ -208,8 +208,10 @@ def test_record_and_verify_reject_allow_placeholders(fm, tmp_path):
 def test_placeholder_format_is_enforced_even_under_the_flag(fm):
     """G1: a placeholder must literally match ^<PLACEHOLDER-[A-Z0-9-]+>$; any other
     non-hex revision is still an error under --allow-placeholders."""
-    good = _entry(name="ok", base={"repo": "google/gemma-4-12B-it", "revision": "<PLACEHOLDER-GOOGLE-REVISION>", "trainer": "Google"})
-    bad = _entry(name="bad", base={"repo": "google/gemma-4-12B-it", "revision": "release-branch", "trainer": "Google"})
+    good = _entry(name="ok", source_kind="redhat-validated", quantization="FP8", trainer="Google",
+                  base={"repo": "google/gemma-4-12B-it", "revision": "<PLACEHOLDER-GOOGLE-REVISION>", "trainer": "Google"})
+    bad = _entry(name="bad", source_kind="redhat-validated", quantization="FP8", trainer="Google",
+                 base={"repo": "google/gemma-4-12B-it", "revision": "release-branch", "trainer": "Google"})
     assert fm.validate_lock({"models": [good]}, allow_placeholders=True) == []
     errs = fm.validate_lock({"models": [bad]}, allow_placeholders=True)
     assert any("ERR_BAD_REVISION" in e for e in errs), errs
