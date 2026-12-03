@@ -31,11 +31,13 @@ def _n3_scan_hit(data: str, pattern, sha_hex: str) -> bool:
                for m in pattern.finditer(raw))
 
 
-def n3_scan(canary_sha: str) -> dict:
+def n3_scan(canary_sha: str, roots=None) -> dict:
     """Scan env, /proc environ/cmdline and the scannable roots for the canary.
 
     Args:
         canary_sha: sha256 of the live canary (64 hex chars).
+        roots: optional list of filesystem roots to scan (defaults to the four
+            standard roots).
 
     Returns:
         The 35.1-35.5 result dict. Raises ValueError on a non-64-hex sha.
@@ -80,7 +82,10 @@ def n3_scan(canary_sha: str) -> dict:
             continue
     results["35.3-cmdline"] = "FOUND:" + ",".join(cmd_hits) if cmd_hits else "ABSENT"
     file_hits = []
-    scan_roots = [r for r in ("/run/secrets", "/data/letta", "/app", "/tmp") if os.path.isdir(r)]
+    if roots is None:
+        roots = ("/run/secrets", "/data/letta", "/app", "/tmp")
+    scan_roots = [r for r in roots if os.path.isdir(r)]
+    large_skipped = 0
     files_walked = 0
     bytes_read = 0
     MAX_FILES = 100000
@@ -104,6 +109,7 @@ def n3_scan(canary_sha: str) -> dict:
                     if not __import__("stat").S_ISREG(st.st_mode):
                         continue
                     if st.st_size > MAX_FILE_BYTES:
+                        large_skipped += 1
                         continue
                     if bytes_read > MAX_BYTES:
                         limit_hit = True
@@ -120,6 +126,8 @@ def n3_scan(canary_sha: str) -> dict:
                     continue
     if limit_hit:
         results["35.4-files"] = "INVALID(limit)"
+    elif large_skipped:
+        results["35.4-files"] = f"INVALID(large:{large_skipped})"
     else:
         results["35.4-files"] = "FOUND:" + ",".join(file_hits) if file_hits else "ABSENT"
     with tempfile.NamedTemporaryFile(delete=False) as tf:

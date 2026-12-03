@@ -320,11 +320,36 @@ def test_n3_scan_with_fifo_in_tmp_finishes(tmp_path):
     """A FIFO inside a scanned root must not block n3_scan (the CI host-suite hang):
     the hardened scan uses os.lstat + S_ISREG + O_NONBLOCK, so the scan finishes and
     reports (never hangs). RED against the pre-hardening code: it blocked forever on
-    the FIFO's open (reproduced in the Linux container, faulthandler at n3_probe.py:93)."""
+    the FIFO's open (reproduced in the Linux container, faulthandler at n3_probe.py:93).
+    The scan runs in a thread with a timeout so a regression FAILS rather than hanging
+    CI; roots is pointed at tmp_path so the test bites on every OS."""
     import os
     import sys
+    import threading
     sys.path.insert(0, str(ROOT / "scripts/vllm-reference"))
     os.mkfifo(str(tmp_path / "runner_fifo"))
     from n3_probe import n3_scan
-    results = n3_scan("a" * 64)  # would hang forever pre-hardening
-    assert "35.4-files" in results
+    box = {}
+
+    def _run():
+        box["results"] = n3_scan("a" * 64, roots=[str(tmp_path)])
+
+    th = threading.Thread(target=_run, daemon=True)
+    th.start()
+    th.join(timeout=30)
+    assert not th.is_alive(), "n3_scan hung on a FIFO (regression)"
+    assert "35.4-files" in box["results"]
+
+
+def test_n3_scan_reports_large_files_as_invalid_large(tmp_path):
+    """Interim-312 item 1: a file over MAX_FILE_BYTES in a scanned root must not be
+    skipped silently — the scan reports 35.4-files=INVALID(large:N)."""
+    import sys
+    sys.path.insert(0, str(ROOT / "scripts/vllm-reference"))
+    big = tmp_path / "big.bin"
+    with open(big, "wb") as f:
+        f.seek(65 * 1024 * 1024 - 1)
+        f.write(b"\0")  # a 65 MB sparse file
+    from n3_probe import n3_scan
+    results = n3_scan("a" * 64, roots=[str(tmp_path)])
+    assert results["35.4-files"] == "INVALID(large:1)", results["35.4-files"]
