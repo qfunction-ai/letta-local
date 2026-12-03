@@ -50,15 +50,15 @@ def _entry(**overrides):
     return {k: v for k, v in entry.items() if v is not ...}
 
 
-def _valid_self_quantized():
-    recipe = ROOT / "recipes/tmp-recipe.md"
+def _valid_self_quantized(tmp_path):
+    recipe = tmp_path / "tmp-recipe.md"
     return _entry(
         name="gemma-4-12b-fp8",
         source_kind="self-quantized",
         quantization="FP8-dynamic",
         trainer=...,
         base={"repo": "google/gemma-4", "revision": "c" * 40, "trainer": "Google"},
-        recipe={"path": "recipes/tmp-recipe.md", "sha256": "d" * 64, "tool": "llm-compressor", "tool_version": "0.4.0"},
+        recipe={"path": str(recipe), "sha256": "d" * 64, "tool": "llm-compressor", "tool_version": "0.4.0"},
     ), recipe
 
 
@@ -83,16 +83,15 @@ def test_self_quantized_requires_recipe(fm):
 
 
 def test_recipe_sha_must_match_the_recipe_file(fm, tmp_path):
-    entry, recipe_path = _valid_self_quantized()
+    entry, recipe_path = _valid_self_quantized(tmp_path)
     recipe_path.parent.mkdir(parents=True, exist_ok=True)
     recipe_path.write_text("the real recipe")
     real_sha = __import__("hashlib").sha256(recipe_path.read_bytes()).hexdigest()
-    entry["recipe"]["path"] = str(recipe_path.relative_to(ROOT))
     entry["recipe"]["sha256"] = "e" * 64  # wrong
-    errors = fm.validate_lock({"models": [entry]}, repo_root=ROOT)
+    errors = fm.validate_lock({"models": [entry]}, repo_root=tmp_path)
     assert any("ERR_RECIPE_SHA" in e for e in errors), errors
     entry["recipe"]["sha256"] = real_sha
-    assert fm.validate_lock({"models": [entry]}, repo_root=ROOT) == []
+    assert fm.validate_lock({"models": [entry]}, repo_root=tmp_path) == []
 
 
 def test_signature_none_requires_a_reason(fm):
@@ -261,7 +260,7 @@ def test_recipe_path_outside_repo_root_rejected(fm, tmp_path):
     entry = _entry(name="m", source_kind="self-quantized", quantization="FP8-dynamic", trainer=...,
                    base={"repo": "google/gemma-4-12B-it", "revision": "c" * 40, "trainer": "Google"},
                    recipe={"path": str(outside), "sha256": sha, "tool": "t", "tool_version": "1"})
-    errs = fm.validate_lock({"models": [entry]}, repo_root=ROOT)
+    errs = fm.validate_lock({"models": [entry]}, repo_root=ROOT)  # the REAL repo root; the recipe is outside it
     assert any("ERR_RECIPE_OUTSIDE_REPO" in e for e in errs), errs
 
 
@@ -283,10 +282,10 @@ def test_recipe_sha_hashes_bytes_crlf_safe(fm, tmp_path):
     recipe = tmp_path / "crlf-recipe.md"
     recipe.write_bytes(b"line1\r\nline2\r\n")
     sha = hashlib.sha256(recipe.read_bytes()).hexdigest()
-    entry, _ = _valid_self_quantized()
+    entry, _ = _valid_self_quantized(tmp_path)
     entry["recipe"]["path"] = str(recipe)
     entry["recipe"]["sha256"] = sha
-    errs = fm.validate_lock({"models": [entry]}, repo_root=ROOT)
+    errs = fm.validate_lock({"models": [entry]}, repo_root=tmp_path)
     assert not any("ERR_RECIPE_SHA" in e for e in errs), errs
 
 

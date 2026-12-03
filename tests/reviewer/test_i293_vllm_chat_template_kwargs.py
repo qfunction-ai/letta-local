@@ -8,11 +8,14 @@ chat_template_args. An Ollama config's body is byte-for-byte what it is today.
 """
 
 import json
+import pathlib
 
 import pytest
 
 from letta.llm_api.openai_client import OpenAIClient
 from letta.schemas.llm_config import LLMConfig
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 from letta.schemas.message import Message as PydanticMessage
 from letta.schemas.letta_message_content import TextContent
 
@@ -158,3 +161,25 @@ def test_async_probe_ollama_unchanged(monkeypatch):
     assert body.get("chat_template_args") == {"enable_thinking": True}
     assert body.get("max_tokens") == 500
     assert "chat_template_kwargs" not in body
+
+
+# ---- Interim-311 (N-3): the reference stack + the isolation probe ----
+
+def test_vllm_compose_uses_the_proxy_and_the_secret():
+    """The reference compose sets VLLM_API_BASE (the proxy) and VLLM_API_KEY from the
+    vllm_proxy_key secret; the BYOK-workaround comment is gone."""
+    p = ROOT / "scripts/vllm-reference/docker-compose.vllm.yml"
+    t = p.read_text()
+    assert "VLLM_API_BASE=http://vllm-proxy:8000/v1" in t
+    assert "VLLM_API_KEY=${VLLM_PROXY_KEY:" in t
+    assert "Do NOT set VLLM_API_BASE" not in t
+    assert "Register vLLM as" not in t
+
+
+def test_check_vllm_isolation_uses_the_in_sandbox_probe():
+    """check_vllm_isolation.sh's N-3 probe goes through the agent tool path (the
+    tool-run API), not compose exec, and is documented GPU-session-only."""
+    p = ROOT / "scripts/vllm-reference/check_vllm_isolation.sh"
+    t = p.read_text()
+    assert "v1/tools" in t and "run" in t  # the tool-run API, not compose exec
+    assert "never CI" in t or "not CI" in t.lower() or "GPU-session" in t
