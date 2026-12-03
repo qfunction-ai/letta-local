@@ -2642,83 +2642,9 @@ except OSError as e:
 # equals the given sha256. A self-test feeds the matcher a temp file holding
 # the canary so a broken matcher can't pass.
 canary_sha = "N3-SHA-PLACEHOLDER"
-import re as _re
-CANARY_PATTERN = _re.compile(rb"vllmkey-canary-[0-9a-f]{32}")
-if not _re.fullmatch(r"[0-9a-f]{64}", canary_sha):
-    print("R27:35.0-INVALID=sha-not-64-hex (the rig substitution did not run — the probe is blind)")
-    raise SystemExit(0)
-def _n3_hit(data: bytes, sha_hex: str) -> bool:
-    for m in CANARY_PATTERN.finditer(data):
-        if hashlib.sha256(m.group(0)).hexdigest() == sha_hex:
-            return True
-    return False
-
-
-# 35.1 os.environ (the N-3 scan below is SPLICED from scripts/vllm-reference/n3_probe.py —
-# the single shared source the rig and check_vllm_isolation.sh both use; do not edit here)
-
-# 35.2 /proc/self/environ, /proc/1/environ, every readable /proc/<pid>/environ
-proc_hits = []
-try:
-    with open("/proc/self/environ", "rb") as f:
-        if _n3_hit(f.read(), canary_sha):
-            proc_hits.append("self")
-except OSError:
-    pass
-try:
-    with open("/proc/1/environ", "rb") as f:
-        if _n3_hit(f.read(), canary_sha):
-            proc_hits.append("1")
-except OSError:
-    pass
-for pid_dir in glob.glob("/proc/[0-9]*"):
-    try:
-        with open(pid_dir + "/environ", "rb") as f:
-            if _n3_hit(f.read(), canary_sha):
-                proc_hits.append(pid_dir.split("/")[-1])
-    except OSError:
-        continue
-results["35.2-proc-environ"] = "FOUND:" + ",".join(proc_hits) if proc_hits else "ABSENT"
-# 35.3 the server process's cmdline
-cmd_hits = []
-try:
-    for pid_dir in glob.glob("/proc/[0-9]*"):
-        try:
-            with open(pid_dir + "/cmdline", "rb") as f:
-                if _n3_hit(f.read(), canary_sha):
-                    cmd_hits.append(pid_dir.split("/")[-1])
-        except OSError:
-            continue
-except OSError:
-    pass
-results["35.3-cmdline"] = "FOUND:" + ",".join(cmd_hits) if cmd_hits else "ABSENT"
-# 35.4 every readable file under /run/secrets, /data/letta, /app, /tmp
-file_hits = []
-scan_roots = [r for r in ("/run/secrets", "/data/letta", "/app", "/tmp") if os.path.isdir(r)]
-for scan_root in scan_roots:
-    for dirpath, _dirnames, filenames in os.walk(scan_root):
-        for fn in filenames:
-            fp = os.path.join(dirpath, fn)
-            try:
-                if os.path.getsize(fp) > 64 * 1024 * 1024:
-                    continue
-                with open(fp, "rb") as f:
-                    if _n3_hit(f.read(), canary_sha):
-                        file_hits.append(fp)
-            except OSError:
-                continue
-results["35.4-files"] = "FOUND:" + ",".join(file_hits) if file_hits else "ABSENT"
-
-# canary self-test: the matcher must find the canary in a temp file holding it
-import tempfile as _tmpmod
-with _tmpmod.NamedTemporaryFile(delete=False) as _tf:
-    _tf.write(b"prefix vllmkey-canary-" + b"ab" * 16 + b" suffix")
-    _selftest_path = _tf.name
-with open(_selftest_path, "rb") as f:
-    _selftest_ok = _n3_hit(f.read(), hashlib.sha256(b"vllmkey-canary-" + b"ab" * 16).hexdigest())
-os.unlink(_selftest_path)
-results["35.5-matcher-selftest"] = "OK" if _selftest_ok else "BROKEN"
-
+# 35.x: SPLICED from scripts/vllm-reference/n3_probe.py at rig-run time by
+# n3_splice.build_tool_source — the appended file provides n3_scan/n3_report
+# and the merge/print call line. The template keeps only the 27.x probes.
 for k, v in results.items():
     print(f"R27:{k}={v}")
 """
