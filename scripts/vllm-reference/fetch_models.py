@@ -50,7 +50,7 @@ def _sha256_of_text(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def validate_lock(data: dict, repo_root: Path | None = None) -> list[str]:
+def validate_lock(data: dict, repo_root: Path | None = None, allow_placeholders: bool = False) -> list[str]:
     """Every schema error in the provenance lock, as human-readable strings.
 
     Encodes the Decisions-Log rules (2 Dec): RedHatAI validated copies are official
@@ -63,6 +63,8 @@ def validate_lock(data: dict, repo_root: Path | None = None) -> list[str]:
     root = repo_root or Path(__file__).resolve().parents[2]
     for i, m in enumerate(data.get("models", [])):
         name = m.get("name") or f"models[{i}]"
+        if not allow_placeholders and m.get("revision") and not REVISION_RE.match(m["revision"]):
+            errors.append(f"{name}: revision must be a 40-char commit hash, got {m['revision']!r}")
         kind = m.get("source_kind")
         if kind not in SOURCE_KINDS:
             errors.append(f"{name}: source_kind must be one of {SOURCE_KINDS}, got {kind!r}")
@@ -75,7 +77,7 @@ def validate_lock(data: dict, repo_root: Path | None = None) -> list[str]:
                 base = None
             if isinstance(base, dict):
                 revision = base.get("revision") or ""
-                if not REVISION_RE.match(revision):
+                if not allow_placeholders and not REVISION_RE.match(revision):
                     errors.append(f"{name}: base.revision must be a 40-char commit hash, got {revision!r} (a branch or tag is not a pin)")
                 if not base.get("trainer"):
                     errors.append(f"{name}: base.trainer is required for {kind} (the trainer rule applies to the base model)")
@@ -147,10 +149,11 @@ def main() -> int:
     ap.add_argument("--weights-dir", required=True, type=Path)
     ap.add_argument("--model", help="only this model name")
     ap.add_argument("--no-download", action="store_true", help="verify files already on disk")
+    ap.add_argument("--allow-placeholders", action="store_true", help="validate placeholder revisions/hashes (models.lock.example.json only)")
     args = ap.parse_args()
 
     lock = json.loads(args.lock.read_text())
-    errors = validate_lock(lock)
+    errors = validate_lock(lock, allow_placeholders=args.allow_placeholders)
     if errors:
         for e in errors:
             print(f"FAIL schema: {e}")
