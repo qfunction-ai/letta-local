@@ -176,16 +176,12 @@ def test_vllm_compose_uses_the_proxy_and_the_secret():
     assert "Register vLLM as" not in t
 
 
-def test_check_vllm_isolation_uses_the_in_sandbox_probe():
-    """check_vllm_isolation.sh's N-3 probe registers the shared probe tool, drives it
-    through an AGENT MESSAGE (the sandboxed path), passes only the sha, and is
-    documented GPU-session-only."""
+def test_check_vllm_isolation_n3_stub_fails_closed():
+    """The N-3 in-sandbox block is a fail-closed stub until N-3c: the script must contain
+    the stub's FAIL line."""
     p = ROOT / "scripts/vllm-reference/check_vllm_isolation.sh"
     t = p.read_text()
-    assert "v1/agents/" in t and "messages" in t  # the agent-message path, not compose exec
-    assert "n3_probe.py" in t  # the shared probe source
-    assert "shasum -a 256" in t and "PROBE_KEY" in t  # only sha256(key) is computed from the key
-    assert "GPU-session only" in t or "never CI" in t
+    assert "not implemented yet (N-3c)" in t
 
 
 def test_vllm_compose_base_port_agrees_with_the_proxy_listen_port():

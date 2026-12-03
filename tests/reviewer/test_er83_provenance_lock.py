@@ -357,11 +357,8 @@ def test_smoke_rig_scans_by_pattern_and_hash_not_by_value():
     assert "_n3_hit" in rig  # hash-based match
 
 
-def test_check_vllm_isolation_has_the_in_sandbox_n3_probe():
-    """The GPU-session isolation script drives the same SHARED probe through the agent
-    message path (never compose exec), passes only sha256(key), and is GPU-session-only."""
+def test_check_vllm_isolation_n3_stub_fails_closed():
+    """The N-3 in-sandbox block is a fail-closed stub until N-3c: the script must contain
+    the stub's FAIL line."""
     iso = (ROOT / "scripts/vllm-reference/check_vllm_isolation.sh").read_text()
-    assert "v1/agents/" in iso and "messages" in iso
-    assert "n3_probe.py" in iso  # the shared probe source
-    assert "shasum -a 256" in iso  # only sha256(key) is carried
-    assert "GPU-session only" in iso or "never CI" in iso
+    assert "not implemented yet (N-3c)" in iso

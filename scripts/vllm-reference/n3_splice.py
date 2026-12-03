@@ -2,7 +2,10 @@
 check_vllm_isolation.sh.
 
 build_tool_source(sha, base_source="") returns base_source, then the WHOLE n3_probe.py
-text unchanged, then ONE call line — no index(), no find(), no marker slicing anywhere.
+text unchanged, then ONE call line. extract_base_source(rig_path) slices the rig file
+between two fixed template markers to produce base_source; that slicing is an accepted
+exception — a broken extraction yields an empty or syntactically invalid base, which
+makes the rig's check 35 report INVALID (fails closed), never a silent pass.
 
 parse_agent_reply(body) returns the R27: lines from a recorded agent response body
 (JSON), or "" when there is no tool return.
@@ -47,9 +50,6 @@ def build_tool_source(sha, base_source=""):
     return source
 
 
-def prelude_needs_results_init(base_source):
-    """True when base_source doesn't initialise results (the standalone/script form)."""
-    return "results = {}" not in base_source
 
 
 def parse_agent_reply(body):
