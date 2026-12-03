@@ -2504,10 +2504,11 @@ else
   # TCP and a "denied" proves only that networking is off.
   R27_REQ="$(mktemp)"
   R27_RESP="$(mktemp)"
-  python3 - "${R27_REQ}" "${N3_CANARY}" << 'PY27REQ'
+  python3 - "${R27_REQ}" "${N3_CANARY}" "${N3_CANARY_SHA}" << 'PY27REQ'
 import json, sys
 
 __canary_value = sys.argv[2] if len(sys.argv) > 2 else ""
+__canary_sha = sys.argv[3] if len(sys.argv) > 3 else ""
 
 source = r"""
 import json, socket, os, glob, hashlib
@@ -2709,6 +2710,10 @@ payload = {
     },
     "tags": ["rig_probe27"],
 }
+# Interim-310: the probe never sees the canary VALUE — only sha256(canary),
+# substituted here at rig-run time. The value itself lives only in the
+# container's VLLM_API_KEY (compose interpolation of N3_CANARY).
+payload["source_code"] = payload["source_code"].replace("N3-SHA-PLACEHOLDER", __canary_sha)
 with open(sys.argv[1], "w") as f:
     json.dump(payload, f)
 PY27REQ
