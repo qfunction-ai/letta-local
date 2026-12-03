@@ -188,3 +188,81 @@ def test_verify_fails_closed_on_oci_sigstore(fm, tmp_path):
                        capture_output=True, text=True)
     assert r.returncode != 0
     assert "not implemented" in (r.stdout + r.stderr)
+
+
+# ---- Interim-306 (G1, G2, G3, G4) ----
+
+def test_record_and_verify_reject_allow_placeholders(fm, tmp_path):
+    """G1: --allow-placeholders is validate-only; record and verify reject it."""
+    lock = tmp_path / "models.lock.json"
+    lock.write_text(json.dumps(_schema_error_lock(fm)))
+    _write_model_dir(tmp_path, {"config.json": "x"})
+    for mode in ("record", "verify"):
+        r = subprocess.run([sys.executable, str(SCRIPT), mode, "--lock", str(lock), "--weights-dir", str(tmp_path),
+                            "--allow-placeholders", "--no-download"],
+                           capture_output=True, text=True)
+        assert r.returncode != 0, mode
+        assert "allow-placeholders" in (r.stdout + r.stderr), (mode, r.stdout, r.stderr)
+
+
+def test_placeholder_format_is_enforced_even_under_the_flag(fm):
+    """G1: a placeholder must literally match ^<PLACEHOLDER-[A-Z0-9-]+>$; any other
+    non-hex revision is still an error under --allow-placeholders."""
+    good = _entry(name="ok", base={"repo": "google/gemma-4-12B-it", "revision": "<PLACEHOLDER-GOOGLE-REVISION>", "trainer": "Google"})
+    bad = _entry(name="bad", base={"repo": "google/gemma-4-12B-it", "revision": "release-branch", "trainer": "Google"})
+    assert fm.validate_lock({"models": [good]}, allow_placeholders=True) == []
+    errs = fm.validate_lock({"models": [bad]}, allow_placeholders=True)
+    assert any("ERR_BAD_REVISION" in e for e in errs), errs
+
+
+def test_publisher_requires_repo_revision_and_trainer(fm):
+    """G2: publisher entries need their own repo, a 40-hex revision and a trainer."""
+    for missing in ("repo", "revision", "trainer"):
+        entry = _entry(name="m", repo="mistralai/Ministral-3-14B-Instruct-2512", revision="a" * 40, trainer="Mistral")
+        entry.pop(missing)
+        errs = fm.validate_lock({"models": [entry]})
+        assert errs, (missing, "no error when the field is missing")
+        assert f"ERR_PUBLISHER_{missing.upper()}" in errs[0], (missing, errs)
+
+
+def test_redhat_validated_requires_top_level_repo_and_revision(fm):
+    """G2: redhat-validated entries need the RedHatAI copy's repo and 40-hex revision."""
+    entry = _entry(name="m", source_kind="redhat-validated", quantization="FP8",
+                   repo="RedHatAI/Ministral-3-14B-Instruct-2512-FP8", revision="b" * 40,
+                   base={"repo": "mistralai/Ministral-3-14B-Instruct-2512", "revision": "a" * 40, "trainer": "Mistral"})
+    entry.pop("repo")
+    errs = fm.validate_lock({"models": [entry]})
+    assert any("ERR_PUBLISHER_REPO" in e or "repo" in e for e in errs), errs
+    entry["repo"] = "RedHatAI/Ministral-3-14B-Instruct-2512-FP8"
+    entry["revision"] = "release"
+    errs = fm.validate_lock({"models": [entry]})
+    assert any("ERR_BAD_REVISION" in e for e in errs), errs
+
+
+def test_download_refuses_self_quantized(fm, tmp_path):
+    """G2: self-quantized entries have no download source — download() refuses."""
+    entry = _entry(name="sq", source_kind="self-quantized", quantization="FP8-dynamic", trainer=...,
+                   base={"repo": "google/gemma-4-12B-it", "revision": "c" * 40, "trainer": "Google"})
+    with pytest.raises(SystemExit) as e:
+        fm.download(entry, tmp_path / "sq")
+    assert "self-quantized" in str(e.value)
+
+
+def test_recipe_path_outside_repo_root_rejected(fm, tmp_path):
+    """G3: a resolved recipe path must stay inside the repo root; ../ paths are an error."""
+    outside = tmp_path / "evil-recipe.md"
+    outside.write_text("recipe")
+    entry = _entry(name="m", source_kind="self-quantized", quantization="FP8-dynamic", trainer=...,
+                   base={"repo": "google/gemma-4-12B-it", "revision": "c" * 40, "trainer": "Google"},
+                   recipe={"path": "../evil-recipe.md", "sha256": "d" * 64, "tool": "t", "tool_version": "1"})
+    errs = fm.validate_lock({"models": [entry]}, repo_root=ROOT)
+    assert any("ERR_RECIPE_PATH" in e or "inside" in e for e in errs), errs
+
+
+def test_example_validates_under_validate_allow_placeholders(fm):
+    """G4: the example file passes `validate --allow-placeholders`."""
+    import json
+    import letta.llm_api.key_binding  # noqa: F401  (settings import side effects)
+    data = json.loads((ROOT / "scripts/vllm-reference/models.lock.example.json").read_text())
+    errs = fm.validate_lock(data, repo_root=ROOT, allow_placeholders=True)
+    assert errs == [], errs
