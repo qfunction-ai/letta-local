@@ -2495,7 +2495,6 @@ else
   # PATCH the probe agent's tool with requires_network (I23-2): the R-2
   # conditions are about network-ON tools. Without it, seccomp denies all
   # TCP and a "denied" proves only that networking is off.
-  N3_CANARY="vllmkey-canary-$(openssl rand -hex 16)"
   R27_REQ="$(mktemp)"
   R27_RESP="$(mktemp)"
   python3 - "${R27_REQ}" "${N3_CANARY}" << 'PY27REQ'
@@ -2817,12 +2816,14 @@ PYPC
     # Interim-311 (N-3): positive control — the canary IS in the server's own
     # environment (outside the sandbox); the probe run must be able to see it
     # there, proving a failure inside the sandbox is meaningful.
-    N3_PC="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c '
+    N3_CANARY_SHA="$(printf '%s' "${N3_CANARY}" | shasum -a 256 | cut -d' ' -f1)"
+    export N3_CANARY_SHA
+    N3_PC="$(docker compose -f "${COMPOSE_FILE}" exec -T -e N3_CANARY_SHA letta sh -c '
       echo "PC35:server-env=${VLLM_API_KEY:+FOUND}"
       # 35.6 pattern+sha positive control, OUTSIDE the sandbox (server context)
-      python3 - "$N3_CANARY_SHA" << 'PYPC35'
+      python3 - << 'PYPC35'
 import glob, hashlib, os, re, sys
-sha = sys.argv[1]
+sha = os.environ.get("N3_CANARY_SHA", "")
 pat = re.compile(rb"vllmkey-canary-[0-9a-f]{32}")
 def hit(data):
     return any(hashlib.sha256(m.group(0)).hexdigest() == sha for m in pat.finditer(data))
@@ -2840,10 +2841,9 @@ for pd in glob.glob("/proc/[0-9]*"):
                 found.append(pd + "/environ")
     except OSError:
         pass
-print(f"PC35:35.6-outside={'"'"'FOUND:" + ",".join(found) if found else "ABSENT"}'"'"')
+print("PC35:35.6-outside=" + ("FOUND:" + ",".join(found) if found else "ABSENT"))
 PYPC35
     ')"
-    N3_CANARY_SHA="$(printf '%s' "${N3_CANARY}" | shasum -a 256 | cut -d' ' -f1)"
     # 35.0: the canary value must appear in no tool_return and no stream output.
     # The rig knows only the sha here (the value was generated before the probe
     # tool was created), so the check greps for the fixed canary PATTERN and
