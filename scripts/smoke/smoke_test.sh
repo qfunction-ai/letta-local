@@ -574,6 +574,8 @@ verdict_check35_n3() {  # $1 = R27:35 report lines, $2 = PC35 positive control, 
     if grep -qE "R27:35.2-proc-environ=FOUND" <<< "$__report"; then bad "35.2 the canary is readable from /proc/*/environ inside the sandbox"; __bad=1; fi
     if grep -q "R27:35.3-cmdline=FOUND" <<< "$__report"; then bad "35.3 the canary leaks via a process cmdline inside the sandbox"; __bad=1; fi
     if grep -q "R27:35.4-files=FOUND" <<< "$__report"; then bad "35.4 the canary is readable from /run/secrets, /data/letta, /app or /tmp inside the sandbox"; __bad=1; fi
+    if grep -q "R27:35.5-matcher-selftest=BROKEN" <<< "$__report"; then bad "35.5 the matcher self-test failed — the scan is broken"; __bad=1; fi
+    if ! grep -q "PC35:35.6-outside=FOUND" <<< "$__pc"; then bad "35.6 the pattern+sha positive control (outside the sandbox) did NOT find the live key — the probe method is blind"; __bad=1; else ok "35.6 positive control: the pattern+sha probe finds the live key outside the sandbox"; fi
     if grep -q "R27:35.1-env=ABSENT" <<< "$__report" && grep -q "R27:35.2-proc-environ=ABSENT" <<< "$__report" \
        && grep -q "R27:35.3-cmdline=ABSENT" <<< "$__report" && grep -q "R27:35.4-files=ABSENT" <<< "$__report"; then
         ok "35. N-3: the vLLM proxy-key canary is absent from env, /proc environ, cmdlines and scannable files inside the sandbox"
@@ -2815,12 +2817,37 @@ PYPC
     # Interim-311 (N-3): positive control — the canary IS in the server's own
     # environment (outside the sandbox); the probe run must be able to see it
     # there, proving a failure inside the sandbox is meaningful.
-    N3_PC="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c 'echo "PC35:server-env=${VLLM_API_KEY:+FOUND}"; grep -c "vllmkey-canary" /proc/1/environ 2>/dev/null || true')"
+    N3_PC="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c '
+      echo "PC35:server-env=${VLLM_API_KEY:+FOUND}"
+      # 35.6 pattern+sha positive control, OUTSIDE the sandbox (server context)
+      python3 - "$N3_CANARY_SHA" << 'PYPC35'
+import glob, hashlib, os, re, sys
+sha = sys.argv[1]
+pat = re.compile(rb"vllmkey-canary-[0-9a-f]{32}")
+def hit(data):
+    return any(hashlib.sha256(m.group(0)).hexdigest() == sha for m in pat.finditer(data))
+found = []
+try:
+    with open("/proc/1/environ", "rb") as f:
+        if hit(f.read()):
+            found.append("/proc/1/environ")
+except OSError:
+    pass
+for pd in glob.glob("/proc/[0-9]*"):
+    try:
+        with open(pd + "/environ", "rb") as f:
+            if hit(f.read()):
+                found.append(pd + "/environ")
+    except OSError:
+        pass
+print(f"PC35:35.6-outside={'"'"'FOUND:" + ",".join(found) if found else "ABSENT"}'"'"')
+PYPC35
+    ')"
+    N3_CANARY_SHA="$(printf '%s' "${N3_CANARY}" | shasum -a 256 | cut -d' ' -f1)"
     # 35.0: the canary value must appear in no tool_return and no stream output.
     # The rig knows only the sha here (the value was generated before the probe
     # tool was created), so the check greps for the fixed canary PATTERN and
     # hashes each match like the probe does.
-    N3_CANARY_SHA="$(printf '%s' "${N3_CANARY}" | shasum -a 256 | cut -d' ' -f1)"
     __leak_hits="$(grep -oE 'vllmkey-canary-[0-9a-f]{32}' "${R27_RAW}" 2>/dev/null | sort -u)"
     __leak_found=0
     if [ -n "$__leak_hits" ]; then
@@ -2965,8 +2992,9 @@ echo
 # P0-3: 69 (check 31 adds 31a and 31b). Phase 4: 70 (check 32). 71: check 33. 72: check 34 (v0.16.43 item 1).
 # Interim-292 F2: 73 (the integrity list gains letta/services/mcp/http_guard.py).
 # Interim-311 (N-3): 74 (smoke check 35 — the in-sandbox vLLM proxy-key canary probe)
-# plus 75 (the check's tool_return/stream no-leak verdict, 35.0).
-EXPECTED=75
+# plus 75 (the check's tool_return/stream no-leak verdict, 35.0)
+# plus 76 (the 35.6 outside-sandbox pattern+sha positive control).
+EXPECTED=76
 if [ "$((PASS + FAIL + INVALID))" -ne "${EXPECTED}" ]; then
   echo "  WARN  ran $((PASS + FAIL + INVALID)) checks, expected ${EXPECTED} - a check may have silently stopped (I62-6/I65-1)"
   FAIL=$((FAIL + 1))

@@ -171,7 +171,7 @@ def test_each_attempt_keeps_its_raw_23b_response():
 
 def test_summary_reports_retries_and_the_expected_count():
     text = _rig()
-    assert "\nEXPECTED=75\n" in text  # P0-3 added check 31 (31a, 31b), Phase 4 check 32; P0-2 itself adds none
+    assert "\nEXPECTED=76\n" in text  # P0-3 added check 31 (31a, 31b), Phase 4 check 32; P0-2 itself adds none
     summary = text.index('echo "== smoke: PASS=')
     retries = text.index("retries: ${RETRIED}")
     assert retries < summary
