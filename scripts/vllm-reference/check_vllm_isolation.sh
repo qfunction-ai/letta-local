@@ -10,9 +10,12 @@
 #   VLLM_SECRETS_DIR=/path/to/secrets VLLM_SERVED_NAME=gemma-4-26b bash check_vllm_isolation.sh
 set -euo pipefail
 
+N3_ONLY="${N3_ONLY:-}"
 : "${COMPOSE:?set COMPOSE to the docker compose command with both files}"
-: "${VLLM_SECRETS_DIR:?}"
-: "${VLLM_SERVED_NAME:?}"
+if [ -z "$N3_ONLY" ]; then
+  : "${VLLM_SECRETS_DIR:?}"
+  : "${VLLM_SERVED_NAME:?}"
+fi
 PROXY_KEY=$(cat "$VLLM_SECRETS_DIR/proxy_key")
 PROXY=http://vllm-proxy:8080
 
@@ -20,7 +23,7 @@ PASS=0; FAIL=0
 pass() { echo "PASS: $*"; PASS=$((PASS + 1)); }
 fail() { echo "FAIL: $*"; FAIL=$((FAIL + 1)); }
 
-# --- probes (run inside the letta container, which has python) --------------------------------------------------
+if [ -z "$N3_ONLY" ]; then  # stage 1: the full-stack checks (GPU session)
 
 # http_status METHOD URL [AUTH_HEADER_VALUE] -> prints the HTTP status, or "ERR:<reason>" if no response
 http_status() {
@@ -153,6 +156,7 @@ for svc in vllm vllm-proxy; do
   case "$capdrop" in *'"ALL"'*) pass "$svc drops all capabilities";; *) fail "$svc cap_drop: $capdrop";; esac
   case "$secopt" in *no-new-privileges*) pass "$svc no-new-privileges";; *) fail "$svc security_opt: $secopt";; esac
 done
+fi  # end stage 1 (the full-stack checks)
 
 # Interim-290 (N-3b): the in-sandbox key probe, reworked per review. The probe source is
 # the ONE shared file scripts/vllm-reference/n3_probe.py (the same file the smoke rig
@@ -191,31 +195,6 @@ payload = {
     "tags": ["n3_probe"],
 }
 open(sys.argv[1], "w").write(json.dumps(payload))
-PYSPLICE'
-import json, sys, re
-sha, shared_path = sys.argv[2], sys.argv[3]
-shared = open(shared_path).read()
-start = shared.index("CANARY_PATTERN = ")
-end = shared.index("for k, v in results.items():")
-body = shared[start:end].rstrip()
-# the shared header reads the sha from the env; in the tool it must be embedded
-body = body.replace('canary_sha = os.environ.get("N3_CANARY_SHA", "N3-SHA-PLACEHOLDER")', f'canary_sha = "{sha}"')
-source = (
-    "import glob, hashlib, os, re, sys, tempfile\n"
-    + body
-    + "\nresults[\"35.5-matcher-selftest\"] = (\"OK\" if _selftest_ok else \"BROKEN\")\n"
-    + 'print("\n".join(f"R27:{k}={v}" for k, v in results.items()))\n'
-)
-if "N3-SHA-PLACEHOLDER" in source or sha not in source:
-    raise SystemExit("splice failed: sha missing or placeholder left")
-payload = {
-    "source_code": source,
-    "source_type": "python",
-    "json_schema": {"name": "n3_probe", "description": "in-sandbox proxy key probe",
-                     "parameters": {"type": "object", "properties": {}}},
-    "tags": ["n3_probe"],
-}
-open(sys.argv[1], "w").write(json.dumps(payload))
 PYSPLICE
     # 2. register the probe tool
     N3_RESP="$(mktemp)"
@@ -234,7 +213,7 @@ PYSPLICE
     # 3b. POSITIVE CONTROL (outside the sandbox): the same pattern+sha scan of the
     #     letta server's /proc/1/environ must find the live key. Catches a proxy_key
     #     file that doesn't match what the server was started with.
-    N3_PC="$(docker compose -f "${N3_COMPOSE_FILE:-$(dirname "$0")/../smoke/docker-compose.smoke.yml}" -p "${N3_COMPOSE_PROJECT:-letta-smoke}" exec -T -e N3_CANARY_SHA letta python3 - <<'PYPC35' 2>/dev/null
+    N3_PC="$($COMPOSE exec -T -e N3_CANARY_SHA letta python3 - <<'PYPC35' 2>/dev/null
 import glob, hashlib, os, re
 sha = os.environ.get("N3_CANARY_SHA", "")
 pat = re.compile(rb"vllmkey-(canary|proxy)-[0-9a-f]{32}")
@@ -280,18 +259,12 @@ PYMSG
       -H "Authorization: Bearer ${LETTA_PASSWORD}" \
       -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" \
       -d @"$N3_MSG")"
-    N3_REPORT="$(python3 - "$N3_RAW" <<'PYREP'
-import json, sys
-d = json.load(open(sys.argv[1]))
-out = []
-for m in d.get("messages", []):
-    if m.get("message_type") == "tool_return_message":
-        out.append(m.get("tool_return") or "")
-        for line in (m.get("stdout") or []):
-            out.append(line)
-print("\n".join(out))
-PYREP
-)"
+    N3_REPORT="$(printf '%s' "$N3_RAW" | python3 -c '
+import sys
+sys.path.insert(0, "'"$(dirname "$0")"'")
+from n3_splice import parse_agent_reply
+print(parse_agent_reply(sys.stdin.read()))
+' 2>/dev/null)"
     # 5. verdicts: ABSENT on all four scans + selftest OK; positive control = the key IS in
     #    the server env (proven by the sha matching the stored env var on pid 1).
     if echo "$N3_REPORT" | grep -q "R27:35.1-env=ABSENT" \
