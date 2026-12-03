@@ -45,22 +45,19 @@
     },
     {
       "name": "ministral-3-14b-instruct",
-      "source_kind": "redhat-validated",
-      "quantization": "BF16",
-      "base": {
-        "repo": "mistralai/Ministral-3-14B-Instruct",
-        "revision": "<PLACEHOLDER-40-HEX-REVISION>",
-        "trainer": "Mistral"
-      },
+      "source_kind": "publisher",
+      "quantization": "FP8",
       "signature": {
         "kind": "none",
         "reference": "",
-        "reason": "RedHatAI validated copy; OCI signature verification not implemented yet \u2014 fails closed in verify"
+        "reason": "Hugging Face repo; publisher doesn't sign"
       },
       "license": "PLACEHOLDER license name and URL",
       "files": {
         "config.json": "5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f"
-      }
+      },
+      "repo": "mistralai/Ministral-3-14B-Instruct-2512",
+      "revision": "<PLACEHOLDER-40-HEX-REVISION>"
     }
   ]
 }
