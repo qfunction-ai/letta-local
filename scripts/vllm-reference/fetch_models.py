@@ -174,6 +174,8 @@ def main() -> int:
     ap.add_argument("--no-download", action="store_true", help="verify files already on disk")
     ap.add_argument("--allow-placeholders", action="store_true", help="validate placeholder revisions/hashes (models.lock.example.json only)")
     args = ap.parse_args()
+    if args.mode in ("record", "verify") and (not args.weights_dir or args.weights_dir == Path("unused")):
+        raise SystemExit("FAIL: --weights-dir is required for record and verify (only validate runs without it)")
     if args.allow_placeholders and args.mode != "validate":
         raise SystemExit("FAIL: --allow-placeholders is only valid with mode 'validate' (record and verify must see real pins)")
     lock = json.loads(args.lock.read_text())

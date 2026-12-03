@@ -307,3 +307,24 @@ def test_validate_mode_as_subprocess_on_the_example(fm):
     assert gemma["recipe"]["tool_version"].startswith("<PLACEHOLDER")
     ministral = next(m for m in data["models"] if "ministral" in m["name"])
     assert ministral["trainer"] == "Mistral AI"
+
+
+def test_weights_dir_required_for_record_and_verify(fm):
+    """Nit: --weights-dir is required for record and verify (only validate runs without it)."""
+    lock = tmp_path_lock()
+    for mode in ("record", "verify"):
+        r = subprocess.run([sys.executable, str(SCRIPT), mode, "--lock", str(lock), "--no-download"],
+                           capture_output=True, text=True)
+        assert r.returncode != 0, mode
+        assert "weights-dir" in (r.stderr or "") or "required" in (r.stderr or ""), (mode, r.stderr)
+
+
+def tmp_path_lock():
+    import tempfile
+    d = Path(tempfile.mkdtemp())
+    lock = d / "models.lock.json"
+    lock.write_text(json.dumps({"models": [{"name": "m", "source_kind": "publisher", "quantization": "BF16",
+                                             "repo": "r/x", "revision": "a" * 40, "trainer": "t",
+                                             "signature": {"kind": "none", "reference": "", "reason": "r"},
+                                             "files": {"f": "b" * 64}}]}))
+    return lock
