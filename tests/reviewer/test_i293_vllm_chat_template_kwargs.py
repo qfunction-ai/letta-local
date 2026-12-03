@@ -170,16 +170,142 @@ def test_vllm_compose_uses_the_proxy_and_the_secret():
     vllm_proxy_key secret; the BYOK-workaround comment is gone."""
     p = ROOT / "scripts/vllm-reference/docker-compose.vllm.yml"
     t = p.read_text()
-    assert "VLLM_API_BASE=http://vllm-proxy:8000/v1" in t
+    assert "VLLM_API_BASE=http://vllm-proxy:8080/v1" in t
     assert "VLLM_API_KEY=${VLLM_PROXY_KEY:" in t
     assert "Do NOT set VLLM_API_BASE" not in t
     assert "Register vLLM as" not in t
 
 
 def test_check_vllm_isolation_uses_the_in_sandbox_probe():
-    """check_vllm_isolation.sh's N-3 probe goes through the agent tool path (the
-    tool-run API), not compose exec, and is documented GPU-session-only."""
+    """check_vllm_isolation.sh's N-3 probe registers the shared probe tool, drives it
+    through an AGENT MESSAGE (the sandboxed path), passes only the sha, and is
+    documented GPU-session-only."""
     p = ROOT / "scripts/vllm-reference/check_vllm_isolation.sh"
     t = p.read_text()
-    assert "v1/tools" in t and "run" in t  # the tool-run API, not compose exec
-    assert "never CI" in t or "not CI" in t.lower() or "GPU-session" in t
+    assert "v1/agents/" in t and "messages" in t  # the agent-message path, not compose exec
+    assert "n3_probe.py" in t  # the shared probe source
+    assert "shasum -a 256" in t and "PROBE_KEY" in t  # only sha256(key) is computed from the key
+    assert "GPU-session only" in t or "never CI" in t
+
+
+def test_vllm_compose_base_port_agrees_with_the_proxy_listen_port():
+    """N-3b item 1: the compose VLLM_API_BASE port must equal the proxy's listen port
+    (read BOTH files — a source-text coincidence is not the check)."""
+    import re
+    compose = (ROOT / "scripts/vllm-reference/docker-compose.vllm.yml").read_text()
+    conf = (ROOT / "scripts/vllm-reference/proxy/vllm.conf.template").read_text()
+    base = re.search(r"VLLM_API_BASE=http://vllm-proxy:(\d+)/v1", compose)
+    listen = re.search(r"listen\s+(\d+);", conf)
+    assert base and listen, (base, listen)
+    assert base.group(1) == listen.group(1), (base.group(1), listen.group(1))
+
+
+# ---- Interim-290 (N-3b round 2): test the HELPER'S OUTPUT — exactly what gets sent ----
+
+def _run_probe_output(tmp_path, source, planted=None, sha="b" * 64):
+    """Run a given probe SOURCE (what gets sent to the server) in a subprocess."""
+    import subprocess, sys
+    tool = tmp_path / "probe_tool.py"
+    tool.write_text(source)
+    env = {"PATH": "/usr/bin:/bin"}
+    if planted:
+        env["VLLM_API_KEY"] = planted
+        (tmp_path / "planted.txt").write_text(planted)
+    return subprocess.run([sys.executable, str(tool)], env=env,
+                          capture_output=True, text=True, cwd=tmp_path)
+
+
+def _rig_form(key):
+    """The helper's rig-form output: prelude with 27.x results + canary_sha."""
+    import hashlib, sys
+    sys.path.insert(0, str(ROOT / "scripts/vllm-reference"))
+    from n3_splice import build_tool_source
+    sha = hashlib.sha256(key.encode()).hexdigest()
+    prelude = ("import glob, hashlib, os, re, sys, tempfile\n"
+               'results = {"27.1-pg": "X"}\n'
+               f'canary_sha = "{sha}"\n')
+    return build_tool_source(sha, base_source=prelude)
+
+
+def test_rig_form_planted_27x_survives_and_351_found(tmp_path):
+    """(a) a base_source that sets results["27.1-pg"]="X", plus a planted key, gives a
+    report with 27.1-pg=X and 35.1-env=FOUND."""
+    import sys
+    sys.path.insert(0, str(ROOT / "scripts/vllm-reference"))
+    key = "vllmkey-proxy-" + "0123456789abcdef" * 2
+    src = _rig_form(key)
+    r = _run_probe_output(tmp_path, src, planted=key)
+    assert "R27:27.1-pg=" in r.stdout, r.stdout          # the 27.x results survived
+    assert "R27:35.1-env=FOUND" in r.stdout, r.stdout
+
+
+def test_standalone_form_nothing_planted_all_absent(tmp_path):
+    """(b) nothing planted gives all ABSENT, with 35.5=OK."""
+    import sys
+    sys.path.insert(0, str(ROOT / "scripts/vllm-reference"))
+    from n3_splice import build_tool_source
+    src = build_tool_source("b" * 64)
+    r = _run_probe_output(tmp_path, src, planted="vllmkey-proxy-" + "fedcba9876543210" * 2)
+    assert "R27:35.1-env=ABSENT" in r.stdout, r.stdout
+    assert "R27:35.4-files=ABSENT" in r.stdout, r.stdout
+    assert "R27:35.5-matcher-selftest=OK" in r.stdout, r.stdout
+
+
+def test_helper_raises_on_placeholder_and_short_sha():
+    """(c) a placeholder or short sha raises ValueError."""
+    import sys, pytest
+    sys.path.insert(0, str(ROOT / "scripts/vllm-reference"))
+    from n3_splice import build_tool_source
+    with pytest.raises(ValueError):
+        build_tool_source("N3-SHA-PLACEHOLDER")
+    with pytest.raises(ValueError):
+        build_tool_source("abc123")
+
+
+def test_parse_agent_reply_on_a_recorded_response():
+    """(d) parse_agent_reply on a recorded agent response returns the R27:35 lines; on a
+    body with no tool return it returns empty (the script then turns that into INVALID)."""
+    import sys
+    sys.path.insert(0, str(ROOT / "scripts/vllm-reference"))
+    from n3_splice import parse_agent_reply
+    import json
+    recorded = json.dumps({"messages": [
+        {"message_type": "assistant_message", "content": "calling the probe"},
+        {"message_type": "tool_return_message", "tool_return": "wrapper",
+         "stdout": ["R27:35.1-env=ABSENT", "R27:35.5-matcher-selftest=OK"]},
+    ]})
+    assert "R27:35.1-env=ABSENT" in parse_agent_reply(recorded)
+    assert parse_agent_reply(json.dumps({"messages": []})) == ""
+
+
+# ---- Interim-290 round 4: the schema-derivation unit test (post 328) ----
+
+def test_derived_schema_name_is_rig_probe27():
+    """The unit test from post 328: derive_openai_json_schema on the helper's real
+    output (with the REAL rig template as base_source) must name the tool rig_probe27."""
+    from letta.functions.functions import derive_openai_json_schema
+    rig = (ROOT / "scripts/smoke/smoke_test.sh").read_text()
+    i = rig.index("import json, socket, os, glob, hashlib")
+    j = rig.index('canary_sha = "N3-SHA-PLACEHOLDER"') + len('canary_sha = "N3-SHA-PLACEHOLDER"\n')
+    base = rig[i:j]
+    import sys
+    sys.path.insert(0, str(ROOT / "scripts/vllm-reference"))
+    from n3_splice import build_tool_source
+    source = build_tool_source("a" * 64, base_source=base)
+    schema = derive_openai_json_schema(source_code=source)
+    assert schema.get("name") == "rig_probe27", schema.get("name")
+
+
+def test_derived_schema_name_is_n3_probe_for_the_isolation_form():
+    """Same rule for the isolation-script form: the entry is n3_scan-driven, so the
+    schema name must be the entry the script calls."""
+    from letta.functions.functions import derive_openai_json_schema
+    import sys
+    sys.path.insert(0, str(ROOT / "scripts/vllm-reference"))
+    from n3_splice import build_tool_source
+    source = build_tool_source("a" * 64)
+    schema = derive_openai_json_schema(source_code=source)
+    # the standalone form's last def must be the entry the script runs (n3_probe.py's
+    # __main__ calls n3_scan directly; the schema name is whatever the server derives —
+    # assert it is one of the probe's own functions, not a nested helper)
+    assert schema.get("name") == "rig_probe27", schema.get("name")

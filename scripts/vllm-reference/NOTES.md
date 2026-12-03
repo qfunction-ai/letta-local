@@ -78,13 +78,18 @@ That's the TODO at the end of `check_vllm_isolation.sh`. It needs the tool-run A
 | `--limit-mm-per-prompt` syntax | compose | The JSON form is version-dependent; confirm with `vllm serve --help` on the pinned image |
 | Writable paths under a read-only rootfs | compose | vLLM and torch caches are redirected to `/tmp` (tmpfs). If startup still writes elsewhere, add a tmpfs mount; don't drop `read_only` |
 | `shm_size`, `mem_limit` | compose | Sized for one L4 and a 26B MoE at 4-bit; adjust from the first run |
-| Key format | entrypoint | `openssl rand -hex 32`, two different keys |
+| Key format | entrypoint | proxy key: `vllmkey-proxy-$(openssl rand -hex 16)` (the probe pattern); upstream: `openssl rand -hex 32`; two different keys |
 
 ## Setup sketch (first run)
 
 1. `python3 fetch_models.py record --weights-dir /srv/weights --model <name>` → review the lock-file diff (trainer, repo, revision, license, files) → commit it.
 2. On every run: `python3 fetch_models.py verify --weights-dir /srv/weights`. Stop on any FAIL.
-3. Create the two secrets: `openssl rand -hex 32 > proxy_key; openssl rand -hex 32 > upstream_key; chmod 600 *`.
+3. Create the two secrets. The PROXY key must match the probe pattern so the in-sandbox
+   key probe (check 35 / check_vllm_isolation.sh) can scan for it by
+   `vllmkey-(canary|proxy)-[0-9a-f]{32}` + sha: generate it as
+   `echo "vllmkey-proxy-$(openssl rand -hex 16)" > proxy_key`.
+   The upstream key stays format-free: `openssl rand -hex 32 > upstream_key`.
+   `chmod 600 *`.
 4. Start the stack: `docker compose -f scripts/smoke/docker-compose.smoke.yml -f docker-compose.vllm.yml up -d`, with `VLLM_MODEL_DIR`, `VLLM_SERVED_NAME`, `VLLM_TOOL_PARSER`, `VLLM_WEIGHTS_DIR` and `VLLM_SECRETS_DIR` set.
-5. Register the BYOK provider on LettaLocal: `POST /v1/providers/` with `{"name": "vllm-local", "provider_type": "vllm", "base_url": "http://vllm-proxy:8080/v1", "api_key": "<proxy_key>"}` and the server password header. Keep "vllm" in the name, because LettaLocal switches tool choice to `auto` when the model handle contains "vllm" (Read, `openai_client.py` around line 156). **Inferred:** that the BYOK model handle carries the provider name; confirm on the first run.
+5. (REMOVED, Interim-290/N-1 landed: LettaLocal reads VLLM_API_BASE + VLLM_API_KEY from the environment; no BYOK registration.)
 6. Run `check_vllm_isolation.sh`, then the stage-2 functional checks.

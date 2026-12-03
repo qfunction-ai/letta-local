@@ -16,7 +16,7 @@ services:
     # is the PROXY key from the vllm_proxy_key secret — never the upstream key, which
     # stays on the inference side only (the vllm service below).
     environment:
-      - VLLM_API_BASE=http://vllm-proxy:8000/v1
+      - VLLM_API_BASE=http://vllm-proxy:8080/v1
       # export VLLM_PROXY_KEY="$(cat "${VLLM_SECRETS_DIR}/proxy_key")" before compose up
       - VLLM_API_KEY=${VLLM_PROXY_KEY:?export VLLM_PROXY_KEY from the proxy_key secret first}
       - OPENAI_API_KEY=   # must stay empty: LettaLocal falls back to it for OpenAI-compatible endpoints

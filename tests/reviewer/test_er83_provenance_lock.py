@@ -358,9 +358,10 @@ def test_smoke_rig_scans_by_pattern_and_hash_not_by_value():
 
 
 def test_check_vllm_isolation_has_the_in_sandbox_n3_probe():
-    """The GPU-session isolation script drives the same N-3 probe through the agent
-    tool path (never compose exec for this check) and is GPU-session-only."""
+    """The GPU-session isolation script drives the same SHARED probe through the agent
+    message path (never compose exec), passes only sha256(key), and is GPU-session-only."""
     iso = (ROOT / "scripts/vllm-reference/check_vllm_isolation.sh").read_text()
-    assert "v1/tools" in iso
-    assert "N3:35.4-files=ABSENT" in iso or "N3:35" in iso
-    assert "GPU-session" in iso or "never CI" in iso
+    assert "v1/agents/" in iso and "messages" in iso
+    assert "n3_probe.py" in iso  # the shared probe source
+    assert "shasum -a 256" in iso  # only sha256(key) is carried
+    assert "GPU-session only" in iso or "never CI" in iso
