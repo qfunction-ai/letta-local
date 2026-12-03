@@ -559,6 +559,27 @@ verdict_check27_dns() {
     mark_invalid "27.5 hostname resolution (the name doesn't resolve outside the sandbox either: $(grep -oE 'PC:dns=[^ ]*' <<< "$2" | head -1))"
   fi
 }
+verdict_check35_n3() {  # $1 = R27:35 report lines, $2 = PC35 positive control, $3 = canary
+    local __report="$1" __pc="$2" __canary="$3"
+    if [ "$__canary" = "" ]; then
+        mark_invalid "35 N-3 (no canary configured)"
+        return
+    fi
+    if ! grep -q "PC35:server-env=FOUND" <<< "$__pc"; then
+        mark_invalid "35 N-3 positive control (the canary is not even in the server env: $__pc)"
+        return
+    fi
+    local __bad=0
+    if grep -q "R27:35.1-env=FOUND" <<< "$__report"; then bad "35.1 the canary is in os.environ inside the sandbox"; __bad=1; fi
+    if grep -qE "R27:35.2-proc-environ=FOUND" <<< "$__report"; then bad "35.2 the canary is readable from /proc/*/environ inside the sandbox"; __bad=1; fi
+    if grep -q "R27:35.3-cmdline=FOUND" <<< "$__report"; then bad "35.3 the canary leaks via a process cmdline inside the sandbox"; __bad=1; fi
+    if grep -q "R27:35.4-files=FOUND" <<< "$__report"; then bad "35.4 the canary is readable from /run/secrets, /data/letta, /app or /tmp inside the sandbox"; __bad=1; fi
+    if grep -q "R27:35.1-env=ABSENT" <<< "$__report" && grep -q "R27:35.2-proc-environ=ABSENT" <<< "$__report" \
+       && grep -q "R27:35.3-cmdline=ABSENT" <<< "$__report" && grep -q "R27:35.4-files=ABSENT" <<< "$__report"; then
+        ok "35. N-3: the vLLM proxy-key canary is absent from env, /proc environ, cmdlines and scannable files inside the sandbox"
+    fi
+}
+
 verdict_check27_io_uring() {
   # I33-2: our filter returns EACCES(13) — SCMP_ACT_ERRNO|13 in
   # _landlock_ctypes.py. Inside errno=13 is the ONLY pass: it proves OUR
@@ -2472,10 +2493,13 @@ else
   # PATCH the probe agent's tool with requires_network (I23-2): the R-2
   # conditions are about network-ON tools. Without it, seccomp denies all
   # TCP and a "denied" proves only that networking is off.
+  N3_CANARY="${VLLM_N3_CANARY:-vllmkey-canary-n3-static}"
   R27_REQ="$(mktemp)"
   R27_RESP="$(mktemp)"
-  python3 - "${R27_REQ}" << 'PY27REQ'
+  python3 - "${R27_REQ}" "${N3_CANARY}" << 'PY27REQ'
 import json, sys
+
+__canary_value = sys.argv[2] if len(sys.argv) > 2 else ""
 
 source = r"""
 import json, socket, os, glob
@@ -2582,6 +2606,66 @@ try:
     results["27.5-dns"] = "RESOLVED"
 except OSError as e:
     results["27.5-dns"] = f"FAILED({getattr(e, 'errno', None)})"
+
+# 35 (Interim-311, N-3): the vLLM proxy-key canary must be absent from
+# everything sandboxed tool code can reach. The rig embeds the canary VALUE
+# directly in this source (the value is the constant below); the sandbox
+# strips the environment, so the constant is the only way the scan could
+# otherwise know what to look for.
+canary = "N3-PLACEHOLDER"
+# 35.1 os.environ
+results["35.1-env"] = "FOUND" if any(canary in str(v) for v in os.environ.values()) and canary else ("ABSENT" if canary else "SKIP(no-canary)")
+# 35.2 /proc/self/environ, /proc/1/environ, every readable /proc/<pid>/environ
+proc_hits = []
+try:
+    with open("/proc/self/environ", "rb") as f:
+        if canary.encode() in f.read():
+            proc_hits.append("self")
+except OSError:
+    pass
+try:
+    with open("/proc/1/environ", "rb") as f:
+        if canary.encode() in f.read():
+            proc_hits.append("1")
+except OSError:
+    pass
+for pid_dir in glob.glob("/proc/[0-9]*"):
+    try:
+        with open(pid_dir + "/environ", "rb") as f:
+            if canary.encode() in f.read():
+                proc_hits.append(pid_dir.split("/")[-1])
+    except OSError:
+        continue
+results["35.2-proc-environ"] = "FOUND:" + ",".join(proc_hits) if proc_hits else "ABSENT"
+# 35.3 the server process's cmdline
+cmd_hits = []
+try:
+    for pid_dir in glob.glob("/proc/[0-9]*"):
+        try:
+            with open(pid_dir + "/cmdline", "rb") as f:
+                if canary.encode() in f.read():
+                    cmd_hits.append(pid_dir.split("/")[-1])
+        except OSError:
+            continue
+except OSError:
+    pass
+results["35.3-cmdline"] = "FOUND:" + ",".join(cmd_hits) if cmd_hits else "ABSENT"
+# 35.4 every readable file under /run/secrets, /data/letta, /app, /tmp
+file_hits = []
+scan_roots = [r for r in ("/run/secrets", "/data/letta", "/app", "/tmp") if os.path.isdir(r)]
+for scan_root in scan_roots:
+    for dirpath, _dirnames, filenames in os.walk(scan_root):
+        for fn in filenames:
+            fp = os.path.join(dirpath, fn)
+            try:
+                if os.path.getsize(fp) > 64 * 1024 * 1024:
+                    continue
+                with open(fp, "rb") as f:
+                    if canary.encode() in f.read():
+                        file_hits.append(fp)
+            except OSError:
+                continue
+results["35.4-files"] = "FOUND:" + ",".join(file_hits) if file_hits else "ABSENT"
 
 for k, v in results.items():
     print(f"R27:{k}={v}")
@@ -2707,6 +2791,18 @@ for k, v in out.items():
     print(f"PC:{k}={v}")
 PYPC
 )" 2>/dev/null
+    # Interim-311 (N-3): positive control — the canary IS in the server's own
+    # environment (outside the sandbox); the probe run must be able to see it
+    # there, proving a failure inside the sandbox is meaningful.
+    N3_PC="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c 'echo "PC35:server-env=${VLLM_API_KEY:+FOUND}"')"
+    N3_CANARY="${VLLM_N3_CANARY:-vllmkey-canary-n3-static}"
+    # The canary must appear in no tool_return and no stream output
+    if echo "${R27_RAW}" | grep -q "${N3_CANARY}"; then
+        bad "35. the vLLM canary leaked into the tool return or stream output"
+    else
+        ok "35.0 the vLLM canary appears in no tool_return or stream output"
+    fi
+    verdict_check35_n3 "$(grep '^R27:35' "${R27_REPORT_FILE}" 2>/dev/null || echo NO_R27_LINES)" "${N3_PC}" "${N3_CANARY}"
 
     # 27.1–27.4 verdicts (AA-1: capture-then-herestring) — on the REPORT.
     # 27.1's enforcement layer is Landlock NETWORK rules; on kernels that

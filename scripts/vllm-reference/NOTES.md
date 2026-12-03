@@ -32,7 +32,21 @@ Consequences:
 - only fall back to `OPENAI_API_KEY` when the endpoint actually is OpenAI;
 - add a unit test that a non-OpenAI endpoint never receives the OpenAI key.
 
-**Interim:** the overlay doesn't set `VLLM_API_BASE`. Register vLLM as a **BYOK provider** instead (below): `get_byok_overrides` then supplies the stored key, encrypted at rest. The overlay also forces `OPENAI_API_KEY` empty.
+**Interim (REMOVED, Interim-311):** the workaround below is obsolete. N-1 has landed
+(`vllm_api_key` as a SecretStr setting bound to `vllm_api_base`): the overlay now sets
+`VLLM_API_BASE` (the proxy URL) and `VLLM_API_KEY` (the proxy key from the
+`vllm_proxy_key` secret — export `VLLM_PROXY_KEY` from it before `compose up`). The
+upstream key stays on the inference side only. The BYOK registration step below is no
+longer needed; the steps that referenced it are superseded.
+
+**New in Interim-311: smoke check 35 (N-3, in-sandbox key probe).** The smoke sets a
+`VLLM_API_KEY` canary and an unreachable `VLLM_API_BASE` in the letta container; a probe
+tool runs through the agent tool path inside the Landlock sandbox and must report the
+canary ABSENT from `os.environ`, `/proc/*/environ`, process cmdlines and every readable
+file under `/run/secrets`, `/data/letta`, `/app`, `/tmp` — with a positive control proving
+the canary IS in the server's own environment, and no leak into any tool_return or stream.
+
+**Superseded interim text (kept for the record):** the overlay doesn't set `VLLM_API_BASE`. Register vLLM as a **BYOK provider** instead (below): `get_byok_overrides` then supplies the stored key, encrypted at rest. The overlay also forces `OPENAI_API_KEY` empty.
 
 ### N-2 — No embeddings through the vLLM provider (Read; corrects the testing-process doc)
 

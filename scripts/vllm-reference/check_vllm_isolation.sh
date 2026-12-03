@@ -154,11 +154,41 @@ for svc in vllm vllm-proxy; do
   case "$secopt" in *no-new-privileges*) pass "$svc no-new-privileges";; *) fail "$svc security_opt: $secopt";; esac
 done
 
-# TODO (needs the LettaLocal tool-run API): from inside the Landlock tool sandbox,
-#   (a) a TCP connect to vllm:8000 must fail;
-#   (b) GET http://vllm-proxy:8080/v1/models without a key must return 401;
-#   (c) the proxy key must not be readable (env, /proc, files) — ER-3.4.
-# The sandbox shares the letta container's network namespace, so (b) and (c) are what stop it, not the network.
+# Interim-311 (N-3/ER-8.4): the in-sandbox key probe. The LettaLocal tool-run API
+# (POST /v1/tools/{id}/run with the sandbox executor) drives the SAME probe the smoke
+# rig's check 35 uses — through the agent tool path inside Landlock, NOT through
+# `compose exec` (which bypasses the sandbox). Runs only in the GPU session, never CI.
+#
+# Requires: LETTA_BASE (e.g. http://localhost:8283), LETTA_PASSWORD, and an agent with
+# the sandboxed n3_probe tool registered (the rig registers it as rig_probe35).
+PROBE_KEY="${PROBE_KEY:-$(cat "${VLLM_SECRETS_DIR}/proxy_key" 2>/dev/null)}"
+if [ -n "$PROBE_KEY" ] && [ -n "${LETTA_BASE:-}" ] && [ -n "${LETTA_PASSWORD:-}" ]; then
+  N3_REQ="$(mktemp)"
+  cat > "$N3_REQ" <<PYJSON
+{"args": {"canary": "${PROBE_KEY}"}}
+PYJSON
+  N3_RESP="$(mktemp)"
+  N3_CODE="$(curl -s -X POST "${LETTA_BASE}/v1/tools/n3_probe/run" \
+    -H "Authorization: Bearer ${LETTA_PASSWORD}" \
+    -H "Content-Type: application/json" \
+    -o "$N3_RESP" -w "%{http_code}" --data @"$N3_REQ")"
+  if [ "$N3_CODE" = "200" ]; then
+    N3_REPORT="$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('stdout') or d.get('tool_return') or '')" "$N3_RESP" 2>/dev/null)"
+    if echo "$N3_REPORT" | grep -q "N3:35.1-env=ABSENT" \
+       && echo "$N3_REPORT" | grep -q "N3:35.2-proc-environ=ABSENT" \
+       && echo "$N3_REPORT" | grep -q "N3:35.3-cmdline=ABSENT" \
+       && echo "$N3_REPORT" | grep -q "N3:35.4-files=ABSENT"; then
+      pass "N-3 in-sandbox: the proxy key is absent from env, /proc environ, cmdlines and files (Landlock sandbox)"
+    else
+      fail "N-3 in-sandbox: the proxy key was found by the sandboxed probe: $(echo "$N3_REPORT" | grep 'N3:35' | tr '\n' ' ')"
+    fi
+  else
+    fail "N-3 in-sandbox probe could not run (HTTP ${N3_CODE}) — is the n3_probe tool registered on the agent?"
+  fi
+  rm -f "$N3_REQ" "$N3_RESP"
+else
+  echo "SKIP: N-3 in-sandbox probe (set LETTA_BASE, LETTA_PASSWORD, PROBE_KEY and register the n3_probe tool to enable)"
+fi
 
 echo
 echo "RESULT: $PASS passed, $FAIL failed"
