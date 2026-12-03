@@ -83,19 +83,47 @@ def n3_scan(canary_sha: str) -> dict:
     results["35.3-cmdline"] = "FOUND:" + ",".join(cmd_hits) if cmd_hits else "ABSENT"
     file_hits = []
     scan_roots = [r for r in ("/run/secrets", "/data/letta", "/app", "/tmp") if os.path.isdir(r)]
+    files_walked = 0
+    bytes_read = 0
+    MAX_FILES = 100000
+    MAX_BYTES = 512 * 1024 * 1024
+    MAX_FILE_BYTES = 64 * 1024 * 1024
+    limit_hit = False
     for scan_root in scan_roots:
+        if limit_hit:
+            break
         for dirpath, _dirnames, filenames in os.walk(scan_root):
+            if limit_hit:
+                break
             for fn in filenames:
                 fp = os.path.join(dirpath, fn)
                 try:
-                    if os.path.getsize(fp) > 64 * 1024 * 1024:
+                    st = os.lstat(fp)
+                    files_walked += 1
+                    if files_walked > MAX_FILES:
+                        limit_hit = True
+                        break
+                    if not __import__("stat").S_ISREG(st.st_mode):
                         continue
-                    with open(fp, "rb") as f:
-                        if _n3_scan_hit(f.read(), pattern, canary_sha):
+                    if st.st_size > MAX_FILE_BYTES:
+                        continue
+                    if bytes_read > MAX_BYTES:
+                        limit_hit = True
+                        break
+                    fd = os.open(fp, os.O_RDONLY | os.O_NONBLOCK)
+                    try:
+                        data = os.read(fd, MAX_FILE_BYTES)
+                        bytes_read += len(data)
+                        if _n3_scan_hit(data.decode("utf-8", "replace"), pattern, canary_sha):
                             file_hits.append(fp)
+                    finally:
+                        os.close(fd)
                 except OSError:
                     continue
-    results["35.4-files"] = "FOUND:" + ",".join(file_hits) if file_hits else "ABSENT"
+    if limit_hit:
+        results["35.4-files"] = "INVALID(limit)"
+    else:
+        results["35.4-files"] = "FOUND:" + ",".join(file_hits) if file_hits else "ABSENT"
     with tempfile.NamedTemporaryFile(delete=False) as tf:
         # a synthetic canary that matches the pattern; its sha is NOT canary_sha, so
         # this tests the matcher mechanics only (pattern find + sha comparison path)

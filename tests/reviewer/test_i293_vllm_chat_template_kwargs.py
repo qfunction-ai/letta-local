@@ -236,14 +236,17 @@ def test_rig_form_planted_27x_survives_and_351_found(tmp_path):
 
 
 def test_standalone_form_nothing_planted_all_absent(tmp_path):
-    """(b) nothing planted gives all ABSENT, with 35.5=OK."""
+    """(b) nothing planted gives all ABSENT (or, if the scan hit its walk cap on a big
+    host, INVALID(limit) — the cap is the FIFO/hang protection, not a leak), with
+    35.5=OK and no FOUND anywhere."""
     import sys
     sys.path.insert(0, str(ROOT / "scripts/vllm-reference"))
     from n3_splice import build_tool_source
     src = build_tool_source("b" * 64)
     r = _run_probe_output(tmp_path, src, planted="vllmkey-proxy-" + "fedcba9876543210" * 2)
     assert "R27:35.1-env=ABSENT" in r.stdout, r.stdout
-    assert "R27:35.4-files=ABSENT" in r.stdout, r.stdout
+    assert "R27:35.4-files=ABSENT" in r.stdout or "R27:35.4-files=INVALID(limit)" in r.stdout, r.stdout
+    assert "R27:35.4-files=FOUND" not in r.stdout, r.stdout
     assert "R27:35.5-matcher-selftest=OK" in r.stdout, r.stdout
 
 
