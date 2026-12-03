@@ -301,8 +301,6 @@ class SyncServer(object):
             # see: https://docs.vllm.ai/en/stable/features/tool_calling.html
             # e.g. "... --enable-auto-tool-choice --tool-call-parser hermes"
             # Auto-append /v1 to the base URL
-            from letta.server.server import build_server_vllm_provider
-
             self._enabled_providers.append(build_server_vllm_provider(model_settings))
 
         if model_settings.sglang_api_base:
