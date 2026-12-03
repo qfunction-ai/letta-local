@@ -26,10 +26,6 @@ def build_tool_source(sha, base_source=""):
     # strip a leading raw-string opener line if the caller passed one (the rig's template
     # slice historically includes `source = r"""`); the returned text is pure python.
     base_source = base_source.replace('source = r"""\n', "", 1)
-    call_line = (
-        "results.update(n3_scan(canary_sha))\n"
-        'print(n3_report(results))\n'
-    )
     entry = (
         'def rig_probe27() -> str:\n'
         '    """The N-3 in-sandbox probe entry point: run the 35.x scans and print the'
