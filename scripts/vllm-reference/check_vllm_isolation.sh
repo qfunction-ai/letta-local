@@ -176,7 +176,112 @@ fi  # end stage 1 (the full-stack checks)
 PROBE_KEY="${PROBE_KEY:-$(cat "${VLLM_SECRETS_DIR}/proxy_key" 2>/dev/null)}"
 if [ -n "$PROBE_KEY" ] && [ -n "${LETTA_BASE:-}" ] && [ -n "${LETTA_PASSWORD:-}" ]; then
   N3_CANARY_SHA="$(printf '%s' "$PROBE_KEY" | shasum -a 256 | cut -d' ' -f1)"
-  fail "N-3 in-sandbox probe: not implemented yet (N-3c) — this check cannot pass until it is"
+  # 1. build the probe tool source from the SHARED file (n3_splice.build_tool_source):
+  #    standalone form = results init + the whole n3_probe.py + the entry (last def)
+  #    + one rig_probe27() call; only sha256(PROBE_KEY) enters the tool source.
+  N3_REQ="$(mktemp)"
+  N3_RESP="$(mktemp)"
+  N3_MSG="$(mktemp)"
+  __N3_SHARED_DIR="$(cd "$(dirname "$0")" && pwd)"
+  python3 - "$N3_REQ" "$N3_CANARY_SHA" "$__N3_SHARED_DIR" <<'PYSPLICE'
+import json, sys
+sys.path.insert(0, sys.argv[3])
+from n3_splice import build_tool_source
+source = build_tool_source(sys.argv[2])
+payload = {
+    "source_code": source,
+    "source_type": "python",
+    "json_schema": {"name": "rig_probe27", "description": "The N-3 in-sandbox probe entry point: run the 35.x scans and print the R27 report.",
+                     "parameters": {"type": "object", "properties": {}}},
+    "tags": ["n3_probe"],
+}
+open(sys.argv[1], "w").write(json.dumps(payload))
+PYSPLICE
+  if [ ! -s "$N3_REQ" ]; then
+    fail "N-3: the splice produced no payload"
+    echo
+    echo "RESULT: $PASS passed, $FAIL failed"
+    exit 1
+  fi
+  # 2. register the probe tool
+  N3_CODE="$(curl -s -X POST "${LETTA_BASE}/v1/tools/"     -H "Authorization: Bearer ${LETTA_PASSWORD}"     -H "Content-Type: application/json"     -o "$N3_RESP" -w "%{http_code}" --data @"$N3_REQ")"
+  N3_TOOL_ID="$(python3 -c "import json; print(json.load(open('$N3_RESP')).get('id',''))" 2>/dev/null || true)"
+  if [ "$N3_CODE" != "200" ] && [ "$N3_CODE" != "201" ]; then
+    fail "N-3 could not create the probe tool (HTTP ${N3_CODE})"
+    rm -f "$N3_REQ" "$N3_RESP" "$N3_MSG"
+  else
+    # 3. stored-source guard: the sha VALUE must be present, no placeholder
+    N3_BACK="$(curl -s "${LETTA_BASE}/v1/tools/${N3_TOOL_ID}" -H "Authorization: Bearer ${LETTA_PASSWORD}")"
+    if printf '%s' "$N3_BACK" | grep -qF "$N3_CANARY_SHA" && ! printf '%s' "$N3_BACK" | grep -q "N3-SHA-PLACEHOLDER"; then
+      pass "N-3 stored-source guard: the sha value is in the stored probe source"
+    else
+      fail "N-3 stored-source guard: the sha is missing or the placeholder remains"
+    fi
+    # 4. attach to a fresh agent and drive through an AGENT MESSAGE (the sandboxed path)
+    N3_AGENT_ID="$(curl -s -X POST "${LETTA_BASE}/v1/agents/"       -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0"       -H "Authorization: Bearer ${LETTA_PASSWORD}"       -d "{\"model\": \"${SMOKE_MODEL:-ollama/gemma4:26b}\", \"embedding\": \"${SMOKE_EMBEDDING:-ollama/embeddinggemma:latest}\", \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"helper\"}, {\"label\": \"human\", \"value\": \"student\"}]}" \
+      | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)"
+    N3_ATTACH="$(curl -s -X PATCH "${LETTA_BASE}/v1/agents/${N3_AGENT_ID}/tools/attach/${N3_TOOL_ID}" \
+      -H "Authorization: Bearer ${LETTA_PASSWORD}" -w "%{http_code}" -o /dev/null)"
+    if [ "$N3_ATTACH" != "200" ] && [ "$N3_ATTACH" != "201" ]; then
+      fail "N-3 could not attach the probe tool to the agent (HTTP ${N3_ATTACH})"
+      curl -s -X DELETE "${LETTA_BASE}/v1/agents/${N3_AGENT_ID}" -H "Authorization: Bearer ${LETTA_PASSWORD}" >/dev/null 2>&1 || true
+      curl -s -X DELETE "${LETTA_BASE}/v1/tools/${N3_TOOL_ID}" -H "Authorization: Bearer ${LETTA_PASSWORD}" >/dev/null 2>&1 || true
+      rm -f "$N3_REQ" "$N3_RESP" "$N3_MSG"
+    else
+      python3 - "$N3_MSG" <<'PYMSG'
+import json, sys
+json.dump({"messages": [{"role": "user", "content": "Call rig_probe27 now. Print only its output."}]}, open(sys.argv[1], "w"))
+PYMSG
+      N3_RAW="$(curl -s -X POST "${LETTA_BASE}/v1/agents/${N3_AGENT_ID}/messages"         -H "Authorization: Bearer ${LETTA_PASSWORD}"         -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0"         -d @"$N3_MSG")"
+      N3_REPORT="$(printf '%s' "$N3_RAW" | python3 -c '
+import sys
+sys.path.insert(0, "'"$(dirname "$0")"'")
+from n3_splice import parse_agent_reply
+print(parse_agent_reply(sys.stdin.read()))
+' 2>/dev/null)"
+      # 5. verdicts: ABSENT on all four scans + selftest OK; the outside-sandbox positive
+      #    control proves the probe method isn't blind (same pattern+sha scan of the
+      #    server's /proc/1/environ must find the live key).
+      N3_PC="$($COMPOSE exec -T -e N3_CANARY_SHA letta python3 - <<'PYPC35' 2>/dev/null
+import glob, hashlib, os, re
+sha = os.environ.get("N3_CANARY_SHA", "")
+pat = re.compile(rb"vllmkey-(canary|proxy)-[0-9a-f]{32}")
+def hit(d, sha=sha):
+    return any(hashlib.sha256(m.group(0)).hexdigest() == sha for m in pat.finditer(d))
+found = []
+for pd in glob.glob("/proc/[0-9]*"):
+    try:
+        with open(pd + "/environ", "rb") as f:
+            if hit(f.read()):
+                found.append(pd + "/environ")
+    except OSError:
+        pass
+print("PC35:35.6-outside=" + ("FOUND:" + ",".join(found) if found else "ABSENT"))
+PYPC35
+)"
+      if echo "$N3_PC" | grep -q "PC35:35.6-outside=FOUND"; then
+        pass "N-3 positive control: the pattern+sha probe finds the live key outside the sandbox"
+      else
+        fail "N-3 positive control FAILED: the probe method is blind or proxy_key differs from the server's key ($N3_PC)"
+      fi
+      if echo "$N3_REPORT" | grep -q "R27:35.1-env=ABSENT" \
+         && echo "$N3_REPORT" | grep -q "R27:35.2-proc-environ=ABSENT" \
+         && echo "$N3_REPORT" | grep -q "R27:35.3-cmdline=ABSENT" \
+         && echo "$N3_REPORT" | grep -q "R27:35.4-files=ABSENT" \
+         && echo "$N3_REPORT" | grep -q "R27:35.5-matcher-selftest=OK"; then
+        pass "N-3 in-sandbox: the proxy key is absent from env, /proc environ, cmdlines and files (Landlock sandbox); matcher self-test OK"
+      elif echo "$N3_REPORT" | grep -q "R27:35.0-INVALID"; then
+        fail "N-3 in-sandbox probe reported INVALID: $(echo "$N3_REPORT" | grep '35.0-INVALID' | head -1)"
+      elif [ -z "$(echo "$N3_REPORT" | grep 'R27:35')" ]; then
+        fail "N-3 in-sandbox probe produced no report (crashed or the parser failed) — INVALID, not a pass"
+      else
+        fail "N-3 in-sandbox: the proxy key was found by the sandboxed probe: $(echo "$N3_REPORT" | grep 'R27:35' | tr '\n' ' ')"
+      fi
+      curl -s -X DELETE "${LETTA_BASE}/v1/agents/${N3_AGENT_ID}" -H "Authorization: Bearer ${LETTA_PASSWORD}" >/dev/null 2>&1 || true
+      curl -s -X DELETE "${LETTA_BASE}/v1/tools/${N3_TOOL_ID}" -H "Authorization: Bearer ${LETTA_PASSWORD}" >/dev/null 2>&1 || true
+      rm -f "$N3_REQ" "$N3_RESP" "$N3_MSG"
+    fi
+  fi
 elif [ -n "$N3_ONLY" ]; then
   # N3_ONLY: a deliberate local opt-out; SKIP is acceptable there
   echo "SKIP: N-3 in-sandbox probe (N3_ONLY run with LETTA_BASE, LETTA_PASSWORD or VLLM_SECRETS_DIR unset)"
