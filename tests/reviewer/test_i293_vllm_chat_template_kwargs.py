@@ -267,10 +267,12 @@ def test_parse_agent_reply_on_a_recorded_response():
     import json
     recorded = json.dumps({"messages": [
         {"message_type": "assistant_message", "content": "calling the probe"},
-        {"message_type": "tool_return_message", "tool_return": "wrapper",
+        {"message_type": "tool_return_message", "tool_return": "wrapper text (not an R27 line)",
          "stdout": ["R27:35.1-env=ABSENT", "R27:35.5-matcher-selftest=OK"]},
     ]})
-    assert "R27:35.1-env=ABSENT" in parse_agent_reply(recorded)
+    reply = parse_agent_reply(recorded)
+    assert "R27:35.1-env=ABSENT" in reply
+    assert "wrapper text" not in reply  # non-R27 lines must be filtered out
     assert parse_agent_reply(json.dumps({"messages": []})) == ""
 
 
