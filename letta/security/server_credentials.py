@@ -189,8 +189,10 @@ def get_sensitive_env_values() -> set[str]:
         if getattr(settings, "encryption_key", None):
             values.add(str(settings.encryption_key))
         # Interim-311 (N-3): the vLLM proxy key is a live server-held credential.
-        # Sandbox env vars whose VALUE carries it are scrubbed, and it never
-        # reaches /proc or tool code (the smoke's check 35 witnesses this).
+        # This scrub removes sandbox env vars whose VALUE carries it from the
+        # tool's environment. (Keeping /proc and process memory out of reach is
+        # the Landlock sandbox's job, not this function's — the smoke's check 35
+        # witnesses both layers together.)
         vllm_key = getattr(model_settings, "vllm_api_key", None)
         if vllm_key:
             values.add(vllm_key.get_secret_value() if hasattr(vllm_key, "get_secret_value") else str(vllm_key))
@@ -278,7 +280,7 @@ def validate_env_var_value(key: str, value) -> None:
     if sensitive and _value_carries_secret(str(value), sensitive):
         raise ValueError(
             f"Environment variable '{key}' may not carry a server credential "
-            "(server password, database URI, or encryption key). "
+            "(server password, database URI, encryption key, or the vLLM proxy key). "
             "Tools that need API access need their own scoped credential (v0.16.39 design item)."
         )
 
