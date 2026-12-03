@@ -151,7 +151,7 @@ def test_rig_probes_hostname_resolution():
     assert 'socket.getaddrinfo("letta", 8283, type=socket.SOCK_STREAM)' in rig
     assert 'results["27.5-dns"] = "RESOLVED"' in rig and 'out["dns"] = "RESOLVED"' in rig
     assert 'verdict_check27_dns "${R27_REPORT}" "${PC_RAW}"' in rig
-    assert "\nEXPECTED=74\n" in rig  # 72 + the http_guard.py integrity file (Interim-292 F2)
+    assert "\nEXPECTED=75\n" in rig  # 72 + the http_guard.py integrity file (Interim-292 F2)
     assert "letta/schemas/sandbox_config.py \\\n         letta/services/mcp/http_guard.py; do" in rig
     # the verdict function is covered by the rig self-test (both directions)
     assert '_probe "check 27 dns verdict fn' in rig and '_probe_clean "check 27 dns verdict fn' in rig
