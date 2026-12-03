@@ -19,6 +19,7 @@ fi
 PROXY_KEY=$(cat "$VLLM_SECRETS_DIR/proxy_key")
 PROXY=http://vllm-proxy:8080
 
+export COMPOSE
 PASS=0; FAIL=0
 pass() { echo "PASS: $*"; PASS=$((PASS + 1)); }
 fail() { echo "FAIL: $*"; FAIL=$((FAIL + 1)); }
@@ -242,7 +243,26 @@ print(parse_agent_reply(sys.stdin.read()))
       # 5. verdicts: ABSENT on all four scans + selftest OK; the outside-sandbox positive
       #    control proves the probe method isn't blind (same pattern+sha scan of the
       #    server's /proc/1/environ must find the live key).
-      N3_PC="$($COMPOSE exec -T -e N3_CANARY_SHA letta python3 - <<'PYPC35' 2>/dev/null
+      # the compose file interpolates ${N3_CANARY:?} (the rig's runtime-generated
+      # canary); compose requires it for EVERY invocation, incl. this exec
+      export N3_CANARY="${N3_CANARY:-$PROBE_KEY}"
+      __SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"  # .../scripts/vllm-reference
+      __REPO_ROOT="$(cd "$__SCRIPT_DIR/../.." && pwd)"
+      # resolve any relative -f <path> in $COMPOSE against the repo root (compose
+      # otherwise resolves them against the caller's cwd)
+      __PC_COMPOSE="$(__REPO_ROOT="$__REPO_ROOT" python3 -c '
+import os, re, sys
+compose = os.environ["COMPOSE"]
+root = os.environ["__REPO_ROOT"]
+def repl(m):
+    p = m.group(2)
+    if not os.path.isabs(p):
+        p = os.path.join(root, p)
+    return m.group(1) + p
+print(re.sub(r"(-f )(\S+)", repl, compose))
+')"
+      N3_PC="$($__PC_COMPOSE exec -T -e N3_CANARY_SHA="$N3_CANARY_SHA" letta python3 - <<'PYPC35'
+
 import glob, hashlib, os, re
 sha = os.environ.get("N3_CANARY_SHA", "")
 pat = re.compile(rb"vllmkey-(canary|proxy)-[0-9a-f]{32}")
