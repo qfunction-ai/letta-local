@@ -2763,7 +2763,6 @@ open(sys.argv[2], "w").write("\n".join(r27) if r27 else ("\n".join(out) + "\nNO_
 open(sys.argv[2] + ".full", "w").write("\n".join(out))
 PY27REPORT
     echo "--- probe result (tool_return + stdout + stderr + status) ---"
-    cat "${R27_REPORT_FILE}"
     echo "--- end probe result ---"
 
     # The R27: report lines (from stdout, if the tool completed)
