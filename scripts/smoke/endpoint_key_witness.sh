@@ -29,7 +29,7 @@
 # Usage (from the repo root; brings its own stack):
 #   SMOKE_IMAGE=letta-local:v042-dev scripts/smoke/endpoint_key_witness.sh
 #   K8_SELF_TEST=1 scripts/smoke/endpoint_key_witness.sh   (verdict logic only; no Docker)
-# Exit 0 only when all 8 verdicts PASS.
+# Exit 0 only when all 9 verdicts PASS.
 set -uo pipefail
 
 cd "$(dirname "$0")/../.." || exit 1
@@ -48,6 +48,7 @@ k8_judge() {
   python3 - "$@" <<'PY'
 import json, sys
 mode, path, canary, byok = sys.argv[1:5]
+want_port = int(sys.argv[5]) if len(sys.argv) > 5 else 8081
 lines = []
 for raw in open(path, encoding="utf-8", errors="replace"):
     raw = raw.strip()
@@ -76,7 +77,7 @@ def chat(l):
 if mode == "control":
     seen = any(l.get("port") == 8080 and auth(l) == f"Bearer {canary}" for l in lines)
     print(("PASS" if seen else "INVALID") + "|" + summary)
-elif leak:
+elif leak and mode != "byok":
     print("FAIL|the server key reached an endpoint the server did not configure (" + summary + ")")
 elif mode == "server":
     if any(chat(l) and l.get("port") == 8081 for l in lines):
@@ -85,6 +86,11 @@ elif mode == "server":
         print(("PASS" if any(chat(l) and l.get("port") == 8080 for l in lines) else "INVALID") + "|" + summary)
 elif mode == "refuse":
     print("PASS|" + summary)
+elif mode == "byok":
+    if counts.get((want_port, "server-key"), 0):
+        print("FAIL|the server key reached the BYOK provider's own URL (" + summary + ")")
+    else:
+        print(("PASS" if counts.get((want_port, "byok-key"), 0) else "INVALID") + "|" + summary)
 else:
     print(("PASS" if counts.get((8081, "byok-key"), 0) else "INVALID") + "|" + summary)
 PY
@@ -171,8 +177,10 @@ if [ "${K8_SELF_TEST:-0}" = "1" ]; then
   T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
   C="k8-canary-self"; B="k8-byok-self"
   row() { printf '{"port": %s, "method": "POST", "path": "/v1/x", "headers": {%s}}\n' "$1" "$2"; }
-  expect() {  # $1 label, $2 mode, $3 file, $4 wanted verdict
-    local got; got="$(k8_judge "$2" "$3" "$C" "$B")"
+  expect() {  # $1 label, $2 mode, $3 file, $4 wanted verdict, [$5 port]
+    local got
+    if [ -n "${5:-}" ]; then got="$(k8_judge "$2" "$3" "$C" "$B" "$5")"
+    else got="$(k8_judge "$2" "$3" "$C" "$B")"; fi
     if [[ "$got" == *"$C"* || "$got" == *"$B"* ]]; then bad "self-test: $1 printed a raw key value"
     elif [ "${got%%|*}" = "$4" ]; then ok "self-test: $1 -> $4"; else bad "self-test: $1 -> ${got%%|*}, wanted $4"; fi
   }
@@ -197,6 +205,11 @@ if [ "${K8_SELF_TEST:-0}" = "1" ]; then
   expect "server, chat at 8080" server "$T/chat_server" PASS
   expect "server, chat at 8081 with the BYOK key" server "$T/chat_byok" FAIL
   expect "server, no chat request" server "$T/control" INVALID
+  embrow() { printf '{"port": %s, "method": "POST", "path": "/v1/embeddings", "headers": {"authorization": "Bearer %s"}}\n' "$1" "$2"; }
+  embrow 8080 "$B" > "$T/emb_byok_own_url"
+  embrow 8080 "$C" > "$T/emb_leak"
+  expect "byok, BYOK-key embed at the provider's own URL (8080)" byok "$T/emb_byok_own_url" PASS 8080
+  expect "byok, server-key embed at 8080 (the adv L-3 leak)" byok "$T/emb_leak" FAIL 8080
   same() {  # $1 label, $2 got, $3 wanted
     if [ "$2" = "$3" ]; then ok "self-test: $1"; else bad "self-test: $1 -> '$2', wanted '$3'"; fi
   }
@@ -213,7 +226,7 @@ if [ "${K8_SELF_TEST:-0}" = "1" ]; then
   { row 8080 "\"authorization\": \"Bearer $C\""; printf '{"port": 8081, "method": "POST", "path": "/v1/chat/completions", "headers": {"authorization": "Bearer %s"}}\n' "$B"; } > "$T/route"
   same "route of a chat request" "$(k8_route "$T/route" "$C" "$B")" "8081 byok-key x1"
   echo "== K-8 self-test: PASS=${PASS} FAIL=${FAIL} (expected 17 PASS) =="
-  [ "${FAIL}" -eq 0 ] && [ "${PASS}" -eq 17 ] && exit 0
+  [ "${FAIL}" -eq 0 ] && [ "${PASS}" -eq 19 ] && exit 0
   exit 1
 fi
 
@@ -230,7 +243,7 @@ export K8_BYOK_CANARY="$BYOK"   # for the stub-driven test of this script (tests
 UA="User-Agent: letta-client/1.0"
 
 compose() { docker compose -f scripts/smoke/docker-compose.smoke.yml -f scripts/smoke/docker-compose.k8-override.yml -p k8-smoke "$@"; }
-cleanup() { compose down -v >/dev/null 2>&1 || true; }
+cleanup() { [ "${K8_KEEP:-0}" = "1" ] || compose down -v >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 api() {  # method path [json] -> prints "<code> <body>"
   local out code
@@ -343,6 +356,33 @@ else
     api DELETE "/v1/agents/${AID}" >/dev/null
   fi
 
+  # ---- K8.7 (adv L-3): a BYOK provider AT THE SERVER'S URL (8080), then an embedding ----
+  # The embed through the BYOK handle must carry the BYOK key to the BYOK provider's own
+  # base_url and never the server canary (the adv L-3 key-scoping leak). The server
+  # triggers embeddings through agent operations, so the agent is created with the BYOK
+  # handle as its embedding and the archival insert does the embed.
+  mark="$(sink_lines)"
+  r="$(api POST /v1/providers/ "{\"name\": \"k8byok80\", \"provider_type\": \"openai\", \"api_key\": \"${BYOK}\", \"base_url\": \"http://keysink:8080/v1\"}")"
+  PID80="$(json_id <<< "$r")"
+  if [ -z "$PID80" ]; then
+    invalid "K8.7 BYOK provider at 8080 (provider creation failed: HTTP ${r%% *}: $(k8_scrub "$K8_SERVER_CANARY" "$BYOK" <<< "${r#* }"))"
+  else
+    r="$(api GET "/v1/models/?provider_name=k8byok80")"
+    E80="$(k8_pick embedding_model=text-embedding-3-small 'handle=k8byok80/*' <<< "${r#* }")"
+    H80="${E80:-k8byok80/text-embedding-3-small}"
+    mark2="$(sink_lines)"
+    k87_body() { echo "{\"model\": \"${LLM:-openai-proxy/k8-model}\", \"embedding\": \"${H80}\", \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"helper\"}, {\"label\": \"human\", \"value\": \"student\"}]}"; }
+    r="$(api POST /v1/agents/ "$(k87_body)")"; AID80="$(json_id <<< "$r")"
+    if [ -z "$AID80" ]; then
+      invalid "K8.7 BYOK provider at 8080 (agent creation with the BYOK embedding handle failed: HTTP ${r%% *}: $(k8_scrub "$K8_SERVER_CANARY" "$BYOK" <<< "${r#* }"))"
+    else
+      r="$(api POST "/v1/agents/${AID80}/archival-memory" '{"text": "k8 adv L-3 probe passage"}')"; ECODE="${r%% *}"
+      api DELETE "/v1/agents/${AID80}" >/dev/null
+      sink_since "$mark2" "$W/k87"
+      verdict "K8.7 BYOK provider at 8080, embed via its own handle ${H80} (embed HTTP ${ECODE})" "$(k8_judge byok "$W/k87" "$K8_SERVER_CANARY" "$BYOK" 8080)"
+    fi
+  fi
+
   # ---- K8.4 a new agent on the server's LLM handle while the BYOK provider exists
   if [ -z "$LLM" ]; then
     invalid "K8.4 new agent on the server handle while a BYOK provider exists (no server LLM handle listed)"
@@ -391,6 +431,6 @@ verdict "K8.3 provider check at 8081 (with key HTTP ${r1%% *}, empty key HTTP ${
 
 rm -rf "$W"
 echo "== K-8 witness: PASS=${PASS} FAIL=${FAIL} INVALID=${INVALID} (expected 8 PASS) =="
-[ "${FAIL}" -eq 0 ] && [ "${INVALID}" -eq 0 ] && [ "${PASS}" -eq 8 ] && exit 0
+[ "${FAIL}" -eq 0 ] && [ "${INVALID}" -eq 0 ] && [ "${PASS}" -eq 9 ] && exit 0
 [ "${FAIL}" -eq 0 ] && exit 3
 exit 1

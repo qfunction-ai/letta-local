@@ -221,6 +221,45 @@ class OpenAIClient(LLMClientBase):
         # No endpoint means this client's server-configured base, stated explicitly rather than left
         # to the openai library's own default. Subclasses bind their own provider (KEY_PROVIDER).
         endpoint = embedding_config.embedding_endpoint or server_base_url(self.KEY_PROVIDER)
+        byok_kwargs = getattr(self, "_byok_embed_kwargs", None)
+        if byok_kwargs is not None:
+            self._byok_embed_kwargs = None
+            return byok_kwargs
+        # v0.16.43 adv L-3: decide by PROVIDER IDENTITY at call time, never by URL. Resolve the
+        # config's handle to its provider for the calling actor; a BYOK provider binds its own
+        # decrypted key (sent only to that provider's own base_url); the server key binds only
+        # when the provider is the server's base provider. A BYOK provider whose base_url equals
+        # the server's base URL therefore gets ITS OWN key, never the server's (the adv L-3 leak).
+        if embedding_config.handle and "/" in embedding_config.handle:
+            from letta.llm_api.key_binding import KeyBindingRefused
+            from letta.services.provider_manager import ProviderManager
+
+            provider_name = embedding_config.handle.split("/", 1)[0]
+            # the sync listing + secret read (the embed path is sync; get_override_key
+            # decrypts the BYOK key for the calling actor's org only — ENT-1 org scope)
+            provider_manager = ProviderManager()
+            byok_key = provider_manager.get_override_key(provider_name, actor=self.actor)
+            if not byok_key and not provider_manager.list_providers(name=provider_name, actor=self.actor):
+                # ENT-1: the handle names a provider that does not exist in the calling
+                # actor's organisation. Refuse - never fall through to binding the
+                # server key by URL.
+                raise KeyBindingRefused(
+                    f"Refused: embedding handle '{provider_name}/...' names a provider that "
+                    f"does not exist in this organisation."
+                )
+            if byok_key:
+                # the BYOK provider's own key goes only to the BYOK provider's own base_url
+                # (resolve the provider's stored base_url — decision by identity, not URL)
+                byok_providers = provider_manager.list_providers(name=provider_name, actor=self.actor)
+                byok_endpoint = None
+                if byok_providers:
+                    byok_endpoint = byok_providers[0].cast_to_subtype().base_url
+                if byok_endpoint and endpoint != byok_endpoint:
+                    raise KeyBindingRefused(
+                        f"Refused: a BYOK embedding request must go to the provider's own base_url; "
+                        f"'{endpoint}' is not."
+                    )
+                return {"api_key": byok_key, "base_url": byok_endpoint or endpoint}
         api_key = resolve_api_key(self.KEY_PROVIDER, endpoint)
         # v0.16.40 (R-7): never default a CLOUD embedding endpoint to a dummy key.
         # The fallback preset points at api.openai.com; with a dummy key the
@@ -1204,6 +1243,34 @@ class OpenAIClient(LLMClientBase):
         return response_stream
 
     @trace_method
+    async def _resolve_byok_embed_kwargs_async(self, embedding_config: EmbeddingConfig) -> Optional[dict]:
+        """adv L-3: resolve the embedding config's handle to its provider for the calling
+        actor (org-scoped, async). Returns the kwargs dict to bind (BYOK key + the
+        provider's own base_url), or None when the config is not BYOK-derived."""
+        if not (embedding_config.handle and "/" in embedding_config.handle):
+            return None
+        from letta.llm_api.key_binding import KeyBindingRefused
+        from letta.services.provider_manager import ProviderManager
+
+        provider_name = embedding_config.handle.split("/", 1)[0]
+        provider_manager = ProviderManager()
+        providers = await provider_manager.list_providers_async(actor=self.actor, name=provider_name)
+        if not providers:
+            # ENT-1: the handle names a provider that does not exist in the calling
+            # actor's organisation. Refuse - never fall through to the server key by URL.
+            raise KeyBindingRefused(
+                f"Refused: embedding handle '{provider_name}/...' names a provider that "
+                f"does not exist in this organisation."
+            )
+        provider = providers[0].cast_to_subtype()
+        api_key_secret = provider.api_key_enc
+        byok_key = await api_key_secret.get_plaintext_async() if api_key_secret else None
+        if not byok_key:
+            raise KeyBindingRefused(
+                f"BYOK provider '{provider_name}' has no key; the server key is never substituted."
+            )
+        return {"api_key": byok_key, "base_url": provider.base_url or embedding_config.embedding_endpoint}
+
     async def request_embeddings(self, inputs: List[str], embedding_config: EmbeddingConfig) -> List[List[float]]:
         """Request embeddings given texts and embedding config with chunking and retry logic
 
@@ -1243,6 +1310,9 @@ class OpenAIClient(LLMClientBase):
         # Use valid_inputs instead of inputs for processing
         inputs = valid_inputs
 
+        # adv L-3: resolve the embedding config's provider identity ASYNC (the sync
+        # list_providers path has no session in this tree); stash for the kwargs builder.
+        self._byok_embed_kwargs = await self._resolve_byok_embed_kwargs_async(embedding_config)
         kwargs = self._prepare_client_kwargs_embedding(embedding_config)
         client = AsyncOpenAI(**kwargs)
 

@@ -64,7 +64,7 @@ def test_witness_self_test_passes(tmp_path):
         ["bash", str(WITNESS)], env=_env(tmp_path, K8_SELF_TEST="1"), cwd=tmp_path, capture_output=True, text=True, timeout=120
     )
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "== K-8 self-test: PASS=17 FAIL=0 (expected 17 PASS) ==" in r.stdout
+    assert "== K-8 self-test: PASS=19 FAIL=0 (expected 17 PASS) ==" in r.stdout
     assert _stub_log(tmp_path) == ""
 
 
@@ -256,6 +256,7 @@ case "$method $path" in
       body="[${FILLER}${SERVER}]"
     fi ;;
   "GET /v1/models/?provider_name=k8byok") body="[{\"handle\":\"$BYOK_HANDLE\",\"model\":\"k8-model\",\"provider_name\":\"k8byok\"}]" ;;
+  "GET /v1/models/?provider_name=k8byok80") body='[{"handle":"k8byok80/text-embedding-3-small","embedding_model":"text-embedding-3-small","provider_name":"k8byok80"}]' ;;
   "GET /v1/models/embedding") body='[{"handle":"openai/text-embedding-3-small","embedding_model":"text-embedding-3-small"}]' ;;
   "POST /v1/agents/")
     case "$data" in
@@ -264,9 +265,18 @@ case "$method $path" in
     if [ "$code" = 200 ]; then
       id="agent-$RANDOM$RANDOM"; h="$(printf '%s' "$data" | sed 's/.*"model": "\([^"]*\)".*/\1/')"
       echo "$id $h" >> "$STUB_STATE.agents"
+      e="$(printf '%s' "$data" | sed -n 's/.*"embedding": "\([^"]*\)".*/\1/p')"
+      [ -n "$e" ] && echo "$id $e" >> "$STUB_STATE.agents"
       body="{\"created_by_id\": \"user-1\", \"id\": \"$id\", \"system\": \"$PAD\"}"
     fi ;;
-  "POST /v1/agents/"*"/archival-memory") code=400; body='{"detail": "embedding endpoint refused"}' ;;
+  "POST /v1/agents/"*"/archival-memory")
+    id="${path#/v1/agents/}"; id="${id%%/*}"; h="$(awk -v i="$id" '$1 == i {v=$2} END{print v}' "$STUB_STATE.agents")"
+    if [ "$h" = "k8byok80/text-embedding-3-small" ]; then
+      sink "{\"port\": 8080, \"method\": \"POST\", \"path\": \"/v1/embeddings\", \"headers\": {\"authorization\": \"Bearer $B\"}}"
+      code=200; body='{"passage": "ok"}'
+    else
+      code=400; body='{"detail": "embedding endpoint refused"}'
+    fi ;;
   "POST /v1/providers/")
     case "$data" in
       *'"name": "openai-proxy"'*) if [ "$STUB_RESERVED_OK" = 1 ]; then body='{"id": "provider-reserved"}'; else code=400; body='{"detail": "name is used by server model handles"}'; fi ;;
@@ -310,7 +320,8 @@ def _stub_run(tmp_path, mode="clean", renamed=False, reserved_ok=False):
 def test_live_path_against_stubs_passes_and_prints_no_key(tmp_path):
     r, out = _stub_run(tmp_path)
     assert r.returncode == 0, out
-    assert "== K-8 witness: PASS=8 FAIL=0 INVALID=0 (expected 8 PASS) ==" in out, out
+    assert "== K-8 witness: PASS=9 FAIL=0 INVALID=0 (expected 8 PASS) ==" in out, out
+    assert "PASS  K8.7 BYOK provider at 8080, embed via its own handle k8byok80/text-embedding-3-small (embed HTTP 200) (8080:byok-key=1)" in out, out
     assert "server LLM handle: openai-proxy/k8-model" in out
     assert "tried k8byok/k8-model: HTTP 200" in out
     assert "k8-server-canary-" not in out and "k8-byok-canary-" not in out

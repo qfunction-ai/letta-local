@@ -353,3 +353,208 @@ def test_n3_scan_reports_large_files_as_invalid_large(tmp_path):
     from n3_probe import n3_scan
     results = n3_scan("a" * 64, roots=[str(tmp_path)])
     assert results["35.4-files"] == "INVALID(large:1)", results["35.4-files"]
+
+
+# ---- adv L-3: the BYOK embedding key-scoping tests ----
+
+def test_byok_embedding_uses_the_byok_key_not_the_server_key(monkeypatch, tmp_path):
+    """adv L-3 part 2 (the leak): a BYOK provider whose base_url equals the server's own
+    base URL must bind the BYOK provider's own key for embeddings — never the server's
+    key. RED today: the embed path binds the server key by URL matching."""
+    import asyncio
+    import sys
+    sys.path.insert(0, str(ROOT))
+    from letta.llm_api.openai_client import OpenAIClient
+    from letta.schemas.embedding_config import EmbeddingConfig
+
+    server_key = "sk-server-key-do-not-leak"
+    byok_key = "byok-embed-key-correct-scope"
+    monkeypatch.setenv("OPENAI_API_KEY", server_key)
+    from letta.settings import model_settings
+    monkeypatch.setattr(model_settings, "openai_api_key", server_key)
+
+    from letta.schemas.user import User
+    actor = User(
+        id="user-00000000-0000-4000-8000-000000000000",
+        organization_id="org-00000000-0000-4000-8000-000000000000",
+        name="adv-l3-test-user",
+    )
+    client = OpenAIClient(actor=actor)
+    cfg = EmbeddingConfig(
+        embedding_model="text-embedding-3-small",
+        embedding_endpoint="https://api.openai.com/v1",
+        embedding_endpoint_type="openai",
+        embedding_dim=1536,
+        handle="my_byok_provider/text-embedding-3-small",
+    )
+    # resolve the handle to a BYOK provider with its own key
+    async def _fake_list(self, actor=None, name=None, provider_category=None):
+        class _P:
+            def cast_to_subtype(self):
+                class _T:
+                    base_url = "https://api.openai.com/v1"
+                    api_key_enc = None
+                return _T()
+        class _Rec:
+            pass
+        rec = _Rec()
+        rec.cast_to_subtype = _P().cast_to_subtype
+        return [rec]
+    def _fake_override(self, provider_name=None, actor=None):
+        return byok_key
+    monkeypatch.setattr("letta.services.provider_manager.ProviderManager.list_providers_async", _fake_list)
+    monkeypatch.setattr("letta.services.provider_manager.ProviderManager.list_providers", lambda self, actor=None, name=None, provider_category=None: [])
+    monkeypatch.setattr("letta.services.provider_manager.ProviderManager.get_override_key", _fake_override)
+    kwargs = client._prepare_client_kwargs_embedding(cfg)
+    assert kwargs["api_key"] == byok_key, f"leaked key scope: {kwargs['api_key'][:20]}..."
+    assert kwargs["api_key"] != server_key
+
+
+def test_byok_embedding_at_its_own_base_url_binds_byok_key_and_url(monkeypatch, tmp_path):
+    """adv L-3 RED-1 (decision 1): a BYOK provider at ITS OWN base_url (not the server's)
+    must give embed kwargs carrying that provider's key AND its own base_url. Pre-fix the
+    embed path never resolves BYOK at all (the K-1 posture: no provider category, no BYOK
+    key), so the request binds the server key by URL matching — or is refused outright."""
+    import sys
+    sys.path.insert(0, str(ROOT))
+    from letta.llm_api.openai_client import OpenAIClient
+    from letta.schemas.embedding_config import EmbeddingConfig
+    from letta.schemas.user import User
+
+    server_key = "sk-server-key-do-not-leak"
+    byok_key = "byok-embed-key-correct-scope"
+    byok_url = "https://byok.example.com/v1"  # the provider's OWN base_url
+    monkeypatch.setenv("OPENAI_API_KEY", server_key)
+    from letta.settings import model_settings
+    monkeypatch.setattr(model_settings, "openai_api_key", server_key)
+    actor = User(
+        id="user-00000000-0000-4000-8000-000000000000",
+        organization_id="org-00000000-0000-4000-8000-000000000000",
+        name="adv-l3-red1-user",
+    )
+    client = OpenAIClient(actor=actor)
+    cfg = EmbeddingConfig(
+        embedding_model="text-embedding-3-small",
+        embedding_endpoint=byok_url,
+        embedding_endpoint_type="openai",
+        embedding_dim=1536,
+        handle="my_byok_provider/text-embedding-3-small",
+    )
+
+    def _fake_override(self, provider_name=None, actor=None):
+        return byok_key
+
+    def _fake_list(self, actor=None, name=None, provider_category=None):
+        class _T:
+            base_url = byok_url
+        class _Rec:
+            def cast_to_subtype(self):
+                return _T()
+        return [_Rec()]
+
+    monkeypatch.setattr("letta.services.provider_manager.ProviderManager.get_override_key", _fake_override)
+    monkeypatch.setattr("letta.services.provider_manager.ProviderManager.list_providers", _fake_list)
+    kwargs = client._prepare_client_kwargs_embedding(cfg)
+    assert kwargs["api_key"] == byok_key, f"wrong key scope: {kwargs['api_key'][:20]}..."
+    assert kwargs["base_url"] == byok_url, f"wrong endpoint: {kwargs['base_url']}"
+
+def test_byok_embedding_handle_from_another_org_is_refused(monkeypatch, tmp_path):
+    """adv L-3 item 3 (ENT-1): a handle naming a provider in ANOTHER organisation must be
+    refused, not resolved — the lookup is scoped to the calling actor's organisation."""
+    import sys
+    sys.path.insert(0, str(ROOT))
+    from letta.llm_api.key_binding import KeyBindingRefused
+    from letta.llm_api.openai_client import OpenAIClient
+    from letta.schemas.embedding_config import EmbeddingConfig
+    from letta.schemas.user import User
+
+    actor = User(
+        id="user-00000000-0000-4000-8000-000000000000",
+        organization_id="org-A",
+        name="org-a-user",
+    )
+    client = OpenAIClient(actor=actor)
+    cfg = EmbeddingConfig(
+        embedding_model="text-embedding-3-small",
+        embedding_endpoint="https://api.openai.com/v1",
+        embedding_endpoint_type="openai",
+        embedding_dim=1536,
+        handle="other_org_provider/text-embedding-3-small",
+    )
+    # The fix resolves the handle's provider through an ORG-SCOPED lookup for the calling
+    # actor. A provider visible only to another org is never returned, so the handle
+    # resolves to nothing and the config must NOT bind the server key by URL. Pre-fix the
+    # embed path never consults the provider record at all — it binds the server key by
+    # URL matching — which is exactly what this test pins as wrong.
+    server_key = "sk-server-key-do-not-leak"
+    monkeypatch.setenv("OPENAI_API_KEY", server_key)
+    from letta.settings import model_settings
+    monkeypatch.setattr(model_settings, "openai_api_key", server_key)
+
+    def _fake_list(self, actor=None, name=None, provider_category=None):
+        assert actor is not None
+        return []  # the provider exists only in ANOTHER org: not visible here
+
+    def _fake_override(self, provider_name=None, actor=None):
+        return None  # nothing decrypts: the provider is not in this actor's org
+    monkeypatch.setattr("letta.services.provider_manager.ProviderManager.list_providers", _fake_list)
+    monkeypatch.setattr("letta.services.provider_manager.ProviderManager.get_override_key", _fake_override)
+    import pytest
+    from letta.llm_api.key_binding import KeyBindingRefused
+    # The cross-org handle must be REFUSED - not silently bound to the server key.
+    # Pre-fix behaviour (probe against the pushed tree, /tmp/i290_prefix_probe.txt): the
+    # handle is ignored entirely and the call RETURNS kwargs carrying the server key
+    # (api_key='sk-server-key-do-not-lea...', base_url='https://api.openai.com/v1').
+    # The fix refuses instead: KeyBindingRefused.
+    with pytest.raises(KeyBindingRefused):
+        client._prepare_client_kwargs_embedding(cfg)
+def test_stored_prefix_config_at_server_url_with_byok_handle_gets_byok_key(monkeypatch, tmp_path):
+    """adv L-3 item 4: a stored, pre-fix-shaped config (BYOK provider at the server's
+    URL, handle naming the BYOK provider) must get the BYOK key or a refusal — never
+    the server key — without any migration. Pre-fix configs DO carry `handle`: both the
+    BYOK branch (get_embedding_config_from_handle -> list_embedding_models_async sets
+    handle) and the base branch (handle=model.handle) set it."""
+    import sys
+    sys.path.insert(0, str(ROOT))
+    from letta.llm_api.openai_client import OpenAIClient
+    from letta.schemas.embedding_config import EmbeddingConfig
+    from letta.schemas.user import User
+
+    server_key = "sk-server-key-do-not-leak"
+    byok_key = "byok-embed-key-correct-scope"
+    monkeypatch.setenv("OPENAI_API_KEY", server_key)
+    from letta.settings import model_settings
+    monkeypatch.setattr(model_settings, "openai_api_key", server_key)
+
+    actor = User(
+        id="user-00000000-0000-4000-8000-000000000000",
+        organization_id="org-00000000-0000-4000-8000-000000000000",
+        name="adv-l3-stored-user",
+    )
+    client = OpenAIClient(actor=actor)
+    # a stored config exactly as a pre-fix BYOK resolution produced it
+    cfg = EmbeddingConfig(
+        embedding_model="text-embedding-3-small",
+        embedding_endpoint="https://api.openai.com/v1",
+        embedding_endpoint_type="openai",
+        embedding_dim=1536,
+        handle="my_byok_provider/text-embedding-3-small",
+    )
+
+    def _fake_override(self, provider_name=None, actor=None):
+        return byok_key
+
+    def _fake_list(self, actor=None, name=None, provider_category=None):
+        class _T:
+            base_url = "https://api.openai.com/v1"
+        class _Rec:
+            def cast_to_subtype(self):
+                return _T()
+        rec = _Rec()
+        return [rec]
+
+    monkeypatch.setattr("letta.services.provider_manager.ProviderManager.get_override_key", _fake_override)
+    monkeypatch.setattr("letta.services.provider_manager.ProviderManager.list_providers", _fake_list)
+    kwargs = client._prepare_client_kwargs_embedding(cfg)
+    assert kwargs["api_key"] == byok_key, f"leaked: {kwargs['api_key'][:20]}"
+    assert kwargs["api_key"] != server_key
