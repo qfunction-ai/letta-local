@@ -40,6 +40,74 @@ from pathlib import Path
 REVISION_RE = re.compile(r"^[0-9a-f]{40}$")
 CHUNK = 8 * 1024 * 1024
 
+SOURCE_KINDS = ("publisher", "redhat-validated", "self-quantized")
+SIGNATURE_KINDS = ("none", "oci-sigstore")
+
+
+def _sha256_of_text(text: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def validate_lock(data: dict, repo_root: Path | None = None) -> list[str]:
+    """Every schema error in the provenance lock, as human-readable strings.
+
+    Encodes the Decisions-Log rules (2 Dec): RedHatAI validated copies are official
+    weights (the trainer rule applies to the BASE model); RedHatAI cards don't name
+    the base revision, so we record it; Gemma 4 12B is our own FP8 copy from a pinned
+    Google revision with a published recipe; every published number names its exact
+    quantization.
+    """
+    errors: list[str] = []
+    root = repo_root or Path(__file__).resolve().parents[2]
+    for i, m in enumerate(data.get("models", [])):
+        name = m.get("name") or f"models[{i}]"
+        kind = m.get("source_kind")
+        if kind not in SOURCE_KINDS:
+            errors.append(f"{name}: source_kind must be one of {SOURCE_KINDS}, got {kind!r}")
+        if not m.get("quantization"):
+            errors.append(f"{name}: quantization is required (e.g. FP8-dynamic, MXFP4, BF16)")
+        base = m.get("base")
+        if kind in ("redhat-validated", "self-quantized"):
+            if not isinstance(base, dict) or not base.get("repo"):
+                errors.append(f"{name}: base is required for {kind} (repo, revision, trainer)")
+                base = None
+            if isinstance(base, dict):
+                revision = base.get("revision") or ""
+                if not REVISION_RE.match(revision):
+                    errors.append(f"{name}: base.revision must be a 40-char commit hash, got {revision!r} (a branch or tag is not a pin)")
+                if not base.get("trainer"):
+                    errors.append(f"{name}: base.trainer is required for {kind} (the trainer rule applies to the base model)")
+        elif kind == "publisher" and "base" in m:
+            errors.append(f"{name}: publisher entries omit base (trainer stays at the top level)")
+        recipe = m.get("recipe")
+        if kind == "self-quantized":
+            if not isinstance(recipe, dict) or not recipe.get("path"):
+                errors.append(f"{name}: recipe is required for self-quantized (path, sha256, tool, tool_version)")
+            elif isinstance(recipe, dict):
+                path = recipe.get("path")
+                sha = recipe.get("sha256") or ""
+                real = None
+                try:
+                    real = _sha256_of_text((root / path).read_text())
+                except OSError as e:
+                    errors.append(f"{name}: recipe.path is not readable in this repo: {path} ({e})")
+                if real is not None and sha != real:
+                    errors.append(f"{name}: recipe.sha256 does not match the recipe file {path} (lock={sha[:12]}… actual={real[:12]}…)")
+                if not recipe.get("tool") or not recipe.get("tool_version"):
+                    errors.append(f"{name}: recipe.tool and recipe.tool_version are required")
+        elif recipe is not None:
+            errors.append(f"{name}: recipe is only valid for self-quantized")
+        sig = m.get("signature")
+        if not isinstance(sig, dict) or sig.get("kind") not in SIGNATURE_KINDS:
+            errors.append(f"{name}: signature.kind must be one of {SIGNATURE_KINDS}")
+        elif sig.get("kind") == "none" and not (sig.get("reason") or "").strip():
+            errors.append(f'{name}: signature.kind "none" requires a non-empty reason')
+        if not isinstance(m.get("files"), dict) or not m["files"]:
+            errors.append(f"{name}: files must be a non-empty map of relative path to sha256")
+    return errors
+
 
 def sha256_of(path: Path) -> str:
     h = hashlib.sha256()
@@ -82,6 +150,11 @@ def main() -> int:
     args = ap.parse_args()
 
     lock = json.loads(args.lock.read_text())
+    errors = validate_lock(lock)
+    if errors:
+        for e in errors:
+            print(f"FAIL schema: {e}")
+        raise SystemExit("FAIL: provenance lock failed validation (see the schema rules); nothing recorded, nothing verified")
     models = [m for m in lock["models"] if not args.model or m["name"] == args.model]
     if not models:
         raise SystemExit("FAIL: no matching model in lock file")

@@ -170,7 +170,7 @@ def test_record_refuses_to_write_on_schema_error(fm, tmp_path):
     lock = tmp_path / "models.lock.json"
     original = json.dumps(_schema_error_lock(fm))
     lock.write_text(original)
-    d = _write_model_dir(tmp_path / "m", {"config.json": "x"})
+    _write_model_dir(tmp_path, {"config.json": "x"})
     r = subprocess.run([sys.executable, str(SCRIPT), "record", "--lock", str(lock), "--weights-dir", str(tmp_path), "--model", "m"],
                        capture_output=True, text=True)
     assert r.returncode != 0
