@@ -262,7 +262,7 @@ def test_recipe_path_outside_repo_root_rejected(fm, tmp_path):
                    base={"repo": "google/gemma-4-12B-it", "revision": "c" * 40, "trainer": "Google"},
                    recipe={"path": str(outside), "sha256": sha, "tool": "t", "tool_version": "1"})
     errs = fm.validate_lock({"models": [entry]}, repo_root=ROOT)
-    assert any("ERR_RECIPE_OUTSIDE_REPO" in e or "ERR_RECIPE_PATH" in e for e in errs), errs
+    assert any("ERR_RECIPE_OUTSIDE_REPO" in e for e in errs), errs
 
 
 def test_example_validates_under_validate_allow_placeholders(fm):

@@ -105,7 +105,7 @@ def validate_lock(data: dict, repo_root: Path | None = None, allow_placeholders:
                 sha = recipe.get("sha256") or ""
                 resolved = (root / path).resolve()
                 if not resolved.is_relative_to(root.resolve()):
-                    errors.append(f"{name}: ERR_RECIPE_PATH: recipe.path must stay inside the repo root, got {path!r}")
+                    errors.append(f"{name}: ERR_RECIPE_OUTSIDE_REPO: recipe.path must stay inside the repo root, got {path!r}")
                     real = None
                 else:
                     try:
