@@ -86,7 +86,7 @@ def n3_scan(canary_sha: str) -> dict:
     files_walked = 0
     bytes_read = 0
     MAX_FILES = 100000
-    MAX_BYTES = 512 * 1024 * 1024
+    MAX_BYTES = 1024 * 1024 * 1024
     MAX_FILE_BYTES = 64 * 1024 * 1024
     limit_hit = False
     for scan_root in scan_roots:
