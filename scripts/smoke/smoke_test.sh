@@ -565,6 +565,12 @@ verdict_check35_n3() {  # $1 = R27:35 report lines, $2 = PC35 positive control, 
         mark_invalid "35 N-3 (no canary sha configured)"
         return
     fi
+    # Interim-290: if the probe died (NameError etc.), the report carries no 35.x lines
+    # and no 35.0-INVALID — the probe is blind. INVALID, not a silent pass.
+    if ! grep -q "R27:35.1-env=" <<< "$__report" && ! grep -q "R27:35.0-INVALID" <<< "$__report"; then
+        mark_invalid "35 N-3 probe produced no report (crashed or blind) — INVALID, not a pass"
+        return
+    fi
     if ! grep -q "PC35:server-env=FOUND" <<< "$__pc"; then
         mark_invalid "35 N-3 positive control (the canary is not even in the server env: $__pc)"
         return
@@ -2504,17 +2510,29 @@ else
   # TCP and a "denied" proves only that networking is off.
   R27_REQ="$(mktemp)"
   R27_RESP="$(mktemp)"
-  python3 - "${R27_REQ}" "${N3_CANARY}" "${N3_CANARY_SHA}" << 'PY27REQ'
+  __CANARY_SHARED_DIR="$(pwd)/scripts/vllm-reference"
+  __BASE_SRC="$(mktemp)"
+  # Interim-290 (N-3b round 3): the tool source is built by the SHARED splicer
+  # (n3_splice.py build_tool_source) — base_source = the rig's imports + results init
+  # + the 27.x probes + canary_sha (extracted from THIS rig file by template-unique
+  # markers); the splicer appends the whole n3_probe.py + the merge/print call line.
+  __CANARY_SHARED_DIR="$(pwd)/scripts/vllm-reference"
+  __RIG_FILE="${BASH_SOURCE[0]}"
+  __BASE_SRC="$(mktemp)"
+  python3 - "${__BASE_SRC}" "${__CANARY_SHARED_DIR}/n3_splice_extract.py" "${__RIG_FILE}"
+  python3 - "${R27_REQ}" "${N3_CANARY}" "${N3_CANARY_SHA}" "${__CANARY_SHARED_DIR}" "${__BASE_SRC}" <<'PY27REQ'
 import json, sys
 
 __canary_value = sys.argv[2] if len(sys.argv) > 2 else ""
 __canary_sha = sys.argv[3] if len(sys.argv) > 3 else ""
+__canary_shared_dir = sys.argv[4] if len(sys.argv) > 4 else ""
 
 source = r"""
 import json, socket, os, glob, hashlib
 import ctypes
 import subprocess
-import sys
+import re
+import tempfile
 
 results = {}
 
@@ -2636,8 +2654,9 @@ def _n3_hit(data: bytes, sha_hex: str) -> bool:
     return False
 
 
-# 35.1 os.environ
-results["35.1-env"] = "FOUND" if any(_n3_hit(str(v).encode(), canary_sha) for v in os.environ.values()) else "ABSENT"
+# 35.1 os.environ (the N-3 scan below is SPLICED from scripts/vllm-reference/n3_probe.py —
+# the single shared source the rig and check_vllm_isolation.sh both use; do not edit here)
+
 # 35.2 /proc/self/environ, /proc/1/environ, every readable /proc/<pid>/environ
 proc_hits = []
 try:
@@ -2703,20 +2722,14 @@ results["35.5-matcher-selftest"] = "OK" if _selftest_ok else "BROKEN"
 for k, v in results.items():
     print(f"R27:{k}={v}")
 """
-payload = {
-    "source_code": source,
-    "source_type": "python",
-    "json_schema": {
-        "name": "rig_probe27",
-        "description": "datastore isolation probe (requires network)",
-        "parameters": {"type": "object", "properties": {}},
-    },
-    "tags": ["rig_probe27"],
-}
-# Interim-310: the probe never sees the canary VALUE — only sha256(canary),
-# substituted here at rig-run time. The value itself lives only in the
-# container's VLLM_API_KEY (compose interpolation of N3_CANARY).
-payload["source_code"] = payload["source_code"].replace("N3-SHA-PLACEHOLDER", __canary_sha)
+payload = {"source_code": None}
+# Interim-290 (N-3b round 3): build the tool source via the SHARED splicer
+# (n3_splice.build_tool_source) — base_source = the rig's full template slice
+# (imports + results init + 27.x probes + canary_sha); the splicer appends the whole
+# n3_probe.py + the merge/print call line and substitutes the sha.
+sys.path.insert(0, __canary_shared_dir)
+from n3_splice import build_tool_source
+payload["source_code"] = build_tool_source(__canary_sha, base_source=source)
 with open(sys.argv[1], "w") as f:
     json.dump(payload, f)
 PY27REQ
