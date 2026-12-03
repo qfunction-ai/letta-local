@@ -67,26 +67,26 @@ def validate_lock(data: dict, repo_root: Path | None = None, allow_placeholders:
             errors.append(f"{name}: revision must be a 40-char commit hash, got {m['revision']!r}")
         kind = m.get("source_kind")
         if kind not in SOURCE_KINDS:
-            errors.append(f"{name}: source_kind must be one of {SOURCE_KINDS}, got {kind!r}")
+            errors.append(f"{name}: ERR_SOURCE_KIND: source_kind must be one of {SOURCE_KINDS}, got {kind!r}")
         if not m.get("quantization"):
-            errors.append(f"{name}: quantization is required (e.g. FP8-dynamic, MXFP4, BF16)")
+            errors.append(f"{name}: ERR_QUANTIZATION: quantization is required (e.g. FP8-dynamic, MXFP4, BF16)")
         base = m.get("base")
         if kind in ("redhat-validated", "self-quantized"):
             if not isinstance(base, dict) or not base.get("repo"):
-                errors.append(f"{name}: base is required for {kind} (repo, revision, trainer)")
+                errors.append(f"{name}: ERR_BASE_REQUIRED: base is required for {kind} (repo, revision, trainer)")
                 base = None
             if isinstance(base, dict):
                 revision = base.get("revision") or ""
                 if not allow_placeholders and not REVISION_RE.match(revision):
-                    errors.append(f"{name}: base.revision must be a 40-char commit hash, got {revision!r} (a branch or tag is not a pin)")
+                    errors.append(f"{name}: ERR_BAD_REVISION: base.revision must be a 40-char commit hash, got {revision!r} (a branch or tag is not a pin)")
                 if not base.get("trainer"):
-                    errors.append(f"{name}: base.trainer is required for {kind} (the trainer rule applies to the base model)")
+                    errors.append(f"{name}: ERR_BASE_TRAINER: base.trainer is required for {kind} (the trainer rule applies to the base model)")
         elif kind == "publisher" and "base" in m:
-            errors.append(f"{name}: publisher entries omit base (trainer stays at the top level)")
+            errors.append(f"{name}: ERR_PUBLISHER_BASE: publisher entries omit base (trainer stays at the top level)")
         recipe = m.get("recipe")
         if kind == "self-quantized":
             if not isinstance(recipe, dict) or not recipe.get("path"):
-                errors.append(f"{name}: recipe is required for self-quantized (path, sha256, tool, tool_version)")
+                errors.append(f"{name}: ERR_RECIPE_REQUIRED: recipe is required for self-quantized (path, sha256, tool, tool_version)")
             elif isinstance(recipe, dict):
                 path = recipe.get("path")
                 sha = recipe.get("sha256") or ""
@@ -94,20 +94,20 @@ def validate_lock(data: dict, repo_root: Path | None = None, allow_placeholders:
                 try:
                     real = _sha256_of_text((root / path).read_text())
                 except OSError as e:
-                    errors.append(f"{name}: recipe.path is not readable in this repo: {path} ({e})")
+                    errors.append(f"{name}: ERR_RECIPE_PATH: recipe.path is not readable in this repo: {path} ({e})")
                 if real is not None and sha != real:
-                    errors.append(f"{name}: recipe.sha256 does not match the recipe file {path} (lock={sha[:12]}… actual={real[:12]}…)")
+                    errors.append(f"{name}: ERR_RECIPE_SHA: recipe.sha256 does not match the recipe file {path} (lock={sha[:12]}… actual={real[:12]}…)")
                 if not recipe.get("tool") or not recipe.get("tool_version"):
-                    errors.append(f"{name}: recipe.tool and recipe.tool_version are required")
+                    errors.append(f"{name}: ERR_RECIPE_TOOL: recipe.tool and recipe.tool_version are required")
         elif recipe is not None:
-            errors.append(f"{name}: recipe is only valid for self-quantized")
+            errors.append(f"{name}: ERR_RECIPE_UNEXPECTED: recipe is only valid for self-quantized")
         sig = m.get("signature")
         if not isinstance(sig, dict) or sig.get("kind") not in SIGNATURE_KINDS:
-            errors.append(f"{name}: signature.kind must be one of {SIGNATURE_KINDS}")
+            errors.append(f"{name}: ERR_SIGNATURE_KIND: signature.kind must be one of {SIGNATURE_KINDS}")
         elif sig.get("kind") == "none" and not (sig.get("reason") or "").strip():
-            errors.append(f'{name}: signature.kind "none" requires a non-empty reason')
+            errors.append(f'{name}: ERR_SIGNATURE_REASON: signature.kind "none" requires a non-empty reason')
         if not isinstance(m.get("files"), dict) or not m["files"]:
-            errors.append(f"{name}: files must be a non-empty map of relative path to sha256")
+            errors.append(f"{name}: ERR_FILES: files must be a non-empty map of relative path to sha256")
     return errors
 
 
@@ -161,6 +161,12 @@ def main() -> int:
     models = [m for m in lock["models"] if not args.model or m["name"] == args.model]
     if not models:
         raise SystemExit("FAIL: no matching model in lock file")
+    if args.mode == "verify":
+        for m in models:
+            sig = m.get("signature") or {}
+            if sig.get("kind") == "oci-sigstore":
+                print(f"FAIL {m['name']}: signature kind 'oci-sigstore' requires OCI signature verification, which is not implemented — refusing (fail closed)")
+                raise SystemExit(1)
 
     failures = 0
     for m in models:

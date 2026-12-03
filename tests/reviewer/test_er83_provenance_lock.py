@@ -65,21 +65,21 @@ def _valid_self_quantized():
 # ---- per-rule rejections ----
 def test_redhat_validated_requires_base(fm):
     errors = fm.validate_lock({"models": [_entry(source_kind="redhat-validated", quantization="FP8-dynamic")]})
-    assert any("base" in e for e in errors), errors
+    assert any("ERR_BASE_REQUIRED" in e for e in errors), errors
 
 
 def test_redhat_validated_branch_revision_rejected(fm):
     entry = _entry(source_kind="redhat-validated", quantization="MXFP4", trainer=...,
                    base={"repo": "RedHatAI/x", "revision": "main", "trainer": "RedHat"})
     errors = fm.validate_lock({"models": [entry]})
-    assert any("revision" in e and "40" in e for e in errors), errors
+    assert any("ERR_BAD_REVISION" in e for e in errors), errors
 
 
 def test_self_quantized_requires_recipe(fm):
     entry = _entry(source_kind="self-quantized", quantization="FP8-dynamic", trainer=...,
                    base={"repo": "google/gemma-4", "revision": "c" * 40, "trainer": "Google"})
     errors = fm.validate_lock({"models": [entry]})
-    assert any("recipe" in e for e in errors), errors
+    assert any("ERR_RECIPE_REQUIRED" in e for e in errors), errors
 
 
 def test_recipe_sha_must_match_the_recipe_file(fm, tmp_path):
@@ -90,7 +90,7 @@ def test_recipe_sha_must_match_the_recipe_file(fm, tmp_path):
     entry["recipe"]["path"] = str(recipe_path.relative_to(ROOT))
     entry["recipe"]["sha256"] = "e" * 64  # wrong
     errors = fm.validate_lock({"models": [entry]}, repo_root=ROOT)
-    assert any("recipe" in e and "sha256" in e for e in errors), errors
+    assert any("ERR_RECIPE_SHA" in e for e in errors), errors
     entry["recipe"]["sha256"] = real_sha
     assert fm.validate_lock({"models": [entry]}, repo_root=ROOT) == []
 
@@ -98,7 +98,7 @@ def test_recipe_sha_must_match_the_recipe_file(fm, tmp_path):
 def test_signature_none_requires_a_reason(fm):
     entry = _entry(signature={"kind": "none", "reference": "", "reason": ""})
     errors = fm.validate_lock({"models": [entry]})
-    assert any("reason" in e for e in errors), errors
+    assert any("ERR_SIGNATURE_REASON" in e for e in errors), errors
 
 
 def test_valid_full_entry_passes(fm):
@@ -175,3 +175,16 @@ def test_record_refuses_to_write_on_schema_error(fm, tmp_path):
                        capture_output=True, text=True)
     assert r.returncode != 0
     assert lock.read_text() == original  # nothing written
+
+
+def test_verify_fails_closed_on_oci_sigstore(fm, tmp_path):
+    """oci-sigstore requires verification that isn't implemented: verify must exit
+    non-zero with a clear message, not skip the check (Interim-303)."""
+    entry = _entry(signature={"kind": "oci-sigstore", "reference": "registry.example/repo:sha256-abc", "reason": "publisher signs via cosign"})
+    lock = tmp_path / "models.lock.json"
+    lock.write_text(json.dumps({"models": [entry]}))
+    _write_model_dir(tmp_path, {"config.json": "anything"})
+    r = subprocess.run([sys.executable, str(SCRIPT), "verify", "--lock", str(lock), "--weights-dir", str(tmp_path), "--no-download"],
+                       capture_output=True, text=True)
+    assert r.returncode != 0
+    assert "not implemented" in (r.stdout + r.stderr)
