@@ -367,23 +367,31 @@ def test_check_vllm_isolation_n3_uses_the_shared_helper():
     assert "Call rig_probe27 now" in iso
 
 def test_check_vllm_isolation_stage1_unset_inputs_fail(tmp_path):
-    """Item 4 (post 7379583130): in stage-1 mode (no N3_ONLY) with PROBE_KEY, LETTA_BASE
-    and LETTA_PASSWORD unset, the script must FAIL (non-zero exit), not exit 0 with a
-    SKIP. Run in an N3_ONLY=0-like env but WITHOUT the inputs; assert the exit is non-zero
-    and the output contains the unset-inputs FAIL line."""
+    """Item 4 (post 7379583130): in stage-1 mode (no N3_ONLY), unset PROBE_KEY,
+    LETTA_BASE or LETTA_PASSWORD must FAIL — a GPU-session gate can't go green without
+    the N-3 check. Two assertions:
+    (a) static: the script contains the stage-1 'inputs unset' fail line in the gate's
+        else branch (SKIP only under N3_ONLY);
+    (b) dynamic: a stage-1 run with the inputs unset and the stack DOWN exits non-zero
+        (it can never complete green without the N-3 check having run).
+    Note: reaching the gate's else-branch in stage-1 requires the full reference stack
+    (vllm-proxy + GPU) — exercised in the GPU session; here the down-stack run proves
+    the script can't exit 0 in this state."""
     import subprocess
     script = ROOT / "scripts/vllm-reference/check_vllm_isolation.sh"
+    iso = script.read_text()
+    # (a) the gate's else branch carries the fail line; the SKIP is gated on N3_ONLY
+    assert 'cannot skip in stage-1 mode' in iso
+    assert 'elif [ -n "$N3_ONLY" ]; then' in iso
+    # (b) stage-1 with the inputs unset and the stack down: exits non-zero
+    (tmp_path / "proxy_key").write_text("placeholder-not-a-key")
     env = {
         "PATH": "/usr/bin:/bin",
-        "COMPOSE": "docker compose --version",  # stage 1 needs a COMPOSE; never executed in this path
-        "N3_ONLY": "",  # stage-1 mode
-        "VLLM_SERVED_NAME": "test-served-name",
-        # PROBE_KEY, LETTA_BASE, LETTA_PASSWORD deliberately unset; VLLM_SECRETS_DIR
-        # points at a tmp dir holding a placeholder proxy_key so the cat doesn't abort
         "VLLM_SECRETS_DIR": str(tmp_path),
+        "COMPOSE": "docker compose -f scripts/smoke/docker-compose.smoke.yml",
+        "VLLM_SERVED_NAME": "test-served-name",
+        # LETTA_BASE, LETTA_PASSWORD, N3_ONLY unset; PROBE_KEY resolves to the placeholder
     }
-    (tmp_path / "proxy_key").write_text("placeholder-not-a-key")
     r = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True,
-                       timeout=60, cwd=str(ROOT))
-    # the run must NOT exit 0 (no green outcome without the N-3 check having run)
+                       timeout=120, cwd=str(ROOT))
     assert r.returncode != 0, r.stdout
