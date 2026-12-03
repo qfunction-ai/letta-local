@@ -356,12 +356,15 @@ def test_smoke_rig_scans_by_pattern_and_hash_not_by_value():
     assert "n3_probe.py" in rig  # the scan is the SHARED probe, spliced at rig-run time
 
 
-def test_check_vllm_isolation_n3_stub_fails_closed():
-    """The N-3 in-sandbox block is a fail-closed stub until N-3c: the script must contain
-    the stub's FAIL line."""
+def test_check_vllm_isolation_n3_uses_the_shared_helper():
+    """N-3c item 6: the rebuilt N-3 block drives the SHARED helper — build_tool_source
+    for the tool source, parse_agent_reply for the response — under the consistent name
+    rig_probe27 (matching build_tool_source's entry function)."""
     iso = (ROOT / "scripts/vllm-reference/check_vllm_isolation.sh").read_text()
-    assert "not implemented yet (N-3c)" in iso
-
+    assert "build_tool_source" in iso
+    assert "parse_agent_reply" in iso
+    assert '"name": "rig_probe27"' in iso
+    assert "Call rig_probe27 now" in iso
 
 def test_check_vllm_isolation_stage1_unset_inputs_fail(tmp_path):
     """Item 4 (post 7379583130): in stage-1 mode (no N3_ONLY) with PROBE_KEY, LETTA_BASE

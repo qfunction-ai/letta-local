@@ -176,13 +176,15 @@ def test_vllm_compose_uses_the_proxy_and_the_secret():
     assert "Register vLLM as" not in t
 
 
-def test_check_vllm_isolation_n3_stub_fails_closed():
-    """The N-3 in-sandbox block is a fail-closed stub until N-3c: the script must contain
-    the stub's FAIL line."""
-    p = ROOT / "scripts/vllm-reference/check_vllm_isolation.sh"
-    t = p.read_text()
-    assert "not implemented yet (N-3c)" in t
-
+def test_check_vllm_isolation_n3_uses_the_shared_helper():
+    """N-3c item 6: the rebuilt N-3 block drives the SHARED helper — build_tool_source
+    for the tool source, parse_agent_reply for the response — under the consistent name
+    rig_probe27 (matching build_tool_source's entry function)."""
+    iso = (ROOT / "scripts/vllm-reference/check_vllm_isolation.sh").read_text()
+    assert "build_tool_source" in iso
+    assert "parse_agent_reply" in iso
+    assert '"name": "rig_probe27"' in iso
+    assert "Call rig_probe27 now" in iso
 
 def test_vllm_compose_base_port_agrees_with_the_proxy_listen_port():
     """N-3b item 1: the compose VLLM_API_BASE port must equal the proxy's listen port
