@@ -327,3 +327,40 @@ def tmp_path_lock():
                                              "signature": {"kind": "none", "reference": "", "reason": "r"},
                                              "files": {"f": "b" * 64}}]}))
     return lock
+
+
+# ---- Interim-310 rig decision: scan by pattern + hash, never by value ----
+
+def test_placeholder_revision_regex_is_strict(fm):
+    """<PLACEHOLDER-...> must be UPPER-SNAKE/digits/dashes only; anything else
+    (lowercase, spaces, no angle brackets) is still ERR_BAD_REVISION."""
+    for bad in ("release", "<placeholder-x>", "<PLACEHOLDER LOWER>", "PLACEHOLDER-X", "<PLACEHOLDER->"):
+        entry = _entry(name="m", source_kind="redhat-validated", quantization="FP8", trainer="Google",
+                       base={"repo": "google/gemma-4-12B-it", "revision": bad, "trainer": "Google"})
+        errs = fm.validate_lock({"models": [entry]}, allow_placeholders=True)
+        assert any("ERR_BAD_REVISION" in e for e in errs), (bad, errs)
+
+
+def test_strict_placeholder_is_accepted(fm):
+    good = _entry(name="m", source_kind="redhat-validated", quantization="FP8", trainer="Google",
+                  base={"repo": "google/gemma-4-12B-it", "revision": "<PLACEHOLDER-GOOGLE-REV-42>", "trainer": "Google"})
+    assert fm.validate_lock({"models": [good]}, allow_placeholders=True) == []
+
+
+def test_smoke_rig_scans_by_pattern_and_hash_not_by_value():
+    """The rig's N-3 probe must scan by the canary pattern + sha256 (never embedding
+    the canary value in the probe source or the scanned files)."""
+    rig = (ROOT / "scripts/smoke/smoke_test.sh").read_text()
+    assert 'canary = "vllmkey-canary' not in rig  # no canary VALUE literal in the rig
+    assert "openssl rand -hex 16" in rig  # runtime generation
+    assert "CANARY_PATTERN" in rig or "vllmkey-canary-[0-9a-f]{32}" in rig  # pattern scan
+    assert "_n3_hit" in rig  # hash-based match
+
+
+def test_check_vllm_isolation_has_the_in_sandbox_n3_probe():
+    """The GPU-session isolation script drives the same N-3 probe through the agent
+    tool path (never compose exec for this check) and is GPU-session-only."""
+    iso = (ROOT / "scripts/vllm-reference/check_vllm_isolation.sh").read_text()
+    assert "v1/tools" in iso
+    assert "N3:35.4-files=ABSENT" in iso or "N3:35" in iso
+    assert "GPU-session" in iso or "never CI" in iso

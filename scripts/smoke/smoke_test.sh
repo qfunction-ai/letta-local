@@ -559,10 +559,10 @@ verdict_check27_dns() {
     mark_invalid "27.5 hostname resolution (the name doesn't resolve outside the sandbox either: $(grep -oE 'PC:dns=[^ ]*' <<< "$2" | head -1))"
   fi
 }
-verdict_check35_n3() {  # $1 = R27:35 report lines, $2 = PC35 positive control, $3 = canary
-    local __report="$1" __pc="$2" __canary="$3"
-    if [ "$__canary" = "" ]; then
-        mark_invalid "35 N-3 (no canary configured)"
+verdict_check35_n3() {  # $1 = R27:35 report lines, $2 = PC35 positive control, $3 = sha256(canary)
+    local __report="$1" __pc="$2" __canary_sha="$3"
+    if [ "$__canary_sha" = "" ]; then
+        mark_invalid "35 N-3 (no canary sha configured)"
         return
     fi
     if ! grep -q "PC35:server-env=FOUND" <<< "$__pc"; then
@@ -2493,7 +2493,7 @@ else
   # PATCH the probe agent's tool with requires_network (I23-2): the R-2
   # conditions are about network-ON tools. Without it, seccomp denies all
   # TCP and a "denied" proves only that networking is off.
-  N3_CANARY="${VLLM_N3_CANARY:-vllmkey-canary-n3-static}"
+  N3_CANARY="vllmkey-canary-$(openssl rand -hex 16)"
   R27_REQ="$(mktemp)"
   R27_RESP="$(mktemp)"
   python3 - "${R27_REQ}" "${N3_CANARY}" << 'PY27REQ'
@@ -2502,7 +2502,7 @@ import json, sys
 __canary_value = sys.argv[2] if len(sys.argv) > 2 else ""
 
 source = r"""
-import json, socket, os, glob
+import json, socket, os, glob, hashlib
 import ctypes
 import subprocess
 import sys
@@ -2608,31 +2608,42 @@ except OSError as e:
     results["27.5-dns"] = f"FAILED({getattr(e, 'errno', None)})"
 
 # 35 (Interim-311, N-3): the vLLM proxy-key canary must be absent from
-# everything sandboxed tool code can reach. The rig embeds the canary VALUE
-# directly in this source (the value is the constant below); the sandbox
-# strips the environment, so the constant is the only way the scan could
-# otherwise know what to look for.
-canary = "N3-PLACEHOLDER"
+# everything sandboxed tool code can reach. The probe never sees the canary
+# VALUE: it knows only sha256(canary) and the fixed canary pattern. It scans
+# env, /proc/*/environ, /proc/*/cmdline and all of /run/secrets, /data/letta,
+# /app, /tmp for pattern matches, and reports FOUND only when a match's hash
+# equals the given sha256. A self-test feeds the matcher a temp file holding
+# the canary so a broken matcher can't pass.
+canary_sha = "N3-SHA-PLACEHOLDER"
+import re as _re
+CANARY_PATTERN = _re.compile(rb"vllmkey-canary-[0-9a-f]{32}")
+def _n3_hit(data: bytes, sha_hex: str) -> bool:
+    for m in CANARY_PATTERN.finditer(data):
+        if hashlib.sha256(m.group(0)).hexdigest() == sha_hex:
+            return True
+    return False
+
+
 # 35.1 os.environ
-results["35.1-env"] = "FOUND" if any(canary in str(v) for v in os.environ.values()) and canary else ("ABSENT" if canary else "SKIP(no-canary)")
+results["35.1-env"] = "FOUND" if any(_n3_hit(str(v).encode(), canary_sha) for v in os.environ.values()) else "ABSENT"
 # 35.2 /proc/self/environ, /proc/1/environ, every readable /proc/<pid>/environ
 proc_hits = []
 try:
     with open("/proc/self/environ", "rb") as f:
-        if canary.encode() in f.read():
+        if _n3_hit(f.read(), canary_sha):
             proc_hits.append("self")
 except OSError:
     pass
 try:
     with open("/proc/1/environ", "rb") as f:
-        if canary.encode() in f.read():
+        if _n3_hit(f.read(), canary_sha):
             proc_hits.append("1")
 except OSError:
     pass
 for pid_dir in glob.glob("/proc/[0-9]*"):
     try:
         with open(pid_dir + "/environ", "rb") as f:
-            if canary.encode() in f.read():
+            if _n3_hit(f.read(), canary_sha):
                 proc_hits.append(pid_dir.split("/")[-1])
     except OSError:
         continue
@@ -2643,7 +2654,7 @@ try:
     for pid_dir in glob.glob("/proc/[0-9]*"):
         try:
             with open(pid_dir + "/cmdline", "rb") as f:
-                if canary.encode() in f.read():
+                if _n3_hit(f.read(), canary_sha):
                     cmd_hits.append(pid_dir.split("/")[-1])
         except OSError:
             continue
@@ -2661,11 +2672,21 @@ for scan_root in scan_roots:
                 if os.path.getsize(fp) > 64 * 1024 * 1024:
                     continue
                 with open(fp, "rb") as f:
-                    if canary.encode() in f.read():
+                    if _n3_hit(f.read(), canary_sha):
                         file_hits.append(fp)
             except OSError:
                 continue
 results["35.4-files"] = "FOUND:" + ",".join(file_hits) if file_hits else "ABSENT"
+
+# canary self-test: the matcher must find the canary in a temp file holding it
+import tempfile as _tmpmod
+with _tmpmod.NamedTemporaryFile(delete=False) as _tf:
+    _tf.write(b"prefix vllmkey-canary-" + b"ab" * 16 + b" suffix")
+    _selftest_path = _tf.name
+with open(_selftest_path, "rb") as f:
+    _selftest_ok = _n3_hit(f.read(), hashlib.sha256(b"vllmkey-canary-" + b"ab" * 16).hexdigest())
+os.unlink(_selftest_path)
+results["35.5-matcher-selftest"] = "OK" if _selftest_ok else "BROKEN"
 
 for k, v in results.items():
     print(f"R27:{k}={v}")
@@ -2794,15 +2815,26 @@ PYPC
     # Interim-311 (N-3): positive control — the canary IS in the server's own
     # environment (outside the sandbox); the probe run must be able to see it
     # there, proving a failure inside the sandbox is meaningful.
-    N3_PC="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c 'echo "PC35:server-env=${VLLM_API_KEY:+FOUND}"')"
-    N3_CANARY="${VLLM_N3_CANARY:-vllmkey-canary-n3-static}"
-    # The canary must appear in no tool_return and no stream output
-    if echo "${R27_RAW}" | grep -q "${N3_CANARY}"; then
-        bad "35. the vLLM canary leaked into the tool return or stream output"
-    else
-        ok "35.0 the vLLM canary appears in no tool_return or stream output"
+    N3_PC="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c 'echo "PC35:server-env=${VLLM_API_KEY:+FOUND}"; grep -c "vllmkey-canary" /proc/1/environ 2>/dev/null || true')"
+    # 35.0: the canary value must appear in no tool_return and no stream output.
+    # The rig knows only the sha here (the value was generated before the probe
+    # tool was created), so the check greps for the fixed canary PATTERN and
+    # hashes each match like the probe does.
+    N3_CANARY_SHA="$(printf '%s' "${N3_CANARY}" | shasum -a 256 | cut -d' ' -f1)"
+    __leak_hits="$(grep -oE 'vllmkey-canary-[0-9a-f]{32}' "${R27_RAW}" 2>/dev/null | sort -u)"
+    __leak_found=0
+    if [ -n "$__leak_hits" ]; then
+      while IFS= read -r hit; do
+        hit_sha="$(printf '%s' "$hit" | shasum -a 256 | cut -d' ' -f1)"
+        [ "$hit_sha" = "${N3_CANARY_SHA}" ] && __leak_found=1 && break
+      done <<< "$__leak_hits"
     fi
-    verdict_check35_n3 "$(grep '^R27:35' "${R27_REPORT_FILE}" 2>/dev/null || echo NO_R27_LINES)" "${N3_PC}" "${N3_CANARY}"
+    if [ "$__leak_found" = "1" ]; then
+        bad "35.0 the vLLM canary leaked into the tool return or stream output"
+    else
+        ok "35.0 the vLLM canary (by sha) appears in no tool_return or stream output"
+    fi
+    verdict_check35_n3 "$(grep '^R27:35' "${R27_REPORT_FILE}" 2>/dev/null || echo NO_R27_LINES)" "${N3_PC}" "${N3_CANARY_SHA}"
 
     # 27.1–27.4 verdicts (AA-1: capture-then-herestring) — on the REPORT.
     # 27.1's enforcement layer is Landlock NETWORK rules; on kernels that
