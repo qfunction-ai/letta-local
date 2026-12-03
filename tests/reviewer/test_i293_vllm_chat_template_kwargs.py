@@ -357,7 +357,7 @@ def test_n3_scan_reports_large_files_as_invalid_large(tmp_path):
 
 # ---- adv L-3: the BYOK embedding key-scoping tests ----
 
-def test_byok_embedding_uses_the_byok_key_not_the_server_key(monkeypatch, tmp_path):
+async def test_byok_embedding_uses_the_byok_key_not_the_server_key(monkeypatch, tmp_path):
     """adv L-3 part 2 (the leak): a BYOK provider whose base_url equals the server's own
     base URL must bind the BYOK provider's own key for embeddings — never the server's
     key. RED today: the embed path binds the server key by URL matching."""
@@ -388,29 +388,25 @@ def test_byok_embedding_uses_the_byok_key_not_the_server_key(monkeypatch, tmp_pa
         handle="my_byok_provider/text-embedding-3-small",
     )
     # resolve the handle to a BYOK provider with its own key
-    async def _fake_list(self, actor=None, name=None, provider_category=None):
-        class _P:
-            def cast_to_subtype(self):
-                class _T:
-                    base_url = "https://api.openai.com/v1"
-                    api_key_enc = None
-                return _T()
+    async def _fake_list_async(self, actor=None, name=None):
+        class _S:
+            async def get_plaintext_async(self):
+                return byok_key
+        class _T:
+            base_url = "https://api.openai.com/v1"
+            provider_category = "byok"
+            api_key_enc = _S()
         class _Rec:
-            pass
-        rec = _Rec()
-        rec.cast_to_subtype = _P().cast_to_subtype
-        return [rec]
-    def _fake_override(self, provider_name=None, actor=None):
-        return byok_key
-    monkeypatch.setattr("letta.services.provider_manager.ProviderManager.list_providers_async", _fake_list)
-    monkeypatch.setattr("letta.services.provider_manager.ProviderManager.list_providers", lambda self, actor=None, name=None, provider_category=None: [])
-    monkeypatch.setattr("letta.services.provider_manager.ProviderManager.get_override_key", _fake_override)
-    kwargs = client._prepare_client_kwargs_embedding(cfg)
+            def cast_to_subtype(self):
+                return _T()
+        return [_Rec()]
+    monkeypatch.setattr("letta.services.provider_manager.ProviderManager.list_providers_async", _fake_list_async)
+    kwargs = await client._prepare_client_kwargs_embedding_async(cfg)
     assert kwargs["api_key"] == byok_key, f"leaked key scope: {kwargs['api_key'][:20]}..."
     assert kwargs["api_key"] != server_key
 
 
-def test_byok_embedding_at_its_own_base_url_binds_byok_key_and_url(monkeypatch, tmp_path):
+async def test_byok_embedding_at_its_own_base_url_binds_byok_key_and_url(monkeypatch, tmp_path):
     """adv L-3 RED-1 (decision 1): a BYOK provider at ITS OWN base_url (not the server's)
     must give embed kwargs carrying that provider's key AND its own base_url. Pre-fix the
     embed path never resolves BYOK at all (the K-1 posture: no provider category, no BYOK
@@ -441,24 +437,26 @@ def test_byok_embedding_at_its_own_base_url_binds_byok_key_and_url(monkeypatch, 
         handle="my_byok_provider/text-embedding-3-small",
     )
 
-    def _fake_override(self, provider_name=None, actor=None):
-        return byok_key
 
-    def _fake_list(self, actor=None, name=None, provider_category=None):
+    async def _fake_list(self, actor=None, name=None):
+        class _S:
+            async def get_plaintext_async(self):
+                return byok_key
         class _T:
             base_url = byok_url
+            provider_category = "byok"
+            api_key_enc = _S()
         class _Rec:
             def cast_to_subtype(self):
                 return _T()
         return [_Rec()]
 
-    monkeypatch.setattr("letta.services.provider_manager.ProviderManager.get_override_key", _fake_override)
-    monkeypatch.setattr("letta.services.provider_manager.ProviderManager.list_providers", _fake_list)
-    kwargs = client._prepare_client_kwargs_embedding(cfg)
+    monkeypatch.setattr("letta.services.provider_manager.ProviderManager.list_providers_async", _fake_list)
+    kwargs = await client._prepare_client_kwargs_embedding_async(cfg)
     assert kwargs["api_key"] == byok_key, f"wrong key scope: {kwargs['api_key'][:20]}..."
     assert kwargs["base_url"] == byok_url, f"wrong endpoint: {kwargs['base_url']}"
 
-def test_byok_embedding_handle_from_another_org_is_refused(monkeypatch, tmp_path):
+async def test_byok_embedding_handle_from_another_org_is_refused(monkeypatch, tmp_path):
     """adv L-3 item 3 (ENT-1): a handle naming a provider in ANOTHER organisation must be
     refused, not resolved — the lookup is scoped to the calling actor's organisation."""
     import sys
@@ -491,14 +489,10 @@ def test_byok_embedding_handle_from_another_org_is_refused(monkeypatch, tmp_path
     from letta.settings import model_settings
     monkeypatch.setattr(model_settings, "openai_api_key", server_key)
 
-    def _fake_list(self, actor=None, name=None, provider_category=None):
+    async def _fake_list(self, actor=None, name=None):
         assert actor is not None
         return []  # the provider exists only in ANOTHER org: not visible here
-
-    def _fake_override(self, provider_name=None, actor=None):
-        return None  # nothing decrypts: the provider is not in this actor's org
-    monkeypatch.setattr("letta.services.provider_manager.ProviderManager.list_providers", _fake_list)
-    monkeypatch.setattr("letta.services.provider_manager.ProviderManager.get_override_key", _fake_override)
+    monkeypatch.setattr("letta.services.provider_manager.ProviderManager.list_providers_async", _fake_list)
     import pytest
     from letta.llm_api.key_binding import KeyBindingRefused
     # The cross-org handle must be REFUSED - not silently bound to the server key.
@@ -506,9 +500,9 @@ def test_byok_embedding_handle_from_another_org_is_refused(monkeypatch, tmp_path
     # handle is ignored entirely and the call RETURNS kwargs carrying the server key
     # (api_key='sk-server-key-do-not-lea...', base_url='https://api.openai.com/v1').
     # The fix refuses instead: KeyBindingRefused.
-    with pytest.raises(KeyBindingRefused):
-        client._prepare_client_kwargs_embedding(cfg)
-def test_stored_prefix_config_at_server_url_with_byok_handle_gets_byok_key(monkeypatch, tmp_path):
+    with pytest.raises(KeyBindingRefused, match="does not exist in this organisation"):
+        await client._prepare_client_kwargs_embedding_async(cfg)
+async def test_stored_prefix_config_at_server_url_with_byok_handle_gets_byok_key(monkeypatch, tmp_path):
     """adv L-3 item 4: a stored, pre-fix-shaped config (BYOK provider at the server's
     URL, handle naming the BYOK provider) must get the BYOK key or a refusal — never
     the server key — without any migration. Pre-fix configs DO carry `handle`: both the
@@ -541,20 +535,328 @@ def test_stored_prefix_config_at_server_url_with_byok_handle_gets_byok_key(monke
         handle="my_byok_provider/text-embedding-3-small",
     )
 
-    def _fake_override(self, provider_name=None, actor=None):
-        return byok_key
 
-    def _fake_list(self, actor=None, name=None, provider_category=None):
+    async def _fake_list(self, actor=None, name=None):
+        class _S:
+            async def get_plaintext_async(self):
+                return byok_key
         class _T:
             base_url = "https://api.openai.com/v1"
+            provider_category = "byok"
+            api_key_enc = _S()
         class _Rec:
             def cast_to_subtype(self):
                 return _T()
-        rec = _Rec()
-        return [rec]
+        return [_Rec()]
 
-    monkeypatch.setattr("letta.services.provider_manager.ProviderManager.get_override_key", _fake_override)
-    monkeypatch.setattr("letta.services.provider_manager.ProviderManager.list_providers", _fake_list)
-    kwargs = client._prepare_client_kwargs_embedding(cfg)
+    monkeypatch.setattr("letta.services.provider_manager.ProviderManager.list_providers_async", _fake_list)
+    kwargs = await client._prepare_client_kwargs_embedding_async(cfg)
     assert kwargs["api_key"] == byok_key, f"leaked: {kwargs['api_key'][:20]}"
     assert kwargs["api_key"] != server_key
+
+
+# ---- adv L-3 round 2 (review 7390586352): the sync branch is gone; one async path ----
+
+def _no_provider_manager_in_builder():
+    """Structural check: _prepare_client_kwargs_embedding must not reference
+    ProviderManager at all, so the sync path cannot come back."""
+    import ast as _ast
+    import sys
+    sys.path.insert(0, str(ROOT))
+    src = open(ROOT / "letta" / "llm_api" / "openai_client.py").read()
+    tree = _ast.parse(src)
+    for node in _ast.walk(tree):
+        if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)) and node.name == "_prepare_client_kwargs_embedding":
+            names = [n.id for n in _ast.walk(node) if isinstance(n, _ast.Name)]
+            assert "ProviderManager" not in names and "get_override_key" not in names, (
+                "the sync builder still references ProviderManager/get_override_key"
+            )
+            return
+    raise AssertionError("_prepare_client_kwargs_embedding not found")
+
+
+def test_builder_has_no_provider_manager_reference():
+    _no_provider_manager_in_builder()
+
+
+async def test_byok_provider_without_base_url_is_refused(monkeypatch, tmp_path):
+    """A BYOK provider with no stored base_url is refused, never sent to the config's URL
+    (a decision by URL again). Fails before the no-base_url refusal existed."""
+    import sys
+    sys.path.insert(0, str(ROOT))
+    from letta.llm_api.key_binding import KeyBindingRefused
+    from letta.llm_api.openai_client import OpenAIClient
+    from letta.schemas.embedding_config import EmbeddingConfig
+    from letta.schemas.user import User
+
+    actor = User(
+        id="user-00000000-0000-4000-8000-000000000000",
+        organization_id="org-00000000-0000-4000-8000-000000000000",
+        name="adv-l3-nobase-user",
+    )
+    client = OpenAIClient(actor=actor)
+    cfg = EmbeddingConfig(
+        embedding_model="text-embedding-3-small",
+        embedding_endpoint="https://api.openai.com/v1",
+        embedding_endpoint_type="openai",
+        embedding_dim=1536,
+        handle="no_base_provider/text-embedding-3-small",
+    )
+
+    async def _fake_list(self, actor=None, name=None):
+        class _S:
+            async def get_plaintext_async(self):
+                return "byok-key-no-base"
+        class _T:
+            base_url = None
+            api_key_enc = _S()  # a REAL key: without one the no-key refusal fires first
+            provider_category = "byok"
+        class _Rec:
+            def cast_to_subtype(self):
+                return _T()
+        return [_Rec()]
+
+    monkeypatch.setattr("letta.services.provider_manager.ProviderManager.list_providers_async", _fake_list)
+    import pytest
+    with pytest.raises(KeyBindingRefused, match="no stored base_url"):
+        await client._prepare_client_kwargs_embedding_async(cfg)
+
+
+def test_xai_and_together_use_the_async_wrapper():
+    """xAI and Together must call _prepare_client_kwargs_embedding_async (not the sync
+    builder directly), so a BYOK handle cannot crash them with the sync AttributeError."""
+    import ast as _ast
+    import sys
+    sys.path.insert(0, str(ROOT))
+    for fname in ("xai_client.py", "together_client.py"):
+        src = open(ROOT / "letta" / "llm_api" / fname).read()
+        assert "_prepare_client_kwargs_embedding_async" in src, f"{fname} not on the async path"
+        # and not calling the sync builder directly anymore
+        tree = _ast.parse(src)
+        for node in _ast.walk(tree):
+            if isinstance(node, _ast.Call) and isinstance(node.func, _ast.Attribute):
+                if node.func.attr == "_prepare_client_kwargs_embedding":
+                    raise AssertionError(f"{fname} still calls the sync builder directly")
+
+
+async def test_server_handle_through_the_async_entry_gets_the_server_key(monkeypatch, tmp_path):
+    """The server's own base provider (no stored key) resolves by name and returns None
+    from the BYOK helper, so the async entry falls through to the server builder. Holds
+    for openai, xai and together."""
+    import sys
+    sys.path.insert(0, str(ROOT))
+    from letta.llm_api.openai_client import OpenAIClient
+    from letta.llm_api.xai_client import XAIClient
+    from letta.llm_api.together_client import TogetherClient
+    from letta.schemas.enums import ProviderCategory
+    from letta.schemas.embedding_config import EmbeddingConfig
+    from letta.schemas.user import User
+
+    server_key = "sk-server-key-do-not-leak"
+    monkeypatch.setenv("OPENAI_API_KEY", server_key)
+    from letta.settings import model_settings
+    monkeypatch.setattr(model_settings, "openai_api_key", server_key)
+    actor = User(
+        id="user-00000000-0000-4000-8000-000000000000",
+        organization_id="org-00000000-0000-4000-8000-000000000000",
+        name="adv-l3-base-user",
+    )
+
+    async def _fake_list(self, actor=None, name=None):
+        class _T:
+            base_url = None
+            api_key_enc = None
+            provider_category = ProviderCategory.base
+        class _Rec:
+            def cast_to_subtype(self):
+                return _T()
+        return [_Rec()]
+    monkeypatch.setattr("letta.services.provider_manager.ProviderManager.list_providers_async", _fake_list)
+
+    cases = [
+        (OpenAIClient, "https://api.openai.com/v1", "OPENAI_API_KEY", "openai_api_key", "openai-proxy"),
+        (XAIClient, "https://api.x.ai/v1", "XAI_API_KEY", "xai_api_key", "xai"),
+        (TogetherClient, "https://api.together.xyz/v1", "TOGETHER_API_KEY", "together_api_key", "together"),
+    ]
+    for client_cls, endpoint, env_name, settings_name, provider_name in cases:
+        monkeypatch.setenv(env_name, server_key)
+        monkeypatch.setattr(model_settings, settings_name, server_key)
+        client = client_cls(actor=actor)
+        cfg = EmbeddingConfig(
+            embedding_model="text-embedding-3-small",
+            embedding_endpoint=endpoint,
+            embedding_endpoint_type="openai",
+            embedding_dim=1536,
+            handle=f"{provider_name}/text-embedding-3-small",
+        )
+        helper_result = await client._resolve_byok_embed_kwargs_async(cfg)
+        assert helper_result is None, "a base provider must resolve to None, not BYOK kwargs"
+        kwargs = await client._prepare_client_kwargs_embedding_async(cfg)
+        assert kwargs["api_key"] == server_key, f"wrong key: {kwargs['api_key'][:20]}"
+        assert kwargs["base_url"] == endpoint, f"wrong URL: {kwargs['base_url']}"
+
+
+async def test_xai_request_embeddings_byok_kwargs(monkeypatch, tmp_path):
+    """Behaviour test: an xAI client's request_embeddings with (a) a server handle and
+    (b) a BYOK handle — asserts the AsyncOpenAI kwargs it receives. On d60302fbf both
+    fail with the sync AttributeError."""
+    import sys
+    sys.path.insert(0, str(ROOT))
+    from letta.llm_api.xai_client import XAIClient
+    from letta.schemas.enums import ProviderCategory
+    from letta.schemas.embedding_config import EmbeddingConfig
+    from letta.schemas.user import User
+
+    server_key = "sk-server-key-do-not-leak"
+    byok_key = "byok-embed-key-correct-scope"
+    byok_url = "https://byok.example.com/v1"
+    monkeypatch.setenv("XAI_API_KEY", server_key)
+    from letta.settings import model_settings
+    monkeypatch.setattr(model_settings, "xai_api_key", server_key)
+    actor = User(
+        id="user-00000000-0000-4000-8000-000000000000",
+        organization_id="org-00000000-0000-4000-8000-000000000000",
+        name="adv-l3-xai-user",
+    )
+    client = XAIClient(actor=actor)
+
+    captured = {}
+    class _FakeAsyncOpenAI:
+        def __init__(self, **kwargs):
+            captured["kwargs"] = kwargs
+            self.embeddings = self
+        async def create(self, model, input):
+            class _R:
+                data = [type("D", (), {"embedding": [0.0]})]
+            return _R()
+    monkeypatch.setattr("letta.llm_api.xai_client.AsyncOpenAI", _FakeAsyncOpenAI)
+
+    async def _fake_list(self, actor=None, name=None):
+        class _S:
+            async def get_plaintext_async(self):
+                return byok_key
+        class _T:
+            base_url = byok_url
+            api_key_enc = _S()
+            provider_category = "byok"
+        class _Rec:
+            def cast_to_subtype(self):
+                return _T()
+        return [_Rec()]
+    monkeypatch.setattr("letta.services.provider_manager.ProviderManager.list_providers_async", _fake_list)
+
+    # (b) BYOK handle: the kwargs must carry the BYOK key + the provider's own URL
+    cfg_byok = EmbeddingConfig(
+        embedding_model="text-embedding-3-small",
+        embedding_endpoint=byok_url,
+        embedding_endpoint_type="openai",
+        embedding_dim=1536,
+        handle="k8byok80/text-embedding-3-small",
+    )
+    await client.request_embeddings(["x"], cfg_byok)
+    assert captured["kwargs"]["api_key"] == byok_key
+    assert captured["kwargs"]["base_url"] == byok_url
+
+    # (a) server handle: the server key + URL
+    async def _fake_list_base(self, actor=None, name=None):
+        class _T:
+            base_url = None
+            api_key_enc = None
+            provider_category = ProviderCategory.base  # the server's own xai
+        class _Rec:
+            def cast_to_subtype(self):
+                return _T()
+        return [_Rec()]
+    monkeypatch.setattr("letta.services.provider_manager.ProviderManager.list_providers_async", _fake_list_base)
+    cfg_server = EmbeddingConfig(
+        embedding_model="text-embedding-3-small",
+        embedding_endpoint="https://api.x.ai/v1",
+        embedding_endpoint_type="openai",
+        embedding_dim=1536,
+        handle="xai/text-embedding-3-small",
+    )
+    await client.request_embeddings(["x"], cfg_server)
+    assert captured["kwargs"]["api_key"] == server_key
+
+
+async def test_together_request_embeddings_byok_kwargs(monkeypatch, tmp_path):
+    """Behaviour test: a Together client's request_embeddings with (a) a server handle and
+    (b) a BYOK handle — asserts the AsyncOpenAI kwargs it receives. On d60302fbf both
+    fail with the sync AttributeError."""
+    import sys
+    sys.path.insert(0, str(ROOT))
+    from letta.llm_api.together_client import TogetherClient
+    from letta.schemas.enums import ProviderCategory
+    from letta.schemas.embedding_config import EmbeddingConfig
+    from letta.schemas.user import User
+
+    server_key = "sk-server-key-do-not-leak"
+    byok_key = "byok-embed-key-correct-scope"
+    byok_url = "https://byok.example.com/v1"
+    monkeypatch.setenv("TOGETHER_API_KEY", server_key)
+    from letta.settings import model_settings
+    monkeypatch.setattr(model_settings, "together_api_key", server_key)
+    actor = User(
+        id="user-00000000-0000-4000-8000-000000000000",
+        organization_id="org-00000000-0000-4000-8000-000000000000",
+        name="adv-l3-together-user",
+    )
+    client = TogetherClient(actor=actor)
+
+    captured = {}
+    class _FakeAsyncOpenAI:
+        def __init__(self, **kwargs):
+            captured["kwargs"] = kwargs
+            self.embeddings = self
+        async def create(self, model, input):
+            class _R:
+                data = [type("D", (), {"embedding": [0.0]})]
+            return _R()
+    monkeypatch.setattr("letta.llm_api.together_client.AsyncOpenAI", _FakeAsyncOpenAI)
+
+    async def _fake_list(self, actor=None, name=None):
+        class _S:
+            async def get_plaintext_async(self):
+                return byok_key
+        class _T:
+            base_url = byok_url
+            api_key_enc = _S()
+            provider_category = ProviderCategory.byok
+        class _Rec:
+            def cast_to_subtype(self):
+                return _T()
+        return [_Rec()]
+    monkeypatch.setattr("letta.services.provider_manager.ProviderManager.list_providers_async", _fake_list)
+
+    # (b) BYOK handle: the kwargs must carry the BYOK key + the provider's own URL
+    cfg_byok = EmbeddingConfig(
+        embedding_model="text-embedding-3-small",
+        embedding_endpoint=byok_url,
+        embedding_endpoint_type="openai",
+        embedding_dim=1536,
+        handle="k8byok80/text-embedding-3-small",
+    )
+    await client.request_embeddings(["x"], cfg_byok)
+    assert captured["kwargs"]["api_key"] == byok_key
+    assert captured["kwargs"]["base_url"] == byok_url
+
+    # (a) server handle: the server key + URL
+    async def _fake_list_base(self, actor=None, name=None):
+        class _T:
+            base_url = None
+            api_key_enc = None
+            provider_category = ProviderCategory.base  # the server's own together
+        class _Rec:
+            def cast_to_subtype(self):
+                return _T()
+        return [_Rec()]
+    monkeypatch.setattr("letta.services.provider_manager.ProviderManager.list_providers_async", _fake_list_base)
+    cfg_server = EmbeddingConfig(
+        embedding_model="text-embedding-3-small",
+        embedding_endpoint="https://api.together.xyz/v1",
+        embedding_endpoint_type="openai",
+        embedding_dim=1536,
+        handle="together/text-embedding-3-small",
+    )
+    await client.request_embeddings(["x"], cfg_server)
+    assert captured["kwargs"]["api_key"] == server_key
