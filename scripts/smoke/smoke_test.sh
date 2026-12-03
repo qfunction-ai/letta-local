@@ -2736,9 +2736,13 @@ PY27REQ
   # actually happened. A left-in placeholder means the probe is blind — check 35 INVALID.
   if [ -n "${R27_TOOL_ID}" ]; then
     R27_BACK="$(curl -s "${BASE}/v1/tools/${R27_TOOL_ID}" -H "Authorization: Bearer ${SMOKE_PASSWORD}")"
-    if ! echo "${R27_BACK}" | grep -q "N3_CANARY_SHA"; then
-      bad "35. N-3 probe is BLIND: the stored tool source does NOT contain N3_CANARY_SHA (the sha substitution did not run or substituted an empty/wrong value)"
-      mark_invalid "35 N-3 probe blind (N3_CANARY_SHA missing from the stored source)"
+    # The positive check must match the sha VALUE (fixed-string, with a length guard
+    # against an empty sha — grep -F "" matches every line), not the variable NAME.
+    if [ "${#N3_CANARY_SHA}" -eq 64 ] && printf '%s' "${R27_BACK}" | grep -qF "${N3_CANARY_SHA}"; then
+      : # the sha is genuinely present: the substitution ran
+    else
+      bad "35. N-3 probe is BLIND: the stored tool source does not contain the 64-hex N3_CANARY_SHA value (substitution missing, empty, or wrong)"
+      mark_invalid "35 N-3 probe blind (sha value missing from the stored source)"
     fi
     if echo "${R27_BACK}" | grep -q "N3-SHA-PLACEHOLDER"; then
       bad "35. N-3 probe is BLIND: the stored tool source still contains N3-SHA-PLACEHOLDER"
