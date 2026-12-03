@@ -38,6 +38,7 @@ import sys
 from pathlib import Path
 
 REVISION_RE = re.compile(r"^[0-9a-f]{40}$")
+PLACEHOLDER_RE = re.compile(r"^<PLACEHOLDER-[A-Z0-9-]+>$")
 CHUNK = 8 * 1024 * 1024
 
 SOURCE_KINDS = ("publisher", "redhat-validated", "self-quantized")
@@ -63,8 +64,8 @@ def validate_lock(data: dict, repo_root: Path | None = None, allow_placeholders:
     root = repo_root or Path(__file__).resolve().parents[2]
     for i, m in enumerate(data.get("models", [])):
         name = m.get("name") or f"models[{i}]"
-        if not allow_placeholders and m.get("revision") and not REVISION_RE.match(m["revision"]):
-            errors.append(f"{name}: revision must be a 40-char commit hash, got {m['revision']!r}")
+        if m.get("revision") and not (REVISION_RE.match(m["revision"]) or (allow_placeholders and PLACEHOLDER_RE.match(m["revision"]))):
+            errors.append(f"{name}: ERR_BAD_REVISION: revision must be a 40-char commit hash, got {m['revision']!r}")
         kind = m.get("source_kind")
         if kind not in SOURCE_KINDS:
             errors.append(f"{name}: ERR_SOURCE_KIND: source_kind must be one of {SOURCE_KINDS}, got {kind!r}")
@@ -75,14 +76,26 @@ def validate_lock(data: dict, repo_root: Path | None = None, allow_placeholders:
             if not isinstance(base, dict) or not base.get("repo"):
                 errors.append(f"{name}: ERR_BASE_REQUIRED: base is required for {kind} (repo, revision, trainer)")
                 base = None
+            if kind == "redhat-validated":
+                if not m.get("repo"):
+                    errors.append(f"{name}: ERR_PUBLISHER_REPO: redhat-validated entries require repo (the RedHatAI copy)")
+                if not m.get("revision"):
+                    errors.append(f"{name}: ERR_PUBLISHER_REVISION: redhat-validated entries require revision (the RedHatAI copy's own pin)")
             if isinstance(base, dict):
                 revision = base.get("revision") or ""
-                if not allow_placeholders and not REVISION_RE.match(revision):
+                if not (REVISION_RE.match(revision) or (allow_placeholders and PLACEHOLDER_RE.match(revision))):
                     errors.append(f"{name}: ERR_BAD_REVISION: base.revision must be a 40-char commit hash, got {revision!r} (a branch or tag is not a pin)")
                 if not base.get("trainer"):
                     errors.append(f"{name}: ERR_BASE_TRAINER: base.trainer is required for {kind} (the trainer rule applies to the base model)")
-        elif kind == "publisher" and "base" in m:
-            errors.append(f"{name}: ERR_PUBLISHER_BASE: publisher entries omit base (trainer stays at the top level)")
+        elif kind == "publisher":
+            if "base" in m:
+                errors.append(f"{name}: ERR_PUBLISHER_BASE: publisher entries omit base (trainer stays at the top level)")
+            if not m.get("repo"):
+                errors.append(f"{name}: ERR_PUBLISHER_REPO: publisher entries require repo (the publisher's own Hugging Face organization)")
+            if not m.get("revision"):
+                errors.append(f"{name}: ERR_PUBLISHER_REVISION: publisher entries require revision")
+            if not m.get("trainer"):
+                errors.append(f"{name}: ERR_PUBLISHER_TRAINER: publisher entries require trainer")
         recipe = m.get("recipe")
         if kind == "self-quantized":
             if not isinstance(recipe, dict) or not recipe.get("path"):
@@ -90,11 +103,15 @@ def validate_lock(data: dict, repo_root: Path | None = None, allow_placeholders:
             elif isinstance(recipe, dict):
                 path = recipe.get("path")
                 sha = recipe.get("sha256") or ""
-                real = None
-                try:
-                    real = _sha256_of_text((root / path).read_text())
-                except OSError as e:
-                    errors.append(f"{name}: ERR_RECIPE_PATH: recipe.path is not readable in this repo: {path} ({e})")
+                resolved = (root / path).resolve()
+                if not resolved.is_relative_to(root.resolve()):
+                    errors.append(f"{name}: ERR_RECIPE_PATH: recipe.path must stay inside the repo root, got {path!r}")
+                    real = None
+                else:
+                    try:
+                        real = sha256_of(resolved)
+                    except OSError as e:
+                        errors.append(f"{name}: ERR_RECIPE_PATH: recipe.path is not readable in this repo: {path} ({e})")
                 if real is not None and sha != real:
                     errors.append(f"{name}: ERR_RECIPE_SHA: recipe.sha256 does not match the recipe file {path} (lock={sha[:12]}… actual={real[:12]}…)")
                 if not recipe.get("tool") or not recipe.get("tool_version"):
@@ -133,6 +150,12 @@ def files_on_disk(root: Path) -> dict[str, Path]:
 
 
 def download(model: dict, dest: Path) -> None:
+    if model.get("source_kind") == "self-quantized":
+        raise SystemExit(
+            f"FAIL {model.get('name')}: source_kind 'self-quantized' has no download source — "
+            "the copy is produced locally from the pinned base with the recorded recipe; "
+            "verify it only with --no-download"
+        )
     try:
         from huggingface_hub import snapshot_download
     except ImportError:
@@ -144,20 +167,24 @@ def download(model: dict, dest: Path) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=["record", "verify"])
+    ap.add_argument("mode", choices=["record", "verify", "validate"])
     ap.add_argument("--lock", default="models.lock.json", type=Path)
-    ap.add_argument("--weights-dir", required=True, type=Path)
+    ap.add_argument("--weights-dir", required=False, default=Path("unused"), type=Path)
     ap.add_argument("--model", help="only this model name")
     ap.add_argument("--no-download", action="store_true", help="verify files already on disk")
     ap.add_argument("--allow-placeholders", action="store_true", help="validate placeholder revisions/hashes (models.lock.example.json only)")
     args = ap.parse_args()
-
+    if args.allow_placeholders and args.mode != "validate":
+        raise SystemExit("FAIL: --allow-placeholders is only valid with mode 'validate' (record and verify must see real pins)")
     lock = json.loads(args.lock.read_text())
     errors = validate_lock(lock, allow_placeholders=args.allow_placeholders)
     if errors:
         for e in errors:
             print(f"FAIL schema: {e}")
         raise SystemExit("FAIL: provenance lock failed validation (see the schema rules); nothing recorded, nothing verified")
+    if args.mode == "validate":
+        print(f"OK: lock file schema valid ({len(lock['models'])} models)")
+        return 0
     models = [m for m in lock["models"] if not args.model or m["name"] == args.model]
     if not models:
         raise SystemExit("FAIL: no matching model in lock file")
