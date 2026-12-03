@@ -115,7 +115,7 @@ check_commit() {
       echo "ruff: F821 (undefined names) in letta/ of ${_new:0:9} (rc=${_f821_rc}) — the tree must stay at zero (P0-7)" >&2
       exit 1
     fi
-    echo "ruff: letta/ F821-clean (tree-wide, ${_new:0:9})"
+    echo "ruff: letta/ F821-clean (tree-wide) at ${_new:0:9}"
   fi
 
   echo "pre-push pytest on ${_new:0:9}:"
@@ -154,7 +154,7 @@ check_commit() {
       echo "pytest: NEW failure(s) in ${_new:0:9} vs the baseline ${_base:0:9} - fix before push" >&2
       exit 1
     fi
-    echo "pytest: $(printf '%s\n' "${_now}" | wc -l | tr -d ' ') failure(s), all present at the baseline ${_base:0:9} - listed, not fixed"
+    echo "pytest: $(printf '%s\n' "${_now}" | wc -l | tr -d ' ') failure(s), all present at the remote tip ${_base:0:9} - listed, not fixed"
     printf '%s\n' "${_now}"
   fi
   rm -f "${_pt_out}"
@@ -188,7 +188,7 @@ check_commit() {
     done <<< "$(grep -oE '(^[[:space:]]*|[;&|{(][[:space:]]*|\$\([[:space:]]*|\b(then|do|else|elif|if|while|until|!)[[:space:]]+)(verdict_[a-z0-9_]+|_[a-z][a-z0-9_]*)([[:space:]]+[^=[:space:]]|[[:space:]]*$)' <<< "${_rig_code}" \
         | grep -oE '(verdict_[a-z0-9_]+|_[a-z][a-z0-9_]*)([[:space:]]+[^=[:space:]]|[[:space:]]*$)' | grep -oE '^(verdict_[a-z0-9_]+|_[a-z][a-z0-9_]*)' | sort -u)"
     if [ -n "$missing" ]; then
-      echo "UNDEFINED RIG FUNCTIONS in ${_new:0:9}:${missing}" >&2
+      echo "UNDEFINED RIG FUNCTIONS:${missing} (in ${_new:0:9})" >&2
       exit 1
     fi
   fi
@@ -205,7 +205,7 @@ check_commit() {
     fi
     echo "shellcheck: baseline warnings only (2) — listed, not fixed"
   fi
-  echo "pre-push: ${_new:0:9} clean (ruff + pytest + rig-function check)"
+  echo "pre-push: ruff + pytest + rig-function check clean (${_new:0:9})"
 }
 
 # git feeds one line per ref: "<local-ref> <local-sha> <remote-ref> <remote-sha>".
