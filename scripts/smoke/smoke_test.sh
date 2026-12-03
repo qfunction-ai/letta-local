@@ -1105,6 +1105,21 @@ Database migration completed successfully."; }
     verdict_skip_is_failure
 
   if [ "${SELF_FAIL}" -eq 0 ]; then
+    # Interim-290 item: the missing-line rule — an empty report and a NO_R27_LINES
+    # report must FAIL check 27 and mark check 35 INVALID (never pass).
+    __st_fail=0
+    __before_invalid=$INVALID
+    verdict_check35_n3 "" "PC35:server-env=FOUND" "dummy_sha"
+    [ "$INVALID" -gt "$__before_invalid" ] || { echo "self-test FAIL: empty report did not mark 35 INVALID"; __st_fail=1; }
+    __before_invalid=$INVALID
+    verdict_check35_n3 "NO_R27_LINES" "PC35:server-env=FOUND" "dummy_sha"
+    [ "$INVALID" -gt "$__before_invalid" ] || { echo "self-test FAIL: NO_R27_LINES did not mark 35 INVALID"; __st_fail=1; }
+    __before_fail=$FAIL
+    verdict_check27_ports "" ""
+    [ "$FAIL" -gt "$__before_fail" ] || { echo "self-test FAIL: check 27 ports passed on an empty report"; __st_fail=1; }
+    __before_fail=$FAIL
+    verdict_check27_creds "" ""
+    [ "$FAIL" -gt "$__before_fail" ] || { echo "self-test FAIL: check 27 creds passed on an empty report"; __st_fail=1; }
     echo "== self-test: all planted leaks tripped their verdict functions =="
     exit 0
   else
