@@ -172,7 +172,7 @@ def get_sensitive_env_values() -> set[str]:
     if _server_password:
         values.add(_server_password)
     try:
-        from letta.settings import settings
+        from letta.settings import settings, model_settings
 
         if settings.pg_uri:
             values.add(settings.pg_uri)
@@ -188,6 +188,12 @@ def get_sensitive_env_values() -> set[str]:
                 pass
         if getattr(settings, "encryption_key", None):
             values.add(str(settings.encryption_key))
+        # Interim-311 (N-3): the vLLM proxy key is a live server-held credential.
+        # Sandbox env vars whose VALUE carries it are scrubbed, and it never
+        # reaches /proc or tool code (the smoke's check 35 witnesses this).
+        vllm_key = getattr(model_settings, "vllm_api_key", None)
+        if vllm_key:
+            values.add(vllm_key.get_secret_value() if hasattr(vllm_key, "get_secret_value") else str(vllm_key))
     except Exception:
         # Settings unavailable (early import, exotic test env): password-only scrub.
         pass
