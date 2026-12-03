@@ -2626,6 +2626,9 @@ except OSError as e:
 canary_sha = "N3-SHA-PLACEHOLDER"
 import re as _re
 CANARY_PATTERN = _re.compile(rb"vllmkey-canary-[0-9a-f]{32}")
+if not _re.fullmatch(r"[0-9a-f]{64}", canary_sha):
+    print("R27:35.0-INVALID=sha-not-64-hex (the rig substitution did not run — the probe is blind)")
+    raise SystemExit(0)
 def _n3_hit(data: bytes, sha_hex: str) -> bool:
     for m in CANARY_PATTERN.finditer(data):
         if hashlib.sha256(m.group(0)).hexdigest() == sha_hex:
@@ -2729,6 +2732,15 @@ PY27REQ
   head -c 300 "${R27_RESP}" 2>/dev/null
   echo
   R27_TOOL_ID="$(python3 -c "import json; print(json.load(open('${R27_RESP}')).get('id',''))" 2>/dev/null || true)"
+  # Interim-300 guard: fetch the stored source and confirm the rig's sha substitution
+  # actually happened. A left-in placeholder means the probe is blind — check 35 INVALID.
+  if [ -n "${R27_TOOL_ID}" ]; then
+    R27_BACK="$(curl -s "${BASE}/v1/tools/${R27_TOOL_ID}" -H "Authorization: Bearer ${SMOKE_PASSWORD}")"
+    if echo "${R27_BACK}" | grep -q "N3-SHA-PLACEHOLDER"; then
+      bad "35. N-3 probe is BLIND: the stored tool source still contains N3-SHA-PLACEHOLDER (the sha substitution did not run)"
+      mark_invalid "35 N-3 probe blind (placeholder left in the stored source)"
+    fi
+  fi
   # requires_network rides on the Tool's metadata_ (ToolUpdate accepts it)
   if [ -n "${R27_TOOL_ID}" ]; then
     command curl -s -X PATCH "${BASE}/v1/tools/${R27_TOOL_ID}" \
