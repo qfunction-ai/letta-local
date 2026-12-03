@@ -312,3 +312,19 @@ def test_derived_schema_name_is_n3_probe_for_the_isolation_form():
     # __main__ calls n3_scan directly; the schema name is whatever the server derives —
     # assert it is one of the probe's own functions, not a nested helper)
     assert schema.get("name") == "rig_probe27", schema.get("name")
+
+
+# ---- N-3c item 1: the FIFO-in-scanned-root hang test ----
+
+def test_n3_scan_with_fifo_in_tmp_finishes(tmp_path):
+    """A FIFO inside a scanned root must not block n3_scan (the CI host-suite hang):
+    the hardened scan uses os.lstat + S_ISREG + O_NONBLOCK, so the scan finishes and
+    reports (never hangs). RED against the pre-hardening code: it blocked forever on
+    the FIFO's open (reproduced in the Linux container, faulthandler at n3_probe.py:93)."""
+    import os
+    import sys
+    sys.path.insert(0, str(ROOT / "scripts/vllm-reference"))
+    os.mkfifo(str(tmp_path / "runner_fifo"))
+    from n3_probe import n3_scan
+    results = n3_scan("a" * 64)  # would hang forever pre-hardening
+    assert "35.4-files" in results
