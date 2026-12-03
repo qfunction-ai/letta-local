@@ -288,3 +288,22 @@ def test_recipe_sha_hashes_bytes_crlf_safe(fm, tmp_path):
     entry["recipe"]["sha256"] = sha
     errs = fm.validate_lock({"models": [entry]}, repo_root=ROOT)
     assert not any("ERR_RECIPE_SHA" in e for e in errs), errs
+
+
+def test_validate_mode_as_subprocess_on_the_example(fm):
+    """G1/G4: `fetch_models.py validate --lock models.lock.example.json
+    --allow-placeholders` exits 0, and the G4 values are in the example."""
+    import json as _json
+
+    example = ROOT / "scripts/vllm-reference/models.lock.example.json"
+    r = subprocess.run([sys.executable, str(SCRIPT), "validate", "--lock", str(example),
+                        "--allow-placeholders"], capture_output=True, text=True)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert "schema valid" in (r.stdout + r.stderr)
+
+    data = _json.loads(example.read_text())
+    gemma = next(m for m in data["models"] if "gemma" in m["name"])
+    assert gemma["base"]["repo"] == "google/gemma-4-12B-it"
+    assert gemma["recipe"]["tool_version"].startswith("<PLACEHOLDER")
+    ministral = next(m for m in data["models"] if "ministral" in m["name"])
+    assert ministral["trainer"] == "Mistral AI"
