@@ -240,3 +240,41 @@ async def test_vllm_key_never_logged_during_client_and_listing(monkeypatch, capl
         await provider.list_llm_models_async()
     hits = [r.message for r in caplog.records if VLLM_KEY in (r.message or "")]
     assert hits == [], hits
+
+
+# ---- Interim-290 item 2: the scrub-set product change (behavioural tests) ----
+
+def test_sensitive_env_values_contains_the_vllm_key():
+    """(a) with model_settings.vllm_api_key set, get_sensitive_env_values() contains it."""
+    from letta.security.server_credentials import get_sensitive_env_values
+    _set_vllm_key(VLLM_KEY)
+    assert VLLM_KEY in get_sensitive_env_values()
+
+
+def test_scrub_drops_vllm_key_vars_and_keeps_unrelated():
+    """(b) scrub_sensitive_env drops a VLLM_API_KEY var holding the test value AND a second
+    var whose value merely contains it; an unrelated variable is kept."""
+    from letta.security.server_credentials import scrub_sensitive_env
+    _set_vllm_key(VLLM_KEY)
+    env = {
+        "PATH": "/usr/bin",
+        "VLLM_API_KEY": VLLM_KEY,                                   # the key itself
+        "OTHER_SECRET_STORE": "prefix-" + VLLM_KEY + "-suffix",     # a value merely containing it
+        "UNRELATED": "no secret here",
+    }
+    scrubbed = scrub_sensitive_env(env)
+    assert "VLLM_API_KEY" not in scrubbed
+    assert "OTHER_SECRET_STORE" not in scrubbed
+    assert scrubbed.get("UNRELATED") == "no secret here"
+    assert scrubbed.get("PATH") == "/usr/bin"
+
+
+def test_validate_env_var_value_raises_for_the_vllm_key():
+    """(c) validate_env_var_value raises ValueError for a value carrying the vLLM key."""
+    import pytest
+    from letta.security.server_credentials import validate_env_var_value
+    _set_vllm_key(VLLM_KEY)
+    with pytest.raises(ValueError):
+        validate_env_var_value("VLLM_N3_PLANT", VLLM_KEY)
+    with pytest.raises(ValueError):
+        validate_env_var_value("OTHER", "x" + VLLM_KEY + "y")
