@@ -251,14 +251,18 @@ def test_download_refuses_self_quantized(fm, tmp_path):
 
 
 def test_recipe_path_outside_repo_root_rejected(fm, tmp_path):
-    """G3: a resolved recipe path must stay inside the repo root; ../ paths are an error."""
-    outside = tmp_path / "evil-recipe.md"
-    outside.write_text("recipe")
+    """G3: a resolved recipe path must stay inside the repo root. The ../ target is an
+    EXISTING, readable file, so only the confinement check can catch it."""
+    outside = tmp_path / "real-recipe.md"
+    outside.write_text("a readable recipe outside the repo")
+    import hashlib
+
+    sha = hashlib.sha256(outside.read_bytes()).hexdigest()
     entry = _entry(name="m", source_kind="self-quantized", quantization="FP8-dynamic", trainer=...,
                    base={"repo": "google/gemma-4-12B-it", "revision": "c" * 40, "trainer": "Google"},
-                   recipe={"path": "../evil-recipe.md", "sha256": "d" * 64, "tool": "t", "tool_version": "1"})
+                   recipe={"path": str(outside), "sha256": sha, "tool": "t", "tool_version": "1"})
     errs = fm.validate_lock({"models": [entry]}, repo_root=ROOT)
-    assert any("ERR_RECIPE_PATH" in e or "inside" in e for e in errs), errs
+    assert any("ERR_RECIPE_OUTSIDE_REPO" in e or "ERR_RECIPE_PATH" in e for e in errs), errs
 
 
 def test_example_validates_under_validate_allow_placeholders(fm):
@@ -268,3 +272,19 @@ def test_example_validates_under_validate_allow_placeholders(fm):
     data = json.loads((ROOT / "scripts/vllm-reference/models.lock.example.json").read_text())
     errs = fm.validate_lock(data, repo_root=ROOT, allow_placeholders=True)
     assert errs == [], errs
+
+
+def test_recipe_sha_hashes_bytes_crlf_safe(fm, tmp_path):
+    """G3: the recipe hash is over the file's BYTES — a CRLF recipe with the sha256 of
+    its exact bytes must produce no ERR_RECIPE_SHA (the old read_text().encode()
+    hashing would rewrite line endings and fail this)."""
+    import hashlib
+
+    recipe = tmp_path / "crlf-recipe.md"
+    recipe.write_bytes(b"line1\r\nline2\r\n")
+    sha = hashlib.sha256(recipe.read_bytes()).hexdigest()
+    entry, _ = _valid_self_quantized()
+    entry["recipe"]["path"] = str(recipe)
+    entry["recipe"]["sha256"] = sha
+    errs = fm.validate_lock({"models": [entry]}, repo_root=ROOT)
+    assert not any("ERR_RECIPE_SHA" in e for e in errs), errs
