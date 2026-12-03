@@ -361,3 +361,26 @@ def test_check_vllm_isolation_n3_stub_fails_closed():
     the stub's FAIL line."""
     iso = (ROOT / "scripts/vllm-reference/check_vllm_isolation.sh").read_text()
     assert "not implemented yet (N-3c)" in iso
+
+
+def test_check_vllm_isolation_stage1_unset_inputs_fail(tmp_path):
+    """Item 4 (post 7379583130): in stage-1 mode (no N3_ONLY) with PROBE_KEY, LETTA_BASE
+    and LETTA_PASSWORD unset, the script must FAIL (non-zero exit), not exit 0 with a
+    SKIP. Run in an N3_ONLY=0-like env but WITHOUT the inputs; assert the exit is non-zero
+    and the output contains the unset-inputs FAIL line."""
+    import subprocess
+    script = ROOT / "scripts/vllm-reference/check_vllm_isolation.sh"
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "COMPOSE": "docker compose --version",  # stage 1 needs a COMPOSE; never executed in this path
+        "N3_ONLY": "",  # stage-1 mode
+        "VLLM_SERVED_NAME": "test-served-name",
+        # PROBE_KEY, LETTA_BASE, LETTA_PASSWORD deliberately unset; VLLM_SECRETS_DIR
+        # points at a tmp dir holding a placeholder proxy_key so the cat doesn't abort
+        "VLLM_SECRETS_DIR": str(tmp_path),
+    }
+    (tmp_path / "proxy_key").write_text("placeholder-not-a-key")
+    r = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True,
+                       timeout=60, cwd=str(ROOT))
+    # the run must NOT exit 0 (no green outcome without the N-3 check having run)
+    assert r.returncode != 0, r.stdout

@@ -2,10 +2,9 @@
 check_vllm_isolation.sh.
 
 build_tool_source(sha, base_source="") returns base_source, then the WHOLE n3_probe.py
-text unchanged, then ONE call line. extract_base_source(rig_path) slices the rig file
-between two fixed template markers to produce base_source; that slicing is an accepted
-exception — a broken extraction yields an empty or syntactically invalid base, which
-makes the rig's check 35 report INVALID (fails closed), never a silent pass.
+text unchanged, then ONE call line. The rig passes its template (imports + results init
++ the 27.x probes + canary_sha) as base_source; check_vllm_isolation.sh calls it with no
+base_source (the standalone form).
 
 parse_agent_reply(body) returns the R27: lines from a recorded agent response body
 (JSON), or "" when there is no tool return.
@@ -26,6 +25,11 @@ def build_tool_source(sha, base_source=""):
     # strip a leading raw-string opener line if the caller passed one (the rig's template
     # slice historically includes `source = r"""`); the returned text is pure python.
     base_source = base_source.replace('source = r"""\n', "", 1)
+    # the template slice historically ends with its raw-string closer - strip it
+    # (in the built source it would open a string and swallow the appended probe text)
+    stripped = base_source.rstrip()
+    if stripped.endswith('"""'):
+        base_source = stripped[: -3] + '\n'
     entry = (
         'def rig_probe27() -> str:\n'
         '    """The N-3 in-sandbox probe entry point: run the 35.x scans and print the'
@@ -65,13 +69,3 @@ def parse_agent_reply(body):
     return "\n".join(line for line in joined.splitlines() if line.startswith("R27:"))
 
 
-def extract_base_source(rig_path):
-    """Extract the rig template's 27.x base source (imports + results init + probes +
-    canary_sha) from the rig file — from the template's unique opener line to the end of
-    the placeholder assignment line. Runs OUTSIDE the rig file, so the markers can never
-    match the caller's own code."""
-    rig = pathlib.Path(rig_path).read_text()
-    start = rig.index("import json, socket, os, glob, hashlib")
-    end_marker = 'canary_sha = "N3-SHA-PLACEHOLDER"'
-    end = rig.index(end_marker) + len(end_marker)
-    return rig[start:end]

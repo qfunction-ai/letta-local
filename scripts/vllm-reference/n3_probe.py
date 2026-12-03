@@ -38,10 +38,8 @@ def n3_scan(canary_sha: str) -> dict:
         canary_sha: sha256 of the live canary (64 hex chars).
 
     Returns:
-        The 35.1-35.5 result dict.
+        The 35.1-35.5 result dict. Raises ValueError on a non-64-hex sha.
     """
-    """Scan env, /proc/*/environ, /proc/*/cmdline and the scannable roots for the
-    canary pattern, matching by sha256. Raises ValueError on a non-64-hex sha."""
     if not re.fullmatch(r"[0-9a-f]{64}", canary_sha or ""):
         raise ValueError(f"canary_sha must be 64 hex characters, got {canary_sha!r}")
     pattern = re.compile(rb"vllmkey-(canary|proxy)-[0-9a-f]{32}")

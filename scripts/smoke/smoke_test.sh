@@ -2511,16 +2511,11 @@ else
   R27_REQ="$(mktemp)"
   R27_RESP="$(mktemp)"
   __CANARY_SHARED_DIR="$(pwd)/scripts/vllm-reference"
-  __BASE_SRC="$(mktemp)"
   # Interim-290 (N-3b round 3): the tool source is built by the SHARED splicer
-  # (n3_splice.py build_tool_source) — base_source = the rig's imports + results init
-  # + the 27.x probes + canary_sha (extracted from THIS rig file by template-unique
-  # markers); the splicer appends the whole n3_probe.py + the merge/print call line.
-  __CANARY_SHARED_DIR="$(pwd)/scripts/vllm-reference"
-  __RIG_FILE="${BASH_SOURCE[0]}"
-  __BASE_SRC="$(mktemp)"
-  python3 - "${__BASE_SRC}" "${__CANARY_SHARED_DIR}/n3_splice_extract.py" "${__RIG_FILE}"
-  python3 - "${R27_REQ}" "${N3_CANARY}" "${N3_CANARY_SHA}" "${__CANARY_SHARED_DIR}" "${__BASE_SRC}" <<'PY27REQ'
+  # (n3_splice.py build_tool_source) — base_source = the in-heredoc `source` variable
+  # (the template: imports + results init + the 27.x probes + canary_sha); the splicer
+  # appends the whole n3_probe.py + the merge/print call line.
+  python3 - "${R27_REQ}" "${N3_CANARY}" "${N3_CANARY_SHA}" "${__CANARY_SHARED_DIR}" <<'PY27REQ'
 import json, sys
 
 __canary_value = sys.argv[2] if len(sys.argv) > 2 else ""
@@ -2645,8 +2640,9 @@ canary_sha = "N3-SHA-PLACEHOLDER"
 # 35.x: SPLICED from scripts/vllm-reference/n3_probe.py at rig-run time by
 # n3_splice.build_tool_source — the appended file provides n3_scan/n3_report
 # and the merge/print call line. The template keeps only the 27.x probes.
-for k, v in results.items():
-    print(f"R27:{k}={v}")
+# the R27 report is printed ONCE by the spliced probe's entry function
+# (n3_splice.build_tool_source appends rig_probe27(), which prints after merging
+# the 35.x results into the template's results dict)
 """
 payload = {"source_code": None}
 # Interim-290 (N-3b round 3): build the tool source via the SHARED splicer
