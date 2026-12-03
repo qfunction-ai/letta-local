@@ -2752,7 +2752,9 @@ for m in d.get("messages", []):
             out.append(f"stdout: {ln}")
             # R27: lines ride stdout (print() in the probe) — collect for verdicts
             if ln.startswith("R27:"):
-                r27.extend(l2 for l2 in ln.split("\n") if l2.startswith("R27:"))
+                for l2 in ln.split("\n"):
+                    if l2.startswith("R27:") and l2 not in r27:  # dedupe (the response
+                        r27.append(l2)                            # carries stdout twice)
         se = m.get("stderr") or []
         for ln in se:
             out.append(f"stderr: {ln}")  # full — no truncation (v16 cut the crash)
