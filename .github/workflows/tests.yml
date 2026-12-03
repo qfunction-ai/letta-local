@@ -47,6 +47,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4 (C7: pinned 2026-12-01)
+        with:
+          # H-1: the lint step compares against the push's previous tip, so it needs history.
+          fetch-depth: 0
 
       - name: Install uv
         uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990  # v8.3.2
@@ -54,6 +57,41 @@ jobs:
       - name: Install dependencies
         shell: bash
         run: uv sync --locked --extra postgres --extra sqlite --extra server --extra redis --extra dev
+
+      - name: Lint the pre-push way (F821 tree-wide; no new F821/F841 in changed files)
+        # H-1 (v0.16.43): the CI backstop for the pre-push hook's ruff checks, so a push that skipped
+        # or slipped past the hook is still caught. Same rules as the hook: letta/ stays F821-clean,
+        # and the changed .py files may not gain F821/F841 findings against the previous tip.
+        shell: bash
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          uv run --frozen ruff check --select F821 --output-format concise letta
+          base="${PR_BASE_SHA:-${BEFORE_SHA:-}}"
+          if [ -z "${base}" ] || [ "${base}" = "0000000000000000000000000000000000000000" ] \
+             || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            base="$(git merge-base HEAD origin/main)"
+          fi
+          echo "baseline: ${base}"
+          mapfile -t changed < <(git diff --name-only --diff-filter=AMR "${base}" HEAD -- '*.py')
+          if [ "${#changed[@]}" -eq 0 ]; then echo "no .py changes against the baseline"; exit 0; fi
+          printf 'changed: %s\n' "${changed[@]}"
+          count() { uv run --frozen ruff check --isolated --select F821,F841 --output-format concise "$@" 2>/dev/null | grep -cE ':[0-9]+:[0-9]+: F8[0-9]+ ' || true; }
+          new_count="$(count "${changed[@]}")"
+          tmp="$(mktemp -d)"; base_count=0; i=0
+          for f in "${changed[@]}"; do
+            i=$((i + 1))
+            git show "${base}:${f}" > "${tmp}/b${i}.py" 2>/dev/null || continue
+            base_count=$((base_count + $(count "${tmp}/b${i}.py")))
+          done
+          echo "F821/F841 in changed files: ${new_count} (baseline ${base_count})"
+          if [ "${new_count}" -gt "${base_count}" ]; then
+            uv run --frozen ruff check --isolated --select F821,F841 --output-format concise "${changed[@]}" || true
+            echo "::error::new F821/F841 findings in changed files (${new_count} vs baseline ${base_count})"
+            exit 1
+          fi
 
       - name: Run the pre-push test set
         shell: bash
