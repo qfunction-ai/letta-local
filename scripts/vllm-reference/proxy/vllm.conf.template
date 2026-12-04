@@ -17,7 +17,7 @@ map $http_authorization $vllm_client_ok {
 }
 
 upstream vllm_backend {
-    server vllm:8000;
+    server __UPSTREAM_HOST__;
     keepalive 16;
 }
 

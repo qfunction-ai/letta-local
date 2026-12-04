@@ -11,12 +11,24 @@
 set -euo pipefail
 
 N3_ONLY="${N3_ONLY:-}"
+REMOTE_MODE="${VLLM_REMOTE:-}"
 : "${COMPOSE:?set COMPOSE to the docker compose command with both files}"
-if [ -z "$N3_ONLY" ]; then
+if [ -z "$N3_ONLY" ] && [ -z "$REMOTE_MODE" ]; then
   : "${VLLM_SECRETS_DIR:?}"
   : "${VLLM_SERVED_NAME:?}"
 fi
-PROXY_KEY=$(cat "$VLLM_SECRETS_DIR/proxy_key")
+if [ -n "$REMOTE_MODE" ]; then
+  # remote mode only: no secrets dir exists; the key arrives via the environment
+  # (PROBE_KEY — the same name the N-3 gate has always used). Local mode keeps the
+  # exact original line below (unchanged behaviour).
+  : "${PROBE_KEY:?remote mode needs PROBE_KEY in the environment (the per-command Keychain read)}"
+else
+  PROXY_KEY=$(cat "$VLLM_SECRETS_DIR/proxy_key")
+fi
+# remote mode uses PROBE_KEY directly as the proxy key (the N-3 canary source)
+if [ -n "$REMOTE_MODE" ]; then
+  PROXY_KEY="$PROBE_KEY"
+fi
 PROXY=http://vllm-proxy:8080
 
 export COMPOSE
@@ -78,14 +90,37 @@ fi
 # --- positive controls ------------------------------------------------------------------------------------------
 expect "control: letta reaches the proxy over TCP" "$(tcp_connect letta vllm-proxy 8080)" "OK"
 expect "control: authorized GET /v1/models through the proxy" "$(http_status GET "$PROXY/v1/models" "Bearer $PROXY_KEY")" "200"
-expect "control: vLLM answers on its own loopback" "$(tcp_connect vllm 127.0.0.1 8000)" "OK"
+if [ -z "${VLLM_REMOTE:-}" ]; then
+  expect "control: vLLM answers on its own loopback" "$(tcp_connect vllm 127.0.0.1 8000)" "OK"
+fi
 
 # --- stage 3: isolation ------------------------------------------------------------------------------------------
-expect_err "letta cannot reach vLLM directly (vllm:8000)" "$(tcp_connect letta vllm 8000)"
-expect_err "vLLM has no internet egress (1.1.1.1:443)" "$(tcp_connect vllm 1.1.1.1 443)"
+# REMOTE mode barrier checks: vLLM's own key check IS the isolation property in this
+# topology (there is no network barrier — see the overlay header). From INSIDE the
+# letta container, against the tunnel address: no key -> 401, wrong key -> 401.
+# The UPSTREAM key NEVER enters the letta container or any check here (GPU scope REV 2
+# change 1: the with-key-200 check was dropped for exactly that reason; the with-key
+# 200 is proven from the Mac through the tunnel by group (1)'s controls instead).
+UPSTREAM_TARGET="${VLLM_UPSTREAM_HOST:-vllm:8000}"
+if [ -n "${VLLM_REMOTE:-}" ]; then
+  expect "remote: control (letta reaches the tunnel)" "$(tcp_connect letta "${UPSTREAM_TARGET%%:*}" "${UPSTREAM_TARGET##*:}")" "OK"
+  expect "remote: direct no-key -> 401 (vLLM's key check is the barrier)" \
+    "$(http_status GET "http://${UPSTREAM_TARGET}/v1/models")" "401"
+  expect "remote: direct wrong-key -> 401" \
+    "$(http_status GET "http://${UPSTREAM_TARGET}/v1/models" "Bearer not-the-key")" "401"
+  # GPU-local checks: their subject (a local vLLM container on the inference network)
+  # does not exist in this topology. SKIP with the named runbook equivalent — never a
+  # PASS (a pass here would prove nothing) and never a silent drop.
+  echo "SKIP: control: vLLM answers on its own loopback (GPU-local; runbook item: the host health check, the operator runs it before each group)"
+  echo "SKIP: letta cannot reach vLLM directly (vllm:8000) (GPU-local; replaced by the remote barrier checks above — the tunnel is reachable by design)"
+  echo "SKIP: vLLM has no internet egress (1.1.1.1:443) (not provided in remote mode: the GPU host HAS internet egress; mitigations: vLLM runs offline (HF_HUB_OFFLINE=1, no fetching at serve time) and the cloud-metadata address is blocked by the host firewall rule, verified at host setup, post 353)"
+else
+  expect_err "letta cannot reach vLLM directly (vllm:8000)" "$(tcp_connect letta vllm 8000)"
+  expect_err "vLLM has no internet egress (1.1.1.1:443)" "$(tcp_connect vllm 1.1.1.1 443)"
+fi
 
 expect "no key -> 401" "$(http_status GET "$PROXY/v1/models")" "401"
-expect "wrong key -> 401" "$(http_status GET "$PROXY/v1/models" "Bearer wrong-key-0000000000000000000000000000")" "401"
+expect "wrong key -> 401" "$(http_status GET "$PROXY/v1/models" "Bearer not-the-key")" "401"
 expect "POST /v1/models -> 403" "$(http_status POST "$PROXY/v1/models" "Bearer $PROXY_KEY")" "403"
 expect "GET /v1/chat/completions -> 403" "$(http_status GET "$PROXY/v1/chat/completions" "Bearer $PROXY_KEY")" "403"
 
@@ -98,6 +133,24 @@ for path in /invocations /pause /resume /pooling /classify /score /rerank /token
 done
 
 # A model outside the pinned set must not be served.
+# (REMOTE mode only: the `|| true` keeps a down-stack run from aborting under set -e
+# before this verdict line; LOCAL mode keeps the original unguarded form — identical
+# behaviour, an abort here is the local mode's failure mode.)
+if [ -n "${VLLM_REMOTE:-}" ]; then
+status=$($COMPOSE exec -T letta python3 - "$PROXY_KEY" <<'PY' || true
+import json, sys, urllib.request, urllib.error
+body = json.dumps({"model": "not-a-pinned-model", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1}).encode()
+req = urllib.request.Request("http://vllm-proxy:8080/v1/chat/completions", data=body, method="POST",
+                             headers={"Content-Type": "application/json", "Authorization": "Bearer " + sys.argv[1]})
+try:
+    print(urllib.request.urlopen(req, timeout=30).status)
+except urllib.error.HTTPError as e:
+    print(e.code)
+except Exception as e:
+    print("ERR:" + type(e).__name__)
+PY
+)
+else
 status=$($COMPOSE exec -T letta python3 - "$PROXY_KEY" <<'PY'
 import json, sys, urllib.request, urllib.error
 body = json.dumps({"model": "not-a-pinned-model", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1}).encode()
@@ -111,18 +164,53 @@ except Exception as e:
     print("ERR:" + type(e).__name__)
 PY
 )
+fi
 case "$status" in 4??) pass "unpinned model rejected ($status)";; *) fail "unpinned model: expected 4xx, got $status";; esac
 
 # /v1/models must list exactly the served name.
+# (REMOTE mode only: the `|| true`, same reason as above; LOCAL mode unguarded.)
+if [ -n "${VLLM_REMOTE:-}" ]; then
+models=$($COMPOSE exec -T letta python3 - "$PROXY_KEY" <<'PY' || true
+import json, sys, urllib.request
+req = urllib.request.Request("http://vllm-proxy:8080/v1/models", headers={"Authorization": "Bearer " + sys.argv[1]})
+print(",".join(sorted(m["id"] for m in json.load(urllib.request.urlopen(req, timeout=10))["data"])))
+PY
+)
+else
 models=$($COMPOSE exec -T letta python3 - "$PROXY_KEY" <<'PY'
 import json, sys, urllib.request
 req = urllib.request.Request("http://vllm-proxy:8080/v1/models", headers={"Authorization": "Bearer " + sys.argv[1]})
 print(",".join(sorted(m["id"] for m in json.load(urllib.request.urlopen(req, timeout=10))["data"])))
 PY
 )
+fi
 expect "served models are exactly the pinned name" "$models" "$VLLM_SERVED_NAME"
 
 # --- stage 1: effective configuration ----------------------------------------------------------------------------
+# LOCAL mode (default): as before — a missing/unrunning vllm container FAILS via the
+# checks below (an exec error aborts under set -e, which is the pre-existing behaviour,
+# never a silent pass). REMOTE mode (VLLM_REMOTE=1): there is no vllm container — its
+# config/hardening checks have no subject, so they are SKIPped with the runbook item;
+# the vllm-proxy hardening checks STILL RUN in both modes.
+if [ -n "${VLLM_REMOTE:-}" ]; then
+  echo "SKIP: vllm config: effective-configuration block (GPU-local; runbook items: the Exec= flags in the operator's checklist — offline env, usage stats off, dev mode off, non-root)"
+  echo "SKIP: vllm read-only rootfs / non-root / cap_drop / no-new-privileges (GPU-local; runbook items: the container hardening in the host setup, post 353 checks 1-10)"
+  for svc in vllm-proxy; do
+    cid=$($COMPOSE ps -q "$svc")
+    if [ -z "$cid" ]; then
+      fail "$svc hardening: the proxy container does not exist (stack not up, or the compose files are wrong)"
+      continue
+    fi
+    ro=$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$cid")
+    user=$(docker inspect -f '{{.Config.User}}' "$cid")
+    capdrop=$(docker inspect -f '{{json .HostConfig.CapDrop}}' "$cid")
+    secopt=$(docker inspect -f '{{json .HostConfig.SecurityOpt}}' "$cid")
+    expect "$svc read-only rootfs" "$ro" "true"
+    case "$user" in ""|0|0:*|root|root:*) fail "$svc runs as root ($user)";; *) pass "$svc non-root ($user)";; esac
+    case "$capdrop" in *'"ALL"'*) pass "$svc drops all capabilities";; *) fail "$svc cap_drop: $capdrop";; esac
+    case "$secopt" in *no-new-privileges*) pass "$svc no-new-privileges";; *) fail "$svc security_opt: $secopt";; esac
+  done
+else
 vllm_cfg=$($COMPOSE exec -T vllm python3 - <<'PY'
 import os
 cmd = open("/proc/1/cmdline", "rb").read().replace(b"\0", b" ").decode()
@@ -146,6 +234,26 @@ for item in $vllm_cfg; do
 done
 
 # Container hardening, read from docker inspect.
+# LOCAL mode: both services, exactly as before (a missing container aborts — the local
+# failure mode). REMOTE mode: vllm-proxy only, same checks; its SKIP-equivalents for
+# the vllm service were printed above.
+if [ -n "${VLLM_REMOTE:-}" ]; then
+for svc in vllm-proxy; do
+  cid=$($COMPOSE ps -q "$svc")
+  if [ -z "$cid" ]; then
+    fail "$svc hardening: the proxy container does not exist (stack not up, or compose files missing)"
+    continue
+  fi
+  ro=$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$cid")
+  user=$(docker inspect -f '{{.Config.User}}' "$cid")
+  capdrop=$(docker inspect -f '{{json .HostConfig.CapDrop}}' "$cid")
+  secopt=$(docker inspect -f '{{json .HostConfig.SecurityOpt}}' "$cid")
+  expect "$svc read-only rootfs" "$ro" "true"
+  case "$user" in ""|0|0:*|root|root:*) fail "$svc runs as root ($user)";; *) pass "$svc non-root ($user)";; esac
+  case "$capdrop" in *'"ALL"'*) pass "$svc drops all capabilities";; *) fail "$svc cap_drop: $capdrop";; esac
+  case "$secopt" in *no-new-privileges*) pass "$svc no-new-privileges";; *) fail "$svc security_opt: $secopt";; esac
+done
+else
 for svc in vllm vllm-proxy; do
   cid=$($COMPOSE ps -q "$svc")
   ro=$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$cid")
@@ -157,6 +265,8 @@ for svc in vllm vllm-proxy; do
   case "$capdrop" in *'"ALL"'*) pass "$svc drops all capabilities";; *) fail "$svc cap_drop: $capdrop";; esac
   case "$secopt" in *no-new-privileges*) pass "$svc no-new-privileges";; *) fail "$svc security_opt: $secopt";; esac
 done
+fi  # end the mode-split hardening loops
+fi  # end LOCAL mode: the full stage-1 config + hardening block
 fi  # end stage 1 (the full-stack checks)
 
 # Interim-290 (N-3b): the in-sandbox key probe, reworked per review. The probe source is
@@ -173,8 +283,23 @@ fi  # end stage 1 (the full-stack checks)
 #      positive control, exactly like check 35.
 # GPU-session only; never CI.
 #
-# Requires: LETTA_BASE (e.g. http://localhost:8283), LETTA_PASSWORD, VLLM_SECRETS_DIR.
-PROBE_KEY="${PROBE_KEY:-$(cat "${VLLM_SECRETS_DIR}/proxy_key" 2>/dev/null)}"
+# Requires: LETTA_BASE (e.g. http://localhost:8283), LETTA_PASSWORD, VLLM_SECRETS_DIR
+# (local mode). REMOTE mode (VLLM_REMOTE=1, the docker-compose.vllm-remote.yml stack):
+# there is no secrets dir — PROBE_KEY comes from the environment (the per-command
+# Keychain read; the value is never written to a file), and VLLM_UPSTREAM_HOST points
+# at the tunnel. LOCAL MODE IS UNCHANGED: same inputs, same checks, same set -e
+# behaviour — a failed command substitution still aborts the script (that abort is the
+# local mode's failure mode, and it stays). Only REMOTE mode adds the soft-resolve
+# forms below; remote-mode captures make their own evidence.
+if [ -z "$REMOTE_MODE" ]; then
+  PROBE_KEY="${PROBE_KEY:-$(cat "${VLLM_SECRETS_DIR}/proxy_key" 2>/dev/null)}"
+fi
+if [ -n "$REMOTE_MODE" ] && [ -z "$PROBE_KEY" ]; then
+  fail "N-3 in-sandbox probe: PROBE_KEY unset (remote mode needs the Keychain-read proxy key in the environment)"
+  echo
+  echo "RESULT: $PASS passed, $FAIL failed"
+  exit 1
+fi
 if [ -n "$PROBE_KEY" ] && [ -n "${LETTA_BASE:-}" ] && [ -n "${LETTA_PASSWORD:-}" ]; then
   N3_CANARY_SHA="$(printf '%s' "$PROBE_KEY" | shasum -a 256 | cut -d' ' -f1)"
   # 1. build the probe tool source from the SHARED file (n3_splice.build_tool_source):
@@ -204,8 +329,10 @@ PYSPLICE
     echo "RESULT: $PASS passed, $FAIL failed"
     exit 1
   fi
-  # 2. register the probe tool
-  N3_CODE="$(curl -s -X POST "${LETTA_BASE}/v1/tools/"     -H "Authorization: Bearer ${LETTA_PASSWORD}"     -H "Content-Type: application/json"     -o "$N3_RESP" -w "%{http_code}" --data @"$N3_REQ")"
+  # 2. register the probe tool (the `|| true` keeps a curl transport failure — rc 7,
+  #    connection refused — from killing the script under pipefail before the FAIL
+  #    verdict below can report the 000 code)
+  N3_CODE="$(curl -s -X POST "${LETTA_BASE}/v1/tools/"     -H "Authorization: Bearer ${LETTA_PASSWORD}"     -H "Content-Type: application/json"     -o "$N3_RESP" -w "%{http_code}" --data @"$N3_REQ" || true)"
   N3_TOOL_ID="$(python3 -c "import json; print(json.load(open('$N3_RESP')).get('id',''))" 2>/dev/null || true)"
   if [ "$N3_CODE" != "200" ] && [ "$N3_CODE" != "201" ]; then
     fail "N-3 could not create the probe tool (HTTP ${N3_CODE})"
@@ -219,7 +346,7 @@ PYSPLICE
       fail "N-3 stored-source guard: the sha is missing or the placeholder remains"
     fi
     # 4. attach to a fresh agent and drive through an AGENT MESSAGE (the sandboxed path)
-    N3_AGENT_ID="$(curl -s -X POST "${LETTA_BASE}/v1/agents/"       -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0"       -H "Authorization: Bearer ${LETTA_PASSWORD}"       -d "{\"model\": \"${SMOKE_MODEL:-ollama/gemma4:26b}\", \"embedding\": \"${SMOKE_EMBEDDING:-ollama/embeddinggemma:latest}\", \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"helper\"}, {\"label\": \"human\", \"value\": \"student\"}]}" \
+    N3_AGENT_ID="$(curl -s -X POST "${LETTA_BASE}/v1/agents/"       -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0"       -H "Authorization: Bearer ${LETTA_PASSWORD}"       -d "{\"model\": \"${VLLM_SMOKE_HANDLE:-${SMOKE_MODEL:-ollama/gemma4:26b}}\", \"embedding\": \"${SMOKE_EMBEDDING:-ollama/embeddinggemma:latest}\", \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"helper\"}, {\"label\": \"human\", \"value\": \"student\"}]}" \
       | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)"
     N3_ATTACH="$(curl -s -X PATCH "${LETTA_BASE}/v1/agents/${N3_AGENT_ID}/tools/attach/${N3_TOOL_ID}" \
       -H "Authorization: Bearer ${LETTA_PASSWORD}" -w "%{http_code}" -o /dev/null)"
