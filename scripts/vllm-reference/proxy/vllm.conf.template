@@ -11,6 +11,12 @@ server_tokens off;
 limit_req_zone $binary_remote_addr zone=vllm_rl:1m rate=10r/s;
 limit_conn_zone $binary_remote_addr zone=vllm_conn:1m;
 
+# map_hash_bucket_size 128: the auth-map's entries are "Bearer <key>" lines; a key of
+# 40+ characters overflows nginx's default 64-byte bucket and nginx REFUSES TO START
+# ("could not build map_hash, increase map_hash_bucket_size" — measured on 1.30.6).
+# 128 bytes fits keys up to 103 characters; the entrypoint refuses anything longer.
+map_hash_bucket_size 128;
+
 map $http_authorization $vllm_client_ok {
     default                    0;
     "Bearer __PROXY_KEY__"     1;

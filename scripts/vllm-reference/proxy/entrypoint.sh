@@ -33,6 +33,13 @@ if [ ${#PROXY_KEY} -lt 32 ] || [ ${#UPSTREAM_KEY} -lt 32 ]; then
   echo "FATAL: keys must be at least 32 characters" >&2
   exit 1
 fi
+# Refuse oversized keys BEFORE nginx sees them: the auth-map entry is "Bearer <key>",
+# and a 128-byte map_hash bucket (set in the template) fits keys up to 103 characters.
+# Longer keys would fail later as an opaque nginx "could not build map_hash" emerg.
+if [ ${#PROXY_KEY} -gt 96 ] || [ ${#UPSTREAM_KEY} -gt 96 ]; then
+  echo "FATAL: keys must be at most 96 characters" >&2
+  exit 1
+fi
 if [ "$PROXY_KEY" = "$UPSTREAM_KEY" ]; then
   echo "FATAL: proxy and upstream keys must differ" >&2
   exit 1

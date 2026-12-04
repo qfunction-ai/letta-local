@@ -155,7 +155,11 @@ def test_local_render_is_byte_identical_to_the_pre_change_template():
     assert "server vllm:8000;" in orig  # sanity: the pre-change file had the literal
     new_rendered = TEMPLATE.read_text().replace("__UPSTREAM_HOST__", "vllm:8000")
     orig_rendered = orig.replace("server vllm:8000;", "server vllm:8000;")
-    assert new_rendered == orig_rendered
+    # strip the deliberately-added map_hash block (comment lines + the directive)
+    new_stripped = re.sub(
+        r"# map_hash_bucket_size 128[^\n]*\n(?:#[^\n]*\n)*map_hash_bucket_size 128;\n\n",
+        "", new_rendered)
+    assert new_stripped == orig_rendered
 
 
 def test_entrypoint_default_upstream_is_local_and_value_is_validated():
@@ -400,6 +404,50 @@ def test_local_mode_down_stack_matches_the_pre_change_script(tmp_path):
     # every line the OLD script printed must appear IDENTICALLY, IN ORDER, as a prefix
     # of the new script's lines — no changed verdicts, no new SKIPs.
     assert n[: len(o)] == o, (o[-5:], n[: len(o)][-5:])
+
+
+def test_template_sets_map_hash_bucket_size_before_the_map():
+    """The auth-map's entries are 'Bearer <key>' lines; a key of 40+ characters
+    overflows nginx 1.30.6's default 64-byte map-hash bucket and nginx refuses to
+    start ('could not build map_hash' - measured). The template must set
+    map_hash_bucket_size to at least 128, BEFORE the map directive, with the
+    why-comment."""
+    text = TEMPLATE.read_text()
+    idx_map = text.find("map $http_authorization")
+    assert idx_map > 0
+    head = text[:idx_map]
+    m = re.search(r"^map_hash_bucket_size (\d+);$", head, re.M)
+    assert m, "map_hash_bucket_size must be set before the map directive"
+    assert int(m.group(1)) >= 128
+    assert "could not build map_hash" in text  # the why-comment is present
+
+
+def test_entrypoint_refuses_keys_longer_than_96_chars(tmp_path):
+    """A 128-byte bucket fits 'Bearer <key>' entries up to ~103 characters; the
+    entrypoint must refuse anything over 96 BEFORE nginx sees it, with a clear
+    message (an oversized key would otherwise die as an opaque map_hash emerg)."""
+    entry = ENTRY.read_text()
+    head = entry.split("nginx -t")[0]
+    head = head.replace('/etc/nginx/conf.d/vllm.conf', str(tmp_path / "vllm.conf"))
+    head = head.replace('/proxy/vllm.conf.template', str(TEMPLATE))
+    head = head.replace("/run/secrets/vllm_proxy_key", str(tmp_path / "s1"))
+    head = head.replace("/run/secrets/vllm_upstream_key", str(tmp_path / "s2"))
+    for length, expected_ok in ((96, True), (97, False)):
+        (tmp_path / "s1").write_text("k" * length)
+        (tmp_path / "s2").write_text("m" * length)
+        marker = tmp_path / f"marker_{length}"
+        head2 = head + f'\ntouch "{marker}"\n'
+        (tmp_path / f"entry_{length}.sh").write_text(head2)
+        r = subprocess.run(["bash", str(tmp_path / f"entry_{length}.sh")],
+                           env={"PATH": "/usr/bin:/bin"},
+                           capture_output=True, text=True, timeout=30)
+        if expected_ok:
+            assert r.returncode == 0, r.stderr
+            assert marker.exists(), "96-char keys must be accepted"
+        else:
+            assert r.returncode != 0
+            assert "keys must be at most 96 characters" in r.stderr
+            assert not marker.exists(), "97-char keys must be refused before rendering"
 
 
 # NOTE: there is deliberately NO digest-equality test for the nginx pin. The tag moves
