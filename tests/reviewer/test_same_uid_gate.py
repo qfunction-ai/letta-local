@@ -135,6 +135,10 @@ def test_reduced_isolation_opt_in_runs_with_marker(same_uid_env, monkeypatch):
 
     handler = _Rec(level=_logging.WARNING)
     m.logger.addHandler(handler)
+    # the once-per-process flag may already be set by an earlier opted-in
+    # execution in the same pytest process (the pipeline tests opt in);
+    # reset it so THIS execution's warning is observable
+    m._reduced_isolation_warned = False
     try:
         _run_gate(observed)
     finally:

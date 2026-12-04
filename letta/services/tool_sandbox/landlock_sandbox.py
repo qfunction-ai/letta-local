@@ -69,6 +69,24 @@ def _log_interpreter_version_once(python_executable: str) -> None:
         _LOGGED_INTERPRETERS.discard(key)  # never let logging break execution
 
 
+_reduced_isolation_warned = False
+
+
+def reduced_isolation_opt_in_active() -> bool:
+    """Whether the same-uid reduced-isolation opt-in is active (the server
+    uid equals the sandbox uid AND LETTA_SANDBOX_REDUCED_ISOLATION is set).
+    Health reporting reads this so the reduced-isolation mode is visible to
+    operators, mirroring the v0.16.37 A5 honest-reporting precedent."""
+    if os.environ.get("LETTA_SANDBOX_REDUCED_ISOLATION", "").strip().lower() not in ("1", "true", "yes"):
+        return False
+    try:
+        import pwd
+
+        return pwd.getpwnam("letta").pw_uid == os.getuid()
+    except KeyError:
+        return False
+
+
 class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
     """Landlock sandbox backend for tool execution.
 
@@ -578,10 +596,18 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                         "sandbox sidecar), or set LETTA_SANDBOX_REDUCED_ISOLATION=1 "
                         "to accept the reduced isolation explicitly."
                     )
-                # Opted in: proceed on the same uid; the reduced-isolation
-                # marker is applied to the wrapper config below (once it is
-                # built) so health/status can report the mode.
+                # Opted in: proceed on the same uid; the marker is applied to
+                # the wrapper config below, and the mode is logged once per
+                # process so it is visible in server logs.
                 reduced_isolation = True
+                global _reduced_isolation_warned
+                if not _reduced_isolation_warned:
+                    logger.warning(
+                        "Tool executions are running WITHOUT uid separation from "
+                        "the server (LETTA_SANDBOX_REDUCED_ISOLATION opt-in): the "
+                        "reduced-isolation mode is active."
+                    )
+                    _reduced_isolation_warned = True
 
             # S-F1 (.41): the wrapper runs BEFORE Landlock and seccomp are
             # applied, so nothing a tool's configuration can set may reach
