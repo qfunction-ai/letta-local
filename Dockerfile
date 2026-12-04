@@ -1,5 +1,7 @@
 # Start with pgvector base for builder
-FROM pgvector/pgvector:0.8.1-pg15 AS builder
+# digest = the OCI index sha for the 0.8.1-pg15 tag (docker buildx imagetools
+# inspect pgvector/pgvector:0.8.1-pg15; recorded 2026-12-04)
+FROM pgvector/pgvector:0.8.1-pg15@sha256:94aee7e88f98125114657cab98e28c5dfa8dd517a6bf83fd98b503439f1e3de6 AS builder
 # Install Python and required packages
 RUN apt-get update && apt-get install -y \
     python3 \
@@ -56,32 +58,62 @@ COPY . .
 RUN uv pip install --python /app/.venv/bin/python --no-deps .
 
 # Runtime stage
-FROM pgvector/pgvector:0.8.1-pg15 AS runtime
+FROM pgvector/pgvector:0.8.1-pg15@sha256:94aee7e88f98125114657cab98e28c5dfa8dd517a6bf83fd98b503439f1e3de6 AS runtime
 
-# Overridable Node.js version with --build-arg NODE_VERSION
-ARG NODE_VERSION=22
+# Overridable Node.js version with --build-arg NODE_VERSION (FULL version — the
+# tarball checksums are pinned per version, so "22" would check nothing)
+ARG NODE_VERSION=22.23.5
+# sha256s from https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt (captured
+# 2026-12-04); the build verifies the download against these before extracting.
+ARG NODE_SHA256_AMD64=cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8
+ARG NODE_SHA256_ARM64=2babb9eb5264860d540849f4b064a6fbdebcdc323657d9d382ce23d313fd5e09
 
 # Allow overriding the OpenTelemetry Collector version and let Docker inject TARGETARCH during build
 ARG OTEL_VERSION=0.96.0
+# sha256s from the release's opentelemetry-collector-releases_otelcol-contrib_checksums.txt
+# (https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${OTEL_VERSION}/opentelemetry-collector-releases_otelcol-contrib_checksums.txt);
+# the release also publishes a cosign signature for that file, which is NOT
+# verified by this build
+ARG OTEL_SHA256_AMD64=c3857481e9eb7319cd1e6978ed76c2a9e934400cdacf7a6b696579a858fde3ef
+ARG OTEL_SHA256_ARM64=8770bc05103220063670c600cf77b030e30f937aad8d30267ff68d61aafb051d
 ARG TARGETARCH
 
 RUN apt-get update && \
     apt-get install -y curl python3 python3-venv libpq-dev redis-server && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
-RUN curl -fsSL https://deb.nodesource.com/setup_${NODE_VERSION}.x | bash - && \
-    apt-get install -y nodejs && \
-    apt-get clean && rm -rf /var/lib/apt/lists/*
+# Node.js from the official nodejs.org tarball (https://nodejs.org/dist/),
+# verified against the published SHASUMS256.txt lines (vendored as ARGs above)
+# before extraction. No third-party apt repo, no pipe-to-bash: the bytes on the
+# image are the bytes upstream published for this exact version.
+RUN set -eux; \
+    case "${TARGETARCH:-amd64}" in \
+      arm64|aarch64) NODE_ARCH=arm64 ;; \
+      amd64|x86_64|x64) NODE_ARCH=x64 ;; \
+      *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    NODE_TARBALL="node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz"; \
+    curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/${NODE_TARBALL}" -o "/tmp/${NODE_TARBALL}"; \
+    if [ "${NODE_ARCH}" = "x64" ]; then EXPECTED="${NODE_SHA256_AMD64}"; else EXPECTED="${NODE_SHA256_ARM64}"; fi; \
+    echo "${EXPECTED}  /tmp/${NODE_TARBALL}" | sha256sum --check --status; \
+    mkdir -p /usr/local/lib/nodejs; \
+    tar -xJf "/tmp/${NODE_TARBALL}" -C /usr/local/lib/nodejs; \
+    ln -sf "/usr/local/lib/nodejs/node-v${NODE_VERSION}-linux-${NODE_ARCH}/bin/node" /usr/local/bin/node; \
+    ln -sf "/usr/local/lib/nodejs/node-v${NODE_VERSION}-linux-${NODE_ARCH}/bin/npm" /usr/local/bin/npm; \
+    ln -sf "/usr/local/lib/nodejs/node-v${NODE_VERSION}-linux-${NODE_ARCH}/bin/npx" /usr/local/bin/npx; \
+    rm -f "/tmp/${NODE_TARBALL}"
 
 RUN set -eux; \
     case "${TARGETARCH:-amd64}" in \
       arm64|aarch64) OTEL_ARCH=arm64 ;; \
       amd64|x86_64|x64) OTEL_ARCH=amd64 ;; \
-      *) OTEL_ARCH=amd64 ;; \
+      *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
     OTEL_FILENAME="otelcol-contrib_${OTEL_VERSION}_linux_${OTEL_ARCH}.tar.gz"; \
     echo "Downloading https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${OTEL_VERSION}/${OTEL_FILENAME}"; \
-    curl -L "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${OTEL_VERSION}/${OTEL_FILENAME}" -o /tmp/otel-collector.tar.gz && \
+    curl -fsSL "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${OTEL_VERSION}/${OTEL_FILENAME}" -o /tmp/otel-collector.tar.gz && \
+    if [ "${OTEL_ARCH}" = "arm64" ]; then OTEL_EXPECTED="${OTEL_SHA256_ARM64}"; else OTEL_EXPECTED="${OTEL_SHA256_AMD64}"; fi && \
+    echo "${OTEL_EXPECTED}  /tmp/otel-collector.tar.gz" | sha256sum --check --status && \
     tar xzf /tmp/otel-collector.tar.gz -C /usr/local/bin && \
     rm /tmp/otel-collector.tar.gz && \
     mkdir -p /etc/otel
