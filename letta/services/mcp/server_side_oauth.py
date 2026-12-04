@@ -93,14 +93,15 @@ class ServerSideOAuth(OAuth):
         self._url_callback = url_callback
         self._exclude_resource_param = exclude_resource_param
 
-        # Initialize parent OAuth class (this creates FileTokenStorage internally)
+        # Initialize parent OAuth class (this creates an in-memory token store
+        # internally; replaced with database storage below)
         super().__init__(
             mcp_url=mcp_url,
             scopes=scopes,
             client_name="Letta",
         )
 
-        # Replace the file-based storage with database storage
+        # Replace the in-memory store with database storage
         # This must be done after super().__init__ since it creates the context
         self.context.storage = DatabaseTokenStorage(session_id, mcp_manager, actor)
 
