@@ -23,6 +23,157 @@ from letta.settings import settings
 
 logger = get_logger(__name__)  # TODO: set up logger config for this
 tracer = trace.get_tracer(__name__)
+
+
+def _url_for_span(url: str) -> str:
+    """The ONE strip helper for URLs recorded on spans: scheme://host[:port]/path.
+
+    Strips userinfo (user:pass@), query (?...), and fragment (#...). The
+    inbound middleware uses it for http.url (a request with ?token=… must not
+    record the token); the outbound requests request_hook uses it for
+    http.url/url.full; a future httpx instrumentor must reuse it too — this
+    comment is the pointer. IPv6 hosts keep their brackets; ports are kept.
+    """
+    if not url:
+        return url
+    # fragment first (it can contain '?' characters that are NOT a query)
+    if "#" in url:
+        url = url.split("#", 1)[0]
+    # userinfo + host + path live before '?'
+    base = url.split("?", 1)[0]
+    # strip userinfo: everything between '://' and the LAST '@' before the
+    # path's first '/' is userinfo (user:pass@host — the '@' of the userinfo
+    # is dropped; '@' inside a path is legal and stays)
+    scheme_sep = base.find("://")
+    auth_start = scheme_sep + 3 if scheme_sep != -1 else 0
+    slash = base.find("/", auth_start)
+    authority_end = slash if slash != -1 else len(base)
+    authority = base[:authority_end]
+    path = base[authority_end:]
+    if "@" in authority[auth_start:]:
+        authority = authority[:auth_start] + authority[auth_start:].rsplit("@", 1)[-1]
+    return authority + path
+
+
+class QueryScrubbingSpanExporter:
+    """Wraps the real span exporter and scrubs query strings out of URL-shaped
+    attributes and exception events BEFORE the inner export serializes them.
+
+    Why an exporter and not a SpanProcessor: a processor's on_end runs in
+    REGISTRATION order, and the batch exporter is registered first — the span
+    can reach serialization before a later processor scrubs it (a race with
+    BatchSpanProcessor, a guaranteed leak with SimpleSpanProcessor). Inside
+    export() the scrub is unconditional.
+
+    Builds NEW ReadableSpans through the SDK's public constructor with
+    scrubbed attributes and NEW Events (no private-field mutation). URL keys
+    are ALWAYS run through _url_for_span (a relative http.target like
+    /p?x=1 loses its query). Messages/stacktraces have the '?…' stripped from
+    any url or absolute-path token — covering urllib3's 'Max retries exceeded
+    with url: /p?key=…', requests' raise_for_status '… for url: https://h/p?key=…',
+    and quoted "Invalid URL 'http://h/p?key=…': …" shapes.
+    """
+
+    # attribute keys whose values are whole URLs
+    _URL_KEYS: frozenset = frozenset({"http.url", "url.full", "url.original", "http.target"})
+
+    # matches a url token: http(s)://…  or an absolute path /…
+    _URL_TOKEN = re.compile(r"(https?://[^\s'\"<>()]+|(?<![\w])/(?:[^\s'\"<>()])*)")
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def _scrub_url_token(self, m):
+        token = m.group(0)
+        if token.startswith("http"):
+            return _url_for_span(token)
+        # absolute path: strip anything from '?' on
+        return token.split("?", 1)[0]
+
+    def _scrub_message(self, value):
+        # strip the query from every url/absolute-path token in the message
+        return self._URL_TOKEN.sub(self._scrub_url_token, value)
+
+    def _scrubbed_event(self, event):
+        e_attrs = dict(event.attributes or {}) if event.attributes else None
+        if not e_attrs:
+            return event
+        changed = False
+        for key in ("exception.message", "exception.stacktrace"):
+            if key in e_attrs and isinstance(e_attrs[key], str) and ("?" in e_attrs[key]):
+                scrubbed = self._scrub_message(e_attrs[key])
+                if scrubbed != e_attrs[key]:
+                    e_attrs[key] = scrubbed
+                    changed = True
+        if not changed:
+            return event
+        from opentelemetry.sdk.trace import Event
+
+        return Event(name=event.name, attributes=e_attrs, timestamp=event.timestamp)
+
+    def export(self, spans):
+        from opentelemetry.sdk.trace import ReadableSpan as _ReadableSpan
+
+        scrubbed_spans = []
+        for span in spans:
+            attrs = dict(span.attributes) if span.attributes else None
+            changed = False
+            if attrs:
+                for key in self._URL_KEYS:
+                    if key in attrs and isinstance(attrs[key], str):
+                        scrubbed = _url_for_span(attrs[key])
+                        if scrubbed != attrs[key]:
+                            attrs[key] = scrubbed
+                            changed = True
+            events = list(span.events) if span.events else []
+            new_events = None
+            if events:
+                new_events = []
+                for event in events:
+                    new = self._scrubbed_event(event)
+                    if new is not event:
+                        changed = True
+                    new_events.append(new)
+            # status.description: the API's set_status_on_exception default
+            # writes 'ExcType: <message>' — and the message embeds the FULL
+            # url with its query (measured). Scrub it too.
+            status = span.status
+            new_status = status
+            if status and status.description and "?" in status.description:
+                scrubbed_desc = self._scrub_message(status.description)
+                if scrubbed_desc != status.description:
+                    from opentelemetry.trace import Status
+
+                    new_status = Status(status.status_code, scrubbed_desc)
+                    changed = True
+            if changed:
+                scrubbed_spans.append(
+                    _ReadableSpan(
+                        name=span.name,
+                        context=span.context,
+                        parent=span.parent,
+                        resource=span.resource,
+                        attributes=attrs,
+                        events=new_events if new_events is not None else (list(span.events) if span.events else []),
+                        links=span.links,
+                        kind=span.kind,
+                        status=new_status,
+                        start_time=span.start_time,
+                        end_time=span.end_time,
+                        instrumentation_scope=span.instrumentation_scope,
+                    )
+                )
+            else:
+                scrubbed_spans.append(span)
+        return self._inner.export(scrubbed_spans)
+
+    def shutdown(self):
+        return self._inner.shutdown()
+
+    def force_flush(self, timeout_millis=None):
+        return self._inner.force_flush(timeout_millis)
+
+
 _is_tracing_initialized = False
 
 _excluded_v1_endpoints_regex: List[str] = [
@@ -87,7 +238,16 @@ async def _update_trace_attributes(request: Request):
 
         # Add request info
         span.set_attribute("http.method", request.method)
-        span.set_attribute("http.url", str(request.url))
+        # path ONLY: a request with ?token=… must not record the token, and
+        # the host comes from the client's Host header — not ours to record
+        # (post-345/post-413 rule). The outbound hook keeps the full
+        # scheme://host[:port]/path form; here it is the bare path. A url that
+        # is already a plain string (non-Starlette callers/tests) is stripped
+        # through the same helper, which keeps only scheme://host/path — or
+        # just the path when there is no authority.
+        request_url = request.url
+        inbound_url = getattr(request_url, "path", None) or _url_for_span(str(request_url))
+        span.set_attribute("http.url", inbound_url)
 
         # Add path params
         for key, value in request.path_params.items():
@@ -144,6 +304,24 @@ async def _trace_error_handler(_request: Request, exc: Exception) -> JSONRespons
     return JSONResponse(status_code=status_code, content={"detail": error_msg, "trace_id": get_trace_id() or ""})
 
 
+def _requests_request_hook(span, request_obj):
+    """Outbound strip: the instrumentor has ALREADY set http.url/url.full to
+    the full url (query included) by the time this runs; overwrite both with
+    scheme://host[:port]/path. The same strip rule as the inbound middleware —
+    one helper (_url_for_span) for both, and for any httpx instrumentor added
+    later."""
+    if not span or not span.get_span_context().is_valid:
+        return
+    url = getattr(request_obj, "url", None)
+    try:
+        raw = str(url) if url is not None else None
+    except Exception:
+        raw = None
+    if raw:
+        span.set_attribute("http.url", _url_for_span(raw))
+        span.set_attribute("url.full", _url_for_span(raw))
+
+
 def setup_tracing(
     endpoint: str,
     app: Optional[FastAPI] = None,
@@ -156,7 +334,11 @@ def setup_tracing(
     global _is_tracing_initialized
 
     tracer_provider = TracerProvider(resource=get_resource(service_name))
-    tracer_provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=endpoint)))
+    # the scrubbing WRAPPER goes INSIDE the batch processor: export()-time
+    # scrubbing cannot be raced by processor registration order
+    tracer_provider.add_span_processor(
+        BatchSpanProcessor(QueryScrubbingSpanExporter(OTLPSpanExporter(endpoint=endpoint)))
+    )
     _is_tracing_initialized = True
     trace.set_tracer_provider(tracer_provider)
 
@@ -165,7 +347,7 @@ def setup_tracing(
         if hasattr(response, "status_code"):
             span.set_status(Status(StatusCode.OK if response.status_code < 400 else StatusCode.ERROR))
 
-    RequestsInstrumentor().instrument(response_hook=requests_callback)
+    RequestsInstrumentor().instrument(response_hook=requests_callback, request_hook=_requests_request_hook)
 
     if settings.sqlalchemy_tracing:
         from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
