@@ -548,6 +548,7 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
             # with a named error — never silently runs as root.
             import pwd
 
+            reduced_isolation = False
             sandbox_uid = None
             sandbox_gid = None
             try:
@@ -561,9 +562,26 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                     "published container image, or create the user (uid 1000) first."
                 )
             if os.getuid() == sandbox_uid:
-                # Already unprivileged (e.g. the whole server runs as uid 1000):
-                # no drop needed, but supplementary groups still get cleared.
-                pass
+                # The server and the sandbox would share ONE uid: no privilege
+                # switch is possible (a non-root server lacks CAP_SETUID), and
+                # N-3's two-uid invariant is gone — tool code runs as the
+                # server uid. Refuse unless the operator has explicitly opted
+                # in to the reduced-isolation mode (S-2/U-5 stay fail-closed:
+                # the default is refusal, never a silent fallback).
+                if os.environ.get("LETTA_SANDBOX_REDUCED_ISOLATION", "").strip().lower() not in ("1", "true", "yes"):
+                    raise RuntimeError(
+                        "The server is running as the sandbox uid: tool executions "
+                        "would run with NO uid separation from the server (N-3 "
+                        "broken). Refusing to run tools in this mode. Either run "
+                        "the server as a different uid than the sandbox uid (the "
+                        "published image as root, or the non-root profile with the "
+                        "sandbox sidecar), or set LETTA_SANDBOX_REDUCED_ISOLATION=1 "
+                        "to accept the reduced isolation explicitly."
+                    )
+                # Opted in: proceed on the same uid; the reduced-isolation
+                # marker is applied to the wrapper config below (once it is
+                # built) so health/status can report the mode.
+                reduced_isolation = True
 
             # S-F1 (.41): the wrapper runs BEFORE Landlock and seccomp are
             # applied, so nothing a tool's configuration can set may reach
@@ -589,6 +607,7 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                 env_from_stdin=True,
                 allow_unsandboxed="true" if _opt_in else "",
                 allow_landlock_abi_below_3="true" if _weak_abi else "",
+                reduced_isolation="true" if reduced_isolation else "",
             )
             wrapper_env = {
                 "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
