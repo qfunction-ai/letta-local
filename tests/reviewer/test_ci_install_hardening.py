@@ -10,9 +10,19 @@ requirements file, so any changed byte in any installed wheel fails the job."""
 import re
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[2]
-TEST_PIP_INSTALL = (ROOT / ".github/workflows/test-pip-install.yml").read_text()
-DEPENDENCY_SCAN = (ROOT / ".github/workflows/dependency-scan.yml").read_text()
+_TEST_PIP_DOC = yaml.safe_load((ROOT / ".github/workflows/test-pip-install.yml").read_text())
+_DEP_SCAN_DOC = yaml.safe_load((ROOT / ".github/workflows/dependency-scan.yml").read_text())
+# every run: string across all steps of every job (parsed YAML — the raw
+# text once hid an invalid mapping value the parser rejects)
+TEST_PIP_INSTALL = "\n".join(
+    step["run"] for job in _TEST_PIP_DOC["jobs"].values() for step in job["steps"] if "run" in step
+)
+DEPENDENCY_SCAN = "\n".join(
+    step["run"] for job in _DEP_SCAN_DOC["jobs"].values() for step in job["steps"] if "run" in step
+)
 HASH_FILE = ROOT / ".github/workflows/pip-audit-hashes.txt"
 
 
@@ -39,12 +49,15 @@ def test_wheels_only_with_named_source_build_exceptions():
 
 def test_pip_audit_installs_from_the_hash_checked_file():
     """pip-audit is installed with --require-hashes from the committed
-    requirements file (not the mutable latest)."""
-    assert "--require-hashes" in DEPENDENCY_SCAN
-    assert "pip-audit-hashes.txt" in DEPENDENCY_SCAN
-    block = re.search(r"Install pip-audit.*?(?=      - name:)", DEPENDENCY_SCAN, flags=re.DOTALL)
-    assert block, "the pip-audit install block not found"
-    assert not re.search(r"pip install pip-audit(?!-)", block.group(0)), "a bare mutable pip-audit install remains"
+    requirements file (not the mutable latest). Asserted on the parsed run
+    strings: exactly one install touches pip-audit, and it is the
+    hash-checked one."""
+    installs = [r_ for r_ in DEPENDENCY_SCAN.splitlines() if "pip-audit" in r_ and r_.strip().startswith("python -m pip install")]
+    assert installs, "no pip-audit install run found"
+    assert len(installs) == 1, installs
+    assert "--require-hashes" in installs[0], installs[0]
+    assert "pip-audit-hashes.txt" in installs[0], installs[0]
+    assert not re.search(r"pip install pip-audit(?!-)", DEPENDENCY_SCAN), "a bare mutable pip-audit install remains"
 
 
 def test_the_hash_file_covers_the_whole_closure():

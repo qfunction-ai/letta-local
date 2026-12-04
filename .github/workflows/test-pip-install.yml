@@ -37,7 +37,8 @@ jobs:
       # non-binary postgres driver, which the Dockerfile builds against
       # libpq) publishes no Linux wheels for any Python version; only the
       # separate psycopg2-binary package does.
-      run: pip install --disable-pip-version-check --only-binary=:all: --no-binary demjson3,wikipedia,psycopg2 '.[external-tools,postgres,dev,server,ollama]'
+      run: |
+        pip install --disable-pip-version-check --only-binary=:all: --no-binary demjson3,wikipedia,psycopg2 '.[external-tools,postgres,dev,server,ollama]'
 
     - name: Check package installation
       run: pip list  # Or any other command to verify successful installation
