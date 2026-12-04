@@ -358,6 +358,21 @@ class Settings(BaseSettings):
     # zero-injection-surface deployments may opt out — semantics documented
     # in the field description (pre-existing __canary__ blocks stay as
     # inert prompt text; all other security subsystems unconditional).
+    # W-1 (v0.16.43): time budget (seconds) for the startup stored-secret scan.
+    # The scan pages sandbox-config and agent env vars in the background and
+    # warns when a stored value carries a server secret. A value <= 0 disables
+    # the scan entirely (one info line at startup). The budget bounds real
+    # time (page fetches are awaited with the remaining budget), so the scan
+    # never delays startup or burdens the event loop meaningfully.
+    secret_scan_budget_seconds: float = Field(
+        default=5.0,
+        description=(
+            "Time budget in seconds for the startup stored-secret scan (W-1). "
+            "The scan is a background task; when the budget expires it logs "
+            "'scan incomplete' and stops. Values <= 0 disable the scan."
+        ),
+    )
+
     canary_enabled: bool = Field(
         default=True,
         description=(

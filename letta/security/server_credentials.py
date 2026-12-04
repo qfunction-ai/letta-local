@@ -13,9 +13,11 @@ place (http://u:<password>@host).
 Never log the values. Log key names only.
 """
 
+import asyncio
 import logging
 import os
 import secrets as _secrets
+import time
 from pathlib import Path
 from urllib.parse import quote
 
@@ -172,14 +174,14 @@ def get_sensitive_env_values() -> set[str]:
     if _server_password:
         values.add(_server_password)
     try:
-        from letta.settings import settings, model_settings
+        from letta.settings import model_settings, settings
 
         if settings.pg_uri:
             values.add(settings.pg_uri)
             # R-5: the PG password component (password=... in the URI) is its
             # own secret — a value carrying ONLY it must not pass.
             try:
-                from urllib.parse import urlparse, unquote
+                from urllib.parse import unquote, urlparse
 
                 pw = urlparse(settings.pg_uri).password
                 if pw:
@@ -291,3 +293,211 @@ def reject_sensitive_env_vars(env_vars: dict | None) -> None:
         return
     for key, value in env_vars.items():
         validate_env_var_value(key, value)
+
+
+# ---------------------------------------------------------------------------
+# W-1 (v0.16.43): startup scan of STORED values that carry a server secret.
+#
+# The runtime strip (scrub_sensitive_env, above) only protects tool
+# environments at call time. Values ALREADY STORED in tool-facing
+# configuration — sandbox-config env vars, agents'
+# tool_exec_environment_variables (which are also exposed as the agents'
+# "secrets"; both map to the same agent_environment_variables rows) — are
+# stored server-side and read back into tool environments on every tool run.
+# A stored value carrying a server secret silently re-opens the leak on every
+# run. This scan warns about such rows once per worker start. It NEVER blocks
+# or fails startup: it runs as a background task, is time-budgeted, and any
+# error inside it is logged and swallowed.
+#
+# Multiple workers each run this scan (lifespan is per-worker), so each worker
+# warns; that duplication is acceptable because the budget bounds the cost.
+# ---------------------------------------------------------------------------
+
+# Fixed page size for the keyset pagination (ENT-1: paged reads, never a
+# full-table fetch).
+STORED_SECRET_SCAN_PAGE_SIZE = 200
+
+
+class _ScanBudgetReached(Exception):
+    """Internal: raised (never logged) when the scan's time budget expires."""
+
+
+class _ScanIncomplete(Exception):
+    """Internal: raised when a page fetch fails mid-scan; carries the reason
+    string for the shared incomplete line. Never logged directly."""
+
+
+async def scan_stored_values_for_secrets(seen_ids: list[str] | None = None) -> None:
+    """Scan stored tool-facing configuration for values carrying a server
+    secret, and warn once per flagged row. Never raises; never blocks startup.
+
+    seen_ids is a test hook: when a list is passed, every visited row id is
+    appended to it (so tests can prove every live row is checked exactly
+    once). Production passes nothing — the scan keeps no per-row ids alive
+    (a large deployment's full id list would sit in memory for the server's
+    lifetime) and returns None.
+
+    Sources: sandbox_environment_variables and agent_environment_variables
+    (the latter covers both agents' tool_exec_environment_variables and the
+    agents' "secrets" view — they are the same rows). Matching uses the
+    runtime strip's own rule: get_sensitive_env_values() +
+    _value_carries_secret(). Encrypted values (value_enc) are decrypted in
+    memory only for the comparison and never logged.
+    """
+    started = time.monotonic()
+
+    # The strip rule is the single source of truth. Empty set -> nothing can
+    # match; skip the database entirely.
+    sensitive = get_sensitive_env_values()
+    if not sensitive:
+        logger.debug("Stored-secret scan skipped: no server secrets configured.")
+        return None
+
+    from letta.settings import settings
+
+    budget = settings.secret_scan_budget_seconds
+    if budget <= 0:
+        logger.info("Stored-secret scan disabled (secret_scan_budget_seconds <= 0).")
+        return None
+
+    from letta.orm.sandbox_config import AgentEnvironmentVariable, SandboxEnvironmentVariable
+    from letta.schemas.secret import Secret
+
+    checked = 0
+    flagged = 0
+    undecryptable = 0
+
+    async def _page_source(model) -> None:
+        """Page one source with a DEDICATED read-only keyset query on the
+        PRIMARY KEY (ENT-1). list_async is wrong twice: without an actor it
+        logs a SECURITY warning on every page, and its `after` cursor
+        re-fetches the previous page's last row (a hard-deleted row between
+        pages raises NoResultFound and ends the scan). Ids are unique and the
+        scan needs no particular order, so `WHERE id > :last_id ORDER BY id`
+        is served by the primary-key index on both databases — no casts, no
+        tie handling, no full-table sorts. Deliberately cross-organization:
+        the system-wide scan intends to see every tenant's rows."""
+        nonlocal checked, flagged, undecryptable
+        from sqlalchemy import select
+
+        from letta.server.db import db_registry
+
+        owner_col = model.sandbox_config_id if model is SandboxEnvironmentVariable else model.agent_id
+        last_id: str | None = None
+        while True:
+            remaining = budget - (time.monotonic() - started)
+            if remaining <= 0:
+                raise _ScanBudgetReached()
+            try:
+                async with db_registry.async_session() as session:
+                    stmt = (
+                        select(
+                            model.id,
+                            model.key,
+                            model.value,
+                            model.value_enc,
+                            owner_col,
+                            model.organization_id,
+                        )
+                        .where(model.is_deleted == False)
+                        .limit(STORED_SECRET_SCAN_PAGE_SIZE)
+                    )
+                    if last_id is not None:
+                        stmt = stmt.where(model.id > last_id)
+                    stmt = stmt.order_by(model.id)
+                    try:
+                        rows = (await asyncio.wait_for(session.execute(stmt), timeout=remaining)).all()
+                    except asyncio.TimeoutError:
+                        raise _ScanBudgetReached()
+            except _ScanBudgetReached:
+                raise
+            except _ScanIncomplete:
+                raise
+            except Exception as e:
+                raise _ScanIncomplete(f"page fetch failed: {type(e).__name__}") from e
+
+            if not rows:
+                return
+            is_sandbox = model is SandboxEnvironmentVariable
+            for row_id, key, value, value_enc, owner_id, organization_id in rows:
+                # Per-row budget check FIRST: a row that is never compared must
+                # not be counted.
+                if time.monotonic() - started > budget:
+                    raise _ScanBudgetReached()
+                checked += 1
+                if seen_ids is not None:
+                    seen_ids.append(row_id)
+                plaintext = None
+                try:
+                    if value_enc:
+                        secret = Secret.from_encrypted(value_enc)
+                        plaintext = await secret.get_plaintext_async()
+                    else:
+                        plaintext = value
+                except Exception:
+                    # Count it; never log the row, its key name, or ciphertext.
+                    undecryptable += 1
+                    continue
+                if plaintext is None:
+                    continue
+                if _value_carries_secret(plaintext, sensitive):
+                    flagged += 1
+                    logger.warning(
+                        "A stored %s %r (owner: %s '%s', organization '%s') carries a server secret "
+                        "— it is scrubbed from tool environments at runtime, but it should not be "
+                        "stored in tool-facing configuration.",
+                        "sandbox environment variable" if is_sandbox else "agent environment variable (also exposed as agent secrets)",
+                        key,
+                        "sandbox config" if is_sandbox else "agent",
+                        owner_id,
+                        organization_id,
+                    )
+            if len(rows) < STORED_SECRET_SCAN_PAGE_SIZE:
+                return
+            # keyset cursor on the primary key (index-served, unique).
+            last_id = rows[-1][0]
+
+    try:
+        await _page_source(SandboxEnvironmentVariable)
+        await _page_source(AgentEnvironmentVariable)
+    except _ScanIncomplete as e:
+        logger.warning(
+            "Stored-secret scan incomplete (%s): %d flagged, %d checked",
+            str(e),
+            flagged,
+            checked,
+        )
+        return None
+    except _ScanBudgetReached:
+        logger.warning(
+            "Stored-secret scan incomplete (%s): %d flagged, %d checked",
+            f"time budget {budget:.1f}s reached",
+            flagged,
+            checked,
+        )
+        return None
+    except Exception as e:
+        # Startup is never failed by this scan.
+        logger.warning(
+            "Stored-secret scan incomplete (%s): %d flagged, %d checked",
+            f"scan error: {type(e).__name__}",
+            flagged,
+            checked,
+        )
+        return None
+
+    if flagged or undecryptable:
+        logger.warning(
+            "Stored-secret scan complete: %d flagged, %d checked, %d undecryptable.",
+            flagged,
+            checked,
+            undecryptable,
+        )
+    else:
+        logger.debug(
+            "Stored-secret scan complete: %d flagged, %d checked, %d undecryptable.",
+            flagged,
+            checked,
+            undecryptable,
+        )
+    return None

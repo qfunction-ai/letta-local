@@ -286,9 +286,32 @@ async def lifespan(app_: FastAPI):
     except Exception as e:
         logger.warning(f"[Worker {worker_id}] endpoint report failed: {type(e).__name__}")
 
+    # W-1 (v0.16.43): background scan of stored tool-facing values that carry a
+    # server secret (sandbox env vars, agents' tool_exec_environment_variables /
+    # "secrets"). Scheduled as a task — never awaited — so it cannot delay
+    # startup; the scan itself is time-budgeted and swallows its own errors.
+    # Placed next to the K-6 report (NOT inside the statement_timeout block,
+    # which is Postgres-only and raises on SQLite). lifespan runs once per
+    # worker, so each worker scans and warns; acceptable, the budget bounds it.
+    _stored_secret_scan_task = None
+    try:
+        import asyncio
+
+        from letta.security.server_credentials import scan_stored_values_for_secrets
+
+        _stored_secret_scan_task = asyncio.create_task(
+            scan_stored_values_for_secrets(), name="stored-secret-scan"
+        )
+    except Exception as e:
+        logger.warning(f"[Worker {worker_id}] stored-secret scan could not be scheduled: {e}")
+
     set_readiness_state(reason="ready", source="lifespan_startup_complete")
     logger.info(f"[Worker {worker_id}] Lifespan startup completed")
     yield
+
+    # W-1: cancel the scan task on shutdown (strong reference held above).
+    if _stored_secret_scan_task is not None and not _stored_secret_scan_task.done():
+        _stored_secret_scan_task.cancel()
 
     # Cleanup on shutdown
     set_readiness_state(reason="draining", source="lifespan_shutdown")
