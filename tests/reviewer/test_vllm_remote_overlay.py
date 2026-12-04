@@ -409,3 +409,31 @@ def test_local_mode_down_stack_matches_the_pre_change_script(tmp_path):
 # digest's provenance is evidence (the posted pull / RepoDigests / nginx -v captures),
 # not a test; pinning itself is enforced by
 # test_remote_overlay_pins_nginx_by_digest_no_placeholder.
+
+
+# ---- the LOCAL overlay's proxy: the same two fixes, applied there ----
+
+def test_local_overlay_proxy_conf_d_tmpfs_carries_uid_101():
+    """The local overlay's /etc/nginx/conf.d tmpfs must carry uid=101: the entrypoint
+    (uid 101) renders the config into that tmpfs, and a root-owned 755 tmpfs fails the
+    render with EACCES (measured on this machine — the same bug that was fixed in the
+    remote overlay)."""
+    text = LOCAL_OVERLAY.read_text()
+    m = re.search(r"^\s+- /etc/nginx/conf\.d:size=1m(,\S*)?$", text, re.M)
+    assert m, "the conf.d tmpfs line is missing from the local overlay"
+    assert "uid=101" in m.group(0), m.group(0)
+
+
+def test_local_overlay_proxy_image_is_the_pinned_digest_and_matches_remote():
+    """The local overlay's proxy image must be digest-pinned (no PIN_ME placeholder)
+    and must be the SAME digest the remote overlay pins (one nginx image across both
+    topologies). The vllm image's PIN_ME_VLLM_DIGEST stays: it belongs to the GPU
+    session's prep work."""
+    local = LOCAL_OVERLAY.read_text()
+    remote = OVERLAY.read_text()
+    m_local = re.search(r"image:\s*nginxinc/nginx-unprivileged@sha256:([0-9a-f]{64})", local)
+    assert m_local, "the local overlay's proxy image must be digest-pinned"
+    assert "PIN_ME_NGINX_DIGEST" not in local
+    m_remote = re.search(r"image:\s*nginxinc/nginx-unprivileged@sha256:([0-9a-f]{64})", remote)
+    assert m_remote
+    assert m_local.group(1) == m_remote.group(1), (m_local.group(1), m_remote.group(1))
