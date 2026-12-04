@@ -2,8 +2,10 @@
 
 Listens on two ports and records every request it receives. In the witness, the first port is the
 server's configured OpenAI base (OPENAI_BASE_URL) and the second stands in for an endpoint the server
-did not configure. Each request is appended to the log as one JSON line: port, method, path and all
-headers. Only the witness's own canary values ever reach it.
+did not configure. Each request is appended to the log as one JSON line: port, method, path, all
+headers, and a bounded request body (the first K8_SINK_BODY_MAX bytes, default 2048 — content left
+for an endpoint is observable even without an Authorization header). Only the witness's own canary
+values ever reach it.
 
 Answers: GET .../models -> one model; POST .../embeddings -> zero vectors (1536 dims); else 400.
 
@@ -17,12 +19,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOG = os.environ.get("K8_SINK_LOG", "/tmp/key_sink.jsonl")
 PORTS = [int(p) for p in os.environ.get("K8_SINK_PORTS", "8080,8081").split(",")]
+BODY_MAX = int(os.environ.get("K8_SINK_BODY_MAX", "2048"))
 LOCK = threading.Lock()
 
 
 class Sink(BaseHTTPRequestHandler):
     def _record(self):
-        length = int(self.headers.get("Content-Length") or 0)
+        chunked = "chunked" in (self.headers.get("Transfer-Encoding") or "").lower()
+        length = 0 if chunked else int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else b""
         line = {
             "port": self.server.server_address[1],
@@ -30,6 +34,14 @@ class Sink(BaseHTTPRequestHandler):
             "path": self.path,
             "headers": {k.lower(): v for k, v in self.headers.items()},
         }
+        if chunked:
+            # a chunked request has no readable Content-Length: mark it so the
+            # body check still sees that content-shaped data arrived
+            line["body"] = "<chunked>"
+        elif body:
+            # bounded body: content left for an endpoint must be observable
+            # even when the request carries no Authorization header (adv L-2)
+            line["body"] = body[:BODY_MAX].decode("utf-8", errors="replace")
         with LOCK, open(LOG, "a") as f:
             f.write(json.dumps(line) + "\n")
         return body

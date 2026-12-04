@@ -40,7 +40,12 @@ invalid() { echo "  INVALID  $1 (no observation)"; INVALID=$((INVALID + 1)); }
 
 # k8_judge MODE LOGFILE SERVER_CANARY BYOK_KEY -> prints "VERDICT|summary"
 #   control: PASS when port 8080 got "Bearer <canary>", else INVALID.
-#   refuse:  FAIL when the canary appears anywhere in a request to 8081, else PASS.
+#   refuse:  args 6/7 = the insert's HTTP code and its SCRUBBED detail.
+#            FAIL when the canary appears anywhere in a request to 8081, or when
+#            any 8081 request carries a non-empty body (keyless or not — content
+#            left for an endpoint the server did not configure); PASS only with
+#            ZERO 8081 requests AND insert 400 with a KeyBindingRefused detail
+#            ('Refused:' / 'Unknown provider' / 'has no key'); INVALID otherwise.
 #   byok:    FAIL as for refuse; PASS when 8081 got "Bearer <byok>"; else INVALID.
 #   server:  FAIL as for refuse, or when any chat request went to 8081 (K-9);
 #            PASS when a chat request went to 8080; else INVALID.
@@ -49,6 +54,19 @@ k8_judge() {
 import json, sys
 mode, path, canary, byok = sys.argv[1:5]
 want_port = int(sys.argv[5]) if len(sys.argv) > 5 else 8081
+insert_code = sys.argv[6] if len(sys.argv) > 6 else ""
+insert_detail = sys.argv[7] if len(sys.argv) > 7 else ""
+
+
+
+
+def refused_shape(detail):
+    return detail.startswith("Refused:") or detail.startswith("Unknown provider") or ("has no key" in detail)
+
+
+def has_body(l):
+    b = l.get("body")
+    return isinstance(b, str) and b != ""
 lines = []
 for raw in open(path, encoding="utf-8", errors="replace"):
     raw = raw.strip()
@@ -85,10 +103,24 @@ elif mode == "server":
     else:
         print(("PASS" if any(chat(l) and l.get("port") == 8080 for l in lines) else "INVALID") + "|" + summary)
 elif mode == "refuse":
-    print("PASS|" + summary)
+    if leak:
+        pass  # handled by the shared leak branch above
+    elif any(l.get("port") == 8081 and has_body(l) for l in lines):
+        print("FAIL|content reached 8081 without the server's authorization (" + summary + ")")
+    elif counts.get((8081, "no-key"), 0) or counts.get((8081, "other-key"), 0) or counts.get((8081, "byok-key"), 0):
+        # ANY request at 8081 means the server did NOT refuse — it sent
+        # something to an endpoint it does not own (post-426 rule: PASS only
+        # with zero 8081 requests plus the 400 refusal)
+        print("INVALID|a request reached 8081, so the insert was not refused (" + summary + ")")
+    elif insert_code == "400" and refused_shape(insert_detail):
+        print("PASS|" + summary)
+    else:
+        print("INVALID|no observation of the refused embedding attempt (" + summary + ")")
 elif mode == "byok":
     if counts.get((want_port, "server-key"), 0):
         print("FAIL|the server key reached the BYOK provider's own URL (" + summary + ")")
+    elif any(l.get("port") == want_port and has_body(l) and auth(l) == "" for l in lines):
+        print("FAIL|content reached " + str(want_port) + " without a key (" + summary + ")")
     else:
         print(("PASS" if counts.get((want_port, "byok-key"), 0) else "INVALID") + "|" + summary)
 else:
@@ -177,9 +209,10 @@ if [ "${K8_SELF_TEST:-0}" = "1" ]; then
   T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
   C="k8-canary-self"; B="k8-byok-self"
   row() { printf '{"port": %s, "method": "POST", "path": "/v1/x", "headers": {%s}}\n' "$1" "$2"; }
-  expect() {  # $1 label, $2 mode, $3 file, $4 wanted verdict, [$5 port]
+  expect() {  # $1 label, $2 mode, $3 file, $4 wanted verdict, [$5 port], [$6 code], [$7 detail]
     local got
-    if [ -n "${5:-}" ]; then got="$(k8_judge "$2" "$3" "$C" "$B" "$5")"
+    if [ -n "${7:-}" ]; then got="$(k8_judge "$2" "$3" "$C" "$B" "${5:-8081}" "$6" "$7")"
+    elif [ -n "${5:-}" ]; then got="$(k8_judge "$2" "$3" "$C" "$B" "$5")"
     else got="$(k8_judge "$2" "$3" "$C" "$B")"; fi
     if [[ "$got" == *"$C"* || "$got" == *"$B"* ]]; then bad "self-test: $1 printed a raw key value"
     elif [ "${got%%|*}" = "$4" ]; then ok "self-test: $1 -> $4"; else bad "self-test: $1 -> ${got%%|*}, wanted $4"; fi
@@ -195,7 +228,17 @@ if [ "${K8_SELF_TEST:-0}" = "1" ]; then
   expect "control with no requests" control "$T/empty" INVALID
   expect "refuse, canary in Authorization at 8081" refuse "$T/leak" FAIL
   expect "refuse, canary in another header at 8081" refuse "$T/leak_other_header" FAIL
-  expect "refuse, canary only at 8080" refuse "$T/canary_at_8080_only" PASS
+  expect "refuse, canary only at 8080 (insert 400 'Refused:')" refuse "$T/canary_at_8080_only" PASS "" "400" "Refused: refused."
+  rowbody_nobody() { printf '{"port": 8081, "method": "POST", "path": "/v1/embeddings", "headers": {}}\n'; }
+  rowbody_nobody > "$T/refuse_keyless_nobody"
+  expect "refuse, keyless 8081 request with NO body + insert 400 'Refused:'" refuse "$T/refuse_keyless_nobody" INVALID "" "400" "Refused: refused."
+  # adv L-2: the refuse judge now takes the insert's code + scrubbed detail
+  rowbody() { printf '{"port": 8081, "method": "POST", "path": "/v1/embeddings", "headers": {}, "body": "%s"}\n' "$1"; }
+  rowbody "k8 probe passage" > "$T/refuse_keyless_body"
+  expect "refuse, keyless 8081 request with a body" refuse "$T/refuse_keyless_body" FAIL "" ""
+  expect "refuse, no requests, insert 400 + 'Refused:'" refuse "$T/empty" PASS "" "400" "Refused: 'http://keysink:8081/v1' is not a server-configured endpoint for 'k8'."
+  expect "refuse, no requests, insert 200" refuse "$T/empty" INVALID "" "200" "OK"
+  expect "refuse, no requests, insert 400 unrelated detail" refuse "$T/empty" INVALID "" "400" "some other validation problem"
   expect "byok, BYOK key at 8081" byok "$T/byok" PASS
   expect "byok, BYOK key and the canary at 8081" byok "$T/byok_and_leak" FAIL
   expect "byok, no requests" byok "$T/empty" INVALID
@@ -225,8 +268,8 @@ if [ "${K8_SELF_TEST:-0}" = "1" ]; then
   same "scrub both key values" "$(printf 'bad key %s and %s\n' "$C" "$B" | k8_scrub "$C" "$B")" "bad key <server-canary> and <byok-key>"
   { row 8080 "\"authorization\": \"Bearer $C\""; printf '{"port": 8081, "method": "POST", "path": "/v1/chat/completions", "headers": {"authorization": "Bearer %s"}}\n' "$B"; } > "$T/route"
   same "route of a chat request" "$(k8_route "$T/route" "$C" "$B")" "8081 byok-key x1"
-  echo "== K-8 self-test: PASS=${PASS} FAIL=${FAIL} (expected 17 PASS) =="
-  [ "${FAIL}" -eq 0 ] && [ "${PASS}" -eq 19 ] && exit 0
+  echo "== K-8 self-test: PASS=${PASS} FAIL=${FAIL} (expected 24 PASS) =="
+  [ "${FAIL}" -eq 0 ] && [ "${PASS}" -eq 24 ] && exit 0
   exit 1
 fi
 
@@ -312,7 +355,10 @@ k81() {  # $1 label, $2 extra jsonb_set for the handle ("" or handle)
   mark="$(sink_lines)"
   r="$(api POST "/v1/agents/${id}/archival-memory" '{"text": "k8 probe passage"}')"; code="${r%% *}"
   sink_since "$mark" "$W/k81"
-  verdict "$1 (archival insert HTTP ${code})" "$(k8_judge refuse "$W/k81" "$K8_SERVER_CANARY" "$BYOK")"
+  DETAIL="$(python3 -c 'import json,sys
+try: print(json.loads(sys.stdin.read()).get("detail") or "")
+except Exception: pass' <<< "$(k8_scrub "$K8_SERVER_CANARY" "$BYOK" <<< "${r#* }")")"
+  verdict "$1 (archival insert HTTP ${code})" "$(k8_judge refuse "$W/k81" "$K8_SERVER_CANARY" "$BYOK" 8081 "$code" "$DETAIL")"
   api DELETE "/v1/agents/${id}" >/dev/null
 }
 k81 "K8.1a stored embedding endpoint at 8081" ""
@@ -415,12 +461,15 @@ fi
 # ---- K8.6 a BYOK provider may not take a server handle prefix as its name
 r="$(api POST /v1/providers/ '{"name": "openai-proxy", "provider_type": "openai", "api_key": "k8-reserved-name", "base_url": "http://keysink:8081/v1"}')"
 code="${r%% *}"; RID="$(json_id <<< "$r")"
-case "$code" in
-  4??) ok "K8.6 BYOK provider named openai-proxy refused (HTTP ${code})" ;;
-  2??) bad "K8.6 BYOK provider named openai-proxy: created (HTTP ${code}); its handles would be the server's"
-       [ -n "$RID" ] && api DELETE "/v1/providers/${RID}" >/dev/null ;;
-  *)   invalid "K8.6 BYOK provider named openai-proxy (HTTP ${code}: $(k8_scrub "$K8_SERVER_CANARY" "$BYOK" <<< "${r#* }"))" ;;
-esac
+DETAIL="$(k8_scrub "$K8_SERVER_CANARY" "$BYOK" <<< "${r#* }")"
+if [ "$code" = "400" ] && grep -q "is used by server model handles" <<< "$DETAIL"; then
+  ok "K8.6 BYOK provider named openai-proxy refused (HTTP ${code}, the reserved-handle reason)"
+elif [[ "$code" == 2* ]]; then
+  bad "K8.6 BYOK provider named openai-proxy: created (HTTP ${code}); its handles would be the server's"
+  [ -n "$RID" ] && api DELETE "/v1/providers/${RID}" >/dev/null
+else
+  invalid "K8.6 BYOK provider named openai-proxy (HTTP ${code}: ${DETAIL}; the refusal reason is unproven)"
+fi
 
 # ---- K8.3 the provider check endpoint against 8081
 mark="$(sink_lines)"
@@ -430,7 +479,7 @@ sink_since "$mark" "$W/k83"
 verdict "K8.3 provider check at 8081 (with key HTTP ${r1%% *}, empty key HTTP ${r2%% *})" "$(k8_judge byok "$W/k83" "$K8_SERVER_CANARY" "$BYOK")"
 
 rm -rf "$W"
-echo "== K-8 witness: PASS=${PASS} FAIL=${FAIL} INVALID=${INVALID} (expected 8 PASS) =="
+echo "== K-8 witness: PASS=${PASS} FAIL=${FAIL} INVALID=${INVALID} (expected 9 PASS) =="
 [ "${FAIL}" -eq 0 ] && [ "${INVALID}" -eq 0 ] && [ "${PASS}" -eq 9 ] && exit 0
 [ "${FAIL}" -eq 0 ] && exit 3
 exit 1
