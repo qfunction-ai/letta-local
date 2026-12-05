@@ -83,6 +83,7 @@ verdict_bkp_secret() {
     "") inv "restored secret (the decrypt probe gave no answer)" ;;
     "PLAIN:$2") ok "restored secret decrypts to the gen-1 value with the same key" ;;
     PLAIN:*) bad "restored secret decrypts to a different value" ;;
+    ERROR:DECRYPT-REFUSED) bad "restored secret does not decrypt with the same key" ;;
     ERROR:no-row) inv "restored secret (no row: the probe could not read the secret — nothing observed)" ;;
     ERROR:*) inv "restored secret (the probe failed: $(head -c 200 <<< "$1"))" ;;
     *) bad "restored secret does not decrypt with the same key ($(head -c 200 <<< "$1"))" ;;
@@ -161,7 +162,7 @@ if [ "${BKP_SELF_TEST:-0}" = "1" ]; then
   _want INVALID "wipe list failed"          verdict_bkp_wiped "BKP-LIST-FAILED"
   _want PASS    "secret same key"           verdict_bkp_secret "PLAIN:bkp-canary-1" bkp-canary-1
   _want FAIL    "secret other value"        verdict_bkp_secret "PLAIN:other" bkp-canary-1
-  _want INVALID "secret decrypt refused"    verdict_bkp_secret "ERROR:DECRYPT-REFUSED" bkp-canary-1
+  _want FAIL    "secret decrypt refused"    verdict_bkp_secret "ERROR:DECRYPT-REFUSED" bkp-canary-1
   _want INVALID "secret no row"             verdict_bkp_secret "ERROR:no-row" bkp-canary-1
   _want INVALID "secret probe import broke" verdict_bkp_secret "ERROR:ModuleNotFoundError" bkp-canary-1
   _want INVALID "secret no answer"          verdict_bkp_secret "" bkp-canary-1
