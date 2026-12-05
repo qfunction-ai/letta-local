@@ -51,7 +51,7 @@ def validate_mcp_server_url(url: str, *, resolve_hostname: bool = True) -> str:
         parsed_ip = None
 
     if parsed_ip is not None:
-        if not _is_public_for_egress(str(parsed_ip)):
+        if not is_public_for_egress(str(parsed_ip)):
             raise ValueError(f"Non-public IP not allowed: {parsed.hostname}")
         return url
 
@@ -78,29 +78,42 @@ def validate_mcp_server_url(url: str, *, resolve_hostname: bool = True) -> str:
     return url
 
 
-def _is_public_for_egress(ip_text: str) -> bool:
-    """The ONE egress judgment: True iff the address (after decoding any
-    embedded IPv4) is public.
+def is_public_for_egress(ip_text: str) -> bool:
+    """The ONE egress judgment for tool-facing network calls: True iff
+    the address may be contacted. Multicast and reserved are refused
+    here so every site refuses them. Python's ipaddress .is_global
+    misses the IPv6 forms that embed an IPv4 address:
 
-    Python's ipaddress .is_global misses two IPv6 forms that embed an
-    IPv4 address verbatim:
-    - NAT64 (RFC 6052): 64:ff9b::/96 — e.g. 64:ff9b::7f00:1 embeds
-      127.0.0.1;
-    - IPv4-mapped ::/96 — e.g. ::ffff:7f00:1.
-    Both look global to ipaddress, so an internal IPv4 address can walk
-    past the gate encoded in IPv6. Decode and judge the embedded IPv4."""
+    - IPv4-mapped ::ffff:0:0/96 (e.g. ::ffff:7f00:1): ipaddress already
+      refuses via ipv4_mapped, kept here for explicitness;
+    - NAT64 (RFC 6052) 64:ff9b::/96 (e.g. 64:ff9b::7f00:1 embedding
+      127.0.0.1): .is_global says True — decode and judge the embedded
+      IPv4;
+    - IPv4-compatible ::/96 (RFC 4291 s2.5.5.1, deprecated; e.g.
+      ::7f00:1 embedding 127.0.0.1 or ::a9fe:a9fe embedding the link-
+      local metadata address): .is_global says True and there is no
+      legitimate public use — refuse the whole ::/96 range outright."""
     ip = ipaddress.ip_address(ip_text)
     if ip.version == 4:
-        return ip.is_global
-    # NAT64: the last 32 bits are the embedded IPv4 address
+        return ip.is_global and not (ip.is_multicast or ip.is_reserved)
+    # the EMBEDDED forms first: their v6-level flags describe the wrapper
+    # prefix, not the destination (Python marks the whole NAT64 /96
+    # reserved), so decode before any flag refusal and judge the
+    # embedded IPv4
     if ip.ipv4_mapped is not None:
-        return ip.ipv4_mapped.is_global
-    if (
-        int(ip) >> 32 == int(ipaddress.IPv6Address("64:ff9b::")) >> 32
-        and (int(ip) & ((1 << 32) - 1)) >> 32 == 0
-    ):
+        mapped = ip.ipv4_mapped
+        return mapped.is_global and not (mapped.is_multicast or mapped.is_reserved)
+    if int(ip) >> 32 == int(ipaddress.IPv6Address("64:ff9b::")) >> 32:
         embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
-        return embedded.is_global
+        return embedded.is_global and not (embedded.is_multicast or embedded.is_reserved)
+    # plain IPv6: multicast/reserved refusal, then the global check
+    if ip.is_multicast or ip.is_reserved:
+        return False
+    # IPv4-compatible ::/96 (RFC 4291 s2.5.5.1, deprecated): no
+    # legitimate public use — refuse outright (::808:808 embeds a public
+    # IPv4 and is still refused)
+    if int(ip) >> 96 == 0 and (int(ip) >> 32) & 0xFFFFFFFF != 0:
+        return False
     return ip.is_global
 
 
@@ -118,5 +131,5 @@ def check_resolved_addresses(hostname: str, ips: list) -> None:
         if ip_text in seen_ips:
             continue
         seen_ips.add(ip_text)
-        if not _is_public_for_egress(ip_text):
+        if not is_public_for_egress(ip_text):
             raise ValueError(f"Hostname resolves to non-public IP: {ip_text}")

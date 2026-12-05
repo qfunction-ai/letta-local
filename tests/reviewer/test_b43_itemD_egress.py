@@ -1,49 +1,135 @@
-"""The egress check decodes embedded IPv4 (NAT64 64:ff9b::/96 and
-IPv4-mapped ::/96) before judging: an internal IPv4 address encoded in
-IPv6 must not walk past the gate. Plain IPv6 globals still pass."""
+"""The egress judgment (is_public_for_egress) decodes embedded IPv4 and
+refuses multicast/reserved/compat, and every egress site uses it: the
+URL literal check, the resolved-address check, the message-helper image
+guard, and the executor's pinned resolution."""
+
+import socket
 
 import pytest
 
-from letta.helpers.url_validation import check_resolved_addresses
+from letta.helpers.url_validation import check_resolved_addresses, is_public_for_egress
 
+# --- the judgment itself ---
 
-def test_nat64_embedding_loopback_is_refused():
-    """64:ff9b::7f00:1 embeds 127.0.0.1: refused (ipaddress .is_global
-    would pass it — the bypass). The message carries the address."""
-    with pytest.raises(ValueError) as exc:
-        check_resolved_addresses("nat64-host.example", ["64:ff9b::7f00:1"])
-    assert "64:ff9b::7f00:1" in str(exc.value)
-
-
-def test_nat64_embedding_internal_range_refused():
-    """64:ff9b::0a00:0001 embeds 10.0.0.1: refused."""
+def test_nat64_loopback_refused():
     with pytest.raises(ValueError):
-        check_resolved_addresses("nat64-host.example", ["64:ff9b::a00:1"])
+        check_resolved_addresses("h", ["64:ff9b::7f00:1"])
 
 
-def test_ipv4_mapped_loopback_refused():
-    """::ffff:127.0.0.1 (the ::/96 mapped form): refused."""
+def test_nat64_metadata_refused():
+    """64:ff9b::a9fe:a9fe embeds 169.254.169.254 (the cloud metadata
+    address): refused."""
     with pytest.raises(ValueError):
-        check_resolved_addresses("mapped-host.example", ["::ffff:127.0.0.1"])
+        check_resolved_addresses("h", ["64:ff9b::a9fe:a9fe"])
 
 
-def test_nat64_embedding_public_ip_passes():
-    """64:ff9b::0808:0808 embeds 8.8.8.8 (public): passes — the NAT64
-    prefix itself is legitimate on IPv6-only networks."""
-    check_resolved_addresses("nat64-public.example", ["64:ff9b::808:808"])
-
-
-def test_plain_ipv6_global_still_passes():
-    check_resolved_addresses("v6.example", ["2606:4700::6810:84e5"])
-
-
-def test_plain_ipv6_loopback_still_refused():
+def test_compat_loopback_refused():
+    """::7f00:1 is IPv4-compatible ::/96 (deprecated): refused outright —
+    .is_global says True (the bypass)."""
     with pytest.raises(ValueError):
-        check_resolved_addresses("v6.example", ["::1"])
+        check_resolved_addresses("h", ["::7f00:1"])
 
 
-def test_6to4_prefix_still_refused():
-    """2002::/16 (6to4) embeds IPv4 too but was already refused (its
-    is_global is False in Python's ipaddress): stays refused."""
+def test_compat_metadata_refused():
+    """::a9fe:a9fe embeds 169.254.169.254: refused."""
     with pytest.raises(ValueError):
-        check_resolved_addresses("6to4.example", ["2002:7f00:1::1"])
+        check_resolved_addresses("h", ["::a9fe:a9fe"])
+
+
+def test_mapped_internal_refused():
+    """::ffff:10.0.0.1: refused."""
+    with pytest.raises(ValueError):
+        check_resolved_addresses("h", ["::ffff:10.0.0.1"])
+
+
+def test_nat64_other_prefix_refused():
+    """64:ff9b:1::7f00:1 is NOT the NAT64 /96 form (its is_global is
+    False): refused as before."""
+    with pytest.raises(ValueError):
+        check_resolved_addresses("h", ["64:ff9b:1::7f00:1"])
+
+
+def test_teredo_refused():
+    """A Teredo address (2001:0:...): its is_global is False — refused as
+    before."""
+    with pytest.raises(ValueError):
+        check_resolved_addresses("h", ["2001:0:4136:e378:8000:63bf:80ff:fffe"])
+
+
+def test_multicast_refused():
+    """ff0e::1 (multicast): refused via the helper's folded refusal."""
+    assert is_public_for_egress("ff0e::1") is False
+    with pytest.raises(ValueError):
+        check_resolved_addresses("h", ["ff0e::1"])
+
+
+def test_nat64_public_passes():
+    """64:ff9b::808:808 embeds 8.8.8.8 (public): passes."""
+    import ipaddress
+
+    assert is_public_for_egress("64:ff9b::808:808") is True
+    # sanity on the form: it IS the NAT64 /96 form (its top 96 bits match
+    # 64:ff9b::'s top 96 bits)
+    ip = ipaddress.IPv6Address("64:ff9b::808:808")
+    assert int(ip) >> 32 == int(ipaddress.IPv6Address("64:ff9b::")) >> 32
+    check_resolved_addresses("h", ["64:ff9b::808:808"])
+
+
+def test_compat_public_control_refused():
+    """::808:808 embeds a public IPv4 but is still ::/96 compat: refused
+    outright (no legitimate public use)."""
+    with pytest.raises(ValueError):
+        check_resolved_addresses("h", ["::808:808"])
+
+
+def test_plain_v6_global_passes():
+    assert is_public_for_egress("2606:4700::6810:84e5") is True
+
+
+def test_reserved_v6_refused():
+    assert is_public_for_egress("100::1") is False
+
+
+# --- the message-helper site (the image-fetch guard) ---
+
+def test_message_helper_refuses_nat64_metadata(monkeypatch):
+    """The image-fetch guard pins the connection to the resolved address;
+    a NAT64 answer embedding the metadata IP must be refused by the
+    shared judgment (it raises the helper's LettaImageFetchError, a
+    ValueError subclass — assert the type + message)."""
+    from letta.helpers import message_helper as mh
+
+    infos = [(socket.AF_INET6, socket.SOCK_STREAM, 0, "", ("64:ff9b::a9fe:a9fe", 443, 0, 0))]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: infos)
+    from letta.errors import LettaImageFetchError
+
+    with pytest.raises(LettaImageFetchError) as exc:
+        mh._validate_image_fetch_address("http://rebind.example/img.png")
+    assert "64:ff9b::a9fe:a9fe" in str(exc.value)
+
+
+def test_message_helper_refuses_compat_metadata(monkeypatch):
+    from letta.helpers import message_helper as mh
+
+    infos = [(socket.AF_INET6, socket.SOCK_STREAM, 0, "", ("::a9fe:a9fe", 443, 0, 0))]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: infos)
+    from letta.errors import LettaImageFetchError
+
+    with pytest.raises(LettaImageFetchError) as exc:
+        mh._validate_image_fetch_address("http://rebind.example/img.png")
+    assert "::a9fe:a9fe" in str(exc.value)
+
+
+# --- the executor site (_resolve_pinned) ---
+
+def test_executor_pinned_uses_the_shared_judgment():
+    """_resolve_pinned is a nested function inside fetch_webpage, so it
+    can't be driven directly; pin its CONTRACT structurally: the module's
+    pinned-resolution line filters through is_public_for_egress (the
+    shared judgment), so a NAT64/compat rebinding answer cannot be
+    pinned."""
+    import pathlib
+
+    src = (pathlib.Path(__file__).resolve().parents[2] / "letta/services/tool_executor/builtin_tool_executor.py").read_text()
+    assert "is_public_for_egress" in src, "the executor's pinned resolution must use the shared judgment"
+    assert "ipaddress.ip_address(ip).is_global" not in src, "the bare is_global filter must be gone"

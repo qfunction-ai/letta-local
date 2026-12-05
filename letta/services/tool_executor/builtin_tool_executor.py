@@ -420,7 +420,9 @@ class LettaBuiltinToolExecutor(ToolExecutor):
             port = p.port or (443 if p.scheme == "https" else 80)
             infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
             ips = {ai[4][0] for ai in infos}
-            public = sorted(ipaddress.ip_address(ip) for ip in ips if ipaddress.ip_address(ip).is_global)
+            from letta.helpers.url_validation import is_public_for_egress
+
+            public = sorted(ipaddress.ip_address(ip) for ip in ips if is_public_for_egress(ip))
             if not public:
                 raise ValueError(f"URL resolves to no public IP: {host}")
             return str(public[0])
