@@ -104,6 +104,50 @@ jobs:
             type=match,pattern=v(\d+\.\d+\.\d+(\.\d+)?),group=1
             type=sha,prefix=sha-
 
+      - name: Verify SBOM and provenance for both platforms
+        # I: verify BEFORE anything is tagged — the per-platform images were
+        # pushed by the build job untagged (by digest), so a bad build can
+        # still be removed instead of already being published under its
+        # tags. Each digest file in /tmp/digests is one platform's image
+        # reference; inspect it BY DIGEST. The docs' index .SBOM/.Provenance
+        # are keyed by platform string, and a single-platform image's index
+        # carries exactly the platform it was built for — we look up the
+        # same platform key the build set, never assuming linux/amd64.
+        working-directory: /tmp/digests
+        env:
+          REG: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+        run: |
+          set -euo pipefail
+          declare -A seen
+          for f in *; do
+            ref="${REG}@sha256:${f}"
+            sbom=$(docker buildx imagetools inspect "$ref" --format "{{ json .SBOM }}" 2>/dev/null || true)
+            prov=$(docker buildx imagetools inspect "$ref" --format "{{ json .Provenance }}" 2>/dev/null || true)
+            # a single-platform index: exactly one platform key
+            sbom_platform=$(docker buildx imagetools inspect "$ref" --format "{{ range $k, $v := .SBOM }}{{ $k }}{{ end }}" 2>/dev/null || true)
+            prov_platform=$(docker buildx imagetools inspect "$ref" --format "{{ range $k, $v := .Provenance }}{{ $k }}{{ end }}" 2>/dev/null || true)
+            if [ -z "$sbom" ] || [ "$sbom" = "null" ] || [ "$sbom" = "{}" ] || [ -z "$sbom_platform" ]; then
+              echo "MISSING: SBOM for ${REG}@sha256:${f}" >&2
+              exit 1
+            fi
+            if [ -z "$prov" ] || [ "$prov" = "null" ] || [ "$prov" = "{}" ] || [ -z "$prov_platform" ]; then
+              echo "MISSING: Provenance for ${REG}@sha256:${f}" >&2
+              exit 1
+            fi
+            if [ -n "${seen[$sbom_platform]:-}" ]; then
+              echo "DUPLICATE: two digests claim platform $sbom_platform" >&2
+              exit 1
+            fi
+            seen["$sbom_platform"]=1
+            echo "VERIFIED: $sbom_platform SBOM+provenance at ${REG}@sha256:${f}"
+          done
+          for platform in linux/amd64 linux/arm64; do
+            if [ -z "${seen[$platform]:-}" ]; then
+              echo "MISSING: attested platform $platform (build produced: ${!seen[*]})" >&2
+              exit 1
+            fi
+          done
+
       - name: Create manifest list and push
         working-directory: /tmp/digests
         env:
@@ -113,29 +157,9 @@ jobs:
             $(echo "$TAGS" | sed 's/^/-t /') \
             $(printf '${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@sha256:%s ' *)
 
-      - name: Verify SBOM and provenance for both platforms
-        working-directory: /tmp/digests
+      - name: Verify the tagged manifest list
         env:
           REG: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          set -euo pipefail
-          fail=0
-          for platform in linux/amd64 linux/arm64; do
-            ref="${REG}:${VERSION}"
-            sbom=$(docker buildx imagetools inspect "$ref" --format "{{ json (index .SBOM \"$platform\") }}" 2>/dev/null || true)
-            prov=$(docker buildx imagetools inspect "$ref" --format "{{ json (index .Provenance \"$platform\") }}" 2>/dev/null || true)
-            if [ -z "$sbom" ] || [ "$sbom" = "null" ] || [ "$sbom" = "{}" ]; then
-              echo "MISSING: SBOM for $platform" >&2
-              fail=1
-            fi
-            if [ -z "$prov" ] || [ "$prov" = "null" ] || [ "$prov" = "{}" ]; then
-              echo "MISSING: Provenance for $platform" >&2
-              fail=1
-            fi
-          done
-          if [ "$fail" -ne 0 ]; then exit 1; fi
-
-      - name: Inspect image
-        run: |
-          docker buildx imagetools inspect ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+          docker buildx imagetools inspect "${REG}:${VERSION}"
