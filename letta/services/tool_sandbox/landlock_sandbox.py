@@ -614,6 +614,15 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
         restrictions, then execs the tool script. Uses close_fds=True
         to prevent FD leakage to the sandboxed code.
         """
+        # fail closed on an unknown mode: the exec stage trusts the
+        # decision passed in, so a future caller passing a wrong value
+        # must not silently run tools with no switch and no marker
+        if identity_mode not in ("root", "reduced"):
+            raise RuntimeError(
+                f"Unknown sandbox identity mode {identity_mode!r}: refusing to "
+                "run tools. This is an internal error (the mode comes from "
+                "decide_server_identity), not an operator configuration issue."
+            )
         stdout_text = ""
         try:
             log_event(name="start landlock subprocess")
