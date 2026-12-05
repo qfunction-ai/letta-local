@@ -105,7 +105,7 @@ def decide_server_identity():
         # would be a no-op and tools would run as root (38cde045 refused
         # this; keep refusing, whatever the server's own euid)
         raise RuntimeError(
-            f"The sandbox user 'letta' maps to uid 0 (found pw_uid=0): there "
+            "The sandbox user 'letta' maps to uid 0 (found pw_uid=0): there "
             "would be NO uid separation between the server and sandboxed "
             "tools. Refusing to run tools. Fix the account so the sandbox "
             "uid is non-root (the published image uses uid 1000)."
@@ -114,7 +114,7 @@ def decide_server_identity():
         # the root switch would set group 0 (and a root-owned group grants
         # write access to root-owned paths); refuse whatever the euid
         raise RuntimeError(
-            f"The sandbox user 'letta' maps to group 0 (found pw_gid=0): the "
+            "The sandbox user 'letta' maps to group 0 (found pw_gid=0): the "
             "uid switch would put sandboxed tools in the root group. "
             "Refusing to run tools. Fix the account so the sandbox gid is "
             "non-root (the published image uses gid 1000)."
