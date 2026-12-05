@@ -13,6 +13,7 @@ from letta.errors import (
 from letta.helpers.pinecone_utils import should_use_pinecone
 from letta.helpers.tpuf_client import should_use_tpuf
 from letta.log import get_logger
+from letta.orm.tool import Tool as ToolModel
 from letta.schemas.agent import AgentState, CreateAgent
 from letta.schemas.agent_file import (
     AgentFileSchema,
@@ -38,9 +39,8 @@ from letta.schemas.mcp import MCPServer
 from letta.schemas.message import Message
 from letta.schemas.source import Source
 from letta.schemas.tool import Tool, ToolType
-from letta.orm.tool import Tool as ToolModel
-from letta.server.db import db_registry
 from letta.schemas.user import User
+from letta.server.db import db_registry
 from letta.services.agent_manager import AgentManager
 from letta.services.block_manager import BlockManager
 from letta.services.file_manager import FileManager
@@ -731,7 +731,7 @@ class AgentSerializationManager:
                 elif should_use_pinecone():
                     embedder = PineconeEmbedder(embedding_config=embedder_config)
                 else:
-                    embedder = OpenAIEmbedder(embedding_config=embedder_config)
+                    embedder = OpenAIEmbedder(embedding_config=embedder_config, actor=actor)
                 file_processor = FileProcessor(
                     file_parser=self.file_parser,
                     embedder=embedder,
@@ -772,6 +772,7 @@ class AgentSerializationManager:
             # provider manager (which sets model_endpoint to the server's
             # configured base URL). An unknown handle refuses the import.
             from sqlalchemy.exc import NoResultFound as _SANoResultFound
+
             from letta.orm.errors import NoResultFound as _LettaNoResultFound
             from letta.services.provider_manager import ProviderManager
 
@@ -1042,6 +1043,7 @@ class AgentSerializationManager:
         `embedding` handle string. No handle at all means no embedding
         (None); a config without a handle or an unknown handle refuses."""
         from sqlalchemy.exc import NoResultFound as _SANoResultFound
+
         from letta.orm.errors import NoResultFound as _LettaNoResultFound
         from letta.services.provider_manager import ProviderManager
 

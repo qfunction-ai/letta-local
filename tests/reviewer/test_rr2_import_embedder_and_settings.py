@@ -45,11 +45,14 @@ def _run(monkeypatch, *, with_files=True, llm_over=None):
     monkeypatch.setattr(pm.ProviderManager, "get_embedding_config_from_handle", _emb_from_handle)
 
     embedders = []
+    actors = []
 
     class FakeEmbedder:
-        def __init__(self, embedding_config=None):
+        def __init__(self, embedding_config=None, actor=None):
             # record the endpoint AT CONSTRUCTION (a later strip must not hide a leak)
             embedders.append(getattr(embedding_config, "embedding_endpoint", None) if embedding_config else None)
+            # A: the embedder carries the calling actor
+            actors.append(actor)
 
     monkeypatch.setattr(asm, "OpenAIEmbedder", FakeEmbedder)
     monkeypatch.setattr(asm, "PineconeEmbedder", FakeEmbedder)
@@ -119,7 +122,7 @@ def _run(monkeypatch, *, with_files=True, llm_over=None):
                                 tools=[], mcp_servers=[])
     try:
         res = asyncio.run(mgr.import_file(schema, User(name="rr2-test")))
-    except Exception as e:  # noqa: BLE001 — asserted below
+    except Exception as e:
         res = e
     return res, created, embedders
 
