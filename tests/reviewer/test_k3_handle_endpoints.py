@@ -23,6 +23,14 @@ REPO = pathlib.Path(__file__).resolve().parents[2]
 @pytest.fixture(autouse=True)
 def _settings(monkeypatch):
     monkeypatch.setattr(model_settings, "openai_api_base", "https://llm-gateway.corp.example/v1", raising=False)
+    # these tests assert ENDPOINT derivation per provider type, not the
+    # provider posture: enable every cloud provider so the handle
+    # resolution posture gate (added when token counting gained its
+    # posture check) does not refuse the providers under test
+    monkeypatch.setenv(
+        "LETTA_CLOUD_PROVIDERS",
+        "openai,anthropic,google_ai,google_vertex,bedrock,together,xai,openrouter,deepseek,mistral",
+    )
 
 
 def _actor():
