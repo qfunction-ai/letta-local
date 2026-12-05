@@ -15,6 +15,28 @@ from letta.settings import tool_settings
 logger = get_logger(__name__)
 
 
+def _resolve_pinned(target_url: str) -> str:
+    """Resolve target_url and pin the connection to ONE public address
+    (the smallest), judged by the shared egress helper: a rebinding
+    answer encoding an internal address (NAT64/compat/mapped forms
+    included) cannot be pinned."""
+    import ipaddress
+    import socket
+    from urllib.parse import urlparse
+
+    from letta.helpers.url_validation import is_public_for_egress
+
+    p = urlparse(target_url)
+    host = p.hostname
+    port = p.port or (443 if p.scheme == "https" else 80)
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    ips = {ai[4][0] for ai in infos}
+    public = sorted(ipaddress.ip_address(ip) for ip in ips if is_public_for_egress(ip))
+    if not public:
+        raise ValueError(f"URL resolves to no public IP: {host}")
+    return str(public[0])
+
+
 def _make_pinned_adapter(pinned_ip, orig_host, scheme, http_adapter_cls):
     """I66-3/I67-2: module-level factory for the per-request pinning adapter.
 
@@ -410,22 +432,6 @@ class LettaBuiltinToolExecutor(ToolExecutor):
         from letta.helpers.url_validation import validate_mcp_server_url
 
         validate_mcp_server_url(url)
-
-        import ipaddress
-        import socket
-
-        def _resolve_pinned(target_url):
-            p = urlparse(target_url)
-            host = p.hostname
-            port = p.port or (443 if p.scheme == "https" else 80)
-            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-            ips = {ai[4][0] for ai in infos}
-            from letta.helpers.url_validation import is_public_for_egress
-
-            public = sorted(ipaddress.ip_address(ip) for ip in ips if is_public_for_egress(ip))
-            if not public:
-                raise ValueError(f"URL resolves to no public IP: {host}")
-            return str(public[0])
 
         _MAX_BODY = 5 * 1024 * 1024
         _MAX_HOPS = 5

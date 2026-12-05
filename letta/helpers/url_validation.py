@@ -78,6 +78,15 @@ def validate_mcp_server_url(url: str, *, resolve_hostname: bool = True) -> str:
     return url
 
 
+def _is_ipv4_compatible(ip) -> bool:
+    """IPv4-compatible form (RFC 4291 s2.5.5.1, deprecated): ::/96 with
+    a nonzero embedded IPv4 — bits 32-127 all zero except the embedded
+    address in the low 32. Excludes :: (unspecified) and ::1
+    (loopback), which are already refused via is_reserved/is_loopback
+    semantics elsewhere; int(ip) > 1 keeps them out of this rule."""
+    return ip.version == 6 and int(ip) >> 32 == 0 and int(ip) > 1
+
+
 def is_public_for_egress(ip_text: str) -> bool:
     """The ONE egress judgment for tool-facing network calls: True iff
     the address may be contacted. Multicast and reserved are refused
@@ -106,13 +115,14 @@ def is_public_for_egress(ip_text: str) -> bool:
     if int(ip) >> 32 == int(ipaddress.IPv6Address("64:ff9b::")) >> 32:
         embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
         return embedded.is_global and not (embedded.is_multicast or embedded.is_reserved)
+    # IPv4-compatible ::/96 (RFC 4291 s2.5.5.1, deprecated): no
+    # legitimate public use — refuse outright, BEFORE any flag refusal
+    # (Python marks ::/8 reserved, but if that refusal were ever relaxed
+    # the compat rule must still hold)
+    if _is_ipv4_compatible(ip):
+        return False
     # plain IPv6: multicast/reserved refusal, then the global check
     if ip.is_multicast or ip.is_reserved:
-        return False
-    # IPv4-compatible ::/96 (RFC 4291 s2.5.5.1, deprecated): no
-    # legitimate public use — refuse outright (::808:808 embeds a public
-    # IPv4 and is still refused)
-    if int(ip) >> 96 == 0 and (int(ip) >> 32) & 0xFFFFFFFF != 0:
         return False
     return ip.is_global
 

@@ -122,14 +122,64 @@ def test_message_helper_refuses_compat_metadata(monkeypatch):
 
 # --- the executor site (_resolve_pinned) ---
 
-def test_executor_pinned_uses_the_shared_judgment():
-    """_resolve_pinned is a nested function inside fetch_webpage, so it
-    can't be driven directly; pin its CONTRACT structurally: the module's
-    pinned-resolution line filters through is_public_for_egress (the
-    shared judgment), so a NAT64/compat rebinding answer cannot be
-    pinned."""
-    import pathlib
+def test_executor_pinned_mixed_list_pins_the_public_one(monkeypatch):
+    """_resolve_pinned (module-level, extracted from fetch_webpage):
+    a DNS answer mixing a NAT64-encoded metadata address with a public
+    one pins the PUBLIC one."""
+    from letta.services.tool_executor import builtin_tool_executor as bte
 
-    src = (pathlib.Path(__file__).resolve().parents[2] / "letta/services/tool_executor/builtin_tool_executor.py").read_text()
-    assert "is_public_for_egress" in src, "the executor's pinned resolution must use the shared judgment"
-    assert "ipaddress.ip_address(ip).is_global" not in src, "the bare is_global filter must be gone"
+    infos = [
+        (socket.AF_INET6, socket.SOCK_STREAM, 0, "", ("64:ff9b::a9fe:a9fe", 443, 0, 0)),
+        (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("93.184.216.34", 443)),
+    ]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: infos)
+    pinned = bte._resolve_pinned("https://rebind.example/v1")
+    assert pinned == "93.184.216.34"
+
+
+def test_executor_pinned_all_internal_raises(monkeypatch):
+    """An all-internal answer (a compat-encoded metadata address alone)
+    pins nothing: raises."""
+    from letta.services.tool_executor import builtin_tool_executor as bte
+
+    infos = [(socket.AF_INET6, socket.SOCK_STREAM, 0, "", ("::a9fe:a9fe", 443, 0, 0))]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: infos)
+    with pytest.raises(ValueError):
+        bte._resolve_pinned("https://rebind.example/v1")
+
+
+# --- the compat rule, directly ---
+
+def test_is_ipv4_compatible_direct():
+    """The compat predicate itself: true for ::/96 with a nonzero
+    embedded IPv4; false for ::, ::1, mapped, NAT64, and plain
+    globals."""
+    import ipaddress
+
+    from letta.helpers.url_validation import _is_ipv4_compatible
+
+    assert _is_ipv4_compatible(ipaddress.IPv6Address("::7f00:1")) is True
+    assert _is_ipv4_compatible(ipaddress.IPv6Address("::a9fe:a9fe")) is True
+    assert _is_ipv4_compatible(ipaddress.IPv6Address("::808:808")) is True
+    assert _is_ipv4_compatible(ipaddress.IPv6Address("::")) is False
+    assert _is_ipv4_compatible(ipaddress.IPv6Address("::1")) is False
+    assert _is_ipv4_compatible(ipaddress.IPv6Address("::ffff:7f00:1")) is False
+    assert _is_ipv4_compatible(ipaddress.IPv6Address("64:ff9b::7f00:1")) is False
+    assert _is_ipv4_compatible(ipaddress.IPv6Address("2606:4700::6810:84e5")) is False
+
+
+def test_compat_refusal_survives_relaxed_reserved(monkeypatch):
+    """The compat refusal must NOT depend on Python's is_reserved flag:
+    patch is_reserved to False and ::a9fe:a9fe is still refused (at
+    997a818 the refusal came only from is_reserved — the RED)."""
+    import ipaddress as _ipmod
+
+    real = _ipmod.IPv6Address
+
+    class _NoReservedIPv6(real):
+        @property
+        def is_reserved(self):
+            return False
+
+    monkeypatch.setattr(_ipmod, "IPv6Address", _NoReservedIPv6)
+    assert is_public_for_egress("::a9fe:a9fe") is False
