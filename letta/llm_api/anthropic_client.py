@@ -62,6 +62,9 @@ logger = get_logger(__name__)
 
 
 class AnthropicClient(LLMClientBase):
+    # the posture name this client's provider counts under (subclasses with
+    # their own posture names override: MiniMax -> minimax, Bedrock -> bedrock)
+    _posture_provider = "anthropic"
     @trace_method
     @deprecated("Synchronous version of this is no longer valid. Will result in model_dump of coroutine")
     def request(self, request_data: dict, llm_config: LLMConfig) -> dict:
@@ -806,8 +809,11 @@ class AnthropicClient(LLMClientBase):
         from letta.llm_api.provider_posture import check_allowed
 
         # message/memory text would be sent to the provider's counting
-        # endpoint: the posture gate applies here like any other call
-        check_allowed(self.provider_type)
+        # endpoint: the posture gate applies here like any other call. Gate
+        # on the class's posture name — LLM clients do not carry a
+        # provider_type attribute (LLMClient.create takes it as a parameter
+        # and the posture gate wrapper reads it from the call's llm_config).
+        check_allowed(type(self)._posture_provider)
         logging.getLogger("httpx").setLevel(logging.WARNING)
         # Use the default client; token counting is lightweight and does not require BYOK overrides
         client = anthropic.AsyncAnthropic()
