@@ -20,54 +20,6 @@ class _FakeProc:
         return (b"", b"")
 
 
-def _run(monkeypatch, euid, sandbox_uid, opt_in):
-    """Drive the real gate under a patched identity; returns the exec
-    kwargs when it proceeds, or raises the gate's RuntimeError."""
-    m = _mod()
-    import pwd as _pwd
-
-    real = _pwd.getpwnam
-
-    def _fake(name):
-        if name == "letta":
-            return SimpleNamespace(pw_uid=sandbox_uid, pw_gid=sandbox_uid + 1)
-        return real(name)
-
-    monkeypatch.setattr(_pwd, "getpwnam", _fake)
-    monkeypatch.setattr(os, "geteuid", lambda: euid)
-    if opt_in:
-        monkeypatch.setenv("LETTA_SANDBOX_REDUCED_ISOLATION", "1")
-    else:
-        monkeypatch.delenv("LETTA_SANDBOX_REDUCED_ISOLATION", raising=False)
-    observed = {}
-
-    async def _fake_exec(*args, **kwargs):
-        observed["kwargs"] = kwargs
-        return _FakeProc()
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_exec)
-    lc = m.AsyncToolSandboxLandlock.__new__(m.AsyncToolSandboxLandlock)
-    lc.tool_name = "t"
-
-    class _Sbx:
-        def fingerprint(self):
-            return "fp"
-
-    asyncio.run(
-        lc._execute_tool_subprocess(
-            sbx_config=_Sbx(),
-            python_executable=sys.executable,
-            wrapper_path="/wrapper.sh",
-            wrapper_config={},
-            temp_file_path="/tmp/tool.py",
-            env={},
-            cwd="/tmp",
-            timeout=10,
-        )
-    )
-    return observed["kwargs"]
-
-
 def _run_result(monkeypatch, euid, sandbox_uid, opt_in):
     """Like _run but returns the ToolExecutionResult (refusals convert to
     error results)."""

@@ -81,7 +81,7 @@ async def test_probe_class_cache():
     anti-pattern: it would pass with the cache deleted.)"""
     calls = []
 
-    async def fake_probe(exec_dir):
+    async def fake_probe(exec_dir, identity_mode="root"):
         calls.append(exec_dir)
 
     AsyncToolSandboxLandlock._traversal_probe_passed = False
@@ -106,7 +106,7 @@ async def test_probe_failure_not_cached():
     call, not once per server lifetime)."""
     attempts = []
 
-    async def failing_probe(exec_dir):
+    async def failing_probe(exec_dir, identity_mode="root"):
         attempts.append(exec_dir)
         raise RuntimeError("Sandbox exec directory is unreachable by the sandbox uid (canary)")
 

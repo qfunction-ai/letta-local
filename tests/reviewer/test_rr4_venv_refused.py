@@ -39,9 +39,19 @@ def _run_sandbox(monkeypatch, cls_path, getter, use_venv):
 
     monkeypatch.setattr(cls, "_gather_env_vars", _gather)
     monkeypatch.setattr(cls, "_prepare_venv", _prepare)
+    # the identity decision comes FIRST in run(); resolve it so the
+    # venv refusal is what this suite exercises (a fake letta entry).
+    # Only the landlock module has the decision (the local sandbox
+    # doesn't gate on uid).
+    if hasattr(importlib.import_module(mod_name), "decide_server_identity"):
+        import types as _types
+
+        _pw = _types.SimpleNamespace(pw_uid=1000, pw_gid=1001)
+        _mod = importlib.import_module(mod_name)
+        monkeypatch.setattr(_mod, "decide_server_identity", lambda: ("root", _pw))
     try:
         asyncio.run(sbx.run())
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         return e
     return None
 
