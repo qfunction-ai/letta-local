@@ -6,6 +6,7 @@ cached), and never logs the key."""
 
 import logging
 
+import httpx
 import pytest
 import requests
 from pydantic import SecretStr
@@ -154,6 +155,85 @@ def test_200_with_tool_call_is_cached_as_native(probe, server_key, monkeypatch):
     assert probe.probe(_vllm_config()) is True
     assert probe.probe(_vllm_config()) is True
     assert len(calls) == 1  # one HTTP attempt (success breaks the retry loop); the second probe() is cached
+
+
+# --- the async path (httpx) ---
+
+@pytest.fixture()
+def _event_loop():
+    import asyncio
+
+    loop = asyncio.new_event_loop()
+    yield loop
+    loop.close()
+
+
+class _AsyncResp:
+    def __init__(self, status_code=200, payload=None, text=""):
+        self.status_code = status_code
+        self._payload = payload if payload is not None else {}
+        self.text = text
+
+    def json(self):
+        return self._payload
+
+
+def test_async_vllm_endpoint_gets_the_header(probe, server_key, monkeypatch):
+    """probe_async binds the same header: a vLLM-typed endpoint gets the
+    server key; a native tool call is cached as native."""
+    seen = {}
+
+    class _FakeClient:
+        def __init__(self, *a, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, json=None, headers=None):
+            seen["headers"] = headers
+            return _AsyncResp(200, _native_payload())
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeClient)
+    import asyncio
+
+    assert asyncio.run(probe.probe_async(_vllm_config())) is True
+    assert seen["headers"].get("Authorization") == f"Bearer {server_key}"
+
+
+def test_async_401_is_not_cached_and_is_retried(probe, server_key, monkeypatch):
+    """An async 401 = couldn't tell: prompt mode for this call, NOT
+    cached; a second probe_async makes a fresh attempt (now a 200 with
+    a tool call → native)."""
+    calls = []
+    state = {"code": 401}
+
+    class _FakeClient:
+        def __init__(self, *a, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, json=None, headers=None):
+            calls.append(headers)
+            if state["code"] == 401:
+                return _AsyncResp(401, text="unauthorized")
+            return _AsyncResp(200, _native_payload())
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeClient)
+    import asyncio
+
+    assert asyncio.run(probe.probe_async(_vllm_config())) is False  # prompt mode, not cached
+    state["code"] = 200
+    assert asyncio.run(probe.probe_async(_vllm_config())) is True  # the retry actually happened
+    assert len(calls) == 2  # one attempt per probe_async (auth refusal stops the retry loop)
 
 
 # --- the key never reaches a log record ---
