@@ -77,22 +77,37 @@ class QueryScrubbingSpanExporter:
     # attribute keys whose values are whole URLs
     _URL_KEYS: frozenset = frozenset({"http.url", "url.full", "url.original", "http.target"})
 
-    # matches a url token: http(s)://…  or an absolute path /…
-    _URL_TOKEN = re.compile(r"(https?://[^\s'\"<>()]+|(?<![\w])/(?:[^\s'\"<>()])*)")
+    # matches a url token: ANY scheme (postgresql://, redis://, amqp://,
+    # ws://, …) or an absolute path /…
+    _URL_TOKEN = re.compile(r"([a-z][a-z0-9+.\-]*://[^\s'\"<>()]+|(?<![\w])/(?:[^\s'\"<>()])*)")
+
+    # scheme-less token that smells like a url with a query/fragment:
+    # 'host:port/path?key=v' or '/path?key=v' inside a longer string
+    _EQ_TOKEN = re.compile(r"([^\s'\"<>()=]*[^\s'\"<>()=;][/?][^\s'\"<>()]*=[^\s'\"<>()]*)")
 
     def __init__(self, inner):
         self._inner = inner
 
     def _scrub_url_token(self, m):
         token = m.group(0)
-        if token.startswith("http"):
+        if "://" in token:
             return _url_for_span(token)
-        # absolute path: strip anything from '?' on
-        return token.split("?", 1)[0]
+        # absolute path (or scheme-less host:port/path): strip ?… and #…
+        token = token.split("?", 1)[0]
+        return token.split("#", 1)[0]
+
+    def _scrub_eq_token(self, m):
+        # cheap safe rule: strip ?… and #… from any token that contains '='
+        token = m.group(0)
+        token = token.split("?", 1)[0]
+        return token.split("#", 1)[0]
 
     def _scrub_message(self, value):
-        # strip the query from every url/absolute-path token in the message
-        return self._URL_TOKEN.sub(self._scrub_url_token, value)
+        # strip userinfo/query/fragment from every scheme:// url token and
+        # ?…/#… from absolute-path tokens; then the scheme-less '='-token
+        # pass (host:port/path?key=v shapes inside longer strings)
+        value = self._URL_TOKEN.sub(self._scrub_url_token, value)
+        return self._EQ_TOKEN.sub(self._scrub_eq_token, value)
 
     def _scrubbed_event(self, event):
         e_attrs = dict(event.attributes or {}) if event.attributes else None
@@ -100,7 +115,7 @@ class QueryScrubbingSpanExporter:
             return event
         changed = False
         for key in ("exception.message", "exception.stacktrace"):
-            if key in e_attrs and isinstance(e_attrs[key], str) and ("?" in e_attrs[key]):
+            if key in e_attrs and isinstance(e_attrs[key], str):
                 scrubbed = self._scrub_message(e_attrs[key])
                 if scrubbed != e_attrs[key]:
                     e_attrs[key] = scrubbed
@@ -125,6 +140,20 @@ class QueryScrubbingSpanExporter:
                         if scrubbed != attrs[key]:
                             attrs[key] = scrubbed
                             changed = True
+                # every OTHER string attribute — parameter.* included —
+                # runs through the same message scrub: a plain string
+                # parameter (url="https://u:p@h/x?token=…") was exported
+                # verbatim before. Unconditional; the comparison avoids
+                # rebuilding unchanged spans. (The suites pass with the
+                # full sweep, so this replaces the parameter.*-only
+                # version the finding offered as the minimum.)
+                for key, value in list(attrs.items()):
+                    if key in self._URL_KEYS or not isinstance(value, str) or key == "http.request.body.keys":
+                        continue
+                    scrubbed = self._scrub_message(value)
+                    if scrubbed != value:
+                        attrs[key] = scrubbed
+                        changed = True
             events = list(span.events) if span.events else []
             new_events = None
             if events:
@@ -139,7 +168,7 @@ class QueryScrubbingSpanExporter:
             # url with its query (measured). Scrub it too.
             status = span.status
             new_status = status
-            if status and status.description and "?" in status.description:
+            if status and status.description:
                 scrubbed_desc = self._scrub_message(status.description)
                 if scrubbed_desc != status.description:
                     from opentelemetry.trace import Status
