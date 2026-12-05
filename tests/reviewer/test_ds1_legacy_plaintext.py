@@ -107,16 +107,63 @@ def _db():
     return db
 
 
-def _run(db):
-    changed = 0
-    for stmt in _migration().CLEAR_SQL:
-        changed += db.execute(stmt).rowcount
-    return changed
+KEY = "g" * 32
 
 
-def test_the_migration_clears_plaintext_only_where_enc_holds_the_value():
+def _run(db, monkeypatch=None):
+    """Run upgrade() the alembic way (a real MigrationContext +
+    Operations context over a SQLAlchemy engine connection; the harness
+    commits after, as the alembic environment would). `db` may be the
+    sqlite3 connection the old tests seeded; wrap it in an engine that
+    shares its in-memory database via a static pool."""
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import create_engine
+
+    if monkeypatch is not None:
+        _patch_key(monkeypatch)
+    engine = create_engine(
+        "sqlite://",
+        creator=lambda: db,
+    )
+    with engine.connect() as conn:
+        ctx = MigrationContext.configure(conn)
+        with Operations.context(ctx):
+            _migration().upgrade()
+        conn.commit()
+
+
+def _patch_key(monkeypatch):
+    from letta.settings import settings as _s
+
+    monkeypatch.setattr(_s, "encryption_key", KEY)
+
+
+def test_the_migration_clears_plaintext_only_where_enc_holds_the_value(monkeypatch):
+    from letta.helpers.crypto_utils import CryptoUtils
+
+    _patch_key(monkeypatch)
     db = _db()
-    assert _run(db) == 10  # 2 mcp_server + 4 mcp_oauth + 2 providers + 1 + 1 env vars
+    # upgrade the seeded fake enc values to real ciphertexts for the
+    # rows that should clear (the migration verifies the enc
+    # value decrypts before clearing)
+    for table, enc_col, ids in (
+        ("mcp_server", "token_enc", ("s-both", "s-enc")),
+        ("mcp_server", "custom_headers_enc", ("s-both", "s-enc")),
+        ("mcp_oauth", "authorization_code_enc", ("o-both",)),
+        ("mcp_oauth", "access_token_enc", ("o-both",)),
+        ("mcp_oauth", "refresh_token_enc", ("o-both",)),
+        ("mcp_oauth", "client_secret_enc", ("o-both",)),
+        ("providers", "api_key_enc", ("p-both",)),
+        ("providers", "access_key_enc", ("p-both",)),
+        ("sandbox_environment_variables", "value_enc", ("e-both", "e-new")),
+        ("agent_environment_variables", "value_enc", ("a-both",)),
+    ):
+        for id_ in ids:
+            db.execute(f"UPDATE {table} SET {enc_col} = ? WHERE id = ?", (CryptoUtils.encrypt("real"), id_))
+    db.commit()
+    _run(db, monkeypatch)
     rows = lambda q: db.execute(q).fetchall()  # noqa: E731
     assert rows("SELECT id, token, custom_headers FROM mcp_server ORDER BY id") == [
         ("s-both", None, None), ("s-enc", None, None), ("s-only", "tok", '{"a": "b"}')]
@@ -125,20 +172,39 @@ def test_the_migration_clears_plaintext_only_where_enc_holds_the_value():
     assert rows("SELECT id, api_key, access_key FROM providers ORDER BY id") == [("p-both", None, None), ("p-only", "k", None)]
     assert rows("SELECT id, value FROM sandbox_environment_variables ORDER BY id") == [("e-both", ""), ("e-new", ""), ("e-only", "v")]
     assert rows("SELECT id, value FROM agent_environment_variables ORDER BY id") == [("a-both", ""), ("a-only", "v")]
-    # the encrypted values are untouched
-    assert rows("SELECT count(*) FROM mcp_oauth WHERE access_token_enc = 'enc:v1:2'") == [(1,)]
 
 
-def test_a_second_run_changes_nothing():
+def test_an_unverifiable_enc_value_keeps_the_legacy_copy(monkeypatch):
+    """An `*_enc` value that cannot decrypt (key changed /
+    corrupt) keeps the legacy plaintext — it is the secret's only
+    readable form. The seeded fake enc values (enc:v1:1 etc.) are such
+    values."""
+    _patch_key(monkeypatch)
     db = _db()
-    _run(db)
-    assert _run(db) == 0
+    _run(db, monkeypatch)
+    rows = lambda q: db.execute(q).fetchall()  # noqa: E731
+    assert rows("SELECT id, token, custom_headers FROM mcp_server ORDER BY id") == [
+        ("s-both", "tok", '{"a": "b"}'), ("s-enc", None, None), ("s-only", "tok", '{"a": "b"}')]
+    assert rows("SELECT id, authorization_code FROM mcp_oauth WHERE id = 'o-both'") == [("o-both", "c")]
+    assert rows("SELECT id, api_key, access_key FROM providers WHERE id = 'p-both'") == [("p-both", "k", "ak")]
+    assert rows("SELECT id, value FROM sandbox_environment_variables WHERE id = 'e-both'") == [("e-both", "v")]
+
+
+def test_a_second_run_changes_nothing(monkeypatch):
+    _patch_key(monkeypatch)
+    db = _db()
+    _run(db, monkeypatch)
+    before = db.execute("SELECT * FROM mcp_server").fetchall()
+    _run(db, monkeypatch)
+    assert db.execute("SELECT * FROM mcp_server").fetchall() == before
 
 
 def test_the_migration_is_wired_and_the_only_head():
     text = MIGRATION.read_text()
     assert 'down_revision: Union[str, None] = "c41f9e2a7b3d"' in text
-    assert "for stmt in CLEAR_SQL:" in text
+    # the clear is gated on the enc value verifying
+    assert "_enc_verifies" in text
+    assert "executemany" in text
     children = [p.name for p in (ROOT / "alembic/versions").glob("*.py") if '"e7d1a3b5c9f2"' in p.read_text() and p != MIGRATION]
     # DS-2 follows it (test_ds2_audit_survives_agent_delete.py keeps that one the only head)
     assert children == ["f1c3d5e7a9b2_security_events_survive_agent_delete.py"], children
