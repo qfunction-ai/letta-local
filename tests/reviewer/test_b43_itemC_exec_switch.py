@@ -51,9 +51,15 @@ def _run(monkeypatch, euid, sandbox_uid):
         def fingerprint(self):
             return "fp"
 
+    # the decision is made by run() and passed in: root -> the switch;
+    # reduced -> none (a different non-root uid is refused upstream)
+    mode = "root" if euid == 0 else "reduced"
+    _pw = SimpleNamespace(pw_uid=sandbox_uid, pw_gid=sandbox_uid + 1)
     asyncio.run(
         lc._execute_tool_subprocess(
             sbx_config=_Sbx(),
+            identity_mode=mode,
+            sandbox_pw=_pw,
             python_executable=sys.executable,
             wrapper_path="/wrapper.sh",
             wrapper_config={},

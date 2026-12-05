@@ -185,6 +185,8 @@ def _launch(monkeypatch, server_opt_in=None):
     sbx.tool_name = "sf1_probe"
     sbx_config = SimpleNamespace(fingerprint=lambda: "fp")
     asyncio.run(sbx._execute_tool_subprocess(
+        identity_mode="reduced",
+        sandbox_pw=SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid()),
         sbx_config=sbx_config, python_executable=sys.executable, wrapper_path="/app/letta/bin/letta_landlock_wrapper.py",
         wrapper_config=dict(PLAIN_TOOL), temp_file_path="/tmp/exec-x/tool.py", env=dict(TOOL_ENV),
         cwd="/tmp/exec-x", timeout=5,

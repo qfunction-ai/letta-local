@@ -459,6 +459,8 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
             # Execute via wrapper
             return await self._execute_tool_subprocess(
                 sbx_config=sbx_config,
+                identity_mode=identity_mode,
+                sandbox_pw=_pw,
                 python_executable=python_executable,
                 wrapper_path=wrapper_path,
                 wrapper_config=wrapper_config,
@@ -507,22 +509,28 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                 # to test. Check access as itself — open+read the probe file
                 # directly. NO setpriv (its --clear-groups setgroups call
                 # needs CAP_SETGID and fails even for a non-root user's own
-                # uid).
-                with open(_probe, "r") as _fh:
-                    _fh.read(1)
+                # uid). NOTE: a missing/unreadable probe file here raises —
+                # it is NOT swallowed (the FileNotFoundError handler below
+                # is scoped to the setpriv spawn in the root branch).
+                def _read_probe_as_self():
+                    with open(_probe, "r") as _fh:
+                        _fh.read(1)
+
+                await asyncio.to_thread(_read_probe_as_self)
             else:
                 await asyncio.to_thread(os.chown, _probe, _pw.pw_uid, _pw.pw_gid)
-                _r = await asyncio.to_thread(
-                    _sp.run,
-                    ["setpriv", "--reuid", str(_pw.pw_uid), "--regid", str(_pw.pw_gid),
-                     "--clear-groups", "cat", _probe],
-                    stdout=_sp.PIPE,
-                    stderr=_sp.PIPE,
-                )
+                try:
+                    _r = await asyncio.to_thread(
+                        _sp.run,
+                        ["setpriv", "--reuid", str(_pw.pw_uid), "--regid", str(_pw.pw_gid),
+                         "--clear-groups", "cat", _probe],
+                        stdout=_sp.PIPE,
+                        stderr=_sp.PIPE,
+                    )
+                except FileNotFoundError:
+                    return  # setpriv absent (macOS dev) — only the spawn is tolerant
                 if _r.returncode != 0:
                     raise PermissionError(_r.stderr.decode()[:200] if _r.stderr else "traversal failed")
-        except FileNotFoundError:
-            return  # setpriv absent (macOS dev) — the reduced path opens by path
         except PermissionError as exc:
             raise RuntimeError(
                 "Sandbox exec directory is unreachable by the sandbox uid (an old "
@@ -590,6 +598,8 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
     async def _execute_tool_subprocess(
         self,
         sbx_config,
+        identity_mode: str,
+        sandbox_pw,
         python_executable: str,
         wrapper_path: str,
         wrapper_config: dict,
@@ -628,10 +638,10 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
             # own identity — the same-uid gate above governs exactly that
             # case (refusal unless the reduced-isolation opt-in).
             #
-            # U-5: REFUSE, don't fall back — the ONE identity decision
-            # (decide_server_identity) raises the named refusals; this path
-            # consumes its result.
-            identity_mode, pw = decide_server_identity()
+            # U-5: REFUSE, don't fall back — the ONE identity decision was
+            # made in run() (before any write) and passed in: one execution
+            # sees one answer even if the environment changes in between.
+            pw = sandbox_pw
             sandbox_uid, sandbox_gid = pw.pw_uid, pw.pw_gid
             reduced_isolation = identity_mode == "reduced"
             if reduced_isolation:

@@ -57,7 +57,10 @@ def _launch(monkeypatch, *, python_executable, server_opt_in=None):
     sbx = object.__new__(mod.AsyncToolSandboxLandlock)
     sbx.tool_name = "rr1_probe"
     asyncio.run(sbx._execute_tool_subprocess(
-        sbx_config=SimpleNamespace(fingerprint=lambda: "fp"), python_executable=python_executable,
+        sbx_config=SimpleNamespace(fingerprint=lambda: "fp"),
+        identity_mode="reduced",
+        sandbox_pw=SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid()),
+        python_executable=python_executable,
         wrapper_path="/app/letta/bin/letta_landlock_wrapper.py",
         wrapper_config={"allowed_read_paths": [], "allowed_write_paths": [], "allow_tcp_connect": False},
         temp_file_path=SCRIPT, env={"PATH": "/usr/bin:/bin"}, cwd="/tmp/rr1-exec", timeout=5,

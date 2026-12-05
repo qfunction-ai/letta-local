@@ -64,9 +64,13 @@ def _run_gate(observed):
         def fingerprint(self):
             return "test-fingerprint"
 
+    from types import SimpleNamespace as _SN
+
     asyncio.run(
         lc._execute_tool_subprocess(
             sbx_config=_Sbx(),
+            identity_mode="reduced",
+            sandbox_pw=_SN(pw_uid=1000, pw_gid=1001),
             python_executable=sys.executable,
             wrapper_path="/wrapper.sh",
             wrapper_config={},
@@ -79,36 +83,12 @@ def _run_gate(observed):
     return observed
 
 
-def test_same_uid_server_is_refused_by_default(same_uid_env, monkeypatch):
-    """RED at 9a8bfb64: the same-uid branch passed silently — the named
-    refusal didn't exist. The gate's refusal surfaces as an ERROR result
-    carrying the named message (the method converts the refusal into an
-    error ToolExecutionResult — fail closed for the caller)."""
-    monkeypatch.delenv("LETTA_SANDBOX_REDUCED_ISOLATION", raising=False)
-    observed = {}
-    _stop_after_gate(monkeypatch, observed)
-    m = _mod()
-    lc = m.AsyncToolSandboxLandlock.__new__(m.AsyncToolSandboxLandlock)
-    lc.tool_name = "t"
+# NOTE: the same-uid refusal without the opt-in is covered at the
+# decision level (test_run_reduced_refused_before_chown and
+# test_reduced_refused_without_opt_in in test_b43_itemC_run_identity.py):
+# the decision is made in run() and passed into the exec stage, so the
+# exec stage has nothing to refuse.
 
-    class _Sbx:
-        def fingerprint(self):
-            return "test-fingerprint"
-
-    result = asyncio.run(
-        lc._execute_tool_subprocess(
-            sbx_config=_Sbx(),
-            python_executable=sys.executable,
-            wrapper_path="/wrapper.sh",
-            wrapper_config={},
-            temp_file_path="/tmp/tool.py",
-            env={},
-            cwd="/tmp",
-            timeout=10,
-        )
-    )
-    assert result.status == "error"
-    assert "NO uid separation" in result.stderr[-1]
 
 
 def test_reduced_isolation_opt_in_runs_with_marker(same_uid_env, monkeypatch):
