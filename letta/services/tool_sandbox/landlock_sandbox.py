@@ -550,16 +550,22 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
             # Launch wrapper via asyncio.create_subprocess_exec with close_fds=True
             # The wrapper applies Landlock + seccomp, then execs the tool script.
             #
-            # v0.16.41 (S-2, F-5 + U-1/U-2/U-5): the sandbox subprocess runs
-            # as the non-root `letta` uid (1000) via user=/group=/extra_groups
-            # — applied in C after fork (thread-safe; preexec_fn ran Python
-            # between fork and exec, unsafe with the parent's asyncio threads
-            # — U-2). extra_groups=[] also drops the server's supplementary
-            # groups (root's gid-0 membership kept 640 root:root secrets
+            # v0.16.41 (S-2, F-5 + U-1/U-2/U-5): a ROOT server launches the
+            # sandbox subprocess as the non-root `letta` uid (1000) via
+            # user=/group=/extra_groups — applied in C after fork
+            # (thread-safe; preexec_fn ran Python between fork and exec,
+            # unsafe with the parent's asyncio threads — U-2);
+            # extra_groups=[] also drops the server's supplementary groups
+            # (root's gid-0 membership kept 640 root:root secrets
             # group-readable — U-1). The server stays root (it owns the
             # Postgres socket dir, the venv, the data). The sandboxed code
             # cannot: read the server's /proc environ, reach the datastore
-            # socket dirs, or chmod/chown/truncate server-owned files.
+            # socket dirs, or chmod/chown/truncate server-owned files. A
+            # NON-ROOT server passes no switch at all (the switch needs
+            # CAP_SETGID/CAP_SETUID; extra_groups=[] alone fails with
+            # PermissionError Errno 1): the tool then runs as the server's
+            # own identity — the same-uid gate above governs exactly that
+            # case (refusal unless the reduced-isolation opt-in).
             #
             # U-5: REFUSE, don't fall back. If the image lacks the `letta`
             # user (or we cannot determine the drop), the tool call fails
@@ -650,6 +656,22 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                     wrapper_env[_k] = os.environ[_k]
             tool_env_payload = json.dumps(dict(env)).encode("utf-8")
 
+            # The uid switch (user=/group=/extra_groups=[]) needs
+            # CAP_SETGID/CAP_SETUID: a ROOT server has them and drops to the
+            # sandbox identity; a NON-ROOT server cannot setgroups (a
+            # reduced-isolation opted-in same-uid run included — it would
+            # fail with PermissionError Errno 1 on every execution). A
+            # non-root server passes NO switch: its process already runs as
+            # the identity the tool gets.
+            if os.geteuid() == 0 and sandbox_uid is not None:
+                _exec_switch_kwargs = {
+                    "user": sandbox_uid,
+                    "group": sandbox_gid,
+                    "extra_groups": [],  # U-1: no supplementary groups (esp. gid 0)
+                }
+            else:
+                _exec_switch_kwargs = {}
+
             # RR-1 (.41 security re-review): the wrapper ALWAYS runs on the
             # server's own interpreter (root-owned, letta installed). In venv
             # mode `python_executable` is the tool venv's python, whose
@@ -684,9 +706,7 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                 env=wrapper_env,
                 cwd=cwd,
                 close_fds=True,  # CRITICAL: prevent FD leakage
-                user=sandbox_uid,
-                group=sandbox_gid,
-                extra_groups=[],  # U-1: no supplementary groups (esp. gid 0)
+                **_exec_switch_kwargs,
             )
 
             try:
