@@ -1218,6 +1218,16 @@ class OpenAIClient(LLMClientBase):
         from letta.llm_api.key_binding import KeyBindingRefused
         from letta.services.provider_manager import ProviderManager
 
+        # org-scoped provider lookup REQUIRES the calling actor: without it
+        # the lookup would either raise (enforced elsewhere) or silently
+        # escape the organisation scope. Refuse explicitly - never rely on a
+        # decorator to enforce an identity requirement.
+        if self.actor is None:
+            raise KeyBindingRefused(
+                "Refused: the embedding client has no calling actor, so a BYOK "
+                "handle cannot be resolved organisation-scoped. Pass the actor "
+                "that owns this embedding request."
+            )
         provider_name = embedding_config.handle.split("/", 1)[0]
         provider_manager = ProviderManager()
         providers = await provider_manager.list_providers_async(actor=self.actor, name=provider_name)
