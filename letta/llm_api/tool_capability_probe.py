@@ -22,8 +22,19 @@ from typing import Optional
 import httpx
 import requests
 
+from letta.llm_api.key_binding import PLACEHOLDER_KEY, KeyBindingRefused, resolve_api_key
 from letta.log import get_logger
+from letta.schemas.enums import ProviderCategory
 from letta.schemas.llm_config import LLMConfig
+
+
+def _display_url_or(url: str) -> str:
+    """The endpoint for log lines: scheme://host:port/path via the key
+    binder's display rule (never userinfo, query, or any key material)."""
+    from letta.llm_api.key_binding import _display_url
+
+    return _display_url(url)
+
 
 logger = get_logger(__name__)
 
@@ -118,11 +129,50 @@ class ToolCapabilityCache:
 
         try:
             result = self._do_probe(llm_config)
+            if result == self._AUTH_UNAVAILABLE:
+                # auth refused the probe: "couldn't tell" — prompt mode
+                # for this call, NOT cached (a retry with a working key
+                # must probe again)
+                return False
             self._cache[key] = result
             return result
         finally:
             with self._lock:
                 self._probing.discard(key)
+
+    def _probe_auth_header(self, llm_config: LLMConfig) -> dict:
+        """The Authorization header for the probe request, or {} for none.
+
+        The probe authenticates ONLY a vLLM-typed endpoint (the same
+        binding as OpenAIClient._key_provider: the server's vllm_api_key
+        goes to the operator's vllm_api_base), so a vLLM behind a key is
+        probed WITH the key. Every other provider — including openai,
+        whose cloud-off posture means the server key must not leak onto
+        probe traffic — gets NO header, and resolve_api_key is not even
+        called. When the binding refuses (a URL the server didn't
+        configure), no Authorization header is sent — never send a key to
+        an unapproved URL. BYOK configs have no actor here, so a BYOK vLLM
+        is probed unauthenticated (the key can't be resolved)."""
+        if (llm_config.model_endpoint_type or "").lower() != "vllm":
+            return {}
+        try:
+            api_key = resolve_api_key(
+                "vllm",
+                llm_config.model_endpoint,
+                byok=llm_config.provider_category == ProviderCategory.byok,
+            )
+        except KeyBindingRefused:
+            return {}
+        if not api_key or api_key == PLACEHOLDER_KEY:
+            return {}
+        return {"Authorization": f"Bearer {api_key}"}
+
+    # _do_probe/_do_probe_async return this to mean "auth refused the
+    # request (401/403)": the probe cannot tell whether the model
+    # supports tools, so probe() returns prompt mode for this call but
+    # must NOT cache the result (a cached False would stick for the
+    # process lifetime; a key fix or retry would never be retried).
+    _AUTH_UNAVAILABLE = "auth-unavailable"
 
     def _do_probe(self, llm_config: LLMConfig) -> bool:
         """Perform the actual probe based on provider type."""
@@ -200,6 +250,10 @@ class ToolCapabilityCache:
         any_success = False
         for attempt in range(2):
             result = self._probe_generic_once(llm_config, attempt=attempt)
+            if result == self._AUTH_UNAVAILABLE:
+                # auth refused: retrying cannot help — stop with "no
+                # success" and let probe() skip the cache
+                return result
             if result:
                 any_success = True
                 break
@@ -237,6 +291,7 @@ class ToolCapabilityCache:
             payload["max_tokens"] = 500
 
         headers = {"Content-Type": "application/json"}
+        headers.update(self._probe_auth_header(llm_config))
 
         try:
             resp = requests.post(url, json=payload, headers=headers, timeout=30)
@@ -250,6 +305,17 @@ class ToolCapabilityCache:
                         f"falling back to prompt-based tool calling"
                     )
                     return False
+
+            if resp.status_code in (401, 403):
+                # auth refused the PROBE, not the model's capability:
+                # "couldn't tell" — never cache (probe() handles the
+                # sentinel by returning prompt mode without caching)
+                logger.warning(
+                    f"Capability probe could not authenticate to "
+                    f"{_display_url_or(endpoint)} (HTTP {resp.status_code}); "
+                    f"treating as prompt-based tool calling for this call only"
+                )
+                return self._AUTH_UNAVAILABLE
 
             if resp.status_code != 200:
                 logger.warning(
@@ -307,6 +373,10 @@ class ToolCapabilityCache:
 
         try:
             result = await self._do_probe_async(llm_config)
+            if result == self._AUTH_UNAVAILABLE:
+                # auth refused the probe: "couldn't tell" — prompt mode
+                # for this call, NOT cached
+                return False
             self._cache[key] = result
             return result
         finally:
@@ -374,6 +444,9 @@ class ToolCapabilityCache:
         any_success = False
         for attempt in range(2):
             result = await self._probe_generic_once_async(llm_config, attempt=attempt)
+            if result == self._AUTH_UNAVAILABLE:
+                # auth refused: retrying cannot help
+                return result
             if result:
                 any_success = True
                 break
@@ -409,6 +482,7 @@ class ToolCapabilityCache:
             payload["max_tokens"] = 500
 
         headers = {"Content-Type": "application/json"}
+        headers.update(self._probe_auth_header(llm_config))
 
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
@@ -422,6 +496,16 @@ class ToolCapabilityCache:
                         f"falling back to prompt-based tool calling"
                     )
                     return False
+
+            if resp.status_code in (401, 403):
+                # auth refused the PROBE, not the model's capability:
+                # "couldn't tell" — never cache
+                logger.warning(
+                    f"Capability probe could not authenticate to "
+                    f"{_display_url_or(endpoint)} (HTTP {resp.status_code}); "
+                    f"treating as prompt-based tool calling for this call only"
+                )
+                return self._AUTH_UNAVAILABLE
 
             if resp.status_code != 200:
                 logger.warning(
