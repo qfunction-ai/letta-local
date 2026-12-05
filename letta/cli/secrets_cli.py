@@ -65,10 +65,29 @@ LEGACY_COLUMNS: list[tuple[str, str, str, str]] = [
 ]
 
 
+def legacy_present_sql(table: str, legacy: str, kind: str) -> str:
+    """The SQL predicate for "a legacy plaintext value is stored".
+
+    One predicate for the scan, the counts and the startup report, so
+    they always agree. For JSON columns the JSON value `null` is NOT
+    plaintext (it decodes to SQL NULL semantics), but it is stored as a
+    non-NULL value: exclude it explicitly (K). On Postgres a JSON-typed
+    read can even hand back Python None for a JSON null, so the scan's
+    Python-side check below must agree — hence the belt-and-braces in
+    legacy_action."""
+    if kind == "json":
+        return f"{legacy} IS NOT NULL AND CAST({legacy} AS TEXT) <> 'null'"
+    return f"{legacy} IS NOT NULL"
+
+
 def legacy_action(kind: str, legacy_value, enc_value):
     """What reencrypt does with a legacy value: "clear" (the encrypted column has it), "move" (encrypt it into
     the encrypted column, then clear), or None (nothing stored)."""
     if legacy_value is None or legacy_value == "":
+        return None
+    # K: a JSON null decodes to "no headers" — the same as SQL NULL, and
+    # the SQL predicate already excludes such rows (belt and braces).
+    if kind == "json" and legacy_value == "null":
         return None
     return "clear" if enc_value is not None else "move"
 
@@ -92,7 +111,9 @@ async def _legacy_rows():
 
     async with db_registry.async_session() as session:
         for table, legacy, enc, kind in LEGACY_COLUMNS:
-            result = await session.execute(text(f"SELECT id, {legacy}, {enc} FROM {table} WHERE {legacy} IS NOT NULL"))
+            result = await session.execute(
+                text(f"SELECT id, {legacy}, {enc} FROM {table} WHERE {legacy_present_sql(table, legacy, kind)}")
+            )
             for row_id, legacy_value, enc_value in result.all():
                 action = legacy_action(kind, legacy_value, enc_value)
                 if action:
@@ -121,6 +142,24 @@ async def _apply_legacy(skipped: list | None = None) -> bool:
     async for table, legacy, enc, kind, row_id, legacy_value, enc_value, action in _legacy_rows():
         work.setdefault(table, []).append((legacy, enc, kind, row_id, legacy_value, action))
     changed = False
+    # K: clear JSON-null residue without moving it — the JSON value
+    # `null` is not plaintext; it is set to SQL NULL, nothing is
+    # encrypted, `*_enc` is untouched. Idempotent, and it is not counted
+    # as a warning (the shared predicate already excludes these rows
+    # from the scan/counts).
+    async with db_registry.async_session() as session:
+        for table, legacy, enc, kind in LEGACY_COLUMNS:
+            if kind != "json":
+                continue
+            result = await session.execute(
+                text(
+                    f"UPDATE {table} SET {legacy} = NULL "
+                    f"WHERE {legacy} IS NOT NULL AND CAST({legacy} AS TEXT) = 'null'"
+                )
+            )
+            if result.rowcount:
+                changed = True
+        await session.commit()
     for table, rows in work.items():
         done = []
         for batch in _batches(rows):
@@ -418,9 +457,9 @@ def report_unmarked_secret_rows() -> None:
                         {"m": ENCRYPTION_MARKER + "%"},
                     )
                     total += r.scalar_one()
-            # DS-1: plaintext left in the legacy columns
+            # DS-1: plaintext left in the legacy columns (K: JSON null is not plaintext)
             for table, legacy, enc, kind in LEGACY_COLUMNS:
-                cond = f"{legacy} <> ''" if kind == "notnull_text" else f"{legacy} IS NOT NULL"
+                cond = f"{legacy} <> ''" if kind == "notnull_text" else legacy_present_sql(table, legacy, kind)
                 r = await session.execute(text(f"SELECT COUNT(*) FROM {table} WHERE {cond}"))
                 total += r.scalar_one()
         return total

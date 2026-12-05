@@ -63,6 +63,9 @@ class _FakeDB:
             async def execute(self, sql, params=None):
                 return db.execute(str(sql), params or {})
 
+            async def commit(self):
+                pass
+
         class _Ctx:
             async def __aenter__(self):
                 return _Session()
@@ -78,11 +81,34 @@ class _FakeDB:
         return _Reg
 
     def execute(self, sql, p):
+        # K: the shared predicate — json columns also exclude the JSON-null text
+        m = re.fullmatch(
+            r"SELECT id, (\w+)(?:, (\w+))? FROM (\w+) WHERE (\w+) IS NOT NULL(?: AND CAST\((\w+) AS TEXT\) <> 'null')?",
+            sql,
+        )
+        if m:
+            col_a, col_b, table, cond, json_col = m.groups()
+            rows = [
+                (rid, r[col_a]) + ((r[col_b],) if col_b else ())
+                for rid, r in self.tables[table].items()
+                if r.get(cond) is not None and not (json_col and str(r.get(json_col)) == "null")
+            ]
+            return _Result(rows)
         m = re.fullmatch(r"SELECT id, (\w+)(?:, (\w+))? FROM (\w+) WHERE (\w+) IS NOT NULL", sql)
         if m:
             c1, c2, table, cond = m.groups()
             rows = [(rid, r[c1]) + ((r[c2],) if c2 else ()) for rid, r in self.tables[table].items() if r.get(cond) is not None]
             return _Result(rows)
+        # K: the JSON-null residue clear (nothing encrypted, enc untouched)
+        m = re.fullmatch(r"UPDATE (\w+) SET (\w+) = NULL WHERE (\w+) IS NOT NULL AND CAST\((\w+) AS TEXT\) = 'null'", sql)
+        if m:
+            table, col, cond, json_col = m.groups()
+            n = 0
+            for rid, r in self.tables[table].items():
+                if r.get(cond) is not None and str(r.get(json_col)) == "null":
+                    r[col] = None
+                    n += 1
+            return _Result(rowcount=n)
         m = re.fullmatch(r"SELECT (\w+)(?:, (\w+))? FROM (\w+) WHERE id = :id", sql)
         if m:
             c1, c2, table = m.groups()
