@@ -82,11 +82,12 @@ def test_nonroot_server_passes_no_switch(monkeypatch):
     assert "extra_groups" not in kwargs
 
 
-def test_nonroot_server_different_sandbox_uid_passes_no_switch(monkeypatch):
-    """Even with a resolvable sandbox uid, a non-root server cannot switch:
-    no switch kwargs (the tools run as the server identity; the gate above
-    governs whether that is allowed at all)."""
-    kwargs = _run(monkeypatch, euid=1001, sandbox_uid=1000)
+def test_nonroot_server_matching_uid_passes_no_switch(monkeypatch):
+    """A non-root server running AS the sandbox uid (the reduced-isolation
+    opt-in shape): no switch kwargs — the process already runs as the
+    identity the tool gets. (A DIFFERENT non-root uid is refused by the
+    gate; see test_b43_itemC_uid_gate.py.)"""
+    kwargs = _run(monkeypatch, euid=1000, sandbox_uid=1000)
     assert "user" not in kwargs
     assert "group" not in kwargs
     assert "extra_groups" not in kwargs

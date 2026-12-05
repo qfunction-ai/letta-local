@@ -146,14 +146,15 @@ COPY --from=builder /app .
 # Create non-root user for running the Letta server.
 # When using external Postgres/Redis (LETTA_PG_URI + LETTA_REDIS_HOST),
 # set user: "1000:1000" and HOME=/home/letta in docker-compose.yml —
-# NOTE: with a non-root server the uid-drop switch cannot apply (it needs
-# CAP_SETGID/CAP_SETUID), so tools run under the server's own identity:
-# the server then refuses tool execution unless
-# LETTA_SANDBOX_REDUCED_ISOLATION=1 is set (the reduced-isolation opt-in —
-# tools run WITHOUT uid separation from the server). The supported
-# non-root alternatives: run the server as root (the default mode, tools
-# drop to this uid), or the .44 sandbox-sidecar profile (tools run in the
-# sidecar under a distinct uid).
+# NOTE: running AS the sandbox uid (1000:1000) means tools run without
+# uid separation from the server; the server refuses tool execution
+# unless LETTA_SANDBOX_REDUCED_ISOLATION=1 is set (the reduced-isolation
+# opt-in). Any OTHER non-root uid (e.g. an OpenShift restricted-v2
+# arbitrary uid) is refused outright — the opt-in does not cover it. The
+# supported modes: run the server as root (the default; tools drop to
+# this uid), the 1000:1000 mode with the opt-in, or the .44
+# sandbox-sidecar profile (tools run in the sidecar under a distinct
+# uid).
 # When using internal Postgres/Redis, the container must run as root
 # (the pgvector entrypoint uses gosu to drop to postgres).
 # The user is created here so the image supports both modes.

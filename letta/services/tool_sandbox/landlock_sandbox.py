@@ -82,7 +82,10 @@ def reduced_isolation_opt_in_active() -> bool:
     try:
         import pwd
 
-        return pwd.getpwnam("letta").pw_uid == os.getuid()
+        # the same rule as the gate: the mode exists only when the server
+        # runs AS the sandbox uid (a non-root server on a DIFFERENT uid is
+        # refused outright, not reduced)
+        return pwd.getpwnam("letta").pw_uid == os.geteuid()
     except KeyError:
         return False
 
@@ -585,21 +588,38 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                     "uid (S-2/U-5); refusing to run tools as the server uid. Use the "
                     "published container image, or create the user (uid 1000) first."
                 )
-            if os.getuid() == sandbox_uid:
-                # The server and the sandbox would share ONE uid: no privilege
-                # switch is possible (a non-root server lacks CAP_SETUID), and
-                # N-3's two-uid invariant is gone — tool code runs as the
-                # server uid. Refuse unless the operator has explicitly opted
-                # in to the reduced-isolation mode (S-2/U-5 stay fail-closed:
-                # the default is refusal, never a silent fallback).
+            if os.geteuid() != 0 and os.geteuid() != sandbox_uid:
+                # A non-root server whose uid differs from the sandbox uid:
+                # the privilege switch cannot apply (no CAP_SETGID/CAP_SETUID)
+                # and tools would run under the server's own identity with no
+                # uid separation and NO documented mode covering it (the
+                # reduced-isolation opt-in covers only running AS the sandbox
+                # uid). Refuse always — the reduced-isolation opt-in does NOT
+                # rescue this case.
+                raise RuntimeError(
+                    "The server is running as a uid that is neither root nor the "
+                    f"sandbox uid (server uid {os.geteuid()}, sandbox uid "
+                    f"{sandbox_uid}): tool executions cannot switch to the "
+                    "sandbox identity and would run with NO uid separation from "
+                    "the server. Refusing to run tools in this mode. Run the "
+                    "server as root (the published image), as the sandbox uid "
+                    "(1000:1000 with LETTA_SANDBOX_REDUCED_ISOLATION=1), or use "
+                    "the non-root sandbox-sidecar profile."
+                )
+            if os.geteuid() == sandbox_uid:
+                # A non-root server running AS the sandbox uid: no privilege
+                # switch is possible (no CAP_SETUID), and the two-uid
+                # invariant is gone — tool code runs as the server uid.
+                # Refuse unless the operator has explicitly opted in to the
+                # reduced-isolation mode (fail-closed: the default is
+                # refusal, never a silent fallback).
                 if os.environ.get("LETTA_SANDBOX_REDUCED_ISOLATION", "").strip().lower() not in ("1", "true", "yes"):
                     raise RuntimeError(
                         "The server is running as the sandbox uid: tool executions "
-                        "would run with NO uid separation from the server (N-3 "
-                        "broken). Refusing to run tools in this mode. Either run "
-                        "the server as a different uid than the sandbox uid (the "
-                        "published image as root, or the non-root profile with the "
-                        "sandbox sidecar), or set LETTA_SANDBOX_REDUCED_ISOLATION=1 "
+                        "would run with NO uid separation from the server. Refusing "
+                        "to run tools in this mode. Either run "
+                        "the server as root (the published image), or set "
+                        "LETTA_SANDBOX_REDUCED_ISOLATION=1 "
                         "to accept the reduced isolation explicitly."
                     )
                 # Opted in: proceed on the same uid; the marker is applied to
