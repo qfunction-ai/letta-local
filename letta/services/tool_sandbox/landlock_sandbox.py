@@ -100,6 +100,25 @@ def decide_server_identity():
         ) from exc
 
     euid = os.geteuid()
+    if _pw.pw_uid == 0:
+        # the 'letta' entry maps to uid 0: a root server's "switch" to it
+        # would be a no-op and tools would run as root (38cde045 refused
+        # this; keep refusing, whatever the server's own euid)
+        raise RuntimeError(
+            f"The sandbox user 'letta' maps to uid 0 (found pw_uid=0): there "
+            "would be NO uid separation between the server and sandboxed "
+            "tools. Refusing to run tools. Fix the account so the sandbox "
+            "uid is non-root (the published image uses uid 1000)."
+        )
+    if _pw.pw_gid == 0:
+        # the root switch would set group 0 (and a root-owned group grants
+        # write access to root-owned paths); refuse whatever the euid
+        raise RuntimeError(
+            f"The sandbox user 'letta' maps to group 0 (found pw_gid=0): the "
+            "uid switch would put sandboxed tools in the root group. "
+            "Refusing to run tools. Fix the account so the sandbox gid is "
+            "non-root (the published image uses gid 1000)."
+        )
     if euid == 0:
         return "root", _pw
     if euid != _pw.pw_uid:
@@ -124,6 +143,26 @@ def decide_server_identity():
             "the server as root (the published image), or set "
             "LETTA_SANDBOX_REDUCED_ISOLATION=1 "
             "to accept the reduced isolation explicitly."
+        )
+    # reduced mode: no switch happens, so tools inherit the server's
+    # egid and supplementary groups — root-equivalent group membership
+    # is refused here too
+    if os.getegid() == 0:
+        raise RuntimeError(
+            "The server is running as the sandbox uid in reduced-isolation "
+            "mode with an effective group 0 (egid 0): no uid switch happens, "
+            "so sandboxed tools would inherit the root group. Refusing to "
+            "run tools. Run the server with a non-root group (the published "
+            "image uses gid 1000)."
+        )
+    if 0 in os.getgroups():
+        raise RuntimeError(
+            "The server is running as the sandbox uid in reduced-isolation "
+            "mode with group 0 among its supplementary groups: no uid "
+            "switch happens, so sandboxed tools would inherit those groups "
+            "(group 0 grants write access to root-owned paths). Refusing "
+            "to run tools. Remove the root group from the server's group "
+            "membership."
         )
     return "reduced", _pw
 

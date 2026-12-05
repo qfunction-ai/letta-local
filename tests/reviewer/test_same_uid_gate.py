@@ -124,13 +124,11 @@ def test_reduced_isolation_opt_in_runs_with_marker(same_uid_env, monkeypatch):
     finally:
         m.logger.removeHandler(handler)
 
-    # the uid switch is applied only by a root server: on a non-root
-    # host the same-uid run passes no switch kwargs at all
-    if os.geteuid() == 0:
-        assert observed["kwargs"].get("user") == os.getuid()
-    else:
-        assert "user" not in observed["kwargs"]
-        assert "extra_groups" not in observed["kwargs"]
+    # _run_gate always passes identity_mode="reduced": no switch kwargs
+    # are applied regardless of the host's own uid (the switch exists
+    # only for a root-mode execution)
+    assert "user" not in observed["kwargs"]
+    assert "extra_groups" not in observed["kwargs"]
     # the marker reached the wrapper config (argv: "--config", json.dumps(...))
     argv = observed["args"]
     configs = []

@@ -6,7 +6,6 @@ reduced-isolation execution died at spawn)."""
 
 import asyncio
 import importlib
-import os
 import sys
 from types import SimpleNamespace
 
@@ -22,8 +21,10 @@ class _FakeProc:
         return (b"", b"")
 
 
-def _run(monkeypatch, euid, sandbox_uid):
-    """Run the gate + record the exec kwargs under a patched geteuid."""
+def _run(monkeypatch, sandbox_uid, mode):
+    """Run the exec stage with the given identity mode + record the kwargs
+    (the mode is decided by run() in production and passed in here; no
+    geteuid patch — the exec stage does not read it)."""
     m = _mod()
     import pwd as _pwd
 
@@ -35,7 +36,6 @@ def _run(monkeypatch, euid, sandbox_uid):
         return real(name)
 
     monkeypatch.setattr(_pwd, "getpwnam", _fake)
-    monkeypatch.setattr(os, "geteuid", lambda: euid)
     observed = {}
 
     async def _fake_exec(*args, **kwargs):
@@ -53,7 +53,6 @@ def _run(monkeypatch, euid, sandbox_uid):
 
     # the decision is made by run() and passed in: root -> the switch;
     # reduced -> none (a different non-root uid is refused upstream)
-    mode = "root" if euid == 0 else "reduced"
     _pw = SimpleNamespace(pw_uid=sandbox_uid, pw_gid=sandbox_uid + 1)
     asyncio.run(
         lc._execute_tool_subprocess(
@@ -73,7 +72,7 @@ def _run(monkeypatch, euid, sandbox_uid):
 
 
 def test_root_server_passes_the_uid_switch(monkeypatch):
-    kwargs = _run(monkeypatch, euid=0, sandbox_uid=1000)
+    kwargs = _run(monkeypatch, sandbox_uid=1000, mode="root")
     assert kwargs.get("user") == 1000
     assert kwargs.get("group") == 1001
     assert kwargs.get("extra_groups") == []
@@ -81,19 +80,12 @@ def test_root_server_passes_the_uid_switch(monkeypatch):
 
 def test_nonroot_server_passes_no_switch(monkeypatch):
     """THE FIX: a non-root server (any euid != 0) passes no user/group/
-    extra_groups — the switch would need CAP_SETGID and fail."""
-    kwargs = _run(monkeypatch, euid=1000, sandbox_uid=1000)
-    assert "user" not in kwargs
-    assert "group" not in kwargs
-    assert "extra_groups" not in kwargs
-
-
-def test_nonroot_server_matching_uid_passes_no_switch(monkeypatch):
-    """A non-root server running AS the sandbox uid (the reduced-isolation
-    opt-in shape): no switch kwargs — the process already runs as the
-    identity the tool gets. (A DIFFERENT non-root uid is refused by the
-    gate; see test_b43_itemC_uid_gate.py.)"""
-    kwargs = _run(monkeypatch, euid=1000, sandbox_uid=1000)
+    extra_groups — the switch would need CAP_SETGID and fail. This is
+    the same case whether or not the non-root uid happens to equal the
+    sandbox uid: the mode is passed in, and reduced means no switch.
+    (A DIFFERENT non-root uid is refused by the gate; see
+    test_b43_itemC_uid_gate.py.)"""
+    kwargs = _run(monkeypatch, sandbox_uid=1000, mode="reduced")
     assert "user" not in kwargs
     assert "group" not in kwargs
     assert "extra_groups" not in kwargs
