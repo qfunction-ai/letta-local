@@ -160,6 +160,44 @@ def test_two_megabyte_base64_like_is_linear(monkeypatch):
     assert inner.spans[0] is span
 
 
+def test_two_megabyte_letters_only_is_linear(monkeypatch):
+    """A 2 MB run of scheme characters (letters, no '/', no '?'): the
+    bounded scheme ({0,31} + a start anchor) cannot backtrack through it.
+    RED at a5d1f850 (the unbounded '* ' scheme walked every start
+    position — hours on this input)."""
+    import time
+
+    from letta.otel.tracing import QueryScrubbingSpanExporter
+
+    value = "a" * (1024 * 1024 * 2)
+    span = _span(attrs={"parameter.digest": value})
+    inner = _Inner()
+    exporter = QueryScrubbingSpanExporter(inner)
+    start = time.monotonic()
+    exporter.export([span])
+    elapsed = time.monotonic() - start
+    assert elapsed < 1.0, f"export() took {elapsed:.2f}s on 2 MB of letters"
+    assert inner.spans[0] is span
+
+
+def test_two_megabyte_scheme_char_run_is_linear(monkeypatch):
+    """A 2 MB run of scheme-alphabet characters ('qz.1+' repeated): must
+    not trigger quadratic scheme matching."""
+    import time
+
+    from letta.otel.tracing import QueryScrubbingSpanExporter
+
+    value = "qz.1+" * 400_000
+    span = _span(attrs={"parameter.tokenish": value})
+    inner = _Inner()
+    exporter = QueryScrubbingSpanExporter(inner)
+    start = time.monotonic()
+    exporter.export([span])
+    elapsed = time.monotonic() - start
+    assert elapsed < 1.0, f"export() took {elapsed:.2f}s on 2 MB of scheme chars"
+    assert inner.spans[0] is span
+
+
 def test_uppercase_scheme_is_matched():
     """HTTPS:// and PostgreSQL:// are matched too (IGNORECASE)."""
     msg = "failed: HTTPS://u:p@h/x and PostgreSQL://admin:secret@db/y"

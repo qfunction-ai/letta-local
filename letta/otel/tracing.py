@@ -79,7 +79,10 @@ class QueryScrubbingSpanExporter:
 
     # matches a url token: ANY scheme (postgresql://, redis://, amqp://,
     # ws://, …) or an absolute path /…
-    _URL_TOKEN = re.compile(r"([a-z][a-z0-9+.\-]*://[^\s'\"<>()]+|(?<![\w])/(?:[^\s'\"<>()])*)", re.IGNORECASE)
+    _URL_TOKEN = re.compile(
+        r"((?<![a-z0-9+.\-])[a-z][a-z0-9+.\-]{0,31}://[^\s'\"<>()]+|(?<![\w])/(?:[^\s'\"<>()])*)",
+        re.IGNORECASE,
+    )
 
     def __init__(self, inner):
         self._inner = inner
