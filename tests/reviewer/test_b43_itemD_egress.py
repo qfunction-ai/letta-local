@@ -148,6 +148,71 @@ def test_executor_pinned_all_internal_raises(monkeypatch):
         bte._resolve_pinned("https://rebind.example/v1")
 
 
+def test_executor_pinned_dual_stack_returns_the_ipv4(monkeypatch):
+    """D-1 (a): a mixed public IPv4 + public IPv6 answer previously raised
+    TypeError (the families don't compare under a bare sorted); the
+    version-keyed sort pins the public IPv4."""
+    from letta.services.tool_executor import builtin_tool_executor as bte
+
+    infos = [
+        (socket.AF_INET6, socket.SOCK_STREAM, 0, "", ("2606:4700::6810:84e5", 443, 0, 0)),
+        (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("93.184.216.34", 443)),
+    ]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: infos)
+    pinned = bte._resolve_pinned("https://dual.example/v1")
+    assert pinned == "93.184.216.34"
+
+
+def test_executor_pinned_v6_only_returns_the_lowest(monkeypatch):
+    """D-1 (b): only public IPv6 answers -> the lowest one (same-family
+    comparison, unchanged behavior)."""
+    from letta.services.tool_executor import builtin_tool_executor as bte
+
+    infos = [
+        (socket.AF_INET6, socket.SOCK_STREAM, 0, "", ("2606:4700::6810:84e5", 443, 0, 0)),
+        (socket.AF_INET6, socket.SOCK_STREAM, 0, "", ("2606:4700::10", 443, 0, 0)),
+    ]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: infos)
+    pinned = bte._resolve_pinned("https://v6.example/v1")
+    assert pinned == "2606:4700::10"
+
+
+def test_executor_pinned_v4_and_loopback_v6_pins_the_ipv4(monkeypatch):
+    """D-1 (c): a public IPv4 + a loopback IPv6 (refused by the judgment)
+    -> the IPv4."""
+    from letta.services.tool_executor import builtin_tool_executor as bte
+
+    infos = [
+        (socket.AF_INET6, socket.SOCK_STREAM, 0, "", ("::1", 443, 0, 0)),
+        (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("93.184.216.34", 443)),
+    ]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: infos)
+    pinned = bte._resolve_pinned("https://mixed2.example/v1")
+    assert pinned == "93.184.216.34"
+
+
+# --- D-2: the deprecated / documentation IPv6 ranges ---
+
+
+def test_fec0_site_local_refused():
+    """fec0::/10 (deprecated site-local, RFC 3879): is_global allows it
+    on 3.11-3.13 — refused explicitly."""
+    assert is_public_for_egress("fec0::1") is False
+    assert is_public_for_egress("feff::1") is False
+
+
+def test_3fff_documentation_refused():
+    """3fff::/20 (RFC 9637 documentation): is_global allows it on 3.12 —
+    refused explicitly."""
+    assert is_public_for_egress("3fff::1") is False
+    assert is_public_for_egress("3fff:fff::1") is False
+
+
+def test_2606_control_still_passes():
+    """A real global address is unaffected by the new refusals."""
+    assert is_public_for_egress("2606:4700::1") is True
+
+
 # --- the compat rule, directly ---
 
 def test_is_ipv4_compatible_direct():

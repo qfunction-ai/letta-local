@@ -17,6 +17,18 @@ _BLOCKED_SUFFIXES = (
     ".cluster.local",
 )
 
+# IPv6 ranges that Python's is_global lets through on some versions but
+# that must never be an egress destination: fec0::/10 is deprecated
+# site-local (RFC 3879; is_global True on 3.11-3.13) and 3fff::/20 is
+# RFC 9637 documentation space (is_global True on 3.12).
+_REFUSED_V6_NETWORKS = tuple(
+    ipaddress.ip_network(net)
+    for net in (
+        "fec0::/10",
+        "3fff::/20",
+    )
+)
+
 
 def _normalize_hostname(hostname: str) -> str:
     return hostname.rstrip(".").lower()
@@ -121,7 +133,11 @@ def is_public_for_egress(ip_text: str) -> bool:
     # the compat rule must still hold)
     if _is_ipv4_compatible(ip):
         return False
-    # plain IPv6: multicast/reserved refusal, then the global check
+    # plain IPv6: the explicit range refusals first (is_global allows
+    # these on some Python versions), then multicast/reserved, then the
+    # global check
+    if any(ip in net for net in _REFUSED_V6_NETWORKS):
+        return False
     if ip.is_multicast or ip.is_reserved:
         return False
     return ip.is_global

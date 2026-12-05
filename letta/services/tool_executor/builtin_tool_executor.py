@@ -31,7 +31,14 @@ def _resolve_pinned(target_url: str) -> str:
     port = p.port or (443 if p.scheme == "https" else 80)
     infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     ips = {ai[4][0] for ai in infos}
-    public = sorted(ipaddress.ip_address(ip) for ip in ips if is_public_for_egress(ip))
+    # sort with a version key first: IPv4 and IPv6 objects don't compare
+    # (a bare sorted raises TypeError on the mixed answers most large
+    # sites return); the first public IPv4 wins, matching the other
+    # pinning sites
+    public = sorted(
+        (ipaddress.ip_address(ip) for ip in ips if is_public_for_egress(ip)),
+        key=lambda a: (a.version, int(a)),
+    )
     if not public:
         raise ValueError(f"URL resolves to no public IP: {host}")
     return str(public[0])
