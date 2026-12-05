@@ -83,6 +83,8 @@ verdict_bkp_secret() {
     "") inv "restored secret (the decrypt probe gave no answer)" ;;
     "PLAIN:$2") ok "restored secret decrypts to the gen-1 value with the same key" ;;
     PLAIN:*) bad "restored secret decrypts to a different value" ;;
+    ERROR:no-row) inv "restored secret (no row: the probe could not read the secret — nothing observed)" ;;
+    ERROR:*) inv "restored secret (the probe failed: $(head -c 200 <<< "$1"))" ;;
     *) bad "restored secret does not decrypt with the same key ($(head -c 200 <<< "$1"))" ;;
   esac
 }
@@ -93,7 +95,14 @@ verdict_bkp_wrongkey() {
     "") inv "wrong key (the decrypt probe gave no answer)" ;;
     *"$2"*) bad "wrong key: the secret still decrypted to the gen-1 value" ;;
     PLAIN:*) bad "wrong key: decryption 'succeeded' with a different value (garbage reaches tools)" ;;
-    *) ok "wrong key: the secret does not decrypt (refused, not garbage)" ;;
+    # PASS only on the SPECIFIC refusal: a MARKED secret whose decrypt
+    # failed under the wrong key. ERROR:no-row (psql failed / row
+    # missing), ERROR:ModuleNotFoundError (import broken), an exec
+    # failure, or any other ERROR:* is a probe problem — INVALID, never
+    # PASS (the old '*' catch-all passed all of those).
+    ERROR:DECRYPT-REFUSED) ok "wrong key: the secret does not decrypt (refused, not garbage)" ;;
+    ERROR:*) inv "wrong key (the probe failed before decrypting: $(head -c 200 <<< "$1"))" ;;
+    *) inv "wrong key (unrecognised probe output: $(head -c 200 <<< "$1"))" ;;
   esac
 }
 
@@ -152,11 +161,15 @@ if [ "${BKP_SELF_TEST:-0}" = "1" ]; then
   _want INVALID "wipe list failed"          verdict_bkp_wiped "BKP-LIST-FAILED"
   _want PASS    "secret same key"           verdict_bkp_secret "PLAIN:bkp-canary-1" bkp-canary-1
   _want FAIL    "secret other value"        verdict_bkp_secret "PLAIN:other" bkp-canary-1
-  _want FAIL    "secret refused"            verdict_bkp_secret "ERROR:ValueError decryption failed" bkp-canary-1
+  _want INVALID "secret decrypt refused"    verdict_bkp_secret "ERROR:DECRYPT-REFUSED" bkp-canary-1
+  _want INVALID "secret no row"             verdict_bkp_secret "ERROR:no-row" bkp-canary-1
+  _want INVALID "secret probe import broke" verdict_bkp_secret "ERROR:ModuleNotFoundError" bkp-canary-1
   _want INVALID "secret no answer"          verdict_bkp_secret "" bkp-canary-1
-  _want PASS    "wrong key refused"         verdict_bkp_wrongkey "ERROR:ValueError decryption failed" bkp-canary-1
+  _want PASS    "wrong key refused"         verdict_bkp_wrongkey "ERROR:DECRYPT-REFUSED" bkp-canary-1
   _want FAIL    "wrong key still decrypts"  verdict_bkp_wrongkey "PLAIN:bkp-canary-1" bkp-canary-1
   _want FAIL    "wrong key garbage"         verdict_bkp_wrongkey "PLAIN:x9#garbage" bkp-canary-1
+  _want INVALID "wrong key no row"          verdict_bkp_wrongkey "ERROR:no-row" bkp-canary-1
+  _want INVALID "wrong key probe broke"     verdict_bkp_wrongkey "ERROR:ModuleNotFoundError" bkp-canary-1
   _want INVALID "wrong key no answer"       verdict_bkp_wrongkey "" bkp-canary-1
   _want PASS    "log clean"                 verdict_bkp_log "0|5120"
   _want FAIL    "log leaks"                 verdict_bkp_log "2|5120"
@@ -228,6 +241,11 @@ import sys
 from letta.schemas.secret import Secret
 try:
     print(\"PLAIN:\" + str(Secret.from_encrypted(sys.stdin.read().strip()).get_plaintext()))
+except ValueError as e:
+    # the real wrong-key path: a MARKED value that fails to decrypt
+    # raises ValueError(Failed to decrypt data) — tag it specifically so
+    # the verdict can tell refusal apart from a broken probe
+    print(\"ERROR:DECRYPT-REFUSED\" if \"Failed to decrypt data\" in str(e) else \"ERROR:\" + type(e).__name__)
 except Exception as e:
     print(\"ERROR:\" + type(e).__name__)
 "' <<< "${enc}" 2>/dev/null | tail -1
