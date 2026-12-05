@@ -106,3 +106,141 @@ async def test_get_llm_config_from_handle_refuses_off_provider(_anthropic_off, m
     monkeypatch.setattr(pm, "list_providers_async", _fake_list_providers_async)
     with pytest.raises(ProviderDisabled):
         await pm.get_llm_config_from_handle(handle="anthropic/claude-3-5-sonnet-20241022", actor=_actor())
+
+
+def _openai_gateway_row(base_url):
+    """A BYOK openai provider row pointing at the given base URL."""
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        name="openai",
+        provider_category="byok",
+        provider_type="openai",
+        base_url=base_url,
+        is_deleted=False,
+        organization_id="org-1",
+        cast_to_subtype=lambda: None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_byok_openai_generic_gateway_handle_is_allowed(_anthropic_off, monkeypatch):
+    """B-1 (a): a BYOK openai provider pointing at a non-OpenAI gateway is
+    a generic endpoint — the gate judges the provider's own base_url, so
+    the handle resolves even with OPENAI_API_BASE unset."""
+    monkeypatch.delenv("OPENAI_API_BASE", raising=False)
+    from letta.services.provider_manager import ProviderManager
+
+    pm = ProviderManager()
+
+    returned_config = LLMConfig(
+        model="gateway-model",
+        model_endpoint_type="openai",
+        model_endpoint="http://gateway.internal:8000/v1",
+        context_window=8192,
+        handle="openai/gateway-model",
+    )
+
+    class _GatewayProvider:
+        def __init__(self):
+            self._row = _openai_gateway_row("http://gateway.internal:8000/v1")
+
+        def __getattr__(self, item):
+            return getattr(self._row, item)
+
+        def cast_to_subtype(self):
+            return self
+
+        async def list_llm_models_async(self):
+            return [returned_config]
+
+    async def _fake_get_model_by_handle_async(handle, actor, model_type):
+        return None  # not in the DB -> the BYOK branch runs
+
+    async def _fake_list_providers_async(actor=None, name=None, provider_category=None):
+        return [_GatewayProvider()]
+
+    monkeypatch.setattr(pm, "get_model_by_handle_async", _fake_get_model_by_handle_async)
+    monkeypatch.setattr(pm, "list_providers_async", _fake_list_providers_async)
+    got = await pm.get_llm_config_from_handle(handle="openai/gateway-model", actor=_actor())
+    assert got is returned_config
+
+
+@pytest.mark.asyncio
+async def test_byok_openai_real_openai_url_still_refused(_anthropic_off, monkeypatch):
+    """B-1 (b): the same BYOK openai provider pointing at api.openai.com is
+    the real cloud — still refused while openai is off."""
+    monkeypatch.delenv("OPENAI_API_BASE", raising=False)
+    from letta.llm_api.provider_posture import ProviderDisabled
+    from letta.services.provider_manager import ProviderManager
+
+    pm = ProviderManager()
+
+    class _GatewayProvider:
+        def __init__(self):
+            self._row = _openai_gateway_row("https://api.openai.com/v1")
+
+        def __getattr__(self, item):
+            return getattr(self._row, item)
+
+        def cast_to_subtype(self):
+            return self
+
+        async def list_llm_models_async(self):
+            return []
+
+    async def _fake_get_model_by_handle_async(handle, actor, model_type):
+        return None
+
+    async def _fake_list_providers_async(actor=None, name=None, provider_category=None):
+        return [_GatewayProvider()]
+
+    monkeypatch.setattr(pm, "get_model_by_handle_async", _fake_get_model_by_handle_async)
+    monkeypatch.setattr(pm, "list_providers_async", _fake_list_providers_async)
+    with pytest.raises(ProviderDisabled):
+        await pm.get_llm_config_from_handle(handle="openai/gateway-model", actor=_actor())
+
+
+@pytest.mark.asyncio
+async def test_db_model_branch_gate_uses_the_provider_row_endpoint(_anthropic_off, monkeypatch):
+    """B-1 (c): the DB-model branch also judges the provider's own
+    base_url. A DB model whose provider points at the gateway passes the
+    gate and proceeds past it (pinned by a sentinel raised from the next
+    call); with the old provider-type-only gate it was refused."""
+    monkeypatch.delenv("OPENAI_API_BASE", raising=False)
+    from letta.services.provider_manager import ProviderManager
+
+    pm = ProviderManager()
+
+    class _Sentinel(Exception):
+        pass
+
+    class _FakeModel:
+        provider_id = "prov-1"
+        name = "gateway-model"
+        handle = "openai/gateway-model"
+
+    class _FakeProvider:
+        name = "openai"
+        provider_category = "byok"
+        provider_type = "openai"
+        base_url = "http://gateway.internal:8000/v1"
+        is_deleted = False
+        organization_id = "org-1"
+
+        def cast_to_subtype(self):
+            return self
+
+        def get_default_max_output_tokens(self, model_name):
+            raise _Sentinel("past the gate")
+
+    async def _fake_get_model_by_handle_async(handle, actor, model_type):
+        return _FakeModel()  # in the DB -> the DB-model branch runs
+
+    async def _fake_get_provider_async(provider_id, actor):
+        return _FakeProvider()
+
+    monkeypatch.setattr(pm, "get_model_by_handle_async", _fake_get_model_by_handle_async)
+    monkeypatch.setattr(pm, "get_provider_async", _fake_get_provider_async)
+    with pytest.raises(_Sentinel):
+        await pm.get_llm_config_from_handle(handle="openai/gateway-model", actor=_actor())

@@ -809,11 +809,16 @@ class AnthropicClient(LLMClientBase):
         from letta.llm_api.provider_posture import check_allowed
 
         # message/memory text would be sent to the provider's counting
-        # endpoint: the posture gate applies here like any other call. Gate
-        # on the class's posture name — LLM clients do not carry a
-        # provider_type attribute (LLMClient.create takes it as a parameter
-        # and the posture gate wrapper reads it from the call's llm_config).
-        check_allowed(type(self)._posture_provider)
+        # endpoint, and this implementation always talks to Anthropic's
+        # cloud (anthropic.AsyncAnthropic below): so Anthropic itself must
+        # be on, AND the class's own posture provider (Bedrock and MiniMax
+        # inherit this method — with only bedrock on, text must not go to
+        # Anthropic). LLM clients do not carry a provider_type attribute
+        # (LLMClient.create takes it as a parameter and the posture gate
+        # wrapper reads it from the call's llm_config).
+        check_allowed("anthropic")
+        if type(self)._posture_provider != "anthropic":
+            check_allowed(type(self)._posture_provider)
         logging.getLogger("httpx").setLevel(logging.WARNING)
         # Use the default client; token counting is lightweight and does not require BYOK overrides
         client = anthropic.AsyncAnthropic()
