@@ -118,14 +118,14 @@ jobs:
           REG: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
         run: |
           set -euo pipefail
-          declare -A seen
+          seen=""
           for f in *; do
             ref="${REG}@sha256:${f}"
             sbom=$(docker buildx imagetools inspect "$ref" --format "{{ json .SBOM }}" 2>/dev/null || true)
             prov=$(docker buildx imagetools inspect "$ref" --format "{{ json .Provenance }}" 2>/dev/null || true)
             # a single-platform index: exactly one platform key
-            sbom_platform=$(docker buildx imagetools inspect "$ref" --format "{{ range $k, $v := .SBOM }}{{ $k }}{{ end }}" 2>/dev/null || true)
-            prov_platform=$(docker buildx imagetools inspect "$ref" --format "{{ range $k, $v := .Provenance }}{{ $k }}{{ end }}" 2>/dev/null || true)
+            sbom_platform=$(docker buildx imagetools inspect "$ref" --format "{{ range \$k, \$v := .SBOM }}{{ \$k }}{{ end }}" 2>/dev/null || true)
+            prov_platform=$(docker buildx imagetools inspect "$ref" --format "{{ range \$k, \$v := .Provenance }}{{ \$k }}{{ end }}" 2>/dev/null || true)
             if [ -z "$sbom" ] || [ "$sbom" = "null" ] || [ "$sbom" = "{}" ] || [ -z "$sbom_platform" ]; then
               echo "MISSING: SBOM for ${REG}@sha256:${f}" >&2
               exit 1
@@ -134,18 +134,23 @@ jobs:
               echo "MISSING: Provenance for ${REG}@sha256:${f}" >&2
               exit 1
             fi
-            if [ -n "${seen[$sbom_platform]:-}" ]; then
-              echo "DUPLICATE: two digests claim platform $sbom_platform" >&2
-              exit 1
-            fi
-            seen["$sbom_platform"]=1
+            case "$seen" in
+              *"$sbom_platform"*)
+                echo "DUPLICATE: two digests claim platform $sbom_platform" >&2
+                exit 1
+                ;;
+            esac
+            seen="$seen $sbom_platform"
             echo "VERIFIED: $sbom_platform SBOM+provenance at ${REG}@sha256:${f}"
           done
           for platform in linux/amd64 linux/arm64; do
-            if [ -z "${seen[$platform]:-}" ]; then
-              echo "MISSING: attested platform $platform (build produced: ${!seen[*]})" >&2
-              exit 1
-            fi
+            case "$seen" in
+              *"$platform"*) ;;
+              *)
+                echo "MISSING: attested platform $platform (build produced:$seen)" >&2
+                exit 1
+                ;;
+            esac
           done
 
       - name: Create manifest list and push
