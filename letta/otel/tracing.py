@@ -79,11 +79,7 @@ class QueryScrubbingSpanExporter:
 
     # matches a url token: ANY scheme (postgresql://, redis://, amqp://,
     # ws://, …) or an absolute path /…
-    _URL_TOKEN = re.compile(r"([a-z][a-z0-9+.\-]*://[^\s'\"<>()]+|(?<![\w])/(?:[^\s'\"<>()])*)")
-
-    # scheme-less token that smells like a url with a query/fragment:
-    # 'host:port/path?key=v' or '/path?key=v' inside a longer string
-    _EQ_TOKEN = re.compile(r"([^\s'\"<>()=]*[^\s'\"<>()=;][/?][^\s'\"<>()]*=[^\s'\"<>()]*)")
+    _URL_TOKEN = re.compile(r"([a-z][a-z0-9+.\-]*://[^\s'\"<>()]+|(?<![\w])/(?:[^\s'\"<>()])*)", re.IGNORECASE)
 
     def __init__(self, inner):
         self._inner = inner
@@ -96,18 +92,24 @@ class QueryScrubbingSpanExporter:
         token = token.split("?", 1)[0]
         return token.split("#", 1)[0]
 
-    def _scrub_eq_token(self, m):
-        # cheap safe rule: strip ?… and #… from any token that contains '='
-        token = m.group(0)
-        token = token.split("?", 1)[0]
-        return token.split("#", 1)[0]
+    _DELIMITERS = re.compile(r"([\s'\"<>()]+)")
 
     def _scrub_message(self, value):
-        # strip userinfo/query/fragment from every scheme:// url token and
-        # ?…/#… from absolute-path tokens; then the scheme-less '='-token
-        # pass (host:port/path?key=v shapes inside longer strings)
+        """Two linear passes, no backtracking-prone regex: (1) the
+        scheme-generic URL-token sub (measured safe: ~6 ms on 200k
+        chars); (2) a delimiter split (re.split keeps the separators) so
+        each scheme-less token is checked with plain `in` — a token with
+        '=' and a '?'/'#' loses its ?…/#… (host:port/path?key=v shapes).
+        No regex alternation with overlapping greedy runs, so a long
+        slash-heavy string cannot trigger quadratic/cubic backtracking
+        on the export thread."""
         value = self._URL_TOKEN.sub(self._scrub_url_token, value)
-        return self._EQ_TOKEN.sub(self._scrub_eq_token, value)
+        parts = self._DELIMITERS.split(value)
+        for i, part in enumerate(parts):
+            if i % 2 == 0 and "=" in part and ("?" in part or "#" in part):
+                part = part.split("?", 1)[0].split("#", 1)[0]
+                parts[i] = part
+        return "".join(parts)
 
     def _scrubbed_event(self, event):
         e_attrs = dict(event.attributes or {}) if event.attributes else None

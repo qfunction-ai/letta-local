@@ -119,6 +119,56 @@ def test_harmless_message_unchanged_and_span_not_rebuilt():
     assert out[0].events[0].attributes["exception.message"] == msg
 
 
+def test_two_megabyte_slash_string_is_linear(monkeypatch):
+    """A 2 MB 'a/'-run (the quadratic-backtracking PoC shape) must pass
+    through export() in under 1 s: the scheme-less pass is a linear
+    split, not a backtracking regex. RED at 61e5b2a1 (the '='-token
+    regex there is roughly cubic on this input)."""
+    import time
+
+    from letta.otel.tracing import QueryScrubbingSpanExporter
+
+    value = "a/" * (1024 * 1024)  # 2 MB
+    span = _span(attrs={"parameter.detail": value})
+    inner = _Inner()
+    exporter = QueryScrubbingSpanExporter(inner)
+    start = time.monotonic()
+    exporter.export([span])
+    elapsed = time.monotonic() - start
+    assert elapsed < 1.0, f"export() took {elapsed:.2f}s on a 2 MB slash string"
+    assert inner.spans[0] is span  # nothing URL-shaped: unchanged, not rebuilt
+
+
+def test_two_megabyte_base64_like_is_linear(monkeypatch):
+    """A 2 MB base64-like blob (letters/digits/slashes, no '=') through
+    export() in under 1 s."""
+    import string
+    import time
+
+    from letta.otel.tracing import QueryScrubbingSpanExporter
+
+    alphabet = string.ascii_letters + string.digits + "/+"
+    reps = (1024 * 1024 * 2) // len(alphabet)
+    value = (alphabet * reps)[: 1024 * 1024 * 2]
+    span = _span(attrs={"parameter.blob": value})
+    inner = _Inner()
+    exporter = QueryScrubbingSpanExporter(inner)
+    start = time.monotonic()
+    exporter.export([span])
+    elapsed = time.monotonic() - start
+    assert elapsed < 1.0, f"export() took {elapsed:.2f}s on a 2 MB blob"
+    assert inner.spans[0] is span
+
+
+def test_uppercase_scheme_is_matched():
+    """HTTPS:// and PostgreSQL:// are matched too (IGNORECASE)."""
+    msg = "failed: HTTPS://u:p@h/x and PostgreSQL://admin:secret@db/y"
+    out = _export(_span(events=[Event(name="exception", attributes={"exception.message": msg}, timestamp=0)]))
+    text = str(out[0].events[0].attributes)
+    assert ":p@" not in text and ":secret@" not in text
+    assert "HTTPS://h/x" in text and "PostgreSQL://db/y" in text
+
+
 def test_url_for_span_empty_user_still_strips_password():
     """':pass@h' inside a scheme url: _url_for_span handles the empty
     user."""
