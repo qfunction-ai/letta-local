@@ -803,6 +803,11 @@ class AnthropicClient(LLMClientBase):
     async def count_tokens(
         self, messages: List[dict] | None = None, model: str | None = None, tools: List[OpenAITool] | None = None
     ) -> int:
+        from letta.llm_api.provider_posture import check_allowed
+
+        # message/memory text would be sent to the provider's counting
+        # endpoint: the posture gate applies here like any other call
+        check_allowed(self.provider_type)
         logging.getLogger("httpx").setLevel(logging.WARNING)
         # Use the default client; token counting is lightweight and does not require BYOK overrides
         client = anthropic.AsyncAnthropic()

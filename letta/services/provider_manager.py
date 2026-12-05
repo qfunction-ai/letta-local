@@ -1249,6 +1249,7 @@ class ProviderManager:
         Raises:
             NoResultFound: If the handle doesn't exist in the database or BYOK provider
         """
+        from letta.llm_api.provider_posture import check_allowed
         from letta.orm.errors import NoResultFound
         from letta.settings import model_settings
 
@@ -1300,6 +1301,10 @@ class ProviderManager:
                 if byok_providers:
                     # Fetch models dynamically from BYOK provider
                     provider = byok_providers[0]
+                    # the posture gate applies to handle resolution too: an
+                    # operator-off provider's config is not handed out (its
+                    # token-count API would otherwise receive message text)
+                    check_allowed(provider.provider_type)
                     typed_provider = provider.cast_to_subtype()
                     try:
                         all_llm_configs = await typed_provider.list_llm_models_async()
@@ -1317,6 +1322,8 @@ class ProviderManager:
 
         # Get the provider for this model and cast to subtype to access provider-specific methods
         provider = await self.get_provider_async(provider_id=model.provider_id, actor=actor)
+        # the posture gate applies here too (see the BYOK branch above)
+        check_allowed(provider.provider_type)
         typed_provider = provider.cast_to_subtype()
 
         # Get the default max_output_tokens from the provider (provider-specific logic)
