@@ -16,6 +16,7 @@ Both sync and async probe methods are provided. The async versions use httpx
 and should be preferred in the agent loop.
 """
 
+import hashlib
 import threading
 import time
 from typing import Optional
@@ -120,6 +121,23 @@ class ToolCapabilityCache:
     def _cache_key(self, llm_config: LLMConfig) -> str:
         return f"{llm_config.model_endpoint}::{llm_config.model}"
 
+    def _credential_fingerprint(self, headers: dict) -> str:
+        """A short fingerprint of the credential the probe actually
+        sends: sha256(api_key)[:16], or 'nokey' when no Authorization
+        header is sent. The key itself is never stored or logged."""
+        auth = headers.get("Authorization")
+        if not auth:
+            return "nokey"
+        # the header is 'Bearer <key>'
+        secret = auth.split(" ", 1)[1] if " " in auth else auth
+        return hashlib.sha256(secret.encode()).hexdigest()[:16]
+
+    def _auth_window_key(self, llm_config: LLMConfig, headers: dict) -> str:
+        """The auth-refused window is per CREDENTIAL, not per endpoint:
+        'endpoint::model|<fingerprint>'. A keyless 401 must not suppress
+        the keyed probe of the same endpoint+model (and vice versa)."""
+        return f"{self._cache_key(llm_config)}|{self._credential_fingerprint(headers)}"
+
     def get_cached(self, llm_config: LLMConfig) -> Optional[bool]:
         """Return cached capability, or None if not yet probed."""
         return self._cache.get(self._cache_key(llm_config))
@@ -142,8 +160,11 @@ class ToolCapabilityCache:
         if cached is not None:
             return cached
 
-        if self._auth_window_active(key):
-            # auth refused recently: no request, no log, prompt mode
+        headers = self._probe_auth_header(llm_config)
+        window_key = self._auth_window_key(llm_config, headers)
+        if self._auth_window_active(window_key):
+            # auth refused recently FOR THIS CREDENTIAL: no request, no
+            # log, prompt mode
             return False
 
         # Prevent concurrent probes for the same key
@@ -154,15 +175,16 @@ class ToolCapabilityCache:
             self._probing.add(key)
 
         try:
-            result = self._do_probe(llm_config)
+            result = self._do_probe(llm_config, headers=headers)
             if result == self._AUTH_UNAVAILABLE:
                 # auth refused the probe: "couldn't tell" — prompt mode
                 # for this call, NOT cached as a capability, but the
-                # refusal IS remembered for the TTL window (one request
-                # + one WARNING per window instead of per request)
-                self._auth_unavailable_until[key] = time.monotonic() + self._AUTH_UNAVAILABLE_TTL_SEC
+                # refusal IS remembered for the TTL window per credential
+                # (one request + one WARNING per window instead of per
+                # request)
+                self._auth_unavailable_until[window_key] = time.monotonic() + self._AUTH_UNAVAILABLE_TTL_SEC
                 return False
-            self._auth_unavailable_until.pop(key, None)
+            self._auth_unavailable_until.pop(window_key, None)
             self._cache[key] = result
             return result
         finally:
@@ -203,7 +225,7 @@ class ToolCapabilityCache:
     # process lifetime; a key fix or retry would never be retried).
     _AUTH_UNAVAILABLE = "auth-unavailable"
 
-    def _do_probe(self, llm_config: LLMConfig) -> bool:
+    def _do_probe(self, llm_config: LLMConfig, headers: dict | None = None) -> bool:
         """Perform the actual probe based on provider type."""
         endpoint_type = (llm_config.model_endpoint_type or "").lower()
 
@@ -212,7 +234,7 @@ class ToolCapabilityCache:
             return self._probe_ollama(llm_config)
 
         # Generic: send a test request with a tool
-        return self._probe_generic(llm_config)
+        return self._probe_generic(llm_config, headers=headers)
 
     def _probe_ollama(self, llm_config: LLMConfig) -> bool:
         """Query Ollama's /api/show endpoint for model capabilities.
@@ -262,7 +284,7 @@ class ToolCapabilityCache:
             )
             return False
 
-    def _probe_generic(self, llm_config: LLMConfig) -> bool:
+    def _probe_generic(self, llm_config: LLMConfig, headers: dict | None = None) -> bool:
         """Send a minimal test request with one tool to check native support.
 
         If the response contains a tool_calls field with at least one entry,
@@ -278,7 +300,7 @@ class ToolCapabilityCache:
         # Try up to 2 times — models like Gemma 4 on vLLM are non-deterministic
         any_success = False
         for attempt in range(2):
-            result = self._probe_generic_once(llm_config, attempt=attempt)
+            result = self._probe_generic_once(llm_config, attempt=attempt, headers=headers)
             if result == self._AUTH_UNAVAILABLE:
                 # auth refused: retrying cannot help — stop with "no
                 # success" and let probe() skip the cache
@@ -296,7 +318,7 @@ class ToolCapabilityCache:
             )
         return any_success
 
-    def _probe_generic_once(self, llm_config: LLMConfig, attempt: int = 0) -> bool:
+    def _probe_generic_once(self, llm_config: LLMConfig, attempt: int = 0, headers: dict | None = None) -> bool:
         """Single attempt at the generic probe."""
         endpoint = llm_config.model_endpoint or ""
         url = f"{endpoint.rstrip('/')}/chat/completions"
@@ -319,8 +341,9 @@ class ToolCapabilityCache:
         if llm_config.enable_reasoner:
             payload["max_tokens"] = 500
 
-        headers = {"Content-Type": "application/json"}
-        headers.update(self._probe_auth_header(llm_config))
+        merged_headers = {"Content-Type": "application/json"}
+        merged_headers.update(headers if headers is not None else self._probe_auth_header(llm_config))
+        headers = merged_headers
 
         try:
             resp = requests.post(url, json=payload, headers=headers, timeout=30)
@@ -398,8 +421,11 @@ class ToolCapabilityCache:
         if cached is not None:
             return cached
 
-        if self._auth_window_active(key):
-            # auth refused recently: no request, no log, prompt mode
+        headers = self._probe_auth_header(llm_config)
+        window_key = self._auth_window_key(llm_config, headers)
+        if self._auth_window_active(window_key):
+            # auth refused recently FOR THIS CREDENTIAL: no request, no
+            # log, prompt mode
             return False
 
         with self._lock:
@@ -408,28 +434,28 @@ class ToolCapabilityCache:
             self._probing.add(key)
 
         try:
-            result = await self._do_probe_async(llm_config)
+            result = await self._do_probe_async(llm_config, headers=headers)
             if result == self._AUTH_UNAVAILABLE:
                 # auth refused the probe: "couldn't tell" — prompt mode
-                # for this call, remembered for the TTL window (identical
-                # to the sync path)
-                self._auth_unavailable_until[key] = time.monotonic() + self._AUTH_UNAVAILABLE_TTL_SEC
+                # for this call, remembered for the TTL window per
+                # credential (identical to the sync path)
+                self._auth_unavailable_until[window_key] = time.monotonic() + self._AUTH_UNAVAILABLE_TTL_SEC
                 return False
-            self._auth_unavailable_until.pop(key, None)
+            self._auth_unavailable_until.pop(window_key, None)
             self._cache[key] = result
             return result
         finally:
             with self._lock:
                 self._probing.discard(key)
 
-    async def _do_probe_async(self, llm_config: LLMConfig) -> bool:
+    async def _do_probe_async(self, llm_config: LLMConfig, headers: dict | None = None) -> bool:
         """Perform the actual async probe based on provider type."""
         endpoint_type = (llm_config.model_endpoint_type or "").lower()
 
         if endpoint_type == "ollama":
             return await self._probe_ollama_async(llm_config)
 
-        return await self._probe_generic_async(llm_config)
+        return await self._probe_generic_async(llm_config, headers=headers)
 
     async def _probe_ollama_async(self, llm_config: LLMConfig) -> bool:
         """Async version of _probe_ollama using httpx."""
@@ -475,14 +501,14 @@ class ToolCapabilityCache:
             )
             return False
 
-    async def _probe_generic_async(self, llm_config: LLMConfig) -> bool:
+    async def _probe_generic_async(self, llm_config: LLMConfig, headers: dict | None = None) -> bool:
         """Async version of _probe_generic using httpx.
 
         Tries up to 2 times for non-deterministic models.
         """
         any_success = False
         for attempt in range(2):
-            result = await self._probe_generic_once_async(llm_config, attempt=attempt)
+            result = await self._probe_generic_once_async(llm_config, attempt=attempt, headers=headers)
             if result == self._AUTH_UNAVAILABLE:
                 # auth refused: retrying cannot help
                 return result
@@ -497,7 +523,7 @@ class ToolCapabilityCache:
             )
         return any_success
 
-    async def _probe_generic_once_async(self, llm_config: LLMConfig, attempt: int = 0) -> bool:
+    async def _probe_generic_once_async(self, llm_config: LLMConfig, attempt: int = 0, headers: dict | None = None) -> bool:
         """Single async attempt at the generic probe."""
         endpoint = llm_config.model_endpoint or ""
         url = f"{endpoint.rstrip('/')}/chat/completions"
@@ -520,8 +546,9 @@ class ToolCapabilityCache:
         if llm_config.enable_reasoner:
             payload["max_tokens"] = 500
 
-        headers = {"Content-Type": "application/json"}
-        headers.update(self._probe_auth_header(llm_config))
+        merged_headers = {"Content-Type": "application/json"}
+        merged_headers.update(headers if headers is not None else self._probe_auth_header(llm_config))
+        headers = merged_headers
 
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:

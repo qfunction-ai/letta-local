@@ -189,3 +189,110 @@ def test_reset_clears_the_window(fresh_cache, monkeypatch):
     mod.ToolCapabilityCache.reset()
     singleton = mod.ToolCapabilityCache.instance()
     assert singleton._auth_unavailable_until == {}
+
+
+# --- M4: the window is per CREDENTIAL, not per endpoint+model ---
+
+
+def test_keyless_401_does_not_suppress_the_keyed_probe(fresh_cache, monkeypatch):
+    """(a) A keyless 401 at t=0, then a KEYED probe at t=10 for the same
+    endpoint and model: the keyed one makes a request (the keyless
+    refusal must not suppress it)."""
+    now = {"t": 0.0}
+    _clock(monkeypatch, now)
+    counter = {"requests": 0}
+    seen_auth = []
+
+    def post(url, json=None, headers=None, timeout=None):
+        counter["requests"] += 1
+        seen_auth.append(dict(headers or {}).get("Authorization"))
+        return _FakeResponse(401, text="unauthorized")
+
+    monkeypatch.setattr(tcp.requests, "post", post)
+    warnings = []
+    monkeypatch.setattr(tcp.logger, "warning", lambda msg, *a, **k: warnings.append(msg))
+
+    # the endpoint is openai-typed => keyless; simulate a vllm-typed
+    # config whose key resolves (the keyed probe) by patching the
+    # resolver used by _probe_auth_header
+    cfg = LLMConfig(
+        model="m",
+        model_endpoint_type="vllm",
+        model_endpoint="http://gw:8000/v1",
+        context_window=8192,
+        handle="vllm/m",
+    )
+    assert fresh_cache.probe(cfg) is False  # keyless? resolve_api_key('vllm', ...) may raise
+    assert now["t"] < 300
+
+    # now the SAME endpoint+model gets a key: patch the resolver
+    monkeypatch.setattr(tcp, "resolve_api_key", lambda *a, **k: "sk-operator-key")
+    fresh_cache.probe(cfg)
+    # the keyed probe made a request (not suppressed by the keyless window)
+    assert counter["requests"] == 2
+    assert seen_auth[-1] == "Bearer sk-operator-key"
+
+
+def test_same_key_twice_makes_one_request(fresh_cache, monkeypatch):
+    """(b) The same key twice within the window: one request (the keyed
+    window still deduplicates)."""
+    now = {"t": 0.0}
+    _clock(monkeypatch, now)
+    counter = {"requests": 0}
+
+    def post(url, json=None, headers=None, timeout=None):
+        counter["requests"] += 1
+        return _FakeResponse(401, text="unauthorized")
+
+    monkeypatch.setattr(tcp.requests, "post", post)
+    monkeypatch.setattr(tcp, "resolve_api_key", lambda *a, **k: "sk-operator-key")
+    warnings = []
+    monkeypatch.setattr(tcp.logger, "warning", lambda msg, *a, **k: warnings.append(msg))
+
+    cfg = LLMConfig(
+        model="m",
+        model_endpoint_type="vllm",
+        model_endpoint="http://gw:8000/v1",
+        context_window=8192,
+        handle="vllm/m",
+    )
+    assert fresh_cache.probe(cfg) is False
+    now["t"] = 10.0
+    assert fresh_cache.probe(cfg) is False
+    assert counter["requests"] == 1
+    assert len(warnings) == 1
+
+
+def test_fingerprint_never_logs_the_raw_key(fresh_cache, monkeypatch, caplog):
+    """(c) The fingerprint (sha256[:16]) is what the window dict holds;
+    the raw key never appears in any log record."""
+    import logging
+
+    now = {"t": 0.0}
+    _clock(monkeypatch, now)
+    counter = {"requests": 0}
+
+    def post(url, json=None, headers=None, timeout=None):
+        counter["requests"] += 1
+        return _FakeResponse(401, text="unauthorized")
+
+    monkeypatch.setattr(tcp.requests, "post", post)
+    monkeypatch.setattr(tcp, "resolve_api_key", lambda *a, **k: "sk-super-secret-value")
+    warnings = []
+    monkeypatch.setattr(tcp.logger, "warning", lambda msg, *a, **k: warnings.append(msg))
+
+    cfg = LLMConfig(
+        model="m",
+        model_endpoint_type="vllm",
+        model_endpoint="http://gw:8000/v1",
+        context_window=8192,
+        handle="vllm/m",
+    )
+    with caplog.at_level(logging.DEBUG):
+        fresh_cache.probe(cfg)
+    joined = "\n".join(rec.getMessage() for rec in caplog.records) + "\n".join(warnings)
+    assert "sk-super-secret-value" not in joined
+    # the window dict holds only cache-key|fingerprint, never the key
+    for window_key in fresh_cache._auth_unavailable_until:
+        assert "sk-super-secret-value" not in window_key
+        assert "|" in window_key
