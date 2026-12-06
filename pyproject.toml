@@ -76,6 +76,10 @@ dependencies = [
     "ty>=0.0.17",
     "trafilatura",
     "readability-lxml",
+    # M6 (v0.16.43): GHSA-vfhw-gfwp-vxfj is fixed in 0.4.7; the package is
+    # pulled by justext's lxml[html-clean], so the floor lives here.
+    # 0.4.7 needs lxml>=6.1.1 — that bump is deliberate and part of this fix.
+    "lxml-html-clean>=0.4.7",
     "google-genai>=1.52.0",
     "datadog>=0.49.1",
     "psutil>=5.9.0",
