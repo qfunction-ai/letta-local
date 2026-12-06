@@ -314,13 +314,13 @@ def test_m1_host_kept_through_url_for_span(url, must_contain):
     assert must_contain in got, f"{must_contain!r} lost from {url!r}: {got!r}"
 
 
-def test_m1_empty_host_is_kept():
-    """The empty-host guard: '…@/x' keeps its text (dropping 'u:p@'
-    would leave an unparseable authority and STILL name no host).
-    Removing the `if after:` guard in _url_for_span makes this fail."""
+def test_m1_empty_host_drops_the_userinfo():
+    """An empty host does not keep the userinfo: dropping 'u:p@' from
+    'https://u:p@/x' leaves 'https:///x' — no host is named either way,
+    so the credentials go. Removing the cut fails this test."""
     exporter = QueryScrubbingSpanExporter.__new__(QueryScrubbingSpanExporter)
-    assert exporter._scrub_message("https://u:p@/x") == "https://u:p@/x"
-    assert exporter._scrub_message("//user:pw@/x") == "//user:pw@/x"
+    assert exporter._scrub_message("https://u:p@/x") == "https:///x"
+    assert exporter._scrub_message("//user:pw@/x") == "///x"
 
 
 def test_m1_prose_wall_300k_under_half_second():

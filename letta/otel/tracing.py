@@ -162,16 +162,18 @@ def _cut_userinfo(value: str) -> str:
                 in_path_query = q != -1 and zone_path_slash != -1
                 direct_after_slash = i > 0 and value[i - 1] == "/"
                 if not in_path_query and not direct_after_slash:
-                    k = value.find("/", i + 1)
-                    host = value[i + 1 :] if k == -1 else value[i + 1 : k]
-                    if host:
-                        cuts.append((authority_start, i))
-                        authority_start = -1
-                        zone_path_slash = -1
-                        colon_positions = []
-                        colon_ptr = 0
-                        classified = []
-                        first_cred_colon = None
+                    # an empty host does not keep the userinfo: '…@/x'
+                    # names no host either way, so the credentials still
+                    # go (the ://@ → :// and //@ → /// collapse below
+                    # leaves 'https:///x' / '///x'). Removing this cut
+                    # fails test_m1_empty_host_drops_the_userinfo.
+                    cuts.append((authority_start, i))
+                    authority_start = -1
+                    zone_path_slash = -1
+                    colon_positions = []
+                    colon_ptr = 0
+                    classified = []
+                    first_cred_colon = None
         i += 1
     if not cuts:
         return value
@@ -181,7 +183,10 @@ def _cut_userinfo(value: str) -> str:
         out.append(value[prev:start])
         prev = at + 1
     out.append(value[prev:])
-    return "".join(out).replace("://@", "://").replace("//@", "//")
+    # the cuts leave a doubled '@' where the userinfo met the host; the
+    # '://@' → '://' and '//@' → '///' collapses drop the leftover '@'
+    # ('//@' keeps the empty-host slash: '///x', not '//x')
+    return "".join(out).replace("://@", "://").replace("//@", "///")
 
 
 def _url_for_span(url: str) -> str:
@@ -216,15 +221,12 @@ def _url_for_span(url: str) -> str:
     authority = base[:authority_end]
     path = base[authority_end:]
     if "@" in authority[auth_start:]:
+        # an empty host does not keep the userinfo: 'https://u:p@/x' has
+        # no host between the '@' and the path, so no host is named
+        # either way — the credentials still go ('https:///x'). Removing
+        # this cut fails test_m1_empty_host_drops_the_userinfo.
         after = authority[auth_start:].rsplit("@", 1)[-1]
-        # the empty-host guard: 'https://u:p@/x' has no host between the
-        # '@' and the path — dropping 'u:p@' would leave 'https:///x'
-        # (an unparseable authority) and STILL not name a host, so the
-        # text is kept whole. Removing this guard fails
-        # test_m1_empty_host_is_kept (the input passes through
-        # unchanged) — deliberate tripwire.
-        if after:
-            authority = authority[:auth_start] + after
+        authority = authority[:auth_start] + after
     return authority + path
 
 
