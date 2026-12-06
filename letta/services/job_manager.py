@@ -1,7 +1,6 @@
 from functools import partial
 from typing import List, Literal, Optional, Union
 
-from httpx import AsyncClient, post
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -11,7 +10,7 @@ from letta.orm.errors import NoResultFound
 from letta.orm.job import Job as JobModel
 from letta.orm.sqlalchemy_base import AccessType
 from letta.orm.step import Step as StepModel
-from letta.otel.tracing import log_event, trace_method
+from letta.otel.tracing import trace_method
 from letta.schemas.enums import JobStatus, JobType, MessageRole, PrimitiveType
 from letta.schemas.job import BatchJob as PydanticBatchJob, Job as PydanticJob, JobUpdate, LettaRequestConfig
 from letta.schemas.letta_message import LettaMessage
@@ -21,6 +20,7 @@ from letta.schemas.run import Run as PydanticRun
 from letta.schemas.step import Step as PydanticStep
 from letta.schemas.user import User as PydanticUser
 from letta.server.db import db_registry
+from letta.services.callback_dispatch import dispatch_callback
 from letta.services.helpers.agent_manager_helper import validate_agent_exists_async
 from letta.utils import enforce_types
 from letta.validators import raise_on_invalid_id
@@ -482,34 +482,6 @@ class JobManager:
             logger.warning(f"Failed to record response duration for job {job_id}: {e}")
 
     @trace_method
-    def _dispatch_callback_sync(self, callback_info: dict) -> dict:
-        """
-        POST a standard JSON payload to callback_url and return callback status.
-        """
-        payload = {
-            "job_id": callback_info["job_id"],
-            "status": callback_info["status"],
-            "completed_at": callback_info["completed_at"].isoformat() if callback_info["completed_at"] else None,
-            "metadata": callback_info["metadata"],
-        }
-
-        callback_sent_at = get_utc_time().replace(tzinfo=None)
-        result = {"callback_sent_at": callback_sent_at}
-
-        try:
-            log_event("POST callback dispatched", payload)
-            resp = post(callback_info["callback_url"], json=payload, timeout=5.0)
-            log_event("POST callback finished")
-            result["callback_status_code"] = resp.status_code
-        except Exception as e:
-            error_message = f"Failed to dispatch callback for job {callback_info['job_id']} to {callback_info['callback_url']}: {e!s}"
-            logger.error(error_message)
-            result["callback_error"] = error_message
-            # Continue silently - callback failures should not affect job completion
-        finally:
-            return result
-
-    @trace_method
     async def _dispatch_callback_async(self, callback_info: dict) -> dict:
         """
         POST a standard JSON payload to callback_url and return callback status asynchronously.
@@ -521,22 +493,9 @@ class JobManager:
             "metadata": callback_info["metadata"],
         }
 
-        callback_sent_at = get_utc_time().replace(tzinfo=None)
-        result = {"callback_sent_at": callback_sent_at}
-
-        try:
-            async with AsyncClient() as client:
-                log_event("POST callback dispatched", payload)
-                resp = await client.post(callback_info["callback_url"], json=payload, timeout=5.0)
-                log_event("POST callback finished")
-                result["callback_status_code"] = resp.status_code
-        except Exception as e:
-            error_message = f"Failed to dispatch callback for job {callback_info['job_id']} to {callback_info['callback_url']}: {e!s}"
-            logger.error(error_message)
-            result["callback_error"] = error_message
-            # Continue silently - callback failures should not affect job completion
-        finally:
-            return result
+        # the ONE callback path: through the shared egress guard, with a
+        # no-oracle result (see callback_dispatch.dispatch_callback)
+        return await dispatch_callback(callback_info["callback_url"], payload, owner=f"job {callback_info['job_id']}")
 
     @enforce_types
     @raise_on_invalid_id(param_name="job_id", expected_prefix=PrimitiveType.JOB)
