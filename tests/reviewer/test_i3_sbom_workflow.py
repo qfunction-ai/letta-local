@@ -1,12 +1,24 @@
-"""v0.16.43 item 3 (v2): the merge job's SBOM/provenance verify step is fail-closed and testable.
+"""v0.16.43 item 3 (v3): the merge job's SBOM/provenance verify step is
+fail-closed, keyed by the platform the BUILD job recorded, and testable.
 
-The step's run script is extracted from the workflow and executed with a stub `docker` first on
-PATH. A stub that prints `null` (or nothing) for `.SBOM`/`.Provenance` on either platform must
-make the script exit non-zero, naming the platform and attestation. A stub printing non-empty
-JSON objects for both must let it exit 0. Every inspect call must use the published tag passed
-through `env:` (never `${{ }}` interpolated into `run:`) and select the platform.
+The build job writes the platform INTO the digest file (each digest is
+a single-platform image; its inspect shape is {".SPDX":…}-style, NOT
+keyed by platform — so the platform must come from the recorded file,
+with the keyed shape accepted as well). The verify step inspects BY
+DIGEST with no 2>/dev/null || true, accepts .SPDX or .[$platform].SPDX
+(and .SLSA/.[$platform].SLSA), keeps DUPLICATE/MISSING-platform checks
+on the recorded platform, and re-checks the tagged list per platform
+after create.
+
+The steps are extracted with yaml.safe_load and executed with a stub
+`docker` first on PATH. The stub matches the format string ANYWHERE in
+its arguments (the real docker receives it as one argv entry, possibly
+with the surrounding quotes stripped by the shell), returns the
+single-platform shape per digest file, the keyed shape for the tagged
+list, and exits 1 for any other format string. No real network.
 """
 
+import json
 import os
 import pathlib
 import subprocess
@@ -15,27 +27,220 @@ import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WF_PATH = ROOT / ".github/workflows/container-publish.yml"
+SCAN_PATH = ROOT / ".github/workflows/dependency-scan.yml"
+
+AMD64 = "linux/amd64"
+ARM64 = "linux/arm64"
+D1 = "1" * 64
+D2 = "2" * 64
+
+SINGLE_SBOM = json.dumps({"SPDX": {"spdxVersion": "SPDX-2.3", "documents": ["d"]}})
+SINGLE_PROV = json.dumps({"SLSA": {"buildType": "x", "materials": ["d"]}})
+KEYED_SBOM = json.dumps({AMD64: {"SPDX": {"k": "t"}}, ARM64: {"SPDX": {"k": "t"}}})
+KEYED_PROV = json.dumps({AMD64: {"SLSA": {"k": "t"}}, ARM64: {"SLSA": {"k": "t"}}})
+
+
+def _step(wf, name):
+    steps = wf["jobs"]["merge"]["steps"]
+    names = [s.get("name", "") for s in steps]
+    return steps[names.index(name)]
 
 
 def _verify_step():
     wf = yaml.safe_load(WF_PATH.read_text())
-    steps = wf["jobs"]["merge"]["steps"]
+    step = _step(wf, "Verify SBOM and provenance for both platforms")
+    assert step.get("working-directory") == "/tmp/digests"
+    assert "REG" in step.get("env", {})
+    return step
+
+
+def _tagged_step():
+    wf = yaml.safe_load(WF_PATH.read_text())
+    return _step(wf, "Verify the tagged manifest list")
+
+
+def _stub_script(sbom=SINGLE_SBOM, prov=SINGLE_PROV, tag_sbom=KEYED_SBOM, tag_prov=KEYED_PROV, digest_ref=None, digest_exit=1):
+    """A stub `docker` answering imagetools inspect --format the way a
+    single-platform buildx index does: the BARE attestation for the
+    .SBOM/.Provenance formats (not keyed by platform), the keyed shape
+    for the tagged-list index formats, exit 1 for any other format
+    string, and (optionally) exit `digest_exit` for `digest_ref`."""
+    lines = [
+        "#!/bin/bash",
+        "# the stub docker: dispatch on the LAST argument when it is a",
+        "# format template (the real docker takes --format <template> as",
+        "# the final argv pair); the template may be an index lookup for",
+        "# the tagged list or a plain .SBOM/.Provenance for a digest",
+        'prev=""',
+        'fmt=""',
+        'for a in "$@"; do',
+        '  if [ "$prev" = "--format" ]; then fmt="$a"; fi',
+        '  prev="$a"',
+        "done",
+        'if [ -n "$fmt" ]; then',
+        '  case "$fmt" in',
+        f'    *"index .SBOM"*) echo {json.dumps(tag_sbom)}; exit 0 ;;',
+        f'    *"index .Provenance"*) echo {json.dumps(tag_prov)}; exit 0 ;;',
+        f'    *".SBOM"*) echo {json.dumps(sbom)}; exit 0 ;;',
+        f'    *".Provenance"*) echo {json.dumps(prov)}; exit 0 ;;',
+        '    *) echo "stub: unknown format string: $fmt" >&2; exit 1 ;;',
+        '  esac',
+        "fi",
+        # a bare `docker buildx imagetools inspect <ref>` (no --format)
+        'echo "Name: stub"',
+        'exit 0',
+    ]
+    if digest_ref is not None:
+        lines.insert(2, f'for a in "$@"; do case "$a" in *"{digest_ref}"*) echo "inspect boom" >&2; exit {digest_exit} ;; esac; done')
+    return "\n".join(lines) + "\n"
+
+
+def _write_stub(tmp_path, **kw):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    (bin_dir / "docker").write_text(_stub_script(**kw))
+    (bin_dir / "docker").chmod(0o755)
+    return bin_dir
+
+
+def _write_digests(tmp_path, digests):
+    d = tmp_path / "digests"
+    d.mkdir(exist_ok=True)
+    for name, content in digests.items():
+        (d / name).write_text(content)
+    return d
+
+
+def _run(step, tmp_path, digests, bin_dir=None):
+    bin_dir = bin_dir or _write_stub(tmp_path)
+    path = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+    full_env = {**os.environ, "PATH": path, "REG": "ghcr.io/qfunction-ai/letta-local", "VERSION": "0.16.43"}
+    d = _write_digests(tmp_path, digests)
+    return subprocess.run(["bash", "-c", step["run"]], capture_output=True, text=True, env=full_env, cwd=str(d))
+
+
+def _happy():
+    return {D1: AMD64, D2: ARM64}
+
+
+# --- the happy path: exits 0 with two VERIFIED lines ---
+
+
+def test_happy_path_exits_zero_with_two_verified_lines(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMP", str(tmp_path))
+    r = _run(_verify_step(), tmp_path, _happy())
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.count("VERIFIED:") == 2, r.stdout
+    assert f"VERIFIED: {AMD64} SBOM+provenance" in r.stdout
+    assert f"VERIFIED: {ARM64} SBOM+provenance" in r.stdout
+
+
+# --- each failure shape exits 1 ---
+
+
+def test_missing_spdx_fails(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMP", str(tmp_path))
+    bin_dir = _write_stub(tmp_path, sbom=json.dumps({"SLSA": {}}))
+    r = _run(_verify_step(), tmp_path, _happy(), bin_dir)
+    assert r.returncode == 1
+    assert "MISSING: SBOM" in r.stderr
+
+
+def test_missing_slsa_fails(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMP", str(tmp_path))
+    bin_dir = _write_stub(tmp_path, prov=json.dumps({"SPDX": {}}))
+    r = _run(_verify_step(), tmp_path, _happy(), bin_dir)
+    assert r.returncode == 1
+    assert "MISSING: Provenance" in r.stderr
+
+
+def test_inspect_error_fails(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMP", str(tmp_path))
+    bin_dir = _write_stub(tmp_path, digest_ref=D2, digest_exit=1)
+    r = _run(_verify_step(), tmp_path, _happy(), bin_dir)
+    assert r.returncode != 0
+    assert "inspect boom" in r.stderr
+
+
+def test_unknown_platform_fails(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMP", str(tmp_path))
+    r = _run(_verify_step(), tmp_path, {D1: AMD64, D2: "linux/riscv64"})
+    assert r.returncode == 1
+    assert "BAD PLATFORM" in r.stderr
+
+
+def test_duplicate_platform_fails(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMP", str(tmp_path))
+    r = _run(_verify_step(), tmp_path, {D1: AMD64, D2: AMD64})
+    assert r.returncode == 1
+    assert "DUPLICATE" in r.stderr
+
+
+def test_missing_platform_fails(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMP", str(tmp_path))
+    r = _run(_verify_step(), tmp_path, {D1: AMD64})
+    assert r.returncode == 1
+    assert f"MISSING: attested platform {ARM64}" in r.stderr
+
+
+# --- the keyed shape is accepted too (a buildx version that keys the
+#     single-platform index by platform must not fail the publish) ---
+
+
+def test_keyed_shape_also_passes(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMP", str(tmp_path))
+    bin_dir = _write_stub(tmp_path, sbom=KEYED_SBOM, prov=KEYED_PROV)
+    r = _run(_verify_step(), tmp_path, _happy(), bin_dir)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.count("VERIFIED:") == 2
+
+
+# --- the tagged-list step ---
+
+
+def test_tagged_list_step_verifies_both_platforms(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMP", str(tmp_path))
+    r = _run(_tagged_step(), tmp_path, {})
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.count("VERIFIED:") == 2, r.stdout
+
+
+def test_tagged_list_arm64_without_slsa_fails(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMP", str(tmp_path))
+    bin_dir = _write_stub(tmp_path, tag_prov=json.dumps({AMD64: {"SLSA": {"k": "t"}}, ARM64: {}}))
+    r = _run(_tagged_step(), tmp_path, {}, bin_dir)
+    assert r.returncode == 1
+    assert f"MISSING: Provenance on ghcr.io/qfunction-ai/letta-local:0.16.43 for {ARM64}" in r.stderr
+
+
+def test_tagged_list_stub_exits_1_for_unknown_format():
+    """The stub contract: any OTHER format string exits 1."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as td:
+        bin_dir = pathlib.Path(td) / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "docker").write_text(_stub_script())
+        (bin_dir / "docker").chmod(0o755)
+        r = subprocess.run(
+            ["docker", "buildx", "imagetools", "inspect", "x", "--format", "{{ json .Something }}"],
+            capture_output=True, text=True,
+            env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"},
+        )
+        assert r.returncode == 1
+        assert "unknown format string" in r.stderr
+
+
+# --- structure ---
+
+
+def test_build_job_records_the_platform_in_the_digest_file():
+    wf = yaml.safe_load(WF_PATH.read_text())
+    steps = wf["jobs"]["build"]["steps"]
     names = [s.get("name", "") for s in steps]
-    idx = names.index("Verify SBOM and provenance for both platforms")
-    return steps[idx]
-
-
-def _run_verify(env, stub_script):
-    stub = pathlib.Path(env["TMP"]) / "bin"
-    stub.mkdir(parents=True, exist_ok=True)
-    (stub / "docker").write_text(stub_script)
-    (stub / "docker").chmod(0o755)
-    path = f"{stub}{os.pathsep}{os.environ.get('PATH', '')}"
-    run = _verify_step()["run"]
-    full_env = {**os.environ, **env, "PATH": path, "REG": "ghcr.io/qfunction-ai/letta-local", "VERSION": "0.16.43"}
-    # the step's working-directory: /tmp/digests
-    cwd = pathlib.Path(env["TMP"]) / "digests"
-    return subprocess.run(["bash", "-c", run], capture_output=True, text=True, env=full_env, cwd=str(cwd))
+    export = steps[names.index("Export digest")]
+    assert 'echo "${{ matrix.platform }}" > "/tmp/digests/${digest#sha256:}"' in export["run"]
+    assert "touch" not in export["run"]
 
 
 def test_verify_step_runs_BEFORE_the_manifest_push():
@@ -43,67 +248,20 @@ def test_verify_step_runs_BEFORE_the_manifest_push():
     steps = wf["jobs"]["merge"]["steps"]
     names = [s.get("name", "") for s in steps]
     assert names.index("Verify SBOM and provenance for both platforms") < names.index("Create manifest list and push")
-    step = _verify_step()
-    assert step.get("working-directory") == "/tmp/digests"
-    assert "REG" in step.get("env", {})
-    assert "${{ steps.meta.outputs.tags }}" not in step["run"]
-    # the verify step must not reference a tagged ref at all (digests only)
-    assert ":${VERSION}" not in step["run"]
-    assert ":0.16.43" not in step["run"]
+    run = _verify_step()["run"]
+    assert "${{ steps.meta.outputs.tags }}" not in run
+    assert ":${VERSION}" not in run
+    assert "2>/dev/null" not in run
+    assert "|| true" not in run
 
 
-def _digests(tmp_path):
-    d = tmp_path / "digests"
-    d.mkdir(exist_ok=True)
-    (d / "1111111111111111111111111111111111111111111111111111111111111111").touch()
-    (d / "2222222222222222222222222222222222222222222222222222222222222222").touch()
-    return d
-
-
-def test_missing_attestation_fails_closed_and_names_it(tmp_path, monkeypatch):
-    monkeypatch.setenv("TMP", str(tmp_path))
-    _digests(tmp_path)
-    stub = 'case "$*" in *".SBOM"*) echo null ;; *".Provenance"*) echo null ;; *) exit 0 ;; esac'
-    r = _run_verify({"TMP": str(tmp_path)}, stub)
-    assert r.returncode != 0
-    # the verify exits at the FIRST missing attestation (fail-closed)
-    assert "MISSING: SBOM" in r.stderr
-
-
-def test_present_attestations_pass(tmp_path, monkeypatch):
-    monkeypatch.setenv("TMP", str(tmp_path))
-    _digests(tmp_path)
-    # each digest's index reports ITS OWN platform (one key, as the docs
-    # describe for a single-platform index); the stub keys off the file
-    # so the two digests attest different platforms
-    stub = (
-        'case "$*" in '
-        '*sha256:1111*) echo \'{"linux/amd64":{"k":"v"}}\' ;; '
-        '*sha256:2222*) echo \'{"linux/arm64":{"k":"v"}}\' ;; '
-        '*) exit 0 ;; esac'
-    )
-    r = _run_verify({"TMP": str(tmp_path)}, stub)
-    assert r.returncode == 0, r.stderr
-
-
-def test_every_inspect_call_uses_a_digest_ref_and_names_the_platform(tmp_path, monkeypatch):
-    monkeypatch.setenv("TMP", str(tmp_path))
-    _digests(tmp_path)
-    stub = ('for a in "$@"; do echo "CALL:$a" >> "$CALLS"; done; '
-            'case "$*" in '
-            '*sha256:1111*) echo "SERVED:linux/amd64" >> "$CALLS"; echo \'{"linux/amd64":{"k":"v"}}\' ;; '
-            '*sha256:2222*) echo "SERVED:linux/arm64" >> "$CALLS"; echo \'{"linux/arm64":{"k":"v"}}\' ;; '
-            '*) exit 0 ;; esac')
-    env = {"TMP": str(tmp_path), "CALLS": str(tmp_path / "calls")}
-    (tmp_path / "calls").write_text("")
-    _run_verify(env, stub)
-    calls = (tmp_path / "calls").read_text()
-    # every inspect goes to a DIGEST reference, never a tag
-    assert "ghcr.io/qfunction-ai/letta-local:0.16.43" not in calls, calls
-    assert "@sha256:1111111111111111111111111111111111111111111111111111111111111111" in calls
-    assert "@sha256:2222222222222222222222222222222222222222222222222222222222222222" in calls
-    # both platforms were attested (the step accepted both)
-    assert "SERVED:linux/amd64" in calls and "SERVED:linux/arm64" in calls
+def test_dependency_scan_runs_on_gate_and_dockerfile_changes():
+    wf = yaml.safe_load(SCAN_PATH.read_text())
+    on = wf.get("on") or wf.get(True)
+    for event in ("push", "pull_request"):
+        paths = on[event]["paths"]
+        assert "scripts/dependency_scan_gate.py" in paths, event
+        assert "Dockerfile" in paths, event
 
 
 def test_sbom_true_and_provenance_mode_max_stay():

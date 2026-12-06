@@ -17,6 +17,8 @@ on:
       - ".github/workflows/dependency-scan.yml"
       - ".github/workflows/pip-audit-hashes.txt"
       - "security/dependency-baseline.txt"
+      - "scripts/dependency_scan_gate.py"
+      - "Dockerfile"
   pull_request:
     paths:
       - "uv.lock"
@@ -24,6 +26,8 @@ on:
       - ".github/workflows/dependency-scan.yml"
       - ".github/workflows/pip-audit-hashes.txt"
       - "security/dependency-baseline.txt"
+      - "scripts/dependency_scan_gate.py"
+      - "Dockerfile"
   schedule:
     - cron: "0 6 * * 1" # Mondays 06:00 UTC
   workflow_dispatch:

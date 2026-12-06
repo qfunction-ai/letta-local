@@ -62,7 +62,7 @@ jobs:
         run: |
           mkdir -p /tmp/digests
           digest="${{ steps.build.outputs.digest }}"
-          touch "/tmp/digests/${digest#sha256:}"
+          echo "${{ matrix.platform }}" > "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4 (C7: pinned 2026-12-01)
@@ -108,11 +108,12 @@ jobs:
         # I: verify BEFORE anything is tagged — the per-platform images were
         # pushed by the build job untagged (by digest), so a bad build can
         # still be removed instead of already being published under its
-        # tags. Each digest file in /tmp/digests is one platform's image
-        # reference; inspect it BY DIGEST. The docs' index .SBOM/.Provenance
-        # are keyed by platform string, and a single-platform image's index
-        # carries exactly the platform it was built for — we look up the
-        # same platform key the build set, never assuming linux/amd64.
+        # tags. Each digest file in /tmp/digests names the platform the
+        # build job recorded; the single-platform image's .SBOM/.Provenance
+        # may be either the bare attestation ({".SPDX":…}) or keyed by
+        # platform ({."linux/amd64":{…}}) — accept both via jq, and insist
+        # the SPDX/SLSA payloads are non-empty objects. No 2>/dev/null ||
+        # true anywhere: an inspect failure is a failure.
         working-directory: /tmp/digests
         env:
           REG: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
@@ -120,32 +121,37 @@ jobs:
           set -euo pipefail
           seen=""
           for f in *; do
-            ref="${REG}@sha256:${f}"
-            sbom=$(docker buildx imagetools inspect "$ref" --format "{{ json .SBOM }}" 2>/dev/null || true)
-            prov=$(docker buildx imagetools inspect "$ref" --format "{{ json .Provenance }}" 2>/dev/null || true)
-            # a single-platform index: exactly one platform key
-            sbom_platform=$(docker buildx imagetools inspect "$ref" --format "{{ range \$k, \$v := .SBOM }}{{ \$k }}{{ end }}" 2>/dev/null || true)
-            prov_platform=$(docker buildx imagetools inspect "$ref" --format "{{ range \$k, \$v := .Provenance }}{{ \$k }}{{ end }}" 2>/dev/null || true)
-            if [ -z "$sbom" ] || [ "$sbom" = "null" ] || [ "$sbom" = "{}" ] || [ -z "$sbom_platform" ]; then
-              echo "MISSING: SBOM for ${REG}@sha256:${f}" >&2
-              exit 1
-            fi
-            if [ -z "$prov" ] || [ "$prov" = "null" ] || [ "$prov" = "{}" ] || [ -z "$prov_platform" ]; then
-              echo "MISSING: Provenance for ${REG}@sha256:${f}" >&2
-              exit 1
-            fi
-            case "$seen" in
-              *"$sbom_platform"*)
-                echo "DUPLICATE: two digests claim platform $sbom_platform" >&2
+            platform=$(cat "$f")
+            case "$platform" in
+              linux/amd64|linux/arm64) ;;
+              *)
+                echo "BAD PLATFORM: digest file ${f} records '${platform}'" >&2
                 exit 1
                 ;;
             esac
-            seen="$seen $sbom_platform"
-            echo "VERIFIED: $sbom_platform SBOM+provenance at ${REG}@sha256:${f}"
+            ref="${REG}@sha256:${f}"
+            sbom=$(docker buildx imagetools inspect "$ref" --format "{{ json .SBOM }}")
+            prov=$(docker buildx imagetools inspect "$ref" --format "{{ json .Provenance }}")
+            if [ "$(printf '%s' "$sbom" | jq -r 'if (type == "object") and ((has($platform) and ((.[$platform].SPDX | type) == "object" and ((.[$platform].SPDX | length) > 0))) or (has("SPDX") and ((.SPDX | type) == "object" and ((.SPDX | length) > 0)))) then "ok" else "bad" end' --arg platform "$platform")" != "ok" ]; then
+              echo "MISSING: SBOM for ${REG}@sha256:${f} (${platform})" >&2
+              exit 1
+            fi
+            if [ "$(printf '%s' "$prov" | jq -r 'if (type == "object") and ((has($platform) and ((.[$platform].SLSA | type) == "object" and ((.[$platform].SLSA | length) > 0))) or (has("SLSA") and ((.SLSA | type) == "object" and ((.SLSA | length) > 0)))) then "ok" else "bad" end' --arg platform "$platform")" != "ok" ]; then
+              echo "MISSING: Provenance for ${REG}@sha256:${f} (${platform})" >&2
+              exit 1
+            fi
+            case "$seen" in
+              *" $platform "*)
+                echo "DUPLICATE: two digests claim platform $platform" >&2
+                exit 1
+                ;;
+            esac
+            seen="$seen $platform "
+            echo "VERIFIED: $platform SBOM+provenance at ${REG}@sha256:${f}"
           done
           for platform in linux/amd64 linux/arm64; do
             case "$seen" in
-              *"$platform"*) ;;
+              *" $platform "*) ;;
               *)
                 echo "MISSING: attested platform $platform (build produced:$seen)" >&2
                 exit 1
@@ -163,8 +169,24 @@ jobs:
             $(printf '${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@sha256:%s ' *)
 
       - name: Verify the tagged manifest list
+        # after create: re-check the ATTESTATIONS on the tagged index for
+        # BOTH platforms (the merged index is keyed by platform)
         env:
           REG: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
+          set -euo pipefail
           docker buildx imagetools inspect "${REG}:${VERSION}"
+          for platform in linux/amd64 linux/arm64; do
+            sbom=$(docker buildx imagetools inspect "${REG}:${VERSION}" --format "{{ json (index .SBOM \"$platform\") }}")
+            prov=$(docker buildx imagetools inspect "${REG}:${VERSION}" --format "{{ json (index .Provenance \"$platform\") }}")
+            if [ "$(printf '%s' "$sbom" | jq --arg platform "$platform" '(.[$platform] // null) | if (type == "object") and (has("SPDX") and ((.SPDX | type) == "object" and ((.SPDX | length) > 0))) then 0 else 1 end')" != "0" ]; then
+              echo "MISSING: SBOM on ${REG}:${VERSION} for ${platform}" >&2
+              exit 1
+            fi
+            if [ "$(printf '%s' "$prov" | jq --arg platform "$platform" '(.[$platform] // null) | if (type == "object") and (has("SLSA") and ((.SLSA | type) == "object" and ((.SLSA | length) > 0))) then 0 else 1 end')" != "0" ]; then
+              echo "MISSING: Provenance on ${REG}:${VERSION} for ${platform}" >&2
+              exit 1
+            fi
+            echo "VERIFIED: ${platform} SBOM+provenance on ${REG}:${VERSION}"
+          done
