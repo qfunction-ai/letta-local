@@ -99,6 +99,11 @@ def test_reduced_isolation_opt_in_runs_with_marker(same_uid_env, monkeypatch):
     import json
 
     monkeypatch.setenv("LETTA_SANDBOX_REDUCED_ISOLATION", "1")
+    # the reduced decision refuses egid 0 / group 0 in the REAL groups;
+    # as root those would trip the refusal — patch both to non-zero
+    # values so the test drives the reduced path
+    monkeypatch.setattr(os, "getegid", lambda: 1000)
+    monkeypatch.setattr(os, "getgroups", lambda: [1000])
     observed = {}
     _stop_after_gate(monkeypatch, observed)
 

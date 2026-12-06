@@ -38,6 +38,11 @@ def _run_full(monkeypatch, tmp_path, euid, sandbox_uid, opt_in, observed=None):
 
     monkeypatch.setattr(_pwd, "getpwnam", _fake)
     monkeypatch.setattr(os, "geteuid", lambda: euid)
+    # the reduced-mode group-0 refusal reads the REAL egid/groups; as
+    # root they would be 0/[0,...] — patch both to non-zero values so
+    # the test drives the reduced path, not the group refusal
+    monkeypatch.setattr(os, "getegid", lambda: 1000)
+    monkeypatch.setattr(os, "getgroups", lambda: [1000])
     if opt_in:
         monkeypatch.setenv("LETTA_SANDBOX_REDUCED_ISOLATION", "1")
     else:
@@ -164,11 +169,19 @@ def _identity(euid, sandbox_uid):
     _pwd.getpwnam = _fake
     e = os.geteuid
     os.geteuid = lambda: euid
+    # the reduced decision reads the REAL egid/groups — patch to non-zero
+    # values so the test drives the reduced path as a non-root member
+    eg = os.getegid
+    os.getegid = lambda: 1000
+    groups = os.getgroups
+    os.getgroups = lambda: [1000]
     try:
         return m.decide_server_identity()
     finally:
         _pwd.getpwnam = real
         os.geteuid = e
+        os.getegid = eg
+        os.getgroups = groups
 
 
 def test_root_decision(monkeypatch):
