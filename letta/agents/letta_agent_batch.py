@@ -67,6 +67,55 @@ class _ResumeContext:
     request_status_updates: List[RequestStatusUpdateInfo]
 
 
+async def _policy_gate_for(params: ToolExecutionParams, target_tool) -> tuple[Optional[str], dict]:
+    """Evaluate the agent's tool-call policy for one batch tool call.
+
+    Same path as the interactive loop: the same fail-closed loader, the
+    same argument canonicalization, the same check (via a small shim, so
+    the audit trail matches). Returns (refusal_reason, canonical_args):
+    refusal_reason is None when the call is allowed, otherwise a
+    human-readable policy message, and the tool must not run.
+    """
+    from letta.security import agent_security as _sec
+    from letta.security.arg_canonicalizer import canonicalize_tool_args
+    from letta.security.audit import AuditLogger
+    from letta.security.policy import PolicyChecker
+
+    class _PolicyAgentShim:
+        """Minimal agent view for the shared security helpers."""
+
+        def __init__(self):
+            self.agent_id = params.agent_id
+            self.actor = params.actor
+            self.policy_checker = PolicyChecker()
+            self.audit_logger = AuditLogger()
+            self.logger = logger
+            self.agent_state = params.agent_state
+            self.tool_arg_validation_enabled = False
+
+    shim = _PolicyAgentShim()
+    try:
+        await _sec.load_tool_call_policy(shim)
+    except Exception:
+        shim.policy_checker.deny_all = True
+
+    tool_schema = target_tool.json_schema if getattr(target_tool, "json_schema", None) else None
+    canonical_args = canonicalize_tool_args(dict(params.tool_args or {}), tool_schema)
+    decision = await _sec.check_policy(shim, params.tool_call_name, canonical_args, None, None)
+    if not decision.allowed:
+        if decision.action == "require_approval":
+            reason = f"Tool '{params.tool_call_name}' requires approval and must run through the agent."
+        else:
+            reason = f"Tool '{params.tool_call_name}' was denied by the security policy."
+        from letta.security.audit_helpers import log_tool_denied
+
+        await log_tool_denied(
+            shim.audit_logger, shim.agent_id, shim.actor, params.tool_call_name, decision.reason, None, None, matched_rule=decision.matched_rule
+        )
+        return reason, canonical_args
+    return None, canonical_args
+
+
 async def execute_tool_wrapper(params: ToolExecutionParams) -> tuple[str, ToolExecutionResult]:
     """
     Executes the tool in an out‑of‑process worker and returns:
@@ -79,6 +128,19 @@ async def execute_tool_wrapper(params: ToolExecutionParams) -> tuple[str, ToolEx
     if not target_tool:
         return params.agent_id, ToolExecutionResult(func_return=f"Tool not found: {params.tool_call_name}", status="error")
 
+    # The batch resume path is an execution path into the agent's tools,
+    # so the agent's tool-call policy applies per call, exactly as in the
+    # interactive loop.
+    try:
+        refusal, canonical_args = await _policy_gate_for(params, target_tool)
+    except Exception as e:
+        return params.agent_id, ToolExecutionResult(
+            func_return=f"Tool '{params.tool_call_name}' was refused by the security policy (load failed): {e}",
+            status="error",
+        )
+    if refusal is not None:
+        return params.agent_id, ToolExecutionResult(func_return=refusal, status="error")
+
     try:
         mgr = ToolExecutionManager(
             agent_state=params.agent_state,
@@ -88,7 +150,7 @@ async def execute_tool_wrapper(params: ToolExecutionParams) -> tuple[str, ToolEx
         )
         tool_execution_result = await mgr.execute_tool_async(
             function_name=params.tool_call_name,
-            function_args=params.tool_args,
+            function_args=canonical_args,
             tool=target_tool,
         )
         return params.agent_id, tool_execution_result
