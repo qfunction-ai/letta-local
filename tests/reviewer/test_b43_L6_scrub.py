@@ -361,3 +361,37 @@ def test_scrub_is_linear_on_hostile_shapes(text):
     exporter._scrub_message(text)
     elapsed = time.monotonic() - start
     assert elapsed < 0.5, f"scrub took {elapsed:.3f}s on a {len(text)}-char hostile shape"
+
+
+# --- M4b: no per-'@' rescans — the walls at 640k characters ---
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://h/" + "x@" * 320000,
+        "https://h/p?" + "a@" * 320000,
+        "https://h:1/" + "@x/" * 213000,
+        "https://h/" + "/@" * 320000,
+    ],
+)
+def test_scrub_is_linear_on_at_run_walls_at_640k(text):
+    """Each '@' that does not cut must be judged in O(1): a query flag
+    set as the scan passes (no find back-walk) and a precomputed
+    next-stop table (no forward find and no slice)."""
+    exporter = QueryScrubbingSpanExporter.__new__(QueryScrubbingSpanExporter)
+    start = time.monotonic()
+    exporter._scrub_message(text)
+    elapsed = time.monotonic() - start
+    assert elapsed < 0.5, f"scrub took {elapsed:.3f}s on a {len(text)}-char @-run wall"
+
+
+def test_m4b_exporter_row_first_at_cut_later_at_still_strips():
+    """End to end through _scrub_message: the first '@' cuts the zone
+    'h:8080/p' (its ':' is credentials under rule 4), the rest of the
+    text keeps scanning; the remaining 'u:pw@host/x' loses its
+    userinfo at the _url_for_span stage inside the message scrub —
+    'pw' must never export."""
+    exporter = QueryScrubbingSpanExporter.__new__(QueryScrubbingSpanExporter)
+    out = exporter._scrub_message("https://h:8080/p@u:pw@host/x")
+    assert "pw" not in out

@@ -69,10 +69,26 @@ def _cut_userinfo(value: str) -> str:
     advance the pointer monotonically: O(n) total, no re-walk.
     """
     n = len(value)
+    # precompute, in ONE right-to-left pass: for each position, the
+    # index of the next '/', whitespace, quote, backtick or angle
+    # bracket after it — or n (the end). The host after a cut position
+    # is non-empty iff next_stop[pos] > pos, with no slice and no
+    # forward find.
+    _STOPS = set(" \t\n\r\"'`<>")
+    next_stop = [n] * (n + 1)
+    nxt = n
+    for j in range(n - 1, -1, -1):
+        next_stop[j] = nxt
+        ch_j = value[j]
+        if ch_j == "/" or ch_j in _STOPS:
+            nxt = j
     authority_start = -1  # nearest authority start at or before i
     zone_path_slash = -1  # the last '/' INSIDE the current zone (after
     # the authority start) — a '?' or '#' after it is a path query, and
     # a zone holding one is a path remnant, not credentials
+    zone_query_after_slash = False  # a '?' or '#' was seen after the
+    # zone's last '/': set as the scan passes, cleared when a new '/'
+    # arrives or the zone resets — read instead of calling find
     colon_positions = []  # ':' positions since authority_start
     colon_ptr = 0  # next ':' in colon_positions not yet classified
     # classification of colons up to colon_ptr: True = credential
@@ -87,6 +103,7 @@ def _cut_userinfo(value: str) -> str:
         if ch == ":" and i + 2 < n and value[i + 1] == "/" and value[i + 2] == "/":
             authority_start = i + 3
             zone_path_slash = -1
+            zone_query_after_slash = False
             colon_positions = []
             colon_ptr = 0
             classified = []
@@ -100,37 +117,41 @@ def _cut_userinfo(value: str) -> str:
             if authority_start != i + 2 and (i == 0 or prev in " \t\n\r\"'`=,([{"):
                 authority_start = i + 2
                 zone_path_slash = -1
+                zone_query_after_slash = False
                 colon_positions = []
                 colon_ptr = 0
                 classified = []
                 first_cred_colon = None
                 i += 2
                 continue
-        if authority_start != -1 and ch == "/" and i > authority_start:
-            zone_path_slash = i
-        elif authority_start != -1 and (ch == " " or ch == "\t" or ch == "\n" or ch == "\r" or ch == '"' or ch == "'" or ch == "`" or ch == "<" or ch == ">"):
-            # the zone ends at a token boundary: reset the authority
-            authority_start = -1
-            zone_path_slash = -1
-            colon_positions = []
-            colon_ptr = 0
-            classified = []
-            first_cred_colon = None
+        if authority_start != -1:
+            if ch == "/" and i > authority_start:
+                zone_path_slash = i
+                zone_query_after_slash = False
+            elif ch == "?" or ch == "#":
+                if zone_path_slash != -1:
+                    zone_query_after_slash = True
+            elif ch == " " or ch == "\t" or ch == "\n" or ch == "\r" or ch == '"' or ch == "'" or ch == "`" or ch == "<" or ch == ">":
+                # the zone ends at a token boundary: reset the authority
+                authority_start = -1
+                zone_path_slash = -1
+                zone_query_after_slash = False
+                colon_positions = []
+                colon_ptr = 0
+                classified = []
+                first_cred_colon = None
         if ch == ":":
             colon_positions.append(i)
         elif ch == "@" and authority_start != -1:
             if first_cred_colon is not None:
                 cred_colon = first_cred_colon
             else:
-                # rule 4 first: if a '?' or '#' sits after the zone's
-                # '/', this zone is a path query remnant — no colon in
-                # it is credentials, and no port-vs-password question
-                # even arises. The classification loop below only runs
-                # for zones rule 4 does not already reject.
-                q = value.find("?", zone_path_slash + 1, i)
-                if q == -1:
-                    q = value.find("#", zone_path_slash + 1, i)
-                in_path_query = q != -1 and zone_path_slash != -1
+                # rule 4 first: if a '?' or '#' was seen after the zone's
+                # last '/', this zone is a path query remnant — no colon
+                # in it is credentials, and no port-vs-password question
+                # even arises. The classification below only runs for
+                # zones rule 4 does not already reject.
+                in_path_query = zone_query_after_slash and zone_path_slash != -1
                 cred_colon = None
                 if not in_path_query:
                     # classify colons from the pointer up to the current
@@ -149,27 +170,30 @@ def _cut_userinfo(value: str) -> str:
                             break
                         break
             if cred_colon is not None:
-                # rule 4: the zone is credentials iff it contains ':' and
-                # has no '?' or '#' after a '/' inside the zone (a path
-                # query remnant like 'h:8080/p?x=a@b' is not credentials;
-                # with NO '/' in the zone, a '?'/'#' is a query on the
-                # authority itself — redis://:SECRET#PW@h still cuts).
+                # rule 4 (via the flag): the zone is credentials iff it
+                # contains ':' and has no '?' or '#' after a '/' inside
+                # the zone (a path query remnant like 'h:8080/p?x=a@b'
+                # is not credentials; with NO '/' in the zone, a '?'/'#'
+                # is a query on the authority itself — the flag stays
+                # False and 'redis://:SECRET#PW@h' still cuts).
                 # rule 3: an '@' DIRECTLY after '/' is a path ('/@me',
                 # '/users/@me') — the character before the '@' is '/'.
-                q = value.find("?", zone_path_slash + 1, i)
-                if q == -1:
-                    q = value.find("#", zone_path_slash + 1, i)
-                in_path_query = q != -1 and zone_path_slash != -1
+                in_path_query = zone_query_after_slash and zone_path_slash != -1
                 direct_after_slash = i > 0 and value[i - 1] == "/"
                 if not in_path_query and not direct_after_slash:
-                    # an empty host does not keep the userinfo: '…@/x'
-                    # names no host either way, so the credentials still
-                    # go (the ://@ → :// and //@ → /// collapse below
+                    # host non-empty: the next stop (a '/' or a token
+                    # boundary) after the '@' must be beyond i+1 — read
+                    # from the precomputed table, no slice, no find.
+                    # An empty host does not keep the userinfo: '…@/x'
+                    # names no host either way, so the credentials
+                    # still go (the ://@ → :// and //@ → /// collapse
                     # leaves 'https:///x' / '///x'). Removing this cut
                     # fails test_m1_empty_host_drops_the_userinfo.
-                    cuts.append((authority_start, i))
+                    if next_stop[i + 1] > i + 1:
+                        cuts.append((authority_start, i))
                     authority_start = -1
                     zone_path_slash = -1
+                    zone_query_after_slash = False
                     colon_positions = []
                     colon_ptr = 0
                     classified = []
