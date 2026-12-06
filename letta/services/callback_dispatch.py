@@ -11,6 +11,10 @@ NO oracle about internal addresses:
   "callback not sent: destination not allowed by the egress policy",
   with no status code — a blocked destination and an unanswered one
   are indistinguishable to the caller;
+- a NAME-RESOLUTION failure (socket.gaierror, or the resolver's other
+  OSErrors — raised directly or wrapped by httpx) reads exactly the
+  same: which internal names exist must not be probeable from outside
+  (a resolvable internal name and a refused one are indistinguishable);
 - any other failure stores only "callback failed: <ExceptionClassName>"
   — no URL, no exception message (a ConnectError's text can carry the
   URL, userinfo and query);
@@ -20,6 +24,8 @@ NO oracle about internal addresses:
 Logs carry the owner id and the display form of the URL
 (_url_for_span: scheme://host[:port]/path — never userinfo or query).
 """
+
+import socket
 
 import httpx
 
@@ -32,6 +38,25 @@ from letta.services.mcp.http_guard import MCPRequestBlocked
 logger = get_logger(__name__)
 
 _NOT_ALLOWED = "callback not sent: destination not allowed by the egress policy"
+
+
+def _is_resolution_failure(exc: BaseException) -> bool:
+    """True when the exception chain (raised directly or wrapped by
+    httpx's ConnectError etc.) bottoms out in a name-resolution
+    failure: socket.gaierror, or the resolver's other OSErrors."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, socket.gaierror):
+            return True
+        if isinstance(exc, OSError) and not isinstance(exc, (ConnectionError, TimeoutError)):
+            # gaierror IS an OSError; the resolver's other failures
+            # (e.g. a refusal from the resolver transport) surface as
+            # bare OSErrors with no errno-driven subclass
+            if type(exc) is OSError:
+                return True
+        exc = exc.__cause__ or exc.__context__
+    return False
 
 
 async def dispatch_callback(url: str, payload: dict, *, owner: str) -> dict:
@@ -63,8 +88,14 @@ async def dispatch_callback(url: str, payload: dict, *, owner: str) -> dict:
         logger.info(f"Callback for {owner} refused by the egress policy")
         result["callback_error"] = _NOT_ALLOWED
     except Exception as e:
-        # no URL, no exception message — only the class name
-        logger.warning(f"Callback for {owner} failed: {type(e).__name__}")
-        result["callback_error"] = f"callback failed: {type(e).__name__}"
+        if _is_resolution_failure(e):
+            # a name that does not resolve reads exactly like a refused
+            # destination: no DNS-existence oracle
+            logger.info(f"Callback for {owner} not sent: destination did not resolve")
+            result["callback_error"] = _NOT_ALLOWED
+        else:
+            # no URL, no exception message — only the class name
+            logger.warning(f"Callback for {owner} failed: {type(e).__name__}")
+            result["callback_error"] = f"callback failed: {type(e).__name__}"
 
     return result
