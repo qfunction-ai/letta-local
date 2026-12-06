@@ -147,6 +147,10 @@ def test_userinfo_shapes_scrubbed(text, must_not_contain):
         ("https://h:8080/p?x=a@b", "https://h:8080/p"),
         ("https://h:8080/p#a@b", "https://h:8080/p"),
         ("https://h/users/@me", "https://h/users/@me"),
+        # L6d controls: the port and the path '@me' survive — digits+'@'
+        # is a password only when the '@' is in the SAME zone as the ':'
+        ("postgresql://h:5432/db?user=@me", "postgresql://h:5432/db"),
+        ("https://h/users/@me?port=8080", "https://h/users/@me"),
     ],
 )
 def test_no_overscrubbing(text, expected):
@@ -210,6 +214,41 @@ def test_url_for_span_postgresql_row():
     """_url_for_span itself handles the password-contains-slash shape."""
     assert "SECRETPW" not in _url_for_span("postgresql://user:pa/SECRETPW@host/db")
     assert _url_for_span("postgresql://user:pa/SECRETPW@host/db") == "postgresql://host/db"
+
+
+# --- L6d: digits before '@' are a password; colons after a port-only '@'
+#     keep being classified (no exhausted latch) ---
+
+
+@pytest.mark.parametrize(
+    "text, must_not_contain",
+    [
+        # a port is digits + '/?#' only: digits + '@' is a password
+        ("postgresql://user:12345@host/db", ["12345"]),
+        # a later '@' in the same zone must still cut, even after a
+        # port-only '@' already passed (the exhausted latch missed both)
+        ("https://h:8080/p@u:pw@host/x", ["pw"]),
+        ("//a:1/@x:secret@h/z", ["secret"]),
+    ],
+)
+def test_l6d_digits_before_at_are_passwords_and_later_at_still_cuts(text, must_not_contain):
+    out = _export(_span(attrs={"error": text}))
+    got = out[0].attributes["error"]
+    for secret in must_not_contain:
+        assert secret not in got, f"{secret!r} leaked from {text!r}: {got!r}"
+
+
+def test_l6d_url_for_span_digits_before_at_are_passwords():
+    assert "12345" not in _url_for_span("postgresql://user:12345@host/db")
+    assert "pw" not in _url_for_span("https://h:8080/p@u:pw@host/x")
+    assert "secret" not in _url_for_span("//a:1/@x:secret@h/z")
+
+
+def test_l6d_scrub_message_digits_before_at_are_passwords():
+    exporter = QueryScrubbingSpanExporter.__new__(QueryScrubbingSpanExporter)
+    assert "12345" not in exporter._scrub_message("postgresql://user:12345@host/db")
+    assert "pw" not in exporter._scrub_message("https://h:8080/p@u:pw@host/x")
+    assert "secret" not in exporter._scrub_message("//a:1/@x:secret@h/z")
 
 
 # --- linear timing: the hostile shapes at ~200k characters ---

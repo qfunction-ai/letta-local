@@ -60,6 +60,12 @@ def _cut_userinfo(value: str) -> str:
     '@' (where the digit run must end at the new boundary) and then
     memoised. Port-only zones ('http://' + ':1/' * n + '@' * n) thus
     advance the pointer monotonically: O(n) total, no re-walk.
+
+    A port is digits followed by '/', '?' or '#' ONLY — digits followed
+    by '@' are a password (a port is never directly followed by '@').
+    After a port-only '@' the zone may still gain credential colons
+    (https://h:8080/p@u:pw@host/x), so the scan keeps classifying from
+    the pointer at every later '@' — no exhausted latch.
     """
     n = len(value)
     authority_start = -1  # nearest authority start at or before i
@@ -68,9 +74,8 @@ def _cut_userinfo(value: str) -> str:
     # classification of colons up to colon_ptr: True = credential
     classified = []
     # remembered result: the first credential ':' found in the current
-    # zone (or "zone has none, exhausted") — reused by later '@'
+    # zone — reused by later '@' until a cut or a new authority resets
     first_cred_colon = None
-    zone_exhausted = False
     cuts = []  # (start, at) ranges to remove, '@' inclusive
     i = 0
     while i < n:
@@ -81,7 +86,6 @@ def _cut_userinfo(value: str) -> str:
             colon_ptr = 0
             classified = []
             first_cred_colon = None
-            zone_exhausted = False
             i += 3
             continue
         if ch == "/" and i + 1 < n and value[i + 1] == "/":
@@ -92,21 +96,20 @@ def _cut_userinfo(value: str) -> str:
                 colon_ptr = 0
                 classified = []
                 first_cred_colon = None
-                zone_exhausted = False
                 i += 2
                 continue
         if ch == ":":
             colon_positions.append(i)
         elif ch == "@" and authority_start != -1:
-            if zone_exhausted:
-                cred_colon = None
-            elif first_cred_colon is not None:
+            if first_cred_colon is not None:
                 cred_colon = first_cred_colon
             else:
                 cred_colon = None
                 # classify colons from the pointer up to the current '@';
                 # each ':' is digit-checked against THIS boundary at most
-                # twice (once per adjacent '@' pair) before memoising
+                # twice (once per adjacent '@' pair) before memoising;
+                # colons appended after an earlier port-only '@' are
+                # classified here (no exhausted latch)
                 while colon_ptr < len(colon_positions):
                     cp = colon_positions[colon_ptr]
                     j = cp + 1
@@ -117,8 +120,8 @@ def _cut_userinfo(value: str) -> str:
                     is_port = False
                     if 1 <= digits <= 5:
                         nxt = value[j] if j < i else ""
-                        if nxt in ("/", "?", "#", ""):
-                            is_port = True  # a port for THIS '@' only
+                        if nxt in ("/", "?", "#"):
+                            is_port = True  # digits + '/?#' = port
                     if is_port:
                         classified.append(False)
                         colon_ptr += 1
@@ -127,8 +130,6 @@ def _cut_userinfo(value: str) -> str:
                     first_cred_colon = cp
                     cred_colon = cp
                     break
-                if cred_colon is None and colon_ptr >= len(colon_positions):
-                    zone_exhausted = True
             if cred_colon is not None:
                 # a credential ':' exists in the zone: cut (an '@' after
                 # a '?' or '#' with a real credential zone still cuts;
@@ -142,7 +143,6 @@ def _cut_userinfo(value: str) -> str:
                     colon_ptr = 0
                     classified = []
                     first_cred_colon = None
-                    zone_exhausted = False
         i += 1
     if not cuts:
         return value
