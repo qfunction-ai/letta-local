@@ -223,6 +223,12 @@ def test_url_for_span_postgresql_row():
         "@" * 200000,
         ":/@" * 70000,
         "https://" * 25000,
+        # L6c: port-heavy walls (each '@' re-walking the ':' list was
+        # quadratic — 72 s at 80k chars before the pointer fix)
+        "http://" + ":1/" * 60000 + "@" * 60000,
+        "//" + ":80/" * 50000 + "@x/" * 50000,
+        "://" + ":99999?" * 40000 + "@" * 40000,
+        "://a" + ":1/" * 60000 + "@",
     ],
 )
 def test_scrub_is_linear_on_hostile_shapes(text):

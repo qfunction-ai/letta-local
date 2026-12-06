@@ -52,10 +52,25 @@ def _cut_userinfo(value: str) -> str:
     An '@' inside a query or fragment (https://h:8080/p?x=a@b,
     https://h/users/@me) does NOT cut: its zone has no credential ':'
     ('h:8080' is a port — its ':' is followed by digits then '/').
+
+    Linearity: each ':' is classified at most twice. The scan keeps a
+    POINTER into the colon list and a REMEMBERED first-credential-colon
+    for the current zone. A ':' whose digits run up to the current '@'
+    is a port for that '@' only — it is re-checked once at the next
+    '@' (where the digit run must end at the new boundary) and then
+    memoised. Port-only zones ('http://' + ':1/' * n + '@' * n) thus
+    advance the pointer monotonically: O(n) total, no re-walk.
     """
     n = len(value)
     authority_start = -1  # nearest authority start at or before i
     colon_positions = []  # ':' positions since authority_start
+    colon_ptr = 0  # next ':' in colon_positions not yet classified
+    # classification of colons up to colon_ptr: True = credential
+    classified = []
+    # remembered result: the first credential ':' found in the current
+    # zone (or "zone has none, exhausted") — reused by later '@'
+    first_cred_colon = None
+    zone_exhausted = False
     cuts = []  # (start, at) ranges to remove, '@' inclusive
     i = 0
     while i < n:
@@ -63,6 +78,10 @@ def _cut_userinfo(value: str) -> str:
         if ch == ":" and i + 2 < n and value[i + 1] == "/" and value[i + 2] == "/":
             authority_start = i + 3
             colon_positions = []
+            colon_ptr = 0
+            classified = []
+            first_cred_colon = None
+            zone_exhausted = False
             i += 3
             continue
         if ch == "/" and i + 1 < n and value[i + 1] == "/":
@@ -70,39 +89,60 @@ def _cut_userinfo(value: str) -> str:
             if authority_start != i + 2 and (i == 0 or prev in " \t(<["):
                 authority_start = i + 2
                 colon_positions = []
+                colon_ptr = 0
+                classified = []
+                first_cred_colon = None
+                zone_exhausted = False
                 i += 2
                 continue
         if ch == ":":
             colon_positions.append(i)
         elif ch == "@" and authority_start != -1:
-            cred_colon = None
-            for cp in colon_positions:
-                # a port's ':' is followed by 1-5 digits then '/', '?',
-                # '#' or the zone end; a credential ':' is anything else
-                j = cp + 1
-                digits = 0
-                while j < i and value[j].isdigit() and digits < 6:
-                    j += 1
-                    digits += 1
-                if 1 <= digits <= 5:
-                    nxt = value[j] if j < i else ""
-                    if nxt in ("/", "?", "#", ""):
-                        continue  # a port, not a password
-                cred_colon = cp
-                break
+            if zone_exhausted:
+                cred_colon = None
+            elif first_cred_colon is not None:
+                cred_colon = first_cred_colon
+            else:
+                cred_colon = None
+                # classify colons from the pointer up to the current '@';
+                # each ':' is digit-checked against THIS boundary at most
+                # twice (once per adjacent '@' pair) before memoising
+                while colon_ptr < len(colon_positions):
+                    cp = colon_positions[colon_ptr]
+                    j = cp + 1
+                    digits = 0
+                    while j < i and value[j].isdigit() and digits < 6:
+                        j += 1
+                        digits += 1
+                    is_port = False
+                    if 1 <= digits <= 5:
+                        nxt = value[j] if j < i else ""
+                        if nxt in ("/", "?", "#", ""):
+                            is_port = True  # a port for THIS '@' only
+                    if is_port:
+                        classified.append(False)
+                        colon_ptr += 1
+                        continue
+                    classified.append(True)
+                    first_cred_colon = cp
+                    cred_colon = cp
+                    break
+                if cred_colon is None and colon_ptr >= len(colon_positions):
+                    zone_exhausted = True
             if cred_colon is not None:
-                # the port-vs-password rule IS the boundary rule: a zone
-                # whose only ':' shapes look like ports (digits then
-                # '/', '?', '#' or zone end) is not credentials — so an
-                # '@' after a '?' or '#' with a real credential zone
-                # still cuts (postgresql://user:ab?SECRET@h/db), while
-                # the h:8080 query remnant (port-only zone) does not.
+                # a credential ':' exists in the zone: cut (an '@' after
+                # a '?' or '#' with a real credential zone still cuts;
+                # the h:8080 query remnant is a port-only zone)
                 k = value.find("/", i + 1)
                 host = value[i + 1 :] if k == -1 else value[i + 1 : k]
                 if host:
                     cuts.append((authority_start, i))
                     authority_start = -1
                     colon_positions = []
+                    colon_ptr = 0
+                    classified = []
+                    first_cred_colon = None
+                    zone_exhausted = False
         i += 1
     if not cuts:
         return value
