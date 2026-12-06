@@ -29,18 +29,29 @@ def _cut_userinfo(value: str) -> str:
     """The userinfo-tail sweep for leaked-credential shapes, linear over
     the WHOLE value.
 
-    One left-to-right pass: for each position of interest we know the
-    nearest authority start to its left ('://' — or '//' at a token
-    boundary) and a running count of ':' since that start. Each '@' is
-    then judged in O(1): its zone (authority start → '@') contains a
-    ':' (credentials) and that ':' is not a port (a port's ':' is
-    followed by 1-5 digits and then '/', '?', '#' or the zone end). The
-    '@' must also be before the first '?' or '#' of its zone — unless
-    the zone STARTS with ':' (an empty user with a password, e.g.
-    redis://:SECRET#PW@h) — and a non-empty host must follow the '@'
-    up to the next '/'. Cut ranges are collected, then the output is
-    built once (a cut removes authority-start → '@' inclusive, and the
-    ://@ → :// and //@ → // collapse drops the leftover '@').
+    One left-to-right pass. The four rules (all O(1) per zone with
+    running flags):
+
+    1. The ZONE ends at whitespace, '"', "'", '`', '<' or '>' — the
+       authority resets there (prose 'see https://example.com/docs at
+       10:30 or email me@corp.com' must not merge the sentence into one
+       zone and rewrite the email's domain).
+    2. An AUTHORITY starts at '://', or at '//' following the start of
+       text, whitespace, a quote, '=', ',', '(', '[' or '{'.
+    3. An '@' directly after '/' is a PATH ('/@me'), never a userinfo.
+    4. A zone is CREDENTIALS iff it contains ':' and has no '?' or '#'
+       after a '/' inside the zone. There is no separate port rule: a
+       port's ':' fails rule 4 by itself ('h:8080/p?x=a@b' — the '?'
+       comes after the zone's '/'; 'user:12345@' has no '?'/'#' after a
+       '/', so it cuts), and digits+'@' is a password because it too
+       fails rule 4.
+
+    Each '@' is judged in O(1): its zone (authority start → '@') holds
+    a non-port ':' (rule 4), the '@' is not directly after the zone's
+    '/' (rule 3), and a non-empty host must follow the '@' up to the
+    next '/'. Cut ranges are collected, then the output is built once
+    (a cut removes authority-start → '@' inclusive, and the ://@ → ://
+    and //@ → // collapse drops the leftover '@').
 
     This catches shapes the old first-slash authority cut missed: a
     password containing '/' (postgresql://u:pa/SECRETPW@h/db), a
@@ -49,10 +60,6 @@ def _cut_userinfo(value: str) -> str:
     exception stacktraces routinely run past 4k and the leaking
     '…for url: …' line sits at the END.
 
-    An '@' inside a query or fragment (https://h:8080/p?x=a@b,
-    https://h/users/@me) does NOT cut: its zone has no credential ':'
-    ('h:8080' is a port — its ':' is followed by digits then '/').
-
     Linearity: each ':' is classified at most twice. The scan keeps a
     POINTER into the colon list and a REMEMBERED first-credential-colon
     for the current zone. A ':' whose digits run up to the current '@'
@@ -60,15 +67,12 @@ def _cut_userinfo(value: str) -> str:
     '@' (where the digit run must end at the new boundary) and then
     memoised. Port-only zones ('http://' + ':1/' * n + '@' * n) thus
     advance the pointer monotonically: O(n) total, no re-walk.
-
-    A port is digits followed by '/', '?' or '#' ONLY — digits followed
-    by '@' are a password (a port is never directly followed by '@').
-    After a port-only '@' the zone may still gain credential colons
-    (https://h:8080/p@u:pw@host/x), so the scan keeps classifying from
-    the pointer at every later '@' — no exhausted latch.
     """
     n = len(value)
     authority_start = -1  # nearest authority start at or before i
+    zone_path_slash = -1  # the last '/' INSIDE the current zone (after
+    # the authority start) — a '?' or '#' after it is a path query, and
+    # a zone holding one is a path remnant, not credentials
     colon_positions = []  # ':' positions since authority_start
     colon_ptr = 0  # next ':' in colon_positions not yet classified
     # classification of colons up to colon_ptr: True = credential
@@ -82,6 +86,7 @@ def _cut_userinfo(value: str) -> str:
         ch = value[i]
         if ch == ":" and i + 2 < n and value[i + 1] == "/" and value[i + 2] == "/":
             authority_start = i + 3
+            zone_path_slash = -1
             colon_positions = []
             colon_ptr = 0
             classified = []
@@ -90,59 +95,83 @@ def _cut_userinfo(value: str) -> str:
             continue
         if ch == "/" and i + 1 < n and value[i + 1] == "/":
             prev = value[i - 1] if i > 0 else " "
-            if authority_start != i + 2 and (i == 0 or prev in " \t(<["):
+            # an authority starts at '//' following the start of text,
+            # whitespace, a quote, '=', ',', '(', '[' or '{'
+            if authority_start != i + 2 and (i == 0 or prev in " \t\n\r\"'`=,([{"):
                 authority_start = i + 2
+                zone_path_slash = -1
                 colon_positions = []
                 colon_ptr = 0
                 classified = []
                 first_cred_colon = None
                 i += 2
                 continue
+        if authority_start != -1 and ch == "/" and i > authority_start:
+            zone_path_slash = i
+        elif authority_start != -1 and (ch == " " or ch == "\t" or ch == "\n" or ch == "\r" or ch == '"' or ch == "'" or ch == "`" or ch == "<" or ch == ">"):
+            # the zone ends at a token boundary: reset the authority
+            authority_start = -1
+            zone_path_slash = -1
+            colon_positions = []
+            colon_ptr = 0
+            classified = []
+            first_cred_colon = None
         if ch == ":":
             colon_positions.append(i)
         elif ch == "@" and authority_start != -1:
             if first_cred_colon is not None:
                 cred_colon = first_cred_colon
             else:
+                # rule 4 first: if a '?' or '#' sits after the zone's
+                # '/', this zone is a path query remnant — no colon in
+                # it is credentials, and no port-vs-password question
+                # even arises. The classification loop below only runs
+                # for zones rule 4 does not already reject.
+                q = value.find("?", zone_path_slash + 1, i)
+                if q == -1:
+                    q = value.find("#", zone_path_slash + 1, i)
+                in_path_query = q != -1 and zone_path_slash != -1
                 cred_colon = None
-                # classify colons from the pointer up to the current '@';
-                # each ':' is digit-checked against THIS boundary at most
-                # twice (once per adjacent '@' pair) before memoising;
-                # colons appended after an earlier port-only '@' are
-                # classified here (no exhausted latch)
-                while colon_ptr < len(colon_positions):
-                    cp = colon_positions[colon_ptr]
-                    j = cp + 1
-                    digits = 0
-                    while j < i and value[j].isdigit() and digits < 6:
-                        j += 1
-                        digits += 1
-                    is_port = False
-                    if 1 <= digits <= 5:
-                        nxt = value[j] if j < i else ""
-                        if nxt in ("/", "?", "#"):
-                            is_port = True  # digits + '/?#' = port
-                    if is_port:
-                        classified.append(False)
-                        colon_ptr += 1
-                        continue
-                    classified.append(True)
-                    first_cred_colon = cp
-                    cred_colon = cp
-                    break
+                if not in_path_query:
+                    # classify colons from the pointer up to the current
+                    # '@'. EVERY non-classified ':' in a zone rule 4
+                    # accepts is a credential ':' — digits before '@'
+                    # are a password (a port's ':' fails rule 4 via the
+                    # zone's '?/#', and a bare digits+'/' colon like
+                    # 'app:2024/…' has its '?' check later in the zone;
+                    # within a rule-4-accepted zone there is no port).
+                    while colon_ptr < len(colon_positions):
+                        cp = colon_positions[colon_ptr]
+                        if cp < i:
+                            classified.append(True)
+                            first_cred_colon = cp
+                            cred_colon = cp
+                            break
+                        break
             if cred_colon is not None:
-                # a credential ':' exists in the zone: cut (an '@' after
-                # a '?' or '#' with a real credential zone still cuts;
-                # the h:8080 query remnant is a port-only zone)
-                k = value.find("/", i + 1)
-                host = value[i + 1 :] if k == -1 else value[i + 1 : k]
-                if host:
-                    cuts.append((authority_start, i))
-                    authority_start = -1
-                    colon_positions = []
-                    colon_ptr = 0
-                    classified = []
-                    first_cred_colon = None
+                # rule 4: the zone is credentials iff it contains ':' and
+                # has no '?' or '#' after a '/' inside the zone (a path
+                # query remnant like 'h:8080/p?x=a@b' is not credentials;
+                # with NO '/' in the zone, a '?'/'#' is a query on the
+                # authority itself — redis://:SECRET#PW@h still cuts).
+                # rule 3: an '@' DIRECTLY after '/' is a path ('/@me',
+                # '/users/@me') — the character before the '@' is '/'.
+                q = value.find("?", zone_path_slash + 1, i)
+                if q == -1:
+                    q = value.find("#", zone_path_slash + 1, i)
+                in_path_query = q != -1 and zone_path_slash != -1
+                direct_after_slash = i > 0 and value[i - 1] == "/"
+                if not in_path_query and not direct_after_slash:
+                    k = value.find("/", i + 1)
+                    host = value[i + 1 :] if k == -1 else value[i + 1 : k]
+                    if host:
+                        cuts.append((authority_start, i))
+                        authority_start = -1
+                        zone_path_slash = -1
+                        colon_positions = []
+                        colon_ptr = 0
+                        classified = []
+                        first_cred_colon = None
         i += 1
     if not cuts:
         return value
@@ -187,7 +216,15 @@ def _url_for_span(url: str) -> str:
     authority = base[:authority_end]
     path = base[authority_end:]
     if "@" in authority[auth_start:]:
-        authority = authority[:auth_start] + authority[auth_start:].rsplit("@", 1)[-1]
+        after = authority[auth_start:].rsplit("@", 1)[-1]
+        # the empty-host guard: 'https://u:p@/x' has no host between the
+        # '@' and the path — dropping 'u:p@' would leave 'https:///x'
+        # (an unparseable authority) and STILL not name a host, so the
+        # text is kept whole. Removing this guard fails
+        # test_m1_empty_host_is_kept (the input passes through
+        # unchanged) — deliberate tripwire.
+        if after:
+            authority = authority[:auth_start] + after
     return authority + path
 
 

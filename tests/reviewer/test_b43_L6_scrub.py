@@ -251,6 +251,91 @@ def test_l6d_scrub_message_digits_before_at_are_passwords():
     assert "secret" not in exporter._scrub_message("//a:1/@x:secret@h/z")
 
 
+# --- M1: the sweep stops at token boundaries; credentials are any ':'
+#     zone not inside a path query (rule 4 replaces the port rule) ---
+
+
+@pytest.mark.parametrize(
+    "text, must_not_contain",
+    [
+        # the reviewer's rebuild repro: prose tokens — the sentence's
+        # email must not be merged into the URL's zone
+        ("postgresql://app:2024/Xy9SECRET@db/letta", ["Xy9SECRET"]),
+        ('"//user:pw@host', ["pw"]),
+        ("x=//user:pw@host", ["pw"]),
+        ("//user:pw@host", ["pw"]),
+        # the existing leak rows, re-pinned under the new rules
+        # (rule 4: digits+'@' is a password; digits+'/' has no ?/# after
+        # the zone's '/', so 'app:2024/…' cuts; ':SECRET#PW' has no zone
+        # '/', so the '#' does not excuse it; 'h:8080/p@u:pw@host' cuts
+        # at the first '@' after 'p' — chars before '@' are not '/')
+        ("postgresql://user:12345@host/db", ["12345"]),
+        ("postgresql://u:pa/SECRETPW@host/db", ["SECRETPW"]),
+        ("postgresql://user:ab?SECRET@h/db", ["SECRET"]),
+        ("redis://:SECRET#PW@h", ["SECRET"]),
+        ("https://h:8080/p@u:pw@host/x", ["pw"]),
+    ],
+)
+def test_m1_token_boundary_and_rule4_rows_cut(text, must_not_contain):
+    out = _export(_span(attrs={"error": text}))
+    got = out[0].attributes["error"]
+    for secret in must_not_contain:
+        assert secret not in got, f"{secret!r} leaked from {text!r}: {got!r}"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # the rebuild repro must stay WHOLE: the email is its own token
+        # (zone reset at whitespace) and 'me@corp.com' has no authority
+        "see https://example.com/docs at 10:30 or email me@corp.com",
+        "https://h/users/@me",
+        "https://h:8080/users/@me",
+    ],
+)
+def test_m1_unchanged_rows(text):
+    out = _export(_span(attrs={"error": text}))
+    assert out[0].attributes["error"] == text
+
+
+@pytest.mark.parametrize(
+    "url, must_contain",
+    [
+        # a query '@' after the zone's path slash: rule 4 rejects the
+        # zone (no cut), the query strip keeps the host
+        ("https://calendar.example/ev?start=2026-12-06T10:30:00Z&organizer=ops@corp.com", "calendar.example"),
+        # a query '@' with NO path slash in the zone ('h:8080' + '?x=a@b'):
+        # with no '/' the '#'/'?' is a query on the authority itself
+        ("https://h:8080/p?x=a@b", "https://h:8080/p"),
+    ],
+)
+def test_m1_host_kept_through_url_for_span(url, must_contain):
+    got = _url_for_span(url)
+    assert must_contain in got, f"{must_contain!r} lost from {url!r}: {got!r}"
+
+
+def test_m1_empty_host_is_kept():
+    """The empty-host guard: '…@/x' keeps its text (dropping 'u:p@'
+    would leave an unparseable authority and STILL name no host).
+    Removing the `if after:` guard in _url_for_span makes this fail."""
+    exporter = QueryScrubbingSpanExporter.__new__(QueryScrubbingSpanExporter)
+    assert exporter._scrub_message("https://u:p@/x") == "https://u:p@/x"
+    assert exporter._scrub_message("//user:pw@/x") == "//user:pw@/x"
+
+
+def test_m1_prose_wall_300k_under_half_second():
+    """The prose wall: every token boundary resets, so the sweep must
+    stay linear on the sentence the reviewer reproduced."""
+    import time
+
+    text = "see https://a/b at 10:30 or e@c.d " * 10000  # 300k chars
+    exporter = QueryScrubbingSpanExporter.__new__(QueryScrubbingSpanExporter)
+    start = time.monotonic()
+    exporter._scrub_message(text)
+    elapsed = time.monotonic() - start
+    assert elapsed < 0.5, f"scrub took {elapsed:.3f}s on the 300k prose wall"
+
+
 # --- linear timing: the hostile shapes at ~200k characters ---
 
 
