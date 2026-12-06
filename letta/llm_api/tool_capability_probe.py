@@ -17,6 +17,7 @@ and should be preferred in the agent loop.
 """
 
 import threading
+import time
 from typing import Optional
 
 import httpx
@@ -79,9 +80,16 @@ class ToolCapabilityCache:
     _instance: Optional["ToolCapabilityCache"] = None
     _lock = threading.Lock()
 
+    # A 401/403 probe is "couldn't tell": remember that for TTL seconds so
+    # an endpoint behind a key costs ONE unauthenticated POST + WARNING per
+    # window instead of one per request (only vllm gets a key, so openai/
+    # sglang/lmstudio/openai_compatible endpoints behind a key hit this).
+    _AUTH_UNAVAILABLE_TTL_SEC = 300
+
     def __init__(self) -> None:
         self._cache: dict[str, bool] = {}
         self._probing: set[str] = set()  # prevent concurrent probes for same key
+        self._auth_unavailable_until: dict[str, float] = {}
 
     @classmethod
     def instance(cls) -> "ToolCapabilityCache":
@@ -97,6 +105,17 @@ class ToolCapabilityCache:
         """Reset the singleton (for testing)."""
         with cls._lock:
             cls._instance = None
+
+    def _auth_window_active(self, key: str) -> bool:
+        """True iff the key's auth-unavailable deadline is still ahead of
+        now. A True/False probe result clears the deadline."""
+        deadline = self._auth_unavailable_until.get(key)
+        if deadline is None:
+            return False
+        if time.monotonic() >= deadline:
+            self._auth_unavailable_until.pop(key, None)
+            return False
+        return True
 
     def _cache_key(self, llm_config: LLMConfig) -> str:
         return f"{llm_config.model_endpoint}::{llm_config.model}"
@@ -114,11 +133,18 @@ class ToolCapabilityCache:
 
         Returns True if native tool calling is supported, False if prompt-based
         tool calling should be used. Results are cached after the first probe.
+        An auth-refused (401/403) probe is remembered for
+        _AUTH_UNAVAILABLE_TTL_SEC: inside that window False is returned
+        with no request and no log.
         """
         key = self._cache_key(llm_config)
         cached = self._cache.get(key)
         if cached is not None:
             return cached
+
+        if self._auth_window_active(key):
+            # auth refused recently: no request, no log, prompt mode
+            return False
 
         # Prevent concurrent probes for the same key
         with self._lock:
@@ -131,9 +157,12 @@ class ToolCapabilityCache:
             result = self._do_probe(llm_config)
             if result == self._AUTH_UNAVAILABLE:
                 # auth refused the probe: "couldn't tell" — prompt mode
-                # for this call, NOT cached (a retry with a working key
-                # must probe again)
+                # for this call, NOT cached as a capability, but the
+                # refusal IS remembered for the TTL window (one request
+                # + one WARNING per window instead of per request)
+                self._auth_unavailable_until[key] = time.monotonic() + self._AUTH_UNAVAILABLE_TTL_SEC
                 return False
+            self._auth_unavailable_until.pop(key, None)
             self._cache[key] = result
             return result
         finally:
@@ -308,12 +337,13 @@ class ToolCapabilityCache:
 
             if resp.status_code in (401, 403):
                 # auth refused the PROBE, not the model's capability:
-                # "couldn't tell" — never cache (probe() handles the
-                # sentinel by returning prompt mode without caching)
+                # "couldn't tell" — probe() remembers this for the TTL
+                # window, so this warning appears once per window
                 logger.warning(
                     f"Capability probe could not authenticate to "
                     f"{_display_url_or(endpoint)} (HTTP {resp.status_code}); "
-                    f"treating as prompt-based tool calling for this call only"
+                    f"treating as prompt-based tool calling; next probe in "
+                    f"{self._AUTH_UNAVAILABLE_TTL_SEC}s"
                 )
                 return self._AUTH_UNAVAILABLE
 
@@ -360,11 +390,17 @@ class ToolCapabilityCache:
 
         Returns True if native tool calling is supported, False if prompt-based
         tool calling should be used. Results are cached after the first probe.
+        An auth-refused (401/403) probe is remembered for
+        _AUTH_UNAVAILABLE_TTL_SEC — identical to the sync path.
         """
         key = self._cache_key(llm_config)
         cached = self._cache.get(key)
         if cached is not None:
             return cached
+
+        if self._auth_window_active(key):
+            # auth refused recently: no request, no log, prompt mode
+            return False
 
         with self._lock:
             if key in self._probing:
@@ -375,8 +411,11 @@ class ToolCapabilityCache:
             result = await self._do_probe_async(llm_config)
             if result == self._AUTH_UNAVAILABLE:
                 # auth refused the probe: "couldn't tell" — prompt mode
-                # for this call, NOT cached
+                # for this call, remembered for the TTL window (identical
+                # to the sync path)
+                self._auth_unavailable_until[key] = time.monotonic() + self._AUTH_UNAVAILABLE_TTL_SEC
                 return False
+            self._auth_unavailable_until.pop(key, None)
             self._cache[key] = result
             return result
         finally:
@@ -499,11 +538,13 @@ class ToolCapabilityCache:
 
             if resp.status_code in (401, 403):
                 # auth refused the PROBE, not the model's capability:
-                # "couldn't tell" — never cache
+                # "couldn't tell" — probe_async() remembers this for the
+                # TTL window, so this warning appears once per window
                 logger.warning(
                     f"Capability probe could not authenticate to "
                     f"{_display_url_or(endpoint)} (HTTP {resp.status_code}); "
-                    f"treating as prompt-based tool calling for this call only"
+                    f"treating as prompt-based tool calling; next probe in "
+                    f"{self._AUTH_UNAVAILABLE_TTL_SEC}s"
                 )
                 return self._AUTH_UNAVAILABLE
 
