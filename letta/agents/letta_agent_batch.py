@@ -104,8 +104,11 @@ async def execute_tool_wrapper(params: ToolExecutionParams) -> tuple[str, ToolEx
     try:
         refusal, canonical_args = await _policy_gate_for(params, target_tool)
     except Exception as e:
+        # The model sees a fixed refusal; the exception detail is logged
+        # server-side, never returned.
+        logger.error(f"Policy gate failed for {params.tool_call_name} on {params.agent_id}: {e}")
         return params.agent_id, ToolExecutionResult(
-            func_return=f"Tool '{params.tool_call_name}' was refused by the security policy (load failed): {e}",
+            func_return=f"Tool '{params.tool_call_name}' was refused by the security policy.",
             status="error",
         )
     if refusal is not None:
@@ -449,32 +452,65 @@ class LettaAgentBatch(BaseAgent):
             else:
                 tool_params.append(param)
 
+        # Both groups run through this resume path; neither may bypass the
+        # other group's results. Run the memory-write group through the
+        # same per-call policy gate as everything else, and collect every
+        # result before returning.
+        results: List[Tuple[str, ToolExecutionResult]] = []
         if rethink_memory_params:
-            return await self._bulk_rethink_memory_async(rethink_memory_params)
-
+            results.extend(await self._bulk_rethink_memory_async(rethink_memory_params))
         if tool_params:
             async with Pool() as pool:
-                return await pool.map(execute_tool_wrapper, tool_params)
+                results.extend(await pool.map(execute_tool_wrapper, tool_params))
+        return results
 
     @trace_method
     async def _bulk_rethink_memory_async(self, params: List[ToolExecutionParams]) -> Sequence[tuple[str, ToolExecutionResult]]:
         updates = {}
         result = []
         for param in params:
+            # The memory-write path applies the agent's tool-call policy
+            # per call, exactly like the worker path: same gate, and the
+            # tool must be attached to the agent.
+            target_tool = next((t for t in param.agent_state.tools if t.name == param.tool_call_name), None)
+            if not target_tool:
+                result.append(
+                    (param.agent_id, ToolExecutionResult(func_return=f"Tool not found: {param.tool_call_name}", status="error"))
+                )
+                continue
+            try:
+                from letta.security.direct_tool_policy import evaluate_direct_tool_call
+
+                outcome, reason, canonical_args = await evaluate_direct_tool_call(
+                    param.agent_state, param.actor, target_tool, param.tool_call_name, param.tool_args
+                )
+            except Exception as e:
+                logger.error(f"Policy gate failed for {param.tool_call_name} on {param.agent_id}: {e}")
+                result.append(
+                    (
+                        param.agent_id,
+                        ToolExecutionResult(func_return=f"Tool '{param.tool_call_name}' was refused by the security policy.", status="error"),
+                    )
+                )
+                continue
+            if outcome != "allow":
+                result.append((param.agent_id, ToolExecutionResult(func_return=reason, status="error")))
+                continue
+
             # Sanity check
             # TODO: This is very brittle and done quickly for performance
             # TODO: If the end tool is changed, this will break
             # TODO: Move 'rethink_memory' to a native Letta tool that we control
-            if "new_memory" not in param.tool_args or "target_block_label" not in param.tool_args:
-                raise ValueError(f"Missing either `new_memory` or `target_block_label` in the tool args: {param.tool_args}")
+            if "new_memory" not in canonical_args or "target_block_label" not in canonical_args:
+                raise ValueError(f"Missing either `new_memory` or `target_block_label` in the tool args: {canonical_args}")
 
             # Find the block id/update
-            target_block = param.agent_state.memory.get_block(label=param.tool_args.get("target_block_label"))
+            target_block = param.agent_state.memory.get_block(label=canonical_args.get("target_block_label"))
             if target_block.read_only:
                 from letta.constants import READ_ONLY_BLOCK_EDIT_ERROR
                 raise ValueError(READ_ONLY_BLOCK_EDIT_ERROR)
             block_id = target_block.id
-            new_value = param.tool_args.get("new_memory")
+            new_value = canonical_args.get("new_memory")
 
             # This is sensitive to multiple agents overwriting the same memory block
             updates[block_id] = new_value
@@ -482,7 +518,8 @@ class LettaAgentBatch(BaseAgent):
             # TODO: This is quite ugly and confusing - this is mostly to align with the returns of other tools
             result.append((param.agent_id, ToolExecutionResult(status="success")))
 
-        await self.block_manager.bulk_update_block_values_async(updates=updates, actor=self.actor)
+        if updates:
+            await self.block_manager.bulk_update_block_values_async(updates=updates, actor=self.actor)
 
         return result
 
