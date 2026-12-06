@@ -145,14 +145,59 @@ def test_userinfo_shapes_scrubbed(text, must_not_contain):
     [
         ("https://h/p?email=a@b.com", "https://h/p"),
         ("https://h:8080/p?x=a@b", "https://h:8080/p"),
+        ("https://h:8080/p#a@b", "https://h:8080/p"),
         ("https://h/users/@me", "https://h/users/@me"),
     ],
 )
 def test_no_overscrubbing(text, expected):
     """Controls: an '@' inside a query or path must not trigger the
-    userinfo cut; host and path survive."""
+    userinfo cut; host and path survive (L6b adds the '#' variant)."""
     out = _export(_span(attrs={"error": text}))
     assert out[0].attributes["error"] == expected
+
+
+# --- L6b: the sweep is linear over the WHOLE value; ports are not passwords ---
+
+
+def test_l6b_stacktrace_tail_credentials_scrubbed():
+    """The leaking 'for url:' line sits past the old 4096-char window —
+    the sweep must run over the whole value."""
+    text = "x " * 5000 + "for url: postgresql://u:pa/SECRETPW@h/db"
+    out = _export(_span(attrs={"error": text}))
+    got = out[0].attributes["error"]
+    assert "SECRETPW" not in got
+    assert "host" in got or "h/db" in got
+
+
+def test_l6b_long_prefix_redis_under_half_second():
+    """100k chars before the credentials: scrubbed AND fast."""
+    import time
+
+    text = "a" * 100000 + " redis://:SECRET#PW@h"
+    exporter = QueryScrubbingSpanExporter.__new__(QueryScrubbingSpanExporter)
+    start = time.monotonic()
+    out = exporter._scrub_message(text)
+    elapsed = time.monotonic() - start
+    assert "SECRET" not in out
+    assert elapsed < 0.5, f"scrub took {elapsed:.3f}s"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "postgresql://user:ab?SECRET@h/db",
+        "postgresql://user:ab#SECRET@h/db",
+    ],
+)
+def test_l6b_port_vs_password_query_fragment_rows(text):
+    """A zone whose ':' shapes like a port is not credentials: an '@'
+    after '?' or '#' with a real credential zone still cuts — the
+    username prefix and the password beginning must not survive."""
+    out = _export(_span(attrs={"error": text}))
+    got = out[0].attributes["error"]
+    assert "SECRET" not in got
+    assert ":ab" not in got
+    assert got == "postgresql://h/db"
 
 
 def test_plain_userinfo_url_control():

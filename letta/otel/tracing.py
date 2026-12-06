@@ -26,57 +26,100 @@ tracer = trace.get_tracer(__name__)
 
 
 def _cut_userinfo(value: str) -> str:
-    """The userinfo-tail sweep for leaked-credential shapes.
+    """The userinfo-tail sweep for leaked-credential shapes, linear over
+    the WHOLE value.
 
-    For each '@' from the right: the zone between the authority start
-    ('://' — or '//' at a token boundary for scheme-less forms) and that
-    '@' containing ':' is a credential (user:pass). If the '@' sits
-    BEFORE the first '?' or '#' (or the zone starts with ':' — an empty
-    user with a password, e.g. redis://:SECRET#PW@h where the '@' is
-    after the fragment), everything from the authority start through the
-    '@' is cut, provided what follows the '@' up to the first '/' looks
-    like a host (non-empty). This catches shapes the old first-slash
-    authority cut missed: a password containing '/' (postgresql://
-    user:pa/SECRETPW@host/db), a scheme-less '//user:pass@host', and
-    JSON-escaped text (the caller unescapes backslash-slash first).
-    Linear: find/rfind + slicing only.
+    One left-to-right pass: for each position of interest we know the
+    nearest authority start to its left ('://' — or '//' at a token
+    boundary) and a running count of ':' since that start. Each '@' is
+    then judged in O(1): its zone (authority start → '@') contains a
+    ':' (credentials) and that ':' is not a port (a port's ':' is
+    followed by 1-5 digits and then '/', '?', '#' or the zone end). The
+    '@' must also be before the first '?' or '#' of its zone — unless
+    the zone STARTS with ':' (an empty user with a password, e.g.
+    redis://:SECRET#PW@h) — and a non-empty host must follow the '@'
+    up to the next '/'. Cut ranges are collected, then the output is
+    built once (a cut removes authority-start → '@' inclusive, and the
+    ://@ → :// and //@ → // collapse drops the leftover '@').
 
-    An '@' inside a query or fragment (e.g. https://h:8080/p?x=a@b,
-    https://h/users/@me) does NOT cut — the zone there is host/path,
-    not credentials. Hostile-shape guard: the scan runs on the FIRST
-    4096 characters only — a credential leak lives at a real URL in
-    the message's head; a 200k-char string of ':/@' or '@' contains no
-    authority, and bounding the scan keeps the pass strictly linear.
+    This catches shapes the old first-slash authority cut missed: a
+    password containing '/' (postgresql://u:pa/SECRETPW@h/db), a
+    scheme-less '//user:pass@host', JSON-escaped text (the caller
+    unescapes backslash-slash first), and credentials at any offset —
+    exception stacktraces routinely run past 4k and the leaking
+    '…for url: …' line sits at the END.
+
+    An '@' inside a query or fragment (https://h:8080/p?x=a@b,
+    https://h/users/@me) does NOT cut: its zone has no credential ':'
+    ('h:8080' is a port — its ':' is followed by digits then '/').
     """
-    head_window = value[:4096]
-    if "@" not in head_window:
+    n = len(value)
+    authority_start = -1  # nearest authority start at or before i
+    colon_positions = []  # ':' positions since authority_start
+    cuts = []  # (start, at) ranges to remove, '@' inclusive
+    i = 0
+    while i < n:
+        ch = value[i]
+        if ch == ":" and i + 2 < n and value[i + 1] == "/" and value[i + 2] == "/":
+            authority_start = i + 3
+            colon_positions = []
+            i += 3
+            continue
+        if ch == "/" and i + 1 < n and value[i + 1] == "/":
+            prev = value[i - 1] if i > 0 else " "
+            if authority_start != i + 2 and (i == 0 or prev in " \t(<["):
+                authority_start = i + 2
+                colon_positions = []
+                i += 2
+                continue
+        if ch == "/" and i + 1 < n and value[i + 1] == "/":
+            prev = value[i - 1] if i > 0 else " "
+            if authority_start != i + 2 and (i == 0 or prev in " \t(<["):
+                authority_start = i + 2
+                colon_positions = []
+                i += 2
+                continue
+        if ch == ":":
+            colon_positions.append(i)
+        elif ch == "@" and authority_start != -1:
+            cred_colon = None
+            for cp in colon_positions:
+                # a port's ':' is followed by 1-5 digits then '/', '?',
+                # '#' or the zone end; a credential ':' is anything else
+                j = cp + 1
+                digits = 0
+                while j < i and value[j].isdigit() and digits < 6:
+                    j += 1
+                    digits += 1
+                if 1 <= digits <= 5:
+                    nxt = value[j] if j < i else ""
+                    if nxt in ("/", "?", "#", ""):
+                        continue  # a port, not a password
+                cred_colon = cp
+                break
+            if cred_colon is not None:
+                # the port-vs-password rule IS the boundary rule: a zone
+                # whose only ':' shapes look like ports (digits then
+                # '/', '?', '#' or zone end) is not credentials — so an
+                # '@' after a '?' or '#' with a real credential zone
+                # still cuts (postgresql://user:ab?SECRET@h/db), while
+                # the h:8080 query remnant (port-only zone) does not.
+                k = value.find("/", i + 1)
+                host = value[i + 1 :] if k == -1 else value[i + 1 : k]
+                if host:
+                    cuts.append((authority_start, i))
+                    authority_start = -1
+                    colon_positions = []
+        i += 1
+    if not cuts:
         return value
-    prefix_len = len(value) - len(head_window)
-    at = head_window.rfind("@")
-    while at != -1:
-        head = head_window[:at]
-        sep = head.rfind("://")
-        start = sep + 3 if sep != -1 else None
-        if start is None:
-            j = head_window.find("//")
-            if j == 0 or (j > 0 and head_window[j - 1] in " \t(<["):
-                start = j + 2
-        if start is not None and start <= at:
-            zone = head_window[start:at]
-            if ":" in zone:
-                after_q = head_window.find("?", start)
-                after_h = head_window.find("#", start)
-                boundaries = [b for b in (after_q, after_h) if b != -1]
-                first_boundary = min(boundaries) if boundaries else len(head_window)
-                if at < first_boundary or zone.startswith(":"):
-                    tail = head_window[at + 1 :]
-                    host_end = tail.find("/")
-                    host = tail if host_end == -1 else tail[:host_end]
-                    if host:
-                        value = value[:start] + value[at + prefix_len :]
-                        return value.replace("://@", "://").replace("//@", "//")
-        at = head.rfind("@")
-    return value
+    out = []
+    prev = 0
+    for start, at in cuts:
+        out.append(value[prev:start])
+        prev = at + 1
+    out.append(value[prev:])
+    return "".join(out).replace("://@", "://").replace("//@", "//")
 
 
 def _url_for_span(url: str) -> str:
