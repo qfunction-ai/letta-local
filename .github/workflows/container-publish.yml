@@ -170,31 +170,31 @@ jobs:
 
       - name: Verify the tagged manifest list
         # after create: re-check the ATTESTATIONS the tagged index
-        # carries. imagetools' .SBOM/.Provenance are stub objects whose
-        # top-level key is the attestation type ({"SPDX":{…}} /
-        # {"SLSA":{…}}), so the check runs on .SPDX/.SLSA DIRECTLY. Do
-        # NOT index .SBOM by platform a second time — on current buildx
-        # (0.38.1, verified on a local registry) `index .SBOM "<p>"`
-        # errors outright ("can't index item of type
-        # imagetools.sbomStub") because the stub is not a map, and even
-        # where indexing succeeds a second .[$platform] reads null and
-        # would fail every release. A null/missing attestation fails the
-        # object check; with only one platform in the witness build the
-        # arm64 pass fails, as expected.
+        # carries. The index manifest count comes from `{{ json .Manifest
+        # }}` — .manifests[] entries whose platform is NOT unknown/unknown
+        # (attestation manifests carry unknown/unknown). The .SBOM/
+        # .Provenance stubs are keyed by PLATFORM on a multi-platform
+        # index ({"linux/amd64":{"SPDX":{…}},…}) and bare ({"SPDX":{…}})
+        # when exactly one platform manifest exists — the shape check
+        # accepts the keyed form for the requested platform always, and
+        # the bare form only when that count is exactly 1. A real release
+        # has both platforms, so bare-shape acceptance never applies.
         env:
           REG: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
           docker buildx imagetools inspect "${REG}:${VERSION}"
+          manifest_json=$(docker buildx imagetools inspect "${REG}:${VERSION}" --format "{{ json .Manifest }}")
+          platform_count=$(printf '%s' "$manifest_json" | jq '[.manifests[] | select((.platform // {}) | ((.os // "") + "/" + (.architecture // "")) != "unknown/unknown")] | length')
+          sbom_json=$(docker buildx imagetools inspect "${REG}:${VERSION}" --format "{{ json .SBOM }}")
+          prov_json=$(docker buildx imagetools inspect "${REG}:${VERSION}" --format "{{ json .Provenance }}")
           for platform in linux/amd64 linux/arm64; do
-            sbom=$(docker buildx imagetools inspect "${REG}:${VERSION}" --format "{{ json (index .SBOM \"$platform\") }}")
-            prov=$(docker buildx imagetools inspect "${REG}:${VERSION}" --format "{{ json (index .Provenance \"$platform\") }}")
-            if [ "$(printf '%s' "$sbom" | jq 'if (type == "object") and (has("SPDX") and ((.SPDX | type) == "object" and ((.SPDX | length) > 0))) then 0 else 1 end')" != "0" ]; then
+            if [ "$(printf '%s' "$sbom_json" | jq --arg platform "$platform" --argjson single "$platform_count" 'if (type == "object") and ((has($platform) and (((.[$platform].SPDX // {}) | type) == "object" and ((.[$platform].SPDX | length) > 0))) or ($single == 1 and has("SPDX") and (((.SPDX | type) == "object") and ((.SPDX | length) > 0)))) then 0 else 1 end')" != "0" ]; then
               echo "MISSING: SBOM on ${REG}:${VERSION} for ${platform}" >&2
               exit 1
             fi
-            if [ "$(printf '%s' "$prov" | jq 'if (type == "object") and (has("SLSA") and ((.SLSA | type) == "object" and ((.SLSA | length) > 0))) then 0 else 1 end')" != "0" ]; then
+            if [ "$(printf '%s' "$prov_json" | jq --arg platform "$platform" --argjson single "$platform_count" 'if (type == "object") and ((has($platform) and (((.[$platform].SLSA // {}) | type) == "object" and ((.[$platform].SLSA | length) > 0))) or ($single == 1 and has("SLSA") and (((.SLSA | type) == "object") and ((.SLSA | length) > 0)))) then 0 else 1 end')" != "0" ]; then
               echo "MISSING: Provenance on ${REG}:${VERSION} for ${platform}" >&2
               exit 1
             fi

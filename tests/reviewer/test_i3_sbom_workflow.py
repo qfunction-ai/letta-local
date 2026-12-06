@@ -36,14 +36,29 @@ D2 = "2" * 64
 
 SINGLE_SBOM = json.dumps({"SPDX": {"spdxVersion": "SPDX-2.3", "documents": ["d"]}})
 SINGLE_PROV = json.dumps({"SLSA": {"buildType": "x", "materials": ["d"]}})
-# what `{{ json (index .SBOM "<p>") }}` yields: Go's index ALREADY returns
-# the platform's ENTRY ({"SPDX":{…}}) — not the whole keyed map
+# the tagged-list step reads the WHOLE stub: {{ json .SBOM }} / {{ json
+# .Provenance }}. On a multi-platform index it is keyed by PLATFORM; on
+# a single-platform index (exactly one .manifests[] entry whose platform
+# is not unknown/unknown) it is the bare attestation.
 TAG_ENTRY_SBOM = json.dumps({"SPDX": {"spdxVersion": "SPDX-2.3", "documents": ["t"]}})
 TAG_ENTRY_PROV = json.dumps({"SLSA": {"buildType": "x", "materials": ["t"]}})
-# the WHOLE keyed map — the wrong shape for the index format (the
-# double-index regression guard feeds this where the entry belongs)
 KEYED_SBOM = json.dumps({AMD64: {"SPDX": {"k": "t"}}, ARM64: {"SPDX": {"k": "t"}}})
 KEYED_PROV = json.dumps({AMD64: {"SLSA": {"k": "t"}}, ARM64: {"SLSA": {"k": "t"}}})
+# the manifest count source: {{ json .Manifest }}
+MANIFEST_TWO = json.dumps({
+    "manifests": [
+        {"platform": {"os": "linux", "architecture": "amd64"}},
+        {"platform": {"os": "linux", "architecture": "arm64"}},
+        {"platform": {"os": "unknown", "architecture": "unknown"}},
+        {"platform": {"os": "unknown", "architecture": "unknown"}},
+    ]
+})
+MANIFEST_ONE = json.dumps({
+    "manifests": [
+        {"platform": {"os": "linux", "architecture": "amd64"}},
+        {"platform": {"os": "unknown", "architecture": "unknown"}},
+    ]
+})
 
 
 def _step(wf, name):
@@ -65,33 +80,43 @@ def _tagged_step():
     return _step(wf, "Verify the tagged manifest list")
 
 
-def _stub_script(sbom=SINGLE_SBOM, prov=SINGLE_PROV, tag_sbom=TAG_ENTRY_SBOM, tag_prov=TAG_ENTRY_PROV, digest_ref=None, digest_exit=1):
-    """A stub `docker` answering imagetools inspect --format the way
-    buildx does: the BARE attestation for the .SBOM/.Provenance formats
-    (not keyed by platform), the platform's ENTRY ({"SPDX":{…}}) for the
-    tagged-list index formats (Go's index already selects the platform),
-    exit 1 for any other format string, and (optionally) exit
-    `digest_exit` for `digest_ref`."""
+def _stub_script(sbom=SINGLE_SBOM, prov=SINGLE_PROV, tag_sbom=KEYED_SBOM, tag_prov=KEYED_PROV,
+                 manifest=MANIFEST_TWO, digest_ref=None, digest_exit=1):
+    """A stub `docker` answering imagetools inspect --format by REF and
+    FORMAT: a per-digest ref (@sha256:…) gets the BARE attestation for
+    .SBOM/.Provenance; a tagged ref (:tag) gets the WHOLE .SBOM/
+    .Provenance stub (keyed by platform on a multi-platform index) and
+    the {{ json .Manifest }} document; exit 1 for any other format
+    string; and (optionally) exit `digest_exit` for `digest_ref`."""
     lines = [
         "#!/bin/bash",
-        "# the stub docker: dispatch on the LAST argument when it is a",
-        "# format template (the real docker takes --format <template> as",
-        "# the final argv pair); the template may be an index lookup for",
-        "# the tagged list or a plain .SBOM/.Provenance for a digest",
+        "# the stub docker: dispatch on the --format VALUE (the argv entry",
+        "# right after --format)",
         'prev=""',
         'fmt=""',
+        'ref=""',
         'for a in "$@"; do',
         '  if [ "$prev" = "--format" ]; then fmt="$a"; fi',
+        '  if [ "$prev" = "inspect" ]; then ref="$a"; fi',
         '  prev="$a"',
         "done",
         'if [ -n "$fmt" ]; then',
-        '  case "$fmt" in',
-        f'    *"index .SBOM"*) echo {json.dumps(tag_sbom)}; exit 0 ;;',
-        f'    *"index .Provenance"*) echo {json.dumps(tag_prov)}; exit 0 ;;',
-        f'    *".SBOM"*) echo {json.dumps(sbom)}; exit 0 ;;',
-        f'    *".Provenance"*) echo {json.dumps(prov)}; exit 0 ;;',
-        '    *) echo "stub: unknown format string: $fmt" >&2; exit 1 ;;',
+        '  case "$ref" in',
+        '    *@sha256:*)',
+        '      case "$fmt" in',
+        f'        *"json .SBOM"*) echo {json.dumps(sbom)}; exit 0 ;;',
+        f'        *"json .Provenance"*) echo {json.dumps(prov)}; exit 0 ;;',
+        '      esac',
+        '      ;;',
+        '    *)',
+        '      case "$fmt" in',
+        f'        *"json .Manifest"*) echo {json.dumps(manifest)}; exit 0 ;;',
+        f'        *"json .SBOM"*) echo {json.dumps(tag_sbom)}; exit 0 ;;',
+        f'        *"json .Provenance"*) echo {json.dumps(tag_prov)}; exit 0 ;;',
+        '      esac',
+        '      ;;',
         '  esac',
+        '  echo "stub: unknown format string: $fmt" >&2; exit 1',
         "fi",
         # a bare `docker buildx imagetools inspect <ref>` (no --format)
         'echo "Name: stub"',
@@ -206,45 +231,52 @@ def test_keyed_shape_also_passes(tmp_path, monkeypatch):
 
 
 def test_tagged_list_step_verifies_both_platforms(tmp_path, monkeypatch):
+    """The release shape: a two-platform index, .SBOM/.Provenance keyed
+    by platform, two non-unknown manifest entries."""
     monkeypatch.setenv("TMP", str(tmp_path))
     r = _run(_tagged_step(), tmp_path, {})
     assert r.returncode == 0, r.stderr
     assert r.stdout.count("VERIFIED:") == 2, r.stdout
 
 
-def test_tagged_list_arm64_without_slsa_fails(tmp_path, monkeypatch):
+def test_tagged_list_single_platform_index_accepts_bare_shape(tmp_path, monkeypatch):
+    """One non-unknown platform manifest: the bare {"SPDX":…} shape is
+    accepted for that platform."""
     monkeypatch.setenv("TMP", str(tmp_path))
-    # the stub cannot vary per platform in one format string (the format
-    # arg is identical for both loop iterations), so the EMPTY-SLSA entry
-    # for the first platform fails the loop at amd64 — the failure shape
-    # (MISSING Provenance, exit 1) is what is pinned here
-    bin_dir = _write_stub(tmp_path, tag_prov=json.dumps({"SLSA": {}}))
+    bin_dir = _write_stub(tmp_path, tag_sbom=TAG_ENTRY_SBOM, tag_prov=TAG_ENTRY_PROV, manifest=MANIFEST_ONE)
     r = _run(_tagged_step(), tmp_path, {}, bin_dir)
-    assert r.returncode == 1
-    assert "MISSING: Provenance on ghcr.io/qfunction-ai/letta-local:0.16.43" in r.stderr
-    assert r.stdout.count("VERIFIED:") == 0
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.count("VERIFIED:") == 2
 
 
-def test_tagged_list_double_index_fails(tmp_path, monkeypatch):
-    """The double-index regression guard: the WHOLE keyed map passed
-    where the per-platform ENTRY is expected must FAIL (a `{{ json
-    (index .SBOM "<p>") }}` result indexed again with .[$platform]
-    reads null and would fail every release)."""
+def test_tagged_list_bare_shape_rejected_on_two_platform_index(tmp_path, monkeypatch):
+    """A bare {"SPDX":…} on a TWO-platform index must FAIL: with both
+    platforms present, bare-shape acceptance never applies (a real
+    release can never pass on a bare stub)."""
     monkeypatch.setenv("TMP", str(tmp_path))
-    bin_dir = _write_stub(tmp_path, tag_sbom=KEYED_SBOM, tag_prov=KEYED_PROV)
+    bin_dir = _write_stub(tmp_path, tag_sbom=TAG_ENTRY_SBOM, tag_prov=TAG_ENTRY_PROV, manifest=MANIFEST_TWO)
     r = _run(_tagged_step(), tmp_path, {}, bin_dir)
     assert r.returncode == 1
     assert "MISSING: SBOM on ghcr.io/qfunction-ai/letta-local:0.16.43 for linux/amd64" in r.stderr
 
 
 def test_tagged_list_missing_platform_key_fails(tmp_path, monkeypatch):
-    """A platform key missing from the tagged index: `index` yields
-    null, which fails the object check."""
+    """A platform key missing from the keyed stub on a two-platform
+    index fails the object check."""
     monkeypatch.setenv("TMP", str(tmp_path))
     bin_dir = _write_stub(tmp_path, tag_sbom=json.dumps({AMD64: {"SPDX": {"k": "t"}}}))
     r = _run(_tagged_step(), tmp_path, {}, bin_dir)
     assert r.returncode == 1
     assert "MISSING: SBOM" in r.stderr
+
+
+def test_tagged_list_arm64_without_slsa_fails(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMP", str(tmp_path))
+    bin_dir = _write_stub(tmp_path, tag_prov=json.dumps({AMD64: {"SLSA": {"k": "t"}}, ARM64: {}}))
+    r = _run(_tagged_step(), tmp_path, {}, bin_dir)
+    assert r.returncode == 1
+    assert f"MISSING: Provenance on ghcr.io/qfunction-ai/letta-local:0.16.43 for {ARM64}" in r.stderr
+    assert f"VERIFIED: {AMD64} SBOM+provenance" in r.stdout
 
 
 def test_tagged_list_stub_exits_1_for_unknown_format():
