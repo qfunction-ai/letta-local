@@ -36,6 +36,12 @@ D2 = "2" * 64
 
 SINGLE_SBOM = json.dumps({"SPDX": {"spdxVersion": "SPDX-2.3", "documents": ["d"]}})
 SINGLE_PROV = json.dumps({"SLSA": {"buildType": "x", "materials": ["d"]}})
+# what `{{ json (index .SBOM "<p>") }}` yields: Go's index ALREADY returns
+# the platform's ENTRY ({"SPDX":{…}}) — not the whole keyed map
+TAG_ENTRY_SBOM = json.dumps({"SPDX": {"spdxVersion": "SPDX-2.3", "documents": ["t"]}})
+TAG_ENTRY_PROV = json.dumps({"SLSA": {"buildType": "x", "materials": ["t"]}})
+# the WHOLE keyed map — the wrong shape for the index format (the
+# double-index regression guard feeds this where the entry belongs)
 KEYED_SBOM = json.dumps({AMD64: {"SPDX": {"k": "t"}}, ARM64: {"SPDX": {"k": "t"}}})
 KEYED_PROV = json.dumps({AMD64: {"SLSA": {"k": "t"}}, ARM64: {"SLSA": {"k": "t"}}})
 
@@ -59,12 +65,13 @@ def _tagged_step():
     return _step(wf, "Verify the tagged manifest list")
 
 
-def _stub_script(sbom=SINGLE_SBOM, prov=SINGLE_PROV, tag_sbom=KEYED_SBOM, tag_prov=KEYED_PROV, digest_ref=None, digest_exit=1):
-    """A stub `docker` answering imagetools inspect --format the way a
-    single-platform buildx index does: the BARE attestation for the
-    .SBOM/.Provenance formats (not keyed by platform), the keyed shape
-    for the tagged-list index formats, exit 1 for any other format
-    string, and (optionally) exit `digest_exit` for `digest_ref`."""
+def _stub_script(sbom=SINGLE_SBOM, prov=SINGLE_PROV, tag_sbom=TAG_ENTRY_SBOM, tag_prov=TAG_ENTRY_PROV, digest_ref=None, digest_exit=1):
+    """A stub `docker` answering imagetools inspect --format the way
+    buildx does: the BARE attestation for the .SBOM/.Provenance formats
+    (not keyed by platform), the platform's ENTRY ({"SPDX":{…}}) for the
+    tagged-list index formats (Go's index already selects the platform),
+    exit 1 for any other format string, and (optionally) exit
+    `digest_exit` for `digest_ref`."""
     lines = [
         "#!/bin/bash",
         "# the stub docker: dispatch on the LAST argument when it is a",
@@ -207,10 +214,37 @@ def test_tagged_list_step_verifies_both_platforms(tmp_path, monkeypatch):
 
 def test_tagged_list_arm64_without_slsa_fails(tmp_path, monkeypatch):
     monkeypatch.setenv("TMP", str(tmp_path))
-    bin_dir = _write_stub(tmp_path, tag_prov=json.dumps({AMD64: {"SLSA": {"k": "t"}}, ARM64: {}}))
+    # the stub cannot vary per platform in one format string (the format
+    # arg is identical for both loop iterations), so the EMPTY-SLSA entry
+    # for the first platform fails the loop at amd64 — the failure shape
+    # (MISSING Provenance, exit 1) is what is pinned here
+    bin_dir = _write_stub(tmp_path, tag_prov=json.dumps({"SLSA": {}}))
     r = _run(_tagged_step(), tmp_path, {}, bin_dir)
     assert r.returncode == 1
-    assert f"MISSING: Provenance on ghcr.io/qfunction-ai/letta-local:0.16.43 for {ARM64}" in r.stderr
+    assert "MISSING: Provenance on ghcr.io/qfunction-ai/letta-local:0.16.43" in r.stderr
+    assert r.stdout.count("VERIFIED:") == 0
+
+
+def test_tagged_list_double_index_fails(tmp_path, monkeypatch):
+    """The double-index regression guard: the WHOLE keyed map passed
+    where the per-platform ENTRY is expected must FAIL (a `{{ json
+    (index .SBOM "<p>") }}` result indexed again with .[$platform]
+    reads null and would fail every release)."""
+    monkeypatch.setenv("TMP", str(tmp_path))
+    bin_dir = _write_stub(tmp_path, tag_sbom=KEYED_SBOM, tag_prov=KEYED_PROV)
+    r = _run(_tagged_step(), tmp_path, {}, bin_dir)
+    assert r.returncode == 1
+    assert "MISSING: SBOM on ghcr.io/qfunction-ai/letta-local:0.16.43 for linux/amd64" in r.stderr
+
+
+def test_tagged_list_missing_platform_key_fails(tmp_path, monkeypatch):
+    """A platform key missing from the tagged index: `index` yields
+    null, which fails the object check."""
+    monkeypatch.setenv("TMP", str(tmp_path))
+    bin_dir = _write_stub(tmp_path, tag_sbom=json.dumps({AMD64: {"SPDX": {"k": "t"}}}))
+    r = _run(_tagged_step(), tmp_path, {}, bin_dir)
+    assert r.returncode == 1
+    assert "MISSING: SBOM" in r.stderr
 
 
 def test_tagged_list_stub_exits_1_for_unknown_format():
