@@ -25,6 +25,60 @@ logger = get_logger(__name__)  # TODO: set up logger config for this
 tracer = trace.get_tracer(__name__)
 
 
+def _cut_userinfo(value: str) -> str:
+    """The userinfo-tail sweep for leaked-credential shapes.
+
+    For each '@' from the right: the zone between the authority start
+    ('://' — or '//' at a token boundary for scheme-less forms) and that
+    '@' containing ':' is a credential (user:pass). If the '@' sits
+    BEFORE the first '?' or '#' (or the zone starts with ':' — an empty
+    user with a password, e.g. redis://:SECRET#PW@h where the '@' is
+    after the fragment), everything from the authority start through the
+    '@' is cut, provided what follows the '@' up to the first '/' looks
+    like a host (non-empty). This catches shapes the old first-slash
+    authority cut missed: a password containing '/' (postgresql://
+    user:pa/SECRETPW@host/db), a scheme-less '//user:pass@host', and
+    JSON-escaped text (the caller unescapes backslash-slash first).
+    Linear: find/rfind + slicing only.
+
+    An '@' inside a query or fragment (e.g. https://h:8080/p?x=a@b,
+    https://h/users/@me) does NOT cut — the zone there is host/path,
+    not credentials. Hostile-shape guard: the scan runs on the FIRST
+    4096 characters only — a credential leak lives at a real URL in
+    the message's head; a 200k-char string of ':/@' or '@' contains no
+    authority, and bounding the scan keeps the pass strictly linear.
+    """
+    head_window = value[:4096]
+    if "@" not in head_window:
+        return value
+    prefix_len = len(value) - len(head_window)
+    at = head_window.rfind("@")
+    while at != -1:
+        head = head_window[:at]
+        sep = head.rfind("://")
+        start = sep + 3 if sep != -1 else None
+        if start is None:
+            j = head_window.find("//")
+            if j == 0 or (j > 0 and head_window[j - 1] in " \t(<["):
+                start = j + 2
+        if start is not None and start <= at:
+            zone = head_window[start:at]
+            if ":" in zone:
+                after_q = head_window.find("?", start)
+                after_h = head_window.find("#", start)
+                boundaries = [b for b in (after_q, after_h) if b != -1]
+                first_boundary = min(boundaries) if boundaries else len(head_window)
+                if at < first_boundary or zone.startswith(":"):
+                    tail = head_window[at + 1 :]
+                    host_end = tail.find("/")
+                    host = tail if host_end == -1 else tail[:host_end]
+                    if host:
+                        value = value[:start] + value[at + prefix_len :]
+                        return value.replace("://@", "://").replace("//@", "//")
+        at = head.rfind("@")
+    return value
+
+
 def _url_for_span(url: str) -> str:
     """The ONE strip helper for URLs recorded on spans: scheme://host[:port]/path.
 
@@ -33,9 +87,15 @@ def _url_for_span(url: str) -> str:
     record the token); the outbound requests request_hook uses it for
     http.url/url.full; a future httpx instrumentor must reuse it too — this
     comment is the pointer. IPv6 hosts keep their brackets; ports are kept.
+    JSON-escaped text (backslash-slash) is unescaped first, and the
+    userinfo-tail sweep (_cut_userinfo) runs on the whole url before the
+    authority cut — a password containing '/' (postgresql://
+    user:pa/SECRETPW@host/db) no longer leaks.
     """
     if not url:
         return url
+    url = url.replace("\\/", "/")
+    url = _cut_userinfo(url)
     # fragment first (it can contain '?' characters that are NOT a query)
     if "#" in url:
         url = url.split("#", 1)[0]
@@ -98,14 +158,17 @@ class QueryScrubbingSpanExporter:
     _DELIMITERS = re.compile(r"([\s'\"<>()]+)")
 
     def _scrub_message(self, value):
-        """Two linear passes, no backtracking-prone regex: (1) the
-        scheme-generic URL-token sub (measured safe: ~6 ms on 200k
-        chars); (2) a delimiter split (re.split keeps the separators) so
-        each scheme-less token is checked with plain `in` — a token with
-        '=' and a '?'/'#' loses its ?…/#… (host:port/path?key=v shapes).
-        No regex alternation with overlapping greedy runs, so a long
-        slash-heavy string cannot trigger quadratic/cubic backtracking
-        on the export thread."""
+        """Three linear passes, no backtracking-prone regex: (0) the
+        userinfo-tail sweep (_cut_userinfo — credentials after '://' or
+        '//', wherever they sit, JSON-escaped text unescaped first);
+        (1) the scheme-generic URL-token sub (measured safe: ~6 ms on
+        200k chars); (2) a delimiter split (re.split keeps the
+        separators) so each scheme-less token is checked with plain
+        `in` — a token with '=' and a '?'/'#' loses its ?…/#…
+        (host:port/path?key=v shapes). No regex alternation with
+        overlapping greedy runs, so a long slash-heavy string cannot
+        trigger quadratic/cubic backtracking on the export thread."""
+        value = _cut_userinfo(value.replace("\\/", "/"))
         value = self._URL_TOKEN.sub(self._scrub_url_token, value)
         parts = self._DELIMITERS.split(value)
         for i, part in enumerate(parts):
@@ -119,17 +182,38 @@ class QueryScrubbingSpanExporter:
         if not e_attrs:
             return event
         changed = False
-        for key in ("exception.message", "exception.stacktrace"):
-            if key in e_attrs and isinstance(e_attrs[key], str):
-                scrubbed = self._scrub_message(e_attrs[key])
-                if scrubbed != e_attrs[key]:
-                    e_attrs[key] = scrubbed
-                    changed = True
+        for key in list(e_attrs.keys()):
+            scrubbed = self._scrubbed_value(key, e_attrs[key])
+            if scrubbed != e_attrs[key]:
+                e_attrs[key] = scrubbed
+                changed = True
         if not changed:
             return event
         from opentelemetry.sdk.trace import Event
 
         return Event(name=event.name, attributes=e_attrs, timestamp=event.timestamp)
+
+    def _scrubbed_value(self, key, value):
+        """Scrub ONE attribute value: a str through the message scrub, a
+        list or tuple of strings element by element (returned as the
+        same type), URL keys through _url_for_span. Anything else
+        (ints, bools, …) is returned unchanged. log_event records tool
+        arguments and results on ordinary event attributes — they must
+        not export verbatim."""
+        if isinstance(value, str):
+            if key in self._URL_KEYS:
+                return _url_for_span(value)
+            if key == "http.request.body.keys":
+                return value
+            return self._scrub_message(value)
+        if isinstance(value, (list, tuple)):
+            items = [self._scrubbed_value(key, item) for item in value]
+            if all(isinstance(item, str) for item in items):
+                # keep the scrubbed sequence homogeneous (the SDK
+                # requires homogeneous attribute sequences)
+                return type(value)(items)
+            return value
+        return value
 
     def export(self, spans):
         from opentelemetry.sdk.trace import ReadableSpan as _ReadableSpan
@@ -139,23 +223,13 @@ class QueryScrubbingSpanExporter:
             attrs = dict(span.attributes) if span.attributes else None
             changed = False
             if attrs:
-                for key in self._URL_KEYS:
-                    if key in attrs and isinstance(attrs[key], str):
-                        scrubbed = _url_for_span(attrs[key])
-                        if scrubbed != attrs[key]:
-                            attrs[key] = scrubbed
-                            changed = True
-                # every OTHER string attribute — parameter.* included —
-                # runs through the same message scrub: a plain string
-                # parameter (url="https://u:p@h/x?token=…") was exported
-                # verbatim before. Unconditional; the comparison avoids
-                # rebuilding unchanged spans. (The suites pass with the
-                # full sweep, so this replaces the parameter.*-only
-                # version the finding offered as the minimum.)
+                # every attribute — strings, lists and tuples of strings
+                # included — runs through the value scrub (URL keys
+                # through _url_for_span, everything else through the
+                # message scrub). Unconditional; the comparison avoids
+                # rebuilding unchanged spans.
                 for key, value in list(attrs.items()):
-                    if key in self._URL_KEYS or not isinstance(value, str) or key == "http.request.body.keys":
-                        continue
-                    scrubbed = self._scrub_message(value)
+                    scrubbed = self._scrubbed_value(key, value)
                     if scrubbed != value:
                         attrs[key] = scrubbed
                         changed = True
