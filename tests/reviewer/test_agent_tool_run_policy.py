@@ -1,4 +1,4 @@
-"""G2: the per-agent tool run endpoint applies the agent's policy.
+"""The per-agent tool run endpoint applies the agent's policy.
 
 POST /v1/agents/{agent_id}/tools/{tool_name}/run is an execution path
 into the agent's tools, so the agent's tool-call policy applies here

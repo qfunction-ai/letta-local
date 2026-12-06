@@ -119,13 +119,14 @@ async def evaluate_direct_tool_call(
 
 
 async def load_policy_for_state(agent_state, actor) -> Any:
-    """Load the agent's policy into a fresh checker (G1's need).
+    """Load the agent's policy into a fresh checker for the sandbox
+    path (run_code_with_tools).
 
     Same fail-closed loader as the loop, scoped to the requesting
     actor's organization. Raises on load failure — callers decide their
-    own fail-closed posture (G1 treats any failure as deny-all via
-    ``policy_is_restrictive`` seeing the raised path as a fresh
-    deny-all checker).
+    own fail-closed posture (run_code_with_tools treats any failure as
+    deny-all via ``policy_is_restrictive`` seeing the raised path as a
+    fresh deny-all checker).
     """
     from letta.security.agent_security import load_tool_call_policy
     from letta.security.policy import PolicyChecker

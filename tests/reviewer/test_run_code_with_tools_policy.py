@@ -1,4 +1,4 @@
-"""G1: run_code_with_tools respects the agent's tool-call policy.
+"""run_code_with_tools respects the agent's tool-call policy.
 
 The sandboxed execution can invoke the agent's other tools without a
 per-call policy evaluation (custom tool source is pasted into the

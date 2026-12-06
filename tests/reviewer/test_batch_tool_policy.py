@@ -1,4 +1,4 @@
-"""G3: batch tool execution applies the agent's tool policy per call.
+"""Batch tool execution applies the agent's tool policy per call.
 
 The batch resume path runs the model-proposed tool calls through
 execute_tool_wrapper without evaluating the agent's tool-call policy.

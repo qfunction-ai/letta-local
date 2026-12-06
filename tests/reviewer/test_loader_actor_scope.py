@@ -1,6 +1,7 @@
-"""F1: the G1 loader really loads the policy, scoped to the actor's org.
+"""The sandbox policy loader really loads the policy, scoped to the
+actor's organization.
 
-The first version of the G1 shim carried actor=None, so the loader's
+The first version of the loader shim carried actor=None, so the loader's
 organization-scoped query always failed and every agent was treated as
 deny-all. These rows call the real loader chain — the executor's
 ``_load_policy_for_state`` and the shared
