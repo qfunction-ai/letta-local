@@ -170,15 +170,15 @@ jobs:
 
       - name: Verify the tagged manifest list
         # after create: re-check the ATTESTATIONS the tagged index
-        # carries. The index manifest count comes from `{{ json .Manifest
-        # }}` — .manifests[] entries whose platform is NOT unknown/unknown
-        # (attestation manifests carry unknown/unknown). The .SBOM/
-        # .Provenance stubs are keyed by PLATFORM on a multi-platform
-        # index ({"linux/amd64":{"SPDX":{…}},…}) and bare ({"SPDX":{…}})
-        # when exactly one platform manifest exists — the shape check
-        # accepts the keyed form for the requested platform always, and
-        # the bare form only when that count is exactly 1. A real release
-        # has both platforms, so bare-shape acceptance never applies.
+        # carries. A release tag ALWAYS has two platforms: the count of
+        # .manifests[] entries whose platform is NOT unknown/unknown
+        # (attestation manifests carry unknown/unknown) must be exactly
+        # 2, and the .SBOM/.Provenance stubs must be keyed by PLATFORM
+        # with a NON-EMPTY SPDX/SLSA object for EACH platform. Bare
+        # {"SPDX":…} acceptance is gone here — a bare stub cannot
+        # attest two platforms, and the count==2 requirement plus the
+        # keyed-only check keep an amd64-only list from passing. The
+        # per-digest verify step above keeps both shapes.
         env:
           REG: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           VERSION: ${{ steps.meta.outputs.version }}
@@ -187,14 +187,18 @@ jobs:
           docker buildx imagetools inspect "${REG}:${VERSION}"
           manifest_json=$(docker buildx imagetools inspect "${REG}:${VERSION}" --format "{{ json .Manifest }}")
           platform_count=$(printf '%s' "$manifest_json" | jq '[.manifests[] | select((.platform // {}) | ((.os // "") + "/" + (.architecture // "")) != "unknown/unknown")] | length')
+          if [ "$platform_count" != "2" ]; then
+            echo "MISSING: the tagged list has ${platform_count} platform manifests, a release needs exactly 2 (linux/amd64 and linux/arm64)" >&2
+            exit 1
+          fi
           sbom_json=$(docker buildx imagetools inspect "${REG}:${VERSION}" --format "{{ json .SBOM }}")
           prov_json=$(docker buildx imagetools inspect "${REG}:${VERSION}" --format "{{ json .Provenance }}")
           for platform in linux/amd64 linux/arm64; do
-            if [ "$(printf '%s' "$sbom_json" | jq --arg platform "$platform" --argjson single "$platform_count" 'if (type == "object") and ((has($platform) and (((.[$platform].SPDX // {}) | type) == "object" and ((.[$platform].SPDX | length) > 0))) or ($single == 1 and has("SPDX") and (((.SPDX | type) == "object") and ((.SPDX | length) > 0)))) then 0 else 1 end')" != "0" ]; then
+            if [ "$(printf '%s' "$sbom_json" | jq --arg platform "$platform" 'if (type == "object") and (has($platform) and (((.[$platform].SPDX // {}) | type) == "object" and ((.[$platform].SPDX | length) > 0))) then 0 else 1 end')" != "0" ]; then
               echo "MISSING: SBOM on ${REG}:${VERSION} for ${platform}" >&2
               exit 1
             fi
-            if [ "$(printf '%s' "$prov_json" | jq --arg platform "$platform" --argjson single "$platform_count" 'if (type == "object") and ((has($platform) and (((.[$platform].SLSA // {}) | type) == "object" and ((.[$platform].SLSA | length) > 0))) or ($single == 1 and has("SLSA") and (((.SLSA | type) == "object") and ((.SLSA | length) > 0)))) then 0 else 1 end')" != "0" ]; then
+            if [ "$(printf '%s' "$prov_json" | jq --arg platform "$platform" 'if (type == "object") and (has($platform) and (((.[$platform].SLSA // {}) | type) == "object" and ((.[$platform].SLSA | length) > 0))) then 0 else 1 end')" != "0" ]; then
               echo "MISSING: Provenance on ${REG}:${VERSION} for ${platform}" >&2
               exit 1
             fi

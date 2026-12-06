@@ -239,20 +239,32 @@ def test_tagged_list_step_verifies_both_platforms(tmp_path, monkeypatch):
     assert r.stdout.count("VERIFIED:") == 2, r.stdout
 
 
-def test_tagged_list_single_platform_index_accepts_bare_shape(tmp_path, monkeypatch):
-    """One non-unknown platform manifest: the bare {"SPDX":…} shape is
-    accepted for that platform."""
+def test_tagged_list_one_platform_list_fails(tmp_path, monkeypatch):
+    """A one-platform list (count 1, bare shape) exits 1: a release tag
+    always has two platforms, and bare acceptance is gone."""
     monkeypatch.setenv("TMP", str(tmp_path))
     bin_dir = _write_stub(tmp_path, tag_sbom=TAG_ENTRY_SBOM, tag_prov=TAG_ENTRY_PROV, manifest=MANIFEST_ONE)
     r = _run(_tagged_step(), tmp_path, {}, bin_dir)
-    assert r.returncode == 0, r.stderr
-    assert r.stdout.count("VERIFIED:") == 2
+    assert r.returncode == 1
+    assert "platform manifests, a release needs exactly 2" in r.stderr
+    assert r.stdout.count("VERIFIED:") == 0
+
+
+def test_tagged_list_arm64_spdx_empty_fails(tmp_path, monkeypatch):
+    """The untested non-empty clause: a two-platform list where arm64's
+    SPDX is the EMPTY object {} must exit 1 (an empty SPDX is not an
+    attestation)."""
+    monkeypatch.setenv("TMP", str(tmp_path))
+    bin_dir = _write_stub(tmp_path, tag_sbom=json.dumps({AMD64: {"SPDX": {"k": "t"}}, ARM64: {"SPDX": {}}}))
+    r = _run(_tagged_step(), tmp_path, {}, bin_dir)
+    assert r.returncode == 1
+    assert f"MISSING: SBOM on ghcr.io/qfunction-ai/letta-local:0.16.43 for {ARM64}" in r.stderr
+    assert f"VERIFIED: {AMD64} SBOM+provenance" in r.stdout
 
 
 def test_tagged_list_bare_shape_rejected_on_two_platform_index(tmp_path, monkeypatch):
-    """A bare {"SPDX":…} on a TWO-platform index must FAIL: with both
-    platforms present, bare-shape acceptance never applies (a real
-    release can never pass on a bare stub)."""
+    """A bare {"SPDX":…} on a TWO-platform index must FAIL: bare
+    acceptance is gone — a bare stub cannot attest two platforms."""
     monkeypatch.setenv("TMP", str(tmp_path))
     bin_dir = _write_stub(tmp_path, tag_sbom=TAG_ENTRY_SBOM, tag_prov=TAG_ENTRY_PROV, manifest=MANIFEST_TWO)
     r = _run(_tagged_step(), tmp_path, {}, bin_dir)
