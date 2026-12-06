@@ -47,7 +47,7 @@ def _actor():
     return User(id="user-00000000-0000-0000-0000-000000000001", name="route-actor")
 
 
-def _route_env(monkeypatch, policy=None, deny_all=False, load_error=False, tool_schema=None):
+def _route_env(monkeypatch, policy=None, deny_all=False, load_error=False, tool_schema=None, tool_rules=None, metadata=None):
     """Stub everything the route touches up to the executor, capture the
     executor call, and fix the policy the loader returns."""
     actor = _actor()
@@ -56,6 +56,8 @@ def _route_env(monkeypatch, policy=None, deny_all=False, load_error=False, tool_
     agent.tools[0].name = "web_search"
     agent.tools[0].json_schema = tool_schema
     agent.tool_exec_environment_variables = []
+    agent.tool_rules = tool_rules
+    agent.metadata = metadata if metadata is not None else {}
 
     called = {"count": 0, "args": None}
 
@@ -184,3 +186,43 @@ def test_allow_canonicalizes_stringified_json_args(monkeypatch):
     result = _call_route(server, actor, request)
     assert result.status == "success", f"an allowed call must run: {result}"
     assert called["args"] == {"payload": {"inner": "value"}}, f"executed args must be canonical (decoded): {called['args']}"
+
+
+class _TRRequiresApproval:
+    type = "requires_approval"
+    tool_name = "web_search"
+
+
+def test_requires_approval_tool_rule_returns_403(monkeypatch):
+    """A requires_approval tool rule gates the endpoint exactly like a
+    policy require_approval match — the tool does not run."""
+    actor, server, request, called, _ = _route_env(monkeypatch, tool_rules=[_TRRequiresApproval()])
+    with pytest.raises(HTTPException) as excinfo:
+        _call_route(server, actor, request)
+    assert excinfo.value.status_code == 403, f"expected 403, got {excinfo.value.status_code}"
+    assert "approval" in str(excinfo.value.detail).lower(), f"the message must mention approval: {excinfo.value.detail}"
+    assert called["count"] == 0, "the executor must not run for an approval-gated tool rule"
+
+
+class _BadValidator:
+    """An argument validator that rejects everything (proves the opt-in
+    flag is honored on the endpoint)."""
+
+    @staticmethod
+    def validate_tool_args(tool_name, args, schema):
+        return "argument rejected by test validator"
+
+
+def test_opted_in_argument_validation_refuses(monkeypatch):
+    """With enable_content_validation in the agent metadata, the loop's
+    argument validation runs here too — a rejected argument is refused."""
+    actor, server, request, called, _ = _route_env(
+        monkeypatch, metadata={"enable_content_validation": True}
+    )
+    import letta.security.tool_arg_validator as _tav
+
+    monkeypatch.setattr(_tav, "validate_tool_args", _BadValidator.validate_tool_args, raising=False)
+    with pytest.raises(HTTPException) as excinfo:
+        _call_route(server, actor, request)
+    assert excinfo.value.status_code == 403, f"expected 403, got {excinfo.value.status_code}"
+    assert called["count"] == 0, "the executor must not run when argument validation rejects the call"

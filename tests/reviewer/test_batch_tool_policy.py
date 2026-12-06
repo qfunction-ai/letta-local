@@ -43,7 +43,7 @@ class _Sham:
         self.events.append(kwargs)
 
 
-def _agent_state():
+def _agent_state(tool_rules=None, metadata=None):
     from datetime import datetime, timezone
     from uuid import uuid4
 
@@ -73,6 +73,8 @@ def _agent_state():
         created_at=datetime.now(timezone.utc),
     )
     state.tools = [Tool(id=f"tool-{uuid4()}", name="web_search", json_schema=TOOL_SCHEMA)]
+    state.tool_rules = tool_rules
+    state.metadata = metadata if metadata is not None else {}
     return state
 
 
@@ -120,8 +122,8 @@ def _patch(monkeypatch, policy=None, deny_all=False, load_error=False):
     return called, audit_spy
 
 
-def _run(monkeypatch, policy=None, deny_all=False, load_error=False):
-    state = _agent_state()
+def _run(monkeypatch, policy=None, deny_all=False, load_error=False, tool_rules=None, metadata=None):
+    state = _agent_state(tool_rules=tool_rules, metadata=metadata)
     called, audit_spy = _patch(monkeypatch, policy=policy, deny_all=deny_all, load_error=load_error)
     result = asyncio.run(execute_tool_wrapper(_params(state)))
     return result, called, audit_spy
@@ -180,3 +182,37 @@ def test_allow_runs_once_with_canonical_args(monkeypatch):
     assert called["args"] == {"payload": {"inner": "value"}}, (
         f"executed args must be canonical (stringified JSON decoded): {called['args']}"
     )
+
+
+class _TRRequiresApproval:
+    type = "requires_approval"
+    tool_name = "web_search"
+
+
+def test_requires_approval_tool_rule_returns_error(monkeypatch):
+    """A requires_approval tool rule gates the batch path exactly like a
+    policy require_approval match — the tool does not run."""
+    result, called, _ = _run(monkeypatch, tool_rules=[_TRRequiresApproval()])
+    assert result[1].status == "error", f"expected an error result, got: {result[1]}"
+    assert "approval" in str(result[1].func_return).lower(), f"message must mention approval: {result[1].func_return}"
+    assert called["count"] == 0, "the executor must not run for an approval-gated tool rule"
+
+
+class _BadValidator:
+    """An argument validator that rejects everything (proves the opt-in
+    flag is honored on the batch path)."""
+
+    @staticmethod
+    def validate_tool_args(tool_name, args, schema):
+        return "argument rejected by test validator"
+
+
+def test_opted_in_argument_validation_refuses(monkeypatch):
+    """With enable_content_validation in the agent metadata, the loop's
+    argument validation runs here too — a rejected argument is refused."""
+    import letta.security.tool_arg_validator as _tav
+
+    monkeypatch.setattr(_tav, "validate_tool_args", _BadValidator.validate_tool_args, raising=False)
+    result, called, _ = _run(monkeypatch, metadata={"enable_content_validation": True})
+    assert result[1].status == "error", f"expected an error result, got: {result[1]}"
+    assert called["count"] == 0, "the executor must not run when argument validation rejects the call"

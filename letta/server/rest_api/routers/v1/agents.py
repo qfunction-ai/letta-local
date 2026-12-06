@@ -826,44 +826,14 @@ async def run_tool_for_agent(
     # The per-agent run endpoint is an execution path into the agent's
     # tools, so the agent's tool-call policy applies here exactly as it
     # does in the agent loop: same loader (fail-closed), same argument
-    # canonicalization, same check so the audit trail matches.
-    from letta.security import agent_security as _sec
-    from letta.security.arg_canonicalizer import canonicalize_tool_args
-    from letta.security.audit import AuditLogger
-    from letta.security.policy import PolicyChecker
+    # canonicalization, same check so the audit trail matches, plus the
+    # agent's requires_approval tool rules and its opt-in argument
+    # validation. One shared implementation with the batch path.
+    from letta.security.direct_tool_policy import evaluate_direct_tool_call
 
-    class _PolicyAgentShim:
-        """Minimal agent view for the shared security helpers."""
-
-        def __init__(self):
-            self.agent_id = str(agent_id)
-            self.actor = actor
-            self.policy_checker = PolicyChecker()
-            self.audit_logger = AuditLogger()
-            self.logger = logger
-            self.agent_state = agent
-            self.tool_arg_validation_enabled = False
-
-    _shim = _PolicyAgentShim()
-    try:
-        await _sec.load_tool_call_policy(_shim)
-    except Exception:
-        _shim.policy_checker.deny_all = True
-
-    _tool_schema = tool.json_schema if getattr(tool, "json_schema", None) else None
-    _canonical_args = canonicalize_tool_args(dict(request.args or {}), _tool_schema)
-    _decision = await _sec.check_policy(_shim, tool_name, _canonical_args, None, None)
-    if not _decision.allowed:
-        if _decision.action == "require_approval":
-            _detail = f"Tool '{tool_name}' requires approval and must run through the agent."
-        else:
-            _detail = f"Tool '{tool_name}' was denied by the security policy."
-        from letta.security.audit_helpers import log_tool_denied
-
-        await log_tool_denied(
-            _shim.audit_logger, _shim.agent_id, actor, tool_name, _decision.reason, None, None, matched_rule=_decision.matched_rule
-        )
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_detail)
+    _outcome, _reason, _canonical_args = await evaluate_direct_tool_call(agent, actor, tool, tool_name, request.args)
+    if _outcome != "allow":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_reason)
 
     # Build environment variables dict from agent secrets
     # Use pre-decrypted value field (populated in from_orm_async)

@@ -71,49 +71,19 @@ async def _policy_gate_for(params: ToolExecutionParams, target_tool) -> tuple[Op
     """Evaluate the agent's tool-call policy for one batch tool call.
 
     Same path as the interactive loop: the same fail-closed loader, the
-    same argument canonicalization, the same check (via a small shim, so
-    the audit trail matches). Returns (refusal_reason, canonical_args):
-    refusal_reason is None when the call is allowed, otherwise a
-    human-readable policy message, and the tool must not run.
+    same argument canonicalization, the same check, the agent's
+    requires_approval tool rules, and its opt-in argument validation —
+    one shared implementation with the per-agent run endpoint.
+    Returns (refusal_reason, canonical_args): refusal_reason is None
+    when the call is allowed, otherwise a human-readable policy message,
+    and the tool must not run.
     """
-    from letta.security import agent_security as _sec
-    from letta.security.arg_canonicalizer import canonicalize_tool_args
-    from letta.security.audit import AuditLogger
-    from letta.security.policy import PolicyChecker
+    from letta.security.direct_tool_policy import evaluate_direct_tool_call
 
-    class _PolicyAgentShim:
-        """Minimal agent view for the shared security helpers."""
-
-        def __init__(self):
-            self.agent_id = params.agent_id
-            self.actor = params.actor
-            self.policy_checker = PolicyChecker()
-            self.audit_logger = AuditLogger()
-            self.logger = logger
-            self.agent_state = params.agent_state
-            self.tool_arg_validation_enabled = False
-
-    shim = _PolicyAgentShim()
-    try:
-        await _sec.load_tool_call_policy(shim)
-    except Exception:
-        shim.policy_checker.deny_all = True
-
-    tool_schema = target_tool.json_schema if getattr(target_tool, "json_schema", None) else None
-    canonical_args = canonicalize_tool_args(dict(params.tool_args or {}), tool_schema)
-    decision = await _sec.check_policy(shim, params.tool_call_name, canonical_args, None, None)
-    if not decision.allowed:
-        if decision.action == "require_approval":
-            reason = f"Tool '{params.tool_call_name}' requires approval and must run through the agent."
-        else:
-            reason = f"Tool '{params.tool_call_name}' was denied by the security policy."
-        from letta.security.audit_helpers import log_tool_denied
-
-        await log_tool_denied(
-            shim.audit_logger, shim.agent_id, shim.actor, params.tool_call_name, decision.reason, None, None, matched_rule=decision.matched_rule
-        )
-        return reason, canonical_args
-    return None, canonical_args
+    outcome, reason, canonical_args = await evaluate_direct_tool_call(
+        params.agent_state, params.actor, target_tool, params.tool_call_name, params.tool_args
+    )
+    return (reason if outcome != "allow" else None), canonical_args
 
 
 async def execute_tool_wrapper(params: ToolExecutionParams) -> tuple[str, ToolExecutionResult]:
