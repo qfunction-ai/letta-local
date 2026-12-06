@@ -15,27 +15,17 @@ from letta.settings import tool_settings
 logger = get_logger(__name__)
 
 
-async def _load_policy_for_state(agent_state: "AgentState"):
+async def _load_policy_for_state(agent_state: "AgentState", actor=None):
     """Load the agent's tool-call policy into a fresh checker.
 
-    Uses the same loader as the agent loop (fail-closed). Returns the
-    checker; on load failure the checker is left in the deny-all state.
+    Uses the same loader as the agent loop (fail-closed), scoped to the
+    requesting actor's organization. Returns the checker. Kept as a
+    thin wrapper so tests can patch one name; the shim is shared with
+    the other direct-call paths (letta/security/direct_tool_policy.py).
     """
-    from letta.security.agent_security import load_tool_call_policy
-    from letta.security.policy import PolicyChecker
+    from letta.security.direct_tool_policy import load_policy_for_state
 
-    class _PolicyShim:
-        """Minimal policy-bearing view of an agent for the loader."""
-
-        def __init__(self, state):
-            self.agent_id = state.id
-            self.actor = None
-            self.policy_checker = PolicyChecker()
-            self.logger = logger
-
-    shim = _PolicyShim(agent_state)
-    await load_tool_call_policy(shim)
-    return shim.policy_checker
+    return await load_policy_for_state(agent_state, actor)
 
 
 def _resolve_pinned(target_url: str) -> str:
@@ -162,7 +152,7 @@ class LettaBuiltinToolExecutor(ToolExecutor):
         # agent's policy restricts tool calls — or cannot be loaded —
         # the sandbox is not created at all.
         try:
-            checker = await _load_policy_for_state(agent_state)
+            checker = await _load_policy_for_state(agent_state, getattr(self, "actor", None))
         except Exception:
             from letta.security.policy import PolicyChecker
 

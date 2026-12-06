@@ -127,7 +127,7 @@ def _patch_sandbox(monkeypatch, created):
 def _patch_loader(monkeypatch, policy=None, deny_all=False, raise_error=False):
     """Point the loader the executor uses at a canned result."""
 
-    async def _load(state):
+    async def _load(state, actor=None):
         if raise_error:
             raise RuntimeError("policy load failed")
         checker = PolicyChecker(policy if policy is not None else ToolCallPolicy())
