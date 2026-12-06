@@ -191,12 +191,47 @@ def test_an_unverifiable_enc_value_keeps_the_legacy_copy(monkeypatch):
 
 
 def test_a_second_run_changes_nothing(monkeypatch):
+    """Real ciphertexts everywhere: the FIRST run clears every seeded
+    legacy value (a non-empty diff), the SECOND run changes nothing in
+    ANY table of the inventory (not just mcp_server)."""
+    from letta.helpers.crypto_utils import CryptoUtils
+
     _patch_key(monkeypatch)
     db = _db()
+    # seed REAL ciphertexts in every *_enc column that has a legacy twin
+    # (over the fake enc:v1:* seeds — those never verify)
+    inventory = _migration()._LEGACY
+    seeded = []
+    for table, legacy, enc, pk, _cleared in inventory:
+        for (id_,) in db.execute(f"SELECT {pk} FROM {table} WHERE {enc} IS NOT NULL").fetchall():
+            db.execute(f"UPDATE {table} SET {enc} = ? WHERE {pk} = ?", (CryptoUtils.encrypt("real-secret"), id_))
+            seeded.append((table, id_))
+    db.commit()
+    assert seeded, "the seed must produce rows in every inventory table"
+
     _run(db, monkeypatch)
-    before = db.execute("SELECT * FROM mcp_server").fetchall()
+
+    # the first run DID clear legacy values (the old version of this test
+    # changed nothing at all and asserted nothing)
+    changed = []
+    for table, legacy, enc, pk, _cleared in inventory:
+        n = db.execute(
+            f"SELECT COUNT(*) FROM {table} WHERE {legacy} IS NULL OR {legacy} = ''"
+        ).fetchone()[0]
+        total = db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        if n:
+            changed.append((table, n, total))
+    assert changed, "the first run must clear at least one legacy value"
+
+    def snapshot():
+        return {
+            table: db.execute(f"SELECT * FROM {table} ORDER BY {pk}").fetchall()
+            for table, *_ in inventory
+        }
+
+    before = snapshot()
     _run(db, monkeypatch)
-    assert db.execute("SELECT * FROM mcp_server").fetchall() == before
+    assert snapshot() == before
 
 
 def test_the_migration_is_wired_and_the_only_head():
@@ -204,10 +239,128 @@ def test_the_migration_is_wired_and_the_only_head():
     assert 'down_revision: Union[str, None] = "c41f9e2a7b3d"' in text
     # the clear is gated on the enc value verifying
     assert "_enc_verifies" in text
-    assert "executemany" in text
     children = [p.name for p in (ROOT / "alembic/versions").glob("*.py") if '"e7d1a3b5c9f2"' in p.read_text() and p != MIGRATION]
     # DS-2 follows it (test_ds2_audit_survives_agent_delete.py keeps that one the only head)
     assert children == ["f1c3d5e7a9b2_security_events_survive_agent_delete.py"], children
+
+
+def test_the_clear_is_executemany_with_param_dicts(monkeypatch):
+    """Behavioural executemany check: a spy on the connection's execute
+    sees the UPDATE called with a LIST of parameter dicts."""
+    from letta.helpers.crypto_utils import CryptoUtils
+
+    _patch_key(monkeypatch)
+    db = _db()
+    db.execute("UPDATE mcp_server SET token_enc = ? WHERE id = 's-both'", (CryptoUtils.encrypt("real"),))
+    db.execute("UPDATE providers SET api_key_enc = ? WHERE id = 'p-both'", (CryptoUtils.encrypt("real"),))
+    db.commit()
+
+    calls = []
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import create_engine
+
+    engine = create_engine("sqlite://", creator=lambda: db)
+    with engine.connect() as conn:
+        real_execute = conn.execute
+
+        def spy(clause, parameters=None, **kw):
+            text_str = str(clause)
+            if text_str.startswith("UPDATE") and isinstance(parameters, list):
+                calls.append((text_str.split()[1], parameters))
+            return real_execute(clause, parameters, **kw)
+
+        conn.execute = spy  # type: ignore[method-assign]
+        ctx = MigrationContext.configure(conn)
+        with Operations.context(ctx):
+            _migration().upgrade()
+
+    update_tables = [t for t, params in calls]
+    assert update_tables == ["mcp_server", "providers"], calls
+    for _t, params in calls:
+        assert isinstance(params, list)
+        assert all(isinstance(p, dict) and set(p.keys()) == {"pk"} for p in params)
+
+
+# --- G-2: startup visibility (counts in the alembic migration log) ---
+
+
+def _real_ciphertext_db(monkeypatch):
+    """The standard seed with REAL ciphertexts in every *_enc column
+    that has a legacy twin (the fake enc:v1:* values never verify)."""
+    from letta.helpers.crypto_utils import CryptoUtils
+
+    db = _db()
+    for table, _legacy, enc, pk, _cleared in _migration()._LEGACY:
+        for (id_,) in db.execute(f"SELECT {pk} FROM {table} WHERE {enc} IS NOT NULL").fetchall():
+            db.execute(f"UPDATE {table} SET {enc} = ? WHERE {pk} = ?", (CryptoUtils.encrypt("real-secret"), id_))
+    db.commit()
+    return db
+
+
+def test_upgrade_logs_per_table_counts(monkeypatch, caplog):
+    import logging
+
+    _patch_key(monkeypatch)
+    db = _real_ciphertext_db(monkeypatch)
+    # expected counts per (table, legacy): rows carrying BOTH a legacy
+    # value and an enc value (the e-new row's legacy value is '' and is
+    # excluded by the NOT NULL columns' select, so it is not counted)
+    expected = {}
+    for table, legacy, enc, pk, cleared in _migration()._LEGACY:
+        extra = f" AND {legacy} <> ''" if cleared == "''" else ""
+        n = db.execute(
+            f"SELECT COUNT(*) FROM {table} WHERE {legacy} IS NOT NULL AND {enc} IS NOT NULL" + extra
+        ).fetchone()[0]
+        expected[(table, legacy)] = n
+
+    with caplog.at_level(logging.INFO, logger="alembic.runtime.migration"):
+        _run(db, monkeypatch)
+
+    logged = {}
+    for rec in caplog.records:
+        m = re.match(r"^(\S+)\.(\S+): (\d+) with both values, (\d+) verified, (\d+) cleared$", rec.getMessage())
+        if m:
+            logged[(m.group(1), m.group(2))] = (int(m.group(3)), int(m.group(4)), int(m.group(5)))
+
+    assert set(logged.keys()) == set(expected.keys())
+    for key, n in expected.items():
+        both, verified, cleared = logged[key]
+        assert both == n, (key, n, logged[key])
+        assert verified == n and cleared == n, (key, logged[key])
+
+
+def test_upgrade_logs_never_contain_values(monkeypatch, caplog):
+    import logging
+
+    _patch_key(monkeypatch)
+    db = _real_ciphertext_db(monkeypatch)
+    # the SEED VALUES (not the column names): every legacy plaintext
+    # value and every ciphertext string. The check runs over each
+    # per-table log line with its STRUCTURAL '<table>.<legacy column>:'
+    # prefix removed — the prefix vocabulary belongs to the inventory
+    # ('token', 'value', ...), not to the seed, and single-letter seed
+    # values ('c', 'a', 'k', 'r', 's', 'v') are substrings of column
+    # names, so they cannot be judged by substring over structure.
+    plaintexts = ["tok", '{"a": "b"}', "ak"]
+    ciphertexts = [
+        row[0]
+        for row in db.execute("SELECT DISTINCT token_enc FROM mcp_server WHERE token_enc IS NOT NULL").fetchall()
+    ]
+    assert plaintexts and ciphertexts
+
+    with caplog.at_level(logging.INFO, logger="alembic.runtime.migration"):
+        _run(db, monkeypatch)
+
+    # only the migration's own per-table lines are judged (alembic's
+    # own 'Context impl' lines are not the migration's output)
+    lines = [rec.getMessage() for rec in caplog.records if " with both values, " in rec.getMessage()]
+    assert lines, "the per-table count lines must be present"
+    for value in plaintexts + ciphertexts:
+        for line in lines:
+            counts_part = line.split(": ", 1)[1]
+            assert value not in counts_part, f"seeded value leaked into the log: {value!r} in {line!r}"
 
 
 # --- reencrypt and the report ---

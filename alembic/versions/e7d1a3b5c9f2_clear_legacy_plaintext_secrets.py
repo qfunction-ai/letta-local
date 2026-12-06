@@ -18,11 +18,14 @@ Revises: c41f9e2a7b3d
 Create Date: 2026-12-01
 """
 
+import logging
 from typing import Sequence, Union
 
 from sqlalchemy import text
 
 from alembic import op
+
+logger = logging.getLogger("alembic.runtime.migration")
 
 revision: str = "e7d1a3b5c9f2"
 down_revision: Union[str, None] = "c41f9e2a7b3d"
@@ -74,6 +77,9 @@ def upgrade() -> None:
         )
         rows = conn.execute(text(select_sql)).fetchall()
         good = [(pk_value, enc_value) for pk_value, enc_value in rows if _enc_verifies(enc_value)]
+        # startup visibility, COUNTS ONLY (never values): one line per
+        # inventory row so the operator sees what the migration cleared
+        logger.info("%s.%s: %d with both values, %d verified, %d cleared", table, legacy, len(rows), len(good), len(good))
         if not good:
             continue
         update_sql = (
