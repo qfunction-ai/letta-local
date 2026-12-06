@@ -63,8 +63,6 @@ def _stub_401(monkeypatch, counter):
 
 
 def test_sync_401_probes_once_per_window(fresh_cache, monkeypatch):
-    import logging
-
     now = {"t": 0.0}
     _clock(monkeypatch, now)
     counter = {"requests": 0}
