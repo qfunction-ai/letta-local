@@ -72,13 +72,6 @@ def _cut_userinfo(value: str) -> str:
                 colon_positions = []
                 i += 2
                 continue
-        if ch == "/" and i + 1 < n and value[i + 1] == "/":
-            prev = value[i - 1] if i > 0 else " "
-            if authority_start != i + 2 and (i == 0 or prev in " \t(<["):
-                authority_start = i + 2
-                colon_positions = []
-                i += 2
-                continue
         if ch == ":":
             colon_positions.append(i)
         elif ch == "@" and authority_start != -1:
