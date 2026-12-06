@@ -191,9 +191,10 @@ def test_an_unverifiable_enc_value_keeps_the_legacy_copy(monkeypatch):
 
 
 def test_a_second_run_changes_nothing(monkeypatch):
-    """Real ciphertexts everywhere: the FIRST run clears every seeded
-    legacy value (a non-empty diff), the SECOND run changes nothing in
-    ANY table of the inventory (not just mcp_server)."""
+    """Real ciphertexts everywhere: snapshot BEFORE the first run, assert
+    the first run CHANGES the snapshot (a real diff), pin the exact
+    "both" rows cleared and the "only" rows untouched, then assert the
+    second run changes nothing in ANY table of the inventory."""
     from letta.helpers.crypto_utils import CryptoUtils
 
     _patch_key(monkeypatch)
@@ -201,27 +202,10 @@ def test_a_second_run_changes_nothing(monkeypatch):
     # seed REAL ciphertexts in every *_enc column that has a legacy twin
     # (over the fake enc:v1:* seeds — those never verify)
     inventory = _migration()._LEGACY
-    seeded = []
-    for table, legacy, enc, pk, _cleared in inventory:
+    for table, _legacy, enc, pk, _cleared in inventory:
         for (id_,) in db.execute(f"SELECT {pk} FROM {table} WHERE {enc} IS NOT NULL").fetchall():
             db.execute(f"UPDATE {table} SET {enc} = ? WHERE {pk} = ?", (CryptoUtils.encrypt("real-secret"), id_))
-            seeded.append((table, id_))
     db.commit()
-    assert seeded, "the seed must produce rows in every inventory table"
-
-    _run(db, monkeypatch)
-
-    # the first run DID clear legacy values (the old version of this test
-    # changed nothing at all and asserted nothing)
-    changed = []
-    for table, legacy, enc, pk, _cleared in inventory:
-        n = db.execute(
-            f"SELECT COUNT(*) FROM {table} WHERE {legacy} IS NULL OR {legacy} = ''"
-        ).fetchone()[0]
-        total = db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
-        if n:
-            changed.append((table, n, total))
-    assert changed, "the first run must clear at least one legacy value"
 
     def snapshot():
         return {
@@ -231,7 +215,30 @@ def test_a_second_run_changes_nothing(monkeypatch):
 
     before = snapshot()
     _run(db, monkeypatch)
-    assert snapshot() == before
+    after_first = snapshot()
+    assert after_first != before, "the first run must change the seed (clear verified legacy values)"
+
+    # the specific "both" rows: legacy copies of VERIFIED enc values are
+    # cleared (NULL, or '' for the NOT NULL value columns)
+    cleared = lambda q: db.execute(q).fetchone()[0]  # noqa: E731
+    assert cleared("SELECT token FROM mcp_server WHERE id = 's-both'") is None
+    assert cleared("SELECT custom_headers FROM mcp_server WHERE id = 's-both'") is None
+    assert cleared("SELECT authorization_code FROM mcp_oauth WHERE id = 'o-both'") is None
+    assert cleared("SELECT access_token FROM mcp_oauth WHERE id = 'o-both'") is None
+    assert cleared("SELECT refresh_token FROM mcp_oauth WHERE id = 'o-both'") is None
+    assert cleared("SELECT client_secret FROM mcp_oauth WHERE id = 'o-both'") is None
+    assert cleared("SELECT api_key FROM providers WHERE id = 'p-both'") is None
+    assert cleared("SELECT access_key FROM providers WHERE id = 'p-both'") is None
+    assert cleared("SELECT value FROM sandbox_environment_variables WHERE id = 'e-both'") == ""
+    assert cleared("SELECT value FROM agent_environment_variables WHERE id = 'a-both'") == ""
+
+    # the "only" rows (no enc value): untouched — they stay for reencrypt
+    assert db.execute("SELECT token, custom_headers FROM mcp_server WHERE id = 's-only'").fetchone() == ("tok", '{"a": "b"}')
+    assert db.execute("SELECT authorization_code, access_token, refresh_token, client_secret FROM mcp_oauth WHERE id = 'o-only'").fetchone() == ("c", "a", "r", "s")
+    assert db.execute("SELECT api_key, access_key FROM providers WHERE id = 'p-only'").fetchone() == ("k", None)
+
+    _run(db, monkeypatch)
+    assert snapshot() == after_first
 
 
 def test_the_migration_is_wired_and_the_only_head():
@@ -285,16 +292,43 @@ def test_the_clear_is_executemany_with_param_dicts(monkeypatch):
 
 # --- G-2: startup visibility (counts in the alembic migration log) ---
 
+# DISTINCTIVE seed values: long enough that no column name, table name
+# or log phrase can contain them by accident.
+PLAIN_TOKEN = "LEGACY-PLAIN-7f3a"
+PLAIN_HEADERS = '{"k": "LEGACY-PLAIN-7f3a"}'
+PLAIN_CODE = "LEGACY-CODE-b41c"
+PLAIN_ACCESS = "LEGACY-ACCESS-d52e"
+PLAIN_REFRESH = "LEGACY-REFRESH-e63d"
+PLAIN_SECRET = "LEGACY-SECRET-f74e"
+PLAIN_APIKEY = "LEGACY-APIKEY-a85d"
+PLAIN_ACCESSKEY = "LEGACY-ACCESSKEY-b96d"
+PLAIN_VALUE = "LEGACY-VALUE-c07d"
+REAL_SECRET = "REAL-SECRET-91c2"
 
-def _real_ciphertext_db(monkeypatch):
-    """The standard seed with REAL ciphertexts in every *_enc column
-    that has a legacy twin (the fake enc:v1:* values never verify)."""
+
+def _distinctive_db(monkeypatch):
+    """The seed with DISTINCTIVE plaintext values and REAL ciphertexts
+    (made from REAL-SECRET-91c2) in every *_enc column that has a legacy
+    twin — so every table's logged counts are real and every value is
+    unique enough to detect in a log record."""
     from letta.helpers.crypto_utils import CryptoUtils
 
     db = _db()
+    db.execute(
+        "UPDATE mcp_server SET token = ?, custom_headers = ? WHERE id IN ('s-both', 's-only')",
+        (PLAIN_TOKEN, PLAIN_HEADERS),
+    )
+    db.execute(
+        "UPDATE mcp_oauth SET authorization_code = ?, access_token = ?, refresh_token = ?, client_secret = ? "
+        "WHERE id IN ('o-both', 'o-only')",
+        (PLAIN_CODE, PLAIN_ACCESS, PLAIN_REFRESH, PLAIN_SECRET),
+    )
+    db.execute("UPDATE providers SET api_key = ?, access_key = ? WHERE id IN ('p-both', 'p-only')", (PLAIN_APIKEY, PLAIN_ACCESSKEY))
+    db.execute("UPDATE sandbox_environment_variables SET value = ? WHERE id IN ('e-both', 'e-only')", (PLAIN_VALUE,))
+    db.execute("UPDATE agent_environment_variables SET value = ? WHERE id IN ('a-both', 'a-only')", (PLAIN_VALUE,))
     for table, _legacy, enc, pk, _cleared in _migration()._LEGACY:
         for (id_,) in db.execute(f"SELECT {pk} FROM {table} WHERE {enc} IS NOT NULL").fetchall():
-            db.execute(f"UPDATE {table} SET {enc} = ? WHERE {pk} = ?", (CryptoUtils.encrypt("real-secret"), id_))
+            db.execute(f"UPDATE {table} SET {enc} = ? WHERE {pk} = ?", (CryptoUtils.encrypt(REAL_SECRET), id_))
     db.commit()
     return db
 
@@ -303,7 +337,7 @@ def test_upgrade_logs_per_table_counts(monkeypatch, caplog):
     import logging
 
     _patch_key(monkeypatch)
-    db = _real_ciphertext_db(monkeypatch)
+    db = _distinctive_db(monkeypatch)
     # expected counts per (table, legacy): rows carrying BOTH a legacy
     # value and an enc value (the e-new row's legacy value is '' and is
     # excluded by the NOT NULL columns' select, so it is not counted)
@@ -335,32 +369,32 @@ def test_upgrade_logs_never_contain_values(monkeypatch, caplog):
     import logging
 
     _patch_key(monkeypatch)
-    db = _real_ciphertext_db(monkeypatch)
-    # the SEED VALUES (not the column names): every legacy plaintext
-    # value and every ciphertext string. The check runs over each
-    # per-table log line with its STRUCTURAL '<table>.<legacy column>:'
-    # prefix removed — the prefix vocabulary belongs to the inventory
-    # ('token', 'value', ...), not to the seed, and single-letter seed
-    # values ('c', 'a', 'k', 'r', 's', 'v') are substrings of column
-    # names, so they cannot be judged by substring over structure.
-    plaintexts = ["tok", '{"a": "b"}', "ak"]
+    db = _distinctive_db(monkeypatch)
+    secrets = [
+        PLAIN_TOKEN,
+        PLAIN_HEADERS,
+        PLAIN_CODE,
+        PLAIN_ACCESS,
+        PLAIN_REFRESH,
+        PLAIN_SECRET,
+        PLAIN_APIKEY,
+        PLAIN_ACCESSKEY,
+        PLAIN_VALUE,
+        REAL_SECRET,
+    ]
     ciphertexts = [
         row[0]
         for row in db.execute("SELECT DISTINCT token_enc FROM mcp_server WHERE token_enc IS NOT NULL").fetchall()
     ]
-    assert plaintexts and ciphertexts
+    assert ciphertexts, "the distinctive seed must produce real ciphertexts"
 
     with caplog.at_level(logging.INFO, logger="alembic.runtime.migration"):
         _run(db, monkeypatch)
 
-    # only the migration's own per-table lines are judged (alembic's
-    # own 'Context impl' lines are not the migration's output)
-    lines = [rec.getMessage() for rec in caplog.records if " with both values, " in rec.getMessage()]
-    assert lines, "the per-table count lines must be present"
-    for value in plaintexts + ciphertexts:
-        for line in lines:
-            counts_part = line.split(": ", 1)[1]
-            assert value not in counts_part, f"seeded value leaked into the log: {value!r} in {line!r}"
+    for rec in caplog.records:
+        msg = rec.getMessage()
+        for value in secrets + ciphertexts + ["enc:v1:"]:
+            assert value not in msg, f"seeded value leaked into a log record: {value!r} in {msg!r}"
 
 
 # --- reencrypt and the report ---
