@@ -15,6 +15,29 @@ from letta.settings import tool_settings
 logger = get_logger(__name__)
 
 
+async def _load_policy_for_state(agent_state: "AgentState"):
+    """Load the agent's tool-call policy into a fresh checker.
+
+    Uses the same loader as the agent loop (fail-closed). Returns the
+    checker; on load failure the checker is left in the deny-all state.
+    """
+    from letta.security.agent_security import load_tool_call_policy
+    from letta.security.policy import PolicyChecker
+
+    class _PolicyShim:
+        """Minimal policy-bearing view of an agent for the loader."""
+
+        def __init__(self, state):
+            self.agent_id = state.id
+            self.actor = None
+            self.policy_checker = PolicyChecker()
+            self.logger = logger
+
+    shim = _PolicyShim(agent_state)
+    await load_tool_call_policy(shim)
+    return shim.policy_checker
+
+
 def _resolve_pinned(target_url: str) -> str:
     """Resolve target_url and pin the connection to ONE public address
     (the smallest), judged by the shared egress helper: a rebinding
@@ -130,7 +153,28 @@ class LettaBuiltinToolExecutor(ToolExecutor):
     async def run_code_with_tools(self, agent_state: "AgentState", code: str) -> ToolExecutionResult:
         from e2b_code_interpreter import AsyncSandbox
 
+        from letta.security.policy_gate import RESTRICTIVE_MESSAGE, policy_is_restrictive
         from letta.utils import get_friendly_error_msg
+
+        # Sandbox code can invoke the agent's other tools (custom tool
+        # source is pasted in; the rest go through the per-agent run
+        # endpoint) without a per-call policy evaluation. When the
+        # agent's policy restricts tool calls — or cannot be loaded —
+        # the sandbox is not created at all.
+        try:
+            checker = await _load_policy_for_state(agent_state)
+        except Exception:
+            from letta.security.policy import PolicyChecker
+
+            checker = PolicyChecker()
+            checker.deny_all = True
+
+        if policy_is_restrictive(checker, getattr(agent_state, "tool_rules", None)):
+            return ToolExecutionResult(
+                status="error",
+                func_return=RESTRICTIVE_MESSAGE,
+                agent_state=agent_state,
+            )
 
         if tool_settings.e2b_api_key is None:
             raise ValueError("E2B_API_KEY is not set")
