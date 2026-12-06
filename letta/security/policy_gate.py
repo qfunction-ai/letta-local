@@ -34,6 +34,7 @@ def policy_is_restrictive(
       - ``denied_tools`` is non-empty;
       - ``approval_required_tools`` is non-empty;
       - ``max_calls_per_tool`` is non-empty;
+      - loop detection is enabled;
       - ``defaults.action`` is not allow;
       - ``defaults.max_tool_calls`` is set;
       - any rule's action is deny or require_approval;
@@ -66,6 +67,8 @@ def policy_is_restrictive(
     if policy.approval_required_tools:
         return True
     if policy.max_calls_per_tool:
+        return True
+    if policy.loop_detection is not None and policy.loop_detection.enabled:
         return True
 
     defaults = policy.defaults

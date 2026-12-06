@@ -29,6 +29,10 @@ from typing import Any, Optional, Tuple
 
 DENY_MESSAGE = "Tool '{name}' was denied by the security policy."
 APPROVAL_MESSAGE = "Tool '{name}' requires approval and must run through the agent."
+SANDBOX_REFUSAL_MESSAGE = "run_code_with_tools is disabled for this agent because its tool policy restricts tool calls."
+SANDBOX_NO_INJECTION_MESSAGE = (
+    "run_code runs without tool injection for this agent because its tool policy restricts tool calls."
+)
 
 
 def _arg_validation_enabled(agent_state) -> bool:
@@ -72,11 +76,14 @@ async def evaluate_direct_tool_call(
         """Minimal agent view for the shared security helpers.
 
         Carries the requesting actor (the policy load is scoped to the
-        actor's organization) and the agent's opt-in argument-validation
-        flag, so the check behaves as it does in the loop.
+        actor's organization), the agent's opt-in argument-validation
+        flag, and a canary checker for the loader to arm, so the checks
+        behave as they do in the loop.
         """
 
         def __init__(self):
+            from letta.security.canary import CanaryChecker
+
             self.agent_id = agent_state.id
             self.actor = actor
             self.policy_checker = PolicyChecker()
@@ -84,6 +91,7 @@ async def evaluate_direct_tool_call(
             self.logger = get_logger(__name__)
             self.agent_state = agent_state
             self.tool_arg_validation_enabled = _arg_validation_enabled(agent_state)
+            self.canary_checker = CanaryChecker()
 
     shim = _PolicyAgentShim()
     try:
@@ -91,25 +99,51 @@ async def evaluate_direct_tool_call(
     except Exception:
         shim.policy_checker.deny_all = True
 
+    # Load the canary the way the loop does (fail-closed on error: a
+    # fresh armed value still catches exfiltration).
+    from letta.security.canary import CanaryChecker
+
+    try:
+        await _sec.load_canary(shim)
+    except Exception:
+        if not shim.canary_checker.canary_value:
+            shim.canary_checker.update_canary(CanaryChecker.generate_canary_value())
+    canary_checker = shim.canary_checker
+
     tool_schema = tool.json_schema if getattr(tool, "json_schema", None) else None
     canonical_args = canonicalize_tool_args(dict(args or {}), tool_schema)
 
+    # The canary check runs FIRST, before any approval or denial
+    # handling (a canary-bearing call must never reach a human approval
+    # request) — same order as the loop, with the same audit event.
+    if canary_checker.check(canonical_args):
+        from letta.security.audit_helpers import log_canary_detected
+
+        await log_canary_detected(shim.audit_logger, shim.agent_id, actor, tool_name, None, None)
+        reason = f"Tool '{tool_name}' was denied by the security policy."
+        return "deny", reason, canonical_args
+
     # requires_approval tool rules gate exactly like a policy
     # require_approval match (the loop treats those tools as needing
-    # approval; batch has no approval flow).
+    # approval; batch has no approval flow). The refusal is audited the
+    # same way as a denial, with the approval reason.
     for tool_rule in getattr(agent_state, "tool_rules", None) or []:
         if getattr(tool_rule, "type", None) == "requires_approval" and getattr(tool_rule, "tool_name", None) in (None, tool_name):
             reason = APPROVAL_MESSAGE.format(name=tool_name)
+            from letta.security.audit_helpers import log_tool_denied
+
+            await log_tool_denied(shim.audit_logger, shim.agent_id, actor, tool_name, reason, None, None, matched_rule="requires_approval_tool_rule")
             return "approval", reason, canonical_args
 
     decision = await _sec.check_policy(shim, tool_name, canonical_args, None, None)
     if not decision.allowed:
+        from letta.security.audit_helpers import log_tool_denied
+
         if decision.action == "require_approval":
             reason = APPROVAL_MESSAGE.format(name=tool_name)
+            await log_tool_denied(shim.audit_logger, shim.agent_id, actor, tool_name, reason, None, None, matched_rule=decision.matched_rule)
         else:
             reason = DENY_MESSAGE.format(name=tool_name)
-            from letta.security.audit_helpers import log_tool_denied
-
             await log_tool_denied(
                 shim.audit_logger, shim.agent_id, actor, tool_name, decision.reason, None, None, matched_rule=decision.matched_rule
             )
@@ -123,10 +157,9 @@ async def load_policy_for_state(agent_state, actor) -> Any:
     path (run_code_with_tools).
 
     Same fail-closed loader as the loop, scoped to the requesting
-    actor's organization. Raises on load failure — callers decide their
-    own fail-closed posture (run_code_with_tools treats any failure as
-    deny-all via ``policy_is_restrictive`` seeing the raised path as a
-    fresh deny-all checker).
+    actor's organization. On load failure the checker is left in the
+    deny-all state — the loader handles the failure internally, so this
+    call does not raise for a failed load.
     """
     from letta.security.agent_security import load_tool_call_policy
     from letta.security.policy import PolicyChecker
