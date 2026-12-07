@@ -23,6 +23,7 @@ import uuid
 from urllib.parse import urlparse
 
 import pytest
+from sqlalchemy import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -312,7 +313,7 @@ def test_upgrade_downgrade_on_a_seeded_database(pg):
     from letta.orm.deployment_state import DeploymentStateManager
     from sqlalchemy.ext.asyncio import create_async_engine
 
-    uri = os.environ["LETTA_TEST_PG_URI"].replace("postgresql+pg8000://", "postgresql+asyncpg://")
+    uri = make_url(os.environ["LETTA_TEST_PG_URI"]).set(drivername="postgresql+asyncpg")
 
     async def mgr_body(method, key, value):
         from letta.orm.deployment_state import DeploymentState  # noqa: F401  (registers the mapper)
@@ -332,10 +333,10 @@ def test_upgrade_downgrade_on_a_seeded_database(pg):
                 else:
                     await mgr.set(key, value)
                     result = None
-            await call_engine.dispose()
             return result
         finally:
             _FakeRegistry._current = None
+            await call_engine.dispose()
 
     created = asyncio.run(mgr_body("set_if_absent", "pg-gate", "on"))
     assert created is True, "set_if_absent must report creating the row"
