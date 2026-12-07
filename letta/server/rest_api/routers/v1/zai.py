@@ -1,9 +1,10 @@
 import asyncio
 
 import httpx
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 
+from letta.llm_api.provider_posture import provider_allowed
 from letta.log import get_logger
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
 from letta.server.rest_api.proxy_helpers import (
@@ -28,6 +29,10 @@ router = APIRouter(prefix="/zai", tags=["zai"])
 ZAI_API_BASE = "https://api.z.ai/api/anthropic"
 PROXY_NAME = "Z.ai Proxy"
 
+PROVIDER_DISABLED_DETAIL = (
+    "The cloud provider 'zai' is not enabled on this server. The operator can enable it by adding 'zai' to LETTA_CLOUD_PROVIDERS."
+)
+
 
 @router.api_route("/v1/messages", methods=["POST"], operation_id="zai_messages_proxy", include_in_schema=False)
 async def zai_messages_proxy(
@@ -48,6 +53,12 @@ async def zai_messages_proxy(
         }
     }
     """
+    # The pass-through routes follow the provider posture: when the
+    # provider is not enabled on this server, nothing is forwarded and
+    # no key fallback is consulted.
+    if not provider_allowed("zai"):
+        raise HTTPException(status_code=403, detail=PROVIDER_DISABLED_DETAIL)
+
     # Get the request body
     body = await request.body()
 
@@ -280,6 +291,12 @@ async def zai_catchall_proxy(
     This forwards all other requests (like /v1/messages/count_tokens) directly to Z.ai
     without message capture or memory injection.
     """
+    # The pass-through routes follow the provider posture: when the
+    # provider is not enabled on this server, nothing is forwarded and
+    # no key fallback is consulted.
+    if not provider_allowed("zai"):
+        raise HTTPException(status_code=403, detail=PROVIDER_DISABLED_DETAIL)
+
     # Skip the /v1/messages endpoint (handled by specific route)
     if endpoint == "messages" and request.method == "POST":
         # This should be handled by the specific route, but just in case return error
