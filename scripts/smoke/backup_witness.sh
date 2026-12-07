@@ -198,6 +198,12 @@ MARK="bkp-marker-$(date +%s)-$$"
 CANARY="bkp-canary-$(head -c 8 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 K1="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
 K2="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
+# The base compose file interpolates VLLM_API_KEY from the N3_CANARY variable
+# (required, runtime-generated in the smoke rig). This witness never uses the
+# VLLM endpoint; it generates its own canary for the interpolation so
+# `compose up` succeeds with an unguessable value.
+N3_CANARY="vllmkey-canary-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+export N3_CANARY
 H=(-H "Authorization: Bearer ${BEARER}" -H "User-Agent: letta-client/1.0")
 
 cd "$(dirname "$0")/../.." || exit 1
