@@ -57,8 +57,10 @@ def test_the_downgrade_does_not_fail_on_orphaned_events():
 
 
 def test_it_is_the_only_head():
+    # f1c3d5e7a9b2 has exactly one child (the scope groundwork migration);
+    # the chain stays linear — no branch, ever.
     children = [p.name for p in (ROOT / "alembic/versions").glob("*.py") if '"f1c3d5e7a9b2"' in p.read_text() and p != MIGRATION]
-    assert children == [], children
+    assert children == ["a7f3d2e9b1c4_deployment_state_and_security_event_scope.py"], children
     ds1 = (ROOT / "alembic/versions/e7d1a3b5c9f2_clear_legacy_plaintext_secrets.py").read_text()
     assert "e7d1a3b5c9f2" in ds1
 

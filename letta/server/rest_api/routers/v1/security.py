@@ -19,13 +19,17 @@ router = APIRouter(prefix="/security", tags=["security"])
 
 class SecurityEventResponse(BaseModel):
     id: str = Field(..., description="Security event ID")
-    agent_id: str = Field(..., description="Agent ID")
-    organization_id: str = Field(..., description="Organization ID")
+    agent_id: Optional[str] = Field(None, description="Agent ID (NULL for non-agent scopes)")
+    organization_id: Optional[str] = Field(None, description="Organization ID (NULL for deployment-scope events)")
     step_id: Optional[str] = Field(None, description="Step ID (if applicable)")
     run_id: Optional[str] = Field(None, description="Run ID (if applicable)")
     event_type: str = Field(..., description="Event type (e.g. tool_executed, tool_denied)")
     event_data: Optional[dict] = Field(None, description="Event-type-specific data (JSON)")
     actor_id: Optional[str] = Field(None, description="Actor ID")
+    principal_id: Optional[str] = Field(None, description="Identity-provider principal ID (if identity-caused)")
+    idp_issuer: Optional[str] = Field(None, description="The identity provider's issuer URL (if identity-caused)")
+    idp_subject: Optional[str] = Field(None, description="The identity provider's subject claim (if identity-caused)")
+    scope: str = Field("agent", description="What the event is about: agent, organization, or deployment")
     created_at: Optional[datetime] = Field(None, description="Timestamp")
 
 
@@ -52,7 +56,9 @@ async def list_security_events(
 
     Append-only, no write endpoints. Filter by agent_id, event_type,
     since (timestamp), and until (timestamp). Results are ordered by
-    created_at descending.
+    created_at descending. Deployment-scope events are never returned
+    through an organization listing — they are deployment-wide, not
+    the organization's.
     """
     from letta.orm.security_event import SecurityEvent
     from letta.server.db import db_registry
@@ -72,8 +78,10 @@ async def list_security_events(
         if until:
             stmt = stmt.where(SecurityEvent.created_at <= until)
 
-        # Scope to the actor's organization
+        # Scope to the actor's organization; deployment-scope rows are
+        # deployment-wide and never appear in an organization listing.
         stmt = stmt.where(SecurityEvent.organization_id == actor.organization_id)
+        stmt = stmt.where(SecurityEvent.scope != "deployment")
 
         result = await session.execute(stmt)
         events = result.scalars().all()
@@ -89,6 +97,10 @@ async def list_security_events(
                 event_type=e.event_type,
                 event_data=e.event_data,
                 actor_id=e.actor_id,
+                principal_id=e.principal_id,
+                idp_issuer=e.idp_issuer,
+                idp_subject=e.idp_subject,
+                scope=e.scope,
                 created_at=e.created_at,
             )
             for e in events
@@ -134,5 +146,9 @@ async def get_security_event(
         event_type=event.event_type,
         event_data=event.event_data,
         actor_id=event.actor_id,
+        principal_id=event.principal_id,
+        idp_issuer=event.idp_issuer,
+        idp_subject=event.idp_subject,
+        scope=event.scope,
         created_at=event.created_at,
     )

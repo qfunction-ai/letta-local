@@ -105,15 +105,25 @@ class AuditLogger:
 
     async def log(
         self,
-        agent_id: str,
-        organization_id: str,
-        event_type: str,
+        agent_id: Optional[str] = None,
+        organization_id: Optional[str] = None,
+        event_type: str = "",
         event_data: Optional[dict] = None,
         step_id: Optional[str] = None,
         run_id: Optional[str] = None,
         actor_id: Optional[str] = None,
+        scope: str = "agent",
+        principal_id: Optional[str] = None,
+        idp_issuer: Optional[str] = None,
+        idp_subject: Optional[str] = None,
     ) -> None:
-        """Persist a security event to the audit log."""
+        """Persist a security event to the audit log.
+
+        scope defaults to 'agent' (agent_id required by the database's
+        scope-shape CHECK). 'organization' requires organization_id;
+        'deployment' requires both agent_id and organization_id to be
+        None — the event is about the deployment itself.
+        """
         from letta.orm.security_event import SecurityEvent
         from letta.server.db import db_registry
 
@@ -126,6 +136,10 @@ class AuditLogger:
             event_type=event_type,
             event_data=event_data or {},
             actor_id=actor_id,
+            principal_id=principal_id,
+            idp_issuer=idp_issuer,
+            idp_subject=idp_subject,
+            scope=scope,
             created_at=datetime.now(timezone.utc),
         )
 
@@ -158,20 +172,29 @@ def get_audit_write_failures() -> int:
 
 async def audit_log(
     audit_logger: AuditLogger,
-    agent_id: str,
-    actor,
-    event_type: str,
-    event_data: dict,
-    step_id: str | None,
-    run_id: str | None,
+    agent_id: Optional[str] = None,
+    actor=None,
+    event_type: str = "",
+    event_data: Optional[dict] = None,
+    step_id: str | None = None,
+    run_id: str | None = None,
     label: str = "",
     actor_id: str | None = None,
+    scope: str = "agent",
+    principal_id: str | None = None,
+    idp_issuer: str | None = None,
+    idp_subject: str | None = None,
 ) -> None:
     """Write an audit log entry. Never raises — errors are logged and swallowed.
 
     This is the canonical way to write audit events. Prefer this over
     calling ``audit_logger.log()`` directly, which requires the caller
     to wrap the call in its own try/except.
+
+    A failed deployment-scope write is logged at ERROR (deployment-wide
+    events are rare and each one matters); agent-scope failures keep
+    today's WARNING behaviour. The ERROR line carries the event type,
+    never the event data.
     """
     try:
         await audit_logger.log(
@@ -182,12 +205,19 @@ async def audit_log(
             step_id=step_id,
             run_id=run_id,
             actor_id=actor_id or (actor.id if actor else None),
+            scope=scope,
+            principal_id=principal_id,
+            idp_issuer=idp_issuer,
+            idp_subject=idp_subject,
         )
     except Exception as e:
         suffix = f" ({label})" if label else ""
         global _audit_write_failures
         _audit_write_failures += 1
-        logger.warning(f"Failed to write audit log{suffix}: {e}")
+        if scope == "deployment":
+            logger.error(f"Failed to write deployment-scope audit log: event_type={event_type}{suffix}: {e}")
+        else:
+            logger.warning(f"Failed to write audit log{suffix}: {e}")
 
 
 def tool_denied_event(tool_name: str, reason: str) -> dict:
