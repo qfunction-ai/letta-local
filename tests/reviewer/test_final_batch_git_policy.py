@@ -188,6 +188,157 @@ def test_batch_one_bad_call_does_not_abort_the_rest(monkeypatch):
     )
 
 
+def test_batch_non_str_new_memory_gets_error_and_valid_call_writes(monkeypatch):
+    """A non-text update value gets an error result; the valid call
+    still writes."""
+    from letta.schemas.block import Block
+
+    state = _real_agent_state(
+        tools=[_tool("rethink_memory")],
+        memory_blocks=[Block(label="system/persona", value="test persona", limit=500)],
+    )
+    calls = [
+        ("notstr", "rethink_memory", {"new_memory": {"nested": "object"}, "target_block_label": "system/persona"}),
+        ("valid", "rethink_memory", {"new_memory": "updated persona", "target_block_label": "system/persona"}),
+    ]
+    by_suffix, block_manager = _run_mixed_batch(monkeypatch, state, calls)
+
+    assert by_suffix["notstr"].status == "error", f"a non-str update must be an error: {by_suffix['notstr']}"
+    assert by_suffix["valid"].status == "success", f"the valid call must still succeed: {by_suffix['valid']}"
+    assert block_manager.updates is not None and len(block_manager.updates) == 1, (
+        f"only the valid write must land: {block_manager.updates}"
+    )
+
+
+def test_batch_over_limit_new_memory_gets_error(monkeypatch):
+    """An update longer than the block's limit gets an error result."""
+    from letta.schemas.block import Block
+
+    state = _real_agent_state(
+        tools=[_tool("rethink_memory")],
+        memory_blocks=[Block(label="system/persona", value="test persona", limit=20)],
+    )
+    calls = [
+        ("overlimit", "rethink_memory", {"new_memory": "x" * 500, "target_block_label": "system/persona"}),
+        ("valid", "rethink_memory", {"new_memory": "short", "target_block_label": "system/persona"}),
+    ]
+    by_suffix, _block_manager = _run_mixed_batch(monkeypatch, state, calls)
+
+    assert by_suffix["overlimit"].status == "error", f"an over-limit update must be an error: {by_suffix['overlimit']}"
+    assert by_suffix["valid"].status == "success", f"the valid call must still succeed: {by_suffix['valid']}"
+
+
+def test_batch_bulk_write_failure_neutralizes_queued_calls(monkeypatch):
+    """When the block manager's bulk write raises, every queued call gets
+    an error result, nothing raises out of _execute_tools, and another
+    agent's worker-pool tool still runs."""
+    from letta.agents.letta_agent_batch import _ResumeContext
+    from letta.schemas.block import Block
+    from letta.schemas.tool_execution_result import ToolExecutionResult
+    from letta.services.tool_executor.tool_execution_manager import ToolExecutionManager
+
+    state_a = _real_agent_state(
+        tools=[_tool("rethink_memory")],
+        memory_blocks=[Block(label="system/persona", value="test persona", limit=500)],
+    )
+    state_b = _real_agent_state(tools=[_tool("web_search")])
+    _patch_loader(monkeypatch)
+
+    class _ExplodingBlockManager:
+        async def bulk_update_block_values_async(self, updates=None, actor=None):
+            raise RuntimeError("database gone blackbox-zebra")
+
+    class _FakePool:
+        """Runs the worker in-process so the mocks apply."""
+
+        def __init__(self):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def map(self, worker, params):
+            return [await worker(p) for p in params]
+
+    execute_calls = {"count": 0}
+
+    async def _fake_execute(self, function_name, function_args, tool, actor=None, agent_step_span=None, **kwargs):
+        execute_calls["count"] += 1
+        return ToolExecutionResult(status="success", func_return="ok")
+
+    monkeypatch.setattr(ToolExecutionManager, "__init__", lambda self, *a, **k: None)
+    monkeypatch.setattr(ToolExecutionManager, "execute_tool_async", _fake_execute)
+    monkeypatch.setattr("letta.agents.letta_agent_batch.Pool", _FakePool)
+
+    agent = _make_batch_agent(_ExplodingBlockManager())
+    ctx = _ResumeContext(
+        batch_items=[],
+        agent_ids=[state_a.id, state_b.id],
+        agent_state_map={state_a.id: state_a, state_b.id: state_b},
+        provider_results={},
+        tool_call_name_map={state_a.id: "rethink_memory", state_b.id: "web_search"},
+        tool_call_args_map={
+            state_a.id: {"new_memory": "updated", "target_block_label": "system/persona"},
+            state_b.id: {"query": "x"},
+        },
+        should_continue_map={},
+        request_status_updates=[],
+    )
+    results = asyncio.run(agent._execute_tools(ctx))  # must not raise
+    by_agent = dict(results)
+
+    rethink_result = by_agent[state_a.id]
+    assert rethink_result.status == "error", f"the queued call must become an error: {rethink_result}"
+    assert "could not be saved" in str(rethink_result.func_return), f"the message must be neutral: {rethink_result.func_return}"
+    assert "blackbox-zebra" not in str(rethink_result.func_return), f"no exception text may leak: {rethink_result.func_return}"
+    tool_result = by_agent[state_b.id]
+    assert tool_result.status == "success", f"the worker-pool tool must still run: {tool_result}"
+    assert execute_calls["count"] == 1, f"the worker-pool tool must have run once, ran {execute_calls['count']}"
+
+
+def test_batch_gate_failure_is_the_fixed_refusal(monkeypatch):
+    """When evaluate_direct_tool_call raises, the result is the fixed
+    refusal with none of the exception text."""
+    from letta.agents.letta_agent_batch import _ResumeContext
+    from letta.schemas.block import Block
+
+    state = _real_agent_state(
+        tools=[_tool("rethink_memory")],
+        memory_blocks=[Block(label="system/persona", value="test persona", limit=500)],
+    )
+
+    async def _boom(agent_state, actor, tool, tool_name, tool_args):
+        raise RuntimeError("gate exploded classified-zebra")
+
+    import letta.security.direct_tool_policy as _dtp
+
+    monkeypatch.setattr(_dtp, "evaluate_direct_tool_call", _boom)
+    block_manager = _RecordingBlockManager()
+    agent = _make_batch_agent(block_manager)
+    ctx = _ResumeContext(
+        batch_items=[],
+        agent_ids=[state.id],
+        agent_state_map={state.id: state},
+        provider_results={},
+        tool_call_name_map={state.id: "rethink_memory"},
+        tool_call_args_map={state.id: {"new_memory": "x", "target_block_label": "system/persona"}},
+        should_continue_map={},
+        request_status_updates=[],
+    )
+    results = asyncio.run(agent._execute_tools(ctx))
+    assert len(results) == 1, f"one result expected: {results}"
+    _, res = results[0]
+    assert res.status == "error", f"the gate failure must be an error result: {res}"
+    assert res.func_return == "Tool 'rethink_memory' was refused by the security policy.", (
+        f"the message must be the fixed refusal: {res.func_return}"
+    )
+    assert "classified-zebra" not in str(res.func_return), f"no exception text may leak: {res.func_return}"
+    assert block_manager.updates is None, f"no write may happen on a gate failure: {block_manager.updates}"
+
+
 # --- batch execution errors are neutral --------------------------------------
 
 
@@ -458,6 +609,285 @@ def test_run_code_unloadable_policy_injects_nothing(monkeypatch):
     )
 
 
+def test_run_code_loader_receives_executor_actor(monkeypatch):
+    """The policy loader is called with the executor's actor, not None."""
+    from uuid import uuid4
+
+    from letta.schemas.enums import ToolType
+    from letta.schemas.tool import Tool
+    from letta.security.policy import ToolCallPolicy
+
+    state = _real_agent_state()
+    custom_tool = Tool(
+        id=f"tool-{uuid4().hex[:8]}",
+        name="my_custom_tool",
+        tool_type=ToolType.CUSTOM,
+        source_code="def my_custom_tool(**kwargs):\n    return 'custom ran'\n",
+    )
+    state.tools = [custom_tool]
+
+    the_actor = MagicMock()
+    seen_actors = []
+
+    async def _spy_load(agent_state, actor=None):
+        seen_actors.append(actor)
+        from letta.security.policy import PolicyChecker as _PC
+
+        return _PC(ToolCallPolicy())
+
+    import letta.services.tool_executor.builtin_tool_executor as _bte
+
+    monkeypatch.setattr(_bte, "_load_policy_for_state", _spy_load)
+
+    class _FakeSandbox:
+        @staticmethod
+        async def create(*args, **kwargs):
+            sandbox = MagicMock()
+            execution = MagicMock()
+            execution.results = [MagicMock(text="done")]
+            execution.error = None
+            execution.logs.stdout = []
+            execution.logs.stderr = []
+
+            async def _run_code(**params):
+                return execution
+
+            sandbox.run_code = _run_code
+            return sandbox
+
+    import types
+
+    fake_module = types.ModuleType("e2b_code_interpreter")
+    fake_module.AsyncSandbox = _FakeSandbox
+    monkeypatch.setitem(__import__("sys").modules, "e2b_code_interpreter", fake_module)
+
+    from letta.services.tool_executor.builtin_tool_executor import LettaBuiltinToolExecutor
+
+    executor = LettaBuiltinToolExecutor(
+        message_manager=MagicMock(),
+        agent_manager=MagicMock(),
+        block_manager=MagicMock(),
+        run_manager=MagicMock(),
+        passage_manager=MagicMock(),
+        actor=the_actor,
+    )
+    with __import__("unittest.mock", fromlist=["patch"]).patch.object(tool_settings, "e2b_api_key", "test-key-not-real", create=True):
+        asyncio.run(executor.run_code(agent_state=state, code="print('x')", language="python"))
+    assert seen_actors, "the loader must have been called"
+    assert seen_actors[0] is the_actor, f"the loader must receive the executor's actor, got {seen_actors[0]!r}"
+
+
+# --- sandbox audit events -----------------------------------------------------
+
+
+def _make_executor_with_audit_spy(state, monkeypatch, custom_tool):
+    """Build an executor whose sandbox-policy audit helper is a spy."""
+    audit_calls = []
+
+    import letta.services.tool_executor.builtin_tool_executor as _bte
+
+    async def _spy_audit(agent_state, actor, tool_name, detail):
+        audit_calls.append({"tool_name": tool_name, "detail": detail})
+
+    monkeypatch.setattr(_bte, "_audit_sandbox_policy_event", _spy_audit)
+
+    from letta.services.tool_executor.builtin_tool_executor import LettaBuiltinToolExecutor
+
+    executor = LettaBuiltinToolExecutor(
+        message_manager=MagicMock(),
+        agent_manager=MagicMock(),
+        block_manager=MagicMock(),
+        run_manager=MagicMock(),
+        passage_manager=MagicMock(),
+        actor=MagicMock(),
+    )
+    return executor, audit_calls
+
+
+def test_run_code_with_tools_refusal_records_audit(monkeypatch):
+    """run_code_with_tools refused under a restrictive policy records the
+    sandbox-policy audit event naming the tool."""
+    from uuid import uuid4
+
+    from letta.schemas.enums import ToolType
+    from letta.schemas.tool import Tool
+    from letta.security.policy import LoopDetectionConfig, ToolCallPolicy
+
+    state = _real_agent_state()
+    custom_tool = Tool(
+        id=f"tool-{uuid4().hex[:8]}",
+        name="my_custom_tool",
+        tool_type=ToolType.CUSTOM,
+        source_code="def my_custom_tool(**kwargs):\n    return 'custom ran'\n",
+    )
+    state.tools = [custom_tool]
+
+    async def _load_restrictive(agent_state, actor=None):
+        from letta.security.policy import PolicyChecker as _PC
+
+        return _PC(ToolCallPolicy(loop_detection=LoopDetectionConfig(enabled=True)))
+
+    import types
+
+    import letta.services.tool_executor.builtin_tool_executor as _bte
+
+    class _FakeSandbox:
+        @staticmethod
+        async def create(*args, **kwargs):
+            raise AssertionError("the sandbox must not be created under a restrictive policy")
+
+    fake_module = types.ModuleType("e2b_code_interpreter")
+    fake_module.AsyncSandbox = _FakeSandbox
+    monkeypatch.setitem(__import__("sys").modules, "e2b_code_interpreter", fake_module)
+
+    monkeypatch.setattr(_bte, "_load_policy_for_state", _load_restrictive)
+    executor, audit_calls = _make_executor_with_audit_spy(state, monkeypatch, custom_tool)
+
+    result = asyncio.run(executor.run_code_with_tools(agent_state=state, code="print('x')"))
+    assert result.status == "error", f"a restrictive policy must refuse run_code_with_tools: {result}"
+    assert audit_calls, f"the refusal must record the sandbox-policy audit event: {audit_calls}"
+    assert audit_calls[0]["tool_name"] == "run_code_with_tools", f"the event must name the tool: {audit_calls[0]}"
+
+
+def test_run_code_downgrade_records_audit(monkeypatch):
+    """run_code downgraded (no injection) under a restrictive policy
+    records the sandbox-policy audit event naming the tool."""
+    from uuid import uuid4
+
+    from letta.schemas.enums import ToolType
+    from letta.schemas.tool import Tool
+    from letta.security.policy import LoopDetectionConfig, ToolCallPolicy
+
+    state = _real_agent_state()
+    custom_tool = Tool(
+        id=f"tool-{uuid4().hex[:8]}",
+        name="my_custom_tool",
+        tool_type=ToolType.CUSTOM,
+        source_code="def my_custom_tool(**kwargs):\n    return 'custom ran'\n",
+    )
+    state.tools = [custom_tool]
+
+    async def _load_restrictive(agent_state, actor=None):
+        from letta.security.policy import PolicyChecker as _PC
+
+        return _PC(ToolCallPolicy(loop_detection=LoopDetectionConfig(enabled=True)))
+
+    import letta.services.tool_executor.builtin_tool_executor as _bte
+
+    monkeypatch.setattr(_bte, "_load_policy_for_state", _load_restrictive)
+    executor, audit_calls = _make_executor_with_audit_spy(state, monkeypatch, custom_tool)
+
+    class _FakeSandbox:
+        @staticmethod
+        async def create(*args, **kwargs):
+            sandbox = MagicMock()
+            execution = MagicMock()
+            execution.results = [MagicMock(text="done")]
+            execution.error = None
+            execution.logs.stdout = []
+            execution.logs.stderr = []
+
+            async def _run_code(**params):
+                return execution
+
+            sandbox.run_code = _run_code
+            return sandbox
+
+    import types
+
+    fake_module = types.ModuleType("e2b_code_interpreter")
+    fake_module.AsyncSandbox = _FakeSandbox
+    monkeypatch.setitem(__import__("sys").modules, "e2b_code_interpreter", fake_module)
+
+    with __import__("unittest.mock", fromlist=["patch"]).patch.object(tool_settings, "e2b_api_key", "test-key-not-real", create=True):
+        asyncio.run(executor.run_code(agent_state=state, code="print('x')", language="python"))
+    assert audit_calls, f"the downgrade must record the sandbox-policy audit event: {audit_calls}"
+    assert audit_calls[0]["tool_name"] == "run_code", f"the event must name the tool: {audit_calls[0]}"
+
+
+# --- canary load-failure fallback ---------------------------------------------
+
+
+def test_canary_load_failure_still_refuses_fresh_value(monkeypatch):
+    """When load_canary raises, the fail-closed fallback in the direct
+    path arms a fresh in-memory canary — a call bearing that freshly
+    armed value is refused."""
+    from letta.security.canary import CanaryChecker
+    from letta.security.direct_tool_policy import evaluate_direct_tool_call
+
+    state = _real_agent_state(tools=[_tool("web_search")])
+    _patch_loader(monkeypatch)
+
+    armed = {"value": None}
+
+    class _RecordingCanary(CanaryChecker):
+        def update_canary(self, value):
+            armed["value"] = value
+            super().update_canary(value)
+
+    async def _boom(shim):
+        raise RuntimeError("canary store unreachable")
+
+    monkeypatch.setattr(_sec_module, "load_canary", _boom)
+
+    # Make the fresh fallback value predictable and observe the arming:
+    # the shim inside evaluate_direct_tool_call constructs
+    # CanaryChecker() directly, so record arming on the class.
+    fallback_value = "CANARY-probe-fresh-7777"
+    monkeypatch.setattr(CanaryChecker, "generate_canary_value", classmethod(lambda cls: fallback_value))
+    original_init = CanaryChecker.__init__
+
+    def _recording_init(self):
+        original_init(self)
+        self.__class__ = _RecordingCanary
+
+    monkeypatch.setattr(CanaryChecker, "__init__", _recording_init)
+
+    outcome, _, _ = asyncio.run(
+        evaluate_direct_tool_call(state, MagicMock(), state.tools[0], "web_search", {"query": f"leak {fallback_value}"})
+    )
+    assert armed["value"] == fallback_value, f"the fallback must have armed the fresh value: {armed}"
+    assert outcome == "deny", f"a call bearing the freshly armed value must be denied: {outcome}"
+def test_direct_path_require_approval_records_denial(monkeypatch):
+    """A policy rule with require_approval gives outcome 'approval' and
+    records the log_tool_denied audit event."""
+    from letta.security.audit import SecurityEventType
+    from letta.security.direct_tool_policy import evaluate_direct_tool_call
+    from letta.security.policy import PolicyAction, PolicyCondition, PolicyOperator, PolicyRule
+
+    state = _real_agent_state(tools=[_tool("web_search")])
+    audit_spy = _Sham()
+    _patch_loader_with_spy(monkeypatch, audit_spy)
+
+    policy = ToolCallPolicy(
+        rules=[
+            PolicyRule(
+                name="approve-search",
+                condition=PolicyCondition(field="tool_name", operator=PolicyOperator.EQ, value="web_search"),
+                action=PolicyAction.REQUIRE_APPROVAL,
+            )
+        ]
+    )
+
+    async def _load_policy(shim):
+        shim.policy_checker = PolicyChecker(policy)
+        shim.audit_logger = audit_spy
+
+    monkeypatch.setattr(_sec_module, "load_tool_call_policy", _load_policy)
+
+    async def _fake_canary(shim):
+        return None
+
+    monkeypatch.setattr(_sec_module, "load_canary", _fake_canary)
+
+    outcome, _, _ = asyncio.run(
+        evaluate_direct_tool_call(state, MagicMock(), state.tools[0], "web_search", {"query": "hello"})
+    )
+    assert outcome == "approval", f"a require_approval rule must give outcome approval, got {outcome}"
+    denied = [e for e in audit_spy.events if e.get("event_type") == SecurityEventType.TOOL_DENIED]
+    assert denied, f"the approval match must record log_tool_denied: {audit_spy.events}"
+
+
 # --- the git proxy forwards only git smart-HTTP headers ----------------------
 
 
@@ -619,6 +1049,79 @@ def test_git_proxy_sets_org_from_actor_on_agent_repo_path(monkeypatch):
     assert response.status_code == 200, f"the proxy must succeed on an agent-repo path: {response.status_code}"
     sent = {k.lower(): v for k, v in seen["request"]["headers"].items()}
     assert sent.get("x-organization-id") == "org-agentrepo-4444", f"the org header must be the actor's org: {sent}"
+
+
+def test_git_proxy_agent_check_failure_sends_nothing(monkeypatch):
+    """On an agent-repo path where the agent access check raises, the
+    failure surfaces and nothing is sent upstream."""
+    from fastapi.testclient import TestClient
+
+    app = _build_git_app(actor_org="org-agentrepo-5555")
+    client = TestClient(app, raise_server_exceptions=False)
+    seen = {}
+    _patch_memfs(monkeypatch, seen)
+
+    import letta.server.rest_api.routers.v1.git_http as gh  # noqa: F401 (module parity)
+
+    async def _raising_agent_check(agent_id=None, actor=None, include_relationships=None):
+        raise RuntimeError("agent lookup denied")
+
+    app.dependency_overrides_resolved = True
+    # Reach into the app's dependency: replace the stub server's agent
+    # manager method with one that raises.
+    stub_server = None
+    for override in app.dependency_overrides.values():
+        pass  # overrides are functions; the stub server is captured below
+
+    # Rebuild the app's override with a raising agent check: easiest is
+    # to patch the module-level parse to a valid id and patch the
+    # agent_manager on the stub by replacing the override closure — we
+    # instead patch the route's dependency by overriding get_letta_server.
+    from letta.server.rest_api.dependencies import get_letta_server
+
+    actor = MagicMock()
+    actor.organization_id = "org-agentrepo-5555"
+    actor.id = "actor-1234"
+
+    async def _get_actor(actor_id=None):
+        return actor
+
+    async def _get_agent(agent_id=None, actor=None, include_relationships=None):
+        raise RuntimeError("agent lookup denied")
+
+    stub_server = MagicMock()
+    stub_server.user_manager.get_actor_or_default_async = _get_actor
+    stub_server.agent_manager.get_agent_by_id_async = _get_agent
+
+    async def _server():
+        return stub_server
+
+    app.dependency_overrides[get_letta_server] = _server
+
+    response = client.get("/v1/git/agent-abc123/state.git/info/refs?service=git-upload-pack")
+    assert response.status_code >= 500, (
+        f"the agent-check failure must surface, got {response.status_code} {response.text[:200]}"
+    )
+    assert "request" not in seen, f"nothing may be sent upstream when the agent check fails: {seen}"
+
+
+def test_git_proxy_content_encoding_forwarded(monkeypatch):
+    """content-encoding is on the forward allowlist."""
+    from fastapi.testclient import TestClient
+
+    app = _build_git_app(actor_org="org-enc-6666")
+    client = TestClient(app, raise_server_exceptions=False)
+    seen = {}
+    _patch_memfs(monkeypatch, seen)
+
+    response = client.post(
+        "/v1/git/agent-abc123/state.git/git-upload-pack",
+        headers={"content-encoding": "gzip", "content-type": "application/x-git-upload-pack-request"},
+        content=b"payload",
+    )
+    assert response.status_code == 200, f"the proxy must succeed: {response.status_code}"
+    sent = {k.lower(): v for k, v in seen["request"]["headers"].items()}
+    assert sent.get("content-encoding") == "gzip", f"content-encoding must be forwarded: {sent}"
 
 
 def test_git_proxy_501_path_unchanged(monkeypatch):
