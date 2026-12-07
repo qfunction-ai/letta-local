@@ -134,6 +134,9 @@ def _set_providers(monkeypatch, providers):
         ("/v1/anthropic/v1/messages", "POST"),
         ("/v1/anthropic/v1/messages/count_tokens", "POST"),
         ("/v1/zai/v1/messages", "POST"),
+        ("/v1/zai/v1/messages/count_tokens", "POST"),
+        ("/v1/anthropic/v1/models", "GET"),
+        ("/v1/zai/v1/models", "GET"),
     ],
 )
 def test_disabled_provider_returns_403_and_never_forwards(monkeypatch, route, method):
@@ -153,20 +156,30 @@ def test_disabled_provider_returns_403_and_never_forwards(monkeypatch, route, me
 
 def test_disabled_provider_never_reads_the_server_key(monkeypatch):
     """The key fallback runs after the gate: with the provider off, the
-    key lookup is never reached."""
-    from letta.server.rest_api import proxy_helpers
+    key lookup is never reached. The routers call their own imported
+    name, so the patch lands on each router module."""
+    import letta.server.rest_api.routers.v1.anthropic as _anthropic
+    import letta.server.rest_api.routers.v1.zai as _zai
 
     app = _build_app()
     client = TestClient(app, raise_server_exceptions=False)
+    calls = []
+    _patch_upstream(monkeypatch, calls)
 
     def _boom(*args, **kwargs):
         raise AssertionError("the key fallback must not run when the provider is off")
 
-    monkeypatch.setattr(proxy_helpers, "prepare_headers", _boom)
+    monkeypatch.setattr(_anthropic, "prepare_headers", _boom)
+    monkeypatch.setattr(_zai, "prepare_headers", _boom)
     _set_providers(monkeypatch, [])
 
     response = client.post("/v1/anthropic/v1/messages", json={"model": "claude-x", "messages": []})
     assert response.status_code == 403, f"expected 403, got {response.status_code}"
+    assert calls == [], f"nothing may be forwarded when the provider is off: {calls}"
+
+    response = client.post("/v1/zai/v1/messages", json={"model": "claude-x", "messages": []})
+    assert response.status_code == 403, f"expected 403, got {response.status_code}"
+    assert calls == [], f"nothing may be forwarded when the provider is off: {calls}"
 
 
 # --- provider enabled: the request proceeds ---------------------------------
@@ -178,6 +191,9 @@ def test_disabled_provider_never_reads_the_server_key(monkeypatch):
         ("/v1/anthropic/v1/messages", "POST"),
         ("/v1/anthropic/v1/messages/count_tokens", "POST"),
         ("/v1/zai/v1/messages", "POST"),
+        ("/v1/zai/v1/messages/count_tokens", "POST"),
+        ("/v1/anthropic/v1/models", "GET"),
+        ("/v1/zai/v1/models", "GET"),
     ],
 )
 def test_enabled_provider_proceeds_to_upstream(monkeypatch, route, method):
