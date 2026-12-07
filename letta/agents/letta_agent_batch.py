@@ -470,6 +470,7 @@ class LettaAgentBatch(BaseAgent):
     @trace_method
     async def _bulk_rethink_memory_async(self, params: List[ToolExecutionParams]) -> Sequence[tuple[str, ToolExecutionResult]]:
         updates = {}
+        queued_positions = {}
         result = []
         for param in params:
             # The memory-write path applies the agent's tool-call policy
@@ -531,8 +532,25 @@ class LettaAgentBatch(BaseAgent):
                     )
                 )
                 continue
-            block_id = target_block.id
+
             new_value = canonical_args.get("new_memory")
+            if not isinstance(new_value, str):
+                result.append(
+                    (param.agent_id, ToolExecutionResult(func_return="The memory update must be text.", status="error"))
+                )
+                continue
+            block_limit = getattr(target_block, "limit", None)
+            if block_limit is not None and len(new_value) > block_limit:
+                result.append(
+                    (
+                        param.agent_id,
+                        ToolExecutionResult(func_return="The memory update exceeds the block's size limit.", status="error"),
+                    )
+                )
+                continue
+
+            block_id = target_block.id
+            queued_positions[block_id] = len(result)
 
             # This is sensitive to multiple agents overwriting the same memory block
             updates[block_id] = new_value
@@ -541,7 +559,21 @@ class LettaAgentBatch(BaseAgent):
             result.append((param.agent_id, ToolExecutionResult(status="success")))
 
         if updates:
-            await self.block_manager.bulk_update_block_values_async(updates=updates, actor=self.actor)
+            try:
+                await self.block_manager.bulk_update_block_values_async(updates=updates, actor=self.actor)
+            except Exception as e:
+                # Every queued update failed together: log server-side and
+                # give each queued call a neutral error result. Return
+                # normally so the worker-pool tool calls in the same
+                # resume still run.
+                logger.error(f"Bulk memory update failed for {len(updates)} block(s): {e}")
+                for block_id, position in queued_positions.items():
+                    agent_id, _res = result[position]
+                    result[position] = (
+                        agent_id,
+                        ToolExecutionResult(func_return="The memory update could not be saved.", status="error"),
+                    )
+                return result
 
         return result
 
