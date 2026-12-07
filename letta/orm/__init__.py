@@ -45,6 +45,11 @@ from letta.orm.step import Step as Step
 from letta.orm.step_metrics import StepMetrics as StepMetrics
 from letta.orm.security_event import SecurityEvent as SecurityEvent
 from letta.orm.deployment_state import DeploymentState as DeploymentState
+from letta.orm.app_principals import AppCredential as AppCredential
+from letta.orm.app_principals import AppOrganization as AppOrganization
+from letta.orm.app_principals import AppPrincipal as AppPrincipal
+from letta.orm.agent_security_overrides import AgentSecurityOverride as AgentSecurityOverride
+from letta.orm.agent_security_overrides import ToolNetworkGrant as ToolNetworkGrant
 from letta.orm.tool_call_policy import ToolCallPolicyModel as ToolCallPolicyModel
 from letta.orm.tool import Tool as Tool
 from letta.orm.tool_call import ToolCall as ToolCall

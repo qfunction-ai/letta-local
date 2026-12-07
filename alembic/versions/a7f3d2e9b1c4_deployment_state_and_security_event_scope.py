@@ -20,7 +20,7 @@ actions, authentication failures) and events about the deployment itself, so:
 The API's organization listing must never return deployment-scope rows; the filter
 is added in the same change, in code.
 
-ER-1.4 dry-run note: this migration changes no row values except setting
+Dry-run note: this migration changes no row values except setting
 scope='agent' on existing rows. No secret material is read or written.
 
 Postgres only (named CHECK constraints, DEFAULT now()); on any other dialect it
