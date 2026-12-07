@@ -2556,7 +2556,7 @@ wheels = [
 
 [[package]]
 name = "letta"
-version = "0.16.43"
+version = "0.16.44"
 source = { editable = "." }
 dependencies = [
     { name = "aiofiles" },
