@@ -2,7 +2,7 @@
 
 Execution paths that invoke an agent's tools outside the interactive
 loop — the per-agent tool run endpoint and the batch resume worker —
-must apply the agent's tool-call policy exactly as the loop does. This
+must apply the agent's tool-call policy the way the loop does. This
 helper is the one shared implementation:
 
   - the policy loads through the same fail-closed loader the loop uses
@@ -17,6 +17,9 @@ helper is the one shared implementation:
   - optional tool-argument validation (agent metadata
     ``enable_content_validation``) runs on the same terms as the loop.
 
+Per-run call counts and loop windows apply within agent runs only;
+these one-shot paths do not carry that state.
+
 Outcome is one of ``allow``, ``deny`` or ``approval``. On anything but
 ``allow`` the caller must not execute the tool; for ``deny`` the
 standard TOOL_DENIED audit event is already recorded here (matching the
@@ -29,7 +32,6 @@ from typing import Any, Optional, Tuple
 
 DENY_MESSAGE = "Tool '{name}' was denied by the security policy."
 APPROVAL_MESSAGE = "Tool '{name}' requires approval and must run through the agent."
-SANDBOX_REFUSAL_MESSAGE = "run_code_with_tools is disabled for this agent because its tool policy restricts tool calls."
 SANDBOX_NO_INJECTION_MESSAGE = (
     "run_code runs without tool injection for this agent because its tool policy restricts tool calls."
 )
