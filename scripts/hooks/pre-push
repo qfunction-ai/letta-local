@@ -1,36 +1,30 @@
 #!/bin/bash
 # I47-2/I48-1 (reviewer-installed process): ruff F821/F841 + pytest on
-# every changed .py / the v041 test files between @{u} and HEAD.
+# every changed .py / the v041 test files, plus the rig checks.
+#
+# v0.16.43 H-1 (reviewer-authored): every check runs against the EXACT commit
+# being pushed, checked out in a temporary worktree, never against the
+# working tree. Before this, the hook took the changed-file LIST from the
+# pushed range but linted and tested the files on disk, so a commit pushed by
+# its sha while the working tree held different (e.g. already fixed) files
+# passed on the strength of the working tree. Every ref on stdin is checked,
+# not only the first. A deletion is skipped; a ref with no remote tip (a new
+# branch) is compared with its merge-base on origin/main.
 set -euo pipefail
-# The pushed range arrives on stdin: "<old-sha> <new-sha> <ref>".
-# Fall back to origin/<branch>, then to an empty list (the rig checks
-# still run).
-# stdin: "<local-ref> <local-sha> <remote-ref> <remote-sha>"
-read -r _lref _lsha _rref _rsha || true
-_old="${_rsha}"   # the remote's current tip = the baseline
-_new="${_lsha}"   # what we're pushing
-if [ -n "${_old:-}" ] && [ -n "${_new:-}" ]; then
-  RANGE="${_old} ${_new}"
-else
-  _ob=$(git rev-parse "origin/${branch:-main}" 2>/dev/null || echo "")
-  if [ -n "$_ob" ]; then RANGE="${_ob} HEAD"; else RANGE=""; fi
-fi
-changed=""
-if [ -n "${RANGE:-}" ]; then
-  changed=$(git diff --name-only $RANGE -- '*.py' 2>/dev/null | grep '\.py$' || true)
-fi
-PY="${PYTHON:-python3}"
-RIG="scripts/smoke/smoke_test.sh"
-[ -f "$RIG" ] || RIG=""
-if [ -n "$changed" ]; then
-  echo "pre-push ruff check on:"
-  echo "$changed"
-else
-  echo "pre-push: no .py changes — ruff skipped (the rig checks still run)"
-fi
+ZERO=0000000000000000000000000000000000000000
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
-if [ -x ".venv/bin/python" ]; then PY=".venv/bin/python"; fi   # ${PYTHON:-python3} stands
+
+# An absolute interpreter path: the checks run from inside a temporary worktree.
+if [ -n "${PYTHON:-}" ]; then
+  PY="$(command -v "${PYTHON}" 2>/dev/null || echo "${PYTHON}")"
+elif [ -x "${ROOT}/.venv/bin/python" ]; then
+  PY="${ROOT}/.venv/bin/python"
+else
+  PY="$(command -v python3)"
+fi
+case "$PY" in /*) ;; *) PY="${ROOT}/${PY}" ;; esac
+
 # P0-7: fail closed when ruff can't run. `python -m ruff` exits 1 for a missing module, the same code as
 # "violations found", so the version check comes first.
 _ruff_ver="$("$PY" -m ruff --version 2>&1)" && _ruff_ver_rc=0 || _ruff_ver_rc=$?
@@ -38,122 +32,198 @@ case "${_ruff_ver_rc}:${_ruff_ver}" in
   0:ruff\ *) ;;
   *) echo "pre-push: ruff can't run with ${PY} (rc=${_ruff_ver_rc}: ${_ruff_ver:0:200}) — fix the environment before pushing" >&2; exit 1 ;;
 esac
-RUFF_OUT=""
-if [ -n "$changed" ]; then
-  RUFF_OUT=$("$PY" -m ruff check --isolated --select F821,F841 $changed 2>&1) && _ruff_rc=0 || _ruff_rc=$?
-fi
-_new_count=$(echo "$RUFF_OUT" | grep -cE "^F8[0-9]* " || true)
-# the origin baseline: same files at the pushed-old tip, total error count
-_base_count=0
-if [ -n "${_old:-}" ] && [ "${_old:-}" != "0000000000000000000000000000000000000000" ]; then
-  for f in $changed; do
-    git show "${_old}:$f" > /tmp/_hook_base.py 2>/dev/null || continue
-    _c=$("$PY" -m ruff check --isolated --select F821,F841 /tmp/_hook_base.py 2>/dev/null | grep -cE "^F8[0-9]* " || true)
-    _base_count=$((_base_count + _c))
+
+# Temporary worktrees, removed on every exit path.
+_wts=()
+_cleanup() {
+  local w
+  for w in "${_wts[@]+"${_wts[@]}"}"; do
+    git -C "$ROOT" worktree remove --force "$w" >/dev/null 2>&1 || true
+    rm -rf "$w" "${w}.out" 2>/dev/null || true
   done
-  rm -f /tmp/_hook_base.py
-fi
-if [ "${_new_count:-0}" -gt "${_base_count:-0}" ]; then
-  echo "$RUFF_OUT" >&2
-  echo "ruff: NEW errors (${_new_count} vs baseline ${_base_count}) — fix before push" >&2
-  exit 1
-fi
-echo "ruff: ${_new_count} pre-existing error(s) (baseline ${_base_count}) — listed, not fixed"
-# P0-7: undefined names (F821) in the product tree stay at zero, checked tree-wide with the repository's
-# own ruff config (not --isolated: the project targets Python 3.11). Any finding, or ruff failing, blocks.
-if [ -d letta ]; then
-  _f821="$("$PY" -m ruff check --select F821 --output-format concise letta 2>&1)" && _f821_rc=0 || _f821_rc=$?
-  if [ "${_f821_rc}" -ne 0 ]; then
-    echo "${_f821}" >&2
-    echo "ruff: F821 (undefined names) in letta/ (rc=${_f821_rc}) — the tree must stay at zero (P0-7)" >&2
+}
+trap _cleanup EXIT
+
+# new_worktree VAR COMMIT: check COMMIT out (detached) into a new temporary
+# worktree and store its path in VAR. Returns non-zero if that fails.
+new_worktree() {
+  local _d
+  _d="$(mktemp -d)"
+  if ! git -C "$ROOT" worktree add -q --detach "${_d}" "$2" >/dev/null 2>&1; then
+    rm -rf "${_d}"
+    return 1
+  fi
+  _wts+=("${_d}")
+  printf -v "$1" '%s' "${_d}"
+}
+
+# check_commit NEW OLD: run every check on commit NEW, with OLD (the remote's
+# current tip for this ref, possibly empty or all-zero) as the baseline.
+check_commit() {
+  local _new="$1" _old="${2:-}" _base="" WT="" _bwt="" changed="" f _c
+  if [ -n "${_old}" ] && [ "${_old}" != "${ZERO}" ] && git cat-file -e "${_old}^{commit}" 2>/dev/null; then
+    _base="${_old}"
+  else
+    _base="$(git merge-base "${_new}" origin/main 2>/dev/null || true)"
+  fi
+
+  if ! new_worktree WT "${_new}"; then
+    echo "pre-push: could not check out ${_new} into a temporary worktree — refusing to push unchecked" >&2
     exit 1
   fi
-  echo "ruff: letta/ F821-clean (tree-wide)"
+  echo "pre-push: checking ${_new:0:9} in ${WT} (the commit being pushed, not the working tree)"
+
+  if [ -n "${_base}" ]; then
+    changed="$(git diff --name-only --diff-filter=AMR "${_base}" "${_new}" -- '*.py' 2>/dev/null | grep '\.py$' || true)"
+  fi
+  if [ -n "$changed" ]; then
+    echo "pre-push ruff check on:"
+    echo "$changed"
+  else
+    echo "pre-push: no .py changes against ${_base:0:9} — changed-file ruff skipped (the tree-wide and rig checks still run)"
+  fi
+
+  local RUFF_OUT="" _new_count=0 _base_count=0
+  if [ -n "$changed" ]; then
+    # shellcheck disable=SC2086  # $changed is a newline-separated path list, word-split on purpose
+    RUFF_OUT="$(cd "${WT}" && "$PY" -m ruff check --isolated --select F821,F841 $changed 2>&1)" || true
+  fi
+  _new_count=$(echo "$RUFF_OUT" | grep -cE "^F8[0-9]* " || true)
+  # the baseline: the same files at the base commit, total error count
+  if [ -n "${_base}" ]; then
+    for f in $changed; do
+      git show "${_base}:$f" > "${WT}.base.py" 2>/dev/null || continue
+      _c=$("$PY" -m ruff check --isolated --select F821,F841 "${WT}.base.py" 2>/dev/null | grep -cE "^F8[0-9]* " || true)
+      _base_count=$((_base_count + _c))
+    done
+    rm -f "${WT}.base.py"
+  fi
+  if [ "${_new_count:-0}" -gt "${_base_count:-0}" ]; then
+    echo "$RUFF_OUT" >&2
+    echo "ruff: NEW errors in ${_new:0:9} (${_new_count} vs baseline ${_base_count}) — fix before push" >&2
+    exit 1
+  fi
+  echo "ruff: ${_new_count} pre-existing error(s) (baseline ${_base_count}) — listed, not fixed"
+
+  # P0-7: undefined names (F821) in the product tree stay at zero, checked tree-wide with the repository's
+  # own ruff config (not --isolated: the project targets Python 3.11). Any finding, or ruff failing, blocks.
+  if [ -d "${WT}/letta" ]; then
+    local _f821 _f821_rc
+    _f821="$(cd "${WT}" && "$PY" -m ruff check --select F821 --output-format concise letta 2>&1)" && _f821_rc=0 || _f821_rc=$?
+    if [ "${_f821_rc}" -ne 0 ]; then
+      echo "${_f821}" >&2
+      echo "ruff: F821 (undefined names) in letta/ of ${_new:0:9} (rc=${_f821_rc}) — the tree must stay at zero (P0-7)" >&2
+      exit 1
+    fi
+    echo "ruff: letta/ F821-clean (tree-wide) at ${_new:0:9}"
+  fi
+
+  echo "pre-push pytest on ${_new:0:9}:"
+  (cd "${WT}" && ls tests/test_v041_*.py 2>/dev/null | wc -l | xargs echo "v041 test files:") || true
+  local _pt_out _pytest_rc _now _bl _new_fail
+  _pt_out="$(mktemp)"
+  set +e  # P0-10: the pytest exit code and empty greps are handled explicitly below
+  ( cd "${WT}" && PYTHONPATH="${WT}" "$PY" -m pytest tests/test_v041_*.py tests/reviewer/*.py -q --no-header -p no:cacheprovider -rfE ) > "${_pt_out}" 2>&1
+  _pytest_rc=$?
+  set -e
+  tail -1 "${_pt_out}"
+  if [ "$_pytest_rc" -ne 0 ]; then
+    # P0-10 (v0.16.42, reviewer-authored): block only on failures that are NEW against the baseline.
+    # Fails closed: anything but "tests failed" (rc 1), no parsable failure list, or no baseline still blocks.
+    _now="$(grep -E '^(FAILED|ERROR) ' "${_pt_out}" | sed -E 's/ - .*//' | sort -u || true)"
+    if [ "$_pytest_rc" -ne 1 ] || [ -z "${_now}" ] || [ -z "${_base}" ]; then
+      cat "${_pt_out}" >&2
+      rm -f "${_pt_out}"
+      echo "pytest FAILED on ${_new:0:9} (rc=$_pytest_rc; no baseline comparison possible)" >&2
+      exit 1
+    fi
+    if ! new_worktree _bwt "${_base}"; then
+      cat "${_pt_out}" >&2
+      rm -f "${_pt_out}"
+      echo "pytest FAILED on ${_new:0:9} (rc=$_pytest_rc; could not check out the baseline ${_base} for comparison)" >&2
+      exit 1
+    fi
+    set +e
+    ( cd "${_bwt}" && PYTHONPATH="${_bwt}" "$PY" -m pytest tests/test_v041_*.py tests/reviewer/*.py -q --no-header -p no:cacheprovider -rfE ) > "${_bwt}.out" 2>&1
+    set -e
+    _bl="$(grep -E '^(FAILED|ERROR) ' "${_bwt}.out" | sed -E 's/ - .*//' | sort -u || true)"
+    _new_fail="$(comm -23 <(printf '%s\n' "${_now}") <(printf '%s\n' "${_bl}"))"
+    if [ -n "${_new_fail}" ]; then
+      printf '%s\n' "${_new_fail}" >&2
+      rm -f "${_pt_out}"
+      echo "pytest: NEW failure(s) in ${_new:0:9} vs the baseline ${_base:0:9} - fix before push" >&2
+      exit 1
+    fi
+    echo "pytest: $(printf '%s\n' "${_now}" | wc -l | tr -d ' ') failure(s), all present at the remote tip ${_base:0:9} - listed, not fixed"
+    printf '%s\n' "${_now}"
+  fi
+  rm -f "${_pt_out}"
+
+  local RIG="${WT}/scripts/smoke/smoke_test.sh"
+  [ -f "$RIG" ] || RIG=""
+  # I71-1/I83-class check (reviewer-authored block, logic unchanged): every
+  # rig-helper-shaped word (verdict_* or a leading-underscore name) in command
+  # position must be a function DEFINED in the rig (any indentation), or a
+  # builtin/command on PATH. Heredoc bodies and
+  # comment lines are stripped first (their contents are data, not commands).
+  if [ -n "$RIG" ]; then
+    local _rig_code _defined missing fn
+    _rig_code="$(awk '
+      skip { if ($0 ~ "^[[:space:]]*" tag "[[:space:]]*$") { skip = 0 }; next }
+      /^[[:space:]]*#/ { next }
+      { print }
+      # P0-15: a here-string (<<<) is not a heredoc. Treating `<<< "SELECT ..."` as a heredoc tagged
+      # SELECT skipped every line after the first here-string, so most of the rig went unchecked.
+      { l = $0; gsub(/<<</, "", l) }
+      match(l, /<<-?[[:space:]]*[\047"]?[A-Za-z_][A-Za-z0-9_]*[\047"]?/) {
+        t = substr(l, RSTART, RLENGTH); sub(/^<<-?[[:space:]]*/, "", t); gsub(/[\047"]/, "", t); tag = t; skip = 1
+      }' "$RIG")"
+    _defined="$(grep -oE '^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*\(\)' <<< "${_rig_code}" | tr -d ' \t()' | sort -u)"
+    missing=""
+    while IFS= read -r fn; do
+      [ -z "$fn" ] && continue
+      grep -qxF "$fn" <<< "${_defined}" && continue
+      [ -n "$(type -t "$fn" 2>/dev/null)" ] && continue
+      missing="${missing} ${fn}"
+    done <<< "$(grep -oE '(^[[:space:]]*|[;&|{(][[:space:]]*|\$\([[:space:]]*|\b(then|do|else|elif|if|while|until|!)[[:space:]]+)(verdict_[a-z0-9_]+|_[a-z][a-z0-9_]*)([[:space:]]+[^=[:space:]]|[[:space:]]*$)' <<< "${_rig_code}" \
+        | grep -oE '(verdict_[a-z0-9_]+|_[a-z][a-z0-9_]*)([[:space:]]+[^=[:space:]]|[[:space:]]*$)' | grep -oE '^(verdict_[a-z0-9_]+|_[a-z][a-z0-9_]*)' | sort -u)"
+    if [ -n "$missing" ]; then
+      echo "UNDEFINED RIG FUNCTIONS:${missing} (in ${_new:0:9})" >&2
+      exit 1
+    fi
+  fi
+  if command -v shellcheck >/dev/null 2>&1 && [ -n "$RIG" ]; then
+    # I72: two known pre-existing SC2034 warnings are baselined; block only if
+    # the warning COUNT grows beyond the baseline of 2.
+    local OUT _warnings
+    OUT="$(shellcheck -S warning "$RIG")" || true
+    echo "$OUT" >&2
+    _warnings=$(echo "$OUT" | grep -cE '\^-- SC20' || true)
+    if [ "${_warnings}" -gt 2 ]; then
+      echo "shellcheck: NEW warnings beyond the baseline of 2 in ${_new:0:9} — fix before push" >&2
+      exit 1
+    fi
+    echo "shellcheck: baseline warnings only (2) — listed, not fixed"
+  fi
+  echo "pre-push: ruff + pytest + rig-function check clean (${_new:0:9})"
+}
+
+# git feeds one line per ref: "<local-ref> <local-sha> <remote-ref> <remote-sha>".
+_seen=" "
+_refs=0
+while read -r _lref _lsha _rref _rsha; do
+  [ -n "${_lsha:-}" ] || continue
+  _refs=$((_refs + 1))
+  if [ "${_lsha}" = "${ZERO}" ]; then
+    echo "pre-push: ${_rref} is being deleted — nothing to check"
+    continue
+  fi
+  case "${_seen}" in *" ${_lsha} "*) continue ;; esac
+  _seen="${_seen}${_lsha} "
+  check_commit "${_lsha}" "${_rsha}"
+done
+if [ "${_refs}" -eq 0 ]; then
+  # Run by hand (no refs on stdin): check HEAD against origin/main.
+  check_commit "$(git rev-parse HEAD)" ""
 fi
-echo "pre-push pytest on:"
-ls tests/test_v041_*.py 2>/dev/null | wc -l | xargs echo "v041 test files:"
-_pt_out="$(mktemp)"
-set +e  # P0-10: the pytest exit code and empty greps are handled explicitly below
-"$PY" -m pytest tests/test_v041_*.py tests/reviewer/*.py -q --no-header -p no:cacheprovider -rfE > "${_pt_out}" 2>&1
-_pytest_rc=$?
-tail -1 "${_pt_out}"
-if [ "$_pytest_rc" -ne 0 ]; then
-  # P0-10 (v0.16.42, reviewer-authored): like the ruff step, compare against the remote tip and block
-  # only on failures that are NEW. Fails closed: anything but "tests failed" (rc 1), no parsable
-  # failure list, or no remote tip to compare with (a new branch) still blocks.
-  _now="$(grep -E '^(FAILED|ERROR) ' "${_pt_out}" | sed -E 's/ - .*//' | sort -u)"
-  if [ "$_pytest_rc" -ne 1 ] || [ -z "${_now}" ] || [ -z "${_old:-}" ] || [ "${_old}" = "0000000000000000000000000000000000000000" ]; then
-    cat "${_pt_out}" >&2
-    rm -f "${_pt_out}"
-    echo "pytest FAILED (rc=$_pytest_rc; no baseline comparison possible)" >&2
-    exit 1
-  fi
-  _bwt="$(mktemp -d)"
-  if ! git worktree add -q --detach "${_bwt}" "${_old}" 2>/dev/null; then
-    cat "${_pt_out}" >&2
-    rm -f "${_pt_out}"
-    echo "pytest FAILED (rc=$_pytest_rc; could not check out the remote tip ${_old} for the baseline)" >&2
-    exit 1
-  fi
-  case "$PY" in /*) _pyabs="$PY" ;; */*) _pyabs="${ROOT}/$PY" ;; *) _pyabs="$PY" ;; esac
-  ( cd "${_bwt}" && PYTHONPATH="${_bwt}" "${_pyabs}" -m pytest tests/test_v041_*.py tests/reviewer/*.py -q --no-header -p no:cacheprovider -rfE ) > "${_bwt}.out" 2>&1
-  _base="$(grep -E '^(FAILED|ERROR) ' "${_bwt}.out" | sed -E 's/ - .*//' | sort -u)"
-  git worktree remove --force "${_bwt}" >/dev/null 2>&1 || true
-  rm -f "${_bwt}.out"
-  _new="$(comm -23 <(printf '%s\n' "${_now}") <(printf '%s\n' "${_base}"))"
-  if [ -n "${_new}" ]; then
-    printf '%s\n' "${_new}" >&2
-    rm -f "${_pt_out}"
-    echo "pytest: NEW failure(s) vs the remote tip ${_old:0:9} - fix before push" >&2
-    exit 1
-  fi
-  echo "pytest: $(printf '%s\n' "${_now}" | wc -l | tr -d ' ') failure(s), all present at the remote tip ${_old:0:9} - listed, not fixed"
-  printf '%s\n' "${_now}"
-fi
-rm -f "${_pt_out}"
-set -e
-# I71-1/I83-class check (reviewer-authored block, commit unchanged): every
-# rig-helper-shaped word (verdict_* or a leading-underscore name) in command
-# position must be a function DEFINED in the rig (any indentation), or a
-# builtin/command on PATH. Heredoc bodies and
-# comment lines are stripped first (their contents are data, not commands).
-if [ -n "$RIG" ]; then
-  _rig_code="$(awk '
-    skip { if ($0 ~ "^[[:space:]]*" tag "[[:space:]]*$") { skip = 0 }; next }
-    /^[[:space:]]*#/ { next }
-    { print }
-    # P0-15: a here-string (<<<) is not a heredoc. Treating `<<< "SELECT ..."` as a heredoc tagged
-    # SELECT skipped every line after the first here-string, so most of the rig went unchecked.
-    { l = $0; gsub(/<<</, "", l) }
-    match(l, /<<-?[[:space:]]*[\047"]?[A-Za-z_][A-Za-z0-9_]*[\047"]?/) {
-      t = substr(l, RSTART, RLENGTH); sub(/^<<-?[[:space:]]*/, "", t); gsub(/[\047"]/, "", t); tag = t; skip = 1
-    }' "$RIG")"
-  _defined="$(grep -oE '^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*\(\)' <<< "${_rig_code}" | tr -d ' \t()' | sort -u)"
-  missing=""
-  while IFS= read -r fn; do
-    [ -z "$fn" ] && continue
-    grep -qxF "$fn" <<< "${_defined}" && continue
-    [ -n "$(type -t "$fn" 2>/dev/null)" ] && continue
-    missing="${missing} ${fn}"
-  done <<< "$(grep -oE '(^[[:space:]]*|[;&|{(][[:space:]]*|\$\([[:space:]]*|\b(then|do|else|elif|if|while|until|!)[[:space:]]+)(verdict_[a-z0-9_]+|_[a-z][a-z0-9_]*)([[:space:]]+[^=[:space:]]|[[:space:]]*$)' <<< "${_rig_code}" \
-      | grep -oE '(verdict_[a-z0-9_]+|_[a-z][a-z0-9_]*)([[:space:]]+[^=[:space:]]|[[:space:]]*$)' | grep -oE '^(verdict_[a-z0-9_]+|_[a-z][a-z0-9_]*)' | sort -u)"
-  if [ -n "$missing" ]; then
-    echo "UNDEFINED RIG FUNCTIONS:${missing}" >&2
-    exit 1
-  fi
-fi
-if command -v shellcheck >/dev/null 2>&1 && [ -n "$RIG" ]; then
-  # I72: two known pre-existing SC2034 warnings (lines 1428, 1846) are
-  # baselined; block only if shellcheck fails, reports errors, or the
-  # warning COUNT grows beyond the baseline of 2.
-  OUT="$(shellcheck -S warning "$RIG")" || true
-  echo "$OUT" >&2
-  _errors=$(echo "$OUT" | grep -cE "^In .* line [0-9]+:" || true)
-  _warnings=$(echo "$OUT" | grep -cE '\^-- SC20' || true)
-  if [ "${_warnings}" -gt 2 ]; then
-    echo "shellcheck: NEW warnings beyond the baseline of 2 — fix before push" >&2
-    exit 1
-  fi
-  echo "shellcheck: baseline warnings only (2) — listed, not fixed"
-fi
-echo "pre-push: ruff + pytest + rig-function check clean"
+echo "pre-push: every pushed commit checked clean"

@@ -23,14 +23,15 @@ class SecurityEvent(SqlalchemyBase):
     id: Mapped[str] = mapped_column(
         String, primary_key=True, default=lambda: f"sevt-{uuid.uuid4()}"
     )
+    # v0.16.43 DS-2 (review A-7): no foreign key, so the event outlives a deleted agent (and its steps).
     agent_id: Mapped[str] = mapped_column(
-        String, ForeignKey("agents.id", ondelete="CASCADE"), index=True, doc="The agent that produced this event."
+        String, index=True, doc="The agent that produced this event (kept after the agent is deleted)."
     )
     organization_id: Mapped[str] = mapped_column(
         String, ForeignKey("organizations.id"), doc="The organization ID."
     )
     step_id: Mapped[Optional[str]] = mapped_column(
-        String, ForeignKey("steps.id", ondelete="CASCADE"), nullable=True, doc="The step this event occurred during (if applicable)."
+        String, nullable=True, doc="The step this event occurred during (if applicable; kept after the step is deleted)."
     )
     run_id: Mapped[Optional[str]] = mapped_column(
         String, nullable=True, doc="The run ID this event occurred during (if applicable)."

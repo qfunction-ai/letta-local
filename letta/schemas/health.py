@@ -20,3 +20,7 @@ class Health(BaseModel):
     landlock_abi: int | None = None
     landlock_net_rules_enforced: bool | None = None
     audit_write_failures: int | None = None
+    # the same-uid gate (N-3): visible when the server uid equals the
+    # sandbox uid and LETTA_SANDBOX_REDUCED_ISOLATION opted in — tools run
+    # with no uid separation from the server in that mode.
+    sandbox_reduced_isolation: bool | None = None

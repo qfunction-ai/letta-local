@@ -30,6 +30,10 @@ def _launch(monkeypatch, *, python_executable, server_opt_in=None):
 
     mod = importlib.import_module("letta.services.tool_sandbox.landlock_sandbox")
     monkeypatch.setattr(pwd, "getpwnam", lambda n: SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid()))
+    # this test exercises the wrapper/env pipeline on a simulated
+    # same-uid server; opt in to the same-uid gate's reduced-isolation
+    # mode so the gate (which now refuses by default) does not fire
+    monkeypatch.setenv("LETTA_SANDBOX_REDUCED_ISOLATION", "1")
     if server_opt_in is None:
         monkeypatch.delenv("LETTA_ALLOW_UNSANDBOXED", raising=False)
     else:
@@ -53,7 +57,10 @@ def _launch(monkeypatch, *, python_executable, server_opt_in=None):
     sbx = object.__new__(mod.AsyncToolSandboxLandlock)
     sbx.tool_name = "rr1_probe"
     asyncio.run(sbx._execute_tool_subprocess(
-        sbx_config=SimpleNamespace(fingerprint=lambda: "fp"), python_executable=python_executable,
+        sbx_config=SimpleNamespace(fingerprint=lambda: "fp"),
+        identity_mode="reduced",
+        sandbox_pw=SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid()),
+        python_executable=python_executable,
         wrapper_path="/app/letta/bin/letta_landlock_wrapper.py",
         wrapper_config={"allowed_read_paths": [], "allowed_write_paths": [], "allow_tcp_connect": False},
         temp_file_path=SCRIPT, env={"PATH": "/usr/bin:/bin"}, cwd="/tmp/rr1-exec", timeout=5,

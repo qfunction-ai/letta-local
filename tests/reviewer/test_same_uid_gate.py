@@ -1,0 +1,149 @@
+"""The same-uid gate (N-3): when the server's uid equals the sandbox
+uid, tool executions would run with no uid separation from the server —
+N-3 broken. The default is REFUSAL with a named error (fail closed, the
+U-5 voice); LETTA_SANDBOX_REDUCED_ISOLATION=1 is the operator's explicit
+opt-in to the reduced-isolation mode, and the execution then carries the
+reduced_isolation marker in the wrapper config so health/status can
+report it."""
+
+import asyncio
+import importlib
+import os
+import pwd
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+
+def _mod():
+    return importlib.import_module("letta.services.tool_sandbox.landlock_sandbox")
+
+
+@pytest.fixture()
+def same_uid_env(monkeypatch):
+    """getpwnam("letta") returns the CURRENT uid/gid: the server IS the
+    sandbox uid. pwd is imported function-locally in the sandbox module, so
+    the patch goes on the pwd module itself."""
+    real = pwd.getpwnam
+
+    def _fake(name):
+        if name == "letta":
+            return SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())
+        return real(name)
+
+    monkeypatch.setattr(pwd, "getpwnam", _fake)
+    return _mod()
+
+
+def _stop_after_gate(monkeypatch, observed):
+    """Stub the subprocess exec so the test observes the gate's decision
+    (refusal raises; opt-in reaches the exec with the marker applied)
+    without running any process."""
+
+    class _FakeProc:
+        returncode = 0
+
+        async def communicate(self, input=None):
+            return (b"", b"")
+
+    async def _fake_exec(*args, **kwargs):
+        observed["args"] = list(args)
+        observed["kwargs"] = kwargs
+        return _FakeProc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_exec)
+
+
+def _run_gate(observed):
+    m = _mod()
+    lc = m.AsyncToolSandboxLandlock.__new__(m.AsyncToolSandboxLandlock)
+    lc.tool_name = "t"
+
+    class _Sbx:
+        def fingerprint(self):
+            return "test-fingerprint"
+
+    from types import SimpleNamespace as _SN
+
+    asyncio.run(
+        lc._execute_tool_subprocess(
+            sbx_config=_Sbx(),
+            identity_mode="reduced",
+            sandbox_pw=_SN(pw_uid=1000, pw_gid=1001),
+            python_executable=sys.executable,
+            wrapper_path="/wrapper.sh",
+            wrapper_config={},
+            temp_file_path="/tmp/tool.py",
+            env={},
+            cwd="/tmp",
+            timeout=10,
+        )
+    )
+    return observed
+
+
+# NOTE: the same-uid refusal without the opt-in is covered at the
+# decision level (test_run_reduced_refused_before_chown and
+# test_reduced_refused_without_opt_in in test_b43_itemC_run_identity.py):
+# the decision is made in run() and passed into the exec stage, so the
+# exec stage has nothing to refuse.
+
+
+
+def test_reduced_isolation_opt_in_runs_with_marker(same_uid_env, monkeypatch):
+    """With LETTA_SANDBOX_REDUCED_ISOLATION=1 the execution proceeds, the
+    exec runs as the same uid (there is nothing to drop to), the wrapper
+    config carries the reduced_isolation marker, and a warning is logged
+    once for the reduced-isolation mode."""
+    import json
+
+    monkeypatch.setenv("LETTA_SANDBOX_REDUCED_ISOLATION", "1")
+    # the reduced decision refuses egid 0 / group 0 in the REAL groups;
+    # as root those would trip the refusal — patch both to non-zero
+    # values so the test drives the reduced path
+    monkeypatch.setattr(os, "getegid", lambda: 1000)
+    monkeypatch.setattr(os, "getgroups", lambda: [1000])
+    observed = {}
+    _stop_after_gate(monkeypatch, observed)
+
+    # observe the module's own logger directly (robust against the app's
+    # logging config): a warning handler appended around the execution
+    import logging as _logging
+
+    m = _mod()
+    records = []
+
+    class _Rec(_logging.Handler):
+        def emit(self, record):
+            records.append(record)
+
+    handler = _Rec(level=_logging.WARNING)
+    m.logger.addHandler(handler)
+    # the once-per-process flag may already be set by an earlier opted-in
+    # execution in the same pytest process (the pipeline tests opt in);
+    # reset it so THIS execution's warning is observable
+    m._reduced_isolation_warned = False
+    try:
+        _run_gate(observed)
+    finally:
+        m.logger.removeHandler(handler)
+
+    # _run_gate always passes identity_mode="reduced": no switch kwargs
+    # are applied regardless of the host's own uid (the switch exists
+    # only for a root-mode execution)
+    assert "user" not in observed["kwargs"]
+    assert "extra_groups" not in observed["kwargs"]
+    # the marker reached the wrapper config (argv: "--config", json.dumps(...))
+    argv = observed["args"]
+    configs = []
+    for i, a in enumerate(argv):
+        if a == "--config" and i + 1 < len(argv):
+            configs.append(json.loads(argv[i + 1]))
+    assert any(c.get("reduced_isolation") == "true" for c in configs)
+    # the reduced-isolation warning is logged
+    msgs = [r.getMessage().lower() for r in records]
+    warned = m._reduced_isolation_warned
+    assert any("reduced" in msg and "isolation" in msg for msg in msgs), (
+        "no warning observed; records=%r; warned_flag=%r" % (msgs, warned)
+    )

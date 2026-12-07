@@ -7,7 +7,27 @@ name: Dependency Scan
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
+      - "letta/**" # I: the hardening branches run the scan too (the hashed
+      # install has never run on letta/v01643-hardening)
+    paths:
+      - "uv.lock"
+      - "pyproject.toml"
+      - ".github/workflows/dependency-scan.yml"
+      - ".github/workflows/pip-audit-hashes.txt"
+      - "security/dependency-baseline.txt"
+      - "scripts/dependency_scan_gate.py"
+      - "Dockerfile"
+  pull_request:
+    paths:
+      - "uv.lock"
+      - "pyproject.toml"
+      - ".github/workflows/dependency-scan.yml"
+      - ".github/workflows/pip-audit-hashes.txt"
+      - "security/dependency-baseline.txt"
+      - "scripts/dependency_scan_gate.py"
+      - "Dockerfile"
   schedule:
     - cron: "0 6 * * 1" # Mondays 06:00 UTC
   workflow_dispatch:
@@ -17,6 +37,9 @@ permissions:
 
 env:
   GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+  # I: on pull_request, github.event.before is empty — the growth check
+  # falls back to the PR's base sha.
+  PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
 
 jobs:
   pip-audit:
@@ -41,8 +64,15 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install pip-audit
-        run: python -m pip install pip-audit
+      - name: Install pip-audit (hash-checked)
+        # pip-audit is NOT in uv.lock (it's a CI tool, not a runtime dep),
+        # so it installs from a hash-checked requirement file: pip-audit
+        # 2.9.0's wheel sha256 from PyPI, plus its transitive deps resolved
+        # and hashed at pin time. --require-hashes makes pip refuse ANY
+        # package without a matching hash; --no-deps is NOT used here because
+        # the deps must be installed hash-checked too (they are all listed in
+        # the file).
+        run: python -m pip install --disable-pip-version-check --require-hashes -r .github/workflows/pip-audit-hashes.txt
 
       - name: Export lockfile to requirements
         # R-2 (Part B review): the scan must match what the container installs.
@@ -99,13 +129,18 @@ jobs:
         # the creation commit.
         run: |
           GROWTH_ARGS=""
-          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ -n "$GITHUB_EVENT_BEFORE" ] && [ "$GITHUB_EVENT_BEFORE" != "0000000000000000000000000000000000000000" ]; then
-            if git cat-file -e "$GITHUB_EVENT_BEFORE:security/dependency-baseline.txt" 2>/dev/null; then
-              git show "$GITHUB_EVENT_BEFORE:security/dependency-baseline.txt" > /tmp/baseline_head.txt
+          BASE_SHA="$GITHUB_EVENT_BEFORE"
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_SHA" ]; then
+            # I: pull_request has no event.before — compare against the PR base
+            BASE_SHA="$PR_BASE_SHA"
+          fi
+          if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != "0000000000000000000000000000000000000000" ]; then
+            if git cat-file -e "$BASE_SHA:security/dependency-baseline.txt" 2>/dev/null; then
+              git show "$BASE_SHA:security/dependency-baseline.txt" > /tmp/baseline_head.txt
               GROWTH_ARGS="--growth-check --head-baseline /tmp/baseline_head.txt"
-              echo "growth check: comparing against $GITHUB_EVENT_BEFORE"
+              echo "growth check: comparing against $BASE_SHA"
             else
-              echo "baseline did not exist at $GITHUB_EVENT_BEFORE (creation push): growth check skipped, gate still runs"
+              echo "baseline did not exist at $BASE_SHA (creation push): growth check skipped, gate still runs"
             fi
           else
             echo "no previous commit (schedule/dispatch/new branch): growth check skipped, gate still runs"

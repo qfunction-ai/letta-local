@@ -120,6 +120,11 @@ class ProviderManager:
             actor: User creating the provider
             is_byok: If True, creates a BYOK provider (default). If False, creates a base provider.
         """
+        if is_byok:
+            # v0.16.43 item 1: an org member can't add a cloud provider the operator hasn't turned on
+            from letta.llm_api.provider_posture import check_allowed
+
+            check_allowed(request.provider_type, request.base_url)
         async with db_registry.async_session() as session:
             # Check for name conflicts
             if is_byok:
@@ -1244,6 +1249,7 @@ class ProviderManager:
         Raises:
             NoResultFound: If the handle doesn't exist in the database or BYOK provider
         """
+        from letta.llm_api.provider_posture import check_allowed
         from letta.orm.errors import NoResultFound
         from letta.settings import model_settings
 
@@ -1295,6 +1301,14 @@ class ProviderManager:
                 if byok_providers:
                     # Fetch models dynamically from BYOK provider
                     provider = byok_providers[0]
+                    # the posture gate applies to handle resolution too: an
+                    # operator-off provider's config is not handed out (its
+                    # token-count API would otherwise receive message text).
+                    # Judge the PROVIDER'S OWN endpoint: a BYOK openai
+                    # provider pointing at a generic gateway is not the
+                    # OpenAI cloud (with no base_url the fallback would
+                    # otherwise consult the server's OPENAI_API_BASE).
+                    check_allowed(provider.provider_type, provider.base_url)
                     typed_provider = provider.cast_to_subtype()
                     try:
                         all_llm_configs = await typed_provider.list_llm_models_async()
@@ -1312,6 +1326,9 @@ class ProviderManager:
 
         # Get the provider for this model and cast to subtype to access provider-specific methods
         provider = await self.get_provider_async(provider_id=model.provider_id, actor=actor)
+        # the posture gate applies here too, judged by the provider's own
+        # endpoint (see the BYOK branch above)
+        check_allowed(provider.provider_type, provider.base_url)
         typed_provider = provider.cast_to_subtype()
 
         # Get the default max_output_tokens from the provider (provider-specific logic)

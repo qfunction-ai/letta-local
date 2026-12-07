@@ -23,7 +23,7 @@ _GLOBAL_EMBEDDING_SEMAPHORE = asyncio.Semaphore(3)
 class OpenAIEmbedder(BaseEmbedder):
     """OpenAI-based embedding generation"""
 
-    def __init__(self, embedding_config: Optional[EmbeddingConfig] = None):
+    def __init__(self, embedding_config: Optional[EmbeddingConfig] = None, actor: Optional[User] = None):
         super().__init__()
         # OpenAI embedder uses the native vector db (PostgreSQL)
         # self.vector_db_type already set to VectorDBProvider.NATIVE by parent
@@ -36,6 +36,9 @@ class OpenAIEmbedder(BaseEmbedder):
             model_name="text-embedding-3-small", provider="openai"
         )
         self.embedding_config = embedding_config or self.default_embedding_config
+        # the calling actor: BYOK handle resolution is org-scoped, so the
+        # embedder must know who it is embedding for
+        self.actor = actor
 
         # TODO: Unify to global OpenAI client
         self.client: OpenAIClient = cast(
@@ -43,7 +46,7 @@ class OpenAIEmbedder(BaseEmbedder):
             LLMClient.create(
                 provider_type=ProviderType.openai,
                 put_inner_thoughts_first=False,
-                actor=None,  # Not necessary
+                actor=self.actor,
             ),
         )
 
@@ -111,6 +114,15 @@ class OpenAIEmbedder(BaseEmbedder):
     @trace_method
     async def generate_embedded_passages(self, file_id: str, source_id: str, chunks: List[str], actor: User) -> List[Passage]:
         """Generate embeddings for chunks with batching and concurrent processing"""
+        # the caller's actor is authoritative for this batch: BYOK handle
+        # resolution inside the client is org-scoped to it. Rebind BOTH the
+        # embedder and its client (separate objects; the resolver reads the
+        # client's actor).
+        if actor is not None:
+            if self.actor is not actor:
+                self.actor = actor
+            if getattr(self.client, "actor", None) is not actor:
+                self.client.actor = actor
         if not chunks:
             return []
 

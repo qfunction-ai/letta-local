@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 import httpx
 from fastmcp.client.auth.oauth import OAuth
+from mcp.client.auth.oauth2 import OAuthContext
 from pydantic import AnyHttpUrl
 
 from letta.log import get_logger
@@ -28,6 +29,23 @@ logger = get_logger(__name__)
 # Type alias for the MCPServerManager to avoid circular imports
 # The actual type is letta.services.mcp_server_manager.MCPServerManager
 MCPManagerType = "MCPServerManager"
+
+
+class _ExcludedResourceContext(OAuthContext):
+    """An OAuthContext that honors exclude_resource_param at mcp's own decision points.
+
+    mcp 1.30's discovery path assigns protected_resource_metadata (oauth2.py:568) without
+    calling _handle_protected_resource_response, so clearing it in a hook no longer works.
+    Keeping the metadata preserves scope selection (utils.py:122 reads scopes_supported);
+    only the resource-parameter decision flips.
+    """
+
+    should_exclude: bool = False
+
+    def should_include_resource_param(self, protocol_version: str | None = None) -> bool:
+        if self.should_exclude:
+            return False
+        return super().should_include_resource_param(protocol_version)
 
 
 class ServerSideOAuth(OAuth):
@@ -75,16 +93,22 @@ class ServerSideOAuth(OAuth):
         self._url_callback = url_callback
         self._exclude_resource_param = exclude_resource_param
 
-        # Initialize parent OAuth class (this creates FileTokenStorage internally)
+        # Initialize parent OAuth class (this creates an in-memory token store
+        # internally; replaced with database storage below)
         super().__init__(
             mcp_url=mcp_url,
             scopes=scopes,
             client_name="Letta",
         )
 
-        # Replace the file-based storage with database storage
+        # Replace the in-memory store with database storage
         # This must be done after super().__init__ since it creates the context
         self.context.storage = DatabaseTokenStorage(session_id, mcp_manager, actor)
+
+        # Swap in a context whose decision honors exclude_resource_param at mcp's own
+        # decision points (oauth2.py:360/411/458), even after discovery assigns the metadata
+        self.context.__class__ = _ExcludedResourceContext
+        self.context.should_exclude = exclude_resource_param
 
         # Override redirect URI in client metadata to use our web app's callback
         self.context.client_metadata.redirect_uris = [AnyHttpUrl(redirect_uri)]
@@ -97,34 +121,6 @@ class ServerSideOAuth(OAuth):
         # Set logo URI if provided
         if logo_uri:
             self.context.client_metadata.logo_uri = logo_uri
-
-    async def _initialize(self) -> None:
-        """Load stored tokens and client info, properly setting token expiry."""
-        await super()._initialize()
-
-        # Some OAuth servers (like Supabase) don't accept the RFC 8707 resource parameter
-        # Clear protected_resource_metadata to prevent the SDK from adding it to requests
-        if self._exclude_resource_param:
-            self.context.protected_resource_metadata = None
-
-    async def _handle_protected_resource_response(self, response: httpx.Response) -> None:
-        """Handle protected resource metadata response.
-
-        This overrides the parent's method to:
-        1. Let OAuth server discovery work (extracts auth_server_url from metadata)
-        2. Then clear protected_resource_metadata to prevent RFC 8707 resource parameter
-           from being added to token exchange and other requests.
-
-        Some OAuth servers (like Supabase) reject the resource parameter entirely.
-        """
-        # Call parent to process metadata and extract auth_server_url
-        await super()._handle_protected_resource_response(response)
-
-        # Clear the metadata to prevent resource parameter in subsequent requests
-        # The auth_server_url is already extracted, so OAuth discovery still works
-        if self._exclude_resource_param:
-            logger.debug("Clearing protected_resource_metadata to prevent resource parameter in token exchange")
-            self.context.protected_resource_metadata = None
 
     async def _handle_token_response(self, response: httpx.Response) -> None:
         """Handle token exchange response, accepting both 200 and 201 status codes.

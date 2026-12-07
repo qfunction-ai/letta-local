@@ -68,7 +68,7 @@ def test_upg_from_is_required(tmp_path):
 
 def test_upg_from_must_be_a_known_version(tmp_path):
     r, log = _run(tmp_path, UPG_FROM="0.16.39", OLD_IMAGE="img:old", NEW_IMAGE="img:new")
-    assert r.returncode == 2 and "0.16.40.1 or 0.16.41" in r.stderr
+    assert r.returncode == 2 and "0.16.40.1, 0.16.41 or 0.16.42" in r.stderr
     assert log == ""
 
 
@@ -85,7 +85,9 @@ def test_from_0_16_41_there_is_no_layout_move():
     copy = text.index("cp -a /from/. /to/")
     guard = text.rfind('if [ "${UPG_FROM}" = "0.16.40.1" ]; then', 0, copy)
     assert guard != -1 and text.index("fi", copy) > copy
-    assert 'if [ "${UPG_FROM}" = "0.16.41" ]; then OLD_DIR=/data/letta; else OLD_DIR=/root/.letta; fi' in text
+    # 0.16.41 moved LETTA_DIR to /data/letta; 0.16.42 keeps that layout; only
+    # the 0.16.40.1 generation still reads /root/.letta
+    assert 'if [ "${UPG_FROM}" = "0.16.41" ] || [ "${UPG_FROM}" = "0.16.42" ]; then OLD_DIR=/data/letta; else OLD_DIR=/root/.letta; fi' in text
     assert 'cat ${OLD_DIR}/agent_files/${AGENT_ID}/upg/notes.txt' in text
 
 
@@ -106,7 +108,8 @@ def test_gen2_runs_the_five_p03_verdicts_and_expects_12():
                  'verdict_upg_get "P0-3 policy API on the upgraded agent"', "verdict_upg_alembic"):
         assert call in gen2, call
     assert "id = 'sevt-p03-tcp-upg-planted'" in gen2 and "event_data->>'method' = 'migration_dedup'" in gen2
-    assert "(expected 16 PASS)" in text and '[ "${PASS}" -eq 16 ]' in text
+    assert "(expected PASS: 16, or 21 from 0.16.42)" in text
+    assert '[ "${PASS}" -eq 16 ]' in text and '[ "${PASS}" -eq 21 ]' in text
     assert "unset R_OUT" in gen2
 
 
@@ -150,8 +153,10 @@ def test_gen1_plants_a_k9_collision_and_gen2_checks_the_migration():
     assert "SELECT * FROM providers WHERE organization_id IS NULL" in plant  # copied from the old version's own rows
     assert "'{provider_name}'" in plant and "_created_by_id = (SELECT _created_by_id FROM agents" in plant
     gen2 = text[text.index('echo "== gen 2: K-9 on the upgraded database =="'):text.index("R_OUT=")]
-    assert 'if [ "${K9_PLANT}" = "1|1|openai-proxy/k9-model" ]; then' in gen2
-    assert gen2.count("verdict_upg_k9 ") == 3 and 'verdict_upg_get "K-9 the pinned agent loads"' in gen2
+    # 0.16.42 already lives under the rename migration (its own): one shape verdict +
+    # a load verdict; the pre-0.16.42 path keeps the rename watch (3 + 1 get).
+    assert 'if [ "${UPG_FROM}" = "0.16.42" ]; then' in gen2
+    assert gen2.count("verdict_upg_k9 ") == 4 and 'verdict_upg_get "K-9 the pinned agent loads"' in gen2
     assert "id = 'sevt-k9-${K9_ID}'" in gen2 and "event_data->>'method' = 'pinned_to_byok'" in gen2
     assert gen2.count('"k9upg/k9-model"') == 3
     # the plant failing is INVALID for all four, not a silent pass

@@ -22,6 +22,14 @@ from letta.schemas.enums import ProviderCategory
 from letta.schemas.llm_config import LLMConfig
 from letta.settings import model_settings
 
+
+@pytest.fixture(autouse=True)
+def _cloud_providers_on(monkeypatch):
+    # These tests exercise the K-1 key binding of cloud clients, so the cloud providers are turned on here.
+    # The local-first posture that keeps them off by default (v0.16.43 item 1) is tested in
+    # test_p1_provider_posture.py.
+    monkeypatch.setenv("LETTA_CLOUD_PROVIDERS", "anthropic,azure,baseten,bedrock,cerebras,chatgpt_oauth,deepseek,fireworks,google_ai,google_vertex,groq,hugging-face,letta,minimax,mistral,openai,openrouter,pinecone,together,xai,zai,zai_coding")
+
 REPO = pathlib.Path(__file__).resolve().parents[2]
 BYOK_KEY = "byok-canary-k1b3"
 ATTACKER = "https://attacker.example/v1"

@@ -40,6 +40,19 @@ Upstream assumes models support native OpenAI-style tool calling. Most local mod
 | llama.cpp | Code ready, untested | /v1/models | Auto (generic probe) |
 | MLX | Code ready, untested | /v1/models | Auto (generic probe) |
 | BitNet | Stub | — | — |
+| Generic OpenAI-compatible endpoint | Supported (rig test pending) | /v1/models | Auto (generic probe) |
+
+A generic endpoint is provider type `openai` with a base URL that isn't OpenAI's own host: `OPENAI_API_BASE` on the server, or a bring-your-own-key `openai` provider with its own `base_url` (an enterprise gateway, a local server).
+
+### Cloud providers are off by default
+
+Local model servers and generic endpoints are always on. The named cloud providers (Anthropic, OpenAI's own API, Gemini, Vertex, Azure, Bedrock, Groq, Together, DeepSeek, xAI, OpenRouter and the rest) stay in the code but are off unless the operator lists them:
+
+```bash
+LETTA_CLOUD_PROVIDERS=anthropic,openai   # comma-separated provider types; "openai" means OpenAI's own host
+```
+
+While a provider type is off, its environment configuration is ignored, a bring-your-own-key provider of that type can't be created, its models aren't listed, and any request to it is refused with a message naming `LETTA_CLOUD_PROVIDERS`. The server logs one `Model providers:` line at startup saying what is on. The setting governs LettaLocal's provider integrations only; it is not an egress control. Use network policy to restrict outbound traffic.
 
 ## Quick start
 
@@ -59,7 +72,7 @@ pip install -e .
 ### 2. Set up PostgreSQL
 
 ```bash
-docker run -d --name letta-postgres -p 5433:5432 \
+docker run -d --name letta-postgres -p 127.0.0.1:5433:5432 \
   -e POSTGRES_USER=letta -e POSTGRES_PASSWORD=letta -e POSTGRES_DB=letta \
   pgvector/pgvector:pg16
 ```
@@ -144,24 +157,37 @@ On first request, the probe sends a test request with one tool:
 
 Results are cached in-memory. The probe only runs once per model per process.
 
+## Backup and restore
+
+Back up the database, the `/data/letta` volume and `LETTA_ENCRYPTION_KEY` (which is in neither volume). The procedure, and the witness that tests it, are in [docs/backup-restore.md](docs/backup-restore.md).
+
 ## Turning on encryption on an existing install
 
 If the server ran without `LETTA_ENCRYPTION_KEY`, secrets (agent API keys, provider keys, MCP tokens) are stored as plaintext in the database. Setting a key later does **not** re-encrypt them. Fix:
 
 1. Set `LETTA_ENCRYPTION_KEY` (32+ random characters).
-2. Dry run — see what would change (in the container):
+2. Dry run — see what would change (in the container). With an external database (`LETTA_PG_URI` points at it):
    ```bash
    docker exec <container> letta secrets reencrypt
    ```
+   With the single-container install (internal PostgreSQL, generated password), the command needs the database URI — the server's own `LETTA_PG_URI` lives only inside `startup.sh`'s process tree, and without it the CLI falls back to `letta:letta@localhost` and fails authentication:
+   ```bash
+   docker exec <container> sh -c 'LETTA_PG_URI="postgresql://letta:$(cat /var/lib/postgresql/data/.letta_pg_password 2>/dev/null || cat /data/letta/pg_password)@localhost:5432/letta" letta secrets reencrypt'
+   ```
    Reports counts per class: unmarked-encrypted (to be marked), plaintext (to be encrypted), ambiguous (needs a decision). Ambiguous rows are listed by table/column/ID — never values.
-3. Apply:
+3. Apply — the same two forms with `--apply --yes`:
    ```bash
    docker exec <container> letta secrets reencrypt --apply --yes
+   docker exec <container> sh -c 'LETTA_PG_URI="postgresql://letta:$(cat /var/lib/postgresql/data/.letta_pg_password 2>/dev/null || cat /data/letta/pg_password)@localhost:5432/letta" letta secrets reencrypt --apply --yes'
    ```
    Ambiguous rows block `--apply` unless you re-enter those secrets through the API (the write path now encrypts them) or pass `--treat-ambiguous-as-plaintext --yes`, declaring no other key has ever been used on this database.
 4. Only then set `LETTA_REQUIRE_ENCRYPTION=true` (refuses future plaintext stores).
 
 A second `--apply` changes nothing (idempotent). After a successful run, the startup unmarked-rows warning goes quiet.
+
+The command also encrypts and moves plaintext left in the legacy columns beside the encrypted ones (old MCP tokens, OAuth tokens, provider keys, environment variables), and clears those copies.
+
+It is safe to run against a live server. Each row is rewritten only if it still holds the value the scan read, so a secret changed through the API while the command runs keeps its new value. Such rows are listed as "changed while this ran"; run the command again for them.
 
 **Do not downgrade below v0.16.40 after secrets have been written (or after `--apply`) without restoring a database backup taken before the upgrade** — older versions read the marked ciphertext (`enc:v1:...`) as plaintext, silently handing garbage credentials to tools.
 

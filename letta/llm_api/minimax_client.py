@@ -19,6 +19,7 @@ logger = get_logger(__name__)
 
 
 class MiniMaxClient(AnthropicClient):
+    _posture_provider = "minimax"
     """
     MiniMax LLM client using Anthropic-compatible API.
 

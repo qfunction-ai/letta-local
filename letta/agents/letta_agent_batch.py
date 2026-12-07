@@ -67,6 +67,25 @@ class _ResumeContext:
     request_status_updates: List[RequestStatusUpdateInfo]
 
 
+async def _policy_gate_for(params: ToolExecutionParams, target_tool) -> tuple[Optional[str], dict]:
+    """Evaluate the agent's tool-call policy for one batch tool call.
+
+    Same path as the interactive loop: the same fail-closed loader, the
+    same argument canonicalization, the same check, the agent's
+    requires_approval tool rules, and its opt-in argument validation —
+    one shared implementation with the per-agent run endpoint.
+    Returns (refusal_reason, canonical_args): refusal_reason is None
+    when the call is allowed, otherwise a human-readable policy message,
+    and the tool must not run.
+    """
+    from letta.security.direct_tool_policy import evaluate_direct_tool_call
+
+    outcome, reason, canonical_args = await evaluate_direct_tool_call(
+        params.agent_state, params.actor, target_tool, params.tool_call_name, params.tool_args
+    )
+    return (reason if outcome != "allow" else None), canonical_args
+
+
 async def execute_tool_wrapper(params: ToolExecutionParams) -> tuple[str, ToolExecutionResult]:
     """
     Executes the tool in an out‑of‑process worker and returns:
@@ -79,6 +98,22 @@ async def execute_tool_wrapper(params: ToolExecutionParams) -> tuple[str, ToolEx
     if not target_tool:
         return params.agent_id, ToolExecutionResult(func_return=f"Tool not found: {params.tool_call_name}", status="error")
 
+    # The batch resume path is an execution path into the agent's tools,
+    # so the agent's tool-call policy applies per call, exactly as in the
+    # interactive loop.
+    try:
+        refusal, canonical_args = await _policy_gate_for(params, target_tool)
+    except Exception as e:
+        # The model sees a fixed refusal; the exception detail is logged
+        # server-side, never returned.
+        logger.error(f"Policy gate failed for {params.tool_call_name} on {params.agent_id}: {e}")
+        return params.agent_id, ToolExecutionResult(
+            func_return=f"Tool '{params.tool_call_name}' was refused by the security policy.",
+            status="error",
+        )
+    if refusal is not None:
+        return params.agent_id, ToolExecutionResult(func_return=refusal, status="error")
+
     try:
         mgr = ToolExecutionManager(
             agent_state=params.agent_state,
@@ -88,12 +123,15 @@ async def execute_tool_wrapper(params: ToolExecutionParams) -> tuple[str, ToolEx
         )
         tool_execution_result = await mgr.execute_tool_async(
             function_name=params.tool_call_name,
-            function_args=params.tool_args,
+            function_args=canonical_args,
             tool=target_tool,
         )
         return params.agent_id, tool_execution_result
     except Exception as e:
-        return params.agent_id, ToolExecutionResult(func_return=f"Failed to call tool. Error: {e}", status="error")
+        # The model sees a fixed failure message; the exception detail is
+        # logged server-side, never returned.
+        logger.error(f"Tool execution failed for {params.tool_call_name} on {params.agent_id}: {e}")
+        return params.agent_id, ToolExecutionResult(func_return=f"Tool '{params.tool_call_name}' failed to execute.", status="error")
 
 
 # TODO: Limitations ->
@@ -417,32 +455,102 @@ class LettaAgentBatch(BaseAgent):
             else:
                 tool_params.append(param)
 
+        # Both groups run through this resume path; neither may bypass the
+        # other group's results. Run the memory-write group through the
+        # same per-call policy gate as everything else, and collect every
+        # result before returning.
+        results: List[Tuple[str, ToolExecutionResult]] = []
         if rethink_memory_params:
-            return await self._bulk_rethink_memory_async(rethink_memory_params)
-
+            results.extend(await self._bulk_rethink_memory_async(rethink_memory_params))
         if tool_params:
             async with Pool() as pool:
-                return await pool.map(execute_tool_wrapper, tool_params)
+                results.extend(await pool.map(execute_tool_wrapper, tool_params))
+        return results
 
     @trace_method
     async def _bulk_rethink_memory_async(self, params: List[ToolExecutionParams]) -> Sequence[tuple[str, ToolExecutionResult]]:
         updates = {}
+        queued_positions = {}
         result = []
         for param in params:
-            # Sanity check
-            # TODO: This is very brittle and done quickly for performance
-            # TODO: If the end tool is changed, this will break
-            # TODO: Move 'rethink_memory' to a native Letta tool that we control
-            if "new_memory" not in param.tool_args or "target_block_label" not in param.tool_args:
-                raise ValueError(f"Missing either `new_memory` or `target_block_label` in the tool args: {param.tool_args}")
+            # The memory-write path applies the agent's tool-call policy
+            # per call, exactly like the worker path: same gate, and the
+            # tool must be attached to the agent.
+            target_tool = next((t for t in param.agent_state.tools if t.name == param.tool_call_name), None)
+            if not target_tool:
+                result.append(
+                    (param.agent_id, ToolExecutionResult(func_return=f"Tool not found: {param.tool_call_name}", status="error"))
+                )
+                continue
+            try:
+                from letta.security.direct_tool_policy import evaluate_direct_tool_call
+
+                outcome, reason, canonical_args = await evaluate_direct_tool_call(
+                    param.agent_state, param.actor, target_tool, param.tool_call_name, param.tool_args
+                )
+            except Exception as e:
+                logger.error(f"Policy gate failed for {param.tool_call_name} on {param.agent_id}: {e}")
+                result.append(
+                    (
+                        param.agent_id,
+                        ToolExecutionResult(func_return=f"Tool '{param.tool_call_name}' was refused by the security policy.", status="error"),
+                    )
+                )
+                continue
+            if outcome != "allow":
+                result.append((param.agent_id, ToolExecutionResult(func_return=reason, status="error")))
+                continue
+
+            # One malformed call must not abort the whole resume: each
+            # failure mode becomes an error result for that agent and the
+            # remaining calls still apply their updates.
+            if "new_memory" not in canonical_args or "target_block_label" not in canonical_args:
+                result.append(
+                    (
+                        param.agent_id,
+                        ToolExecutionResult(func_return="The memory update is missing required arguments.", status="error"),
+                    )
+                )
+                continue
 
             # Find the block id/update
-            target_block = param.agent_state.memory.get_block(label=param.tool_args.get("target_block_label"))
+            try:
+                target_block = param.agent_state.memory.get_block(label=canonical_args.get("target_block_label"))
+            except Exception:
+                result.append(
+                    (
+                        param.agent_id,
+                        ToolExecutionResult(func_return="The memory update names a block that does not exist.", status="error"),
+                    )
+                )
+                continue
             if target_block.read_only:
-                from letta.constants import READ_ONLY_BLOCK_EDIT_ERROR
-                raise ValueError(READ_ONLY_BLOCK_EDIT_ERROR)
+                result.append(
+                    (
+                        param.agent_id,
+                        ToolExecutionResult(func_return="The target block is read-only and cannot be updated.", status="error"),
+                    )
+                )
+                continue
+
+            new_value = canonical_args.get("new_memory")
+            if not isinstance(new_value, str):
+                result.append(
+                    (param.agent_id, ToolExecutionResult(func_return="The memory update must be text.", status="error"))
+                )
+                continue
+            block_limit = getattr(target_block, "limit", None)
+            if block_limit is not None and len(new_value) > block_limit:
+                result.append(
+                    (
+                        param.agent_id,
+                        ToolExecutionResult(func_return="The memory update exceeds the block's size limit.", status="error"),
+                    )
+                )
+                continue
+
             block_id = target_block.id
-            new_value = param.tool_args.get("new_memory")
+            queued_positions[block_id] = len(result)
 
             # This is sensitive to multiple agents overwriting the same memory block
             updates[block_id] = new_value
@@ -450,7 +558,22 @@ class LettaAgentBatch(BaseAgent):
             # TODO: This is quite ugly and confusing - this is mostly to align with the returns of other tools
             result.append((param.agent_id, ToolExecutionResult(status="success")))
 
-        await self.block_manager.bulk_update_block_values_async(updates=updates, actor=self.actor)
+        if updates:
+            try:
+                await self.block_manager.bulk_update_block_values_async(updates=updates, actor=self.actor)
+            except Exception as e:
+                # Every queued update failed together: log server-side and
+                # give each queued call a neutral error result. Return
+                # normally so the worker-pool tool calls in the same
+                # resume still run.
+                logger.error(f"Bulk memory update failed for {len(updates)} block(s): {e}")
+                for block_id, position in queued_positions.items():
+                    agent_id, _res = result[position]
+                    result[position] = (
+                        agent_id,
+                        ToolExecutionResult(func_return="The memory update could not be saved.", status="error"),
+                    )
+                return result
 
         return result
 

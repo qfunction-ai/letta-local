@@ -29,6 +29,14 @@ class LLMClientBase:
     handling the downstream request and parsing into chat completions response format
     """
 
+    def __init_subclass__(cls, **kwargs):
+        # v0.16.43 item 1: every subclass's request methods refuse a cloud provider the operator hasn't turned on
+        # (LETTA_CLOUD_PROVIDERS), before anything is sent. See letta/llm_api/provider_posture.py.
+        super().__init_subclass__(**kwargs)
+        from letta.llm_api.provider_posture import CLIENT_GATED, gate_class, gate_client_method
+
+        gate_class(cls, CLIENT_GATED, gate_client_method)
+
     def __init__(
         self,
         put_inner_thoughts_first: Optional[bool] = True,

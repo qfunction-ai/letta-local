@@ -278,7 +278,19 @@ def create_token_counter(
         The appropriate TokenCounter instance
     """
     from letta.llm_api.llm_client import LLMClient
+    from letta.llm_api.provider_posture import provider_allowed
     from letta.settings import settings
+
+    # The provider posture gates token counting too: message and memory
+    # text must not reach a provider the operator has turned off. When the
+    # provider is off, count locally (the approximate tokenizer).
+    if not provider_allowed(model_endpoint_type):
+        token_counter = ApproxTokenCounter()
+        logger.debug(
+            f"Provider '{model_endpoint_type}' is off: using ApproxTokenCounter "
+            f"(local counting only) for agent_id={agent_id}, model={model}"
+        )
+        return token_counter
 
     # Use Gemini token counter for Google Vertex and Google AI
     use_gemini = model_endpoint_type in ("google_vertex", "google_ai")

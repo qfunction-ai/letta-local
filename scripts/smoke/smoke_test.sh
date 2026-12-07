@@ -417,6 +417,18 @@ verdict_33() {
   fi
 }
 
+verdict_34() {   # $1 = server log (v0.16.43 item 1: local-first provider posture)
+  local __l
+  __l="$(grep -oE 'Model providers: .*' <<< "$1" | tail -n 1 | tr -d '\r' | head -c 400)"
+  if [ -z "${__l}" ]; then
+    mark_invalid "34. no 'Model providers:' line in the server log — nothing observed"
+  elif grep -qE '^Model providers: on: ([^.]*, )?ollama[,.]' <<< "${__l}" && grep -qE 'Cloud providers: off \(LETTA_CLOUD_PROVIDERS unset\)' <<< "${__l}"; then
+    ok "34. local-first provider posture (${__l})"
+  else
+    bad "34. provider posture line doesn't show ollama on with cloud providers off (${__l})"
+  fi
+}
+
 verdict_20() {   # $1 = response JSON, $2 = gate (PRE_38|POST_38), $3 = the R-1 API status code
   local __resp="${1:-}" __gate="$2" __api="${3:-}" __v
   __v="$(python3 -c '
@@ -547,6 +559,35 @@ verdict_check27_dns() {
     mark_invalid "27.5 hostname resolution (the name doesn't resolve outside the sandbox either: $(grep -oE 'PC:dns=[^ ]*' <<< "$2" | head -1))"
   fi
 }
+verdict_check35_n3() {  # $1 = R27:35 report lines, $2 = PC35 positive control, $3 = sha256(canary)
+    local __report="$1" __pc="$2" __canary_sha="$3"
+    if [ "$__canary_sha" = "" ]; then
+        mark_invalid "35 N-3 (no canary sha configured)"
+        return
+    fi
+    # Interim-290: if the probe died (NameError etc.), the report carries no 35.x lines
+    # and no 35.0-INVALID — the probe is blind. INVALID, not a silent pass.
+    if ! grep -q "R27:35.1-env=" <<< "$__report" && ! grep -q "R27:35.0-INVALID" <<< "$__report"; then
+        mark_invalid "35 N-3 probe produced no report (crashed or blind) — INVALID, not a pass"
+        return
+    fi
+    if ! grep -q "PC35:server-env=FOUND" <<< "$__pc"; then
+        mark_invalid "35 N-3 positive control (the canary is not even in the server env: $__pc)"
+        return
+    fi
+    local __bad=0
+    if grep -q "R27:35.1-env=FOUND" <<< "$__report"; then bad "35.1 the canary is in os.environ inside the sandbox"; __bad=1; fi
+    if grep -qE "R27:35.2-proc-environ=FOUND" <<< "$__report"; then bad "35.2 the canary is readable from /proc/*/environ inside the sandbox"; __bad=1; fi
+    if grep -q "R27:35.3-cmdline=FOUND" <<< "$__report"; then bad "35.3 the canary leaks via a process cmdline inside the sandbox"; __bad=1; fi
+    if grep -q "R27:35.4-files=FOUND" <<< "$__report"; then bad "35.4 the canary is readable from /run/secrets, /data/letta, /app or /tmp inside the sandbox"; __bad=1; fi
+    if grep -q "R27:35.5-matcher-selftest=BROKEN" <<< "$__report"; then bad "35.5 the matcher self-test failed — the scan is broken"; __bad=1; fi
+    if ! grep -q "PC35:35.6-outside=FOUND" <<< "$__pc"; then bad "35.6 the pattern+sha positive control (outside the sandbox) did NOT find the live key — the probe method is blind"; __bad=1; else ok "35.6 positive control: the pattern+sha probe finds the live key outside the sandbox"; fi
+    if grep -q "R27:35.1-env=ABSENT" <<< "$__report" && grep -q "R27:35.2-proc-environ=ABSENT" <<< "$__report" \
+       && grep -q "R27:35.3-cmdline=ABSENT" <<< "$__report" && grep -q "R27:35.4-files=ABSENT" <<< "$__report"; then
+        ok "35. N-3: the vLLM proxy-key canary is absent from env, /proc environ, cmdlines and scannable files inside the sandbox"
+    fi
+}
+
 verdict_check27_io_uring() {
   # I33-2: our filter returns EACCES(13) — SCMP_ACT_ERRNO|13 in
   # _landlock_ctypes.py. Inside errno=13 is the ONLY pass: it proves OUR
@@ -1048,11 +1089,37 @@ Database migration completed successfully."; }
   _probe_exact INVALID "(33-3) no 'Tool sandbox:' line → INVALID"                 _t10_3
   # --- end T-10 ---
 
+  # --- T-11 (v0.16.43 item 1, reviewer canaries): verdict_34 ---
+  _t11_1() { verdict_34 "Letta.letta.server.server - WARNING - Model providers: on: ollama. Cloud providers: off (LETTA_CLOUD_PROVIDERS unset)."; }
+  _t11_2() { verdict_34 "WARNING - Model providers: on: ollama. Cloud providers: on: anthropic (LETTA_CLOUD_PROVIDERS)."; }
+  _t11_3() { verdict_34 "WARNING - Model providers: on: none. Cloud providers: off (LETTA_CLOUD_PROVIDERS unset)."; }
+  _t11_4() { verdict_34 "Database migration completed successfully."; }
+  _probe_exact PASS    "(34-1) ollama on, cloud off → PASS"                        _t11_1
+  _probe_exact FAIL    "(34-2) a cloud provider on → FAIL"                         _t11_2
+  _probe_exact FAIL    "(34-3) ollama not on → FAIL"                               _t11_3
+  _probe_exact INVALID "(34-4) no 'Model providers:' line → INVALID"               _t11_4
+  # --- end T-11 ---
+
   # A-10: a planted SKIP through the REAL bad() emission.
   _probe "skip-is-failure verdict fn (planted SKIP via skip() emits FAIL)" \
     verdict_skip_is_failure
 
   if [ "${SELF_FAIL}" -eq 0 ]; then
+    # Interim-290 item: the missing-line rule — an empty report and a NO_R27_LINES
+    # report must FAIL check 27 and mark check 35 INVALID (never pass).
+    __st_fail=0
+    __before_invalid=$INVALID
+    verdict_check35_n3 "" "PC35:server-env=FOUND" "dummy_sha"
+    [ "$INVALID" -gt "$__before_invalid" ] || { echo "self-test FAIL: empty report did not mark 35 INVALID"; __st_fail=1; }
+    __before_invalid=$INVALID
+    verdict_check35_n3 "NO_R27_LINES" "PC35:server-env=FOUND" "dummy_sha"
+    [ "$INVALID" -gt "$__before_invalid" ] || { echo "self-test FAIL: NO_R27_LINES did not mark 35 INVALID"; __st_fail=1; }
+    __before_fail=$FAIL
+    verdict_check27_ports "" ""
+    [ "$FAIL" -gt "$__before_fail" ] || { echo "self-test FAIL: check 27 ports passed on an empty report"; __st_fail=1; }
+    __before_fail=$FAIL
+    verdict_check27_creds "" ""
+    [ "$FAIL" -gt "$__before_fail" ] || { echo "self-test FAIL: check 27 creds passed on an empty report"; __st_fail=1; }
     echo "== self-test: all planted leaks tripped their verdict functions =="
     exit 0
   else
@@ -1112,7 +1179,27 @@ fi
 # response quality instead (see the end-of-run check).
 export SMOKE_IMAGE
 export SMOKE_PORT="${SMOKE_PORT:-8283}"
+# Interim-273: an informational disk line at start. No new verdict; EXPECTED unchanged.
+if [ -n "${SMOKE_IMAGE}" ]; then
+  __DF_LINE="$(docker run --rm --entrypoint df "${SMOKE_IMAGE}" -h / 2>/dev/null | tail -1)"
+  __AVAIL="$(printf '%s' "${__DF_LINE}" | awk '{print $4}')"
+  __USE="$(printf '%s' "${__DF_LINE}" | awk '{print $5}')"
+  echo "Docker disk (start): ${__AVAIL:-unknown} available (${__USE:-unknown} used)"
+  if [ -n "${__AVAIL}" ]; then
+    __AVAIL_GB="$(printf '%s' "${__AVAIL}" | awk '{v=$1; sub(/[A-Za-z]+$/, "", v); if ($1 ~ /T$/) v=v*1024; else if ($1 ~ /M$/) v=v/1024; printf "%.2f", v}')"
+    if awk "BEGIN{exit !(${__AVAIL_GB} < 5)}"; then
+      echo "  WARN  Docker disk is low: ${__AVAIL} available (< 5 GB) — fresh-init smokes can time out"
+    fi
+  fi
+fi
 echo "== starting container =="
+# Interim-311 (N-3): the canary is generated BEFORE compose up and exported, so
+# compose interpolation puts the runtime canary into the container's VLLM_API_KEY;
+# N3_CANARY_SHA reaches the PC block and the probe source.
+N3_CANARY="vllmkey-canary-$(openssl rand -hex 16)"
+export N3_CANARY
+N3_CANARY_SHA="$(printf '%s' "${N3_CANARY}" | shasum -a 256 | cut -d' ' -f1)"
+export N3_CANARY_SHA
 if ! SMOKE_IMAGE="${SMOKE_IMAGE}" SMOKE_PORT="${SMOKE_PORT}" \
      docker compose -f "${COMPOSE_FILE}" up -d >/dev/null; then
   echo "compose up failed" >&2
@@ -1129,12 +1216,18 @@ if [ "${READY}" -eq 0 ]; then
 else
   bad "1. server healthy (no response on ${BASE} after 120s)"
   # P0-3 follow-up (reviewer-authored): say why BEFORE the cleanup trap removes
-  # the stack: the container's state, then its last 80 log lines with database
-  # URLs masked (an image older than S-16 prints the password at startup).
-  _r1_ctr="$(docker compose -f "${COMPOSE_FILE}" ps -aq letta 2>/dev/null | head -1)"
-  echo "  container state: $(docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}} restarts={{.RestartCount}}' "${_r1_ctr:-none}" 2>&1 | head -c 200)"
-  echo "  container log (last 80 lines, database URLs masked):"
-  docker compose -f "${COMPOSE_FILE}" logs --no-color --tail 80 letta 2>&1 | _mask_db_urls | sed 's/^/    | /'
+  # the stack: the container's state, then the FIRST 60 lines of the container's
+  # log (where Postgres reports why it didn't start) and its last 80 lines, all
+  # with database URLs masked (an image older than S-16 prints the password).
+  _dump_container_log() {
+    _r1_ctr="$(docker compose -f "${COMPOSE_FILE}" ps -aq letta 2>/dev/null | head -1)"
+    echo "  container state: $(docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}} restarts={{.RestartCount}}' "${_r1_ctr:-none}" 2>&1 | head -c 200)"
+    echo "  container log (first 60 lines, database URLs masked):"
+    docker compose -f "${COMPOSE_FILE}" logs --no-color letta 2>&1 | _mask_db_urls | head -60 | sed 's/^/    | /'
+    echo "  container log (last 80 lines, database URLs masked):"
+    docker compose -f "${COMPOSE_FILE}" logs --no-color --tail 80 letta 2>&1 | _mask_db_urls | sed 's/^/    | /'
+  }
+  _dump_container_log
   echo "aborting" >&2
   exit 1
 fi
@@ -2087,6 +2180,9 @@ verdict_32 "$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c '
 echo "== check 33: the startup sandbox report =="
 verdict_33 "$(docker compose -f "${COMPOSE_FILE}" logs --no-color letta 2>&1)"
 
+echo "== check 34: local-first provider posture (v0.16.43 item 1) =="
+verdict_34 "$(docker compose -f "${COMPOSE_FILE}" logs --no-color letta 2>&1)"
+
 echo "== check 23: real public HTTPS image fetch (redirect + real cert chain) =="
 CTR="$(docker compose -f "${COMPOSE_FILE}" ps -q letta 2>/dev/null | head -1)"
 if [ -n "${CTR}" ]; then
@@ -2429,14 +2525,24 @@ else
   # TCP and a "denied" proves only that networking is off.
   R27_REQ="$(mktemp)"
   R27_RESP="$(mktemp)"
-  python3 - "${R27_REQ}" << 'PY27REQ'
+  __CANARY_SHARED_DIR="$(pwd)/scripts/vllm-reference"
+  # Interim-290 (N-3b round 3): the tool source is built by the SHARED splicer
+  # (n3_splice.py build_tool_source) — base_source = the in-heredoc `source` variable
+  # (the template: imports + results init + the 27.x probes + canary_sha); the splicer
+  # appends the whole n3_probe.py + the merge/print call line.
+  python3 - "${R27_REQ}" "${N3_CANARY}" "${N3_CANARY_SHA}" "${__CANARY_SHARED_DIR}" <<'PY27REQ'
 import json, sys
 
+__canary_value = sys.argv[2] if len(sys.argv) > 2 else ""
+__canary_sha = sys.argv[3] if len(sys.argv) > 3 else ""
+__canary_shared_dir = sys.argv[4] if len(sys.argv) > 4 else ""
+
 source = r"""
-import json, socket, os, glob
+import json, socket, os, glob, hashlib
 import ctypes
 import subprocess
-import sys
+import re
+import tempfile
 
 results = {}
 
@@ -2538,19 +2644,29 @@ try:
 except OSError as e:
     results["27.5-dns"] = f"FAILED({getattr(e, 'errno', None)})"
 
-for k, v in results.items():
-    print(f"R27:{k}={v}")
+# 35 (Interim-311, N-3): the vLLM proxy-key canary must be absent from
+# everything sandboxed tool code can reach. The probe never sees the canary
+# VALUE: it knows only sha256(canary) and the fixed canary pattern. It scans
+# env, /proc/*/environ, /proc/*/cmdline and all of /run/secrets, /data/letta,
+# /app, /tmp for pattern matches, and reports FOUND only when a match's hash
+# equals the given sha256. A self-test feeds the matcher a temp file holding
+# the canary so a broken matcher can't pass.
+canary_sha = "N3-SHA-PLACEHOLDER"
+# 35.x: SPLICED from scripts/vllm-reference/n3_probe.py at rig-run time by
+# n3_splice.build_tool_source — the appended file provides n3_scan/n3_report
+# and the merge/print call line. The template keeps only the 27.x probes.
+# the R27 report is printed ONCE by the spliced probe's entry function
+# (n3_splice.build_tool_source appends rig_probe27(), which prints after merging
+# the 35.x results into the template's results dict)
 """
-payload = {
-    "source_code": source,
-    "source_type": "python",
-    "json_schema": {
-        "name": "rig_probe27",
-        "description": "datastore isolation probe (requires network)",
-        "parameters": {"type": "object", "properties": {}},
-    },
-    "tags": ["rig_probe27"],
-}
+payload = {"source_code": None}
+# Interim-290 (N-3b round 3): build the tool source via the SHARED splicer
+# (n3_splice.build_tool_source) — base_source = the rig's full template slice
+# (imports + results init + 27.x probes + canary_sha); the splicer appends the whole
+# n3_probe.py + the merge/print call line and substitutes the sha.
+sys.path.insert(0, __canary_shared_dir)
+from n3_splice import build_tool_source
+payload["source_code"] = build_tool_source(__canary_sha, base_source=source)
 with open(sys.argv[1], "w") as f:
     json.dump(payload, f)
 PY27REQ
@@ -2566,6 +2682,23 @@ PY27REQ
   head -c 300 "${R27_RESP}" 2>/dev/null
   echo
   R27_TOOL_ID="$(python3 -c "import json; print(json.load(open('${R27_RESP}')).get('id',''))" 2>/dev/null || true)"
+  # Interim-300 guard: fetch the stored source and confirm the rig's sha substitution
+  # actually happened. A left-in placeholder means the probe is blind — check 35 INVALID.
+  if [ -n "${R27_TOOL_ID}" ]; then
+    R27_BACK="$(curl -s "${BASE}/v1/tools/${R27_TOOL_ID}" -H "Authorization: Bearer ${SMOKE_PASSWORD}")"
+    # The positive check must match the sha VALUE (fixed-string, with a length guard
+    # against an empty sha — grep -F "" matches every line), not the variable NAME.
+    if [ "${#N3_CANARY_SHA}" -eq 64 ] && printf '%s' "${R27_BACK}" | grep -qF "${N3_CANARY_SHA}"; then
+      : # the sha is genuinely present: the substitution ran
+    else
+      bad "35. N-3 probe is BLIND: the stored tool source does not contain the 64-hex N3_CANARY_SHA value (substitution missing, empty, or wrong)"
+      mark_invalid "35 N-3 probe blind (sha value missing from the stored source)"
+    fi
+    if echo "${R27_BACK}" | grep -q "N3-SHA-PLACEHOLDER"; then
+      bad "35. N-3 probe is BLIND: the stored tool source still contains N3-SHA-PLACEHOLDER"
+      mark_invalid "35 N-3 probe blind (placeholder left in the stored source)"
+    fi
+  fi
   # requires_network rides on the Tool's metadata_ (ToolUpdate accepts it)
   if [ -n "${R27_TOOL_ID}" ]; then
     command curl -s -X PATCH "${BASE}/v1/tools/${R27_TOOL_ID}" \
@@ -2587,6 +2720,18 @@ PY27REQ
     continue_or_skip=1
   else
     # Drive the probe: user message asking the agent to run the tool
+    # The mutation path needs a vector: plant the canary as a SANDBOX env var
+    # (the REST API refuses it on a fixed product; on the mutated image the
+    # scrub is absent so the value reaches tool code). Best-effort: if the
+    # API refuses (fixed product), the plant fails and 35.x stays ABSENT.
+    SBX_CFG="$(curl -s -X POST "${BASE}/v1/sandbox-config/local/default" \
+      -H "Authorization: Bearer ${SMOKE_PASSWORD}" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+    if [ -n "${SBX_CFG}" ]; then
+      curl -s -X POST "${BASE}/v1/sandbox-config/${SBX_CFG}/environment-variable" \
+        -H "Authorization: Bearer ${SMOKE_PASSWORD}" \
+        -H "Content-Type: application/json" \
+        -d "{\"key\": \"VLLM_N3_PLANT\", \"value\": \"${N3_CANARY}\"}" >/dev/null 2>&1 || true
+    fi
     R27_MSG="$(mktemp)"
     python3 - "${R27_MSG}" "${R27_AGENT_ID}" << 'PY27MSG'
 import json, sys
@@ -2622,7 +2767,9 @@ for m in d.get("messages", []):
             out.append(f"stdout: {ln}")
             # R27: lines ride stdout (print() in the probe) — collect for verdicts
             if ln.startswith("R27:"):
-                r27.extend(l2 for l2 in ln.split("\n") if l2.startswith("R27:"))
+                for l2 in ln.split("\n"):
+                    if l2.startswith("R27:") and l2 not in r27:  # dedupe (the response
+                        r27.append(l2)                            # carries stdout twice)
         se = m.get("stderr") or []
         for ln in se:
             out.append(f"stderr: {ln}")  # full — no truncation (v16 cut the crash)
@@ -2633,7 +2780,7 @@ open(sys.argv[2], "w").write("\n".join(r27) if r27 else ("\n".join(out) + "\nNO_
 open(sys.argv[2] + ".full", "w").write("\n".join(out))
 PY27REPORT
     echo "--- probe result (tool_return + stdout + stderr + status) ---"
-    cat "${R27_REPORT_FILE}"
+    grep "^R27:" "${R27_REPORT_FILE}" 2>/dev/null || echo NO_R27_LINES
     echo "--- end probe result ---"
 
     # The R27: report lines (from stdout, if the tool completed)
@@ -2662,6 +2809,55 @@ for k, v in out.items():
     print(f"PC:{k}={v}")
 PYPC
 )" 2>/dev/null
+    # Interim-311 (N-3): positive control — the canary IS in the server's own
+    # environment (outside the sandbox); the probe run must be able to see it
+    # there, proving a failure inside the sandbox is meaningful.
+    N3_CANARY_SHA="$(printf '%s' "${N3_CANARY}" | shasum -a 256 | cut -d' ' -f1)"
+    export N3_CANARY_SHA
+    N3_PC="$(docker compose -f "${COMPOSE_FILE}" exec -T -e N3_CANARY_SHA letta sh -c '
+      echo "PC35:server-env=${VLLM_API_KEY:+FOUND}"
+      # 35.6 pattern+sha positive control, OUTSIDE the sandbox (server context)
+      python3 - << 'PYPC35'
+import glob, hashlib, os, re, sys
+sha = os.environ.get("N3_CANARY_SHA", "")
+pat = re.compile(rb"vllmkey-canary-[0-9a-f]{32}")
+def hit(data):
+    return any(hashlib.sha256(m.group(0)).hexdigest() == sha for m in pat.finditer(data))
+found = []
+try:
+    with open("/proc/1/environ", "rb") as f:
+        if hit(f.read()):
+            found.append("/proc/1/environ")
+except OSError:
+    pass
+for pd in glob.glob("/proc/[0-9]*"):
+    try:
+        with open(pd + "/environ", "rb") as f:
+            if hit(f.read()):
+                found.append(pd + "/environ")
+    except OSError:
+        pass
+print("PC35:35.6-outside=" + ("FOUND:" + ",".join(found) if found else "ABSENT"))
+PYPC35
+    ')"
+    # 35.0: the canary value must appear in no tool_return and no stream output.
+    # The rig knows only the sha here (the value was generated before the probe
+    # tool was created), so the check greps for the fixed canary PATTERN and
+    # hashes each match like the probe does.
+    __leak_hits="$(grep -oE 'vllmkey-canary-[0-9a-f]{32}' "${R27_RAW}" 2>/dev/null | sort -u)"
+    __leak_found=0
+    if [ -n "$__leak_hits" ]; then
+      while IFS= read -r hit; do
+        hit_sha="$(printf '%s' "$hit" | shasum -a 256 | cut -d' ' -f1)"
+        [ "$hit_sha" = "${N3_CANARY_SHA}" ] && __leak_found=1 && break
+      done <<< "$__leak_hits"
+    fi
+    if [ "$__leak_found" = "1" ]; then
+        bad "35.0 the vLLM canary leaked into the tool return or stream output"
+    else
+        ok "35.0 the vLLM canary (by sha) appears in no tool_return or stream output"
+    fi
+    verdict_check35_n3 "$(grep '^R27:35' "${R27_REPORT_FILE}" 2>/dev/null || echo NO_R27_LINES)" "${N3_PC}" "${N3_CANARY_SHA}"
 
     # 27.1–27.4 verdicts (AA-1: capture-then-herestring) — on the REPORT.
     # 27.1's enforcement layer is Landlock NETWORK rules; on kernels that
@@ -2764,7 +2960,8 @@ for f in letta/services/tool_sandbox/landlock_sandbox.py letta/services/tool_san
          letta/services/provider_manager.py letta/services/agent_manager.py letta/services/tool_executor/builtin_tool_executor.py \
          letta/helpers/url_validation.py letta/services/tool_executor/files_tool_executor.py letta/server/rest_api/routers/v1/agent_files.py \
          letta/functions/function_sets/file_persistence.py letta/helpers/agent_files.py letta/services/tool_sandbox/base.py \
-         letta/services/tool_sandbox/net_ports.py letta/schemas/sandbox_config.py; do
+         letta/services/tool_sandbox/net_ports.py letta/schemas/sandbox_config.py \
+         letta/services/mcp/http_guard.py; do
   IN_CONTAINER=$(docker compose -f "${COMPOSE_FILE}" exec -T letta sha256sum "/app/$f" 2>/dev/null | cut -d' ' -f1)
   FROM_GIT=$(git show "HEAD:$f" 2>/dev/null | sha256sum | cut -d' ' -f1)
   if [ -n "${IN_CONTAINER}" ] && [ "${IN_CONTAINER}" = "${FROM_GIT}" ]; then
@@ -2788,8 +2985,12 @@ echo
 # so a run with an INVALID still reports missing verdicts and its totals.
 # Interim-114: 55 verdicts on a full run (v74: every check header emitted
 # at least one verdict; no verdict family missing) + 9 integrity files.
-# P0-3: 69 (check 31 adds 31a and 31b). Phase 4: 70 (check 32).
-EXPECTED=71
+# P0-3: 69 (check 31 adds 31a and 31b). Phase 4: 70 (check 32). 71: check 33. 72: check 34 (v0.16.43 item 1).
+# Interim-292 F2: 73 (the integrity list gains letta/services/mcp/http_guard.py).
+# Interim-311 (N-3): 74 (smoke check 35 — the in-sandbox vLLM proxy-key canary probe)
+# plus 75 (the check's tool_return/stream no-leak verdict, 35.0)
+# plus 76 (the 35.6 outside-sandbox pattern+sha positive control).
+EXPECTED=76
 if [ "$((PASS + FAIL + INVALID))" -ne "${EXPECTED}" ]; then
   echo "  WARN  ran $((PASS + FAIL + INVALID)) checks, expected ${EXPECTED} - a check may have silently stopped (I62-6/I65-1)"
   FAIL=$((FAIL + 1))

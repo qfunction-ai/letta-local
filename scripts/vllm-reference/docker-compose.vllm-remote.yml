@@ -1,0 +1,79 @@
+# vLLM REMOTE-endpoint overlay — the GPU-session topology: vLLM runs on the operator's host
+# (reached ONLY through the operator-opened tunnel; the tunnel is not configured here), and
+# this stack provides the hardened nginx proxy in front of it. This file changes the
+# proxy's UPSTREAM only; every other hardening decision is inherited from
+# docker-compose.vllm.yml (read-only rootfs, tmpfs conf, cap_drop ALL, no-new-privileges,
+# uid 101, the committed entrypoint + template).
+#
+# Usage (from the LettaLocal repo root, the smoke stack is the base):
+#   UK="$(security find-generic-password -s vllm-host-api-key -w)"
+#   PK="$(security find-generic-password -s vllm-proxy-key -w)"
+#   VLLM_UPSTREAM_KEY="$UK" VLLM_PROXY_KEY="$PK" \
+#   docker compose -f scripts/smoke/docker-compose.smoke.yml \
+#                  -f scripts/vllm-reference/docker-compose.vllm-remote.yml up -d
+#   unset UK PK
+# Rule (GPU scope REV 2, change 3): the key variables are set ONLY for `compose up`
+# (a prefix assignment, never argv). NEVER run `docker compose config` while a key is
+# in the environment: it renders the raw value. NEVER capture or post `docker inspect`
+# output for the proxy container: it would show its environment. `compose down` at the
+# end of every session.
+#
+# KEY TRANSPORT (the operator's ruling, option (b) with no file): the keys reach the
+# proxy through the PROXY CONTAINER'S ENVIRONMENT ONLY. No key file is written anywhere
+# on the host. The proxy service takes VLLM_PROXY_KEY and VLLM_UPSTREAM_KEY from the
+# variables given to `docker compose … up`; letta carries the PROXY key only
+# (VLLM_API_KEY); the upstream key is never referenced by the letta service.
+#
+# Topology:   letta ──(default net)──> vllm-proxy ──(host.docker.internal:8000 = the tunnel)──> vLLM
+# The isolation property in this mode is NOT network separation: letta (and tool code,
+# which shares its network position) can reach the tunnel. The barrier is vLLM's own
+# key check — proven by check_vllm_isolation.sh's remote mode (direct no-key -> 401,
+# direct wrong-key -> 401, and N-3: the proxy key is unreadable inside the sandbox).
+
+services:
+  letta:
+    # Same contract as the local overlay: the server path is server -> proxy -> tunnel
+    # -> vLLM; LettaLocal never talks to the tunnel directly. OPENAI_API_KEY must stay
+    # empty: LettaLocal falls back to it for OpenAI-compatible endpoints. The PROXY key
+    # only — the upstream key never appears in this service.
+    environment:
+      - VLLM_API_BASE=http://vllm-proxy:8080/v1
+      - VLLM_API_KEY=${VLLM_PROXY_KEY:?set VLLM_PROXY_KEY from the vllm-proxy-key Keychain item first}
+      - OPENAI_API_KEY=
+    networks: [default]
+
+  vllm-proxy:
+    # The ONLY other service in this overlay. Upstream = the tunnel on the Docker host
+    # gateway. The two keys arrive through THIS service's environment (see the header).
+    image: nginxinc/nginx-unprivileged@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+    entrypoint: ["/bin/sh", "/proxy/entrypoint.sh"]
+    volumes:
+      - ./proxy:/proxy:ro
+    environment:
+      # The committed template's `server vllm:8000` becomes `server <VLLM_UPSTREAM_HOST>`
+      # at render time (entrypoint.sh). No IP in the tree: the tunnel address stays out
+      # of committed files.
+      - VLLM_UPSTREAM_HOST=host.docker.internal:8000
+      - VLLM_PROXY_KEY=${VLLM_PROXY_KEY:?set VLLM_PROXY_KEY from the vllm-proxy-key Keychain item first}
+      - VLLM_UPSTREAM_KEY=${VLLM_UPSTREAM_KEY:?set VLLM_UPSTREAM_KEY from the vllm-host-api-key Keychain item first}
+    # host-gateway is REQUIRED for the proxy to resolve host.docker.internal: Docker on
+    # Linux does not provide that name by default (only the Docker Desktop VMs do).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+      # uid=101: the entrypoint (running as uid 101) renders the conf into this tmpfs;
+      # a plain tmpfs is root-owned 755 and the render fails with EACCES (measured).
+      - /etc/nginx/conf.d:size=1m,uid=101
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    user: "101:101"
+    mem_limit: 256m
+    cpus: 0.5
+    networks: [default]
+    # No depends_on: there is no vllm service here. The tunnel is the operator's; if it is
+    # down, the isolation check's controls fail and the session stops (never re-open
+    # the tunnel myself).
+    # No `ports:` — the proxy is reachable only from containers on the compose default network.
+    # No `secrets:` — the keys arrive via the environment per the operator's ruling.

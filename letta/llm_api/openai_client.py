@@ -178,6 +178,11 @@ class OpenAIClient(LLMClientBase):
     KEY_PROVIDER = "openai"
 
     def _key_provider(self, llm_config: LLMConfig) -> str:
+        # Interim-297 (N-1): a vLLM-typed config binds to the vllm server provider
+        # (model_endpoint_type, never the handle string), so vllm_api_key goes only
+        # to the operator's vllm_api_base.
+        if self.KEY_PROVIDER == "openai" and llm_config.model_endpoint_type == "vllm":
+            return "vllm"
         # OpenRouter is recognised by its server-configured base URL, never by a substring or a name.
         # v0.16.42 (adversarial review M-6): an endpoint that is the operator's own OPENAI_BASE_URL keeps
         # the OpenAI key, even when that base is OpenRouter's address.
@@ -215,6 +220,11 @@ class OpenAIClient(LLMClientBase):
         # v0.16.42 K-1: an embedding config carries no provider category, so it never gets a BYOK key.
         # No endpoint means this client's server-configured base, stated explicitly rather than left
         # to the openai library's own default. Subclasses bind their own provider (KEY_PROVIDER).
+        # v0.16.43 adv L-3: this builder resolves ONLY the server provider's key/URL. A BYOK
+        # handle is resolved ASYNC (identity-based) by _prepare_client_kwargs_embedding_async,
+        # which returns the resolved BYOK kwargs itself and only calls this builder for
+        # the server case - this builder never touches ProviderManager (a structural ast
+        # test enforces that), because the sync list_providers has no session in this tree.
         endpoint = embedding_config.embedding_endpoint or server_base_url(self.KEY_PROVIDER)
         api_key = resolve_api_key(self.KEY_PROVIDER, endpoint)
         # v0.16.40 (R-7): never default a CLOUD embedding endpoint to a dummy key.
@@ -754,6 +764,13 @@ class OpenAIClient(LLMClientBase):
             request_data["extra_body"] = {
                 "chat_template_args": {"enable_thinking": True},
             }
+        # vLLM reads chat_template_kwargs (not chat_template_args), and Qwen3-style
+        # models think BY DEFAULT — so false must be sent too, not omitted.
+        # vLLM is identified by model_endpoint_type, never by the handle string.
+        if llm_config.model_endpoint_type == "vllm":
+            extra = request_data.setdefault("extra_body", {})
+            extra.pop("chat_template_args", None)  # vLLM ignores this key; send only kwargs
+            extra["chat_template_kwargs"] = {"enable_thinking": bool(llm_config.enable_reasoner)}
 
         # Add OpenRouter reasoning configuration via extra_body
         if is_openrouter and llm_config.enable_reasoner:
@@ -1192,6 +1209,66 @@ class OpenAIClient(LLMClientBase):
         return response_stream
 
     @trace_method
+    async def _resolve_byok_embed_kwargs_async(self, embedding_config: EmbeddingConfig) -> Optional[dict]:
+        """adv L-3: resolve the embedding config's handle to its provider for the calling
+        actor (org-scoped, async). Returns the kwargs dict to bind (BYOK key + the
+        provider's own base_url), or None when the config is not BYOK-derived."""
+        if not (embedding_config.handle and "/" in embedding_config.handle):
+            return None
+        from letta.llm_api.key_binding import KeyBindingRefused
+        from letta.services.provider_manager import ProviderManager
+
+        # org-scoped provider lookup REQUIRES the calling actor: without it
+        # the lookup would either raise (enforced elsewhere) or silently
+        # escape the organisation scope. Refuse explicitly - never rely on a
+        # decorator to enforce an identity requirement.
+        if self.actor is None:
+            raise KeyBindingRefused(
+                "Refused: the embedding client has no calling actor, so a BYOK "
+                "handle cannot be resolved organisation-scoped. Pass the actor "
+                "that owns this embedding request."
+            )
+        provider_name = embedding_config.handle.split("/", 1)[0]
+        provider_manager = ProviderManager()
+        providers = await provider_manager.list_providers_async(actor=self.actor, name=provider_name)
+        if not providers:
+            # ENT-1: the handle names a provider that does not exist in the calling
+            # actor's organisation. Refuse - never fall through to the server key by URL.
+            raise KeyBindingRefused(
+                f"Refused: embedding handle '{provider_name}/...' names a provider that "
+                f"does not exist in this organisation."
+            )
+        provider = providers[0].cast_to_subtype()
+        if getattr(provider, "provider_category", None) != ProviderCategory.byok:
+            # a BASE provider (e.g. the server's own openai-proxy/together/xai, which has
+            # no stored key) resolves here by name: return None so the caller falls
+            # through to the server key/URL builder - never a refusal.
+            return None
+        api_key_secret = provider.api_key_enc
+        byok_key = await api_key_secret.get_plaintext_async() if api_key_secret else None
+        if not byok_key:
+            raise KeyBindingRefused(
+                f"BYOK provider '{provider_name}' has no key; the server key is never substituted."
+            )
+        if not provider.base_url:
+            # adv L-3: a BYOK provider with no stored base_url must be refused — sending
+            # its key to the config's URL would be a decision by URL again.
+            raise KeyBindingRefused(
+                f"Refused: BYOK provider '{provider_name}' has no stored base_url; its key "
+                f"goes nowhere rather than to the config's endpoint."
+            )
+        return {"api_key": byok_key, "base_url": provider.base_url}
+
+    async def _prepare_client_kwargs_embedding_async(self, embedding_config: EmbeddingConfig) -> dict:
+        """adv L-3: the ONE async entry point for embedding client kwargs (openai,
+        xai and together call sites). Resolves a BYOK handle identity-based (org-scoped,
+        ENT-1 refusals), then binds the server key/URL for everything else."""
+        byok_kwargs = await self._resolve_byok_embed_kwargs_async(embedding_config)
+        if byok_kwargs is not None:
+            return byok_kwargs
+        return self._prepare_client_kwargs_embedding(embedding_config)
+
+    @trace_method
     async def request_embeddings(self, inputs: List[str], embedding_config: EmbeddingConfig) -> List[List[float]]:
         """Request embeddings given texts and embedding config with chunking and retry logic
 
@@ -1231,7 +1308,7 @@ class OpenAIClient(LLMClientBase):
         # Use valid_inputs instead of inputs for processing
         inputs = valid_inputs
 
-        kwargs = self._prepare_client_kwargs_embedding(embedding_config)
+        kwargs = await self._prepare_client_kwargs_embedding_async(embedding_config)
         client = AsyncOpenAI(**kwargs)
 
         # track results by original index to maintain order

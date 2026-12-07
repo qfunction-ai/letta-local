@@ -69,6 +69,117 @@ def _log_interpreter_version_once(python_executable: str) -> None:
         _LOGGED_INTERPRETERS.discard(key)  # never let logging break execution
 
 
+_reduced_isolation_warned = False
+
+
+def decide_server_identity():
+    """THE one identity decision for tool execution.
+
+    Returns (mode, pwd_entry): mode is "root" (the privilege switch
+    applies, the setpriv probe runs) or "reduced" (the server IS the
+    sandbox uid: the reduced-isolation opt-in governs, the probe reads
+    the probe file as itself, no setpriv). Raises RuntimeError for the
+    named refusals:
+    - the 'letta' user does not exist;
+    - a non-root server whose uid differs from the sandbox uid (refused
+      ALWAYS — the reduced-isolation opt-in does not cover it).
+
+    Called at the top of run() BEFORE any write or chown, and consumed by
+    the probe, the exec switch and the health reporting: no second copy
+    of the rule."""
+    import pwd as _pwd
+
+    try:
+        _pw = _pwd.getpwnam("letta")
+    except KeyError as exc:
+        raise RuntimeError(
+            "Sandbox uid unavailable: the 'letta' user does not exist in this "
+            "environment. Sandboxed tool execution requires the separate sandbox "
+            "uid (S-2/U-5); refusing to run tools as the server uid. Use the "
+            "published container image, or create the user (uid 1000) first."
+        ) from exc
+
+    euid = os.geteuid()
+    if _pw.pw_uid == 0:
+        # the 'letta' entry maps to uid 0: a root server's "switch" to it
+        # would be a no-op and tools would run as root (38cde045 refused
+        # this; keep refusing, whatever the server's own euid)
+        raise RuntimeError(
+            "The sandbox user 'letta' maps to uid 0 (found pw_uid=0): there "
+            "would be NO uid separation between the server and sandboxed "
+            "tools. Refusing to run tools. Fix the account so the sandbox "
+            "uid is non-root (the published image uses uid 1000)."
+        )
+    if _pw.pw_gid == 0:
+        # the root switch would set group 0 (and a root-owned group grants
+        # write access to root-owned paths); refuse whatever the euid
+        raise RuntimeError(
+            "The sandbox user 'letta' maps to group 0 (found pw_gid=0): the "
+            "uid switch would put sandboxed tools in the root group. "
+            "Refusing to run tools. Fix the account so the sandbox gid is "
+            "non-root (the published image uses gid 1000)."
+        )
+    if euid == 0:
+        return "root", _pw
+    if euid != _pw.pw_uid:
+        # a non-root server whose uid differs from the sandbox uid: the
+        # privilege switch cannot apply and tools would run with NO uid
+        # separation and NO documented mode covering it. Refuse always.
+        raise RuntimeError(
+            "The server is running as a uid that is neither root nor the "
+            f"sandbox uid (server uid {euid}, sandbox uid {_pw.pw_uid}): tool "
+            "executions cannot switch to the sandbox identity and would run "
+            "with NO uid separation from the server. Refusing to run tools "
+            "in this mode. Run the server as root (the published image), as "
+            "the sandbox uid (1000:1000 with LETTA_SANDBOX_REDUCED_ISOLATION"
+            "=1), or use the non-root sandbox-sidecar profile."
+        )
+    # the server IS the sandbox uid: the reduced-isolation opt-in governs
+    if os.environ.get("LETTA_SANDBOX_REDUCED_ISOLATION", "").strip().lower() not in ("1", "true", "yes"):
+        raise RuntimeError(
+            "The server is running as the sandbox uid: tool executions "
+            "would run with NO uid separation from the server. Refusing "
+            "to run tools in this mode. Either run "
+            "the server as root (the published image), or set "
+            "LETTA_SANDBOX_REDUCED_ISOLATION=1 "
+            "to accept the reduced isolation explicitly."
+        )
+    # reduced mode: no switch happens, so tools inherit the server's
+    # egid and supplementary groups — root-equivalent group membership
+    # is refused here too
+    if os.getegid() == 0:
+        raise RuntimeError(
+            "The server is running as the sandbox uid in reduced-isolation "
+            "mode with an effective group 0 (egid 0): no uid switch happens, "
+            "so sandboxed tools would inherit the root group. Refusing to "
+            "run tools. Run the server with a non-root group (the published "
+            "image uses gid 1000)."
+        )
+    if 0 in os.getgroups():
+        raise RuntimeError(
+            "The server is running as the sandbox uid in reduced-isolation "
+            "mode with group 0 among its supplementary groups: no uid "
+            "switch happens, so sandboxed tools would inherit those groups "
+            "(group 0 grants write access to root-owned paths). Refusing "
+            "to run tools. Remove the root group from the server's group "
+            "membership."
+        )
+    return "reduced", _pw
+
+
+def reduced_isolation_opt_in_active() -> bool:
+    """Whether the same-uid reduced-isolation opt-in is active (the server
+    uid equals the sandbox uid AND LETTA_SANDBOX_REDUCED_ISOLATION is set).
+    Health reporting reads this so the reduced-isolation mode is visible to
+    operators, mirroring the v0.16.37 A5 honest-reporting precedent."""
+    # the ONE rule: the reduced mode exists only when the identity
+    # decision says "reduced"
+    try:
+        return decide_server_identity()[0] == "reduced"
+    except RuntimeError:
+        return False
+
+
 class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
     """Landlock sandbox backend for tool execution.
 
@@ -118,6 +229,12 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
         Launches the wrapper script as a separate subprocess. The wrapper
         applies Landlock + seccomp restrictions, then execs the tool script.
         """
+        # THE identity decision comes FIRST — before any write, chown or
+        # probe — so a refused identity raises the named uid error before
+        # the fchowns can raise their generic permission error (which
+        # would name the wrong cause).
+        identity_mode, _decision_pw = decide_server_identity()
+
         if self.provided_sandbox_config:
             sbx_config = self.provided_sandbox_config
         else:
@@ -171,16 +288,7 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
         # -> probe. There is NO window where exec_dir is letta-owned while
         # root writes into it by path, and the script is never reopened by
         # path (O_NOFOLLOW on the mkstemp fd makes the fchown structural).
-        import pwd as _pwd
-
-        try:
-            _pw = _pwd.getpwnam("letta")
-        except KeyError as exc:
-            raise RuntimeError(
-                "Sandbox uid unavailable: the 'letta' user does not exist. "
-                "Sandboxed tool execution requires the separate sandbox uid "
-                "(S-2/U-5); refusing to run tools as the server uid."
-            ) from exc
+        _pw = _decision_pw  # the decision already resolved (and named the failures)
 
         async def write_temp_file(dir, content):
             """I33-4: create the script, fchown it THROUGH the mkstemp fd
@@ -238,7 +346,7 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
             ) from exc
 
         # I33-4 step 3: the traversal probe runs AFTER both chowns.
-        await self._ensure_traversal(exec_dir)
+        await self._ensure_traversal(exec_dir, identity_mode)
 
         try:
             # Wait for venv preparation if started
@@ -390,6 +498,8 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
             # Execute via wrapper
             return await self._execute_tool_subprocess(
                 sbx_config=sbx_config,
+                identity_mode=identity_mode,
+                sandbox_pw=_pw,
                 python_executable=python_executable,
                 wrapper_path=wrapper_path,
                 wrapper_config=wrapper_config,
@@ -410,7 +520,7 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                 await asyncio.to_thread(os.remove, temp_file_path)
                 await asyncio.to_thread(shutil.rmtree, exec_dir, True)
 
-    async def _traversal_probe(self, exec_dir: str) -> None:
+    async def _traversal_probe(self, exec_dir: str, identity_mode: str = "root") -> None:
         """G-4 (W-1 fixed): prove the sandbox uid can traverse to (and read
         from) the exec dir. A named RuntimeError (with the migration
         instruction) on failure; silent pass on success. setpriv absence
@@ -433,17 +543,33 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
         _probe = os.path.join(exec_dir, ".uid_probe")
         try:
             await asyncio.to_thread(lambda: open(_probe, "w").close())
-            await asyncio.to_thread(os.chown, _probe, _pw.pw_uid, _pw.pw_gid)
-            _r = await asyncio.to_thread(
-                _sp.run,
-                ["setpriv", "--reuid", str(_pw.pw_uid), "--regid", str(_pw.pw_gid),
-                 "--clear-groups", "cat", _probe],
-                capture_output=True,
-            )
-            if _r.returncode != 0:
-                raise PermissionError(_r.stderr.decode()[:200] if _r.stderr else "traversal failed")
-        except FileNotFoundError:
-            return  # setpriv absent (macOS dev)
+            if identity_mode == "reduced":
+                # The server IS the sandbox uid: there is no identity switch
+                # to test. Check access as itself — open+read the probe file
+                # directly. NO setpriv (its --clear-groups setgroups call
+                # needs CAP_SETGID and fails even for a non-root user's own
+                # uid). NOTE: a missing/unreadable probe file here raises —
+                # it is NOT swallowed (the FileNotFoundError handler below
+                # is scoped to the setpriv spawn in the root branch).
+                def _read_probe_as_self():
+                    with open(_probe, "r") as _fh:
+                        _fh.read(1)
+
+                await asyncio.to_thread(_read_probe_as_self)
+            else:
+                await asyncio.to_thread(os.chown, _probe, _pw.pw_uid, _pw.pw_gid)
+                try:
+                    _r = await asyncio.to_thread(
+                        _sp.run,
+                        ["setpriv", "--reuid", str(_pw.pw_uid), "--regid", str(_pw.pw_gid),
+                         "--clear-groups", "cat", _probe],
+                        stdout=_sp.PIPE,
+                        stderr=_sp.PIPE,
+                    )
+                except FileNotFoundError:
+                    return  # setpriv absent (macOS dev) — only the spawn is tolerant
+                if _r.returncode != 0:
+                    raise PermissionError(_r.stderr.decode()[:200] if _r.stderr else "traversal failed")
         except PermissionError as exc:
             raise RuntimeError(
                 "Sandbox exec directory is unreachable by the sandbox uid (an old "
@@ -458,7 +584,7 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
             with contextlib.suppress(FileNotFoundError):
                 await asyncio.to_thread(os.remove, _probe)
 
-    async def _ensure_traversal(self, exec_dir: str) -> None:
+    async def _ensure_traversal(self, exec_dir: str, identity_mode: str = "root") -> None:
         """X-2 (interim-7): the cache gate lives HERE, not at the call
         site, so tests exercise the real logic instead of a copied if.
         CLASS-level cache — the executor builds a new sandbox per tool
@@ -466,7 +592,7 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
         every call. Only the PASS is cached: a failing probe keeps
         raising the named error on every call (visible, actionable)."""
         if not AsyncToolSandboxLandlock._traversal_probe_passed:
-            await self._traversal_probe(exec_dir)
+            await self._traversal_probe(exec_dir, identity_mode)
             AsyncToolSandboxLandlock._traversal_probe_passed = True
 
     async def _prepare_venv(self, landlock_config, venv_path: str, env: Dict[str, str]):
@@ -511,6 +637,8 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
     async def _execute_tool_subprocess(
         self,
         sbx_config,
+        identity_mode: str,
+        sandbox_pw,
         python_executable: str,
         wrapper_path: str,
         wrapper_config: dict,
@@ -525,6 +653,15 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
         restrictions, then execs the tool script. Uses close_fds=True
         to prevent FD leakage to the sandboxed code.
         """
+        # fail closed on an unknown mode: the exec stage trusts the
+        # decision passed in, so a future caller passing a wrong value
+        # must not silently run tools with no switch and no marker
+        if identity_mode not in ("root", "reduced"):
+            raise RuntimeError(
+                f"Unknown sandbox identity mode {identity_mode!r}: refusing to "
+                "run tools. This is an internal error (the mode comes from "
+                "decide_server_identity), not an operator configuration issue."
+            )
         stdout_text = ""
         try:
             log_event(name="start landlock subprocess")
@@ -532,38 +669,42 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
             # Launch wrapper via asyncio.create_subprocess_exec with close_fds=True
             # The wrapper applies Landlock + seccomp, then execs the tool script.
             #
-            # v0.16.41 (S-2, F-5 + U-1/U-2/U-5): the sandbox subprocess runs
-            # as the non-root `letta` uid (1000) via user=/group=/extra_groups
-            # — applied in C after fork (thread-safe; preexec_fn ran Python
-            # between fork and exec, unsafe with the parent's asyncio threads
-            # — U-2). extra_groups=[] also drops the server's supplementary
-            # groups (root's gid-0 membership kept 640 root:root secrets
+            # v0.16.41 (S-2, F-5 + U-1/U-2/U-5): a ROOT server launches the
+            # sandbox subprocess as the non-root `letta` uid (1000) via
+            # user=/group=/extra_groups — applied in C after fork
+            # (thread-safe; preexec_fn ran Python between fork and exec,
+            # unsafe with the parent's asyncio threads — U-2);
+            # extra_groups=[] also drops the server's supplementary groups
+            # (root's gid-0 membership kept 640 root:root secrets
             # group-readable — U-1). The server stays root (it owns the
             # Postgres socket dir, the venv, the data). The sandboxed code
             # cannot: read the server's /proc environ, reach the datastore
-            # socket dirs, or chmod/chown/truncate server-owned files.
+            # socket dirs, or chmod/chown/truncate server-owned files. A
+            # NON-ROOT server passes no switch at all (the switch needs
+            # CAP_SETGID/CAP_SETUID; extra_groups=[] alone fails with
+            # PermissionError Errno 1): the tool then runs as the server's
+            # own identity — the same-uid gate above governs exactly that
+            # case (refusal unless the reduced-isolation opt-in).
             #
-            # U-5: REFUSE, don't fall back. If the image lacks the `letta`
-            # user (or we cannot determine the drop), the tool call fails
-            # with a named error — never silently runs as root.
-            import pwd
-
-            sandbox_uid = None
-            sandbox_gid = None
-            try:
-                pw = pwd.getpwnam("letta")
-                sandbox_uid, sandbox_gid = pw.pw_uid, pw.pw_gid
-            except KeyError:
-                raise RuntimeError(
-                    "Sandbox uid unavailable: the 'letta' user does not exist in this "
-                    "environment. Sandboxed tool execution requires the separate sandbox "
-                    "uid (S-2/U-5); refusing to run tools as the server uid. Use the "
-                    "published container image, or create the user (uid 1000) first."
-                )
-            if os.getuid() == sandbox_uid:
-                # Already unprivileged (e.g. the whole server runs as uid 1000):
-                # no drop needed, but supplementary groups still get cleared.
-                pass
+            # U-5: REFUSE, don't fall back — the ONE identity decision was
+            # made in run() (before any write) and passed in: one execution
+            # sees one answer even if the environment changes in between.
+            pw = sandbox_pw
+            sandbox_uid, sandbox_gid = pw.pw_uid, pw.pw_gid
+            reduced_isolation = identity_mode == "reduced"
+            if reduced_isolation:
+                # Opted in (the decision refuses otherwise): proceed on the
+                # same uid; the marker is applied to the wrapper config
+                # below, and the mode is logged once per process so it is
+                # visible in server logs.
+                global _reduced_isolation_warned
+                if not _reduced_isolation_warned:
+                    logger.warning(
+                        "Tool executions are running WITHOUT uid separation from "
+                        "the server (LETTA_SANDBOX_REDUCED_ISOLATION opt-in): the "
+                        "reduced-isolation mode is active."
+                    )
+                    _reduced_isolation_warned = True
 
             # S-F1 (.41): the wrapper runs BEFORE Landlock and seccomp are
             # applied, so nothing a tool's configuration can set may reach
@@ -589,6 +730,7 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                 env_from_stdin=True,
                 allow_unsandboxed="true" if _opt_in else "",
                 allow_landlock_abi_below_3="true" if _weak_abi else "",
+                reduced_isolation="true" if reduced_isolation else "",
             )
             wrapper_env = {
                 "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
@@ -604,6 +746,21 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                 if _k in os.environ:
                     wrapper_env[_k] = os.environ[_k]
             tool_env_payload = json.dumps(dict(env)).encode("utf-8")
+
+            # The uid switch (user=/group=/extra_groups=[]) needs
+            # CAP_SETGID/CAP_SETUID: a ROOT server (identity_mode == "root")
+            # has them and drops to the sandbox identity. A REDUCED server
+            # passes NO switch: its process already runs as the identity
+            # the tool gets (any other non-root uid was refused by the
+            # decision before this point).
+            if identity_mode == "root":  # the switch applies only from a root server
+                _exec_switch_kwargs = {
+                    "user": sandbox_uid,
+                    "group": sandbox_gid,
+                    "extra_groups": [],  # U-1: no supplementary groups (esp. gid 0)
+                }
+            else:
+                _exec_switch_kwargs = {}
 
             # RR-1 (.41 security re-review): the wrapper ALWAYS runs on the
             # server's own interpreter (root-owned, letta installed). In venv
@@ -639,9 +796,7 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                 env=wrapper_env,
                 cwd=cwd,
                 close_fds=True,  # CRITICAL: prevent FD leakage
-                user=sandbox_uid,
-                group=sandbox_gid,
-                extra_groups=[],  # U-1: no supplementary groups (esp. gid 0)
+                **_exec_switch_kwargs,
             )
 
             try:

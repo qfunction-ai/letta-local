@@ -11,15 +11,19 @@
 
 services:
   letta:
-    # Do NOT set VLLM_API_BASE: the env-configured (base) vLLM provider in LettaLocal 0.16.40 has no API-key setting
-    # and sends OPENAI_API_KEY or "DUMMY_API_KEY" instead (see NOTES.md, N-1). Until that is fixed, register vLLM as a
-    # BYOK provider through the API (setup step in NOTES.md), which stores the proxy key encrypted in the database.
+    # Interim-311 (N-1 landed): LettaLocal now reads VLLM_API_BASE + VLLM_API_KEY. The
+    # base points at the PROXY (the only vLLM surface on the default network); the key
+    # is the PROXY key from the vllm_proxy_key secret — never the upstream key, which
+    # stays on the inference side only (the vllm service below).
     environment:
+      - VLLM_API_BASE=http://vllm-proxy:8080/v1
+      # export VLLM_PROXY_KEY="$(cat "${VLLM_SECRETS_DIR}/proxy_key")" before compose up
+      - VLLM_API_KEY=${VLLM_PROXY_KEY:?export VLLM_PROXY_KEY from the proxy_key secret first}
       - OPENAI_API_KEY=   # must stay empty: LettaLocal falls back to it for OpenAI-compatible endpoints
     networks: [default]
 
   vllm-proxy:
-    image: nginxinc/nginx-unprivileged@sha256:PIN_ME_NGINX_DIGEST
+    image: nginxinc/nginx-unprivileged@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
     entrypoint: ["/bin/sh", "/proxy/entrypoint.sh"]
     volumes:
       - ./proxy:/proxy:ro
@@ -27,7 +31,9 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=16m
-      - /etc/nginx/conf.d:size=1m
+      # uid=101: the entrypoint (running as uid 101) renders the conf into this tmpfs;
+      # a plain tmpfs is root-owned 755 and the render fails with EACCES (measured).
+      - /etc/nginx/conf.d:size=1m,uid=101
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     user: "101:101"

@@ -240,6 +240,21 @@ def _filter_out_hop_by_hop_headers(headers: Iterable[tuple[str, str]]) -> Dict[s
     return out
 
 
+# Only the headers git smart-HTTP needs are forwarded to the upstream
+# service. Everything else — including the server password header,
+# authorization, cookies, and user identifiers — stays on this server.
+GIT_PROXY_FORWARD_HEADERS = {"content-type", "accept", "accept-encoding", "content-encoding", "git-protocol", "user-agent"}
+
+
+def _filter_forward_headers(headers: Iterable[tuple[str, str]]) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    for k, v in headers:
+        lk = k.lower()
+        if lk in GIT_PROXY_FORWARD_HEADERS:
+            out[lk] = v
+    return out
+
+
 def _get_memfs_service_url() -> Optional[str]:
     """Get the memfs service URL from settings, if configured."""
     from letta.settings import settings
@@ -273,25 +288,22 @@ async def proxy_git_http(
     url = f"{memfs_url.rstrip('/')}/git/{path}"
     logger.info("proxy_git_http: using memfs service at %s", memfs_url)
 
-    req_headers = _filter_out_hop_by_hop_headers(request.headers.items())
-    # Avoid sending FastAPI host/length; httpx will compute
-    req_headers.pop("host", None)
-    req_headers.pop("content-length", None)
+    req_headers = _filter_forward_headers(request.headers.items())
+
+    # The actor is resolved for every path, so the upstream always sees
+    # this server's organization identity — never a client-supplied one.
+    actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # Exactly one X-Organization-Id header, set from the authenticated
+    # actor; any client-supplied value is dropped.
+    req_headers.pop("x-organization-id", None)
+    req_headers["x-organization-id"] = actor.organization_id
 
     # Resolve org_id from the authenticated actor + agent and forward to memfs.
     agent_id = _parse_agent_id_from_repo_path(path)
     sync_after_push_context: tuple[str, str, float] | None = None
     if agent_id is not None:
-        actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
         # Authorization check: ensure the actor can access this agent.
         await server.agent_manager.get_agent_by_id_async(agent_id=agent_id, actor=actor, include_relationships=[])
-
-        # Ensure we set exactly one X-Organization-Id header (avoid duplicate casing).
-        for k in list(req_headers.keys()):
-            if k.lower() == "x-organization-id":
-                req_headers.pop(k, None)
-        # Use the authenticated actor's org; AgentState may not carry an organization field.
-        req_headers["X-Organization-Id"] = actor.organization_id
 
         # Defer post-push sync until after the upstream response stream has fully
         # completed, so memfs has finished persisting refs/objects.
@@ -299,13 +311,12 @@ async def proxy_git_http(
             sync_after_push_context = (actor.id, agent_id, time.perf_counter())
 
     logger.info(
-        "proxy_git_http: method=%s path=%s parsed_agent_id=%s actor_id=%s has_user_id_hdr=%s x_org_hdr=%s",
+        "proxy_git_http: method=%s path=%s parsed_agent_id=%s actor_id=%s x_org_hdr=%s",
         request.method,
         path,
         agent_id,
         headers.actor_id,
-        bool(request.headers.get("user_id")),
-        req_headers.get("X-Organization-Id") or req_headers.get("x-organization-id"),
+        req_headers.get("x-organization-id"),
     )
 
     async def _body_iter():

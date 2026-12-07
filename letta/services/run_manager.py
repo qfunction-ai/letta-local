@@ -1,8 +1,6 @@
 from datetime import datetime
 from typing import List, Literal, Optional
 
-from httpx import AsyncClient
-
 from letta.data_sources.redis_client import get_redis_client
 from letta.helpers.datetime_helpers import get_utc_time
 from letta.log import get_logger
@@ -12,7 +10,7 @@ from letta.orm.errors import NoResultFound
 from letta.orm.run import Run as RunModel
 from letta.orm.run_metrics import RunMetrics as RunMetricsModel
 from letta.orm.sqlalchemy_base import AccessType
-from letta.otel.tracing import log_event, trace_method
+from letta.otel.tracing import trace_method
 from letta.schemas.enums import AgentType, ComparisonOperator, MessageRole, PrimitiveType, RunStatus
 from letta.schemas.job import LettaRequestConfig
 from letta.schemas.letta_message import LettaMessage
@@ -26,6 +24,7 @@ from letta.schemas.usage import LettaUsageStatistics, normalize_cache_tokens, no
 from letta.schemas.user import User as PydanticUser
 from letta.server.db import db_registry
 from letta.services.agent_manager import AgentManager
+from letta.services.callback_dispatch import dispatch_callback
 from letta.services.helpers.agent_manager_helper import validate_agent_exists_async
 from letta.services.message_manager import MessageManager
 from letta.services.step_manager import StepManager
@@ -492,22 +491,9 @@ class RunManager:
             "metadata": callback_info["metadata"],
         }
 
-        callback_sent_at = get_utc_time().replace(tzinfo=None)
-        result = {"callback_sent_at": callback_sent_at}
-
-        try:
-            async with AsyncClient() as client:
-                log_event("POST callback dispatched", payload)
-                resp = await client.post(callback_info["callback_url"], json=payload, timeout=5.0)
-                log_event("POST callback finished")
-                result["callback_status_code"] = resp.status_code
-        except Exception as e:
-            error_message = f"Failed to dispatch callback for run {callback_info['run_id']} to {callback_info['callback_url']}: {e!r}"
-            logger.error(error_message)
-            result["callback_error"] = error_message
-            # Continue silently - callback failures should not affect run completion
-
-        return result
+        # the ONE callback path: through the shared egress guard, with a
+        # no-oracle result (see callback_dispatch.dispatch_callback)
+        return await dispatch_callback(callback_info["callback_url"], payload, owner=f"run {callback_info['run_id']}")
 
     @enforce_types
     @raise_on_invalid_id(param_name="run_id", expected_prefix=PrimitiveType.RUN)

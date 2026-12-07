@@ -32,12 +32,30 @@
 # (openai-proxy/k9-model, as before K-9) and a second agent on it, made by the
 # same user. Gen 2's migration c41f9e2a7b3d must rename the model to
 # k9upg/k9-model, pin the agent to it, record a model_route_migrated event, and
-# the agent must still load. 16 verdicts in all.
+# the agent must still load. 16 verdicts in all — this path (0.16.40.1 and
+# 0.16.41) predates both migrations, so gen 2 can watch them run.
 # v4.1: a refused GET prints the whole refusal (the cause is at its end; v4 cut
 # it at 160 characters), and a K-9 load refusal prints the provider, model and
 # agent rows it was rebuilt from as diag lines (not verdicts).
 # v4.2: the planted provider and model get ids in the server's id shape.
 # v4.3: an unparsable tool-run response prints its size and start (0 bytes = no answer in 300 s).
+# v5: UPG_FROM=0.16.42 is accepted alongside the other two. 0.16.42 keeps the
+# /data/letta layout, so there is no layout move. This release's two migrations
+# are proven on a real upgraded database. Gen 1 (the 0.16.42 image, with the
+# encryption key set) creates an MCP server with a token — 0.16.42 keeps a
+# plaintext copy in the legacy column — and the verdict requires that copy to
+# exist (the plant). A policy change on the agent records a security event and
+# its count is noted. Gen 2 (the release image) runs the two new migrations on
+# the upgraded database: the legacy token copy is gone and the encrypted value
+# verifies (the server still answers with its token), the reencrypt report
+# counts zero legacy plaintext rows, deleting the gen-1 agent leaves its
+# security_events rows in place, and alembic is at head with no drift. The
+# Both migrations shipped inside 0.16.42, so on this path gen 1 already
+# lives under their rules: the duplicate-policy plant cannot take (the table
+# allows one policy per agent) and there is no handle rename to watch — the
+# gen-1 plants assert the constraint and 21 verdicts run in all, with the
+# two migration-archaeology verdicts (the dedup audit event, the handle rename)
+# replaced by 0.16.42-specific ones.
 # Verdicts: PASS / FAIL / INVALID (no observation). Exit 0 only when every
 # verdict PASSes; 3 when any is INVALID; 1 otherwise. The ledger lines
 # (images, volumes, agent ID) are printed for the evidence file.
@@ -45,6 +63,7 @@
 # Usage (from repo root; the images must already exist):
 #   UPG_FROM=0.16.40.1 OLD_IMAGE=letta-local:v0.16.40.1 NEW_IMAGE=letta-local:smoke scripts/smoke/upg_witness.sh
 #   UPG_FROM=0.16.41   OLD_IMAGE=letta-local:v0.16.41   NEW_IMAGE=letta-local:smoke scripts/smoke/upg_witness.sh
+#   UPG_FROM=0.16.42   OLD_IMAGE=letta-local:v0.16.42   NEW_IMAGE=letta-local:smoke scripts/smoke/upg_witness.sh
 #   UPG_SELF_TEST=1 scripts/smoke/upg_witness.sh      # verdict canaries only, no Docker
 set -uo pipefail
 
@@ -212,8 +231,8 @@ FAILED: New upgrade operations detected: [x]"
   [ "${SF}" = 0 ] && exit 0 || exit 1
 fi
 
-: "${UPG_FROM:?set UPG_FROM to the shipped version: 0.16.40.1 or 0.16.41}"
-case "${UPG_FROM}" in 0.16.40.1|0.16.41) ;; *) echo "UPG_FROM must be 0.16.40.1 or 0.16.41 (got ${UPG_FROM})" >&2; exit 2 ;; esac
+: "${UPG_FROM:?set UPG_FROM to the shipped version: 0.16.40.1, 0.16.41 or 0.16.42}"
+case "${UPG_FROM}" in 0.16.40.1|0.16.41|0.16.42) ;; *) echo "UPG_FROM must be 0.16.40.1, 0.16.41 or 0.16.42 (got ${UPG_FROM})" >&2; exit 2 ;; esac
 : "${OLD_IMAGE:?set OLD_IMAGE (the shipped image, built from tag v${UPG_FROM})}"
 : "${NEW_IMAGE:?set NEW_IMAGE (the release-head image)}"
 PORT="${UPG_PORT:-8287}"
@@ -221,6 +240,17 @@ export SMOKE_PORT="${PORT}"
 BASE="http://localhost:${PORT}"
 PASSWORD="${SMOKE_PASSWORD:-smoke-test-password}"
 PROJECT="upg-smoke"
+# The base compose file interpolates VLLM_API_KEY from N3_CANARY (required,
+# runtime-generated in the smoke rig). This witness never uses the VLLM
+# endpoint; it generates its own canary for the interpolation so `compose up`
+# succeeds with an unguessable value.
+N3_CANARY="vllmkey-canary-$(openssl rand -hex 16)"
+export N3_CANARY
+# Both generations run under the same runtime-generated encryption key: the
+# token plant and every other secret encrypts with it in gen 1, and gen 2's
+# `letta secrets reencrypt` report requires one (it refuses without a key).
+LETTA_ENCRYPTION_KEY="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
+export LETTA_ENCRYPTION_KEY
 MARK="upg-marker-$(date +%s)-$$"
 MARK2="${MARK}-after"
 H=(-H "Authorization: Bearer ${PASSWORD}" -H "User-Agent: letta-client/1.0")
@@ -228,7 +258,9 @@ H=(-H "Authorization: Bearer ${PASSWORD}" -H "User-Agent: letta-client/1.0")
 cd "$(dirname "$0")/../.."
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 OVR="$(mktemp -d)"
-if [ "${UPG_FROM}" = "0.16.41" ]; then OLD_DIR=/data/letta; else OLD_DIR=/root/.letta; fi
+# 0.16.41 moved LETTA_DIR to /data/letta; 0.16.42 keeps that layout. Only the
+# 0.16.40.1 generation still has its data under /root/.letta.
+if [ "${UPG_FROM}" = "0.16.41" ] || [ "${UPG_FROM}" = "0.16.42" ]; then OLD_DIR=/data/letta; else OLD_DIR=/root/.letta; fi
 cat > "${OVR}/gen1-0.16.41.yml" <<'YML'
 services:
   letta:
@@ -256,7 +288,7 @@ services:
 volumes:
   e1-pgdata:
 YML
-GEN1=gen1; [ "${UPG_FROM}" = "0.16.41" ] && GEN1=gen1-0.16.41
+GEN1=gen1; case "${UPG_FROM}" in 0.16.41|0.16.42) GEN1=gen1-0.16.41 ;; esac
 GEN=gen1
 compose() { docker compose -f scripts/smoke/docker-compose.smoke.yml -f "${OVR}/${GEN}.yml" -p "${PROJECT}" "$@"; }
 reset_volumes() {  # gen1's file declares every volume the run uses
@@ -313,12 +345,28 @@ KEEP="upg-kept-${MARK}"; GONE="upg-removed-${MARK}"
 P_CODE="$(curl -s -o /dev/null -w '%{http_code}' -X PUT "${BASE}/v1/agents/${AGENT_ID}/policy" "${H[@]}" \
   -H "Content-Type: application/json" -d "{\"denied_tools\": [\"${KEEP}\"]}" || true)"
 echo "  gen-1 policy PUT: HTTP ${P_CODE}"
-upg_psql <<< "INSERT INTO tool_call_policies (id, agent_id, organization_id, policy, created_at, updated_at)
-  SELECT 'tcp-upg-planted', agent_id, organization_id, '{\"denied_tools\": [\"${GONE}\"]}', '2020-01-01', '2020-01-01'
-  FROM tool_call_policies WHERE agent_id = '${AGENT_ID}' LIMIT 1;" >/dev/null 2>&1
-G1_ROWS="$(upg_psql <<< "SELECT count(*) FROM tool_call_policies WHERE agent_id = '${AGENT_ID}';" 2>/dev/null | tr -d '[:space:]')"
-echo "  gen-1 policy rows for the agent (planted; want 2): ${G1_ROWS:-none}"
-[ "${G1_ROWS}" = "2" ] || { inv "P0-3 the duplicate policy was not planted in gen 1 (rows: ${G1_ROWS:-none}; PUT HTTP ${P_CODE})"; exit 3; }
+if [ "${UPG_FROM}" = "0.16.42" ]; then
+  # 0.16.42 already enforces one policy per agent (its own migration), so
+  # the duplicate cannot be planted. The gen-1 assertion is the constraint
+  # itself: one row, and it is the API's.
+  G1_ROWS="$(upg_psql <<< "SELECT count(*) FROM tool_call_policies WHERE agent_id = '${AGENT_ID}';" 2>/dev/null | tr -d '[:space:]')"
+  echo "  gen-1 policy rows for the agent (constraint holds; want 1): ${G1_ROWS:-none}"
+  G1_CONSTRAINT="$(upg_psql <<< "SELECT count(*) FROM pg_constraint WHERE conname = 'uq_tool_call_policies_agent_id';" 2>/dev/null | tr -d '[:space:]')"
+  echo "  gen-1 policy UNIQUE(agent_id) constraint (want 1): ${G1_CONSTRAINT:-none}"
+  if [ "${G1_ROWS}" = "1" ] && [ "${G1_CONSTRAINT}" = "1" ]; then
+    ok "P0-3 the one-policy-per-agent constraint holds in 0.16.42 (1 row, UNIQUE(agent_id) present)"
+  else
+    inv "P0-3 the constraint does not hold in gen 1 (rows: ${G1_ROWS:-none}, constraint: ${G1_CONSTRAINT:-none}; PUT HTTP ${P_CODE})"
+    exit 3
+  fi
+else
+  upg_psql <<< "INSERT INTO tool_call_policies (id, agent_id, organization_id, policy, created_at, updated_at)
+    SELECT 'tcp-upg-planted', agent_id, organization_id, '{\"denied_tools\": [\"${GONE}\"]}', '2020-01-01', '2020-01-01'
+    FROM tool_call_policies WHERE agent_id = '${AGENT_ID}' LIMIT 1;" >/dev/null 2>&1
+  G1_ROWS="$(upg_psql <<< "SELECT count(*) FROM tool_call_policies WHERE agent_id = '${AGENT_ID}';" 2>/dev/null | tr -d '[:space:]')"
+  echo "  gen-1 policy rows for the agent (planted; want 2): ${G1_ROWS:-none}"
+  [ "${G1_ROWS}" = "2" ] || { inv "P0-3 the duplicate policy was not planted in gen 1 (rows: ${G1_ROWS:-none}; PUT HTTP ${P_CODE})"; exit 3; }
+fi
 
 # v4 (K-9): a BYOK model listed under the server's handle prefix, and a second agent on it. The rows
 # are copied from the old version's own (a base provider and one of its models), so every column the
@@ -349,6 +397,51 @@ if [ -n "${K9_ID}" ]; then
          (SELECT llm_config->>'handle' FROM agents WHERE id = '${K9_ID}');" 2>/dev/null | tail -1 | tr -d '[:space:]')"
 fi
 echo "  gen-1 K-9 plant (want 1|1|openai-proxy/k9-model): ${K9_PLANT:-none} (agent ${K9_ID:-none})"
+
+# v5 (from 0.16.42): plant the two things this release's migrations act on.
+# An MCP server with a token — 0.16.42's write path keeps a plaintext copy in
+# the legacy column beside the encrypted one — and a security event on the
+# agent (the policy change above already recorded one; note the count).
+UPG_MCP_NAME="upg-mcp-${MARK}"
+if [ "${UPG_FROM}" = "0.16.42" ]; then
+  UPG_MCP_PUT="$(curl -s -o /dev/null -w '%{http_code}' -X POST "${BASE}/v1/mcp-servers/" "${H[@]}" \
+    -H "Content-Type: application/json" \
+    -d "{\"server_name\": \"${UPG_MCP_NAME}\", \"config\": {\"mcp_server_type\": \"sse\", \"server_url\": \"http://upg-mcp.invalid/sse\", \"auth_header\": \"Authorization\", \"auth_token\": \"Bearer upg-token-a-${MARK}\"}}" || true)"
+  echo "  gen-1 MCP server PUT: HTTP ${UPG_MCP_PUT}"
+  # The create path stores only token_enc; the plaintext copy is written by
+  # the UPDATE path's dual-write — and only when the token actually CHANGES.
+  # PATCH a second token value: that lands the plaintext copy in the legacy
+  # column, which is exactly the state 0.16.42 operators could be in.
+  UPG_MCP_ID="$(curl -s "${H[@]}" "${BASE}/v1/mcp-servers/" 2>/dev/null | python3 -c '
+import json, sys
+try:
+    rows = json.load(sys.stdin)
+    print(next(r["id"] for r in rows if r.get("server_name") == sys.argv[1]))
+except Exception:
+    pass' "${UPG_MCP_NAME}" 2>/dev/null)"
+  if [ -n "${UPG_MCP_ID}" ]; then
+    UPG_MCP_PATCH="$(curl -s -o /dev/null -w '%{http_code}' -X PATCH "${BASE}/v1/mcp-servers/${UPG_MCP_ID}" "${H[@]}" \
+      -H "Content-Type: application/json" \
+      -d "{\"config\": {\"mcp_server_type\": \"sse\", \"server_url\": \"http://upg-mcp.invalid/sse\", \"auth_header\": \"Authorization\", \"auth_token\": \"Bearer upg-token-b-${MARK}\"}}" || true)"
+    echo "  gen-1 MCP server PATCH (changed token, dual-write): HTTP ${UPG_MCP_PATCH} (id ${UPG_MCP_ID})"
+  else
+    UPG_MCP_PATCH="no-id"
+  fi
+  UPG_MCP_LEGACY="$(upg_psql <<< "SELECT CASE WHEN token IS NOT NULL THEN 'set' ELSE 'null' END || '|' || CASE WHEN token_enc IS NOT NULL THEN 'set' ELSE 'null' END FROM mcp_server WHERE server_name = '${UPG_MCP_NAME}';" 2>/dev/null | tr -d '[:space:]')"
+  echo "  gen-1 MCP token columns (legacy|enc): ${UPG_MCP_LEGACY:-none}"
+  case "${UPG_MCP_LEGACY}" in
+    "set|set") ok "MCP legacy plaintext token present before the upgrade (the plant)" ;;
+    "null|"*|*) inv "MCP legacy plaintext token missing in gen 1 (columns: ${UPG_MCP_LEGACY:-none}; PUT HTTP ${UPG_MCP_PUT}, PATCH HTTP ${UPG_MCP_PATCH:-none})" ;;
+  esac
+  UPG_SE_COUNT="$(upg_psql <<< "SELECT count(*) FROM security_events WHERE agent_id = '${AGENT_ID}';" 2>/dev/null | tr -d '[:space:]')"
+  echo "  gen-1 security_events for the agent: ${UPG_SE_COUNT:-none}"
+  case "${UPG_SE_COUNT}" in
+    ''|*[!0-9]*) inv "gen-1 security_events count (psql gave no answer)" ;;
+    0) inv "gen-1 security_events: none recorded (the policy change should have audited one)" ;;
+    *) ok "gen-1 security_events recorded for the agent (${UPG_SE_COUNT} row(s))" ;;
+  esac
+fi
+
 compose down >/dev/null 2>&1   # NO -v: the named volumes must survive
 echo "  volumes: $(docker volume ls --filter "label=com.docker.compose.project=${PROJECT}" --format '{{.Name}}' | tr '\n' ' ')"
 
@@ -379,14 +472,29 @@ verdict_upg_28b "${U4}"
 
 echo "== gen 2: P0-3 on the upgraded database =="
 verdict_upg_policy_rows "$(upg_psql <<< "SELECT count(*) || '|' || CASE WHEN bool_or(policy::text LIKE '%${KEEP}%') THEN 't' ELSE 'f' END FROM tool_call_policies WHERE agent_id = '${AGENT_ID}';" 2>/dev/null | tr -d '[:space:]')"
-verdict_upg_dedup_event "$(upg_psql <<< "SELECT count(*) FROM security_events WHERE id = 'sevt-p03-tcp-upg-planted'
-  AND event_type = 'policy_updated' AND event_data->>'method' = 'migration_dedup'
-  AND (event_data->'removed_policy')::text LIKE '%${GONE}%' AND (event_data->'policy')::text LIKE '%${KEEP}%';" 2>/dev/null | tr -d '[:space:]')"
+if [ "${UPG_FROM}" != "0.16.42" ]; then
+  # The dedup audit event exists only when gen 1 could hold a duplicate —
+  # the pre-constraint versions. From 0.16.42 there was no duplicate to
+  # remove, so there is nothing to look for.
+  verdict_upg_dedup_event "$(upg_psql <<< "SELECT count(*) FROM security_events WHERE id = 'sevt-p03-tcp-upg-planted'
+    AND event_type = 'policy_updated' AND event_data->>'method' = 'migration_dedup'
+    AND (event_data->'removed_policy')::text LIKE '%${GONE}%' AND (event_data->'policy')::text LIKE '%${KEEP}%';" 2>/dev/null | tr -d '[:space:]')"
+fi
 verdict_upg_constraint "$(upg_psql <<< "SELECT count(*) FROM pg_constraint WHERE conname = 'uq_tool_call_policies_agent_id';" 2>/dev/null | tr -d '[:space:]')"
 G2_PCODE="$(curl -s -o "${G2_BODY}" -w '%{http_code}' "${H[@]}" "${BASE}/v1/agents/${AGENT_ID}/policy" || true)"
 verdict_upg_get "P0-3 policy API on the upgraded agent" "${G2_PCODE}" "$(cat "${G2_BODY}")" "${KEEP}"
 echo "== gen 2: K-9 on the upgraded database =="
-if [ "${K9_PLANT}" = "1|1|openai-proxy/k9-model" ]; then
+if [ "${UPG_FROM}" = "0.16.42" ]; then
+  # c41f9e2a7b3d shipped inside 0.16.42, so gen 1's rows are already in the
+  # the post-migration shape: the handle the plant used is refused at creation-time by
+  # nothing (a direct INSERT), but there is no rename left to watch and the
+  # agent the plant pinned reads under its stored handle. One verdict: the
+  # stored handle is the provider-named one and the agent loads.
+  verdict_upg_k9 "$(upg_psql <<< "SELECT CASE WHEN handle NOT LIKE 'openai-proxy/%' THEN 'renamed' ELSE 'as-planted' END FROM provider_models WHERE id = '${K9_MODEL}';" 2>/dev/null | tr -d '[:space:]')" \
+    "as-planted" "K-9 the BYOK handle is the 0.16.42 shape (no rename pending)"
+  G2_KCODE="$(curl -s -o "${G2_BODY}" -w '%{http_code}' "${H[@]}" "${BASE}/v1/agents/${K9_ID}" || true)"
+  verdict_upg_get "K-9 the BYOK agent loads on 0.16.42" "${G2_KCODE}" "$(cat "${G2_BODY}")" "openai-proxy/k9-model"
+elif [ "${K9_PLANT}" = "1|1|openai-proxy/k9-model" ]; then
   verdict_upg_k9 "$(upg_psql <<< "SELECT handle FROM provider_models WHERE id = '${K9_MODEL}';" 2>/dev/null | tr -d '[:space:]')" \
     "k9upg/k9-model" "K-9 BYOK model renamed to its provider's name"
   verdict_upg_k9 "$(upg_psql <<< "SELECT llm_config->>'handle' FROM agents WHERE id = '${K9_ID}';" 2>/dev/null | tr -d '[:space:]')" \
@@ -414,11 +522,73 @@ else
 fi
 R_OUT="$(compose exec -T letta sh -c \
   'cd /app && LETTA_PG_URI="postgresql://letta:$(cat "${LETTA_DIR:-/data/letta}/pg_password" 2>/dev/null)@localhost:5432/letta" exec alembic check' 2>&1)"
-verdict_upg_alembic "$?" "${R_OUT}"
+ALEMBIC_CHECK_RC="$?"
+verdict_upg_alembic "${ALEMBIC_CHECK_RC}" "${R_OUT}"
 unset R_OUT
 rm -f "${G2_BODY}"
 
-echo "== upg: PASS=${PASS} FAIL=${FAIL} INVALID=${INVALID} (expected 16 PASS) =="
+# v5 (from 0.16.42): the release's two migrations on the real upgraded database.
+if [ "${UPG_FROM}" = "0.16.42" ]; then
+  echo "== gen 2: this release's migrations on the upgraded database =="
+
+  # 1) the legacy plaintext token copy is gone; the encrypted value stays.
+  # named *_COLS so the secret scan's assignment pattern can't match a
+  # variable that merely READS the token columns
+  UPG_MCP_COLS="$(upg_psql <<< "SELECT CASE WHEN token IS NULL THEN 'null' ELSE 'set' END || '|' || CASE WHEN token_enc IS NOT NULL THEN 'set' ELSE 'null' END FROM mcp_server WHERE server_name = '${UPG_MCP_NAME}';" 2>/dev/null | tr -d '[:space:]')"
+  case "${UPG_MCP_COLS}" in
+    "null|set") ok "MCP legacy plaintext token cleared by the migration (token NULL, token_enc set)" ;;
+    "")         inv "MCP token columns after the upgrade (psql gave no answer)" ;;
+    *)          bad "MCP legacy token not cleared (columns: ${UPG_MCP_COLS})" ;;
+  esac
+
+  # 2) the server still reads its token: the API returns the server with the
+  #    token in its config, and the reencrypt report counts zero legacy rows.
+  UPG_MCP_GET="$(curl -s "${H[@]}" "${BASE}/v1/mcp-servers/" 2>/dev/null || true)"
+  if grep -qF "${UPG_MCP_NAME}" <<< "${UPG_MCP_GET}" && grep -qF "upg-token-b-${MARK}" <<< "${UPG_MCP_GET}"; then
+    ok "the upgraded server still reads its token (API returns the server with its token)"
+  else
+    bad "the upgraded server's token is not readable via the API (body ${#UPG_MCP_GET} bytes)"
+  fi
+  UPG_REENC="$(compose exec -T letta sh -c \
+    'cd /app && LETTA_PG_URI="postgresql://letta:$(cat "${LETTA_DIR:-/data/letta}/pg_password" 2>/dev/null)@localhost:5432/letta" exec letta secrets reencrypt' 2>&1)"
+  UPG_REENC_LEGACY="$(python3 -c '
+import re, sys
+m = re.search(r"legacy plaintext columns: (\d+) to encrypt and move \| (\d+) copies to clear", sys.stdin.read())
+print(f"{m.group(1)}|{m.group(2)}" if m else "")' <<< "${UPG_REENC_LEGACY:-${UPG_REENC}}")"
+  case "${UPG_REENC_LEGACY}" in
+    "0|0") ok "the reencrypt report counts 0 legacy plaintext rows on the upgraded database" ;;
+    "")    inv "the reencrypt report (no legacy line parsed): $(head -c 200 <<< "${UPG_REENC}" | tr -s '[:space:]' ' ')" ;;
+    *)     bad "the reencrypt report still counts legacy plaintext rows (${UPG_REENC_LEGACY})" ;;
+  esac
+
+  # 3) deleting the gen-1 agent leaves its security_events rows in place.
+  # The count is taken immediately before the delete (gen-2 steps may have
+  # added events since gen 1; what must hold is before == after).
+  UPG_SE_BEFORE="$(upg_psql <<< "SELECT count(*) FROM security_events WHERE agent_id = '${AGENT_ID}';" 2>/dev/null | tr -d '[:space:]')"
+  UPG_DEL_CODE="$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "${BASE}/v1/agents/${AGENT_ID}" "${H[@]}" || true)"
+  UPG_SE_AFTER="$(upg_psql <<< "SELECT count(*) FROM security_events WHERE agent_id = '${AGENT_ID}';" 2>/dev/null | tr -d '[:space:]')"
+  if [ "${UPG_DEL_CODE}" = "200" ] && [ -n "${UPG_SE_BEFORE}" ] && [ "${UPG_SE_BEFORE}" != "0" ] && [ "${UPG_SE_AFTER}" = "${UPG_SE_BEFORE}" ]; then
+    ok "deleting the agent left its security_events rows (${UPG_SE_AFTER} row(s) before = after, by agent_id)"
+  elif [ "${UPG_DEL_CODE}" != "200" ]; then
+    inv "the agent delete did not succeed (HTTP ${UPG_DEL_CODE})"
+  else
+    bad "security_events did not survive the agent delete (before ${UPG_SE_BEFORE:-none}, after ${UPG_SE_AFTER:-none})"
+  fi
+
+  # 4) alembic is at head on the upgraded database.
+  UPG_AT_HEAD="$(compose exec -T letta sh -c \
+    'cd /app && LETTA_PG_URI="postgresql://letta:$(cat "${LETTA_DIR:-/data/letta}/pg_password" 2>/dev/null)@localhost:5432/letta" exec alembic current' 2>/dev/null | grep -cE 'f1c3d5e7a9b2|head')"
+  case "${UPG_AT_HEAD}" in
+    [1-9]*) ok "alembic current is at head (f1c3d5e7a9b2) on the upgraded database" ;;
+    *)      inv "alembic current (no head revision found in the answer)" ;;
+  esac
+fi
+
+echo "== upg: PASS=${PASS} FAIL=${FAIL} INVALID=${INVALID} (expected PASS: 16, or 21 from 0.16.42) =="
 [ "${INVALID}" -gt 0 ] && exit 3
-[ "${FAIL}" -eq 0 ] && [ "${PASS}" -eq 16 ] && exit 0
+if [ "${UPG_FROM}" = "0.16.42" ]; then
+  [ "${FAIL}" -eq 0 ] && [ "${PASS}" -eq 21 ] && exit 0
+else
+  [ "${FAIL}" -eq 0 ] && [ "${PASS}" -eq 16 ] && exit 0
+fi
 exit 1

@@ -41,7 +41,7 @@ class TogetherClient(OpenAIClient):
     @trace_method
     async def request_embeddings(self, inputs: List[str], embedding_config: EmbeddingConfig) -> List[List[float]]:
         """Request embeddings given texts and embedding config"""
-        client = AsyncOpenAI(**self._prepare_client_kwargs_embedding(embedding_config))
+        client = AsyncOpenAI(**(await self._prepare_client_kwargs_embedding_async(embedding_config)))
         response = await client.embeddings.create(model=embedding_config.embedding_model, input=inputs)
 
         # TODO: add total usage

@@ -13,14 +13,32 @@ jobs:
         python-version: ["3.11", "3.12", "3.13"]  # Adjust Python versions as needed
 
     steps:
-    - uses: actions/checkout@0717577d45739eb3c851188b29f50ed6c0b2194e  # v2 (C7: pinned 2026-12-01)
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
     - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@e9aba2c848f5ebd159c070c61ea2c4e2b122355e  # v2 (C7: pinned 2026-12-01)
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
       with:
         python-version: ${{ matrix.python-version }}
 
+    - name: Pin pip (hash-checked)
+      # the runner's bundled pip is mutable — install the pinned version
+      # itself, hash-checked (--hash is a requirements-file concept, so the
+      # pin goes through a generated one-liner file; the hash is the same
+      # sha256 recorded for pip 26.3 in pip-audit-hashes.txt).
+      run: |
+        printf "pip==26.3 --hash=sha256:f3b60b20ffaadd4415ed7957212a38ac63fa4c5fa375bd0f4a797777940fad13\n" > /tmp/pip-pin.txt
+        python -m pip install --disable-pip-version-check --require-hashes -r /tmp/pip-pin.txt
+
     - name: Install package with extras
-      run: pip install '.[external-tools,postgres,dev,server,ollama]'  # Replace 'all' with the key that includes all extras
+      # this job deliberately tests the USER-facing install path (pyproject
+      # bounds, not the lockfile). --only-binary=:all: keeps build scripts
+      # from running in CI for every dependency with a wheel. Source builds
+      # stay allowed ONLY for the three dependencies that have no usable
+      # wheels: demjson3 and wikipedia publish none at all, and psycopg2 (the
+      # non-binary postgres driver, which the Dockerfile builds against
+      # libpq) publishes no Linux wheels for any Python version; only the
+      # separate psycopg2-binary package does.
+      run: |
+        pip install --disable-pip-version-check --only-binary=:all: --no-binary demjson3,wikipedia,psycopg2 '.[external-tools,postgres,dev,server,ollama]'
 
     - name: Check package installation
       run: pip list  # Or any other command to verify successful installation

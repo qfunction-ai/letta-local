@@ -27,6 +27,8 @@ async def check_health():
     from letta.settings import settings as _settings
 
     allow_unsandboxed = _os.environ.get("LETTA_ALLOW_UNSANDBOXED", "").lower() in ("1", "true", "yes")
+    from letta.services.tool_sandbox.landlock_sandbox import reduced_isolation_opt_in_active
+
     return Health(
         version=__version__,
         status="ok",
@@ -35,6 +37,7 @@ async def check_health():
         audit_write_failures=get_audit_write_failures(),
         sandbox_executor=tool_settings.sandbox_type.value,
         allow_unsandboxed=allow_unsandboxed,
+        sandbox_reduced_isolation=reduced_isolation_opt_in_active(),
     )
 
 

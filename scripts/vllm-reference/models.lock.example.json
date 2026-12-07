@@ -1,0 +1,64 @@
+{
+  "models": [
+    {
+      "name": "gemma-4-12b-fp8",
+      "source_kind": "self-quantized",
+      "quantization": "FP8-dynamic",
+      "base": {
+        "repo": "google/gemma-4-12B-it",
+        "revision": "<PLACEHOLDER-40-HEX-REVISION>",
+        "trainer": "Google"
+      },
+      "recipe": {
+        "path": "scripts/vllm-reference/recipes/gemma-4-12b-fp8-recipe.md",
+        "sha256": "b7636f7f18d7bf4cc69de01220922788fc772b6e4a1d4854b8a703eb66c0bb2f",
+        "tool": "llm-compressor",
+        "tool_version": "<PLACEHOLDER-TOOL-VERSION>"
+      },
+      "signature": {
+        "kind": "none",
+        "reference": "",
+        "reason": "Self-quantized copy; signature verification not applicable to the base repo's snapshot"
+      },
+      "license": "PLACEHOLDER license name and URL",
+      "files": {
+        "config.json": "5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f",
+        "model.safetensors": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "name": "gpt-oss-20b",
+      "source_kind": "publisher",
+      "quantization": "MXFP4",
+      "trainer": "OpenAI",
+      "repo": "openai/gpt-oss-20b",
+      "revision": "<PLACEHOLDER-40-HEX-REVISION>",
+      "license": "Apache-2.0 (https://huggingface.co/openai/gpt-oss-20b)",
+      "signature": {
+        "kind": "none",
+        "reference": "",
+        "reason": "Hugging Face repo; publisher doesn't sign"
+      },
+      "files": {
+        "config.json": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "name": "ministral-3-14b-instruct",
+      "source_kind": "publisher",
+      "quantization": "FP8",
+      "signature": {
+        "kind": "none",
+        "reference": "",
+        "reason": "Hugging Face repo; publisher doesn't sign"
+      },
+      "license": "PLACEHOLDER license name and URL",
+      "files": {
+        "config.json": "5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f"
+      },
+      "repo": "mistralai/Ministral-3-14B-Instruct-2512",
+      "revision": "<PLACEHOLDER-40-HEX-REVISION>",
+      "trainer": "Mistral AI"
+    }
+  ]
+}

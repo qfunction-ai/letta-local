@@ -28,6 +28,11 @@ services:
       # v0.16.40 (E-1 witness): optional encryption key — set only by the
       # e1_secrets_witness.sh second generation; unset means no key (gen 1).
       - LETTA_ENCRYPTION_KEY=${LETTA_ENCRYPTION_KEY:-}
+      # Interim-311 (N-3): a live-looking vLLM credential the server holds.
+      # VLLM_API_BASE is unreachable on purpose so nothing is ever called.
+      # The in-sandbox probe (check 35) must prove tool code can't read the key.
+      - VLLM_API_BASE=http://vllm-unreachable.invalid:9/v1
+      - VLLM_API_KEY=${N3_CANARY:?N3_CANARY must be set by the rig (runtime-generated canary)}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:

@@ -823,6 +823,18 @@ async def run_tool_for_agent(
             detail=f"Tool '{tool_name}' not found or not attached to agent '{agent_id}'",
         )
 
+    # The per-agent run endpoint is an execution path into the agent's
+    # tools, so the agent's tool-call policy applies here exactly as it
+    # does in the agent loop: same loader (fail-closed), same argument
+    # canonicalization, same check so the audit trail matches, plus the
+    # agent's requires_approval tool rules and its opt-in argument
+    # validation. One shared implementation with the batch path.
+    from letta.security.direct_tool_policy import evaluate_direct_tool_call
+
+    _outcome, _reason, _canonical_args = await evaluate_direct_tool_call(agent, actor, tool, tool_name, request.args)
+    if _outcome != "allow":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_reason)
+
     # Build environment variables dict from agent secrets
     # Use pre-decrypted value field (populated in from_orm_async)
     sandbox_env_vars = {}
@@ -846,7 +858,7 @@ async def run_tool_for_agent(
 
     tool_execution_result = await tool_execution_manager.execute_tool_async(
         function_name=tool_name,
-        function_args=request.args,
+        function_args=_canonical_args,
         tool=tool,
     )
 

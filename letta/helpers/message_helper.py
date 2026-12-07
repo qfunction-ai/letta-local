@@ -10,10 +10,10 @@ import httpx
 
 from letta import __version__, system
 from letta.errors import LettaImageFetchError, LettaInvalidArgumentError
+from letta.helpers.url_validation import is_public_for_egress
 from letta.schemas.enums import MessageRole
 from letta.schemas.letta_message_content import Base64Image, ImageContent, ImageSourceType, TextContent
 from letta.schemas.message import Message, MessageCreate
-
 
 # v0.16.40 (U-5 / L-10): SSRF guard for the server-side image fetch.
 # An authenticated caller can put any URL in an image message; without this
@@ -65,7 +65,7 @@ def _validate_image_fetch_address(url: str) -> str:
             # is_global covers loopback/private/link-local/unique-local; multicast
             # and reserved are global-routable in Python's taxonomy but never
             # legitimate fetch destinations — reject them explicitly.
-            if not ip.is_global or ip.is_multicast or ip.is_reserved:
+            if not is_public_for_egress(str(ip)):
                 raise LettaImageFetchError(
                     url=url,
                     reason=f"refusing to fetch from non-public address {ip} (SSRF guard; set LETTA_IMAGE_FETCH_ALLOW_PRIVATE=true for lab setups)",

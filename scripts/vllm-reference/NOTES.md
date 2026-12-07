@@ -32,7 +32,21 @@ Consequences:
 - only fall back to `OPENAI_API_KEY` when the endpoint actually is OpenAI;
 - add a unit test that a non-OpenAI endpoint never receives the OpenAI key.
 
-**Interim:** the overlay doesn't set `VLLM_API_BASE`. Register vLLM as a **BYOK provider** instead (below): `get_byok_overrides` then supplies the stored key, encrypted at rest. The overlay also forces `OPENAI_API_KEY` empty.
+**Interim (REMOVED, Interim-311):** the workaround below is obsolete. N-1 has landed
+(`vllm_api_key` as a SecretStr setting bound to `vllm_api_base`): the overlay now sets
+`VLLM_API_BASE` (the proxy URL) and `VLLM_API_KEY` (the proxy key from the
+`vllm_proxy_key` secret — export `VLLM_PROXY_KEY` from it before `compose up`). The
+upstream key stays on the inference side only. The BYOK registration step below is no
+longer needed; the steps that referenced it are superseded.
+
+**New in Interim-311: smoke check 35 (N-3, in-sandbox key probe).** The smoke sets a
+`VLLM_API_KEY` canary and an unreachable `VLLM_API_BASE` in the letta container; a probe
+tool runs through the agent tool path inside the Landlock sandbox and must report the
+canary ABSENT from `os.environ`, `/proc/*/environ`, process cmdlines and every readable
+file under `/run/secrets`, `/data/letta`, `/app`, `/tmp` — with a positive control proving
+the canary IS in the server's own environment, and no leak into any tool_return or stream.
+
+**Superseded interim text (kept for the record):** the overlay doesn't set `VLLM_API_BASE`. Register vLLM as a **BYOK provider** instead (below): `get_byok_overrides` then supplies the stored key, encrypted at rest. The overlay also forces `OPENAI_API_KEY` empty.
 
 ### N-2 — No embeddings through the vLLM provider (Read; corrects the testing-process doc)
 
@@ -64,13 +78,18 @@ That's the TODO at the end of `check_vllm_isolation.sh`. It needs the tool-run A
 | `--limit-mm-per-prompt` syntax | compose | The JSON form is version-dependent; confirm with `vllm serve --help` on the pinned image |
 | Writable paths under a read-only rootfs | compose | vLLM and torch caches are redirected to `/tmp` (tmpfs). If startup still writes elsewhere, add a tmpfs mount; don't drop `read_only` |
 | `shm_size`, `mem_limit` | compose | Sized for one L4 and a 26B MoE at 4-bit; adjust from the first run |
-| Key format | entrypoint | `openssl rand -hex 32`, two different keys |
+| Key format | entrypoint | proxy key: `vllmkey-proxy-$(openssl rand -hex 16)` (the probe pattern); upstream: `openssl rand -hex 32`; two different keys |
 
 ## Setup sketch (first run)
 
 1. `python3 fetch_models.py record --weights-dir /srv/weights --model <name>` → review the lock-file diff (trainer, repo, revision, license, files) → commit it.
 2. On every run: `python3 fetch_models.py verify --weights-dir /srv/weights`. Stop on any FAIL.
-3. Create the two secrets: `openssl rand -hex 32 > proxy_key; openssl rand -hex 32 > upstream_key; chmod 600 *`.
+3. Create the two secrets. The PROXY key must match the probe pattern so the in-sandbox
+   key probe (check 35 / check_vllm_isolation.sh) can scan for it by
+   `vllmkey-(canary|proxy)-[0-9a-f]{32}` + sha: generate it as
+   `echo "vllmkey-proxy-$(openssl rand -hex 16)" > proxy_key`.
+   The upstream key stays format-free: `openssl rand -hex 32 > upstream_key`.
+   `chmod 600 *`.
 4. Start the stack: `docker compose -f scripts/smoke/docker-compose.smoke.yml -f docker-compose.vllm.yml up -d`, with `VLLM_MODEL_DIR`, `VLLM_SERVED_NAME`, `VLLM_TOOL_PARSER`, `VLLM_WEIGHTS_DIR` and `VLLM_SECRETS_DIR` set.
-5. Register the BYOK provider on LettaLocal: `POST /v1/providers/` with `{"name": "vllm-local", "provider_type": "vllm", "base_url": "http://vllm-proxy:8080/v1", "api_key": "<proxy_key>"}` and the server password header. Keep "vllm" in the name, because LettaLocal switches tool choice to `auto` when the model handle contains "vllm" (Read, `openai_client.py` around line 156). **Inferred:** that the BYOK model handle carries the provider name; confirm on the first run.
+5. (REMOVED, Interim-290/N-1 landed: LettaLocal reads VLLM_API_BASE + VLLM_API_KEY from the environment; no BYOK registration.)
 6. Run `check_vllm_isolation.sh`, then the stage-2 functional checks.

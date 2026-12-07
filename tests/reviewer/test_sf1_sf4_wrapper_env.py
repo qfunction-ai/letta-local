@@ -156,6 +156,10 @@ def _launch(monkeypatch, server_opt_in=None):
 
     mod = importlib.import_module("letta.services.tool_sandbox.landlock_sandbox")
     monkeypatch.setattr(pwd, "getpwnam", lambda n: SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid()))
+    # this test exercises the wrapper/env pipeline on a simulated
+    # same-uid server; opt in to the same-uid gate's reduced-isolation
+    # mode so the gate (which now refuses by default) does not fire
+    monkeypatch.setenv("LETTA_SANDBOX_REDUCED_ISOLATION", "1")
     if server_opt_in is None:
         monkeypatch.delenv("LETTA_ALLOW_UNSANDBOXED", raising=False)
     else:
@@ -181,6 +185,8 @@ def _launch(monkeypatch, server_opt_in=None):
     sbx.tool_name = "sf1_probe"
     sbx_config = SimpleNamespace(fingerprint=lambda: "fp")
     asyncio.run(sbx._execute_tool_subprocess(
+        identity_mode="reduced",
+        sandbox_pw=SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid()),
         sbx_config=sbx_config, python_executable=sys.executable, wrapper_path="/app/letta/bin/letta_landlock_wrapper.py",
         wrapper_config=dict(PLAIN_TOOL), temp_file_path="/tmp/exec-x/tool.py", env=dict(TOOL_ENV),
         cwd="/tmp/exec-x", timeout=5,

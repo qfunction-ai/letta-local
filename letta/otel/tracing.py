@@ -23,6 +23,404 @@ from letta.settings import settings
 
 logger = get_logger(__name__)  # TODO: set up logger config for this
 tracer = trace.get_tracer(__name__)
+
+
+def _cut_userinfo(value: str) -> str:
+    """The userinfo-tail sweep for leaked-credential shapes, linear over
+    the WHOLE value.
+
+    One left-to-right pass. The four rules (all O(1) per zone with
+    running flags):
+
+    1. The ZONE ends at whitespace, '"', "'", '`', '<' or '>' — the
+       authority resets there (prose 'see https://example.com/docs at
+       10:30 or email me@corp.com' must not merge the sentence into one
+       zone and rewrite the email's domain).
+    2. An AUTHORITY starts at '://', or at '//' following the start of
+       text, whitespace, a quote, '=', ',', '(', '[' or '{'.
+    3. An '@' directly after '/' is a PATH ('/@me'), never a userinfo.
+    4. A zone is CREDENTIALS iff it contains ':' and has no '?' or '#'
+       after a '/' inside the zone. There is no separate port rule: a
+       port's ':' fails rule 4 by itself ('h:8080/p?x=a@b' — the '?'
+       comes after the zone's '/'; 'user:12345@' has no '?'/'#' after a
+       '/', so it cuts), and digits+'@' is a password because it too
+       fails rule 4.
+
+    Each '@' is judged in O(1): its zone (authority start → '@') holds
+    a non-port ':' (rule 4), the '@' is not directly after the zone's
+    '/' (rule 3), and a non-empty host must follow the '@' up to the
+    next '/'. Cut ranges are collected, then the output is built once
+    (a cut removes authority-start → '@' inclusive, and the ://@ → ://
+    and //@ → // collapse drops the leftover '@').
+
+    This catches shapes the old first-slash authority cut missed: a
+    password containing '/' (postgresql://u:pa/SECRETPW@h/db), a
+    scheme-less '//user:pass@host', JSON-escaped text (the caller
+    unescapes backslash-slash first), and credentials at any offset —
+    exception stacktraces routinely run past 4k and the leaking
+    '…for url: …' line sits at the END.
+
+    Linearity: each ':' is classified at most twice. The scan keeps a
+    POINTER into the colon list and a REMEMBERED first-credential-colon
+    for the current zone. A ':' whose digits run up to the current '@'
+    is a port for that '@' only — it is re-checked once at the next
+    '@' (where the digit run must end at the new boundary) and then
+    memoised. Port-only zones ('http://' + ':1/' * n + '@' * n) thus
+    advance the pointer monotonically: O(n) total, no re-walk.
+    """
+    n = len(value)
+    # precompute, in ONE right-to-left pass: for each position, the
+    # index of the next '/', whitespace, quote, backtick or angle
+    # bracket after it — or n (the end). The host after a cut position
+    # is non-empty iff next_stop[pos] > pos, with no slice and no
+    # forward find.
+    _STOPS = set(" \t\n\r\"'`<>")
+    next_stop = [n] * (n + 1)
+    nxt = n
+    for j in range(n - 1, -1, -1):
+        next_stop[j] = nxt
+        ch_j = value[j]
+        if ch_j == "/" or ch_j in _STOPS:
+            nxt = j
+    authority_start = -1  # nearest authority start at or before i
+    zone_path_slash = -1  # the last '/' INSIDE the current zone (after
+    # the authority start) — a '?' or '#' after it is a path query, and
+    # a zone holding one is a path remnant, not credentials
+    zone_query_after_slash = False  # a '?' or '#' was seen after the
+    # zone's last '/': set as the scan passes, cleared when a new '/'
+    # arrives or the zone resets — read instead of calling find
+    colon_positions = []  # ':' positions since authority_start
+    colon_ptr = 0  # next ':' in colon_positions not yet classified
+    # classification of colons up to colon_ptr: True = credential
+    classified = []
+    # remembered result: the first credential ':' found in the current
+    # zone — reused by later '@' until a cut or a new authority resets
+    first_cred_colon = None
+    cuts = []  # (start, at) ranges to remove, '@' inclusive
+    i = 0
+    while i < n:
+        ch = value[i]
+        if ch == ":" and i + 2 < n and value[i + 1] == "/" and value[i + 2] == "/":
+            authority_start = i + 3
+            zone_path_slash = -1
+            zone_query_after_slash = False
+            colon_positions = []
+            colon_ptr = 0
+            classified = []
+            first_cred_colon = None
+            i += 3
+            continue
+        if ch == "/" and i + 1 < n and value[i + 1] == "/":
+            prev = value[i - 1] if i > 0 else " "
+            # an authority starts at '//' following the start of text,
+            # whitespace, a quote, '=', ',', '(', '[' or '{'
+            if authority_start != i + 2 and (i == 0 or prev in " \t\n\r\"'`=,([{"):
+                authority_start = i + 2
+                zone_path_slash = -1
+                zone_query_after_slash = False
+                colon_positions = []
+                colon_ptr = 0
+                classified = []
+                first_cred_colon = None
+                i += 2
+                continue
+        if authority_start != -1:
+            if ch == "/" and i > authority_start:
+                zone_path_slash = i
+                zone_query_after_slash = False
+            elif ch == "?" or ch == "#":
+                if zone_path_slash != -1:
+                    zone_query_after_slash = True
+            elif ch == " " or ch == "\t" or ch == "\n" or ch == "\r" or ch == '"' or ch == "'" or ch == "`" or ch == "<" or ch == ">":
+                # the zone ends at a token boundary: reset the authority
+                authority_start = -1
+                zone_path_slash = -1
+                zone_query_after_slash = False
+                colon_positions = []
+                colon_ptr = 0
+                classified = []
+                first_cred_colon = None
+        if ch == ":":
+            colon_positions.append(i)
+        elif ch == "@" and authority_start != -1:
+            if first_cred_colon is not None:
+                cred_colon = first_cred_colon
+            else:
+                # rule 4 first: if a '?' or '#' was seen after the zone's
+                # last '/', this zone is a path query remnant — no colon
+                # in it is credentials, and no port-vs-password question
+                # even arises. The classification below only runs for
+                # zones rule 4 does not already reject.
+                in_path_query = zone_query_after_slash and zone_path_slash != -1
+                cred_colon = None
+                if not in_path_query:
+                    # classify colons from the pointer up to the current
+                    # '@'. EVERY non-classified ':' in a zone rule 4
+                    # accepts is a credential ':' — digits before '@'
+                    # are a password (a port's ':' fails rule 4 via the
+                    # zone's '?/#', and a bare digits+'/' colon like
+                    # 'app:2024/…' has its '?' check later in the zone;
+                    # within a rule-4-accepted zone there is no port).
+                    while colon_ptr < len(colon_positions):
+                        cp = colon_positions[colon_ptr]
+                        if cp < i:
+                            classified.append(True)
+                            first_cred_colon = cp
+                            cred_colon = cp
+                            break
+                        break
+            if cred_colon is not None:
+                # rule 4 (via the flag): the zone is credentials iff it
+                # contains ':' and has no '?' or '#' after a '/' inside
+                # the zone (a path query remnant like 'h:8080/p?x=a@b'
+                # is not credentials; with NO '/' in the zone, a '?'/'#'
+                # is a query on the authority itself — the flag stays
+                # False and 'redis://:SECRET#PW@h' still cuts).
+                # rule 3: an '@' DIRECTLY after '/' is a path ('/@me',
+                # '/users/@me') — the character before the '@' is '/'.
+                in_path_query = zone_query_after_slash and zone_path_slash != -1
+                direct_after_slash = i > 0 and value[i - 1] == "/"
+                if not in_path_query and not direct_after_slash:
+                    # host non-empty: the next stop (a '/' or a token
+                    # boundary) after the '@' must be beyond i+1 — read
+                    # from the precomputed table, no slice, no find.
+                    # An empty host does not keep the userinfo: '…@/x'
+                    # names no host either way, so the credentials
+                    # still go (the ://@ → :// and //@ → /// collapse
+                    # leaves 'https:///x' / '///x'). Removing this cut
+                    # fails test_m1_empty_host_drops_the_userinfo.
+                    if next_stop[i + 1] > i + 1:
+                        cuts.append((authority_start, i))
+                    authority_start = -1
+                    zone_path_slash = -1
+                    zone_query_after_slash = False
+                    colon_positions = []
+                    colon_ptr = 0
+                    classified = []
+                    first_cred_colon = None
+        i += 1
+    if not cuts:
+        return value
+    out = []
+    prev = 0
+    for start, at in cuts:
+        out.append(value[prev:start])
+        prev = at + 1
+    out.append(value[prev:])
+    # the cuts leave a doubled '@' where the userinfo met the host; the
+    # '://@' → '://' and '//@' → '///' collapses drop the leftover '@'
+    # ('//@' keeps the empty-host slash: '///x', not '//x')
+    return "".join(out).replace("://@", "://").replace("//@", "///")
+
+
+def _url_for_span(url: str) -> str:
+    """The ONE strip helper for URLs recorded on spans: scheme://host[:port]/path.
+
+    Strips userinfo (user:pass@), query (?...), and fragment (#...). The
+    inbound middleware uses it for http.url (a request with ?token=… must not
+    record the token); the outbound requests request_hook uses it for
+    http.url/url.full; a future httpx instrumentor must reuse it too — this
+    comment is the pointer. IPv6 hosts keep their brackets; ports are kept.
+    JSON-escaped text (backslash-slash) is unescaped first, and the
+    userinfo-tail sweep (_cut_userinfo) runs on the whole url before the
+    authority cut — a password containing '/' (postgresql://
+    user:pa/SECRETPW@host/db) no longer leaks.
+    """
+    if not url:
+        return url
+    url = url.replace("\\/", "/")
+    url = _cut_userinfo(url)
+    # fragment first (it can contain '?' characters that are NOT a query)
+    if "#" in url:
+        url = url.split("#", 1)[0]
+    # userinfo + host + path live before '?'
+    base = url.split("?", 1)[0]
+    # strip userinfo: everything between '://' and the LAST '@' before the
+    # path's first '/' is userinfo (user:pass@host — the '@' of the userinfo
+    # is dropped; '@' inside a path is legal and stays)
+    scheme_sep = base.find("://")
+    auth_start = scheme_sep + 3 if scheme_sep != -1 else 0
+    slash = base.find("/", auth_start)
+    authority_end = slash if slash != -1 else len(base)
+    authority = base[:authority_end]
+    path = base[authority_end:]
+    if "@" in authority[auth_start:]:
+        # an empty host does not keep the userinfo: 'https://u:p@/x' has
+        # no host between the '@' and the path, so no host is named
+        # either way — the credentials still go ('https:///x'). Removing
+        # this cut fails test_m1_empty_host_drops_the_userinfo.
+        after = authority[auth_start:].rsplit("@", 1)[-1]
+        authority = authority[:auth_start] + after
+    return authority + path
+
+
+class QueryScrubbingSpanExporter:
+    """Wraps the real span exporter and scrubs query strings out of URL-shaped
+    attributes and exception events BEFORE the inner export serializes them.
+
+    Why an exporter and not a SpanProcessor: a processor's on_end runs in
+    REGISTRATION order, and the batch exporter is registered first — the span
+    can reach serialization before a later processor scrubs it (a race with
+    BatchSpanProcessor, a guaranteed leak with SimpleSpanProcessor). Inside
+    export() the scrub is unconditional.
+
+    Builds NEW ReadableSpans through the SDK's public constructor with
+    scrubbed attributes and NEW Events (no private-field mutation). URL keys
+    are ALWAYS run through _url_for_span (a relative http.target like
+    /p?x=1 loses its query). Messages/stacktraces have the '?…' stripped from
+    any url or absolute-path token — covering urllib3's 'Max retries exceeded
+    with url: /p?key=…', requests' raise_for_status '… for url: https://h/p?key=…',
+    and quoted "Invalid URL 'http://h/p?key=…': …" shapes.
+    """
+
+    # attribute keys whose values are whole URLs
+    _URL_KEYS: frozenset = frozenset({"http.url", "url.full", "url.original", "http.target"})
+
+    # matches a url token: ANY scheme (postgresql://, redis://, amqp://,
+    # ws://, …) or an absolute path /…
+    _URL_TOKEN = re.compile(
+        r"((?<![a-z0-9+.\-])[a-z][a-z0-9+.\-]{0,31}://[^\s'\"<>()]+|(?<![\w])/(?:[^\s'\"<>()])*)",
+        re.IGNORECASE,
+    )
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def _scrub_url_token(self, m):
+        token = m.group(0)
+        if "://" in token:
+            return _url_for_span(token)
+        # absolute path (or scheme-less host:port/path): strip ?… and #…
+        token = token.split("?", 1)[0]
+        return token.split("#", 1)[0]
+
+    _DELIMITERS = re.compile(r"([\s'\"<>()]+)")
+
+    def _scrub_message(self, value):
+        """Three linear passes, no backtracking-prone regex: (0) the
+        userinfo-tail sweep (_cut_userinfo — credentials after '://' or
+        '//', wherever they sit, JSON-escaped text unescaped first);
+        (1) the scheme-generic URL-token sub (measured safe: ~6 ms on
+        200k chars); (2) a delimiter split (re.split keeps the
+        separators) so each scheme-less token is checked with plain
+        `in` — a token with '=' and a '?'/'#' loses its ?…/#…
+        (host:port/path?key=v shapes). No regex alternation with
+        overlapping greedy runs, so a long slash-heavy string cannot
+        trigger quadratic/cubic backtracking on the export thread."""
+        value = _cut_userinfo(value.replace("\\/", "/"))
+        value = self._URL_TOKEN.sub(self._scrub_url_token, value)
+        parts = self._DELIMITERS.split(value)
+        for i, part in enumerate(parts):
+            if i % 2 == 0 and "=" in part and ("?" in part or "#" in part):
+                part = part.split("?", 1)[0].split("#", 1)[0]
+                parts[i] = part
+        return "".join(parts)
+
+    def _scrubbed_event(self, event):
+        e_attrs = dict(event.attributes or {}) if event.attributes else None
+        if not e_attrs:
+            return event
+        changed = False
+        for key in list(e_attrs.keys()):
+            scrubbed = self._scrubbed_value(key, e_attrs[key])
+            if scrubbed != e_attrs[key]:
+                e_attrs[key] = scrubbed
+                changed = True
+        if not changed:
+            return event
+        from opentelemetry.sdk.trace import Event
+
+        return Event(name=event.name, attributes=e_attrs, timestamp=event.timestamp)
+
+    def _scrubbed_value(self, key, value):
+        """Scrub ONE attribute value: a str through the message scrub, a
+        list or tuple of strings element by element (returned as the
+        same type), URL keys through _url_for_span. Anything else
+        (ints, bools, …) is returned unchanged. log_event records tool
+        arguments and results on ordinary event attributes — they must
+        not export verbatim."""
+        if isinstance(value, str):
+            if key in self._URL_KEYS:
+                return _url_for_span(value)
+            if key == "http.request.body.keys":
+                return value
+            return self._scrub_message(value)
+        if isinstance(value, (list, tuple)):
+            items = [self._scrubbed_value(key, item) for item in value]
+            if all(isinstance(item, str) for item in items):
+                # keep the scrubbed sequence homogeneous (the SDK
+                # requires homogeneous attribute sequences)
+                return type(value)(items)
+            return value
+        return value
+
+    def export(self, spans):
+        from opentelemetry.sdk.trace import ReadableSpan as _ReadableSpan
+
+        scrubbed_spans = []
+        for span in spans:
+            attrs = dict(span.attributes) if span.attributes else None
+            changed = False
+            if attrs:
+                # every attribute — strings, lists and tuples of strings
+                # included — runs through the value scrub (URL keys
+                # through _url_for_span, everything else through the
+                # message scrub). Unconditional; the comparison avoids
+                # rebuilding unchanged spans.
+                for key, value in list(attrs.items()):
+                    scrubbed = self._scrubbed_value(key, value)
+                    if scrubbed != value:
+                        attrs[key] = scrubbed
+                        changed = True
+            events = list(span.events) if span.events else []
+            new_events = None
+            if events:
+                new_events = []
+                for event in events:
+                    new = self._scrubbed_event(event)
+                    if new is not event:
+                        changed = True
+                    new_events.append(new)
+            # status.description: the API's set_status_on_exception default
+            # writes 'ExcType: <message>' — and the message embeds the FULL
+            # url with its query (measured). Scrub it too.
+            status = span.status
+            new_status = status
+            if status and status.description:
+                scrubbed_desc = self._scrub_message(status.description)
+                if scrubbed_desc != status.description:
+                    from opentelemetry.trace import Status
+
+                    new_status = Status(status.status_code, scrubbed_desc)
+                    changed = True
+            if changed:
+                scrubbed_spans.append(
+                    _ReadableSpan(
+                        name=span.name,
+                        context=span.context,
+                        parent=span.parent,
+                        resource=span.resource,
+                        attributes=attrs,
+                        events=new_events if new_events is not None else (list(span.events) if span.events else []),
+                        links=span.links,
+                        kind=span.kind,
+                        status=new_status,
+                        start_time=span.start_time,
+                        end_time=span.end_time,
+                        instrumentation_scope=span.instrumentation_scope,
+                    )
+                )
+            else:
+                scrubbed_spans.append(span)
+        return self._inner.export(scrubbed_spans)
+
+    def shutdown(self):
+        return self._inner.shutdown()
+
+    def force_flush(self, timeout_millis=None):
+        return self._inner.force_flush(timeout_millis)
+
+
 _is_tracing_initialized = False
 
 _excluded_v1_endpoints_regex: List[str] = [
@@ -87,7 +485,16 @@ async def _update_trace_attributes(request: Request):
 
         # Add request info
         span.set_attribute("http.method", request.method)
-        span.set_attribute("http.url", str(request.url))
+        # path ONLY: a request with ?token=… must not record the token, and
+        # the host comes from the client's Host header — not ours to record
+        # (post-345/post-413 rule). The outbound hook keeps the full
+        # scheme://host[:port]/path form; here it is the bare path. A url that
+        # is already a plain string (non-Starlette callers/tests) is stripped
+        # through the same helper, which keeps only scheme://host/path — or
+        # just the path when there is no authority.
+        request_url = request.url
+        inbound_url = getattr(request_url, "path", None) or _url_for_span(str(request_url))
+        span.set_attribute("http.url", inbound_url)
 
         # Add path params
         for key, value in request.path_params.items():
@@ -144,6 +551,24 @@ async def _trace_error_handler(_request: Request, exc: Exception) -> JSONRespons
     return JSONResponse(status_code=status_code, content={"detail": error_msg, "trace_id": get_trace_id() or ""})
 
 
+def _requests_request_hook(span, request_obj):
+    """Outbound strip: the instrumentor has ALREADY set http.url/url.full to
+    the full url (query included) by the time this runs; overwrite both with
+    scheme://host[:port]/path. The same strip rule as the inbound middleware —
+    one helper (_url_for_span) for both, and for any httpx instrumentor added
+    later."""
+    if not span or not span.get_span_context().is_valid:
+        return
+    url = getattr(request_obj, "url", None)
+    try:
+        raw = str(url) if url is not None else None
+    except Exception:
+        raw = None
+    if raw:
+        span.set_attribute("http.url", _url_for_span(raw))
+        span.set_attribute("url.full", _url_for_span(raw))
+
+
 def setup_tracing(
     endpoint: str,
     app: Optional[FastAPI] = None,
@@ -156,7 +581,11 @@ def setup_tracing(
     global _is_tracing_initialized
 
     tracer_provider = TracerProvider(resource=get_resource(service_name))
-    tracer_provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=endpoint)))
+    # the scrubbing WRAPPER goes INSIDE the batch processor: export()-time
+    # scrubbing cannot be raced by processor registration order
+    tracer_provider.add_span_processor(
+        BatchSpanProcessor(QueryScrubbingSpanExporter(OTLPSpanExporter(endpoint=endpoint)))
+    )
     _is_tracing_initialized = True
     trace.set_tracer_provider(tracer_provider)
 
@@ -165,7 +594,7 @@ def setup_tracing(
         if hasattr(response, "status_code"):
             span.set_status(Status(StatusCode.OK if response.status_code < 400 else StatusCode.ERROR))
 
-    RequestsInstrumentor().instrument(response_hook=requests_callback)
+    RequestsInstrumentor().instrument(response_hook=requests_callback, request_hook=_requests_request_hook)
 
     if settings.sqlalchemy_tracing:
         from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor

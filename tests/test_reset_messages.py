@@ -62,14 +62,15 @@ def test_step_child_fks_cascade():
     are still live (the v0.16.23 bug: tool_calls, security_events).
     Complete expected inventory of steps.id FKs:
       messages  -> SET NULL, step_metrics -> CASCADE,
-      tool_calls -> CASCADE, security_events -> CASCADE.
+      tool_calls -> CASCADE. security_events has no FK to steps or agents since
+    v0.16.43 (DS-2): it can't block a delete, and the audit trail survives it.
     """
     expectations = {
         "letta/orm/message.py": ("ForeignKey(\"steps.id\", ondelete=\"SET NULL\")", "message"),
         "letta/orm/step_metrics.py": ("ForeignKey(\"steps.id\", ondelete=\"CASCADE\")", "step_metrics"),
         "letta/orm/tool_call.py": ("ForeignKey(\"steps.id\", ondelete=\"CASCADE\")", "tool_calls"),
-        "letta/orm/security_event.py": ("ForeignKey(\"steps.id\", ondelete=\"CASCADE\")", "security_events"),
     }
+    assert "steps.id" not in Path("letta/orm/security_event.py").read_text()  # DS-2: no FK, nothing to block
     for path, (expected, table) in expectations.items():
         source = Path(path).read_text()
         assert expected in source, (

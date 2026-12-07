@@ -16,6 +16,7 @@ logger = get_logger(__name__)
 
 
 class BedrockClient(AnthropicClient):
+    _posture_provider = "bedrock"
     @staticmethod
     def get_inference_profile_id_from_handle(handle: str) -> str:
         """

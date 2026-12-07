@@ -17,6 +17,18 @@ _BLOCKED_SUFFIXES = (
     ".cluster.local",
 )
 
+# IPv6 ranges that Python's is_global lets through on some versions but
+# that must never be an egress destination: fec0::/10 is deprecated
+# site-local (RFC 3879; is_global True on 3.11-3.13) and 3fff::/20 is
+# RFC 9637 documentation space (is_global True on 3.12).
+_REFUSED_V6_NETWORKS = tuple(
+    ipaddress.ip_network(net)
+    for net in (
+        "fec0::/10",
+        "3fff::/20",
+    )
+)
+
 
 def _normalize_hostname(hostname: str) -> str:
     return hostname.rstrip(".").lower()
@@ -51,7 +63,7 @@ def validate_mcp_server_url(url: str, *, resolve_hostname: bool = True) -> str:
         parsed_ip = None
 
     if parsed_ip is not None:
-        if not parsed_ip.is_global:
+        if not is_public_for_egress(str(parsed_ip)):
             raise ValueError(f"Non-public IP not allowed: {parsed.hostname}")
         return url
 
@@ -67,16 +79,83 @@ def validate_mcp_server_url(url: str, *, resolve_hostname: bool = True) -> str:
     except socket.gaierror as exc:
         raise ValueError(f"Cannot resolve hostname: {parsed.hostname}") from exc
 
-    seen_ips = set()
+    seen_ips = []
     for _, _, _, _, sockaddr in infos:
         ip_text = sockaddr[0]
         if ip_text in seen_ips:
             continue
-        seen_ips.add(ip_text)
-        if not ipaddress.ip_address(ip_text).is_global:
-            raise ValueError(f"Hostname resolves to non-public IP: {ip_text}")
-
-    if not seen_ips:
-        raise ValueError(f"Cannot resolve hostname: {parsed.hostname}")
+        seen_ips.append(ip_text)
+    check_resolved_addresses(hostname, seen_ips)
 
     return url
+
+
+def _is_ipv4_compatible(ip) -> bool:
+    """IPv4-compatible form (RFC 4291 s2.5.5.1, deprecated): ::/96 with
+    a nonzero embedded IPv4 — bits 32-127 all zero except the embedded
+    address in the low 32. Excludes :: (unspecified) and ::1
+    (loopback), which are already refused via is_reserved/is_loopback
+    semantics elsewhere; int(ip) > 1 keeps them out of this rule."""
+    return ip.version == 6 and int(ip) >> 32 == 0 and int(ip) > 1
+
+
+def is_public_for_egress(ip_text: str) -> bool:
+    """The ONE egress judgment for tool-facing network calls: True iff
+    the address may be contacted. Multicast and reserved are refused
+    here so every site refuses them. Python's ipaddress .is_global
+    misses the IPv6 forms that embed an IPv4 address:
+
+    - IPv4-mapped ::ffff:0:0/96 (e.g. ::ffff:7f00:1): ipaddress already
+      refuses via ipv4_mapped, kept here for explicitness;
+    - NAT64 (RFC 6052) 64:ff9b::/96 (e.g. 64:ff9b::7f00:1 embedding
+      127.0.0.1): .is_global says True — decode and judge the embedded
+      IPv4;
+    - IPv4-compatible ::/96 (RFC 4291 s2.5.5.1, deprecated; e.g.
+      ::7f00:1 embedding 127.0.0.1 or ::a9fe:a9fe embedding the link-
+      local metadata address): .is_global says True and there is no
+      legitimate public use — refuse the whole ::/96 range outright."""
+    ip = ipaddress.ip_address(ip_text)
+    if ip.version == 4:
+        return ip.is_global and not (ip.is_multicast or ip.is_reserved)
+    # the EMBEDDED forms first: their v6-level flags describe the wrapper
+    # prefix, not the destination (Python marks the whole NAT64 /96
+    # reserved), so decode before any flag refusal and judge the
+    # embedded IPv4
+    if ip.ipv4_mapped is not None:
+        mapped = ip.ipv4_mapped
+        return mapped.is_global and not (mapped.is_multicast or mapped.is_reserved)
+    if int(ip) >> 32 == int(ipaddress.IPv6Address("64:ff9b::")) >> 32:
+        embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        return embedded.is_global and not (embedded.is_multicast or embedded.is_reserved)
+    # IPv4-compatible ::/96 (RFC 4291 s2.5.5.1, deprecated): no
+    # legitimate public use — refuse outright, BEFORE any flag refusal
+    # (Python marks ::/8 reserved, but if that refusal were ever relaxed
+    # the compat rule must still hold)
+    if _is_ipv4_compatible(ip):
+        return False
+    # plain IPv6: the explicit range refusals first (is_global allows
+    # these on some Python versions), then multicast/reserved, then the
+    # global check
+    if any(ip in net for net in _REFUSED_V6_NETWORKS):
+        return False
+    if ip.is_multicast or ip.is_reserved:
+        return False
+    return ip.is_global
+
+
+def check_resolved_addresses(hostname: str, ips: list) -> None:
+    """Every resolved address must be public (RFC 8707-safe pinning, M-2).
+
+    Same rules as validate_mcp_server_url's resolve step, factored out so the
+    MCP pinned transport can validate every address of its ONE lookup without
+    a second resolve (a second lookup reopens the rebinding window).
+    """
+    if not ips:
+        raise ValueError(f"Cannot resolve hostname: {hostname}")
+    seen_ips = set()
+    for ip_text in ips:
+        if ip_text in seen_ips:
+            continue
+        seen_ips.add(ip_text)
+        if not is_public_for_egress(ip_text):
+            raise ValueError(f"Hostname resolves to non-public IP: {ip_text}")

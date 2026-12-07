@@ -161,7 +161,8 @@ def test_migration_follows_p0_3_and_is_the_only_head():
     assert MIGRATION.exists()
     assert _rev(MIGRATION) == ("c41f9e2a7b3d", "1877043c8c52")
     children = [p.name for p in (ROOT / "alembic/versions").glob("*.py") if _rev(p)[1] == "c41f9e2a7b3d"]
-    assert children == [], children
+    # v0.16.43 DS-1 follows it (test_ds1_legacy_plaintext.py keeps that one the only head)
+    assert children == ["e7d1a3b5c9f2_clear_legacy_plaintext_secrets.py"], children
 
 
 def test_migration_is_one_postgres_statement_with_an_audit_trail():

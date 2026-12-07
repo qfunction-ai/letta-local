@@ -15,6 +15,61 @@ from letta.settings import tool_settings
 logger = get_logger(__name__)
 
 
+async def _load_policy_for_state(agent_state: "AgentState", actor=None):
+    """Load the agent's tool-call policy into a fresh checker.
+
+    Uses the same loader as the agent loop (fail-closed), scoped to the
+    requesting actor's organization. Returns the checker. Kept as a
+    thin wrapper so tests can patch one name; the shim is shared with
+    the other direct-call paths (letta/security/direct_tool_policy.py).
+    """
+    from letta.security.direct_tool_policy import load_policy_for_state
+
+    return await load_policy_for_state(agent_state, actor)
+
+
+async def _audit_sandbox_policy_event(agent_state, actor, tool_name: str, detail: str) -> None:
+    """Record a policy audit event for a sandbox-path refusal or
+    downgrade (the loop's policy audit channel, applied to the sandbox
+    tools)."""
+    try:
+        from letta.security.audit import AuditLogger
+        from letta.security.audit_helpers import log_policy_audit_matched
+
+        await log_policy_audit_matched(AuditLogger(), agent_state.id, actor, tool_name, detail, None, None)
+    except Exception:
+        logger.warning("Failed to record the sandbox policy audit event", exc_info=True)
+
+
+def _resolve_pinned(target_url: str) -> str:
+    """Resolve target_url and pin the connection to ONE public address
+    (the smallest), judged by the shared egress helper: a rebinding
+    answer encoding an internal address (NAT64/compat/mapped forms
+    included) cannot be pinned."""
+    import ipaddress
+    import socket
+    from urllib.parse import urlparse
+
+    from letta.helpers.url_validation import is_public_for_egress
+
+    p = urlparse(target_url)
+    host = p.hostname
+    port = p.port or (443 if p.scheme == "https" else 80)
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    ips = {ai[4][0] for ai in infos}
+    # sort with a version key first: IPv4 and IPv6 objects don't compare
+    # (a bare sorted raises TypeError on the mixed answers most large
+    # sites return); the first public IPv4 wins, matching the other
+    # pinning sites
+    public = sorted(
+        (ipaddress.ip_address(ip) for ip in ips if is_public_for_egress(ip)),
+        key=lambda a: (a.version, int(a)),
+    )
+    if not public:
+        raise ValueError(f"URL resolves to no public IP: {host}")
+    return str(public[0])
+
+
 def _make_pinned_adapter(pinned_ip, orig_host, scheme, http_adapter_cls):
     """I66-3/I67-2: module-level factory for the per-request pinning adapter.
 
@@ -92,6 +147,12 @@ class LettaBuiltinToolExecutor(ToolExecutor):
         function_args_copy = function_args.copy()  # Make a copy to avoid modifying the original
         function_response = await function_map[function_name](agent_state=agent_state, **function_args_copy)
 
+        # Built-ins that already produce a result object (e.g. the
+        # sandbox tools) carry their own status — pass it through
+        # unchanged rather than wrapping it as a successful payload.
+        if isinstance(function_response, ToolExecutionResult):
+            return function_response
+
         return ToolExecutionResult(
             status="success",
             func_return=function_response,
@@ -101,7 +162,29 @@ class LettaBuiltinToolExecutor(ToolExecutor):
     async def run_code_with_tools(self, agent_state: "AgentState", code: str) -> ToolExecutionResult:
         from e2b_code_interpreter import AsyncSandbox
 
+        from letta.security.policy_gate import RESTRICTIVE_MESSAGE, policy_is_restrictive
         from letta.utils import get_friendly_error_msg
+
+        # Sandbox code can invoke the agent's other tools (custom tool
+        # source is pasted in; the rest go through the per-agent run
+        # endpoint) without a per-call policy evaluation. When the
+        # agent's policy restricts tool calls — or cannot be loaded —
+        # the sandbox is not created at all.
+        try:
+            checker = await _load_policy_for_state(agent_state, getattr(self, "actor", None))
+        except Exception:
+            from letta.security.policy import PolicyChecker
+
+            checker = PolicyChecker()
+            checker.deny_all = True
+
+        if policy_is_restrictive(checker, getattr(agent_state, "tool_rules", None)):
+            await _audit_sandbox_policy_event(agent_state, getattr(self, "actor", None), "run_code_with_tools", RESTRICTIVE_MESSAGE)
+            return ToolExecutionResult(
+                status="error",
+                func_return=RESTRICTIVE_MESSAGE,
+                agent_state=agent_state,
+            )
 
         if tool_settings.e2b_api_key is None:
             raise ValueError("E2B_API_KEY is not set")
@@ -197,6 +280,25 @@ class LettaBuiltinToolExecutor(ToolExecutor):
     async def run_code(self, agent_state: "AgentState", code: str, language: Literal["python", "js", "ts", "r", "java"]) -> str:
         from e2b_code_interpreter import AsyncSandbox
 
+        from letta.security.direct_tool_policy import SANDBOX_NO_INJECTION_MESSAGE
+        from letta.security.policy_gate import policy_is_restrictive
+
+        # Pasted tool source lets sandbox code reach the agent's other
+        # tools without a per-call policy evaluation. When the agent's
+        # policy restricts tool calls — or cannot be loaded — the code
+        # still runs, but with no tool source injected.
+        inject_tools = True
+        try:
+            checker = await _load_policy_for_state(agent_state, getattr(self, "actor", None))
+        except Exception:
+            from letta.security.policy import PolicyChecker
+
+            checker = PolicyChecker()
+            checker.deny_all = True
+        if policy_is_restrictive(checker, getattr(agent_state, "tool_rules", None)):
+            inject_tools = False
+            await _audit_sandbox_policy_event(agent_state, getattr(self, "actor", None), "run_code", SANDBOX_NO_INJECTION_MESSAGE)
+
         if tool_settings.e2b_api_key is None:
             raise ValueError("E2B_API_KEY is not set")
 
@@ -209,7 +311,9 @@ class LettaBuiltinToolExecutor(ToolExecutor):
         # Inject source code from agent's tools to enable programmatic tool calling
         # This allows Claude to compose tools in a single code execution, e.g.:
         #   run_code_with_tools("result = add(multiply(4, 5), 6)")
-        if language == "python" and agent_state and agent_state.tools:
+        # Skipped when the agent's tool policy restricts tool calls: no
+        # tool source enters the sandbox on that path.
+        if inject_tools and language == "python" and agent_state and agent_state.tools:
             tool_source_code = ""
             for tool in agent_state.tools:
                 if tool.source_code:
@@ -410,20 +514,6 @@ class LettaBuiltinToolExecutor(ToolExecutor):
         from letta.helpers.url_validation import validate_mcp_server_url
 
         validate_mcp_server_url(url)
-
-        import ipaddress
-        import socket
-
-        def _resolve_pinned(target_url):
-            p = urlparse(target_url)
-            host = p.hostname
-            port = p.port or (443 if p.scheme == "https" else 80)
-            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-            ips = {ai[4][0] for ai in infos}
-            public = sorted(ipaddress.ip_address(ip) for ip in ips if ipaddress.ip_address(ip).is_global)
-            if not public:
-                raise ValueError(f"URL resolves to no public IP: {host}")
-            return str(public[0])
 
         _MAX_BODY = 5 * 1024 * 1024
         _MAX_HOPS = 5

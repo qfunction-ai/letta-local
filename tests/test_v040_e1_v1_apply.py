@@ -54,17 +54,21 @@ def sqlite_reg(monkeypatch, tmp_path):
 
     async def init():
         async with engine.begin() as conn:
-            # column sets mirroring SECRET_TABLES
+            # column sets mirroring SECRET_TABLES, plus the legacy plaintext columns (v0.16.43 DS-1, LEGACY_COLUMNS)
             schema = {
-                "agent_environment_variables": ["value_enc"],
-                "sandbox_environment_variables": ["value_enc"],
-                "providers": ["api_key_enc", "access_key_enc"],
-                "mcp_server": ["token_enc", "custom_headers_enc"],
+                "agent_environment_variables": ["value_enc", "value"],
+                "sandbox_environment_variables": ["value_enc", "value"],
+                "providers": ["api_key_enc", "access_key_enc", "api_key", "access_key"],
+                "mcp_server": ["token_enc", "custom_headers_enc", "token", "custom_headers"],
                 "mcp_oauth": [
                     "authorization_code_enc",
                     "access_token_enc",
                     "refresh_token_enc",
                     "client_secret_enc",
+                    "authorization_code",
+                    "access_token",
+                    "refresh_token",
+                    "client_secret",
                 ],
             }
             for table, cols in schema.items():
