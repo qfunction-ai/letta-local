@@ -188,8 +188,19 @@ def get_sensitive_env_values() -> set[str]:
                     values.add(unquote(pw))
             except Exception:
                 pass
-        if getattr(settings, "encryption_key", None):
-            values.add(str(settings.encryption_key))
+        try:
+            resolved_key = settings.resolved_encryption_key()[0]
+            if resolved_key:
+                values.add(str(resolved_key))
+        except Exception as e:
+            # Key resolution failed — differing sources, or a bad or unreadable
+            # key file. The scrub must not shrink because of it: fall back to
+            # the raw settings field (the env-configured key), log one WARNING
+            # naming only the failure class, and keep adding later entries.
+            logger.warning(f"Encryption key resolution failed ({type(e).__name__}); the sensitive-env scrub falls back to the settings field")
+            fallback_key = getattr(settings, "encryption_key", None)
+            if fallback_key:
+                values.add(str(fallback_key))
         # Interim-311 (N-3): the vLLM proxy key is a live server-held credential.
         # This scrub removes sandbox env vars whose VALUE carries it from the
         # tool's environment. (Keeping /proc and process memory out of reach is

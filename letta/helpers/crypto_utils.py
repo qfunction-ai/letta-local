@@ -128,7 +128,7 @@ class CryptoUtils:
             ValueError: If no encryption key is configured
         """
         if master_key is None:
-            master_key = settings.encryption_key
+            master_key = settings.resolved_encryption_key()[0]
 
         if not master_key:
             raise ValueError(
@@ -177,7 +177,7 @@ class CryptoUtils:
             ValueError: If no encryption key is configured
         """
         if master_key is None:
-            master_key = settings.encryption_key
+            master_key = settings.resolved_encryption_key()[0]
 
         if not master_key:
             raise ValueError(
@@ -226,7 +226,7 @@ class CryptoUtils:
             ValueError: If no encryption key is configured or decryption fails
         """
         if master_key is None:
-            master_key = settings.encryption_key
+            master_key = settings.resolved_encryption_key()[0]
 
         if not master_key:
             raise ValueError(
@@ -282,7 +282,7 @@ class CryptoUtils:
             ValueError: If no encryption key is configured or decryption fails
         """
         if master_key is None:
-            master_key = settings.encryption_key
+            master_key = settings.resolved_encryption_key()[0]
 
         if not master_key:
             raise ValueError(
