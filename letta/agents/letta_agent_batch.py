@@ -497,18 +497,37 @@ class LettaAgentBatch(BaseAgent):
                 result.append((param.agent_id, ToolExecutionResult(func_return=reason, status="error")))
                 continue
 
-            # Sanity check
-            # TODO: This is very brittle and done quickly for performance
-            # TODO: If the end tool is changed, this will break
-            # TODO: Move 'rethink_memory' to a native Letta tool that we control
+            # One malformed call must not abort the whole resume: each
+            # failure mode becomes an error result for that agent and the
+            # remaining calls still apply their updates.
             if "new_memory" not in canonical_args or "target_block_label" not in canonical_args:
-                raise ValueError(f"Missing either `new_memory` or `target_block_label` in the tool args: {canonical_args}")
+                result.append(
+                    (
+                        param.agent_id,
+                        ToolExecutionResult(func_return="The memory update is missing required arguments.", status="error"),
+                    )
+                )
+                continue
 
             # Find the block id/update
-            target_block = param.agent_state.memory.get_block(label=canonical_args.get("target_block_label"))
+            try:
+                target_block = param.agent_state.memory.get_block(label=canonical_args.get("target_block_label"))
+            except Exception:
+                result.append(
+                    (
+                        param.agent_id,
+                        ToolExecutionResult(func_return="The memory update names a block that does not exist.", status="error"),
+                    )
+                )
+                continue
             if target_block.read_only:
-                from letta.constants import READ_ONLY_BLOCK_EDIT_ERROR
-                raise ValueError(READ_ONLY_BLOCK_EDIT_ERROR)
+                result.append(
+                    (
+                        param.agent_id,
+                        ToolExecutionResult(func_return="The target block is read-only and cannot be updated.", status="error"),
+                    )
+                )
+                continue
             block_id = target_block.id
             new_value = canonical_args.get("new_memory")
 
