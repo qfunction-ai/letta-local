@@ -128,7 +128,10 @@ async def execute_tool_wrapper(params: ToolExecutionParams) -> tuple[str, ToolEx
         )
         return params.agent_id, tool_execution_result
     except Exception as e:
-        return params.agent_id, ToolExecutionResult(func_return=f"Failed to call tool. Error: {e}", status="error")
+        # The model sees a fixed failure message; the exception detail is
+        # logged server-side, never returned.
+        logger.error(f"Tool execution failed for {params.tool_call_name} on {params.agent_id}: {e}")
+        return params.agent_id, ToolExecutionResult(func_return=f"Tool '{params.tool_call_name}' failed to execute.", status="error")
 
 
 # TODO: Limitations ->
