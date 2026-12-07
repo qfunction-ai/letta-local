@@ -1,5 +1,4 @@
-# tests/reviewer/test_r1_nlink.py  (reviewer-authored, Protocol v1.1; commit unchanged)
-# R-1: promotion rejects staged files with st_nlink != 1. Calls the real
+# Promotion rejects staged files
 # AsyncToolSandboxBase.promote_staging_files.
 import asyncio
 import os

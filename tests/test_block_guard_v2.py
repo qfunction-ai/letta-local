@@ -1,4 +1,4 @@
-"""Tests for the v0.16.37 read-only block guard layer (review P-1/P-6/P-15).
+"""Tests for the v0.16.37 read-only block guard layer.
 
 Covers enforce_read_only_mutation (lowest-common-layer guard), the canary
 label reservation, and the load_canary arming preference. Manager-level

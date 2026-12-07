@@ -20,7 +20,7 @@ class _FakeProc:
 
 # NOTE: the identity REFUSALS ((b) without opt-in, (c) with/without
 # opt-in, the OpenShift arbitrary uid) are covered at the decision level
-# in test_b43_itemC_run_identity.py — the exec stage no longer re-decides
+# in test_sandbox_run_identity.py — the exec stage no longer re-decides
 # (the decision is made in run() and passed in), so there is nothing to
 # assert here.
 

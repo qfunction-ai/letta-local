@@ -1,4 +1,4 @@
-"""v0.16.37 (A8, review L-11/P-13/P-14): tool-call chunk holdback + redaction.
+"""v0.16.37: tool-call chunk holdback + redaction.
 
 Native-mode tool_call chunks used to stream to the client DURING generation;
 the policy/canary check ran at execution time — the exact canary reached the

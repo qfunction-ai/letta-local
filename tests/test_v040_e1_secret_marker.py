@@ -1,4 +1,4 @@
-"""v0.16.40 E-1: enc:v1: marker + Secret read provenance + write path.
+"""v0.16.40: the enc:v1: marker + Secret read provenance + write path.
 
 Witnesses (per the plan's 8-row table, the DB-free subset; the command and
 rig witnesses live in the rig stage):

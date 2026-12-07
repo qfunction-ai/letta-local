@@ -1,4 +1,4 @@
-"""v0.16.42 P0-3 follow-up: when the server never gets healthy, the rig says why (reviewer-authored).
+"""When the server never gets healthy, the rig says why.
 
 At e064cc4a the smoke run stopped at check 1 ("no response after 120s") and the rig's cleanup trap removed the
 stack before anyone could read the container log. The health-failure branch now prints the container's state

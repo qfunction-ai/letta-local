@@ -1,4 +1,4 @@
-"""v0.16.42 S-16 and P0-3 rig check 31 (reviewer-authored).
+"""Rig check 31: the tool-call policy rule in the rig.
 
 S-16: alembic/env.py printed the full database URI, password included, on every server start (startup.sh runs
 `alembic upgrade head`), so the password reached the container log and any log collector. It now prints the

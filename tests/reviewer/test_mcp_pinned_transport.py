@@ -1,4 +1,4 @@
-"""v0.16.43 M-2/Interim-286–289: the MCP client resolves ONCE, validates every address, pins
+"""The MCP client resolves once, validates every address, pins
 one of them, keeps the hostname across hops, and uses a configured egress proxy by
 hostname when the environment routes the host through one. Fake DNS patches
 socket.getaddrinfo (counting every consumer's calls); a recording inner transport; no
@@ -306,7 +306,7 @@ def test_cross_origin_redirect_refused_via_proxy(monkeypatch):
     assert len(proxied.requests) == 1
 
 
-# ---- Interim-289 T2 additions ----
+# ---- transport-pin additions ----
 
 def test_blocklisted_names_refused_direct_and_proxy(monkeypatch):
     """T2 (a): blocklisted names refused on both paths when DNS answers public."""

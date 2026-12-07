@@ -1,4 +1,4 @@
-"""v0.16.43 data-safety DS-2: deleting an agent keeps its security audit trail (reviewer-authored; review A-7).
+"""Deleting an agent keeps its security audit trail.
 
 security_events.agent_id and security_events.step_id were foreign keys with ON DELETE CASCADE, added to fix
 agent-deletion errors. So deleting an agent (or its steps) deleted every denial, approval, canary and migration

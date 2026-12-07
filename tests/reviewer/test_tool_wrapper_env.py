@@ -1,5 +1,4 @@
-# tests/reviewer/test_sf1_sf4_wrapper_env.py  v2 (reviewer-authored, Protocol v1.1; commit unchanged)
-# v2: the wrapper's os functions are patched on a proxy, not on the real os module.
+# The wrapper's os functions are patched
 # S-F4 (adversarial security review, fix in .41): network-enabled tools must be
 #   refused on ANY kernel that cannot enforce Landlock net rules. The old
 #   `abi >= 4` guard let ABI 1-3 kernels run them with unrestricted networking.

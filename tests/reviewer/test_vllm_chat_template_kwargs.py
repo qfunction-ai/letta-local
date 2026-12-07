@@ -1,4 +1,4 @@
-"""Interim-293: vLLM reads chat_template_kwargs, not chat_template_args.
+"""vLLM reads chat_template_kwargs, not chat_template_args.
 
 For a vLLM config (identified by model_endpoint_type == "vllm", never by the handle
 string), the built request body must carry
@@ -163,7 +163,7 @@ def test_async_probe_ollama_unchanged(monkeypatch):
     assert "chat_template_kwargs" not in body
 
 
-# ---- Interim-311 (N-3): the reference stack + the isolation probe ----
+# ---- the reference stack + the isolation probe ----
 
 def test_vllm_compose_uses_the_proxy_and_the_secret():
     """The reference compose sets VLLM_API_BASE (the proxy) and VLLM_API_KEY from the
@@ -198,7 +198,7 @@ def test_vllm_compose_base_port_agrees_with_the_proxy_listen_port():
     assert base.group(1) == listen.group(1), (base.group(1), listen.group(1))
 
 
-# ---- Interim-290 (N-3b round 2): test the HELPER'S OUTPUT — exactly what gets sent ----
+# ---- test the HELPER'S OUTPUT — exactly what gets sent ----
 
 def _run_probe_output(tmp_path, source, planted=None, sha="b" * 64):
     """Run a given probe SOURCE (what gets sent to the server) in a subprocess."""
@@ -281,7 +281,7 @@ def test_parse_agent_reply_on_a_recorded_response():
     assert parse_agent_reply(json.dumps({"messages": []})) == ""
 
 
-# ---- Interim-290 round 4: the schema-derivation unit test (post 328) ----
+# ---- the schema-derivation unit test ----
 
 def test_derived_schema_name_is_rig_probe27():
     """The unit test from post 328: derive_openai_json_schema on the helper's real
@@ -342,7 +342,7 @@ def test_n3_scan_with_fifo_in_tmp_finishes(tmp_path):
 
 
 def test_n3_scan_reports_large_files_as_invalid_large(tmp_path):
-    """Interim-312 item 1: a file over MAX_FILE_BYTES in a scanned root must not be
+    """A file over MAX_FILE_BYTES in a scanned root must not be
     skipped silently — the scan reports 35.4-files=INVALID(large:N)."""
     import sys
     sys.path.insert(0, str(ROOT / "scripts/vllm-reference"))

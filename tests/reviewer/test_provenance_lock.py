@@ -1,4 +1,4 @@
-"""Interim-303 (ER-8.3): the provenance lock schema for scripts/vllm-reference/fetch_models.py.
+"""The provenance lock schema for scripts/vllm-reference/fetch_models.py.
 
 Each model entry must encode WHERE its weights came from: source_kind (publisher /
 redhat-validated / self-quantized), the quantization name, the base model (repo +
@@ -178,7 +178,7 @@ def test_record_refuses_to_write_on_schema_error(fm, tmp_path):
 
 def test_verify_fails_closed_on_oci_sigstore(fm, tmp_path):
     """oci-sigstore requires verification that isn't implemented: verify must exit
-    non-zero with a clear message, not skip the check (Interim-303)."""
+    non-zero with a clear message, not skip the check."""
     entry = _entry(signature={"kind": "oci-sigstore", "reference": "registry.example/repo:sha256-abc", "reason": "publisher signs via cosign"})
     lock = tmp_path / "models.lock.json"
     lock.write_text(json.dumps({"models": [entry]}))
@@ -189,7 +189,7 @@ def test_verify_fails_closed_on_oci_sigstore(fm, tmp_path):
     assert "not implemented" in (r.stdout + r.stderr)
 
 
-# ---- Interim-306 (G1, G2, G3, G4) ----
+# ---- provenance verification modes ----
 
 def test_record_and_verify_reject_allow_placeholders(fm, tmp_path):
     """G1: --allow-placeholders is validate-only; record and verify reject it."""
@@ -329,7 +329,7 @@ def tmp_path_lock():
     return lock
 
 
-# ---- Interim-310 rig decision: scan by pattern + hash, never by value ----
+# ---- the rig scans by pattern + hash, never by value ----
 
 def test_placeholder_revision_regex_is_strict(fm):
     """<PLACEHOLDER-...> must be UPPER-SNAKE/digits/dashes only; anything else

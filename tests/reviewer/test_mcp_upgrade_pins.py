@@ -1,5 +1,5 @@
-"""v0.16.42 MCP SDK upgrade (the maintainer, 2026-12-01): mcp out of the redirect advisory's range, and no major jump
-(reviewer-authored).
+"""The MCP SDK upgrade: mcp out of the redirect advisory's range, and no major jump
+.
 
 mcp 1.8.0 through 1.29.1 follow HTTP redirects to any host in their HTTP/SSE clients and OAuth providers; 1.30.0
 is the fixed 1.x release. Our own guard (R2S-6, letta/services/mcp/http_guard.py) already turns redirects off and

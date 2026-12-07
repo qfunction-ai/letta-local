@@ -1,7 +1,7 @@
-"""v0.16.42 P0-14: rig check 23b uses a fresh agent per case (reviewer-authored).
+"""Rig check 23b uses a fresh agent per case.
 
 One shared agent carried its memory between the three SSRF cases; the small model wrote its own misspelled
-tool name into the human block and then called that name, so later cases came back INVALID (Interim-180
+tool name into the human block and then called that name, so later cases came back INVALID (-180
 step 0). Each case now creates, uses and deletes its own agent, and an exit_loop rule ends the turn after the
 one forced fetch_webpage call (at v042-k6-ollama the model went on to fetch public sites after the refusal, which
 the strict REFUSE verdict counts as a FAIL). Verdicts and pass criteria are unchanged.

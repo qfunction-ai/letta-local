@@ -1,4 +1,4 @@
-"""v0.16.42 Phase 0 tooling, part 2 (reviewer-authored).
+"""Tooling checks: the CI self-test and the grep gate.
 
 P0-1: the smoke rig and post_evidence.sh refuse to start without SMOKE_IMAGE and SMOKE_PROMPT_MODEL (no
 default image tag; check 19 can't silently go unobserved).
@@ -7,7 +7,7 @@ P0-13: post_evidence.sh has no default issue, takes GH_TOKEN_CMD like post_log.s
 and again before posting), and checks it can read the issue before the rig runs.
 P0-16: the rig's self-test and refusal paths start no container, so they must not run the cleanup trap's
 `docker compose down -v` (which would remove a running smoke stack and its volumes).
-The CI half of this part (P0-12/P0-6) is in test_p0_ci.py, which lands with the workflow change.
+The CI half of this part (P0-12/P0-6) is in test_ci_self_checks.py, which lands with the workflow change.
 
 Every subprocess gets an explicit env with no GIT_* variables (this file runs inside the pre-push hook). The
 rig is only run on paths that stop before its header (which writes /tmp/letta_rig_probe_markers), so this file

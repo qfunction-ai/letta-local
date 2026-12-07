@@ -1,4 +1,4 @@
-"""The migration data tests run in CI (reviewer-authored; independent review F2).
+"""The migration data tests run in CI.
 
 tests/reviewer/test_k9_migration_data.py runs a migration's own SQL on seeded rows in Postgres and is skipped
 without LETTA_TEST_PG_URI. The Migration Tester job (the required alembic-migration-test check) has the Postgres

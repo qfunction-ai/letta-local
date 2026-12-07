@@ -1,5 +1,4 @@
-# tests/reviewer/test_rr3_sources_and_pip.py  (reviewer-authored, Protocol v1.1; commit unchanged)
-# RR-3 (.41 focused review of RR-1/RR-2):
+# Imported sources and the pip refusal path:
 #  F1  Import stored each SOURCE's embedding_config from the file as is. Every later
 #      file upload to that folder builds OpenAIEmbedder(source.embedding_config),
 #      which sends the server's OPENAI_API_KEY to that endpoint. Imported sources

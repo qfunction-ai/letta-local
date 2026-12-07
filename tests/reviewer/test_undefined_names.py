@@ -1,4 +1,4 @@
-"""v0.16.42 P0-7, part 1: the undefined names on live paths (reviewer-authored).
+"""The undefined names on live paths.
 
 `ruff check --select F821 letta` (with the repository's config) reported six undefined names. Four were on
 live paths and raised NameError when reached:

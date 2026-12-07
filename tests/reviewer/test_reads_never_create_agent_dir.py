@@ -1,5 +1,4 @@
-# tests/reviewer/test_r4_reads_never_create.py  (reviewer-authored, Protocol v1.1; commit unchanged)
-# R-4: read paths never create the per-agent dir. With the dir missing:
+# Read paths never create
 # list -> 200 with an empty list, download -> 404, both filesystem
 # fallbacks -> no result; nothing raises anything but HTTPException(404).
 import asyncio

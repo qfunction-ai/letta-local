@@ -1,4 +1,3 @@
-# tests/reviewer/test_i60_2_nested_fchown.py  (reviewer-authored, Protocol v1.1; commit unchanged)
 # TestI602 / I60-2: promoting nested .staging/a/b/f creates a/ and a/b/
 # through the ownership helper (fchown runs for each), and the file is
 # promoted. Calls the real AsyncToolSandboxBase.promote_staging_files.

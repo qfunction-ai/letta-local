@@ -1,7 +1,7 @@
 """P3: a provider key never enters what is sent to the model.
 
 Uses a unique key string K. For the OpenAI-compatible client and the
-Anthropic client: bind K the way tests/reviewer/test_k1_key_binding.py
+Anthropic client: bind K the way tests/reviewer/test_provider_key_binding.py
 binds it, build the request (a system message, a user message, one
 tool), and assert K does not appear anywhere in json.dumps(request_data).
 Each client also gets a
@@ -82,7 +82,7 @@ def _anthropic_cfg() -> LLMConfig:
 
 
 def _bound_openai_client(monkeypatch):
-    """Bind K the way tests/reviewer/test_k1_key_binding.py binds it — the
+    """Bind K the way tests/reviewer/test_provider_key_binding.py binds it — the
     server key setting for the provider, so resolve_api_key hands K to the
     client constructor — and return the client. The binding assert below
     is the proof that K is what the resolver gives."""
@@ -98,7 +98,7 @@ def _bound_openai_client(monkeypatch):
 
 
 def _bound_anthropic_client(monkeypatch):
-    """Bind K the way tests/reviewer/test_k1_key_binding.py binds it for
+    """Bind K the way tests/reviewer/test_provider_key_binding.py binds it for
     Anthropic — get_byok_overrides returns K, which _get_anthropic_client
     hands to the SDK constructor — and return the client. The captured
     constructor kwargs asserted below are the proof that K is the auth

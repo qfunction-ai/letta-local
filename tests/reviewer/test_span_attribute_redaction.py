@@ -1,4 +1,4 @@
-"""v0.16.42 R2S-4: secrets don't reach span attributes or events (reviewer-authored).
+"""Secrets don't reach span attributes or events.
 
 trace_method recorded every parameter of a traced function (repr of models included), and the request
 middleware recorded the JSON body, so a provider's api_key, a Secret (plaintext when no encryption key is set),

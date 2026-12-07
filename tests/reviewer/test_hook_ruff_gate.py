@@ -1,5 +1,5 @@
-"""v0.16.42 P0-7, part 2: the pre-push hook fails closed on ruff and keeps letta/ free of undefined names
-(reviewer-authored).
+"""The pre-push hook fails closed on ruff and keeps letta/ free of undefined names
+.
 
 - If ruff can't run, the hook blocks. `python -m ruff` exits 1 for a missing module, the same code as
   "violations found", so before this the ruff step passed silently with no ruff at all.

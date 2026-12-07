@@ -1,4 +1,4 @@
-"""v0.16.42 P3-0: network-enabled sandboxed tools can resolve hostnames (reviewer-authored).
+"""Network-enabled sandboxed tools can resolve hostnames.
 
 The sandbox resolves over TCP (RES_OPTIONS=use-vc; seccomp denies UDP), but the Landlock connect rules
 allowed only 80 and 443, so every hostname lookup from a network-enabled tool failed (probe v2, 7293884059).
@@ -43,7 +43,7 @@ def test_env_var_replaces_the_default(monkeypatch):
 
 
 def test_explicit_config_narrows_the_env_list(monkeypatch):
-    # F3 (security L-1): a config may narrow the operator's list, not add to it (test_f3_connect_ports.py)
+    # F3 (security L-1): a config may narrow the operator's list, not add to it (test_connect_ports_scope.py)
     monkeypatch.setenv(ENV, "443, 3128")
     assert _config(allowed_tcp_connect_ports=[443]).allowed_tcp_connect_ports == [443]
 
@@ -151,7 +151,7 @@ def test_rig_probes_hostname_resolution():
     assert 'socket.getaddrinfo("letta", 8283, type=socket.SOCK_STREAM)' in rig
     assert 'results["27.5-dns"] = "RESOLVED"' in rig and 'out["dns"] = "RESOLVED"' in rig
     assert 'verdict_check27_dns "${R27_REPORT}" "${PC_RAW}"' in rig
-    assert "\nEXPECTED=76\n" in rig  # 72 + the http_guard.py integrity file (Interim-292 F2)
+    assert "\nEXPECTED=76\n" in rig  # 72 + the http_guard.py integrity file
     assert "letta/schemas/sandbox_config.py \\\n         letta/services/mcp/http_guard.py; do" in rig
     # the verdict function is covered by the rig self-test (both directions)
     assert '_probe "check 27 dns verdict fn' in rig and '_probe_clean "check 27 dns verdict fn' in rig

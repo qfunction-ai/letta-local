@@ -1,4 +1,4 @@
-"""v0.16.42 K-1b.1: the OpenAI client sends server keys only to server-configured endpoints (reviewer-authored).
+"""The OpenAI client sends server keys only to server-configured endpointss.
 
 Covers OpenAIClient._prepare_client_kwargs (sync), _prepare_client_kwargs_async (also used by the
 Responses WebSocket session) and _prepare_client_kwargs_embedding, plus the inherited async paths of

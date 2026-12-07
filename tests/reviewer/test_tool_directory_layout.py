@@ -1,4 +1,3 @@
-# tests/reviewer/test_i62_dirs.py  (reviewer-authored, Protocol v1.1; commit unchanged)
 # I62-1: ensure_agent_dir warns and continues when fchown raises EPERM.
 # I62-2: _agent_file_dir (the creating path, its default) creates a missing base dir.
 # Modules are resolved at test time (importlib), so a sys.modules purge by

@@ -1,5 +1,5 @@
-"""v0.16.42 P0-10/P0-15: the pre-push hook's pytest step has a baseline, like its ruff step, and its
-rig-function check reads past here-strings (reviewer-authored).
+"""The pre-push hook's pytest step has a baseline, like its ruff step, and its
+rig-function check reads past here-strings.
 
 The hook blocks only on test failures that are NEW relative to the remote tip. It still fails closed: a
 collection error, an unparsable failure list or no remote tip to compare with (a new branch) blocks.

@@ -1,4 +1,4 @@
-"""v0.16.42: the Migration Tester reports under a unique check name (reviewer-authored).
+"""The Migration Tester reports under a unique check name.
 
 The main-gate ruleset will require the Migration Tester. A required status check is matched by name only, and
 the job was named `test`: any job called `test` in any workflow, including one a pull request adds, would then

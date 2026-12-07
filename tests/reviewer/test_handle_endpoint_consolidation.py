@@ -1,5 +1,5 @@
-"""v0.16.42 K-3: a model handle resolves to a configured endpoint, never a guessed `https://api.{type}.com/v1`
-(reviewer-authored).
+"""A model handle resolves to a configured endpoint, never a guessed `https://api.{type}.com/v1`
+.
 
 LLM and embedding handles go through one helper, `provider_endpoint`. For Ollama the embedding endpoint is now
 the OpenAI-compatible `/v1` base, the same base Ollama's own embedding listing and the LLM path use, so it works

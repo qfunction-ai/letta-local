@@ -1,4 +1,4 @@
-"""v0.16.42 P0-3: one tool call policy per agent, and the models match the migrations (reviewer-authored).
+"""One tool call policy per agent, and the models match the migrations.
 
 The ORM declared tool_call_policies.agent_id unique, but no migration created the constraint. Two concurrent
 first saves could insert two rows; every read then raised (scalar_one_or_none), so the agent failed closed to
@@ -10,7 +10,7 @@ _save_policy retries once when its insert loses the race.
 now declare what the migrations created, so no database change is needed for them.
 
 The migration is loaded with stand-in `alembic` and `sqlalchemy` modules that record the operations, so these
-tests run without a database; the SQL itself was run on Postgres 16 by the reviewer (Interim-209).
+tests run without a database; the SQL itself was run on Postgres 16 (im-209).
 """
 
 import ast

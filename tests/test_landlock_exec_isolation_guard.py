@@ -1,4 +1,4 @@
-"""Source guards for v0.16.37 A7 (review L-4/P-4/P-11): per-execution isolation
+"""Source guards for v0.16.37 A7: per-execution isolation
 in the Landlock sandbox runner.
 
 The old shape: every execution shared one sandbox_dir — write-granted, cwd,

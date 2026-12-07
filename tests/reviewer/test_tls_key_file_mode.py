@@ -1,4 +1,4 @@
-"""v0.16.42 S-15: the image doesn't ship the repository's TLS key (reviewer-authored).
+"""The image doesn't ship the repository's TLS key.
 
 certs/localhost-key.pem is in the public repository, so a server using it for LOCAL_HTTPS has no private key.
 .dockerignore now keeps certs/ out of the image. LOCAL_HTTPS reads the key and certificate paths from

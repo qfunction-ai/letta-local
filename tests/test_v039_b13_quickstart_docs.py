@@ -1,4 +1,4 @@
-"""B-13 witnesses (v0.16.39 review B-13): the README quick-start must stay runnable.
+"""v0.16.39 witnesses: the README quick-start must stay runnable.
 
 Under secure-by-default (v0.16.38+), a password-less client gets a 401, and the
 removed upstream cloud embedding preset breaks agent creation. These guards keep

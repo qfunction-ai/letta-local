@@ -1,5 +1,5 @@
-"""v0.16.42 K-4: every write of an embedding config is rebuilt from its handle through one function
-(reviewer-authored).
+"""Every write of an embedding config is rebuilt from its handle through one function
+.
 
 `ProviderManager.validate_embedding_config_routing` rebuilds a supplied embedding config from its handle
 (resolved from model + endpoint type when absent), so the stored endpoint is always the server-configured one.

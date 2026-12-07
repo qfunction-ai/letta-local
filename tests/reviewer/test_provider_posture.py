@@ -1,4 +1,4 @@
-"""v0.16.43 item 1: local-first provider posture (reviewer-authored).
+"""Local-first provider posture.
 
 LettaLocal runs local models by default. Ollama, vLLM and the other local servers are always on. So is a generic
 OpenAI-compatible endpoint: provider type `openai` with a base URL that isn't OpenAI's own host. Named cloud
@@ -251,5 +251,5 @@ def test_the_rig_checks_the_startup_line():
 def test_the_k1_test_modules_turn_on_every_known_cloud_provider():
     # test_k1b2/test_k1b3 exercise cloud clients' key binding with every cloud provider on; keep their list complete.
     names = ",".join(sorted(_posture().KNOWN_CLOUD))
-    for f in ("tests/reviewer/test_k1b2_compat_clients.py", "tests/reviewer/test_k1b3_anthropic_minimax_azure.py"):
+    for f in ("tests/reviewer/test_compat_client_key_binding.py", "tests/reviewer/test_anthropic_minimax_azure_key_binding.py"):
         assert f'monkeypatch.setenv("LETTA_CLOUD_PROVIDERS", "{names}")' in (ROOT / f).read_text(), f

@@ -1,4 +1,4 @@
-"""v0.16.43 A-8: `letta secrets reencrypt --apply` is safe against a live server (reviewer-authored).
+"""`letta secrets reencrypt --apply` is safe against a live server.
 
 The README runs it with `docker exec` into the running container. The work list (each row's value) was built
 first and rewritten later with `UPDATE ... WHERE id = :id`, so a key rotated through the API in between was

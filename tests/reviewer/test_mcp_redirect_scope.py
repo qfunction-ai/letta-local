@@ -1,7 +1,7 @@
-"""v0.16.42 R2S-6: MCP connections don't follow redirects, and every request URL is validated (reviewer-authored).
+"""MCP connections don't follow redirects, and every request URL is validated.
 
 mcp 1.12.4 builds its HTTP client with follow_redirects=True and sends OAuth discovery, registration and token
-requests through the same client (Interim-198 capture, 7304483287). A public MCP server or authorization server
+requests through the same client. A public MCP server or authorization server
 could redirect the server's requests to an internal address. letta/services/mcp/http_guard.py provides the
 client factory every MCP HTTP transport now uses: the SDK's client with redirects off and a request hook that
 validates each request URL with the same rule as the configured server URL.

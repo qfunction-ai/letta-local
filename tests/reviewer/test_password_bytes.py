@@ -1,4 +1,4 @@
-"""v0.16.42 A-9: the password check compares bytes (reviewer-authored).
+"""The password check compares bytes.
 
 hmac.compare_digest raises TypeError when a str argument has non-ASCII characters. A request whose
 Authorization or X-BARE-PASSWORD header had a byte >= 0x80 got a 500 instead of a 401, and a server whose

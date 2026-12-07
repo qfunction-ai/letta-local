@@ -1,4 +1,4 @@
-"""v0.16.42 R2A-3: tools are refused on Landlock ABI 1-2 unless the operator opts in (reviewer-authored).
+"""Tools are refused on Landlock ABI 1-2 unless the operator opts in.
 
 ABI 1-2 can't restrict file truncation (ABI 3 adds LANDLOCK_ACCESS_FS_TRUNCATE), so a sandboxed tool could
 truncate any file the sandbox uid may write. The wrapper now refuses there with a named error unless the

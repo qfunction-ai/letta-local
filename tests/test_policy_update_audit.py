@@ -1,4 +1,4 @@
-"""v0.16.37 (review L-13): policy mutations are audited.
+"""v0.16.37: policy mutations are audited.
 
 A policy change is a security-relevant event — a removed deny rule is an
 attack the old policy would have stopped. Every REST mutation (PUT, PATCH,

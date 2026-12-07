@@ -1,4 +1,4 @@
-"""v0.16.42 K-9: a BYOK provider's model handles can't take over the server's (reviewer-authored).
+"""A BYOK provider's model handles can't take over the server's.
 
 K-8 run 3 (review issue, 1 December): a BYOK OpenAI provider with a custom base URL listed its model as
 openai-proxy/<model>, the server's own handle, and a handle lookup preferred the org's own model. While that
@@ -161,7 +161,7 @@ def test_migration_follows_p0_3_and_is_the_only_head():
     assert MIGRATION.exists()
     assert _rev(MIGRATION) == ("c41f9e2a7b3d", "1877043c8c52")
     children = [p.name for p in (ROOT / "alembic/versions").glob("*.py") if _rev(p)[1] == "c41f9e2a7b3d"]
-    # v0.16.43 DS-1 follows it (test_ds1_legacy_plaintext.py keeps that one the only head)
+    # v0.16.43 DS-1 follows it (test_legacy_plaintext_columns.py keeps that one the only head)
     assert children == ["e7d1a3b5c9f2_clear_legacy_plaintext_secrets.py"], children
 
 

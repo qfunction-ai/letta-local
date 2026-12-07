@@ -1,4 +1,4 @@
-"""v0.16.42 release gate: the startup sandbox report (reviewer-authored).
+"""The startup sandbox report.
 
 The release notes promise a startup line that says what tool execution will do on this kernel. The report
 must say what actually happens, so the matrix test runs the real Landlock wrapper (apply_landlock, with only

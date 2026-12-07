@@ -1,4 +1,4 @@
-"""v0.16.42 Phase 4: the in-image OTel collector and the dev compose use the current data dir (reviewer-authored).
+"""The in-image OTel collector and the dev compose use the current data dir.
 
 v0.16.41 moved LETTA_DIR to /data/letta, but the collector configs still named /root/.letta/logs: the file
 exporter's directory did not exist and the ClickHouse filelog receiver tailed a file the server no longer

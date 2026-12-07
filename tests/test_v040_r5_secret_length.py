@@ -1,4 +1,4 @@
-"""v0.16.40 R-5: containment-scrub secret length floor + PG password component.
+"""v0.16.40: containment-scrub secret length floor + PG password component.
 
 Short secrets substring-match benign values (4-char password scrubs PATH via
 'bin'; compose-default DB password 'letta' matches 'letta' anywhere). Fix:

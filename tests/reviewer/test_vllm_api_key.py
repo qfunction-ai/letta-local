@@ -1,4 +1,4 @@
-"""Interim-297/300 (N-1): a vllm_api_key server setting, bound to vllm_api_base.
+"""A vllm_api_key server setting, bound to vllm_api_base.
 
 The key is a secret: never logged, redacted in settings output, and sent ONLY to the
 bound base URL (Authorization: Bearer <key> on chat, completions and model-listing).
@@ -23,7 +23,7 @@ VLLM_BASE = "http://vllm.internal:8000/v1"
 
 
 def _build_server_vllm_provider():
-    """The product function (Interim-300): server.py's construction, moved into a
+    """The product function: server.py's construction, moved into a
     testable unit. Imported at call time so the module layout stays flexible."""
     from letta.server.server import build_server_vllm_provider
 
@@ -202,7 +202,7 @@ async def test_model_listing_carries_the_vllm_key(monkeypatch):
 
 
 async def test_model_listing_without_key_sends_none(monkeypatch):
-    """With no key set, api_key is None — exactly today's behaviour (Interim-300 (a))."""
+    """With no key set, api_key is None — today's behaviour."""
     import letta.llm_api.openai as openai_api
 
     captured = {}
@@ -242,7 +242,7 @@ async def test_vllm_key_never_logged_during_client_and_listing(monkeypatch, capl
     assert hits == [], hits
 
 
-# ---- Interim-290 item 2: the scrub-set product change (behavioural tests) ----
+# ---- the scrub-set product change (behavioural tests) ----
 
 def test_sensitive_env_values_contains_the_vllm_key():
     """(a) with model_settings.vllm_api_key set, get_sensitive_env_values() contains it."""

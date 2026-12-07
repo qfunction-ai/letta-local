@@ -1,5 +1,4 @@
-# tests/reviewer/test_rr1_venv_pip.py  (reviewer-authored, Protocol v1.1; commit unchanged)
-# RR-1 (.41 security re-review of the fix batch):
+# Refusals for the tool virtual-environment path:
 #  F1  In venv mode the Landlock wrapper was started with the TOOL VENV's python.
 #      Its site-packages is filled from tool pip_requirements, and .pth files /
 #      packages there run even under -I, i.e. before Landlock and seccomp. The

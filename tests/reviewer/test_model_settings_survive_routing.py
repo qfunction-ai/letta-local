@@ -1,10 +1,9 @@
-# tests/reviewer/test_c3_llm_config_routing.py  v3 (reviewer-authored, Protocol v1.1; commit unchanged)
 # v3 (RR-3): return_logprobs is a user setting again (OpenAI uses it); a value a
 # validator injected (e.g. put_inner_thoughts_in_kwargs) must not override the server's.
 # v2 (RR-2): the server's max_tokens differs from the validators' slot-insurance
 # value (v1's unset-field test was vacuous); return_token_ids/return_logprobs are
 # server fields; values the validators inject are not user settings.
-# C-3 (the maintainer, 19:37 PT: fix in .41): validate_llm_config_routing rebuilt the
+# C-3: validate_llm_config_routing rebuilt the
 # llm_config from the handle and copied back only temperature (+ P-1's
 # tool_calling_mode), so reasoning, max_tokens, parallel_tool_calls and the
 # rest reset to defaults on create, PATCH and EVERY load. The user's settings

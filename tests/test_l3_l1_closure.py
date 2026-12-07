@@ -1,4 +1,4 @@
-"""v0.16.38 L-3/L-1 closure tests (plan W2/W3/R-1, review REV 2)."""
+"""v0.16.38: the file-route closure tests."""
 
 import os
 

@@ -1,4 +1,3 @@
-# tests/reviewer/test_c4_import_embedding.py  (reviewer-authored, Protocol v1.1; commit unchanged)
 # C-4 (adversarial correctness review, fix in .41): importing an agent file whose
 # agent has NO embedding crashed. The R2S-1 rebuild looked up a None embedding
 # handle. These tests drive the REAL AgentSerializationManager.import_file, with

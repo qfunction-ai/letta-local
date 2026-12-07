@@ -1,4 +1,4 @@
-"""v0.16.42 K-1: provider keys are bound to server-configured endpoints (reviewer-authored)."""
+"""Provider keys are bound to server-configured endpoints ."""
 
 import ast
 import pathlib

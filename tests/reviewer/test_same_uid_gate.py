@@ -85,7 +85,7 @@ def _run_gate(observed):
 
 # NOTE: the same-uid refusal without the opt-in is covered at the
 # decision level (test_run_reduced_refused_before_chown and
-# test_reduced_refused_without_opt_in in test_b43_itemC_run_identity.py):
+# test_reduced_refused_without_opt_in in test_sandbox_run_identity.py):
 # the decision is made in run() and passed into the exec stage, so the
 # exec stage has nothing to refuse.
 

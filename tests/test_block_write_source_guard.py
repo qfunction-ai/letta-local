@@ -1,6 +1,6 @@
 """Source guard: no block-field writes outside the guarded helper functions.
 
-v0.16.37 (review P-16): the read_only enforcement in block_guard.py is only
+v0.16.37: the read_only enforcement in block_guard.py is only
 as strong as its routing — every block-mutating function must run its change
 set through enforce_read_only_mutation / check_read_only_block BEFORE
 writing. This test scans ALL of letta/ (not just the managers) for:

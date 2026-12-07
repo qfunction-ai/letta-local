@@ -1,4 +1,4 @@
-"""v0.16.42 K-6: a startup report of stored configs whose endpoint isn't server-configured (reviewer-authored).
+"""A startup report of stored configs whose endpoint isn't server-configured.
 
 Report-only: it counts agents' model and embedding configs, sources/folders and archives whose stored endpoint
 the key binding would refuse, names a repair, and never logs an endpoint (a stored URL can carry credentials).

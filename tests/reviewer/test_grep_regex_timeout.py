@@ -1,5 +1,5 @@
-"""v0.16.42 S-17: grep_files on the server's own executor can't be held by a catastrophic pattern
-(reviewer-authored).
+"""grep_files on the server's own executor can't be held by a catastrophic pattern
+.
 
 The pattern check was length plus compile, and the search ran synchronously inside a coroutine, so the
 30-second `asyncio.wait_for` could not interrupt it: one pattern such as `(a+)+$` blocked the event loop for every
@@ -71,7 +71,7 @@ class _Compiled:
 def test_an_engine_timeout_surfaces_as_regex_timeout():
     # Deterministic (no timing): the engine's TimeoutError becomes RegexTimeout. A real slow scan was flaky
     # here: whether the engine checks its clock before a 10 MB scan finishes depends on machine load
-    # (Interim-219 step 4).
+
     g = _guard()
     with pytest.raises(g.RegexTimeout):
         g.Deadline(30).search(_Compiled(raise_timeout=True), "x")
@@ -150,7 +150,7 @@ def test_every_grep_search_goes_through_the_deadline():
         searches = [ln.strip() for ln in src.splitlines() if ".search(" in ln]
         assert searches, name
         assert all("deadline.search(" in ln for ln in searches), (name, searches)
-        assert "await deadline.pace()" in src, name  # yields to other requests on time (F4; test_f4_redaction_and_grep.py)
+        assert "await deadline.pace()" in src, name  # yields to other requests on time (F4; test_secret_redaction_and_grep.py)
 
 
 def test_the_executor_imports_the_guard():

@@ -1,5 +1,5 @@
-"""v0.16.42 upgrade witness v3: from 0.16.41 as well as 0.16.40.1, with P0-3 on the upgraded database
-(reviewer-authored).
+"""The upgrade witness: from 0.16.41 as well as 0.16.40.1, with the tool-call-policy migration on the upgraded database
+.
 
 The release gate needs upgrade tests from 0.16.41 and 0.16.40.1. upg_witness.sh covered only 0.16.40.1 and
 checked nothing about the new tool-call-policy migration. v3 takes UPG_FROM (the shipped version; the old

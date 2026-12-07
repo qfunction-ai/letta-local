@@ -1,4 +1,4 @@
-"""v0.16.42 K-2: structural guarantees for provider keys (reviewer-authored).
+"""Structural guarantees for provider keys.
 
 A ratchet over the whole `letta/` package, so a future change cannot quietly add a new place that reads a
 provider key or builds a provider SDK client:

@@ -1,4 +1,4 @@
-"""F2 (v0.16.37 release-check, reviewer-approved): behavioral approval tests.
+"""Behavioral approval tests.
 
 The approval binding logic was inline in the agent loops and only covered by
 source-shape guards. These tests pin BEHAVIOR through production entry points

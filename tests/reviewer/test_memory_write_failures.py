@@ -1,4 +1,4 @@
-"""v0.16.42 independent-review fixes, round F1: credentials (reviewer-authored).
+"""Credential-handling fixes: credentials.
 
 - Security review M-4: the Anthropic and Z.ai proxies forwarded every request header except a short denylist,
   so the server's own password (X-BARE-PASSWORD), cookies and Letta's user/org headers went to the provider.

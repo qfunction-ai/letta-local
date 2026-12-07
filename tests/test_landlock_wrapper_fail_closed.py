@@ -1,4 +1,4 @@
-"""v0.16.37 (review L-6): the Landlock wrapper FAILS CLOSED.
+"""v0.16.37: the Landlock wrapper FAILS CLOSED.
 
 The old behavior: ABI < 1 → print a warning and run tool code UNSANDBOXED.
 A kernel without Landlock meant every sandboxed tool silently escaped its

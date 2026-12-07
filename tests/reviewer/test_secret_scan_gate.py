@@ -1,4 +1,4 @@
-"""v0.16.42 P0-4: one secret scan in the repository (reviewer-authored).
+"""One secret scan in the repository.
 
 post_evidence.sh had its own inline pattern list, and the reviewer kit's post_log.sh another, with different
 coverage (bearer tokens, JWTs and secret-like assignments were only in the kit's). scripts/secret_scan.py is

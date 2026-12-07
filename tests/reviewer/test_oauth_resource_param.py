@@ -1,4 +1,4 @@
-"""v0.16.43 review fix M-1: with exclude_resource_param=True (our default), the OAuth context must
+"""With exclude_resource_param=True (our default), the OAuth context must
 never include the RFC 8707 resource parameter — even after mcp 1.30's new discovery path assigns
 protected_resource_metadata (oauth2.py:568) without calling our now-dead hook. The metadata object
 stays (scope selection reads scopes_supported at utils.py:122); only the decision flips.

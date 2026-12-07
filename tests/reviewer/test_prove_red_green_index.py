@@ -1,8 +1,8 @@
-"""v0.16.42: prove_red_green.sh keeps the worktree's index in step with its files (reviewer-authored).
+"""prove_red_green.sh keeps the worktree's index in step with its files.
 
 v1.2 restored a deleted product file for RED with `git checkout <fix>^ -- f`, which also stages it, and
 removed it for GREEN with `rm -f`, which doesn't unstage it. A test that reads the index (`git ls-files`)
-then still saw the deleted file at GREEN: a commit that renamed files could never prove GREEN (Interim-250,
+then still saw the deleted file at GREEN: a commit that renamed files could not prove GREEN (Interim-250,
 the naming sweep's plan-file renames). Added files had the mirror problem at RED.
 
 Every git and script call runs without the caller's GIT_* variables (P0-10): this file runs inside the

@@ -1,4 +1,4 @@
-"""v0.16.43 item 3 (v3): the merge job's SBOM/provenance verify step is
+"""The merge job's SBOM/provenance verify step is
 fail-closed, keyed by the platform the BUILD job recorded, and testable.
 
 The build job writes the platform INTO the digest file (each digest is

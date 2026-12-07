@@ -1,4 +1,4 @@
-"""v0.16.43 data-safety DS-1: no plaintext copies of secrets (reviewer-authored; Thanksgiving review A-3).
+"""No plaintext copies of secrets ( review A-3).
 
 Encryption at rest stores secrets in `*_enc` columns. The MCP manager still wrote a plaintext copy of an SSE
 token, custom headers and the OAuth codes, tokens and client secret into the legacy columns ("dual-write during
@@ -247,7 +247,7 @@ def test_the_migration_is_wired_and_the_only_head():
     # the clear is gated on the enc value verifying
     assert "_enc_verifies" in text
     children = [p.name for p in (ROOT / "alembic/versions").glob("*.py") if '"e7d1a3b5c9f2"' in p.read_text() and p != MIGRATION]
-    # DS-2 follows it (test_ds2_audit_survives_agent_delete.py keeps that one the only head)
+    # DS-2 follows it (test_audit_survives_agent_delete.py keeps that one the only head)
     assert children == ["f1c3d5e7a9b2_security_events_survive_agent_delete.py"], children
 
 

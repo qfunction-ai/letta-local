@@ -1,4 +1,4 @@
-"""v0.16.42 K-1b.3: Anthropic, MiniMax and Azure bind keys; the .41 endpoint guard is gone (reviewer-authored).
+"""Anthropic, MiniMax and Azure bind keys; the endpoint guard is gone.
 
 - Anthropic: a BYOK config without a key is refused instead of letting the SDK fall back to the server's
   ANTHROPIC_API_KEY. Base configs never pass a stored base URL (the SDK uses its own, or ANTHROPIC_BASE_URL).
@@ -27,7 +27,7 @@ from letta.settings import model_settings
 def _cloud_providers_on(monkeypatch):
     # These tests exercise the K-1 key binding of cloud clients, so the cloud providers are turned on here.
     # The local-first posture that keeps them off by default (v0.16.43 item 1) is tested in
-    # test_p1_provider_posture.py.
+    # test_provider_posture.py.
     monkeypatch.setenv("LETTA_CLOUD_PROVIDERS", "anthropic,azure,baseten,bedrock,cerebras,chatgpt_oauth,deepseek,fireworks,google_ai,google_vertex,groq,hugging-face,letta,minimax,mistral,openai,openrouter,pinecone,together,xai,zai,zai_coding")
 
 REPO = pathlib.Path(__file__).resolve().parents[2]

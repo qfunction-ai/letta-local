@@ -1,6 +1,6 @@
 """Tests for the tool-output action knob (v0.16.34): warn | strip | error.
 
-Pins the three-reviewer design: three-value knob at the single boundary
+Pins the three-value knob at the single boundary
 site, action-independent flag accumulation (the 0.16.32 surfaces), warn
 default byte-identical, fail-open under ALL actions, config fallback on
 unknown values, and the executable no-imperative-verbs / no-label-in-stub

@@ -1,4 +1,4 @@
-"""v0.16.42 K-1b.2: the OpenAI-compatible provider clients bind keys to server-configured endpoints (reviewer-authored).
+"""The OpenAI-compatible provider clients bind keys to server-configured endpoints.
 
 DeepSeek, Fireworks, Groq, xAI, Z.ai, Together and Baseten build their openai clients through the bound
 kwargs of OpenAIClient (letta.llm_api.key_binding). The .41 endpoint guard is gone from these files, and
@@ -24,7 +24,7 @@ from letta.settings import model_settings
 def _cloud_providers_on(monkeypatch):
     # These tests exercise the K-1 key binding of cloud clients, so the cloud providers are turned on here.
     # The local-first posture that keeps them off by default (v0.16.43 item 1) is tested in
-    # test_p1_provider_posture.py.
+    # test_provider_posture.py.
     monkeypatch.setenv("LETTA_CLOUD_PROVIDERS", "anthropic,azure,baseten,bedrock,cerebras,chatgpt_oauth,deepseek,fireworks,google_ai,google_vertex,groq,hugging-face,letta,minimax,mistral,openai,openrouter,pinecone,together,xai,zai,zai_coding")
 
 REPO = pathlib.Path(__file__).resolve().parents[2]

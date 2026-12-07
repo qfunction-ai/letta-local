@@ -1,4 +1,4 @@
-"""v0.16.42 connect ports: the operator's list governs (reviewer-authored; independent review F3).
+"""Network-enabled sandboxed tools connect only to the operator's port list (3).
 
 - adversarial M-4: the auto-created default sandbox config stored the default ports, so a later
   LETTA_LANDLOCK_TCP_CONNECT_PORTS never applied while the startup report said it did. A stored config now

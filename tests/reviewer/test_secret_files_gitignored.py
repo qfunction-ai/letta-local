@@ -1,4 +1,4 @@
-"""v0.16.42 P0-8 small batch (reviewer-authored): secret files created 0600 from the start; `.letta/` ignored.
+"""Secret files are created 0600 from the start; `.letta/` ignored.
 
 P4 (deferred from 0.16.41): startup.sh wrote the generated Postgres password to ${LETTA_DIR}/pg_password and the
 Redis password into redis.conf with the default umask, then chmod 600, so each file was briefly readable by

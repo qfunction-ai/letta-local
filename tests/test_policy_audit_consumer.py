@@ -1,6 +1,6 @@
 """Tests for the policy AUDIT consumer path (agent_security.check_policy).
 
-v0.16.37 (review L-5 + P-7): AUDIT is log-and-continue in the engine, so
+v0.16.37: AUDIT is log-and-continue in the engine, so
 collected audit entries are logged regardless of the terminal outcome, and
 the model-facing audit_warning text is gated to memory-write tools only.
 """

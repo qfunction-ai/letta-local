@@ -1,5 +1,4 @@
-# tests/reviewer/test_r3_list_symlinks.py  (reviewer-authored, Protocol v1.1; commit unchanged)
-# R-3: the list route does not report symlinks (to files or to dirs).
+# The list route does not report
 # Calls the real list_agent_files coroutine with a stub server.
 import asyncio
 import os

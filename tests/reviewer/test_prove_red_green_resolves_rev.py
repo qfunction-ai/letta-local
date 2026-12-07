@@ -1,4 +1,4 @@
-"""v0.16.42: prove_red_green.sh resolves its <fix-commit> to a sha before using it in the worktree (reviewer).
+"""prove_red_green.sh resolves its <fix-commit> to a sha before using it in the worktree (reviewer).
 
 The script runs `git -C <worktree> checkout <fix>^` and `<fix>` to swap product files. A relative rev such as
 HEAD~1 then resolves against the worktree's own HEAD (the fix commit), not the caller's, so RED and GREEN
@@ -19,7 +19,7 @@ SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "prove_red_green.sh"
 
 
 def _clean_env(**extra: str) -> dict[str, str]:
-    # Same convention as test_p010_hook_baseline.py and test_p07_hook_ruff_gate.py (P0-10).
+    # Same convention as test_hook_baseline.py and test_hook_ruff_gate.py (P0-10).
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "PYTEST"))}
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env.update(extra)

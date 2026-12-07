@@ -1,4 +1,4 @@
-"""v0.16.43 item 4: the backup and restore witness and its documentation (reviewer-authored, ER-9.3).
+"""The backup and restore witness and its documentation.
 
 scripts/smoke/backup_witness.sh backs up the image's two volumes with the stack stopped, wipes them, restores, and
 checks the agent, its memory, file, policy, a tool run, an encrypted secret (with the same key, and refused with a

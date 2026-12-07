@@ -1,4 +1,4 @@
-"""v0.16.42: the image takes uv from a fixed version and digest, never a floating tag (reviewer)."""
+"""The image takes uv from a fixed version and digest, never a floating tag (reviewer)."""
 
 import re
 from pathlib import Path

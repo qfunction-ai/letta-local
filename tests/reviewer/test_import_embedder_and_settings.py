@@ -1,5 +1,4 @@
-# tests/reviewer/test_rr2_import_embedder_and_settings.py  (reviewer-authored, Protocol v1.1; commit unchanged)
-# RR-2 (.41 adversarial re-review of the fix batch):
+# Agent-file import keeps the file's model settings and rebuilds
 #  F7  Import step 5 built the FILE embedder from the file's own embedding_config,
 #      before step 6 stripped its endpoint. OpenAIEmbedder sends the server's
 #      OPENAI_API_KEY to base_url=<embedding_endpoint>: a crafted .af with content

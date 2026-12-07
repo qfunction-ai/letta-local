@@ -1,10 +1,10 @@
-"""v0.16.42 K-8: the endpoint key witness (reviewer-authored).
+"""The endpoint key witness.
 
 scripts/smoke/endpoint_key_witness.sh boots its own stack with a canary OpenAI key whose configured base is a
 key sink's first port, and checks that the sink's second port (an endpoint the server did not configure) never
 receives the canary: through a stored embedding endpoint, a BYOK provider and the provider check endpoint. These
 tests cover what runs without Docker: the verdict self-test, the sink, the compose wiring, the refusal without an
-image, and the post_evidence.sh `keys` kind (CI runs the self-test: test_p0_ci.py). The witness itself runs on the
+image, and the post_evidence.sh `keys` kind (CI runs the self-test: test_ci_self_checks.py). The witness itself runs on the
 implementer's Docker host.
 
 Every subprocess gets an explicit env with no GIT_* variables (this file runs inside the pre-push hook).

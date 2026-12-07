@@ -1,4 +1,4 @@
-"""v0.16.42 F4 (reviewer-authored; independent review round F4).
+"""Secret redaction in responses and the secret scan gate.
 
 1. OTel redaction (adversarial M-5 = security M-1). R2S-4 redacted by name only, so environment-variable values
    (`{"key": ..., "value": ...}`), a stdio MCP server's `env` and `args`, camelCase names (`accessToken`) and

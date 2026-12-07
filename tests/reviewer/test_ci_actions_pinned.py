@@ -1,4 +1,4 @@
-"""v0.16.42 C7 and the P0-3 workflow part: CI actions pinned to commits; the Migration Tester runs on every PR (reviewer).
+"""CI actions pinned to commits; the Migration Tester runs on every PR (reviewer).
 
 A tag like `actions/checkout@v4` can be moved to other code by whoever controls that repository, and the workflow
 runs whatever it points to, with the workflow's token (container-publish.yml can write packages). Every action is

@@ -1,4 +1,4 @@
-"""v0.16.43 W-1: startup scan of stored values that carry a server secret.
+"""Startup scan of stored values that carry a server secret.
 
 The scan (letta/security/server_credentials.py::scan_stored_values_for_secrets)
 pages sandbox_environment_variables and agent_environment_variables, decrypts

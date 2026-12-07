@@ -1,10 +1,10 @@
-"""v0.16.42 P0-12 and the start of P0-6: CI (reviewer-authored).
+"""The CI self-checks.
 
 Every `uv sync` in CI uses --locked, so a stale uv.lock fails CI. tests.yml installs the image's extras
 (the Dockerfile's) plus dev, so CI tests what ships. A host-suite job runs the pre-push test set and the
 rig, evidence and K-8 witness self-tests on Linux, and tests.yml runs on pushes to release branches.
 These land in their own commits: pushing a workflow change needs the `workflows` permission, which the
-implementer's GitHub App doesn't have (Interim-186 step 6).
+the bot identity can't hold.
 """
 
 import pathlib

@@ -84,7 +84,7 @@ def test_nonroot_server_passes_no_switch(monkeypatch):
     the same case whether or not the non-root uid happens to equal the
     sandbox uid: the mode is passed in, and reduced means no switch.
     (A DIFFERENT non-root uid is refused by the gate; see
-    test_b43_itemC_uid_gate.py.)"""
+    test_sandbox_uid_gate.py.)"""
     kwargs = _run(monkeypatch, sandbox_uid=1000, mode="reduced")
     assert "user" not in kwargs
     assert "group" not in kwargs

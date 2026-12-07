@@ -1,5 +1,4 @@
-# tests/reviewer/test_r2b_download_swap.py  (reviewer-authored, Protocol v1.1; commit unchanged)
-# R-2b: the download route must not follow a symlink swapped in after
+# The download route must not follow
 # _validate_path resolved the path. Drives the real get_agent_file and
 # consumes the returned response over ASGI, so the bytes that would be
 # served are what is checked (a path-based FileResponse opens the file

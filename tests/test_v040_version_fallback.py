@@ -1,4 +1,4 @@
-"""v0.16.40 review nit: __version__ has no stale literal.
+"""v0.16.40: __version__ has no stale literal.
 
 `version("letta")` raises PackageNotFoundError for missing metadata; it
 never returns falsy, so `version(...) or "0.16.40"` was a dead path whose

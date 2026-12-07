@@ -1,4 +1,4 @@
-"""v0.16.42 K-5: repair routes for stored embedding configs (reviewer-authored).
+"""Repair routes for stored embedding configs.
 
 Source, folder and archive updates accept an `embedding` handle. `ProviderManager.embedding_config_for_update`
 resolves it (or a supplied config) to the server's config for that model, keeps the current user fields on a

@@ -1,4 +1,4 @@
-"""v0.16.42 R2A-7 and R2S-8 (reviewer-authored).
+"""Every async helper the rig exercises is awaited.
 
 R2A-7: the V1 agent (used by group and sleeptime agents) called the async `agent_security.check_policy`
 without `await`. The result was a coroutine, so every V1 tool call failed on `.allowed`.
