@@ -13,6 +13,7 @@ Every subprocess gets an explicit env with no GIT_* variables (this file runs in
 import json
 import os
 import pathlib
+import re
 import shutil
 import socket
 import subprocess
@@ -64,8 +65,33 @@ def test_witness_self_test_passes(tmp_path):
         ["bash", str(WITNESS)], env=_env(tmp_path, K8_SELF_TEST="1"), cwd=tmp_path, capture_output=True, text=True, timeout=120
     )
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "== K-8 self-test: PASS=24 FAIL=0 (expected 24 PASS) ==" in r.stdout
+    assert "== K-8 self-test: PASS=29 FAIL=0 (expected 29 PASS) ==" in r.stdout
     assert _stub_log(tmp_path) == ""
+
+
+def test_the_judge_probe_shape_matches_the_product_probe_source():
+    # The byok judge classes a keyless request as the server's tool-capability
+    # probe only when its body is the exact fixed payload. The fixed message
+    # text and the single echo tool are read from the product source here: if
+    # the probe payload ever changes, this pin fails until the judge's shape
+    # is updated with it.
+    probe = (ROOT / "letta/llm_api/tool_capability_probe.py").read_text()
+    tool_name = re.search(r'"name":\s*"([^"]+)"', probe).group(1)
+    message_text = re.search(r'"content":\s*"([^"]+)"', probe).group(1)
+    text = WITNESS.read_text()
+    assert message_text in text, "the witness's probe message no longer matches the product probe"
+    # the planted probe body spells the tool name the way the request wire sees it
+    assert f'"function":{{"name":"{tool_name}"}}' in text, tool_name
+    # the judge parses the body and demands exactly one message of the fixed
+    # text, one echo tool, and no system key
+    assert '"system" in b' in text and probe_body_defined(text)
+    assert 'b.get("messages") != [{"role": "user", "content": ' in text
+    assert 'and len(tools) == 1' in text
+    assert f'.get("name") == "{tool_name}"' in text, tool_name
+
+
+def probe_body_defined(text):
+    return "def probe_body(l):" in text
 
 
 def test_witness_refuses_without_image_before_docker(tmp_path):

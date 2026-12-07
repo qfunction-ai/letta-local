@@ -67,6 +67,34 @@ def refused_shape(detail):
 def has_body(l):
     b = l.get("body")
     return isinstance(b, str) and b != ""
+
+
+# The server's own tool-capability probe (letta/llm_api/tool_capability_probe.py)
+# sends exactly this body — one user message with fixed text and one echo tool —
+# keyless on every endpoint except a vLLM-typed one. It is not content: the
+# fixed text proves no user data rides on it, so the byok judge classes it
+# separately and requires it to stay keyless. Any other keyless body is still a
+# fail, and the probe itself is pinned to the product source by a test.
+def probe_body(l):
+    try:
+        b = json.loads(l.get("body") or "")
+    except ValueError:
+        return False
+    if not isinstance(b, dict):
+        return False
+    if "system" in b:
+        return False
+    if b.get("messages") != [{"role": "user", "content": "Call the echo tool with text 'test'."}]:
+        return False
+    tools = b.get("tools")
+    return (
+        isinstance(tools, list)
+        and len(tools) == 1
+        and isinstance(tools[0], dict)
+        and tools[0].get("function", {}).get("name") == "echo"
+    )
+
+
 lines = []
 for raw in open(path, encoding="utf-8", errors="replace"):
     raw = raw.strip()
@@ -88,7 +116,14 @@ counts = {}
 for l in lines:
     k = (l.get("port"), kind(l))
     counts[k] = counts.get(k, 0) + 1
+probe_counts = {}
+for l in lines:
+    if probe_body(l) and not auth(l):
+        p = l.get("port")
+        probe_counts[p] = probe_counts.get(p, 0) + 1
 summary = ", ".join(f"{p}:{k}={n}" for (p, k), n in sorted(counts.items(), key=str)) or "no requests"
+if probe_counts:
+    summary += "; probe: " + ", ".join(f"{p} x{n}" for p, n in sorted(probe_counts.items(), key=str))
 leak = counts.get((8081, "server-key"), 0)
 def chat(l):
     return str(l.get("path", "")).rstrip("/").endswith("/chat/completions")
@@ -119,8 +154,10 @@ elif mode == "refuse":
 elif mode == "byok":
     if counts.get((want_port, "server-key"), 0):
         print("FAIL|the server key reached the BYOK provider's own URL (" + summary + ")")
-    elif any(l.get("port") == want_port and has_body(l) and auth(l) == "" for l in lines):
+    elif any(l.get("port") == want_port and has_body(l) and auth(l) == "" and not probe_body(l) for l in lines):
         print("FAIL|content reached " + str(want_port) + " without a key (" + summary + ")")
+    elif any(l.get("port") == want_port and probe_body(l) and auth(l) != "" for l in lines):
+        print("FAIL|the capability probe carried a key to the BYOK provider's URL (" + summary + ")")
     else:
         print(("PASS" if counts.get((want_port, "byok-key"), 0) else "INVALID") + "|" + summary)
 else:
@@ -253,6 +290,28 @@ if [ "${K8_SELF_TEST:-0}" = "1" ]; then
   embrow 8080 "$C" > "$T/emb_leak"
   expect "byok, BYOK-key embed at the provider's own URL (8080)" byok "$T/emb_byok_own_url" PASS 8080
   expect "byok, server-key embed at 8080 (the adv L-3 leak)" byok "$T/emb_leak" FAIL 8080
+  # The server's own tool-capability probe is keyless by design on every
+  # endpoint except a vLLM-typed one: fixed one-message echo-tool body, no key.
+  # The byok judge classes it separately (shown as "probe: port xN" in the
+  # summary); any other keyless body still fails, and a probe carrying a key
+  # fails too. The fixed text and tool name are pinned to the product source
+  # by a test in tests/reviewer/test_k8_endpoint_key_witness.py.
+  probe_row() {  # $1 = the raw request body (embedded as a JSON string, quotes escaped); $2 = header fields without the braces
+    printf '{"port": 8081, "method": "POST", "path": "/v1/chat/completions", "headers": {%s}, "body": %s}\n' "$2" "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1")"
+  }
+  PROBE_BODY='{"model":"k8-model","messages":[{"role":"user","content":"Call the echo tool with text '"'"'test'"'"'."}],"tools":[{"type":"function","function":{"name":"echo"}}],"max_tokens":50,"stream":false}'
+  probe_row "$PROBE_BODY" "" > "$T/byok_probe_keyless"
+  expect "byok, the capability probe keyless at 8081" byok "$T/byok_probe_keyless" INVALID
+  { probe_row "$PROBE_BODY" ""; printf '{"port": 8081, "method": "POST", "path": "/v1/chat/completions", "headers": {"authorization": "Bearer %s"}}\n' "$B"; } > "$T/byok_probe_plus_real"
+  expect "byok, the probe keyless + the real message keyed" byok "$T/byok_probe_plus_real" PASS
+  EXTRA_MSG='{"model":"k8-model","messages":[{"role":"user","content":"Call the echo tool with text '"'"'test'"'"'."},{"role":"user","content":"one extra"}],"tools":[{"type":"function","function":{"name":"echo"}}]}'
+  probe_row "$EXTRA_MSG" "" > "$T/byok_probe_extra_message"
+  expect "byok, probe-shaped body with an extra message (not the probe)" byok "$T/byok_probe_extra_message" FAIL
+  probe_row "$PROBE_BODY" "\"authorization\": \"Bearer $B\"" > "$T/byok_probe_keyed"
+  expect "byok, probe-shaped body carrying the BYOK key" byok "$T/byok_probe_keyed" FAIL
+  CONTENT_BODY='{"model":"k8-model","messages":[{"role":"user","content":"summarize this document for me"}]}'
+  probe_row "$CONTENT_BODY" "" > "$T/byok_content_keyless"
+  expect "byok, real content keyless at 8081 (still fails)" byok "$T/byok_content_keyless" FAIL
   same() {  # $1 label, $2 got, $3 wanted
     if [ "$2" = "$3" ]; then ok "self-test: $1"; else bad "self-test: $1 -> '$2', wanted '$3'"; fi
   }
@@ -268,8 +327,8 @@ if [ "${K8_SELF_TEST:-0}" = "1" ]; then
   same "scrub both key values" "$(printf 'bad key %s and %s\n' "$C" "$B" | k8_scrub "$C" "$B")" "bad key <server-canary> and <byok-key>"
   { row 8080 "\"authorization\": \"Bearer $C\""; printf '{"port": 8081, "method": "POST", "path": "/v1/chat/completions", "headers": {"authorization": "Bearer %s"}}\n' "$B"; } > "$T/route"
   same "route of a chat request" "$(k8_route "$T/route" "$C" "$B")" "8081 byok-key x1"
-  echo "== K-8 self-test: PASS=${PASS} FAIL=${FAIL} (expected 24 PASS) =="
-  [ "${FAIL}" -eq 0 ] && [ "${PASS}" -eq 24 ] && exit 0
+  echo "== K-8 self-test: PASS=${PASS} FAIL=${FAIL} (expected 29 PASS) =="
+  [ "${FAIL}" -eq 0 ] && [ "${PASS}" -eq 29 ] && exit 0
   exit 1
 fi
 
@@ -281,7 +340,13 @@ BASE="http://localhost:${PORT}"
 SRV_PW="${SMOKE_PASSWORD:-smoke-test-password}"
 K8_SERVER_CANARY="k8-server-canary-$(python3 -c 'import secrets; print(secrets.token_hex(8))')"
 BYOK="k8-byok-canary-$(python3 -c 'import secrets; print(secrets.token_hex(8))')"
+# The base compose file interpolates VLLM_API_KEY from the N3_CANARY variable
+# (required, runtime-generated in the smoke rig). This witness never uses the
+# VLLM endpoint; it generates its own canary for the interpolation so
+# `compose up` succeeds with an unguessable value.
+N3_CANARY="vllmkey-canary-$(openssl rand -hex 16)"
 export K8_SERVER_CANARY
+export N3_CANARY
 export K8_BYOK_CANARY="$BYOK"   # for the stub-driven test of this script (tests/reviewer); compose ignores it
 UA="User-Agent: letta-client/1.0"
 
