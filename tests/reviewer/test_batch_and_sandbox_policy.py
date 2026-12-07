@@ -98,7 +98,7 @@ def _real_agent_state(tools=None):
     return state
 
 
-# --- X1: batch rethink_memory through the gate -----------------------------
+# --- batch memory writes go through the gate -------------------------------
 
 
 def _rethink_param(state, actor, args=None):
@@ -262,7 +262,7 @@ class _FakePool:
         return [await fn(p) for p in params]
 
 
-# --- X2: execute() does not re-wrap a ToolExecutionResult -------------------
+# --- execute() does not re-wrap a ToolExecutionResult -----------------------
 
 
 def test_execute_passes_through_result_object(monkeypatch):
@@ -329,7 +329,7 @@ def test_execute_passes_through_result_object(monkeypatch):
         assert forbidden not in text, f"the refusal text must not contain agent fields ({forbidden}): {text}"
 
 
-# --- X5: run_code under a restrictive policy runs without injection --------
+# --- run_code under a restrictive policy runs without injection ------------
 
 
 def test_run_code_restrictive_no_injection(monkeypatch):
@@ -465,7 +465,7 @@ def test_run_code_permissive_injects(monkeypatch):
     )
 
 
-# --- F1 follow-ups: actor reaches the loader; loader exception fail-closed ---
+# --- the executor's actor reaches the loader; a loader exception leaves the checker fail-closed ---
 
 
 def test_executor_actor_reaches_loader(monkeypatch):
@@ -558,7 +558,7 @@ def test_loader_exception_leaves_fail_closed(monkeypatch):
     )
 
 
-# --- X3: loop detection counts as restrictive -------------------------------
+# --- loop detection counts as restrictive -----------------------------------
 
 
 def test_loop_detection_enabled_is_restrictive():
@@ -571,7 +571,7 @@ def test_loop_detection_disabled_is_not_restrictive():
     assert policy_is_restrictive(policy) is False, "disabled loop detection must not be restrictive"
 
 
-# --- X4: canary check on the direct path ------------------------------------
+# --- canary check on the direct path ----------------------------------------
 
 
 def test_canary_call_denied_and_audited(monkeypatch):
@@ -617,7 +617,7 @@ def test_canary_check_runs_before_approval(monkeypatch):
     assert outcome == "deny", f"the canary check must run before approval gating: {outcome}"
 
 
-# --- X6: approval refusals record the denial audit event --------------------
+# --- approval refusals record the denial audit event ------------------------
 
 
 class _Sham:
@@ -653,7 +653,7 @@ def test_approval_refusal_records_denial_audit(monkeypatch):
     )
 
 
-# --- X7: neutral batch error on gate failure ---------------------------------
+# --- neutral batch error on gate failure ------------------------------------
 
 
 def test_batch_gate_failure_returns_neutral_message(monkeypatch):
@@ -691,9 +691,7 @@ def test_batch_gate_failure_returns_neutral_message(monkeypatch):
     assert "secret internals" not in str(result.func_return), "the exception detail must not reach the model"
 
 
-# --- X8: loader docstring accuracy is behavior-checked via the real loader ---
-# (load_policy_for_state does not raise on a failed load: the checker comes
-# back deny-all.)
+# --- a failed load returns a deny-all checker, it does not raise ------------
 
 
 def test_loader_failure_returns_deny_all_checker(monkeypatch):
