@@ -321,12 +321,34 @@ def test_upgrade_downgrade_on_a_seeded_database(pg):
         exec(_migration_sql(mod, "downgrade"), downgrade_ns)
         downgrade_ns["downgrade"]()
     except RuntimeError as e:
-        assert "deployment-scope" in str(e)
+        assert "deployment" in str(e) and "sevt" not in str(e)
     else:
         raise AssertionError("the downgrade did not refuse with a deployment row present")
 
-    # without one, the downgrade returns the table to its former shape
+    # it refuses on an organization-scope row too: agent_id may be NULL there,
+    # and the placeholder dance could not restore NOT NULL under it. The refusal
+    # names the scopes present and the schema is unchanged afterwards.
     pg.run("DELETE FROM security_events WHERE id = 'sevt-d'")
+    pg.run("INSERT INTO security_events (id, agent_id, organization_id, event_type, event_data, scope) "
+           "VALUES ('sevt-o', NULL, 'org-1', 'org_event', '{}', 'organization')")
+    before = _rows(pg, "SELECT is_nullable FROM information_schema.columns "
+                       "WHERE table_name = 'security_events' AND column_name IN ('agent_id','organization_id','scope') "
+                       "ORDER BY column_name")
+    try:
+        org_downgrade_ns = dict(namespace)
+        exec(_migration_sql(mod, "downgrade"), org_downgrade_ns)
+        org_downgrade_ns["downgrade"]()
+    except RuntimeError as e:
+        assert "organization: 1" in str(e), str(e)
+    else:
+        raise AssertionError("the downgrade did not refuse with an organization-scope row present")
+    after = _rows(pg, "SELECT is_nullable FROM information_schema.columns "
+                      "WHERE table_name = 'security_events' AND column_name IN ('agent_id','organization_id','scope') "
+                      "ORDER BY column_name")
+    assert before == after, (before, after)
+    pg.run("DELETE FROM security_events WHERE id = 'sevt-o'")
+
+    # without one, the downgrade returns the table to its former shape
     exec(_migration_sql(mod, "downgrade"), downgrade_ns)
     downgrade_ns["downgrade"]()
     info = _rows(pg, "SELECT is_nullable FROM information_schema.columns "
@@ -386,6 +408,9 @@ class _OpShim:
 
             def scalar(self):
                 return self._rows[0][0] if self._rows else None
+
+            def __iter__(self):
+                return iter(self._rows)
 
         class _Bind:
             dialect = type("_Dialect", (), {})()
@@ -468,3 +493,27 @@ def test_an_agent_scope_failure_keeps_the_warning(caplog):
     warnings = [r for r in caplog.records if r.levelno == 30]
     assert warnings, "no WARNING record for the failed agent-scope write"
     assert not [r for r in caplog.records if r.levelno == 40]
+
+
+def test_an_empty_event_type_writes_nothing_and_counts_as_a_failure(registry, caplog):
+    import letta.security.audit as audit_mod
+    from letta.orm.security_event import SecurityEvent
+    from letta.security.audit import AuditLogger, audit_log
+    from letta.server.db import db_registry
+    from sqlalchemy import select
+
+    with unittest.mock.patch("letta.server.db.db_registry", _FakeRegistry(registry)):
+        with pytest.raises(ValueError):
+            asyncio.run(AuditLogger().log(agent_id="agent-1", organization_id="org-1", event_type="", event_data={}))
+
+        with caplog.at_level("WARNING"):
+            asyncio.run(audit_log(AuditLogger(), agent_id="agent-1", event_type="", event_data={}))
+
+    async def count_rows():
+        async with db_registry.async_session() as session:
+            return len((await session.execute(select(SecurityEvent))).scalars().all())
+
+    assert asyncio.run(count_rows()) == 0, "an untyped event must not be written"
+    assert audit_mod.get_audit_write_failures() >= 1, "the empty event_type counts as a failed write"
+    warnings = [r for r in caplog.records if r.levelno == 30]
+    assert warnings, "the audit_log helper logged the ValueError as a failed write"

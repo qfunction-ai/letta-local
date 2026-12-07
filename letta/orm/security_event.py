@@ -61,7 +61,7 @@ class SecurityEvent(SqlalchemyBase):
         String, nullable=True, doc="ID of the user or agent that triggered the event."
     )
     principal_id: Mapped[Optional[str]] = mapped_column(
-        String, nullable=True, doc="Identity-provider principal ID for events caused by an external identity."
+        String, nullable=True, doc="The API principal that made the request ('admin' or the application id) for events caused by an API call."
     )
     idp_issuer: Mapped[Optional[str]] = mapped_column(
         String, nullable=True, doc="The identity provider's issuer URL for identity-caused events."

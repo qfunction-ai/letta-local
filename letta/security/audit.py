@@ -123,7 +123,12 @@ class AuditLogger:
         scope-shape CHECK). 'organization' requires organization_id;
         'deployment' requires both agent_id and organization_id to be
         None — the event is about the deployment itself.
+
+        event_type is required: a call that omits it raises ValueError
+        rather than writing an untyped event.
         """
+        if not event_type:
+            raise ValueError("audit log: event_type is required")
         from letta.orm.security_event import SecurityEvent
         from letta.server.db import db_registry
 

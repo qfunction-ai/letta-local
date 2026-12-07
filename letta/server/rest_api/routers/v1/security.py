@@ -26,7 +26,7 @@ class SecurityEventResponse(BaseModel):
     event_type: str = Field(..., description="Event type (e.g. tool_executed, tool_denied)")
     event_data: Optional[dict] = Field(None, description="Event-type-specific data (JSON)")
     actor_id: Optional[str] = Field(None, description="Actor ID")
-    principal_id: Optional[str] = Field(None, description="Identity-provider principal ID (if identity-caused)")
+    principal_id: Optional[str] = Field(None, description="The API principal that made the request ('admin' or the application id)")
     idp_issuer: Optional[str] = Field(None, description="The identity provider's issuer URL (if identity-caused)")
     idp_subject: Optional[str] = Field(None, description="The identity provider's subject claim (if identity-caused)")
     scope: str = Field("agent", description="What the event is about: agent, organization, or deployment")

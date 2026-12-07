@@ -24,9 +24,11 @@ ER-1.4 dry-run note: this migration changes no row values except setting
 scope='agent' on existing rows. No secret material is read or written.
 
 Postgres only (named CHECK constraints, DEFAULT now()); on any other dialect it
-does nothing. The downgrade refuses (RuntimeError) when any deployment-scope row
-exists: agent_id would have to become NOT NULL again, and those rows could not be
-represented.
+does nothing. The downgrade refuses (RuntimeError) when any non-agent-scope row
+exists — an organization-scope row may have agent_id NULL, and a deployment-scope
+row has both ids NULL — because agent_id and organization_id would have to become
+NOT NULL again, and those rows could not be represented. The refusal names the
+scopes present and their row counts.
 
 Revision ID: a7f3d2e9b1c4
 Revises: f1c3d5e7a9b2
@@ -81,20 +83,20 @@ def upgrade() -> None:
 def downgrade() -> None:
     if op.get_bind().dialect.name != "postgresql":
         return
-    has_deployment = op.get_bind().execute(
-        sa.text("SELECT EXISTS (SELECT 1 FROM security_events WHERE scope = 'deployment')")
+    counts = op.get_bind().execute(
+        sa.text("SELECT scope, count(*) FROM security_events GROUP BY scope")
     )
-    if has_deployment.scalar():
+    present = {scope: n for scope, n in counts}
+    non_agent = {scope: n for scope, n in present.items() if scope != "agent"}
+    if non_agent:
+        detail = ", ".join(f"{scope}: {n}" for scope, n in sorted(non_agent.items()))
         raise RuntimeError(
-            "downgrade refused: security_events holds deployment-scope rows; agent_id cannot become NOT NULL "
-            "while they exist. Delete or re-scope those rows first."
+            f"downgrade refused: security_events holds non-agent-scope rows ({detail}); "
+            "agent_id and organization_id cannot become NOT NULL while they exist. "
+            "Delete or re-scope those rows first."
         )
-    op.execute("UPDATE security_events SET agent_id = '__deployment_scope__' WHERE agent_id IS NULL")
-    op.execute("UPDATE security_events SET organization_id = '__deployment_scope__' WHERE organization_id IS NULL")
     op.alter_column("security_events", "agent_id", nullable=False)
     op.alter_column("security_events", "organization_id", nullable=False)
-    op.execute("UPDATE security_events SET agent_id = NULL WHERE agent_id = '__deployment_scope__'")
-    op.execute("UPDATE security_events SET organization_id = NULL WHERE organization_id = '__deployment_scope__'")
     op.drop_constraint("ck_security_events_scope_shape", "security_events", type_="check")
     op.drop_constraint("ck_security_events_scope_value", "security_events", type_="check")
     op.drop_column("security_events", "scope")
