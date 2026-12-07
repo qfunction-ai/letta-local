@@ -127,7 +127,7 @@ async def _legacy_counts() -> dict:
     return counts
 
 
-async def _apply_legacy(skipped: list | None = None) -> bool:
+async def _apply_legacy(skipped: list | None = None, progress=None) -> bool:
     """Move legacy-only plaintext into the encrypted column (encrypted, marked, round-trip checked) and clear
     every legacy copy. Batches of APPLY_BATCH per transaction; every touched row is re-read after the commit.
     Never prints values.
@@ -188,6 +188,8 @@ async def _apply_legacy(skipped: list | None = None) -> bool:
                             )
                         if result.rowcount == 1:
                             done.append((legacy, enc, kind, row_id, legacy_value, action))
+                            if progress is not None:
+                                progress()
                         else:
                             skipped.append(f"{table}.{legacy} id={row_id}")
         async with db_registry.async_session() as session:
@@ -273,7 +275,7 @@ def _batches(rows, size=None):
         yield rows[i : i + size]
 
 
-async def _apply(treat_ambiguous: bool, skipped: list | None = None) -> bool:
+async def _apply(treat_ambiguous: bool, skipped: list | None = None, progress=None) -> bool:
     """Re-encrypt plaintext + unmarked-encrypted rows. Round-trip confirmation runs per row, INSIDE the
     transaction (a failure rolls that batch back), and every rewritten row is re-read post-commit and compared
     to its OWN expected plaintext (v0.16.40 review V-1).
@@ -324,6 +326,8 @@ async def _apply(treat_ambiguous: bool, skipped: list | None = None) -> bool:
                         )
                         if result.rowcount == 1:
                             written.append((col, row_id, expected_plain))
+                            if progress is not None:
+                                progress()
                         else:
                             skipped.append(f"{table}.{col} id={row_id}")
         # Phase 2: post-commit re-read of EVERY rewritten row, compared to its own expected plaintext.
@@ -342,7 +346,7 @@ async def _apply(treat_ambiguous: bool, skipped: list | None = None) -> bool:
         if written:
             changed_any = True
     # DS-1: legacy plaintext copies, after the encrypted columns are done
-    if await _apply_legacy(skipped):
+    if await _apply_legacy(skipped, progress=progress):
         changed_any = True
     return changed_any
 

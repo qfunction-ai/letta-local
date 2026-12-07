@@ -375,6 +375,24 @@ if ! alembic upgrade head; then
 fi
 echo "Database migration completed successfully."
 
+# v0.16.44: deployment preflight — converge stored secrets to the current
+# encryption key and record the key check (Postgres only; skips elsewhere
+# or without a key). Runs after the migration and before the collector and
+# the server; a non-zero exit stops the container with the same code.
+echo "Running deployment preflight..."
+if letta deployment preflight; then
+    echo "Deployment preflight completed successfully."
+else
+    preflight_rc=$?
+    case "$preflight_rc" in
+        2) echo "ERROR: deployment preflight: the configured encryption key is not the key the database was encrypted with (exit 2)." ;;
+        3) echo "ERROR: deployment preflight: ambiguous stored secrets need a manual decision — see the preflight log (exit 3)." ;;
+        4) echo "ERROR: deployment preflight: timed out waiting for the deployment advisory lock (exit 4)." ;;
+        *) echo "ERROR: deployment preflight failed (exit $preflight_rc)." ;;
+    esac
+    exit "$preflight_rc"
+fi
+
 # Set permissions for tool execution directory if configured
 if [ -n "$LETTA_SANDBOX_MOUNT_PATH" ]; then
     if ! chmod 777 "$LETTA_SANDBOX_MOUNT_PATH"; then

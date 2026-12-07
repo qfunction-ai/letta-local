@@ -236,6 +236,14 @@ async def lifespan(app_: FastAPI):
         logger.info(f"[Worker {worker_id}] Disabled pinecone")
 
     logger.info(f"[Worker {worker_id}] Starting scheduler with leader election")
+    # v0.16.44: read-only key check, before the server becomes ready — with
+    # the check row present it must decrypt with the resolved key (a
+    # mismatch refuses to serve with the preflight exit-2 message); without
+    # it, one WARNING. Never writes (the check row is written only by
+    # `letta deployment preflight`).
+    from letta.cli.deployment_cli import verify_key_check_async
+
+    await verify_key_check_async()
     global server
     await server.init_async(init_with_default_org_and_user=not settings.no_default_actor)
 

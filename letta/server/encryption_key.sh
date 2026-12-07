@@ -99,9 +99,10 @@ letta_ensure_key_file() {
         fi
         lek_perm="$(stat -c %a "$lek_key_dir" 2>/dev/null || stat -f %Lp "$lek_key_dir" 2>/dev/null)"
         if [ -n "$lek_perm" ]; then
-            # the last three octal digits: user, group, other. The group
-            # digit 2-7 carries the group-write bit and the other digit
-            # 2-7 carries the other-write bit — either is a refusal. The
+            # the last three octal digits: user, group, other. The write
+            # bit sits in the digits 2, 3, 6 and 7: a group digit of
+            # 2, 3, 6 or 7 is group-writable and an other digit of
+            # 2, 3, 6 or 7 is other-writable — either is a refusal. The
             # case patterns must span all three digits, and POSIX sh has
             # no 8# base conversion to do this arithmetically.
             lek_last3="$(printf '%s' "$lek_perm" | awk '{ print substr($0, length($0) - 2) }')"
