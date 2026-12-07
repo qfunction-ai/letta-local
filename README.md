@@ -166,14 +166,19 @@ Back up the database, the `/data/letta` volume and `LETTA_ENCRYPTION_KEY` (which
 If the server ran without `LETTA_ENCRYPTION_KEY`, secrets (agent API keys, provider keys, MCP tokens) are stored as plaintext in the database. Setting a key later does **not** re-encrypt them. Fix:
 
 1. Set `LETTA_ENCRYPTION_KEY` (32+ random characters).
-2. Dry run — see what would change (in the container):
+2. Dry run — see what would change (in the container). With an external database (`LETTA_PG_URI` points at it):
    ```bash
    docker exec <container> letta secrets reencrypt
    ```
+   With the single-container install (internal PostgreSQL, generated password), the command needs the database URI — the server's own `LETTA_PG_URI` lives only inside `startup.sh`'s process tree, and without it the CLI falls back to `letta:letta@localhost` and fails authentication:
+   ```bash
+   docker exec <container> sh -c 'LETTA_PG_URI="postgresql://letta:$(cat /var/lib/postgresql/data/.letta_pg_password 2>/dev/null || cat /data/letta/pg_password)@localhost:5432/letta" letta secrets reencrypt'
+   ```
    Reports counts per class: unmarked-encrypted (to be marked), plaintext (to be encrypted), ambiguous (needs a decision). Ambiguous rows are listed by table/column/ID — never values.
-3. Apply:
+3. Apply — the same two forms with `--apply --yes`:
    ```bash
    docker exec <container> letta secrets reencrypt --apply --yes
+   docker exec <container> sh -c 'LETTA_PG_URI="postgresql://letta:$(cat /var/lib/postgresql/data/.letta_pg_password 2>/dev/null || cat /data/letta/pg_password)@localhost:5432/letta" letta secrets reencrypt --apply --yes'
    ```
    Ambiguous rows block `--apply` unless you re-enter those secrets through the API (the write path now encrypts them) or pass `--treat-ambiguous-as-plaintext --yes`, declaring no other key has ever been used on this database.
 4. Only then set `LETTA_REQUIRE_ENCRYPTION=true` (refuses future plaintext stores).
