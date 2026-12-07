@@ -351,6 +351,18 @@ PSQLRECOVER
     # Set default connection URI for internal postgres
     export LETTA_PG_URI="postgresql://${POSTGRES_USER:-letta}:${POSTGRES_PASSWORD}@localhost:5432/${POSTGRES_DB:-letta}"
     echo "Using internal PostgreSQL at: localhost:5432 (scram-sha-256, generated password)"
+
+    # v0.16.44: generate the encryption key file on first boot (only in
+    # this internal-Postgres branch, after Postgres is ready and before the
+    # migration). The helper exports nothing and never prints the key or
+    # its length: the server reads the key from the file itself
+    # (letta/settings.py). keys/ stays root:root 0700 — the ownership
+    # handling earlier in this file deliberately leaves it alone.
+    startup_dir="$(cd "$(dirname "$0")" && pwd)"
+    # shellcheck disable=SC1091
+    # (the helper sits next to this script at runtime)
+    . "${startup_dir}/encryption_key.sh"
+    letta_ensure_key_file "${LETTA_DIR:-/data/letta}"
 fi
 
 # Attempt database migration
