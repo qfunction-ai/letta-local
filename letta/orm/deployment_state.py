@@ -12,6 +12,7 @@ updated_at is NOT NULL to match. Row-level updated_at maintenance lives
 in the manager's set(), not in an ORM onupdate hook.
 """
 
+from datetime import datetime
 from typing import Optional
 
 from sqlalchemy import DateTime, String, func
@@ -27,7 +28,7 @@ class DeploymentState(Base):
 
     key: Mapped[str] = mapped_column(String, primary_key=True, doc="The state key (e.g. a feature-gate name).")
     value: Mapped[str] = mapped_column(String, nullable=False, doc="The state value.")
-    updated_at: Mapped[Optional[object]] = mapped_column(
+    updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
         server_default=func.now(),
@@ -46,14 +47,12 @@ class DeploymentStateManager:
 
     async def get(self, key: str) -> Optional[str]:
         from letta.server.db import db_registry
-        from sqlalchemy import select
 
         async with db_registry.async_session() as session:
             row = await session.get(DeploymentState, key)
             return row.value if row else None
 
     async def set(self, key: str, value: str) -> None:
-        from letta.orm.deployment_state import DeploymentState
         from letta.server.db import db_registry
         from sqlalchemy.dialects.postgresql import insert as pg_insert
 

@@ -56,9 +56,17 @@ _FakeRegistry._current = None
 
 
 async def _make_engine():
+    """An in-memory SQLite engine with the real ORM metadata.
+
+    check_same_thread=False matches the other in-memory aiosqlite tests
+    (endpoint_report, stored_secret_scan, e1_v1_apply): when the full
+    suite has already imported letta.orm.sqlite_functions, its global
+    connect listener calls create_function on the raw connection from
+    this thread, and aiosqlite owns the connection in its worker thread.
+    """
     from letta.orm.sqlalchemy_base import SqlalchemyBase
 
-    engine = create_async_engine("sqlite+aiosqlite://")
+    engine = create_async_engine("sqlite+aiosqlite://", connect_args={"check_same_thread": False})
     async with engine.begin() as conn:
         await conn.run_sync(SqlalchemyBase.metadata.create_all)
     return engine
@@ -86,15 +94,6 @@ def _patched_registry():
     import letta.server.db as server_db
 
     return server_db
-
-
-async def _make_engine():
-    from letta.orm.sqlalchemy_base import SqlalchemyBase
-
-    engine = create_async_engine("sqlite+aiosqlite://")
-    async with engine.begin() as conn:
-        await conn.run_sync(SqlalchemyBase.metadata.create_all)
-    return engine
 
 
 # ---- deployment-scope events store with no agent and no organization ----
@@ -285,6 +284,7 @@ def pg():
     schema = f"scpt_{uuid.uuid4().hex[:12]}"
     conn.run(f"CREATE SCHEMA {schema}")
     conn.run(f"SET search_path TO {schema}")
+    conn.schema_name = schema
     try:
         yield conn
     finally:
@@ -305,6 +305,55 @@ def test_upgrade_downgrade_on_a_seeded_database(pg):
 
     assert _rows(pg, "SELECT scope FROM security_events ORDER BY id") == [("agent",), ("agent",)]
     _rows(pg, "SELECT key, value, updated_at FROM deployment_state")  # the table exists with its columns
+
+    # the real DeploymentStateManager runs against the seeded schema: the
+    # fixture's schema name drives an asyncpg engine's search_path, patched
+    # in as db_registry so the manager's sessions land on this schema.
+    from letta.orm.deployment_state import DeploymentStateManager
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    uri = os.environ["LETTA_TEST_PG_URI"].replace("postgresql+pg8000://", "postgresql+asyncpg://")
+
+    async def mgr_body(method, key, value):
+        from letta.orm.deployment_state import DeploymentState  # noqa: F401  (registers the mapper)
+
+        import letta.server.db as server_db
+
+        # one engine per call: each asyncio.run gets its own event loop, and
+        # asyncpg connections are loop-bound
+        call_engine = create_async_engine(uri, connect_args={"server_settings": {"search_path": pg.schema_name}})
+        fake = _FakeRegistry(call_engine)
+        _FakeRegistry._current = fake
+        try:
+            with unittest.mock.patch.object(server_db, "db_registry", fake):
+                mgr = DeploymentStateManager()
+                if method == "set_if_absent":
+                    result = await mgr.set_if_absent(key, value)
+                else:
+                    await mgr.set(key, value)
+                    result = None
+            await call_engine.dispose()
+            return result
+        finally:
+            _FakeRegistry._current = None
+
+    created = asyncio.run(mgr_body("set_if_absent", "pg-gate", "on"))
+    assert created is True, "set_if_absent must report creating the row"
+    inserted_at = _rows(pg, "SELECT updated_at FROM deployment_state WHERE key = 'pg-gate'")[0][0]
+    assert inserted_at is not None, "set_if_absent's insert must leave updated_at non-null"
+    assert _rows(pg, "SELECT value FROM deployment_state WHERE key = 'pg-gate'") == [("on",)]
+
+    second = asyncio.run(mgr_body("set_if_absent", "pg-gate", "off"))
+    assert second is False, "the second set_if_absent must not claim creation"
+    assert _rows(pg, "SELECT value FROM deployment_state WHERE key = 'pg-gate'") == [("on",)], "set_if_absent must not overwrite"
+
+    pg.run("UPDATE deployment_state SET updated_at = now() - interval '1 hour' WHERE key = 'pg-gate'")
+    backdated_at = _rows(pg, "SELECT updated_at FROM deployment_state WHERE key = 'pg-gate'")[0][0]
+    asyncio.run(mgr_body("set", "pg-gate", "off"))
+    assert _rows(pg, "SELECT value FROM deployment_state WHERE key = 'pg-gate'") == [("off",)], "set() overwrites"
+    overwritten_at = _rows(pg, "SELECT updated_at FROM deployment_state WHERE key = 'pg-gate'")[0][0]
+    assert overwritten_at > backdated_at, "set()'s overwrite must move updated_at past the backdated value"
+
     pg.run("INSERT INTO security_events (id, agent_id, organization_id, event_type, event_data, scope) "
            "VALUES ('sevt-d', NULL, NULL, 'deployment_event', '{}', 'deployment')")
     try:
@@ -370,7 +419,9 @@ class _OpShim:
         pk = []
         for c in columns:
             if isinstance(c, __import__("sqlalchemy").schema.PrimaryKeyConstraint):
-                pk = [col for col in c.columns] if not isinstance(c._columns, list) else list(c._columns)
+                # the constraint arrives unbound: its column names are still
+                # in _pending_colargs (strings), not in .columns
+                pk = list(getattr(c, "_pending_colargs", [])) or [col.name for col in c.columns]
                 continue
             cols.append(self._col_sql(c))
         if pk:
@@ -378,8 +429,6 @@ class _OpShim:
         self._conn.run(f"CREATE TABLE {name} (" + ", ".join(cols) + ")")
 
     def _col_sql(self, c):
-        import sqlalchemy as sa
-
         parts = [c.name, c.type.compile(dialect=__import__("sqlalchemy").dialects.postgresql.dialect())]
         if not c.nullable:
             parts.append("NOT NULL")
