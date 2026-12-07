@@ -72,7 +72,7 @@ pip install -e .
 ### 2. Set up PostgreSQL
 
 ```bash
-docker run -d --name letta-postgres -p 5433:5432 \
+docker run -d --name letta-postgres -p 127.0.0.1:5433:5432 \
   -e POSTGRES_USER=letta -e POSTGRES_PASSWORD=letta -e POSTGRES_DB=letta \
   pgvector/pgvector:pg16
 ```
