@@ -22,6 +22,8 @@ Covers:
 import asyncio
 from unittest.mock import MagicMock
 
+from fastapi import HTTPException
+
 import letta.security.agent_security as _sec_module
 from letta.schemas.llm_config import LLMConfig
 from letta.security.policy import LoopDetectionConfig, PolicyChecker, ToolCallPolicy
@@ -262,20 +264,73 @@ def test_unattached_tool_refused_in_batch_worker(monkeypatch):
 
 
 def test_unattached_tool_refused_on_run_endpoint(monkeypatch):
-    """On the per-agent run endpoint path, an unattached tool raises the
-    route's not-found 404 before any policy or execution work."""
-
-    agent = MagicMock()
-    agent.tools = []  # web_search NOT attached
-
+    """Driving the real per-agent run handler: an unattached tool raises
+    the route's 404 before the policy helper runs and before the
+    executor is constructed or called."""
     import pytest
 
+    import letta.security.agent_security as _run_sec
+    import letta.server.rest_api.routers.v1.agents as agents_router
+    from letta.services.tool_executor.tool_execution_manager import ToolExecutionManager
 
-    with pytest.raises(LookupError) as excinfo:
-        tool = next((t for t in agent.tools if t.name == "web_search"), None)
-        if tool is None:
-            raise LookupError("unattached")
-    assert "unattached" in str(excinfo.value)
+    actor = MagicMock()
+    agent = MagicMock()
+    agent.tools = []  # web_search NOT attached
+    agent.tool_exec_environment_variables = []
+
+    policy_calls = {"count": 0}
+    execute_calls = {"count": 0}
+    constructor_calls = {"count": 0}
+
+    async def _get_actor(actor_id=None):
+        return actor
+
+    async def _get_agent(agent_id=None, actor=None, include_relationships=None):
+        return agent
+
+    async def _spy_load(shim):
+        policy_calls["count"] += 1
+        from letta.security.policy import PolicyChecker, ToolCallPolicy
+
+        shim.policy_checker = PolicyChecker(ToolCallPolicy())
+
+    async def _fake_execute(self, function_name, function_args, tool, actor=None, agent_step_span=None, **kwargs):
+        execute_calls["count"] += 1
+        from letta.schemas.tool_execution_result import ToolExecutionResult
+
+        return ToolExecutionResult(status="success", func_return="ok")
+
+    def _spy_init(self, *args, **kwargs):
+        constructor_calls["count"] += 1
+
+    monkeypatch.setattr(_run_sec, "load_tool_call_policy", _spy_load)
+    monkeypatch.setattr(ToolExecutionManager, "__init__", _spy_init)
+    monkeypatch.setattr(ToolExecutionManager, "execute_tool_async", _fake_execute)
+
+    server = MagicMock()
+    server.user_manager.get_actor_or_default_async = _get_actor
+    server.agent_manager.get_agent_by_id_async = _get_agent
+
+    request = MagicMock()
+    request.args = {"query": "hello"}
+
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(
+            agents_router.run_tool_for_agent(
+                agent_id="agent-22222222-2222-2222-2222-222222222222",
+                tool_name="web_search",
+                request=request,
+                server=server,
+                headers=MagicMock(actor_id=actor.id),
+            )
+        )
+    assert excinfo.value.status_code == 404, f"an unattached tool must 404, got {excinfo.value.status_code}"
+    assert "not found or not attached" in str(excinfo.value.detail), f"the 404 must say not attached: {excinfo.value.detail}"
+    assert policy_calls["count"] == 0, f"the policy helper must not run for an unattached tool, ran {policy_calls['count']}"
+    assert constructor_calls["count"] == 0, (
+        f"the executor must not be constructed for an unattached tool, constructed {constructor_calls['count']}"
+    )
+    assert execute_calls["count"] == 0, f"the executor must not run for an unattached tool, ran {execute_calls['count']}"
 
 
 def test_batch_rethink_unattached_tool_writes_nothing(monkeypatch):
