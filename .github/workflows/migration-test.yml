@@ -63,3 +63,21 @@ jobs:
           LETTA_TEST_PG_URI: postgresql://postgres@localhost:5432/postgres  # the service trusts local connections
         run: |
           uv run pytest tests/reviewer/test_k9_migration_data.py -q --no-header -p no:cacheprovider -rfEs
+
+      - name: Postgres-routed test files (they skip without LETTA_TEST_PG_URI)
+        # Every file here skips itself when LETTA_TEST_PG_URI is unset, so
+        # without this step they would silently never run in CI. The list
+        # is enforced by tests/reviewer/test_migration_test_workflow.py:
+        # a new file using the marker must be added here.
+        env:
+          LETTA_TEST_PG_URI: postgresql://postgres@localhost:5432/postgres  # the service trusts local connections
+        run: |
+          uv run pytest \
+            tests/reviewer/test_cross_org_ids.py \
+            tests/reviewer/test_admin_apps.py \
+            tests/reviewer/test_key_reset_audit.py \
+            tests/reviewer/test_deployment_preflight.py \
+            tests/reviewer/test_app_identity_groundwork.py \
+            tests/reviewer/test_deployment_scope_groundwork.py \
+            tests/reviewer/test_maintenance_mode.py \
+            -q --no-header -p no:cacheprovider -rfEs
