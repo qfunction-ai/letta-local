@@ -192,6 +192,49 @@ async def poll_running_llm_batches(server: "SyncServer") -> List[LettaBatchRespo
         )
         metrics.total_batches = len(batches)
 
+        # the resume check per batch row: a revoked or detached app stops
+        # the batch here — both the llm_batch_job row and its linked jobs
+        # row are failed with a neutral stop reason and the event names the
+        # app, before anything polls or resumes. Each refusal is handled in
+        # its own try so one bad row can never stall the polling cycle;
+        # the creator user is never looked up (the actor is synthesized
+        # from the row's own organization).
+        from letta.schemas.enums import JobStatus as _JobStatus
+        from letta.schemas.letta_stop_reason import StopReasonType as _StopReasonType
+        from letta.schemas.user import User as _PydanticUser
+        from letta.security.principal_resume import principal_allowed, record_refused_principal
+
+        allowed_batches = []
+        for batch_row in batches:
+            if await principal_allowed(batch_row.principal_id):
+                allowed_batches.append(batch_row)
+                continue
+            try:
+                org_id = getattr(batch_row, "organization_id", None)
+                await record_refused_principal(principal_id=batch_row.principal_id or "", organization_id=org_id, run_id=None)
+                # the synthetic actor reuses the row's own ids (no user
+                # lookup): jobs rows are user-scoped, so the creator's id
+                # satisfies the access predicate without resolving the user
+                actor = _PydanticUser.model_construct(
+                    id=batch_row.created_by_id or "user-system-batch-refusal", organization_id=org_id
+                )
+                await server.batch_manager.update_llm_batch_status_async(llm_batch_id=batch_row.id, status=_JobStatus.failed, actor=actor)
+                if batch_row.letta_batch_job_id:
+                    await server.job_manager.safe_update_job_status_async(
+                        job_id=batch_row.letta_batch_job_id,
+                        new_status=_JobStatus.failed,
+                        actor=actor,
+                        stop_reason=_StopReasonType.error,
+                    )
+                logger.warning("[Poll BatchJob] Batch %s refused: its principal is revoked or detached; marked failed.", batch_row.id)
+            except Exception:
+                logger.warning(
+                    "[Poll BatchJob] Batch %s refused but marking it failed failed; continuing so the cycle is not stalled.",
+                    batch_row.id,
+                    exc_info=True,
+                )
+        batches = allowed_batches
+
         # TODO: Expand to more providers
         # 2. Filter for Anthropic jobs only
         anthropic_batch_jobs = [b for b in batches if b.llm_provider == ProviderType.anthropic]

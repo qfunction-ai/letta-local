@@ -610,8 +610,13 @@ async def load_file_to_source_async(server: SyncServer, source_id: str, job_id: 
 async def sleeptime_document_ingest_async(
     server: SyncServer, source_id: str, actor: User, clear_history: bool = False, principal_id: str | None = None
 ):
-    # principal_id is the enqueueing request's principal in storage form;
-    # the resume checks in the next round read it as an explicit argument
+    # the resume check: a revoked or detached app stops the ingest here,
+    # before any passage is written; the event names the app
+    from letta.security.principal_resume import principal_allowed, record_refused_principal
+
+    if not await principal_allowed(principal_id):
+        await record_refused_principal(principal_id=principal_id or "", organization_id=actor.organization_id, run_id=None)
+        return
     source = await server.source_manager.get_source_by_id(source_id=source_id, actor=actor)
     agents = await server.source_manager.list_attached_agents(source_id=source_id, actor=actor)
     for agent in agents:

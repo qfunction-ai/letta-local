@@ -2146,6 +2146,17 @@ async def _process_message_background(
 ) -> None:
     """Background task to process the message and update run status."""
     request_start_timestamp_ns = get_utc_timestamp_ns()
+
+    # the resume check: a revoked or detached app stops the work here,
+    # before any step runs; the run is failed with a neutral stop reason
+    # and the organization-scoped event names the app
+    from letta.security.principal_resume import fail_run_for_refused_principal, principal_allowed
+
+    if not await principal_allowed(principal_id):
+        await fail_run_for_refused_principal(
+            run_manager=RunManager(), run_id=run_id, principal_id=principal_id, organization_id=actor.organization_id, actor=actor
+        )
+        return
     agent_loop = None
     result = None
 

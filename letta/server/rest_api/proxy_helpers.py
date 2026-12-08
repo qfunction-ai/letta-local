@@ -328,9 +328,6 @@ async def persist_messages_background(
     billing_context=None,
     principal_id: str | None = None,
 ):
-    # principal_id is the enqueueing request's principal in storage form
-    # ('admin', 'app:<id>', or None); the resume checks in the next round
-    # read it as an explicit argument, never through a contextvar
     """
     Background task to persist messages without blocking the response.
 
@@ -345,6 +342,15 @@ async def persist_messages_background(
         model_name: Model name for the messages
         proxy_name: Name of the proxy for logging (e.g., "Anthropic Proxy", "Z.ai Proxy")
     """
+    # the resume check: principal_id is the enqueueing request's principal
+    # in storage form ('admin', 'app:<id>', or None); a revoked or detached
+    # app stops the persistence here — no message rows are written and the
+    # event names the app
+    from letta.security.principal_resume import principal_allowed, record_refused_principal
+
+    if not await principal_allowed(principal_id):
+        await record_refused_principal(principal_id=principal_id or "", organization_id=actor.organization_id, run_id=None)
+        return
     try:
         result = await capture_and_persist_messages(
             server=server,

@@ -47,7 +47,7 @@ _FakeRegistry._current = None
 
 
 @pytest.fixture()
-def registry(monkeypatch):
+def registry(monkeypatch, tmp_path):
     import asyncio
     import importlib
     import pkgutil
@@ -64,7 +64,10 @@ def registry(monkeypatch):
     # test a handle that resolves without a seeded provider
     monkeypatch.setattr(model_settings, "auto_mode_enabled", True)
 
-    engine = create_async_engine("sqlite+aiosqlite://", connect_args={"check_same_thread": False})
+    # a file-backed database: in-memory sqlite gives every new connection
+    # an empty database, and a connection is lost whenever the event loop
+    # the route request ran on is torn down
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/registry.db", connect_args={"check_same_thread": False})
 
     async def create():
         async with engine.begin() as conn:
@@ -227,6 +230,8 @@ class _StubBatchBase(MagicMock):
         self.job_manager = MagicMock()
         self.job_manager.create_job_async = jobs.create_job_async
         self.job_manager.update_job_by_id_async = jobs.update_job_by_id_async
+        self.job_manager.get_job_by_id_async = jobs.get_job_by_id_async
+        self.job_manager.safe_update_job_status_async = jobs.safe_update_job_status_async
 
         from letta.services.sandbox_config_manager import SandboxConfigManager
         from letta.services.run_manager import RunManager
@@ -1058,7 +1063,7 @@ def test_an_import_referencing_a_foreign_file_id_returns_404_and_writes_nothing(
             files={"file": ("agent.af.json", json.dumps(archive).encode(), "application/json")},
             headers=_headers(registry),
         )
-        return response.status_code, response.text[:400]
+        return response.status_code, response.text
 
     code, text = _run(_wrapped(app, body))
     # the archive cannot name a file outside itself: the schema validation
@@ -1568,8 +1573,16 @@ def test_a_background_message_run_records_the_app_principal(registry):
 
     code, text = _run(_wrapped(app, body))
     assert code in (200, 201), (code, text)
-    # the route returns the run it created; the recorded principal is on it
-    assert json.loads(text)["principal_id"] == f"app:{app_id}", text[:300]
+    # the response never carries the principal (internal security metadata)
+    assert "principal_id" not in json.loads(text), list(json.loads(text))
+    # but the ORM round trip keeps it
+    run_id = json.loads(text)["id"]
+    from letta.schemas.user import User as PydanticUser
+    from letta.services.run_manager import RunManager
+
+    actor = PydanticUser.model_construct(id=registry["user_b"], organization_id="org-b")
+    stored = _run(RunManager().get_run_by_id(run_id=run_id, actor=actor))
+    assert stored.principal_id == f"app:{app_id}", stored
 
 
 def test_an_admin_message_run_records_admin(registry, monkeypatch):
@@ -1590,7 +1603,14 @@ def test_an_admin_message_run_records_admin(registry, monkeypatch):
 
     code, text = _run(_wrapped(app, body))
     assert code in (200, 201), (code, text)
-    assert json.loads(text)["principal_id"] == "admin", text[:300]
+    assert "principal_id" not in json.loads(text), list(json.loads(text))
+    run_id = json.loads(text)["id"]
+    from letta.schemas.user import User as PydanticUser
+    from letta.services.run_manager import RunManager
+
+    actor = PydanticUser.model_construct(id=registry["user_b"], organization_id="org-b")
+    stored = _run(RunManager().get_run_by_id(run_id=run_id, actor=actor))
+    assert stored.principal_id == "admin", stored
 
 
 def test_a_run_created_without_a_principal_stays_null(registry):
@@ -1722,3 +1742,618 @@ def test_the_sleeptime_run_records_the_parent_principal(registry):
     run = captured.get("run")
     assert isinstance(run, PydanticRun), run
     assert run.principal_id == "app:probe-app", run
+
+
+# ---- the resume checks: revoked or detached apps stop background work ----
+
+
+def _revoke_app(app_id):
+    import asyncio
+
+    from letta.server.db import db_registry
+    from letta.orm.app_principals import AppPrincipal
+
+    async def revoke():
+        async with db_registry.async_session() as session:
+            row = await session.get(AppPrincipal, app_id)
+            row.status = "revoked"
+            await session.flush()
+
+    asyncio.run(revoke())
+
+
+def _detach_app(app_id):
+    import asyncio
+
+    from letta.server.db import db_registry
+    from sqlalchemy import text as _text
+
+    async def detach():
+        async with db_registry.async_session() as session:
+            await session.execute(_text("DELETE FROM app_organizations WHERE app_id = :a"), {"a": app_id})
+            await session.flush()
+
+    asyncio.run(detach())
+
+
+def _message_count_for_agent(agent_id):
+    import asyncio
+
+    from letta.server.db import db_registry
+    from sqlalchemy import text as _text
+
+    async def count():
+        async with db_registry.async_session() as session:
+            return (await session.execute(_text("SELECT COUNT(*) FROM messages WHERE agent_id = :a"), {"a": agent_id})).scalar_one()
+
+    return asyncio.run(count())
+
+
+def _refusal_event_count(principal_suffix):
+    import asyncio
+
+    from letta.server.db import db_registry
+    from sqlalchemy import text as _text
+
+    async def count():
+        async with db_registry.async_session() as session:
+            return (
+                await session.execute(
+                    _text("SELECT COUNT(*) FROM security_events WHERE event_type = 'background_work_principal_refused' AND principal_id LIKE :p"),
+                    {"p": "%" + principal_suffix},
+                )
+            ).scalar_one()
+
+    return asyncio.run(count())
+
+
+def test_the_resume_helper_passes_admin_and_null_and_refuses_revoked_or_detached(registry):
+    import asyncio
+
+    from letta.security.principal_resume import principal_allowed
+
+    assert asyncio.run(principal_allowed(None)) is True
+    assert asyncio.run(principal_allowed("admin")) is True
+    assert asyncio.run(principal_allowed("app:does-not-exist")) is False
+
+    app_id, _token = _seed_app_for_org_b()
+    assert asyncio.run(principal_allowed(f"app:{app_id}")) is True
+
+    _detach_app(app_id)
+    assert asyncio.run(principal_allowed(f"app:{app_id}")) is False
+
+    app_id2, _token2 = _seed_app_for_org_b()
+    _revoke_app(app_id2)
+    assert asyncio.run(principal_allowed(f"app:{app_id2}")) is False
+
+
+def _spy_agent_loop(monkeypatch):
+    """Replace the step entry (AgentLoop.load) in the background message
+    task's module with a recording spy that raises when entered."""
+    import letta.server.rest_api.routers.v1.agents as agents_module
+
+    class _SpyAgentLoop:
+        entered = False
+
+        @staticmethod
+        def load(*args, **kwargs):
+            _SpyAgentLoop.entered = True
+            raise RuntimeError("spy: the step entry must not run")
+
+    monkeypatch.setattr(agents_module, "AgentLoop", _SpyAgentLoop)
+    return _SpyAgentLoop
+
+
+def test_a_revoked_app_stops_the_background_message_run(registry, monkeypatch):
+    from letta.schemas.enums import RunStatus
+    from letta.schemas.run import Run as PydanticRun
+    from letta.schemas.user import User as PydanticUser
+    from letta.services.run_manager import RunManager
+
+    spy = _spy_agent_loop(monkeypatch)
+    app_id, _token = _seed_app_for_org_b()
+    actor = PydanticUser.model_construct(id=registry["user_b"], organization_id="org-b")
+    run = _run(RunManager().create_run(PydanticRun(agent_id=registry["ids"]["agent_b"], principal_id=f"app:{app_id}"), actor))
+
+    before = _message_count_for_agent(registry["ids"]["agent_b"])
+    _revoke_app(app_id)
+
+    # the resume: the background task starts with the gate that must refuse
+    from letta.server.rest_api.routers.v1.agents import _process_message_background
+
+    class _UnusedServer:
+        from unittest.mock import AsyncMock
+
+        agent_manager = AsyncMock()
+        message_manager = AsyncMock()
+
+    try:
+        _run(
+            _process_message_background(
+                run_id=run.id,
+                server=_UnusedServer(),
+                actor=actor,
+                agent_id=registry["ids"]["agent_b"],
+                messages=[{"role": "user", "content": "hi"}],
+                use_assistant_message=False,
+                assistant_message_tool_name="",
+                assistant_message_tool_kwarg="",
+                principal_id=f"app:{app_id}",
+            )
+        )
+    except Exception:
+        # the spy raises when entered; whatever the task does with it, the
+        # assertions below bind either way
+        pass
+
+    # assertion-based: the step entry (AgentLoop.load) was never reached
+    assert spy.entered is False
+    stored = _run(RunManager().get_run_by_id(run_id=run.id, actor=actor))
+    assert stored.status == RunStatus.failed, stored
+    assert stored.stop_reason is not None
+    assert _message_count_for_agent(registry["ids"]["agent_b"]) == before
+    assert _refusal_event_count(app_id) == 1
+
+
+def test_an_admin_principal_background_run_passes_the_resume_gate(registry, monkeypatch):
+    spy = _spy_agent_loop(monkeypatch)
+    from letta.schemas.enums import RunStatus
+    from letta.schemas.run import Run as PydanticRun
+    from letta.schemas.user import User as PydanticUser
+    from letta.services.run_manager import RunManager
+
+    actor = PydanticUser.model_construct(id=registry["user_b"], organization_id="org-b")
+    run = _run(RunManager().create_run(PydanticRun(agent_id=registry["ids"]["agent_b"], principal_id="admin"), actor))
+
+    from letta.server.rest_api.routers.v1.agents import _process_message_background
+
+    class _UnusedServer:
+        from unittest.mock import AsyncMock as _AsyncMock
+
+        agent_manager = _AsyncMock()
+        message_manager = _AsyncMock()
+
+    try:
+        _run(
+            _process_message_background(
+                run_id=run.id,
+                server=_UnusedServer(),
+                actor=actor,
+                agent_id=registry["ids"]["agent_b"],
+                messages=[{"role": "user", "content": "hi"}],
+                use_assistant_message=False,
+                assistant_message_tool_name="",
+                assistant_message_tool_kwarg="",
+                principal_id="admin",
+            )
+        )
+    except Exception:
+        # the spy fired inside the task (the admin principal passed the gate
+        # and reached the step entry); the task's failure handler re-raised
+        # it — the pass path, with no refusal event
+        pass
+
+    stored = _run(RunManager().get_run_by_id(run_id=run.id, actor=actor))
+    # the admin principal passed the gate: the step entry was reached
+    assert spy.entered is True
+    assert _refusal_event_count("admin") == 0
+    assert stored.status == RunStatus.created, stored
+
+
+def _revoked_batch_response():
+    from datetime import datetime as _dt, timezone as _tz
+
+    from anthropic.types.beta.messages import BetaMessageBatch, BetaMessageBatchRequestCounts
+
+    return BetaMessageBatch(
+        type="message_batch",
+        id="msgbatch_revoked_1",
+        created_at=_dt.now(_tz.utc),
+        expires_at=_dt.now(_tz.utc),
+        processing_status="in_progress",
+        request_counts=BetaMessageBatchRequestCounts(processing=1, succeeded=0, errored=0, canceled=0, expired=0),
+    )
+
+
+def test_the_batch_poller_refuses_a_batch_whose_principal_is_revoked(registry, monkeypatch):
+
+
+    from letta.schemas.enums import JobStatus, ProviderType
+    from letta.schemas.user import User as PydanticUser
+    from letta.services.llm_batch_manager import LLMBatchManager
+
+    import uuid as _uuid
+
+    jobs_id = f"job-{_uuid.uuid4()}"
+    app_id, _token = _seed_app_for_org_b()
+    actor = PydanticUser.model_construct(id=registry["user_b"], organization_id="org-b")
+    job = _run(
+        LLMBatchManager().create_llm_batch_job_async(
+            llm_provider=ProviderType.anthropic,
+            create_batch_response=_revoked_batch_response(),
+            actor=actor,
+            letta_batch_job_id=jobs_id,
+            status=JobStatus.running,
+            principal_id=f"app:{app_id}",
+        )
+    )
+
+    _revoke_app(app_id)
+
+    # the linked jobs row (what GET /v1/messages/batches/{id} returns) is
+    # RUNNING before the poll; the poller must fail it too. The refused
+    # batch's creator id does not resolve — the poller must never need it.
+    from letta.schemas.job import Job as PydanticJob
+    from letta.services.job_manager import JobManager
+
+    jobs_row = _run(
+        JobManager().create_job_async(
+            PydanticJob(id=jobs_id, user_id=registry["user_b"], status=JobStatus.running),
+            actor,
+        )
+    )
+    assert jobs_row.status == JobStatus.running
+
+    # a second batch in the SAME cycle with a passing principal
+    valid = _run(
+        LLMBatchManager().create_llm_batch_job_async(
+            llm_provider=ProviderType.anthropic,
+            create_batch_response=_revoked_batch_response(),
+            actor=actor,
+            letta_batch_job_id="batch-valid-1",
+            status=JobStatus.running,
+            principal_id="admin",
+        )
+    )
+
+    polled = []
+
+    class _PollerServer:
+        def __init__(self):
+            self.batch_manager = LLMBatchManager()
+            self.job_manager = JobManager()
+
+    import letta.jobs.llm_batch_job_polling as polling_module
+
+    async def _spy_poll_batch_updates(server, batch_jobs, metrics):
+        polled.extend(batch_jobs)
+        return []
+
+    monkeypatch.setattr(polling_module, "poll_batch_updates", _spy_poll_batch_updates)
+
+    from letta.jobs.llm_batch_job_polling import poll_running_llm_batches
+
+    _run(poll_running_llm_batches(_PollerServer()))
+
+    # the valid batch was still polled in the same cycle
+    assert [b.id for b in polled] == [valid.id], polled
+
+    # the refused batch is failed on BOTH rows and the event names the app
+    stored = _run(LLMBatchManager().get_llm_batch_job_by_id_async(llm_batch_id=job.id, actor=actor))
+    assert stored.status == JobStatus.failed, stored
+    stored_job = _run(JobManager().get_job_by_id_async(job_id=jobs_id, actor=actor))
+    assert stored_job.status == JobStatus.failed, stored_job
+    assert stored_job.stop_reason is not None
+    assert _refusal_event_count(app_id) == 1
+
+
+def test_after_a_refusal_the_batch_get_shows_failed(registry, monkeypatch):
+    # the app credential is revoked before the poll, so the GET uses the
+    # admin credential (allowed on the data plane) to read the batch
+    from letta.settings import settings as app_settings
+
+    monkeypatch.setattr(app_settings, "admin_data_plane", "allow")
+    import uuid as _uuid
+
+    from anthropic.types.beta.messages import BetaMessageBatch, BetaMessageBatchRequestCounts
+    from datetime import datetime as _dt, timezone as _tz
+
+    from letta.schemas.enums import JobStatus, ProviderType
+    from letta.schemas.user import User as PydanticUser
+    from letta.services.llm_batch_manager import LLMBatchManager
+
+    jobs_get_id = f"job-{_uuid.uuid4()}"
+    app_id, token = _seed_app_for_org_b()
+    actor = PydanticUser.model_construct(id=registry["user_b"], organization_id="org-b")
+    _run(
+        LLMBatchManager().create_llm_batch_job_async(
+            llm_provider=ProviderType.anthropic,
+            create_batch_response=BetaMessageBatch(
+                type="message_batch",
+                id="msgbatch_get_1",
+                created_at=_dt.now(_tz.utc),
+                expires_at=_dt.now(_tz.utc),
+                processing_status="in_progress",
+                request_counts=BetaMessageBatchRequestCounts(processing=1, succeeded=0, errored=0, canceled=0, expired=0),
+            ),
+            actor=actor,
+            letta_batch_job_id=jobs_get_id,
+            status=JobStatus.running,
+            principal_id=f"app:{app_id}",
+        )
+    )
+    from letta.schemas.job import Job as PydanticJob
+    from letta.services.job_manager import JobManager
+
+    _run(
+        JobManager().create_job_async(
+            PydanticJob(id=jobs_get_id, user_id=registry["user_b"], status=JobStatus.running),
+            actor,
+        )
+    )
+    _revoke_app(app_id)
+
+    class _PollerServer:
+        def __init__(self):
+            self.batch_manager = LLMBatchManager()
+            self.job_manager = JobManager()
+
+    from letta.jobs.llm_batch_job_polling import poll_running_llm_batches
+
+    _run(poll_running_llm_batches(_PollerServer()))
+
+    app = _make_app_e(monkeypatch)
+
+    async def body(http):
+        response = await http.get(
+            f"/v1/messages/batches/{jobs_get_id}",
+            headers={"Authorization": f"Bearer {PASSWORD}", "user_id": registry["user_b"]},
+        )
+        return response.status_code, response.text
+
+    code, text = _run(_wrapped(app, body))
+    assert code == 200, (code, text)
+    assert json.loads(text)["status"] == "failed", text
+    assert _refusal_event_count(app_id) == 1
+
+
+def _sleeptime_spy(monkeypatch, module_name):
+    """Replace the step entry (LettaAgentV3) in the sleeptime task's module
+    with a recording spy that raises when its step runs."""
+    import importlib
+
+    module = importlib.import_module(module_name)
+
+    class _SpyLettaAgentV3:
+        constructed = False
+
+        def __init__(self, agent_state, actor):
+            type(self).constructed = True
+
+        async def step(self, *args, **kwargs):
+            raise RuntimeError("spy: the sleeptime step must not run")
+
+    monkeypatch.setattr(module, "LettaAgentV3", _SpyLettaAgentV3)
+    return _SpyLettaAgentV3
+
+
+def _sleeptime_group_with_body_fields():
+    from letta.schemas.group import Group as PydanticGroup, ManagerType
+
+    return PydanticGroup.model_construct(manager_type=ManagerType.sleeptime, id="group-probe-1", sleeptime_agent_frequency=None)
+
+
+def test_the_sleeptime_task_refuses_a_revoked_principal(registry, monkeypatch):
+    from letta.schemas.enums import RunStatus
+    from letta.schemas.run import Run as PydanticRun
+    from letta.schemas.user import User as PydanticUser
+    from letta.services.run_manager import RunManager
+
+    spy = _sleeptime_spy(monkeypatch, "letta.groups.sleeptime_multi_agent_v3")
+    app_id, _token = _seed_app_for_org_b()
+    actor = PydanticUser.model_construct(id=registry["user_b"], organization_id="org-b")
+    run = _run(RunManager().create_run(PydanticRun(agent_id=registry["ids"]["agent_b"], principal_id=f"app:{app_id}"), actor))
+    _revoke_app(app_id)
+
+    from letta.groups.sleeptime_multi_agent_v3 import SleeptimeMultiAgentV3
+
+    updates = []
+
+    class _CapturingRunManager:
+        async def update_run_by_id_async(self, run_id, update, actor):
+            updates.append(update)
+
+        async def create_run(self, pydantic_run, actor):
+            return pydantic_run
+
+    group = SleeptimeMultiAgentV3(
+        agent_state=_sleeptime_agent_state(registry),
+        actor=actor,
+        group=_sleeptime_group_with_body_fields(),
+        principal_id=f"app:{app_id}",
+    )
+    group.run_manager = _CapturingRunManager()
+    from unittest.mock import AsyncMock
+
+    group.agent_manager = AsyncMock()
+    group.message_manager = AsyncMock()
+
+    try:
+        _run(group._participant_agent_step("foreground-1", "sleeptime-1", [], "msg-1", run.id, None))
+    except RuntimeError as e:
+        # the spy fired: the gate let the task run — that is the RED path;
+        # the assertions below still bind
+        assert "the sleeptime step must not run" in str(e), e
+
+    # assertion-based: the step entry was never constructed, and the only
+    # run update is the refusal's failed status (never a running status)
+    assert spy.constructed is False
+    assert len(updates) == 1, updates
+    assert updates[0].status == RunStatus.failed, updates
+    assert _refusal_event_count(app_id) == 1
+
+
+def test_the_sleeptime_task_v4_refuses_a_revoked_principal(registry, monkeypatch):
+    from letta.schemas.enums import RunStatus
+    from letta.schemas.run import Run as PydanticRun
+    from letta.schemas.user import User as PydanticUser
+    from letta.services.run_manager import RunManager
+
+    spy = _sleeptime_spy(monkeypatch, "letta.groups.sleeptime_multi_agent_v4")
+    app_id, _token = _seed_app_for_org_b()
+    actor = PydanticUser.model_construct(id=registry["user_b"], organization_id="org-b")
+    run = _run(RunManager().create_run(PydanticRun(agent_id=registry["ids"]["agent_b"], principal_id=f"app:{app_id}"), actor))
+    _revoke_app(app_id)
+
+    from letta.groups.sleeptime_multi_agent_v4 import SleeptimeMultiAgentV4
+
+    updates = []
+
+    class _CapturingRunManager:
+        async def update_run_by_id_async(self, run_id, update, actor):
+            updates.append(update)
+
+        async def create_run(self, pydantic_run, actor):
+            return pydantic_run
+
+    group = SleeptimeMultiAgentV4(
+        agent_state=_sleeptime_agent_state(registry),
+        actor=actor,
+        group=_sleeptime_group_with_body_fields(),
+        principal_id=f"app:{app_id}",
+    )
+    group.run_manager = _CapturingRunManager()
+    from unittest.mock import AsyncMock
+
+    group.agent_manager = AsyncMock()
+    group.message_manager = AsyncMock()
+
+    try:
+        _run(group._participant_agent_step("foreground-1", "sleeptime-1", [], "msg-1", run.id, None))
+    except RuntimeError as e:
+        assert "the sleeptime step must not run" in str(e), e
+
+    assert spy.constructed is False
+    assert len(updates) == 1, updates
+    assert updates[0].status == RunStatus.failed, updates
+    assert _refusal_event_count(app_id) == 1
+
+
+def test_document_ingest_refuses_a_revoked_principal_and_writes_nothing(registry):
+    import uuid as _uuid
+
+    from letta.schemas.user import User as PydanticUser
+    from letta.server.rest_api.routers.v1.sources import sleeptime_document_ingest_async
+
+    app_id, _token = _seed_app_for_org_b()
+    _revoke_app(app_id)
+    actor = PydanticUser.model_construct(id=registry["user_b"], organization_id="org-b")
+
+    class _RecordingSourceManager:
+        """Everything the wrapper touches before the ingest: every method
+        records that it ran."""
+
+        def __init__(self):
+            self.calls = 0
+            from unittest.mock import AsyncMock, MagicMock
+
+            source = MagicMock()
+            self.get_source_by_id = AsyncMock(return_value=source)
+            self.list_attached_agents = AsyncMock(return_value=[MagicMock(enable_sleeptime=True)])
+
+        def record(self):
+            self.calls += 1
+
+    class _SpyServer:
+        def __init__(self):
+            from unittest.mock import MagicMock
+
+            source = MagicMock()
+            source_manager = _RecordingSourceManager()
+            source_manager.get_source_by_id.side_effect = lambda *a, **k: source_manager.record() or source
+            source_manager.list_attached_agents.side_effect = lambda *a, **k: source_manager.record() or []
+            self.source_manager = source_manager
+
+            class _NotCalled:
+                called = False
+
+                async def __call__(self, *args, **kwargs):
+                    type(self).called = True
+
+            self.sleeptime_document_ingest_async = _NotCalled()
+
+    server = _SpyServer()
+    _run(
+        sleeptime_document_ingest_async(
+            server,
+            f"source-{_uuid.uuid4()}",
+            actor,
+            principal_id=f"app:{app_id}",
+        )
+    )
+
+    # assertion-based: the wrapper never touched the source manager and the
+    # ingest never ran — the gate refused before any call
+    assert server.source_manager.calls == 0, server.source_manager.calls
+    assert server.sleeptime_document_ingest_async.called is False
+    assert _refusal_event_count(app_id) == 1
+
+
+def test_document_ingest_with_an_admin_principal_proceeds(registry):
+    import uuid as _uuid
+
+    from letta.schemas.user import User as PydanticUser
+    from letta.server.rest_api.routers.v1.sources import sleeptime_document_ingest_async
+
+    actor = PydanticUser.model_construct(id=registry["user_b"], organization_id="org-b")
+
+    class _SpyServer:
+        def __init__(self):
+            self.calls = 0
+            from unittest.mock import AsyncMock, MagicMock
+
+            source = MagicMock()
+            self.source_manager = MagicMock()
+            self.source_manager.get_source_by_id = AsyncMock(return_value=source)
+            self.source_manager.list_attached_agents = AsyncMock(return_value=[MagicMock(enable_sleeptime=True)])
+
+        async def sleeptime_document_ingest_async(self, *args, **kwargs):
+            self.calls += 1
+
+    server = _SpyServer()
+    _run(sleeptime_document_ingest_async(server, f"source-{_uuid.uuid4()}", actor, principal_id="admin"))
+    assert server.calls == 1
+    assert _refusal_event_count("admin") == 0
+
+
+def test_proxy_message_persistence_refuses_a_revoked_principal_and_writes_nothing(registry):
+    from letta.schemas.user import User as PydanticUser
+    from letta.server.rest_api.proxy_helpers import persist_messages_background
+
+    app_id, _token = _seed_app_for_org_b()
+    _revoke_app(app_id)
+    actor = PydanticUser.model_construct(id=registry["user_b"], organization_id="org-b")
+
+    class _SpyServer:
+        pass
+
+    _run(
+        persist_messages_background(
+            _SpyServer(),
+            agent=None,
+            actor=actor,
+            user_messages=["hello"],
+            assistant_message="ok",
+            model_name="m",
+            proxy_name="p",
+            principal_id=f"app:{app_id}",
+        )
+    )
+    assert _refusal_event_count(app_id) == 1
+
+
+def _sleeptime_agent_state(registry):
+    from letta.schemas.agent import AgentState as PydanticAgentState
+    from letta.schemas.llm_config import LLMConfig
+
+    return PydanticAgentState.model_construct(
+        id=registry["ids"]["agent_b"],
+        agent_type="sleeptime_agent",
+        llm_config=LLMConfig(model="letta-auto", model_endpoint_type="openai", model_endpoint="", context_window=8192, handle="letta/auto"),
+    )
+
+
+def _sleeptime_group():
+    from letta.schemas.group import Group as PydanticGroup, ManagerType
+
+    return PydanticGroup.model_construct(manager_type=ManagerType.sleeptime)

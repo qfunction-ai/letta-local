@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import TYPE_CHECKING, List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
 from letta.schemas.enums import PrimitiveType
 
@@ -33,6 +33,14 @@ class JobBase(OrmMetadataBase):
     # legacy and system) — background work reads it to stop when the app is
     # revoked or detached after enqueueing.
     principal_id: Optional[str] = Field(None, description="The principal that enqueued this job.")
+    @model_serializer(mode="wrap")
+    def _serialize_without_principal(self, handler, info):
+        # internal security metadata: the API responses never carry it, but
+        # model_dump() (python mode) keeps it for the ORM round trip
+        data = handler(self)
+        if isinstance(data, dict) and info.mode_is_json():
+            data.pop("principal_id", None)
+        return data
 
     # Run-specific fields
     background: Optional[bool] = Field(None, description="Whether the job was created in background mode.")

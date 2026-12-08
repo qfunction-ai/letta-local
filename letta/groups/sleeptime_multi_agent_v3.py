@@ -202,6 +202,16 @@ class SleeptimeMultiAgentV3(LettaAgentV2):
         run_id: str,
         billing_context: BillingContext | None,
     ) -> LettaResponse:
+        # the resume check: a revoked or detached app stops the sleeptime
+        # task here; the run is failed with a neutral stop reason and the
+        # organization-scoped event names the app
+        from letta.security.principal_resume import fail_run_for_refused_principal, principal_allowed
+
+        if not await principal_allowed(self.principal_id):
+            await fail_run_for_refused_principal(
+                run_manager=self.run_manager, run_id=run_id, principal_id=self.principal_id, organization_id=self.actor.organization_id, actor=self.actor
+            )
+            return
         try:
             # Update run status
             run_update = RunUpdate(status=RunStatus.running)

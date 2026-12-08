@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Optional, Union
 
 from anthropic.types.beta.messages import BetaMessageBatch, BetaMessageBatchIndividualResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_serializer
 
 from letta.helpers import ToolRulesSolver
 from letta.schemas.enums import AgentStepStatus, JobStatus, PrimitiveType, ProviderType
@@ -64,3 +64,16 @@ class LLMBatchJob(OrmMetadataBase, validate_assignment=True):
     # for legacy and system) — the scheduler resume reads it to stop when
     # the app is revoked or detached after enqueueing.
     principal_id: Optional[str] = Field(None, description="The principal that enqueued this batch.")
+
+    # exposed so the poller's refusal path can scope the status update and
+    # the security event to the row's organization without resolving the
+    # creator user
+    organization_id: Optional[str] = Field(None, description="The organization of this batch.")
+    @model_serializer(mode="wrap")
+    def _serialize_without_principal(self, handler, info):
+        # internal security metadata: the API responses never carry it, but
+        # model_dump() (python mode) keeps it for the ORM round trip
+        data = handler(self)
+        if isinstance(data, dict) and info.mode_is_json():
+            data.pop("principal_id", None)
+        return data
