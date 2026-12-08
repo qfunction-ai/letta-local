@@ -65,3 +65,28 @@ ceiling with the usual `max_steps` stop reason instead of running longer.
 
 **The opt-out.** None: the ceiling exists to bound runaway loops. Raise
 `LETTA_MAX_STEPS_CEILING` if your workload genuinely needs longer runs.
+
+### Applications (apps) and their organizations
+
+**What changes.** The server can now register applications (apps) through
+the admin API (`/v1/admin`, gated on the server password). A new app is
+created together with its **own fresh organization**, named after the app:
+an app's users and, in a later round, its credentials and data live in that
+organization. An app can also be attached to a different organization; the
+deployment's shared **default organization requires an explicit
+acknowledgement** (a flag on the attach request, stored with the
+attachment) because everything in it is shared. The app's credentials
+(`llapp_…` bearer tokens) are shown once at creation, stored only as
+hashes, and can be revoked; at most two active credentials exist per app.
+No data route accepts an app credential yet — that follows in a later
+round.
+
+**Who is affected.** Only deployments that start using apps. Existing data
+stays exactly where it is: current users, agents and secrets remain in
+their present organizations and are reached as before, with the admin
+credential (the server password).
+
+**The opt-out.** None needed: nothing changes until an app is created. The
+default organization cannot be attached to an app without the
+acknowledgement flag, and there is no tool planned for moving existing
+data between organizations.

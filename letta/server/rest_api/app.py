@@ -985,6 +985,12 @@ def create_application() -> "FastAPI":
     app.include_router(users_router, prefix=ADMIN_PREFIX)
     app.include_router(organizations_router, prefix=ADMIN_PREFIX)
 
+    # the app-admin API (/v1/admin): every route gates on require_admin
+    # (registered under /v1 only — never mirrored under /latest)
+    from letta.server.rest_api.routers.v1.admin import router as admin_router
+
+    app.include_router(admin_router, prefix=API_PREFIX)
+
     # /api/auth endpoints
     app.include_router(setup_auth_router(server, interface, random_password), prefix=API_PREFIX)
 

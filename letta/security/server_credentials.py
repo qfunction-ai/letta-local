@@ -28,6 +28,11 @@ logger = logging.getLogger(__name__)
 _server_password: str | None = None
 
 
+def get_registered_server_password() -> str:
+    """The password resolve_server_password registered, or "" before that."""
+    return _server_password or ""
+
+
 def resolve_server_password() -> str:
     """LETTA_SERVER_PASSWORD if set, else the persisted password file, else a
     fresh generation (persisted best-effort so it survives restarts — v0.16.39 B-8).

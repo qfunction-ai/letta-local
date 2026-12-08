@@ -20,13 +20,19 @@ from letta.orm.app_principals import AppCredential, AppOrganization, AppPrincipa
 class AppPrincipalManager:
     """Creates and reads app principals."""
 
-    async def create(self, name: str, identity_config: Optional[dict] = None) -> AppPrincipal:
+    async def create(self, name: str, identity_config: Optional[dict] = None, session=None) -> AppPrincipal:
         from letta.server.db import db_registry
 
-        async with db_registry.async_session() as session:
+        if session is not None:
             principal = AppPrincipal(id=f"app-{uuid.uuid4()}", name=name, identity_config=identity_config)
             session.add(principal)
             await session.flush()
+            return principal
+
+        async with db_registry.async_session() as own:
+            principal = AppPrincipal(id=f"app-{uuid.uuid4()}", name=name, identity_config=identity_config)
+            own.add(principal)
+            await own.flush()
             return principal
 
     async def get(self, principal_id: str) -> Optional[AppPrincipal]:
@@ -47,15 +53,23 @@ class AppPrincipalManager:
 class AppOrganizationManager:
     """Attaches organizations to app principals (at most one app per organization)."""
 
-    async def attach(self, principal_id: str, organization_id: str, acknowledged_shared_default: bool = False) -> AppOrganization:
+    async def attach(self, principal_id: str, organization_id: str, acknowledged_shared_default: bool = False, session=None) -> AppOrganization:
         from letta.server.db import db_registry
 
-        async with db_registry.async_session() as session:
+        if session is not None:
             row = AppOrganization(
                 app_id=principal_id, organization_id=organization_id, acknowledged_shared_default=acknowledged_shared_default
             )
             session.add(row)
             await session.flush()
+            return row
+
+        async with db_registry.async_session() as own:
+            row = AppOrganization(
+                app_id=principal_id, organization_id=organization_id, acknowledged_shared_default=acknowledged_shared_default
+            )
+            own.add(row)
+            await own.flush()
             return row
 
     async def get(self, principal_id: str, organization_id: str) -> Optional[AppOrganization]:
@@ -88,15 +102,19 @@ class AppCredentialManager:
 
     @staticmethod
     def display_prefix(token: str) -> str:
-        return token[:8]
+        # the first 14 characters: the "llapp_" prefix plus the 8 random
+        # middle characters — never enough to reconstruct or guess the
+        # secret part
+        return token[:14]
 
-    async def create(self, principal_id: str, token: str) -> Tuple[AppCredential, str]:
+    async def create(self, principal_id: str, token: str, session=None) -> Tuple[AppCredential, str]:
         """Create a credential for the app. Returns (row, plaintext_token) —
         the token is returned once for the caller to hand out; it is not
-        persisted."""
+        persisted. With a caller session, the row joins that transaction
+        (flushed, not committed)."""
         from letta.server.db import db_registry
 
-        async with db_registry.async_session() as session:
+        if session is not None:
             row = AppCredential(
                 id=f"appcred-{uuid.uuid4()}",
                 app_id=principal_id,
@@ -105,6 +123,17 @@ class AppCredentialManager:
             )
             session.add(row)
             await session.flush()
+            return row, token
+
+        async with db_registry.async_session() as own:
+            row = AppCredential(
+                id=f"appcred-{uuid.uuid4()}",
+                app_id=principal_id,
+                token_hash=self.hash_token(token),
+                display_prefix=self.display_prefix(token),
+            )
+            own.add(row)
+            await own.flush()
             return row, token
 
     async def verify(self, token: str) -> Optional[AppCredential]:
@@ -132,14 +161,21 @@ class AppCredentialManager:
             await session.flush()
             return row
 
-    async def revoke(self, credential_id: str) -> None:
+    async def revoke(self, credential_id: str, session=None) -> None:
         from letta.server.db import db_registry
 
-        async with db_registry.async_session() as session:
+        if session is not None:
             row = await session.get(AppCredential, credential_id)
             if row is not None and row.revoked_at is None:
                 row.revoked_at = datetime.now(timezone.utc)
                 await session.flush()
+            return
+
+        async with db_registry.async_session() as own:
+            row = await own.get(AppCredential, credential_id)
+            if row is not None and row.revoked_at is None:
+                row.revoked_at = datetime.now(timezone.utc)
+                await own.flush()
 
     async def get(self, credential_id: str) -> Optional[AppCredential]:
         from letta.server.db import db_registry

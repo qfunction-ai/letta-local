@@ -18,10 +18,13 @@ chronological order?" One source of truth per fact.
 
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 from uuid import uuid4
 
 from letta.log import get_logger
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = get_logger(__name__)
 
@@ -116,6 +119,7 @@ class AuditLogger:
         principal_id: Optional[str] = None,
         idp_issuer: Optional[str] = None,
         idp_subject: Optional[str] = None,
+        session: Optional["AsyncSession"] = None,
     ) -> None:
         """Persist a security event to the audit log.
 
@@ -126,6 +130,11 @@ class AuditLogger:
 
         event_type is required: a call that omits it raises ValueError
         rather than writing an untyped event.
+
+        session: when given, the event is written into the caller's
+        session and transaction (flushed, not committed) so the mutation
+        and its event are atomic; when omitted, this call opens its own
+        session.
         """
         if not event_type:
             raise ValueError("audit log: event_type is required")
@@ -148,9 +157,14 @@ class AuditLogger:
             created_at=datetime.now(timezone.utc),
         )
 
-        async with db_registry.async_session() as session:
+        if session is not None:
             session.add(event)
             await session.flush()
+            return
+
+        async with db_registry.async_session() as own:
+            own.add(event)
+            await own.flush()
 
 
 # ---------------------------------------------------------------------------
