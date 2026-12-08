@@ -268,6 +268,209 @@ def preflight() -> None:
     raise typer.Exit(code)
 
 
+@deployment_app.command(name="maintenance")
+def maintenance(
+    reason: str = typer.Option(..., "--reason", help="Why maintenance mode is active: key_mismatch or ambiguous_secrets."),
+    host: str = typer.Option("0.0.0.0", "--host"),
+    port: int = typer.Option(8283, "--port"),
+) -> None:
+    """Serve the maintenance 503 state in the foreground (startup.sh runs
+    this when the preflight stops with 2 or 3, so the container stays up
+    and `docker exec … letta …` works while Postgres holds the data)."""
+    from letta.server.maintenance import REASON_AMBIGUOUS_SECRETS, REASON_KEY_MISMATCH, run_maintenance_server
+
+    if reason not in (REASON_KEY_MISMATCH, REASON_AMBIGUOUS_SECRETS):
+        raise typer.BadParameter("--reason must be key_mismatch or ambiguous_secrets")
+    run_maintenance_server(host, port, reason)
+
+
+async def _key_reset_async(discard_secrets: bool, yes: bool) -> int:
+    """Shared lock and flow with the preflight. Zero encrypted rows: write
+    a new check row with the current key (a lost key on an empty database).
+    Encrypted rows: refuse unless --discard-secrets --yes — without --yes
+    it is a dry run (counts per table.column only). With both flags, every
+    *_enc column in SECRET_TABLES is set to NULL (legacy plaintext columns
+    and every other table stay untouched; the next preflight re-encrypts
+    the legacy rows with the new key), then a new check row is written."""
+    from letta.cli.secrets_cli import SECRET_TABLES
+    from letta.settings import settings
+
+    uri = settings.letta_pg_uri
+    if not is_postgres_deployment() or "postgres" not in uri.lower():
+        logger.info("deployment key-reset skipped: not a Postgres deployment")
+        return 0
+    key, _key_source = settings.resolved_encryption_key()
+    if not key:
+        logger.info("deployment key-reset skipped: no encryption key is configured")
+        return 0
+
+    from sqlalchemy import text
+
+    engine, lock_conn = _open_lock_connection(uri)
+    try:
+        acquired = _try_advisory_lock(lock_conn)
+        waited = 0
+        while not acquired:
+            logger.info("deployment key-reset: waiting for the deployment advisory lock")
+            if waited >= LOCK_TIMEOUT_SECONDS:
+                logger.error("deployment key-reset: timed out waiting for the deployment advisory lock")
+                return 4
+            await asyncio.sleep(LOCK_WAIT_LOG_SECONDS)
+            waited += LOCK_WAIT_LOG_SECONDS
+            acquired = _try_advisory_lock(lock_conn)
+
+        from letta.orm.deployment_state import DeploymentStateManager
+
+        # counts per table.column of rows holding an encrypted value
+        counts: dict[str, int] = {}
+        total = 0
+        async with _maintenance_free_session() as session:
+            for table, cols in SECRET_TABLES.items():
+                for _attr, column in cols:
+                    row = (
+                        await session.execute(
+                            text(f"SELECT count(*) FROM {table} WHERE {column} IS NOT NULL AND {column} != ''")
+                        )
+                    ).scalar()
+                    counts[f"{table}.{column}"] = int(row or 0)
+                    total += int(row or 0)
+
+        if total == 0:
+            logger.info("deployment key-reset: no encrypted rows; writing a new key check row with the current key")
+            await DeploymentStateManager().set(KEY_CHECK_STATE_KEY, CryptoUtils.encrypt(KEY_CHECK_PROBE))
+            logger.info("deployment key-reset: wrote the encryption key check row")
+            return 0
+
+        # The current key must NOT be able to read this database — reset is
+        # for a LOST key. If the check row decrypts with the current key,
+        # or (without a check row) the spot check of marked rows decrypts,
+        # nothing here needs resetting and discarding would destroy
+        # readable secrets.
+        stored = await DeploymentStateManager().get(KEY_CHECK_STATE_KEY)
+        reads = False
+        if stored is not None:
+            try:
+                CryptoUtils.decrypt(stored)
+                reads = True
+            except Exception:
+                reads = False
+        else:
+            reads = await _marked_rows_decrypt_with_current_key()
+        if reads:
+            logger.warning(
+                "deployment key-reset: the configured key reads this database; nothing to reset — use `letta deployment preflight`"
+            )
+            return 2
+
+        logger.warning(
+            "deployment key-reset: %d encrypted row value(s) present — refusing without --discard-secrets --yes "
+            "(counts: " + ", ".join(f"{k}={v}" for k, v in counts.items()) + ")",
+            total,
+        )
+        if not (discard_secrets and yes):
+            logger.warning(
+                "deployment key-reset: dry run only (no writes). Re-run with --discard-secrets --yes to NULL every "
+                "encrypted value in the secret tables (legacy plaintext columns and all other tables are kept; "
+                "the next preflight re-encrypts the legacy rows with the new key) and write a new key check row."
+            )
+            return 2
+
+        async with _maintenance_free_session() as session:
+            for table, cols in SECRET_TABLES.items():
+                for _attr, column in cols:
+                    await session.execute(text(f"UPDATE {table} SET {column} = NULL WHERE {column} IS NOT NULL"))
+            await session.commit()
+        logger.info("deployment key-reset: nulled every encrypted value in the secret tables; legacy plaintext columns untouched")
+        await DeploymentStateManager().set(KEY_CHECK_STATE_KEY, CryptoUtils.encrypt(KEY_CHECK_PROBE))
+        logger.info("deployment key-reset: wrote a new encryption key check row with the current key")
+        return 0
+    finally:
+        _release_advisory_lock(lock_conn)
+        lock_conn.close()
+        engine.dispose()
+        from letta.server.db import engine as shared_async_engine
+
+        await shared_async_engine.dispose()
+
+
+async def _marked_rows_decrypt_with_current_key() -> bool:
+    """Spot check (no check row present): sample marked values from the
+    secret tables; True as soon as ONE decrypts with the current key.
+    Values never leave this function — no logging of row data."""
+    from sqlalchemy import text
+
+    from letta.cli.secrets_cli import SECRET_TABLES
+    from letta.helpers.crypto_utils import ENCRYPTION_MARKER
+
+    async with _maintenance_free_session() as session:
+        for table, cols in SECRET_TABLES.items():
+            for _attr, column in cols:
+                rows = (
+                    await session.execute(
+                        text(
+                            f"SELECT {column} FROM {table} "
+                            f"WHERE {column} IS NOT NULL AND {column} LIKE :m LIMIT 20"
+                        ),
+                        {"m": ENCRYPTION_MARKER + "%"},
+                    )
+                ).scalars()
+                for value in rows:
+                    try:
+                        CryptoUtils.decrypt(value)
+                        return True
+                    except Exception:
+                        continue
+    return False
+
+
+def _maintenance_free_session():
+    """A session context manager on a fresh engine bound to the CURRENT
+    settings URI (the global db_registry's engine is created once and would
+    answer for a stale database)."""
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def _ctx():
+        from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+        from letta.database_utils import get_database_uri_for_context
+        from letta.settings import settings as _settings
+
+        engine = create_async_engine(get_database_uri_for_context(_settings.letta_pg_uri, "async"))
+        try:
+            factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+            async with factory() as session:
+                yield session
+        finally:
+            await engine.dispose()
+
+    return _ctx()
+
+
+@deployment_app.command(name="key-reset")
+def key_reset(
+    discard_secrets: bool = typer.Option(
+        False,
+        "--discard-secrets",
+        help="With encrypted rows present: NULL every encrypted value in the secret tables (legacy plaintext columns and all other tables are kept). Requires --yes.",
+    ),
+    yes: bool = typer.Option(False, "--yes", help="Confirmation flag for --discard-secrets."),
+) -> None:
+    """Recover a lost encryption key: write a new key check with the
+    current key. On an empty database (no encrypted rows) this just writes
+    the check. With encrypted rows it refuses unless --discard-secrets
+    --yes is given; without --yes it is a dry run (counts per table.column
+    only, no writes). Runs under the same advisory lock as the preflight.
+    Exits: 0 done/skip, 2 refused (flags missing), 4 lock timeout, 1
+    other."""
+    try:
+        code = asyncio.run(_key_reset_async(discard_secrets, yes))
+    except Exception as e:  # no tracebacks — the failure class only
+        logger.error(f"deployment key-reset failed ({type(e).__name__})")
+        raise typer.Exit(1) from None
+    raise typer.Exit(code)
+
+
 async def verify_key_check_async() -> None:
     """Read-only server-side check (app.py lifespan, Postgres, before
     ready): with the check row present, refuse to serve on a mismatch with

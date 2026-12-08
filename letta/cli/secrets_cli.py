@@ -367,6 +367,14 @@ def reencrypt(
     Dry run by default: reports per-class counts and the row IDs (never
     values) of ambiguous rows. --apply re-encrypts; ambiguous rows block
     unless --treat-ambiguous-as-plaintext + --yes.
+
+    This is step 1 and 2 of the recovery order when the deployment preflight
+    refuses (maintenance mode, reason key_mismatch or ambiguous_secrets):
+    (1) run reencrypt with the current key — rows that decrypt are marked;
+    (2) only rows that still fail are treated as plaintext, with
+    --treat-ambiguous-as-plaintext --yes; (3) restart, so the deployment
+    preflight writes the key check row. reencrypt itself NEVER writes the
+    key check row.
     """
     # requires a key
     from letta.settings import settings
