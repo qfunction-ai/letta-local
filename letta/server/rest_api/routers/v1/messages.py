@@ -121,6 +121,18 @@ async def create_batch(
         logger.warning("Batch job polling is disabled. Enable batch processing by setting LETTA_ENABLE_BATCH_JOB_POLLING to True.")
 
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+
+    # every agent_id in the batch must live in the actor's organization
+    # (get_agents_by_ids_async is org-scoped but silently returns a
+    # subset); one foreign or missing id refuses the whole request with
+    # 404 BEFORE the job row exists — nothing is written
+    from letta.orm import Agent as AgentModel
+    from letta.server.db import db_registry
+    from letta.services.helpers.id_scope_helper import assert_ids_in_organization_async
+
+    async with db_registry.async_session() as session:
+        await assert_ids_in_organization_async(session, AgentModel, [r.agent_id for r in payload.requests], actor.organization_id, "agent")
+
     batch_job = BatchJob(
         user_id=actor.id,
         status=JobStatus.running,

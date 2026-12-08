@@ -5,7 +5,6 @@ from letta.data_sources.redis_client import get_redis_client
 from letta.helpers.datetime_helpers import get_utc_time
 from letta.log import get_logger
 from letta.log_context import update_log_context
-from letta.orm.agent import Agent as AgentModel
 from letta.orm.errors import NoResultFound
 from letta.orm.run import Run as RunModel
 from letta.orm.run_metrics import RunMetrics as RunMetricsModel
@@ -46,11 +45,17 @@ class RunManager:
     @enforce_types
     async def create_run(self, pydantic_run: PydanticRun, actor: PydanticUser) -> PydanticRun:
         """Create a new run."""
+        from sqlalchemy import select
+
+        from letta.orm.agent import Agent as AgentModel
+
         async with db_registry.async_session() as session:
             # Get agent_id from the pydantic object
             agent_id = pydantic_run.agent_id
 
-            # Verify agent exists before creating the run
+            # Verify agent exists before creating the run; the project
+            # comes from one narrow column query (id + organization, no
+            # relationships loaded) that refuses if the row is gone
             await validate_agent_exists_async(session, agent_id, actor)
             organization_id = actor.organization_id
 
@@ -62,9 +67,17 @@ class RunManager:
             run = RunModel(**run_data)
             run.organization_id = organization_id
 
-            # Get the project_id from the agent
-            agent = await session.get(AgentModel, agent_id)
-            project_id = agent.project_id if agent else None
+            project_result = await session.execute(
+                select(AgentModel.project_id, AgentModel.id).where(
+                    AgentModel.id == agent_id,
+                    AgentModel.organization_id == actor.organization_id,
+                    AgentModel.is_deleted == False,  # noqa: E712 — soft-deleted rows do not resolve
+                )
+            )
+            agent_row = project_result.first()
+            if agent_row is None:
+                raise NoResultFound(f"Agent with ID {agent_id} not found")
+            project_id = agent_row.project_id
             run.project_id = project_id
 
             run = await run.create_async(session, actor=actor, no_commit=True, no_refresh=True)

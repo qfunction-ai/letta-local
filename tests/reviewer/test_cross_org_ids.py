@@ -8,6 +8,7 @@ not vacuous). The manager rule: every body-supplied id is looked up with
 refuses the whole create; the error names no ids.
 """
 
+import json
 import sys
 import uuid
 from unittest.mock import MagicMock
@@ -179,40 +180,78 @@ def registry(monkeypatch):
     _aio.run(engine.dispose())
 
 
+class _StubBatchBase(MagicMock):
+    """The shared server stub: the real AgentManager behind the methods
+    the routes reach."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        from letta.services.user_manager import UserManager
+
+        manager = UserManager()
+
+        async def _get_actor(actor_id=None):
+            return await manager.get_actor_or_default_async(actor_id=actor_id)
+
+        self.user_manager = MagicMock()
+        self.user_manager.get_actor_or_default_async = _get_actor
+
+        from letta.services.agent_manager import AgentManager
+        from letta.services.agent_serialization_manager import AgentSerializationManager
+        from letta.services.block_manager import BlockManager
+        from letta.services.file_manager import FileManager
+        from letta.services.files_agents_manager import FileAgentManager
+        from letta.services.group_manager import GroupManager
+        from letta.services.mcp_manager import MCPManager
+        from letta.services.message_manager import MessageManager
+        from letta.services.source_manager import SourceManager
+        from letta.services.tool_manager import ToolManager
+
+        serialization = AgentSerializationManager(
+            agent_manager=AgentManager(),
+            tool_manager=ToolManager(),
+            source_manager=SourceManager(),
+            block_manager=BlockManager(),
+            group_manager=GroupManager(),
+            mcp_manager=MCPManager(),
+            file_manager=FileManager(),
+            file_agent_manager=FileAgentManager(),
+            message_manager=MessageManager(),
+        )
+        self.agent_serialization_manager = MagicMock()
+        self.agent_serialization_manager.import_file = serialization.import_file
+
+        from letta.services.job_manager import JobManager
+
+        jobs = JobManager()
+        self.job_manager = MagicMock()
+        self.job_manager.create_job_async = jobs.create_job_async
+        self.job_manager.update_job_by_id_async = jobs.update_job_by_id_async
+
+    async def create_agent_async(self, agent_create, actor):
+        from letta.services.agent_manager import AgentManager
+
+        return await AgentManager().create_agent_async(agent_create, actor=actor)
+
+    async def update_agent_async(self, agent_id, request, actor):
+        from letta.services.agent_manager import AgentManager
+
+        return await AgentManager().update_agent_async(agent_id=agent_id, agent_update=request, actor=actor)
+
+    async def create_group_async(self, group, actor):
+        from letta.services.group_manager import GroupManager
+
+        return await GroupManager().create_group_async(group, actor=actor)
+
+    async def modify_group_async(self, group_id, group_update, actor):
+        from letta.services.group_manager import GroupManager
+
+        return await GroupManager().modify_group_async(group_id=group_id, group_update=group_update, actor=actor)
+
+
 def _make_app():
     """The real agents router with the principal stack; the server stub
     delegates create_agent_async to the REAL AgentManager."""
-
-    from letta.services.agent_manager import AgentManager
-
-    class _StubServer(MagicMock):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
-            from letta.services.user_manager import UserManager
-
-            manager = UserManager()
-
-            async def _get_actor(actor_id=None):
-                return await manager.get_actor_or_default_async(actor_id=actor_id)
-
-            self.user_manager = MagicMock()
-            self.user_manager.get_actor_or_default_async = _get_actor
-
-        async def create_agent_async(self, agent_create, actor):
-            return await AgentManager().create_agent_async(agent_create, actor=actor)
-
-        async def update_agent_async(self, agent_id, request, actor):
-            return await AgentManager().update_agent_async(agent_id=agent_id, agent_update=request, actor=actor)
-
-        async def create_group_async(self, group, actor):
-            from letta.services.group_manager import GroupManager
-
-            return await GroupManager().create_group_async(group, actor=actor)
-
-        async def modify_group_async(self, group_id, group_update, actor):
-            from letta.services.group_manager import GroupManager
-
-            return await GroupManager().modify_group_async(group_id=group_id, group_update=group_update, actor=actor)
 
     app = FastAPI(dependencies=[Depends(enforce_principal)])
     app.add_middleware(AuthMiddleware, password=PASSWORD, insecure=False)
@@ -232,7 +271,7 @@ def _make_app():
     from letta.server.rest_api.dependencies import get_letta_server
 
     async def _server():
-        return _StubServer()
+        return _StubBatchBase()
 
     app.dependency_overrides[get_letta_server] = _server
     return app
@@ -752,3 +791,355 @@ def test_a_soft_deleted_own_file_is_refused_like_a_missing_one(registry):
             )
         )
     assert _files_agents_rows(agent_id) == before
+
+
+# ---- E: identities, batch create, message filters, the import route ----
+
+
+def _make_app_e(monkeypatch):
+    """The agents, groups, identities and messages routers; the batch
+    runner is stubbed so a valid batch request reaches 2xx without an
+    inference backend."""
+    import letta.server.rest_api.routers.v1.messages as messages_module
+
+    class _StubBatchRunner:
+        def __init__(self, **kwargs):
+            self.seen = kwargs
+
+        async def step_until_request(self, batch_requests, letta_batch_job_id):
+            self.requests = batch_requests
+            self.job_id = letta_batch_job_id
+
+    monkeypatch.setattr(messages_module, "LettaAgentBatch", _StubBatchRunner)
+
+    class _StubServerE(_StubBatchBase):
+        async def create_identity_async(self, identity, actor):
+            from letta.services.identity_manager import IdentityManager
+
+            return await IdentityManager().create_identity_async(identity=identity, actor=actor)
+
+        async def update_identity_async(self, identity_id, identity, actor):
+            from letta.services.identity_manager import IdentityManager
+
+            return await IdentityManager().update_identity_async(identity_id=identity_id, identity=identity, actor=actor)
+
+    app = FastAPI(dependencies=[Depends(enforce_principal)])
+    app.add_middleware(AuthMiddleware, password=PASSWORD, insecure=False)
+    app.include_router(agents_router, prefix="/v1")
+    from letta.server.rest_api.routers.v1.groups import router as groups_router
+    from letta.server.rest_api.routers.v1.identities import router as identities_router
+    from letta.server.rest_api.routers.v1.messages import router as messages_router
+
+    app.include_router(groups_router, prefix="/v1")
+    app.include_router(identities_router, prefix="/v1")
+    app.include_router(messages_router, prefix="/v1")
+    from fastapi import Request as _Request
+    from fastapi.responses import JSONResponse as _JSONResponse
+    from letta.errors import AgentFileImportError
+    from letta.orm.errors import NoResultFound
+
+    async def _not_found(request: _Request, exc: Exception):
+        return _JSONResponse(status_code=404, content={"detail": str(exc)})
+
+    async def _bad_request(request: _Request, exc: Exception):
+        return _JSONResponse(status_code=400, content={"detail": str(exc)})
+
+    app.add_exception_handler(NoResultFound, _not_found)
+    # the same 400 mapping the real app installs for AgentFileImportError
+    app.add_exception_handler(AgentFileImportError, _bad_request)
+    from letta.server.rest_api.dependencies import get_letta_server
+
+    async def _server():
+        return _StubServerE()
+
+    app.dependency_overrides[get_letta_server] = _server
+    return app
+
+
+def _identity_counts():
+    import asyncio
+
+    from sqlalchemy import text
+
+    from letta.server.db import db_registry
+
+    async def counts():
+        async with db_registry.async_session() as session:
+            rows = (
+                await session.execute(text("SELECT (SELECT COUNT(*) FROM identities), (SELECT COUNT(*) FROM identities_agents), (SELECT COUNT(*) FROM identities_blocks)"))
+            ).one()
+        return {"identities": rows[0], "identities_agents": rows[1], "identities_blocks": rows[2]}
+
+    return asyncio.run(counts())
+
+
+def test_creating_an_identity_with_its_own_agent_ids_succeeds(registry):
+    app = _make_app_e(_noop_monkeypatch())
+    # the seeded agents carry their own identity rows; assert the change
+    before = _identity_counts()
+
+    async def body(http):
+        response = await http.post(
+            "/v1/identities/",
+            json={"identifier_key": "probe-key-1", "name": "org b identity probe", "identity_type": "org", "agent_ids": [registry["ids"]["agent_b"]], "block_ids": []},
+            headers=_headers(registry),
+        )
+        return response.status_code, response.text[:300]
+
+    code, text = _run(_wrapped(app, body))
+    assert code in (200, 201), (code, text)
+    counts = _identity_counts()
+    assert counts["identities"] == before["identities"] + 1 and counts["identities_agents"] == before["identities_agents"] + 1, (before, counts)
+
+
+def test_a_foreign_agent_id_refuses_the_whole_identity_create_and_writes_nothing(registry):
+    app = _make_app_e(_noop_monkeypatch())
+    before = _identity_counts()
+
+    async def body(http):
+        response = await http.post(
+            "/v1/identities/",
+            json={"identifier_key": "probe-key-2", "name": "org b identity probe 2", "identity_type": "org", "agent_ids": [registry["ids"]["agent_a"]], "block_ids": []},
+            headers=_headers(registry),
+        )
+        return response.status_code, response.text[:300]
+
+    code, text = _run(_wrapped(app, body))
+    assert code == 404, (code, text)
+    assert _identity_counts() == before
+
+
+def test_a_foreign_block_id_refuses_the_whole_identity_create_and_writes_nothing(registry):
+    app = _make_app_e(_noop_monkeypatch())
+    before = _identity_counts()
+
+    async def body(http):
+        response = await http.post(
+            "/v1/identities/",
+            json={"identifier_key": "probe-key-3", "name": "org b identity probe 3", "identity_type": "org", "agent_ids": [registry["ids"]["agent_b"]], "block_ids": [registry["ids"]["block_a"]]},
+            headers=_headers(registry),
+        )
+        return response.status_code, response.text[:300]
+
+    code, text = _run(_wrapped(app, body))
+    assert code == 404, (code, text)
+    assert _identity_counts() == before
+
+
+def _noop_monkeypatch():
+    class _Noop:
+        def __init__(self):
+            self.calls = []
+
+        def setattr(self, *args, **kwargs):
+            self.calls.append(args)
+
+    return _Noop()
+
+
+def _job_counts():
+    import asyncio
+
+    from sqlalchemy import text
+
+    from letta.server.db import db_registry
+
+    async def counts():
+        async with db_registry.async_session() as session:
+            rows = (
+                await session.execute(text("SELECT (SELECT COUNT(*) FROM jobs), (SELECT COUNT(*) FROM messages), (SELECT COUNT(*) FROM runs)"))
+            ).one()
+        return {"jobs": rows[0], "messages": rows[1], "runs": rows[2]}
+
+    return asyncio.run(counts())
+
+
+def test_a_batch_with_a_foreign_agent_id_returns_404_and_writes_no_job(registry):
+    app = _make_app_e(_noop_monkeypatch())
+    before = _job_counts()
+
+    async def body(http):
+        response = await http.post(
+            "/v1/messages/batches",
+            json={"requests": [{"agent_id": registry["ids"]["agent_a"], "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]}]},
+            headers=_headers(registry),
+        )
+        return response.status_code, response.text[:300]
+
+    code, text = _run(_wrapped(app, body))
+    assert code == 404, (code, text)
+    assert _job_counts() == before
+
+
+def test_a_message_listing_filtered_by_a_foreign_run_id_returns_nothing(registry):
+    from sqlalchemy import text as _text
+    from letta.server.db import db_registry as _db
+    import asyncio as _aio
+
+    # seed one message in the OTHER organization with a run_id
+    foreign_run = f"run-{uuid.uuid4()}"
+
+    async def _seed():
+        async with _db.async_session() as session:
+            agent_id_a = registry["ids"]["agent_a"]
+            await session.execute(
+                _text(
+                    "INSERT INTO messages (id, organization_id, agent_id, model, content, role, tool_calls, run_id, sequence_id, conversation_id, is_deleted) "
+                    "VALUES (:id, 'org-a', :agent_id, 'letta-auto', '[]', 'user', '[]', :run_id, 1, NULL, 0)"
+                ),
+                {"id": f"message-{uuid.uuid4()}", "agent_id": agent_id_a, "run_id": foreign_run},
+            )
+            await session.flush()
+
+    _aio.run(_seed())
+
+    # the run_id/conversation_id filters live in the manager's base query;
+    # the listing routes reach it through the server recall methods, so the
+    # query itself is probed here with the org-b actor
+    from letta.schemas.user import User as PydanticUser
+    from letta.services.message_manager import MessageManager
+
+    actor_b = PydanticUser.model_construct(id=registry["user_b"], organization_id="org-b")
+    rows = _run(MessageManager().list_messages(actor=actor_b, run_id=foreign_run))
+    assert rows == [], rows
+
+    rows = _run(MessageManager().list_messages(actor=actor_b, conversation_id=foreign_run))
+    assert rows == [], rows
+
+
+def test_an_import_referencing_a_foreign_file_id_returns_404_and_writes_nothing(registry):
+    app = _make_app_e(_noop_monkeypatch())
+    before_agents = registry["agents_initial"]
+    before_rows = _files_agents_rows_count_all()
+
+    foreign_file_id = f"file-{uuid.uuid4()}"
+    _seed_file(registry, foreign_file_id, "org a file.txt", "org-a", source_id=registry["ids"]["source_a"])
+
+    archive = {
+        "agents": [
+            {
+                "id": "agent-0",
+                "name": "imported probe",
+                "llm_config": {"model": "letta-auto", "model_endpoint_type": "openai", "model_endpoint": "", "context_window": 8192, "handle": "letta/auto"},
+                "files_agents": [
+                    {
+                        "id": "file_agent-0",
+                        "agent_id": "agent-0",
+                        "file_id": foreign_file_id,
+                        "source_id": registry["ids"]["source_a"],
+                        "file_name": "org a file.txt",
+                        "is_open": False,
+                    }
+                ],
+            }
+        ],
+        "groups": [],
+        "blocks": [],
+        "files": [],
+        "sources": [],
+        "tools": [],
+        "mcp_servers": [],
+    }
+
+    async def body(http):
+        response = await http.post(
+            "/v1/agents/import",
+            files={"file": ("agent.af.json", json.dumps(archive).encode(), "application/json")},
+            headers=_headers(registry),
+        )
+        return response.status_code, response.text[:400]
+
+    code, text = _run(_wrapped(app, body))
+    # the archive cannot name a file outside itself: the schema validation
+    # refuses any file_agents id absent from the archive's files section
+    # (400, count only) before ANY row is written
+    assert code in (400, 404), (code, text)
+    assert foreign_file_id not in text, text
+    assert _agent_count() == before_agents, text
+    assert _files_agents_rows_count_all() == before_rows
+
+
+def _files_agents_rows_count_all():
+    import asyncio
+
+    from sqlalchemy import text
+
+    from letta.server.db import db_registry
+
+    async def counts():
+        async with db_registry.async_session() as session:
+            return (await session.execute(text("SELECT COUNT(*) FROM files_agents"))).scalar_one()
+
+    return asyncio.run(counts())
+
+
+def test_validating_an_agent_does_not_load_its_relationships(registry):
+    import asyncio
+
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+
+    from letta.schemas.user import User as PydanticUser
+    from letta.services.helpers.agent_manager_helper import validate_agent_exists_async
+    from letta.server.db import db_registry
+
+    agent_id = registry["ids"]["agent_b"]
+    actor = PydanticUser.model_construct(id=registry["user_b"], organization_id="org-b")
+    statements = []
+
+    def _count(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    event.listen(Engine, "before_cursor_execute", _count)
+
+    async def run_validate():
+        async with db_registry.async_session() as session:
+            await validate_agent_exists_async(session, agent_id, actor)
+
+    try:
+        asyncio.run(run_validate())
+    finally:
+        event.remove(Engine, "before_cursor_execute", _count)
+
+    # the exists() validator is one statement; loading the full row would
+    # pull the selectin relationships (tools, sources, core_memory, tags,
+    # identities, groups, file agents, policies, env vars) with it
+    assert len(statements) == 1, statements
+    joined = " ".join(statements).upper()
+    for fragment in ("TOOLS_AGENTS", "SOURCES_AGENTS", "IDENTITIES", "FILES_AGENTS", "BLOCKS", "TAGS"):
+        assert fragment not in joined, statements
+
+
+def test_creating_a_run_takes_one_narrow_project_query(registry):
+    import asyncio
+
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+
+    from letta.schemas.run import Run as PydanticRun
+    from letta.schemas.user import User as PydanticUser
+    from letta.services.run_manager import RunManager
+
+    actor = PydanticUser.model_construct(id=registry["user_b"], organization_id="org-b")
+
+    # create_run manages its own sessions; call it directly
+    async def make_run_direct():
+        return await RunManager().create_run(PydanticRun(agent_id=registry["ids"]["agent_b"]), actor)
+
+    statements = []
+
+    def _count(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    event.listen(Engine, "before_cursor_execute", _count)
+    try:
+        created = asyncio.run(make_run_direct())
+    finally:
+        event.remove(Engine, "before_cursor_execute", _count)
+
+    assert created.agent_id == registry["ids"]["agent_b"], created
+    # exactly two agent-table statements: the exists() validator and the
+    # narrow project lookup; a full-row load would add one more (plus one
+    # query per selectin relationship on first attribute access)
+    agent_statements = [statement for statement in statements if "from agents" in " ".join(statement.split()).lower()]
+    assert len(agent_statements) == 2, statements
