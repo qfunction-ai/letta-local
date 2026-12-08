@@ -45,4 +45,6 @@ exact contents of the key file (`/data/letta/keys/encryption_key` inside
 the container, or the file named by `LETTA_ENCRYPTION_KEY_FILE`), or the
 older release cannot decrypt the stored secrets. Rolling back also meets
 the newer database migrations in this release: restore your pre-upgrade
-backup, or see the rollback section (added before release).
+backup (both the data and the key). The full procedure — the separate
+`keys/` backup, losing the key, maintenance mode, and the rollback steps —
+is in [docs/backup-restore.md](docs/backup-restore.md).

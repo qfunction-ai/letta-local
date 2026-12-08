@@ -101,10 +101,14 @@ vllm serve Qwen/Qwen2.5-1.5B-Instruct --port 9000 \
 
 ### 4. Start the Letta server
 
-Secure mode is on by default (v0.16.38+): the server requires a password. Set one and pass it to every client:
+Secure mode is on by default (v0.16.38+): the server requires a password. Set one and pass it to every client. Since v0.16.44 an encryption key is also required — without one the server refuses to start and secrets are refused at the API (see [Keys](#keys)).
+
+Make the key **once** and keep it: a restart with a different key cannot read the secrets stored before it, and a key generated inline would change on every start. Back the file up with your credentials.
 
 ```bash
+python -c "import secrets;print(secrets.token_urlsafe(48))" > ~/.letta-encryption-key && chmod 600 ~/.letta-encryption-key
 LETTA_SERVER_PASSWORD="my-local-password" \
+LETTA_ENCRYPTION_KEY_FILE=~/.letta-encryption-key \
 LETTA_PG_URI="postgresql+asyncpg://letta:letta@localhost:5433/letta" \
 python -c "from letta.server.rest_api.app import start_server; start_server(port=8383)"
 ```
@@ -159,37 +163,40 @@ Results are cached in-memory. The probe only runs once per model per process.
 
 ## Backup and restore
 
-Back up the database, the `/data/letta` volume and `LETTA_ENCRYPTION_KEY` (which is in neither volume). The procedure, and the witness that tests it, are in [docs/backup-restore.md](docs/backup-restore.md).
+Back up the database, the `/data/letta` volume, and the encryption key — in the single-container image the key file is `/data/letta/keys/encryption_key`, and it is backed up as a **separate `keys/` archive** so one stolen data archive never holds both the data and the key. The procedure, and the witness that tests it, are in [docs/backup-restore.md](docs/backup-restore.md).
 
 ## Turning on encryption on an existing install
 
-If the server ran without `LETTA_ENCRYPTION_KEY`, secrets (agent API keys, provider keys, MCP tokens) are stored as plaintext in the database. Setting a key later does **not** re-encrypt them. Fix:
+If the server ran without an encryption key, secrets (agent API keys, provider keys, MCP tokens) were stored as plaintext. Since v0.16.44 setting a key is enough to converge them — but how depends on the install:
 
-1. Set `LETTA_ENCRYPTION_KEY` (32+ random characters).
-2. Dry run — see what would change (in the container). With an external database (`LETTA_PG_URI` points at it):
-   ```bash
-   docker exec <container> letta secrets reencrypt
-   ```
-   With the single-container install (internal PostgreSQL, generated password), the command needs the database URI — the server's own `LETTA_PG_URI` lives only inside `startup.sh`'s process tree, and without it the CLI falls back to `letta:letta@localhost` and fails authentication:
-   ```bash
-   docker exec <container> sh -c 'LETTA_PG_URI="postgresql://letta:$(cat /var/lib/postgresql/data/.letta_pg_password 2>/dev/null || cat /data/letta/pg_password)@localhost:5432/letta" letta secrets reencrypt'
-   ```
-   Reports counts per class: unmarked-encrypted (to be marked), plaintext (to be encrypted), ambiguous (needs a decision). Ambiguous rows are listed by table/column/ID — never values.
-3. Apply — the same two forms with `--apply --yes`:
-   ```bash
-   docker exec <container> letta secrets reencrypt --apply --yes
-   docker exec <container> sh -c 'LETTA_PG_URI="postgresql://letta:$(cat /var/lib/postgresql/data/.letta_pg_password 2>/dev/null || cat /data/letta/pg_password)@localhost:5432/letta" letta secrets reencrypt --apply --yes'
-   ```
-   Ambiguous rows block `--apply` unless you re-enter those secrets through the API (the write path now encrypts them) or pass `--treat-ambiguous-as-plaintext --yes`, declaring no other key has ever been used on this database.
-4. Only then set `LETTA_REQUIRE_ENCRYPTION=true` (refuses future plaintext stores).
+- **Single-container image**: just restart. The startup script runs the deployment preflight, which **re-encrypts the plaintext rows with the current key automatically**, then records a key check.
+- **Other installs** (pip, `python -c`): there is no startup preflight — after setting the key, run it once yourself:
+  ```bash
+  letta deployment preflight
+  ```
+  It performs the same convergence and records the key check.
 
-A second `--apply` changes nothing (idempotent). After a successful run, the startup unmarked-rows warning goes quiet.
+Manual run (optional — the same convergence the startup preflight performs, useful when you want to see the counts first or converge a running server without waiting for a restart):
 
-The command also encrypts and moves plaintext left in the legacy columns beside the encrypted ones (old MCP tokens, OAuth tokens, provider keys, environment variables), and clears those copies.
+```bash
+docker exec <container> letta secrets reencrypt            # dry run: counts, never values
+docker exec <container> letta secrets reencrypt --apply --yes
+```
 
-It is safe to run against a live server. Each row is rewritten only if it still holds the value the scan read, so a secret changed through the API while the command runs keeps its new value. Such rows are listed as "changed while this ran"; run the command again for them.
+Ambiguous rows block `--apply` unless you re-enter those secrets through the API (the write path now encrypts them) or pass `--treat-ambiguous-as-plaintext --yes`, declaring no other key has ever been used on this database. A second `--apply` changes nothing (idempotent). The command also encrypts and moves plaintext left in the legacy columns beside the encrypted ones (old MCP tokens, OAuth tokens, provider keys, environment variables), and clears those copies. It is safe to run against a live server: each row is rewritten only if it still holds the value the scan read, and rows changed mid-run are listed as "changed while this ran" — run it again for them.
 
 **Do not downgrade below v0.16.40 after secrets have been written (or after `--apply`) without restoring a database backup taken before the upgrade** — older versions read the marked ciphertext (`enc:v1:...`) as plaintext, silently handing garbage credentials to tools.
+
+### Keys
+
+- **Where the key comes from**, in resolution order: `LETTA_ENCRYPTION_KEY` in the environment, then the file named by `LETTA_ENCRYPTION_KEY_FILE`, then — in the single-container image only — the generated file `/data/letta/keys/encryption_key` (created on first boot, mode 0600 in a 0700 directory, reused on every later boot, never replaced).
+- **Compose and external-database users must set `LETTA_ENCRYPTION_KEY`** before starting: there is no managed volume to generate into, and without a key the server refuses to start. The single-container image with a `/data` volume needs no change.
+- **Make a key** with, for example:
+  ```bash
+  python -c "import secrets;print(secrets.token_urlsafe(48))"
+  ```
+- **The plaintext opt-out**: `LETTA_ALLOW_PLAINTEXT_SECRETS=true` restores the old plaintext behaviour for deployments that cannot set a key. It is **refused on a database that is already encrypted** — once the key check row exists, the server and the preflight stop with "this database is encrypted; the plaintext opt-out cannot be used on it".
+- **There is no key rotation in this release**: changing the key on a database that holds encrypted rows trips the mismatch check (maintenance mode, `key_mismatch`). Losing the key costs only the stored secrets: agents, memory and messages are unaffected, and the recovery is `docker exec <container> letta deployment key-reset --discard-secrets --yes` followed by re-entering the secrets — see [docs/backup-restore.md](docs/backup-restore.md).
 
 ## Configuration
 
