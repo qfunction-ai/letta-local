@@ -46,10 +46,47 @@ def principal_of(request: Request) -> Optional[Principal]:
 
 async def enforce_principal(request: Request) -> Principal:
     """App-level guard (a global dependency): the route must not run
-    without a principal. AuthMiddleware is what sets it; this check is
+    without a principal, and the matched route's scope decides who may
+    pass. AuthMiddleware is what sets the principal; this check is
     deliberately independent of that middleware so a middleware-order
-    change or removal fails closed."""
+    change or removal fails closed.
+
+    - public: any principal, including none was refused above (public
+      routes always carry at least the public principal);
+    - admin: the admin principal only — an app principal gets 403;
+    - app and app_no_user: the admin principal passes this round; an app
+      principal still gets 403 (app access is not enabled yet);
+    - unclassified (no registry entry): 403 for everyone, admin included —
+      fail closed so a new router cannot silently inherit an access level;
+    - not an API route at all (a mount such as static files): admin only,
+      as today.
+    """
     principal = principal_of(request)
     if principal is None:
         raise HTTPException(status_code=401, detail="Unauthorized")
-    return principal
+
+    from letta.server.rest_api.route_scopes import classify
+
+    route = request.scope.get("route")
+    path = getattr(route, "path", None)
+    if path is None:
+        # a mount, not an API route: admin only, as today
+        if principal.kind != "admin":
+            raise HTTPException(status_code=403, detail="admin credential required")
+        return principal
+
+    scope_kind = classify(path)
+    if scope_kind is None:
+        raise HTTPException(status_code=403, detail="route has no access scope")
+    if scope_kind == "public":
+        return principal
+    if scope_kind == "admin":
+        if principal.kind != "admin":
+            raise HTTPException(status_code=403, detail="admin credential required")
+        return principal
+    # app / app_no_user
+    if principal.kind == "admin":
+        return principal
+    if principal.kind == "app":
+        raise HTTPException(status_code=403, detail="app access is not enabled yet")
+    raise HTTPException(status_code=401, detail="Unauthorized")
