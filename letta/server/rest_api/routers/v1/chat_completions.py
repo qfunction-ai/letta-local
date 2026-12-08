@@ -54,10 +54,7 @@ async def _handle_chat_completion(
     Returns:
         Streaming or non-streaming chat completion response
     """
-    if request.user:
-        actor = await server.user_manager.get_actor_or_default_async(actor_id=request.user)
-    else:
-        actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    actor = headers.actor
 
     resolved_agent_id = request.model
     if not resolved_agent_id.startswith("agent-"):

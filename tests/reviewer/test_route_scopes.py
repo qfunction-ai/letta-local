@@ -252,7 +252,7 @@ def test_an_unclassified_route_gets_403_for_admin(registry):
 # ---- app principals: 403 on a sample from each admin group and an app route ----
 
 
-def test_an_app_principal_gets_403_on_admin_samples_and_an_app_sample(registry):
+def test_an_app_principal_gets_403_on_admin_samples_and_reaches_an_app_sample(registry):
     token = _seed_app_credential()
     app = _real_app()
 
@@ -268,22 +268,30 @@ def test_an_app_principal_gets_403_on_admin_samples_and_an_app_sample(registry):
         }
 
     codes = _run(_wrapped(app, body))
+    # admin-scope samples refuse the app principal (the scope dependency);
+    # since this round an app principal REACHES app routes — where
+    # get_headers refuses it for having no user_id (the app-context actor
+    # is only for app_no_user routes)
     assert codes["sandbox_config"] == 403, codes
     assert codes["proxy_catchall"] == 403, codes
     assert codes["providers_check"] == 403, codes
     assert codes["admin_apps"] == 403, codes
-    assert codes["app_route"] == 403, codes
+    assert codes["app_route"] == 401, codes
     assert codes["latest_mirror"] == 403, codes
 
 
 # ---- admin still reaches app and admin routes; public needs no credential ----
 
 
-def test_admin_reaches_app_and_admin_routes_and_public_needs_no_credential(registry):
+def test_admin_reaches_app_and_admin_routes_and_public_needs_no_credential(registry, monkeypatch):
     import unittest.mock
 
     from letta.security import server_credentials
+    from letta.settings import settings
 
+    # this suite acts as admin on data routes: allow is set HERE, not as a
+    # default (LETTA_ADMIN_DATA_PLANE defaults to deny)
+    monkeypatch.setattr(settings, "admin_data_plane", "allow")
     app = _real_app()
 
     async def body(http):

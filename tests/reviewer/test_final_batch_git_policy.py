@@ -920,7 +920,7 @@ def _build_git_app(actor_org="org-gitactor-1111"):
     async def _fake_headers(actor_id=None):
         from letta.server.rest_api.dependencies import HeaderParams
 
-        return HeaderParams(actor_id="actor-1234", session_id=None, cloud_key=None, user_id=None)
+        return HeaderParams(actor_id="actor-1234", actor=actor)
 
     app.dependency_overrides[get_letta_server] = _server
     app.dependency_overrides[get_headers] = _fake_headers

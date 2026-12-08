@@ -90,3 +90,47 @@ credential (the server password).
 default organization cannot be attached to an app without the
 acknowledgement flag, and there is no tool planned for moving existing
 data between organizations.
+
+### The server password is no longer accepted on data routes by default
+
+**What changes.** The data routes (everything except the admin,
+internal and documentation routes — in scope terms, the `app` and
+`app_no_user` scopes: agents, blocks, chat/completions, conversations,
+folders, groups, identities, jobs, MCP servers, messages, providers,
+runs, sources, steps, tags, tools, model listing) refuse the server
+password with 403. A request must carry either an app credential or —
+until app identity is fully verified — a `user_id` header naming a user
+in one of the app's organizations.
+
+**Who is affected.** Anyone calling data routes with the server password,
+including the OpenAI-compatible endpoints (`/v1/chat/completions`,
+`/v1/messages`, `/v1/anthropic/v1/messages`, `/v1/models`) and any
+script or integration that authenticates with the password. Existing
+single-user setups that pass a `user_id` header alongside the password
+are affected too: the header alone no longer carries authorization on
+data routes.
+
+**The two ways forward.**
+
+1. **Use an app credential (the intended path).** Create an app through
+   the admin API, attach it to an organization, mint an `llapp_…`
+   credential, and call data routes with that token plus a `user_id`
+   header for the acting user. An app without a `user_id` header may
+   only use the user-less data routes (model listing), which resolve to
+   the app's own organization.
+2. **Set `LETTA_ADMIN_DATA_PLANE=allow` as a stopgap.** This restores
+   the old behaviour (the server password with the `user_id` header, or
+   the default user when the header is absent). Every such request logs
+   a deprecation warning and writes an audit event (at most once per
+   hour per route) saying the same thing. For local single-user use
+   (one operator, the password in their own environment), this is a
+   reasonable way to keep scripts working until they move to app
+   credentials. Insecure loopback mode (`LETTA_SERVER_SECURE=false`,
+   no password) is unaffected: the data plane stays open there without
+   warnings.
+
+**The interim rule for apps.** Until app identity is verified end to end,
+an app credential must be accompanied by a `user_id` header naming a user
+in one of the app's organizations (404 otherwise — the same response as a
+user that does not exist). `X-Letta-Organization` is accepted only on an
+app request without a user, naming one of the app's organizations.

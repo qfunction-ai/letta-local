@@ -115,6 +115,8 @@ python -c "from letta.server.rest_api.app import start_server; start_server(port
 
 The password is a single shared credential. There are no per-user accounts or scopes: everyone who has it has full access to the API, every agent and every stored secret. Give it only to people you'd give the server itself, never to tools, and rotate it by restarting with a new `LETTA_SERVER_PASSWORD`.
 
+Since v0.16.44 the server password is **not accepted on data routes** (agents, chat/completions, messages, providers, model listing — everything except the admin, internal and documentation routes). Data routes want an app credential (`llapp_…`, created through `/v1/admin`, with a `user_id` header naming a user in one of the app's organizations), or — for local single-user use — set `LETTA_ADMIN_DATA_PLANE=allow` to restore the password's data-route access with a deprecation warning and an audit event per route. Insecure loopback mode (`LETTA_SERVER_SECURE=false`) is unaffected. See the [consumer notice](plans/V016_44_CONSUMER_NOTICE.md) for the full explanation.
+
 HTTPS: `LOCAL_HTTPS=true` serves TLS with the key and certificate named by `LETTA_SSL_KEYFILE` and `LETTA_SSL_CERTFILE` (default `certs/localhost-key.pem` and `certs/localhost.pem` in a checkout). The image doesn't include those files, and the repository's localhost key is public, so in a container mount your own pair. For anything beyond one machine, terminate TLS at a reverse proxy.
 
 ### 5. Create an agent

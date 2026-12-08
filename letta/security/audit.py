@@ -63,6 +63,11 @@ class SecurityEventType(str, Enum):
     # reset's writes). Counts only — never a key, a value or a key-file path.
     ENCRYPTION_KEY_RESET = "encryption_key_reset"
 
+    # Admin on the data plane: written at most once per hour per route
+    # template when LETTA_ADMIN_DATA_PLANE=allow lets an admin credential
+    # reach an app or app_no_user route (counts only: the route template).
+    ADMIN_DATA_PLANE = "admin_data_plane"
+
 
 # Tool classification: maps tool names to categories for audit event_data.
 # Used by classify_tool() to add a tool_category field to tool_executed events.

@@ -2,7 +2,7 @@ import logging
 import os
 from enum import Enum
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 from urllib.parse import quote
 
 from pydantic import field_validator, AliasChoices, Field, SecretStr
@@ -391,6 +391,13 @@ class DatabaseChoice(str, Enum):
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="letta_", extra="ignore")
+
+    # v0.16.44: the admin credential is not accepted on data-plane routes
+    # (app and app_no_user scopes) unless explicitly allowed. "deny" is the
+    # default: data routes want an app credential. "allow" keeps the legacy
+    # behaviour (user_id header or default user) with a deprecation warning
+    # and an audit event.
+    admin_data_plane: Literal["allow", "deny"] = "deny"
 
     letta_dir: Optional[Path] = Field(
         Path(_constants_letta_dir()),

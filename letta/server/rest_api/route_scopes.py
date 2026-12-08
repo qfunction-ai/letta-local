@@ -239,7 +239,7 @@ ROUTE_SCOPES: Dict[str, str] = {
     "/v1/tools/mcp/servers/{mcp_server_name}/resync": "app",
     "/v1/tools/mcp/servers/{mcp_server_name}/tools": "app",
     "/v1/tools/mcp/servers/{mcp_server_name}/tools/{tool_name}/execute": "admin",
-    "/v1/tools/mcp/servers/{mcp_server_name}/{mcp_tool_name}": "admin",
+    "/v1/tools/mcp/servers/{mcp_server_name}/{mcp_tool_name}": "app",
     "/v1/tools/run": "admin",
     "/v1/tools/search": "app",
     "/v1/tools/{tool_id}": "app",

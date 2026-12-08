@@ -24,20 +24,37 @@ class Principal:
       callback), listed by exact path in the middleware.
     """
 
-    __slots__ = ("kind", "app_id", "credential_id")
+    __slots__ = ("kind", "app_id", "credential_id", "insecure")
 
-    def __init__(self, kind: Literal["admin", "app", "public"], app_id: Optional[str] = None, credential_id: Optional[str] = None):
+    def __init__(
+        self,
+        kind: Literal["admin", "app", "public"],
+        app_id: Optional[str] = None,
+        credential_id: Optional[str] = None,
+        insecure: bool = False,
+    ):
         self.kind = kind
         self.app_id = app_id
         self.credential_id = credential_id
+        # insecure mode (no password, loopback only): an admin principal
+        # that get_headers treats as allowed on the data plane without the
+        # deprecation warning or audit event
+        self.insecure = insecure
 
     def __repr__(self) -> str:
         if self.kind == "app":
             return f"Principal(kind='app', app_id={self.app_id!r}, credential_id={self.credential_id!r})"
+        if self.insecure:
+            return f"Principal(kind={self.kind!r}, insecure=True)"
         return f"Principal(kind={self.kind!r})"
 
     def __eq__(self, other) -> bool:
-        return isinstance(other, Principal) and (self.kind, self.app_id, self.credential_id) == (other.kind, other.app_id, other.credential_id)
+        return isinstance(other, Principal) and (self.kind, self.app_id, self.credential_id, self.insecure) == (
+            other.kind,
+            other.app_id,
+            other.credential_id,
+            other.insecure,
+        )
 
 
 def principal_of(request: Request) -> Optional[Principal]:
@@ -49,31 +66,42 @@ async def enforce_principal(request: Request) -> Principal:
     without a principal, and the matched route's scope decides who may
     pass. AuthMiddleware is what sets the principal; this check is
     deliberately independent of that middleware so a middleware-order
-    change or removal fails closed.
+    change or removal fails closed. This dependency runs only for API
+    routes — mounts (static files) never run dependencies, so the
+    middleware refuses non-admin principals there itself.
 
-    - public: any principal, including none was refused above (public
-      routes always carry at least the public principal);
+    - public: any principal (public routes always carry at least the
+      public principal);
     - admin: the admin principal only — an app principal gets 403;
-    - app and app_no_user: the admin principal passes this round; an app
-      principal still gets 403 (app access is not enabled yet);
+    - app and app_no_user: the admin and app principals pass (the actor
+      is then resolved by get_headers: on the data plane the admin
+      credential is governed by LETTA_ADMIN_DATA_PLANE, and an app
+      principal needs its own user or the app-context actor);
     - unclassified (no registry entry): 403 for everyone, admin included —
-      fail closed so a new router cannot silently inherit an access level;
-    - not an API route at all (a mount such as static files): admin only,
-      as today.
+      fail closed so a new router cannot silently inherit an access level.
     """
     principal = principal_of(request)
     if principal is None:
         raise HTTPException(status_code=401, detail="Unauthorized")
 
+    # X-Letta-Organization is accepted only on an app request without a
+    # user_id header, on a data-plane route (get_headers re-checks on the
+    # routes that carry it; this gate also covers routes without it)
+    if request.headers.get("x-letta-organization") is not None:
+        from letta.server.rest_api.route_scopes import SCOPE_APP, SCOPE_APP_NO_USER, classify
+
+        path = getattr(request.scope.get("route"), "path", None)
+        on_data_plane = classify(path) in (SCOPE_APP, SCOPE_APP_NO_USER)
+        if principal.kind != "app" or request.headers.get("user_id") is not None or not on_data_plane:
+            raise HTTPException(
+                status_code=400,
+                detail="X-Letta-Organization is only accepted on an app request without a user_id header, on a data-plane route",
+            )
+
     from letta.server.rest_api.route_scopes import classify
 
     route = request.scope.get("route")
     path = getattr(route, "path", None)
-    if path is None:
-        # a mount, not an API route: admin only, as today
-        if principal.kind != "admin":
-            raise HTTPException(status_code=403, detail="admin credential required")
-        return principal
 
     scope_kind = classify(path)
     if scope_kind is None:
@@ -84,9 +112,9 @@ async def enforce_principal(request: Request) -> Principal:
         if principal.kind != "admin":
             raise HTTPException(status_code=403, detail="admin credential required")
         return principal
-    # app / app_no_user
-    if principal.kind == "admin":
+    # app / app_no_user: admin and app principals pass; the data-plane
+    # rules (admin refused by default, app needs a user or the
+    # app-context actor) are applied by get_headers
+    if principal.kind in ("admin", "app"):
         return principal
-    if principal.kind == "app":
-        raise HTTPException(status_code=403, detail="app access is not enabled yet")
     raise HTTPException(status_code=401, detail="Unauthorized")

@@ -1,6 +1,8 @@
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
-from fastapi import Header
+import logging
+
+from fastapi import Header, HTTPException, Request
 from pydantic import BaseModel
 
 from letta.errors import LettaInvalidArgumentError
@@ -9,8 +11,12 @@ from letta.schemas.enums import PrimitiveType
 from letta.schemas.provider_trace import BillingContext
 from letta.validators import PRIMITIVE_ID_PATTERNS
 
+logger = logging.getLogger(__name__)
+
 if TYPE_CHECKING:
     from letta.server.server import SyncServer
+
+APP_CONTEXT_ACTOR_PREFIX = "app-context-"
 
 
 class ExperimentalParams(BaseModel):
@@ -24,9 +30,19 @@ class ExperimentalParams(BaseModel):
 
 
 class HeaderParams(BaseModel):
-    """Common header parameters used across REST API endpoints."""
+    """Common header parameters used across REST API endpoints.
+
+    `actor` is resolved once by get_headers from the request's principal
+    (admin: user_id header or default user; app: a user in one of the
+    app's organizations, or the synthetic app-context actor on
+    app_no_user routes). Routers read `headers.actor` or
+    `headers.actor_id` — never a raw id from a body or elsewhere.
+    """
 
     actor_id: Optional[str] = None
+    # the resolved actor (a User in production; typed loosely so tests can
+    # supply a stand-in) — resolved ONCE by get_headers
+    actor: Optional[Any] = None
     user_agent: Optional[str] = None
     project_id: Optional[str] = None
     letta_source: Optional[str] = None
@@ -35,8 +51,15 @@ class HeaderParams(BaseModel):
     billing_context: Optional[BillingContext] = None
 
 
-def get_headers(
+# Admin on the data plane: the audit event is written at most once per
+# hour per route template (per process).
+_admin_data_plane_audit: dict[str, float] = {}
+
+
+async def get_headers(
+    request: Request,
     actor_id: Optional[str] = Header(None, alias="user_id"),
+    letta_organization: Optional[str] = Header(None, alias="X-Letta-Organization", include_in_schema=False),
     user_agent: Optional[str] = Header(None, alias="User-Agent"),
     project_id: Optional[str] = Header(None, alias="X-Project-Id"),
     letta_source: Optional[str] = Header(None, alias="X-Letta-Source", include_in_schema=False),
@@ -52,7 +75,27 @@ def get_headers(
     billing_cost_source: Optional[str] = Header(None, alias="X-Billing-Cost-Source", include_in_schema=False),
     billing_customer_id: Optional[str] = Header(None, alias="X-Billing-Customer-Id", include_in_schema=False),
 ) -> HeaderParams:
-    """Dependency injection function to extract common headers from requests."""
+    """Dependency injection function: common headers plus the actor,
+    resolved once from the request's principal.
+
+    - admin principal: on data-plane routes (app / app_no_user scopes)
+      LETTA_ADMIN_DATA_PLANE=deny refuses with 403; "allow" resolves the
+      user_id header (or the default user) and writes a deprecation
+      warning plus a deployment-scope audit event at most once per hour
+      per route. Admin-scope routes always accept admin.
+    - app principal: a user_id header must name a user in one of the
+      app's organizations (else 404, the same response as a user that
+      does not exist); without one, app_no_user routes get the synthetic
+      never-persisted app-context actor (id `app-context-<app_id>` with
+      the app's single organization, or the organization named by
+      X-Letta-Organization), and app routes get 401. The
+      X-Letta-Organization header is accepted only on an app request
+      without a user, naming one of the app's organizations (else 400).
+    """
+    from letta.security.audit import AuditLogger, SecurityEventType
+    from letta.server.rest_api.route_scopes import SCOPE_APP, SCOPE_APP_NO_USER, classify
+    from letta.settings import settings
+
     with tracer.start_as_current_span("dependency.get_headers"):
         if actor_id is not None and PRIMITIVE_ID_PATTERNS[PrimitiveType.USER.value].match(actor_id) is None:
             raise LettaInvalidArgumentError(
@@ -60,8 +103,77 @@ def get_headers(
                 argument_name="user_id",
             )
 
+        principal = getattr(request.state, "principal", None)
+        route = request.scope.get("route")
+        path_template = getattr(route, "path", None)
+        scope_kind = classify(path_template) if path_template else None
+        on_data_plane = scope_kind in (SCOPE_APP, SCOPE_APP_NO_USER)
+
+        # X-Letta-Organization is accepted only on an app request without a
+        # user, on a data-plane route, naming one of the app's organizations
+        if letta_organization is not None:
+            if principal is None or principal.kind != "app" or actor_id is not None or not on_data_plane:
+                raise HTTPException(
+                    status_code=400,
+                    detail="X-Letta-Organization is only accepted on an app request without a user_id header, on a data-plane route",
+                )
+
+        actor = None
+
+        if principal is not None and principal.kind == "admin":
+            if not getattr(principal, "insecure", False):
+                if on_data_plane and settings.admin_data_plane != "allow":
+                    raise HTTPException(
+                        status_code=403,
+                        detail="the admin credential is not accepted on data routes; use an app credential, or set LETTA_ADMIN_DATA_PLANE=allow",
+                    )
+                if on_data_plane:
+                    import time
+
+                    now = time.monotonic()
+                    last = _admin_data_plane_audit.get(path_template)
+                    if last is None or (now - last) >= 3600:
+                        _admin_data_plane_audit[path_template] = now
+                        logger.warning(
+                            "The admin credential on a data route is deprecated: use an app credential "
+                            "(the data plane is opening to apps), or keep LETTA_ADMIN_DATA_PLANE=allow explicitly."
+                        )
+                        try:
+                            await AuditLogger().log(
+                                event_type=SecurityEventType.ADMIN_DATA_PLANE.value,
+                                event_data={"route": path_template},
+                                scope="deployment",
+                                principal_id="admin",
+                            )
+                        except Exception:
+                            pass  # the audit write must not break the allowed request
+            # insecure loopback mode (no password): the data plane stays
+            # open with no warning or event — that mode is already
+            # unauthenticated and loopback only
+            from letta.services.user_manager import UserManager
+
+            actor = await UserManager().get_actor_or_default_async(actor_id=actor_id)
+        elif principal is not None and principal.kind == "app":
+            if actor_id is not None:
+                from letta.orm.errors import NoResultFound
+                from letta.services.user_manager import UserManager
+
+                try:
+                    resolved = await UserManager().get_actor_by_id_async(actor_id=actor_id)
+                except NoResultFound:
+                    raise HTTPException(status_code=404, detail="user not found")
+                org_ids = {org.organization_id for org in await _attached_orgs(principal)}
+                if resolved.organization_id not in org_ids:
+                    raise HTTPException(status_code=404, detail="user not found")
+                actor = resolved
+            elif scope_kind == SCOPE_APP_NO_USER:
+                actor = await _app_context_actor(principal, letta_organization)
+            else:
+                raise HTTPException(status_code=401, detail="Unauthorized")
+
         return HeaderParams(
-            actor_id=actor_id,
+            actor_id=actor.id if actor is not None else actor_id,
+            actor=actor,
             user_agent=user_agent,
             project_id=project_id,
             letta_source=letta_source,
@@ -81,6 +193,42 @@ def get_headers(
             if any([billing_plan_type, billing_cost_source, billing_customer_id])
             else None,
         )
+
+
+async def _attached_orgs(principal):
+    from letta.orm.app_security_managers import AppOrganizationManager
+
+    return await AppOrganizationManager().list_for_app(principal.app_id)
+
+
+async def _app_context_actor(principal, letta_organization):
+    """The synthetic never-persisted actor for an app request without a
+    user on an app_no_user route. id `app-context-<app_id>` — a reserved
+    prefix no real user id can match — with the app's single organization
+    (or the organization X-Letta-Organization names, which must be one of
+    the app's)."""
+    from letta.schemas.user import User as PydanticUser
+
+    attachments = await _attached_orgs(principal)
+    org_ids = [attachment.organization_id for attachment in attachments]
+    if letta_organization is not None:
+        if letta_organization not in org_ids:
+            raise HTTPException(status_code=400, detail="X-Letta-Organization does not name one of the app's organizations")
+        org_id = letta_organization
+    elif len(org_ids) == 1:
+        org_id = org_ids[0]
+    elif not org_ids:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    else:
+        raise HTTPException(status_code=400, detail="X-Letta-Organization is required: the app is attached to more than one organization")
+    # model_construct: the synthetic id deliberately does not match the
+    # user-id pattern (the reserved app-context prefix) — this actor is
+    # never persisted, so id validation does not apply
+    return PydanticUser.model_construct(
+        id=f"{APP_CONTEXT_ACTOR_PREFIX}{principal.app_id}",
+        organization_id=org_id,
+        name=f"app-context:{principal.app_id}",
+    )
 
 
 # TODO: why does this double up the interface?

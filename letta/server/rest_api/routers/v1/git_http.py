@@ -58,22 +58,17 @@ def set_server_instance(server) -> None:
     _server_instance = server
 
 
-async def _sync_after_push(actor_id: str, agent_id: str) -> None:
+async def _sync_after_push(actor, agent_id: str) -> None:
     """Sync blocks to PostgreSQL after a successful push.
 
     GCS sync is handled by the memfs service. This function syncs the
-    block contents to PostgreSQL for caching/querying.
+    block contents to PostgreSQL for caching/querying. The actor arrives
+    already resolved (get_headers) — it is never re-read here.
     """
     started_at = time.perf_counter()
 
     if _server_instance is None:
         logger.warning("Server instance not set; cannot sync after push")
-        return
-
-    try:
-        actor = await _server_instance.user_manager.get_actor_by_id_async(actor_id)
-    except Exception:
-        logger.exception("Failed to resolve actor for post-push sync (actor_id=%s)", actor_id)
         return
 
     org_id = actor.organization_id
@@ -290,9 +285,9 @@ async def proxy_git_http(
 
     req_headers = _filter_forward_headers(request.headers.items())
 
-    # The actor is resolved for every path, so the upstream always sees
+    # The actor is resolved once by get_headers, so the upstream always sees
     # this server's organization identity — never a client-supplied one.
-    actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    actor = headers.actor
     # Exactly one X-Organization-Id header, set from the authenticated
     # actor; any client-supplied value is dropped.
     req_headers.pop("x-organization-id", None)
@@ -300,7 +295,7 @@ async def proxy_git_http(
 
     # Resolve org_id from the authenticated actor + agent and forward to memfs.
     agent_id = _parse_agent_id_from_repo_path(path)
-    sync_after_push_context: tuple[str, str, float] | None = None
+    sync_after_push_context = None
     if agent_id is not None:
         # Authorization check: ensure the actor can access this agent.
         await server.agent_manager.get_agent_by_id_async(agent_id=agent_id, actor=actor, include_relationships=[])
@@ -308,7 +303,7 @@ async def proxy_git_http(
         # Defer post-push sync until after the upstream response stream has fully
         # completed, so memfs has finished persisting refs/objects.
         if request.method == "POST" and path.endswith("git-receive-pack"):
-            sync_after_push_context = (actor.id, agent_id, time.perf_counter())
+            sync_after_push_context = (actor, agent_id, time.perf_counter())
 
     logger.info(
         "proxy_git_http: method=%s path=%s parsed_agent_id=%s actor_id=%s x_org_hdr=%s",
@@ -342,7 +337,7 @@ async def proxy_git_http(
             await client.aclose()
 
         if sync_after_push_context is not None and upstream.status_code < 400:
-            actor_id, pushed_agent_id, receive_pack_started_at = sync_after_push_context
+            actor, pushed_agent_id, receive_pack_started_at = sync_after_push_context
             stream_closed_ms = (time.perf_counter() - receive_pack_started_at) * 1000
             logger.info(
                 "git-receive-pack completed stream: agent=%s stream_close_ms=%.2f",
@@ -352,7 +347,7 @@ async def proxy_git_http(
 
             sync_started_at = time.perf_counter()
             try:
-                await _sync_after_push(actor_id, pushed_agent_id)
+                await _sync_after_push(actor, pushed_agent_id)
                 sync_ms = (time.perf_counter() - sync_started_at) * 1000
                 total_from_receive_pack_ms = (time.perf_counter() - receive_pack_started_at) * 1000
                 logger.info(

@@ -220,7 +220,7 @@ async def _wrapped(app, body):
         return await body(http)
 
 
-def test_an_app_principal_resolves_and_is_403_everywhere_public_paths_work(registry):
+def test_an_app_principal_resolves_and_is_refused_on_admin_routes_public_paths_work(registry):
     app_row_id, token1, token2 = _seed_app_credential()
     app = _make_app()
 
@@ -228,7 +228,7 @@ def test_an_app_principal_resolves_and_is_403_everywhere_public_paths_work(regis
         codes = {}
         codes["app_on_data_route"] = (await http.get("/v1/agents/a-1", headers={"Authorization": f"Bearer {token1}"})).status_code
         codes["app_on_admin_route"] = (await http.get("/v1/admin/apps", headers={"Authorization": f"Bearer {token1}"})).status_code
-        detail = (await http.get("/v1/agents/a-1", headers={"Authorization": f"Bearer {token1}"})).json()
+        detail = (await http.get("/v1/admin/apps", headers={"Authorization": f"Bearer {token1}"})).json()
         codes["detail"] = detail.get("detail")
         codes["public_health"] = (await http.get("/v1/health")).status_code
         codes["public_ready"] = (await http.get("/v1/ready")).status_code
@@ -236,9 +236,11 @@ def test_an_app_principal_resolves_and_is_403_everywhere_public_paths_work(regis
         return codes
 
     codes = _run(_wrapped(app, body))
-    assert codes["app_on_data_route"] == 403, codes
+    # since this round an app principal reaches app routes (the route runs);
+    # admin routes still refuse it at the scope dependency
+    assert codes["app_on_data_route"] == 200, codes
     assert codes["app_on_admin_route"] == 403, codes
-    assert codes["detail"] == "app access is not enabled yet", codes
+    assert codes["detail"] == "admin credential required", codes
     assert codes["public_health"] == 200, codes
     assert codes["public_ready"] == 200, codes
     assert codes["public_callback"] == 200, codes
@@ -327,7 +329,7 @@ def test_a_revoked_credential_and_a_revoked_app_each_give_401_on_the_very_next_r
 
     codes = _run(_wrapped(app, body))
     assert codes["revoked_credential"] == 401, codes
-    assert codes["good_before"] == 403, codes  # valid app principal → 403 this round
+    assert codes["good_before"] == 200, codes  # a valid app principal reaches app routes this round
     assert codes["good_after_revoke"] == 401, codes
     assert codes["detached_app"] == 401, codes
 

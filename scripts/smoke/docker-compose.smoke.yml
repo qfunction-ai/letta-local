@@ -25,6 +25,9 @@ services:
       # password. The rig FAILS if the server under test is insecure.
       - LETTA_SERVER_SECURE=true
       - LETTA_SERVER_PASSWORD=smoke-test-password
+      # The rig calls data routes with the server password; allow keeps
+      # that evidence working until the rig moves to app credentials.
+      - LETTA_ADMIN_DATA_PLANE=allow
       # v0.16.40 (E-1 witness): optional encryption key — set only by the
       # e1_secrets_witness.sh second generation; unset means no key (gen 1).
       - LETTA_ENCRYPTION_KEY=${LETTA_ENCRYPTION_KEY:-}

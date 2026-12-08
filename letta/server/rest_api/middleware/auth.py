@@ -11,8 +11,10 @@ A-9 bytes behaviour). request.state.principal is exactly one of:
   Bearer llapp_... checked through AppCredentialManager.verify(), with NO
   cache, so a revoked token fails on its very next request; a credential
   whose app is detached (no attached organization) resolves to 401, like
-  a revoked one. Apps get 403 on every non-public route in this round
-  (the app-access rounds add route scopes);
+  a revoked one. The route scopes (enforce_principal) decide what an app
+  principal may reach; this middleware additionally refuses an app
+  principal on any path outside /v1/ and /latest/, because mounts such
+  as static files never run route dependencies;
 - Principal(kind="public") — the unauthenticated paths (health and ready
   under /v1 and /latest, plus the MCP OAuth callback), listed by exact
   path;
@@ -76,8 +78,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
         if self.insecure:
             # insecure mode (LETTA_SERVER_SECURE=false, loopback only):
-            # every request is admin, set explicitly
-            request.state.principal = Principal(kind="admin")
+            # every request is admin, set explicitly and marked insecure so
+            # get_headers keeps the data plane open without the deprecation
+            # warning or audit event (that mode is already unauthenticated)
+            request.state.principal = Principal(kind="admin", insecure=True)
             return await call_next(request)
 
         bearer = _header_bytes(request.headers.get("Authorization"))
@@ -102,9 +106,12 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 if not attachments:
                     return JSONResponse(content={"detail": "Unauthorized"}, status_code=401)
                 request.state.principal = Principal(kind="app", app_id=row.app_id, credential_id=row.id)
-                # app access is not enabled in this round: 403 on every
-                # non-public route (the app-access rounds add scopes)
-                return JSONResponse(content={"detail": "app access is not enabled yet"}, status_code=403)
+                # mounts (static files) never run route dependencies, so the
+                # app principal must be refused here on any path outside the
+                # API prefixes — the scope dependency cannot see them
+                if not request.url.path.startswith(("/v1/", "/latest/")):
+                    return JSONResponse(content={"detail": "app credential is not accepted outside the API"}, status_code=403)
+                return await call_next(request)
 
         return JSONResponse(
             content={"detail": "Unauthorized"},
