@@ -34,12 +34,17 @@ class TestSecret:
             settings.encryption_key = original_key
 
     def test_from_plaintext_without_key_stores_plaintext(self):
-        """Test creating a Secret from plaintext without encryption key stores as plaintext."""
+        """Test creating a Secret from plaintext without encryption key stores as plaintext.
+
+        v0.16.44: the plaintext fallback is opt-in — this test sets
+        LETTA_ALLOW_PLAINTEXT_SECRETS explicitly (it needs the plaintext path)."""
         from letta.settings import settings
 
-        # Clear encryption key
+        # Clear encryption key, opt in to plaintext
         original_key = settings.encryption_key
+        original_opt_out = settings.allow_plaintext_secrets
         settings.encryption_key = None
+        settings.allow_plaintext_secrets = True
 
         try:
             plaintext = "my-plaintext-value"
@@ -52,6 +57,7 @@ class TestSecret:
             assert secret.get_plaintext() == plaintext
         finally:
             settings.encryption_key = original_key
+            settings.allow_plaintext_secrets = original_opt_out
 
     def test_from_plaintext_with_none(self):
         """Test creating a Secret from None value."""
@@ -242,12 +248,17 @@ class TestSecret:
 
     @pytest.mark.asyncio
     async def test_from_plaintext_async_without_key_stores_plaintext(self):
-        """Test creating a Secret asynchronously without encryption key stores as plaintext."""
+        """Test creating a Secret asynchronously without encryption key stores as plaintext.
+
+        v0.16.44: the plaintext fallback is opt-in — this test sets
+        LETTA_ALLOW_PLAINTEXT_SECRETS explicitly (it needs the plaintext path)."""
         from letta.settings import settings
 
-        # Clear encryption key
+        # Clear encryption key, opt in to plaintext
         original_key = settings.encryption_key
+        original_opt_out = settings.allow_plaintext_secrets
         settings.encryption_key = None
+        settings.allow_plaintext_secrets = True
 
         try:
             plaintext = "my-async-plaintext-value"
@@ -261,6 +272,7 @@ class TestSecret:
             assert result == plaintext
         finally:
             settings.encryption_key = original_key
+            settings.allow_plaintext_secrets = original_opt_out
 
     @pytest.mark.asyncio
     async def test_from_plaintext_async_with_none(self):

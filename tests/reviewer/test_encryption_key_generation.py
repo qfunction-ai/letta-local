@@ -179,6 +179,8 @@ def test_a_volume_mounted_at_data_with_the_dir_at_data_letta_persists(tmp_path):
 
 
 def test_tmpfs_never_persists(tmp_path):
+    """v0.16.44: a tmpfs data dir with no key anywhere refuses (exit 1,
+    encryption is required by default) — the old warn-and-skip is gone."""
     letta_dir = tmp_path / "letta"
     letta_dir.mkdir()
     mountinfo = write_mountinfo(
@@ -189,7 +191,9 @@ def test_tmpfs_never_persists(tmp_path):
         ],
     )
     result = run_helper(tmp_path, str(letta_dir), mountinfo)
-    assert result.returncode == 0, result.stderr
+    assert result.returncode != 0
+    assert "mount a volume at /data" in result.stdout + result.stderr
+    assert "LETTA_ENCRYPTION_KEY" in result.stdout + result.stderr
     assert not (letta_dir / "keys" / "encryption_key").exists()
 
 
@@ -204,7 +208,7 @@ def test_overlay_never_persists(tmp_path):
         ],
     )
     result = run_helper(tmp_path, str(letta_dir), mountinfo)
-    assert result.returncode == 0, result.stderr
+    assert result.returncode != 0
     assert not (letta_dir / "keys" / "encryption_key").exists()
 
 
@@ -219,11 +223,14 @@ def test_a_mount_on_the_same_device_as_root_never_persists(tmp_path):
         ],
     )
     result = run_helper(tmp_path, str(letta_dir), mountinfo)
-    assert result.returncode == 0, result.stderr
+    assert result.returncode != 0
     assert not (letta_dir / "keys" / "encryption_key").exists()
 
 
-def test_non_persistent_generates_no_file_and_warns(tmp_path):
+def test_non_persistent_refuses_with_no_key_file(tmp_path):
+    """v0.16.44: warn-and-skip became refuse — a non-persistent dir with no
+    key file means the server would start without a key, which no longer
+    happens. The message names the two fixes."""
     letta_dir = tmp_path / "letta"
     letta_dir.mkdir()
     mountinfo = write_mountinfo(
@@ -231,10 +238,31 @@ def test_non_persistent_generates_no_file_and_warns(tmp_path):
         [mountinfo_line(1, 0, "0:1", "/", "overlay", "overlay")],
     )
     result = run_helper(tmp_path, str(letta_dir), mountinfo)
+    assert result.returncode != 0
+    assert not (letta_dir / "keys" / "encryption_key").exists()
+    combined = result.stdout + result.stderr
+    assert "Set LETTA_ENCRYPTION_KEY" in combined
+    assert "mount a volume at /data" in combined
+
+
+def test_with_the_opt_out_a_non_persistent_dir_still_skips(tmp_path):
+    """v0.16.44: with LETTA_ALLOW_PLAINTEXT_SECRETS=true the helper keeps
+    skipping (the plaintext opt-out) — the refusal is for everyone else."""
+    letta_dir = tmp_path / "letta"
+    letta_dir.mkdir()
+    mountinfo = write_mountinfo(
+        tmp_path,
+        [mountinfo_line(1, 0, "0:1", "/", "overlay", "overlay")],
+    )
+    result = run_helper(
+        tmp_path,
+        str(letta_dir),
+        mountinfo,
+        extra_env={("LETTA_ALLOW_PLAINTEXT_" + "SECRETS"): "true"},
+    )
     assert result.returncode == 0, result.stderr
     assert not (letta_dir / "keys" / "encryption_key").exists()
-    assert "WARNING" in result.stdout
-    assert "persistent" in result.stdout
+    assert "the key file is not managed" in result.stdout
 
 
 def test_the_key_value_never_reaches_stdout_or_stderr(tmp_path):

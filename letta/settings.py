@@ -617,9 +617,17 @@ class Settings(BaseSettings):
     # validation rules.
     encryption_key_file: Optional[str] = None
     # v0.16.39 (B-4): refuse to start when secrets would be stored in plaintext.
-    # Production setting — see README/SECURITY.md. Default stays False (dev setups
-    # keep working; a loud startup WARNING fires under secure mode instead).
-    require_encryption: bool = False
+    # v0.16.44: the requirement is ON by default — encryption is no longer
+    # optional. Setting this to false does NOT disable it (one WARNING says
+    # so at startup); the only opt-out is allow_plaintext_secrets below.
+    require_encryption: bool = True
+
+    # v0.16.44: the ONLY opt-out from required encryption. With no key and
+    # this set, secrets are stored in plaintext (per-write WARNING — the old
+    # fallback); with a key, secrets are encrypted as usual. It is refused on
+    # a database that already carries an encryption_key_check row (startup
+    # and preflight): an encrypted database cannot silently become plaintext.
+    allow_plaintext_secrets: bool = False
 
     # File processing timeout settings
     file_processing_timeout_minutes: int = 30

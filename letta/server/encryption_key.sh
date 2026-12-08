@@ -154,8 +154,12 @@ letta_ensure_key_file() {
     fi
 
     if ! letta_key_dir_persistent "$lek_letta_dir"; then
-        echo "WARNING: $lek_letta_dir is not on a persistent mount; no encryption key file was generated there"
-        return 0
+        # v0.16.44: encryption is required by default — a non-persistent
+        # directory with no key anywhere cannot store a key safely, and the
+        # server refuses to start without one. (The plaintext opt-out has
+        # already skipped above.)
+        echo "ERROR: $lek_letta_dir is not on a persistent mount and no encryption key exists; refusing to continue. Set LETTA_ENCRYPTION_KEY, or mount a volume at /data." >&2
+        exit 1
     fi
 
     mkdir -p "$lek_key_dir"

@@ -148,10 +148,6 @@ async def _preflight_async() -> int:
     if not is_postgres_deployment() or "postgres" not in uri.lower():
         logger.info("deployment preflight skipped: not a Postgres deployment")
         return 0
-    key, _source = settings.resolved_encryption_key()
-    if not key:
-        logger.info("deployment preflight skipped: no encryption key is configured")
-        return 0
 
     engine, lock_conn = _open_lock_connection(uri)
     try:
@@ -166,8 +162,27 @@ async def _preflight_async() -> int:
             waited += LOCK_WAIT_LOG_SECONDS
             acquired = _try_advisory_lock(lock_conn)
 
+        key, _key_source = settings.resolved_encryption_key()
+
         from letta.cli.secrets_cli import _RowClass, _apply, _dry_run
         from letta.orm.deployment_state import DeploymentStateManager
+
+        # The plaintext opt-out cannot be used on a database that is already
+        # encrypted (the check row exists): refuse before anything happens.
+        # The check only matters when there is NO key — with a key the run
+        # encrypts normally and the opt-out is ignored.
+        if settings.allow_plaintext_secrets:
+            if key:
+                logger.warning("deployment preflight: the plaintext opt-out is ignored because an encryption key is configured")
+            else:
+                existing_row = await DeploymentStateManager().get(KEY_CHECK_STATE_KEY)
+                if existing_row is not None:
+                    logger.error("deployment preflight: this database is encrypted; the plaintext opt-out cannot be used on it")
+                    return 2
+
+        if not key:
+            logger.info("deployment preflight skipped: no encryption key is configured")
+            return 0
 
         # 1. classify — read-only, before anything is written
         classification = await _dry_run()
@@ -256,14 +271,24 @@ def preflight() -> None:
 async def verify_key_check_async() -> None:
     """Read-only server-side check (app.py lifespan, Postgres, before
     ready): with the check row present, refuse to serve on a mismatch with
-    the same message the CLI exits 2 for; without it, warn once. Never
-    writes."""
+    the same message the CLI exits 2 for; with NO key and the plaintext
+    opt-out, refuse when the row exists (the database is encrypted — the
+    opt-out cannot be used on it); without a check row, warn once. Never
+    writes. Read errors propagate: the server must not serve when it
+    cannot verify."""
     from letta.settings import settings
 
     if not is_postgres_deployment():
         return
     key, _source = settings.resolved_encryption_key()
     if not key:
+        if settings.allow_plaintext_secrets:
+            from letta.orm.deployment_state import DeploymentStateManager
+
+            stored = await DeploymentStateManager().get(KEY_CHECK_STATE_KEY)
+            if stored is not None:
+                logger.error("deployment preflight: this database is encrypted; the plaintext opt-out cannot be used on it")
+                raise RuntimeError("This database is encrypted; the plaintext opt-out cannot be used on it. Remove LETTA_ALLOW_PLAINTEXT_SECRETS and set LETTA_ENCRYPTION_KEY.")
         return
     status, message = await key_check_status_async()
     if status == "mismatch":

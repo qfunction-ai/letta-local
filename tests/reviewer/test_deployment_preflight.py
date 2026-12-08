@@ -427,6 +427,67 @@ def test_no_values_reach_stdout_stderr_or_logs(fresh_pg, caplog):
         assert KEY_CHECK_PROBE not in output
 
 
+def test_the_opt_out_on_an_encrypted_database_refuses_in_preflight(fresh_pg, caplog, monkeypatch):
+    """v0.16.44: with NO key, LETTA_ALLOW_PLAINTEXT_SECRETS=true is refused
+    on a database that already carries the check row — the plaintext opt-out
+    cannot turn an encrypted database into a plaintext one. (This is the
+    case the check exists for: with a key the run encrypts normally.)"""
+    uri = fresh_pg()
+    _seed(uri, [f"INSERT INTO deployment_state (key, value) VALUES ('{KEY_CHECK_STATE_KEY}', '{CryptoUtils.encrypt(KEY_CHECK_PROBE)}')"])
+    monkeypatch.setattr(settings, "encryption_key", None)
+    monkeypatch.setattr(settings, "allow_plaintext_secrets", True)
+    before = _snapshot(uri)
+    with caplog.at_level(logging.INFO):
+        result = _run_preflight()
+    assert result.exit_code == 2
+    assert "the plaintext opt-out cannot be used on it" in caplog.text
+    assert _snapshot(uri) == before
+
+
+def test_the_opt_out_with_a_key_is_ignored_with_a_warning(fresh_pg, caplog, monkeypatch):
+    """With a key configured, the opt-out is meaningless: the run encrypts
+    normally and logs one WARNING that the opt-out is ignored."""
+    uri = fresh_pg()
+    _seed(uri, [f"INSERT INTO deployment_state (key, value) VALUES ('{KEY_CHECK_STATE_KEY}', '{CryptoUtils.encrypt(KEY_CHECK_PROBE)}')"])
+    monkeypatch.setattr(settings, "allow_plaintext_secrets", True)
+    before = _snapshot(uri)
+    with caplog.at_level(logging.INFO):
+        result = _run_preflight()
+    assert result.exit_code == 0, (result.stdout, result.stderr)
+    assert "the plaintext opt-out is ignored" in caplog.text
+    assert _snapshot(uri) == before  # a valid check row + nothing to rewrite
+
+
+def test_the_opt_out_without_a_key_or_check_row_skips(fresh_pg, caplog, monkeypatch):
+    """No key + opt-out + NO check row: a plaintext deployment, nothing to
+    do — the skip path."""
+    uri = fresh_pg()
+    monkeypatch.setattr(settings, "encryption_key", None)
+    monkeypatch.setattr(settings, "allow_plaintext_secrets", True)
+    with caplog.at_level(logging.INFO):
+        result = _run_preflight()
+    assert result.exit_code == 0
+    assert "skipped" in caplog.text
+    assert _table_rows(uri, "deployment_state", ["key"], order_by="key") == []
+
+
+async def test_the_opt_out_on_an_encrypted_database_refuses_at_startup(fresh_pg, monkeypatch):
+    """The startup check refuses the same way (no key + opt-out + check row)."""
+    import asyncio
+
+    uri = fresh_pg()
+    _seed(uri, [f"INSERT INTO deployment_state (key, value) VALUES ('{KEY_CHECK_STATE_KEY}', '{CryptoUtils.encrypt(KEY_CHECK_PROBE)}')"])
+    from letta.security.server_credentials import check_encryption_at_startup
+
+    monkeypatch.setattr(settings, "encryption_key", None)
+    monkeypatch.setattr(settings, "allow_plaintext_secrets", True)
+    # the check is sync (it asyncio.runs its read); this test itself runs on
+    # a loop, so call it from a worker thread like the sync startup does
+    with pytest.raises(RuntimeError) as excinfo:
+        await asyncio.to_thread(check_encryption_at_startup, secure=True)
+    assert "the plaintext opt-out cannot be used on it" in str(excinfo.value)
+
+
 # ---- the read-only server-side check ----
 
 
@@ -443,6 +504,21 @@ async def test_the_lifespan_check_refuses_a_wrong_key(fresh_pg, caplog):
         with pytest.raises(RuntimeError) as excinfo:
             await verify_key_check_async()
     assert "not the key the database was encrypted with" in str(excinfo.value)
+
+
+async def test_the_lifespan_check_refuses_the_opt_out_on_an_encrypted_database(fresh_pg, monkeypatch):
+    """The lifespan branch of the opt-out refusal: no key + opt-out + check
+    row raises before the server becomes ready (it cannot fail open under a
+    running loop — the import-time check defers to exactly this)."""
+    uri = fresh_pg()
+    _seed(uri, [f"INSERT INTO deployment_state (key, value) VALUES ('{KEY_CHECK_STATE_KEY}', '{CryptoUtils.encrypt(KEY_CHECK_PROBE)}')"])
+    from letta.cli.deployment_cli import verify_key_check_async
+
+    monkeypatch.setattr(settings, "encryption_key", None)
+    monkeypatch.setattr(settings, "allow_plaintext_secrets", True)
+    with pytest.raises(RuntimeError) as excinfo:
+        await verify_key_check_async()
+    assert "the plaintext opt-out cannot be used on it" in str(excinfo.value)
 
 
 async def test_the_lifespan_check_only_warns_without_a_check_row(fresh_pg, caplog):
