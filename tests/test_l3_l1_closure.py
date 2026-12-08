@@ -97,9 +97,9 @@ class TestApiValidation:
 
 class TestPasswordMiddleware:
     def _make_middleware(self, password):
-        from letta.server.rest_api.middleware.check_password import CheckPasswordMiddleware
+        from letta.server.rest_api.middleware.auth import AuthMiddleware
 
-        return CheckPasswordMiddleware(app=None, password=password)
+        return AuthMiddleware(app=None, password=password)
 
     @pytest.mark.asyncio
     async def test_bearer_header_passes(self):
@@ -108,6 +108,7 @@ class TestPasswordMiddleware:
         class R:
             url = type("U", (), {"path": "/v1/agents"})()
             headers = {"Authorization": "Bearer pw123"}
+            state = type("S", (), {})()
 
         async def call_next(request):
             return "passed"
@@ -135,6 +136,7 @@ class TestPasswordMiddleware:
         class R:
             url = type("U", (), {"path": "/v1/agents"})()
             headers = {"X-BARE-PASSWORD": "password pw123"}
+            state = type("S", (), {})()
 
         async def call_next(request):
             return "passed"

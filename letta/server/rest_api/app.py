@@ -17,7 +17,7 @@ import uvicorn
 faulthandler.enable()
 
 import orjson
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, ORJSONResponse
 from marshmallow import ValidationError
@@ -110,9 +110,9 @@ class SafeORJSONResponse(ORJSONResponse):
 from letta.server.global_exception_handler import setup_global_exception_handlers
 
 # NOTE(charles): these are extra routes that are not part of v1 but we still need to mount to pass tests
-from letta.server.rest_api.auth.index import setup_auth_router  # TODO: probably remove right?
 from letta.server.rest_api.interface import StreamingServerInterface
-from letta.server.rest_api.middleware import CheckPasswordMiddleware, LoggingMiddleware, RequestIdMiddleware
+from letta.server.rest_api.middleware import AuthMiddleware, LoggingMiddleware, RequestIdMiddleware
+from letta.server.rest_api.principal import enforce_principal
 from letta.server.rest_api.routers.v1 import ROUTERS as v1_routes
 from letta.server.rest_api.routers.v1.organizations import router as organizations_router
 from letta.server.rest_api.routers.v1.users import router as users_router  # TODO: decide on admin
@@ -481,6 +481,10 @@ def create_application() -> "FastAPI":
         debug=debug_mode,  # if True, the stack trace will be printed in the response
         lifespan=lifespan,
         default_response_class=SafeORJSONResponse,  # Use orjson for 10x faster JSON serialization, with surrogate safety
+        # v0.16.44: app-level, middleware-independent guard — a
+        # request that reaches a route without request.state.principal is
+        # 401, so a middleware-order change fails closed
+        dependencies=[Depends(enforce_principal)],
     )
 
     # === Global Exception Handlers ===
@@ -877,7 +881,6 @@ def create_application() -> "FastAPI":
                 print(f"▶ Secure mode ON (generated password written to {password_file}).")
             else:
                 print("▶ Secure mode ON (generated password could NOT be written to disk — set LETTA_SERVER_PASSWORD to authenticate).")
-        app.add_middleware(CheckPasswordMiddleware, password=random_password)
     else:
         # v0.16.40 (U-6): insecure mode is ONLY for loopback. An unauthenticated
         # API bound to a non-loopback address is on the network — refuse to
@@ -918,6 +921,14 @@ def create_application() -> "FastAPI":
 
     # Add unified logging middleware - enriches log context and logs exceptions
     app.add_middleware(LoggingMiddleware)
+
+    # v0.16.44: AuthMiddleware (added after LoggingMiddleware, so it
+    # runs BEFORE it and the log context sees the principal) resolves every
+    # request to exactly one Principal on request.state: admin (server
+    # password via either header, or insecure loopback), app (a verified
+    # llapp_ credential — 403 everywhere in this round), public (the exact
+    # unauthenticated paths), or 401.
+    app.add_middleware(AuthMiddleware, password=random_password, insecure=not secure)
 
     # Add request ID middleware - extracts x-api-request-log-id header and sets it in contextvar
     # This is a pure ASGI middleware to properly propagate contextvars to streaming responses
@@ -990,9 +1001,6 @@ def create_application() -> "FastAPI":
     from letta.server.rest_api.routers.v1.admin import router as admin_router
 
     app.include_router(admin_router, prefix=API_PREFIX)
-
-    # /api/auth endpoints
-    app.include_router(setup_auth_router(server, interface, random_password), prefix=API_PREFIX)
 
     # / static files
     mount_static_files(app)

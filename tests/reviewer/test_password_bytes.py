@@ -12,7 +12,7 @@ import asyncio
 
 import pytest
 
-from letta.server.rest_api.middleware.check_password import CheckPasswordMiddleware
+from letta.server.rest_api.middleware.auth import AuthMiddleware
 
 
 async def _inner(scope, receive, send):
@@ -21,7 +21,7 @@ async def _inner(scope, receive, send):
 
 
 def _status(password, headers, path="/v1/agents/"):
-    mw = CheckPasswordMiddleware(_inner, password=password)
+    mw = AuthMiddleware(_inner, password=password)
     scope = {
         "type": "http",
         "asgi": {"version": "3.0"},

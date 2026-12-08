@@ -37,10 +37,16 @@ class LoggingMiddleware(BaseHTTPMiddleware):
                 # Extract and set log context
                 context = {}
                 with tracer.start_as_current_span("middleware.logging.context"):
-                    # Headers
-                    actor_id = request.headers.get("user_id")
-                    if actor_id:
-                        context["actor_id"] = actor_id
+                    # v0.16.44: the actor and principal kind come from
+                    # request.state.principal (resolved by AuthMiddleware),
+                    # never from a user_id header — and never a token.
+                    principal = getattr(request.state, "principal", None)
+                    if principal is not None:
+                        context["principal_kind"] = principal.kind
+                        if principal.kind == "app":
+                            context["actor_id"] = principal.app_id
+                        elif principal.kind == "admin":
+                            context["actor_id"] = "admin"
 
                     project_id = request.headers.get("x-project-id")
                     if project_id:
