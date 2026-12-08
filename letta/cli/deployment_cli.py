@@ -284,6 +284,37 @@ def maintenance(
     run_maintenance_server(host, port, reason)
 
 
+async def _legacy_plaintext_left(session) -> int:
+    """How many legacy plaintext values remain in the secret tables' legacy
+    columns — the next preflight re-encrypts those with the new key and
+    clears the columns. A count only; values are never read here."""
+    from letta.cli.secrets_cli import LEGACY_COLUMNS, legacy_present_sql
+    from sqlalchemy import text
+
+    total = 0
+    for table, legacy, _enc, kind in LEGACY_COLUMNS:
+        row = await session.execute(text(f"SELECT count(*) FROM {table} WHERE {legacy_present_sql(table, legacy, kind)}"))
+        total += int(row.scalar() or 0)
+    return total
+
+
+async def _write_key_reset_event(session, mode: str, nulled: dict, legacy_left: int) -> None:
+    """The key-reset audit record, in the caller's transaction (the reset
+    and its record commit or roll back together). Counts only: the mode,
+    the values nulled per table.column, the legacy rows left, and via.
+    Never a key, a value or a key-file path. Raises on failure — this
+    event does not take the fail-open path."""
+    from letta.security.audit import AuditLogger, SecurityEventType
+
+    await AuditLogger().log(
+        event_type=SecurityEventType.ENCRYPTION_KEY_RESET.value,
+        event_data={"mode": mode, "nulled": nulled, "legacy_rows_left": legacy_left, "via": "cli"},
+        scope="deployment",
+        principal_id="admin",
+        session=session,
+    )
+
+
 async def _key_reset_async(discard_secrets: bool, yes: bool) -> int:
     """Shared lock and flow with the preflight. Zero encrypted rows: write
     a new check row with the current key (a lost key on an empty database).
@@ -337,7 +368,15 @@ async def _key_reset_async(discard_secrets: bool, yes: bool) -> int:
 
         if total == 0:
             logger.info("deployment key-reset: no encrypted rows; writing a new key check row with the current key")
-            await DeploymentStateManager().set(KEY_CHECK_STATE_KEY, CryptoUtils.encrypt(KEY_CHECK_PROBE))
+            async with _maintenance_free_session() as session:
+                await DeploymentStateManager().set(KEY_CHECK_STATE_KEY, CryptoUtils.encrypt(KEY_CHECK_PROBE), session=session)
+                await _write_key_reset_event(
+                    session,
+                    mode="empty_db_check_written",
+                    nulled={},
+                    legacy_left=await _legacy_plaintext_left(session),
+                )
+                await session.commit()
             logger.info("deployment key-reset: wrote the encryption key check row")
             return 0
 
@@ -376,12 +415,17 @@ async def _key_reset_async(discard_secrets: bool, yes: bool) -> int:
             return 2
 
         async with _maintenance_free_session() as session:
+            nulled: dict[str, int] = {}
             for table, cols in SECRET_TABLES.items():
                 for _attr, column in cols:
                     await session.execute(text(f"UPDATE {table} SET {column} = NULL WHERE {column} IS NOT NULL"))
+                    nulled[f"{table}.{column}"] = int(counts.get(f"{table}.{column}", 0))
+            await DeploymentStateManager().set(KEY_CHECK_STATE_KEY, CryptoUtils.encrypt(KEY_CHECK_PROBE), session=session)
+            # the reset and its record commit or roll back together — these
+            # events do not take the fail-open path
+            await _write_key_reset_event(session, mode="discarded", nulled=nulled, legacy_left=await _legacy_plaintext_left(session))
             await session.commit()
         logger.info("deployment key-reset: nulled every encrypted value in the secret tables; legacy plaintext columns untouched")
-        await DeploymentStateManager().set(KEY_CHECK_STATE_KEY, CryptoUtils.encrypt(KEY_CHECK_PROBE))
         logger.info("deployment key-reset: wrote a new encryption key check row with the current key")
         return 0
     finally:

@@ -58,6 +58,11 @@ class SecurityEventType(str, Enum):
     # handle the migration re-pointed; nothing in the agent loop emits it.
     MODEL_ROUTE_MIGRATED = "model_route_migrated"
 
+    # Deployment-key lifecycle: written by `letta deployment key-reset` (one
+    # event per run that writes something, in the same transaction as the
+    # reset's writes). Counts only — never a key, a value or a key-file path.
+    ENCRYPTION_KEY_RESET = "encryption_key_reset"
+
 
 # Tool classification: maps tool names to categories for audit event_data.
 # Used by classify_tool() to add a tool_category field to tool_executed events.

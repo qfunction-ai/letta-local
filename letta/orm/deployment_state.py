@@ -52,11 +52,11 @@ class DeploymentStateManager:
             row = await session.get(DeploymentState, key)
             return row.value if row else None
 
-    async def set(self, key: str, value: str) -> None:
+    async def set(self, key: str, value: str, session=None) -> None:
         from letta.server.db import db_registry
         from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-        async with db_registry.async_session() as session:
+        if session is not None:
             stmt = (
                 pg_insert(DeploymentState)
                 .values(key=key, value=value, updated_at=func.now())
@@ -64,6 +64,16 @@ class DeploymentStateManager:
             )
             await session.execute(stmt)
             await session.flush()
+            return
+
+        async with db_registry.async_session() as own:
+            stmt = (
+                pg_insert(DeploymentState)
+                .values(key=key, value=value, updated_at=func.now())
+                .on_conflict_do_update(index_elements=["key"], set_={"value": value, "updated_at": func.now()})
+            )
+            await own.execute(stmt)
+            await own.flush()
 
     async def set_if_absent(self, key: str, value: str) -> bool:
         """Insert the row only if the key is absent.
