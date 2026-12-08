@@ -39,6 +39,7 @@ from letta.orm import (
     Group as GroupModel,
     GroupsAgents,
     IdentitiesAgents,
+    Identity as IdentityModel,
     Source as SourceModel,
     SourcePassage,
     SourcesAgents,
@@ -609,6 +610,19 @@ class AgentManager:
 
                 if _test_only_force_id:
                     new_agent.id = _test_only_force_id
+
+                # every body-supplied id must live in the actor's
+                # organization; one foreign or missing id refuses the whole
+                # create with 404 and nothing is written (the checks run
+                # before the insert, inside the transaction)
+                from letta.services.helpers.id_scope_helper import assert_ids_in_organization_async
+
+                if block_ids:
+                    await assert_ids_in_organization_async(session, BlockModel, list(block_ids), actor.organization_id, "block")
+                if source_ids:
+                    await assert_ids_in_organization_async(session, SourceModel, list(source_ids), actor.organization_id, "source")
+                if identity_ids:
+                    await assert_ids_in_organization_async(session, IdentityModel, list(identity_ids), actor.organization_id, "identity")
 
                 session.add(new_agent)
                 await session.flush()

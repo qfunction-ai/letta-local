@@ -1,0 +1,307 @@
+"""Cross-organization id refusal: ids from another organization in a
+request body refuse the whole request with 404, and nothing is written.
+
+Through the real POST /v1/agents/ route (the app principal of org B
+sending org A's ids, with its own ids answering 2xx first so the test is
+not vacuous). The manager rule: every body-supplied id is looked up with
+`organization_id == actor.organization_id`; one foreign or missing id
+refuses the whole create; the error names no ids.
+"""
+
+import sys
+import uuid
+from unittest.mock import MagicMock
+
+import httpx
+import pytest
+from fastapi import Depends, FastAPI
+
+from letta.server.rest_api.middleware.auth import AuthMiddleware
+from letta.server.rest_api.principal import enforce_principal
+from letta.server.rest_api.routers.v1.agents import router as agents_router
+
+PASSWORD = "unit-test-password-" + uuid.uuid4().hex
+
+
+class _FakeRegistry:
+    def __init__(self, engine):
+        from sqlalchemy.ext.asyncio import async_sessionmaker
+
+        self._factory = async_sessionmaker(engine, expire_on_commit=False)
+
+    @staticmethod
+    def async_session():
+        import contextlib
+
+        @contextlib.asynccontextmanager
+        async def _ctx():
+            async with _FakeRegistry._current._factory() as session:
+                yield session
+                await session.commit()
+
+        return _ctx()
+
+
+_FakeRegistry._current = None
+
+
+@pytest.fixture()
+def registry(monkeypatch):
+    import asyncio
+    import importlib
+    import pkgutil
+
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from letta.orm.base import Base
+    from letta.settings import model_settings
+    import letta.server.db as dbmod
+
+    # the create path re-validates the model handle; auto mode gives the
+    # test a handle that resolves without a seeded provider
+    monkeypatch.setattr(model_settings, "auto_mode_enabled", True)
+
+    engine = create_async_engine("sqlite+aiosqlite://", connect_args={"check_same_thread": False})
+
+    async def create():
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all, tables=Base.metadata.sorted_tables)
+
+    asyncio.run(create())
+    fake = _FakeRegistry(engine)
+    _FakeRegistry._current = fake
+    monkeypatch.setattr(dbmod, "db_registry", fake)
+
+    import letta.services
+
+    for info in pkgutil.iter_modules(letta.services.__path__):
+        name = f"letta.services.{info.name}"
+        module = sys.modules.get(name) or importlib.import_module(name)
+        if hasattr(module, "db_registry"):
+            monkeypatch.setattr(module, "db_registry", fake)
+
+    async def seed():
+        from letta.orm import Block as BlockModel, Identity as IdentityModel, Source as SourceModel
+        from letta.orm.app_security_managers import AppCredentialManager, AppOrganizationManager, AppPrincipalManager
+        from letta.orm.organization import Organization
+        from letta.server.db import db_registry
+        from letta.services.organization_manager import OrganizationManager
+
+        await OrganizationManager().create_default_organization_async()
+        principals = AppPrincipalManager()
+        for org_id, org_name in (("org-a", "org a"), ("org-b", "org b")):
+            async with db_registry.async_session() as session:
+                session.add(Organization(id=org_id, name=org_name, privileged_tools=False))
+                await session.flush()
+        # org A's resources: the ids org B will try to use
+        ids = {
+            "block_a": f"block-{uuid.uuid4()}",
+            "source_a": f"source-{uuid.uuid4()}",
+            "identity_a": f"identity-{uuid.uuid4()}",
+            "block_b": f"block-{uuid.uuid4()}",
+            "source_b": f"source-{uuid.uuid4()}",
+            "identity_b": f"identity-{uuid.uuid4()}",
+        }
+        async with db_registry.async_session() as session:
+            session.add(BlockModel(id=ids["block_a"], label="org a block", value="v", organization_id="org-a"))
+            session.add(SourceModel(id=ids["source_a"], name="org a source", organization_id="org-a", embedding_config={"embedding_model": "openai/text-embedding-3-small", "embedding_endpoint_type": "openai", "embedding_endpoint": "https://api.openai.com/v1", "embedding_dim": 1536}))
+            session.add(IdentityModel(id=ids["identity_a"], identifier_key="org-a-identity", name="org a identity", organization_id="org-a", identity_type="org"))
+            await session.flush()
+        # org B's own resources
+        async with db_registry.async_session() as session:
+            session.add(BlockModel(id=ids["block_b"], label="org b block", value="v", organization_id="org-b"))
+            session.add(SourceModel(id=ids["source_b"], name="org b source", organization_id="org-b", embedding_config={"embedding_model": "openai/text-embedding-3-small", "embedding_endpoint_type": "openai", "embedding_endpoint": "https://api.openai.com/v1", "embedding_dim": 1536}))
+            session.add(IdentityModel(id=ids["identity_b"], identifier_key="org-b-identity", name="org b identity", organization_id="org-b", identity_type="org"))
+            await session.flush()
+        app_b = await principals.create("cross-org app b")
+        await AppOrganizationManager().attach(app_b.id, "org-b", acknowledged_shared_default=False)
+        token_b = "llapp_" + uuid.uuid4().hex[:8] + "_" + uuid.uuid4().hex
+        await AppCredentialManager().create(app_b.id, token_b)
+        # the v1 agent type adds the memory tools by name; seed them in
+        # org B so _resolve_tools_async (org-scoped) finds them
+        from letta.orm import Tool as ToolModel
+
+        async with db_registry.async_session() as session:
+            for tool_name in ("memory_insert", "memory_replace", "conversation_search"):
+                session.add(ToolModel(id=f"tool-{uuid.uuid4()}", name=tool_name, tool_type="custom", tags=[], return_char_limit=10000, organization_id="org-b"))
+            await session.flush()
+        # an app principal on an app route needs a user of its organization
+        from letta.schemas.user import User as PydanticUser
+        from letta.services.user_manager import UserManager
+
+        user_b = await UserManager().create_actor_async(PydanticUser(name="org b user", organization_id="org-b"))
+        return {"token_b": token_b, "user_b": user_b.id, "ids": ids}
+
+    seeded = asyncio.run(seed())
+    yield seeded
+    import asyncio as _aio
+
+    _aio.run(engine.dispose())
+
+
+def _make_app():
+    """The real agents router with the principal stack; the server stub
+    delegates create_agent_async to the REAL AgentManager."""
+
+    from letta.services.agent_manager import AgentManager
+
+    class _StubServer(MagicMock):
+        def __init__(self):
+            super().__init__()
+            from letta.services.user_manager import UserManager
+
+            manager = UserManager()
+
+            async def _get_actor(actor_id=None):
+                return await manager.get_actor_or_default_async(actor_id=actor_id)
+
+            self.user_manager = MagicMock()
+            self.user_manager.get_actor_or_default_async = _get_actor
+
+        async def create_agent_async(self, agent_create, actor):
+            return await AgentManager().create_agent_async(agent_create, actor=actor)
+
+    app = FastAPI(dependencies=[Depends(enforce_principal)])
+    app.add_middleware(AuthMiddleware, password=PASSWORD, insecure=False)
+    app.include_router(agents_router, prefix="/v1")
+    # the same 404 mapping the real app installs for NoResultFound
+    from fastapi import Request
+    from fastapi.responses import JSONResponse
+    from letta.orm.errors import NoResultFound
+
+    async def _not_found(request: Request, exc: Exception):
+        return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+    app.add_exception_handler(NoResultFound, _not_found)
+    from letta.server.rest_api.dependencies import get_letta_server
+
+    async def _server():
+        return _StubServer()
+
+    app.dependency_overrides[get_letta_server] = _server
+    return app
+
+
+def _run(coroutine):
+    import asyncio
+
+    return asyncio.run(coroutine)
+
+
+async def _wrapped(app, body):
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+        return await body(http)
+
+
+def _agent_body(**overrides):
+    body = {
+        "name": "cross-org probe",
+        "include_base_tool_rules": False,
+        "include_default_source": False,
+        "memory_blocks": [],
+        "llm_config": {"model": "letta-auto", "model_endpoint_type": "openai", "model_endpoint": "", "context_window": 8192, "handle": "letta/auto"},
+    }
+    body.update(overrides)
+    return body
+
+
+def _agent_count():
+    import asyncio
+
+    from sqlalchemy import text
+
+    from letta.server.db import db_registry
+
+    async def count():
+        async with db_registry.async_session() as session:
+            return (await session.execute(text("SELECT COUNT(*) FROM agents"))).scalar_one()
+
+    return asyncio.run(count())
+
+
+def _headers(registry):
+    return {"Authorization": f"Bearer {registry['token_b']}", "user_id": registry["user_b"]}
+
+
+def test_an_app_creating_an_agent_with_its_own_ids_succeeds(registry):
+    app = _make_app()
+
+    async def body(http):
+        response = await http.post(
+            "/v1/agents/",
+            json=_agent_body(block_ids=[registry["ids"]["block_b"]], source_ids=[registry["ids"]["source_b"]], identity_ids=[registry["ids"]["identity_b"]]),
+            headers=_headers(registry),
+        )
+        return response.status_code, response.text[:500]
+
+    code, text = _run(_wrapped(app, body))
+    assert code in (200, 201), (code, text)
+    assert _agent_count() == 1
+
+
+def test_a_foreign_block_id_refuses_the_whole_create_with_404_and_writes_nothing(registry):
+    app = _make_app()
+
+    async def body(http):
+        return (
+            await http.post(
+                "/v1/agents/",
+                json=_agent_body(block_ids=[registry["ids"]["block_a"]]),
+                headers=_headers(registry),
+            )
+        ).status_code
+
+    code = _run(_wrapped(app, body))
+    assert code == 404, code
+    assert _agent_count() == 0, code
+
+
+def test_a_foreign_source_id_refuses_the_whole_create_with_404_and_writes_nothing(registry):
+    app = _make_app()
+
+    async def body(http):
+        return (
+            await http.post(
+                "/v1/agents/",
+                json=_agent_body(source_ids=[registry["ids"]["source_a"]]),
+                headers=_headers(registry),
+            )
+        ).status_code
+
+    code = _run(_wrapped(app, body))
+    assert code == 404, code
+    assert _agent_count() == 0, code
+
+
+def test_a_foreign_identity_id_refuses_the_whole_create_with_404_and_writes_nothing(registry):
+    app = _make_app()
+
+    async def body(http):
+        return (
+            await http.post(
+                "/v1/agents/",
+                json=_agent_body(identity_ids=[registry["ids"]["identity_a"]]),
+                headers=_headers(registry),
+            )
+        ).status_code
+
+    code = _run(_wrapped(app, body))
+    assert code == 404, code
+    assert _agent_count() == 0, code
+
+
+def test_a_missing_block_id_also_refuses_with_404(registry):
+    app = _make_app()
+
+    async def body(http):
+        response = await http.post(
+            "/v1/agents/",
+            json=_agent_body(block_ids=[f"block-{uuid.uuid4()}"]),
+            headers=_headers(registry),
+        )
+        return response.status_code, response.text[:300]
+
+    code, text = _run(_wrapped(app, body))
+    assert code == 404, (code, text)
+    assert _agent_count() == 0, code
