@@ -416,6 +416,17 @@ class Settings(BaseSettings):
     enable_keepalive: bool = Field(True, description="Enable keepalive messages in SSE streams to prevent timeouts")
     keepalive_interval: float = Field(20.0, description="Seconds between keepalive messages (default: 20)")
 
+    # Server-side step ceiling: requested step counts above this are clamped
+    # down to it at every agent step-loop entry (clamp_max_steps), and a
+    # request without a step count uses the default (50) or this ceiling if
+    # it is lower. Must be at least 1. This bounds a single agent step loop;
+    # group max_turns is a separate setting and is not clamped by this.
+    max_steps_ceiling: int = Field(
+        default=50,
+        ge=1,
+        description="Upper bound on requested agent step counts. Requests above it run at the ceiling; a request without a step count uses the default (50), or this ceiling if it is lower.",
+    )
+
     # SSE Streaming cancellation settings
     enable_cancellation_aware_streaming: bool = Field(True, description="Enable cancellation aware streaming")
 

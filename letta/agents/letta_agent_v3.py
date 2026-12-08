@@ -35,6 +35,7 @@ from letta.errors import (
 from letta.helpers import ToolRulesSolver
 from letta.helpers.datetime_helpers import get_utc_time, get_utc_timestamp_ns
 from letta.helpers.tool_execution_helper import enable_strict_mode
+from letta.helpers.step_ceiling import clamp_max_steps
 from letta.llm_api.llm_client import LLMClient
 from letta.local_llm.constants import INNER_THOUGHTS_KWARG
 from letta.agents import agent_hardening as _ah
@@ -449,6 +450,7 @@ class LettaAgentV3(LettaAgentV2):
             )
 
         credit_task = None
+        max_steps = clamp_max_steps(max_steps)
         for i in range(max_steps):
             if i == 1 and follow_up_messages:
                 input_messages_to_persist = follow_up_messages
@@ -739,6 +741,7 @@ class LettaAgentV3(LettaAgentV2):
                 from letta.security.canary_output_filter import StreamingCanaryFilter
                 _canary_filter = StreamingCanaryFilter(_canary_value)
 
+            max_steps = clamp_max_steps(max_steps)
             for i in range(max_steps):
                 if i == 1 and follow_up_messages:
                     input_messages_to_persist = follow_up_messages

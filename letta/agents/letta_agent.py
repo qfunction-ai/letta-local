@@ -23,6 +23,7 @@ from letta.errors import ContextWindowExceededError, LLMError
 from letta.helpers import ToolRulesSolver
 from letta.helpers.datetime_helpers import AsyncTimer, get_utc_time, get_utc_timestamp_ns, ns_to_ms
 from letta.helpers.reasoning_helper import scrub_inner_thoughts_from_messages
+from letta.helpers.step_ceiling import clamp_max_steps
 from letta.helpers.tool_execution_helper import enable_strict_mode
 from letta.interfaces.anthropic_streaming_interface import AnthropicStreamingInterface
 from letta.interfaces.openai_streaming_interface import OpenAIStreamingInterface
@@ -262,6 +263,7 @@ class LettaAgent(BaseAgent):
         request_span = tracer.start_span("time_to_first_token", start_time=request_start_timestamp_ns)
         request_span.set_attributes({f"llm_config.{k}": v for k, v in agent_state.llm_config.model_dump().items() if v is not None})
 
+        max_steps = clamp_max_steps(max_steps)
         for i in range(max_steps):
             if in_context_messages[-1].role == "approval":
                 approval_request_message = in_context_messages[-1]
@@ -635,6 +637,7 @@ class LettaAgent(BaseAgent):
         stop_reason = None
         job_update_metadata = None
         usage = LettaUsageStatistics()
+        max_steps = clamp_max_steps(max_steps)
         for i in range(max_steps):
             if in_context_messages[-1].role == "approval":
                 approval_request_message = in_context_messages[-1]
@@ -1003,6 +1006,7 @@ class LettaAgent(BaseAgent):
             request_span = tracer.start_span("time_to_first_token", start_time=request_start_timestamp_ns)
             request_span.set_attributes({f"llm_config.{k}": v for k, v in agent_state.llm_config.model_dump().items() if v is not None})
 
+        max_steps = clamp_max_steps(max_steps)
         for i in range(max_steps):
             if in_context_messages[-1].role == "approval":
                 approval_request_message = in_context_messages[-1]

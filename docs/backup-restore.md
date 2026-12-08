@@ -51,7 +51,7 @@ docker compose start letta
 
 You now hold three archives: the data volume (without `keys/`), the Postgres volume, and `keys.tgz`. Also record the image you were running (`docker image inspect --format '{{.Id}}' <image>`).
 
-To restore, create empty volumes, untar into them preserving ownership (`tar xzpf`), restore `keys/` back into the data volume at mode 0700 (directory) and 0600 (file) owned by root, and start the **same image version**. Do **not** set `LETTA_ENCRYPTION_KEY` when restoring an image install whose `keys/` you restored — the key file is reused as-is. If you do set one, it must hold the **same** key as the file: a different key refuses at startup (maintenance mode, `key_mismatch`). Upgrade afterwards in the usual way: migrations run at startup.
+To restore, create empty volumes, untar into them preserving ownership (`tar xzpf`), restore `keys/` back into the data volume at mode 0700 (directory) and 0600 (file) owned by root, and start the **same image version**. Do **not** set `LETTA_ENCRYPTION_KEY` when restoring an image install whose `keys/` you restored — the key file is reused as-is. If you do set one, it must hold the **same** key as the file: a different key is a key-resolution refusal, not maintenance mode — the preflight stops with its error code and the container stops with an error naming both key sources. Upgrade afterwards in the usual way: migrations run at startup.
 
 ## External Postgres
 

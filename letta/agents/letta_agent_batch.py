@@ -11,6 +11,7 @@ from letta.agents.helpers import _prepare_in_context_messages_async
 from letta.constants import DEFAULT_MAX_STEPS
 from letta.helpers import ToolRulesSolver
 from letta.helpers.datetime_helpers import get_utc_time
+from letta.helpers.step_ceiling import clamp_max_steps
 from letta.helpers.tool_execution_helper import enable_strict_mode
 from letta.jobs.types import RequestStatusUpdateInfo, StepStatusUpdateInfo
 from letta.llm_api.llm_client import LLMClient
@@ -157,7 +158,7 @@ class LettaAgentBatch(BaseAgent):
         self.sandbox_config_manager = sandbox_config_manager
         self.job_manager = job_manager
         self.actor = actor
-        self.max_steps = max_steps
+        self.max_steps = clamp_max_steps(max_steps)
         self.client_skills: list = []
 
     @trace_method

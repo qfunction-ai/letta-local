@@ -24,6 +24,7 @@ from letta.errors import ContextWindowExceededError, InsufficientCreditsError, L
 from letta.helpers import ToolRulesSolver
 from letta.helpers.datetime_helpers import get_utc_time, get_utc_timestamp_ns, ns_to_ms
 from letta.helpers.reasoning_helper import scrub_inner_thoughts_from_messages
+from letta.helpers.step_ceiling import clamp_max_steps
 from letta.helpers.tool_execution_helper import enable_strict_mode
 from letta.llm_api.llm_client import LLMClient
 from letta.local_llm.constants import INNER_THOUGHTS_KWARG
@@ -256,6 +257,7 @@ class LettaAgentV2(BaseAgentV2):
         in_context_messages = in_context_messages + input_messages_to_persist
         response_letta_messages = []
         credit_task = None
+        max_steps = clamp_max_steps(max_steps)
         for i in range(max_steps):
             remaining_turns = max_steps - i - 1
 
@@ -414,6 +416,7 @@ class LettaAgentV2(BaseAgentV2):
             from letta.agents.skill_state import parse_and_strip_skill_state
             parse_and_strip_skill_state(in_context_messages, self.tool_rules_solver)
             credit_task = None
+            max_steps = clamp_max_steps(max_steps)
             for i in range(max_steps):
                 # Await credit check from previous iteration before running next step
                 if credit_task is not None:

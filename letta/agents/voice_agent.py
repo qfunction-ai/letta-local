@@ -13,6 +13,7 @@ from letta.agents.exceptions import IncompatibleAgentType
 from letta.agents.voice_sleeptime_agent import VoiceSleeptimeAgent
 from letta.constants import DEFAULT_MAX_STEPS, NON_USER_MSG_PREFIX, PRE_EXECUTION_MESSAGE_ARG, REQUEST_HEARTBEAT_PARAM
 from letta.helpers.datetime_helpers import get_utc_time
+from letta.helpers.step_ceiling import clamp_max_steps
 from letta.helpers.tool_execution_helper import add_pre_execution_message, enable_strict_mode, remove_request_heartbeat
 from letta.interfaces.openai_chat_completions_streaming_interface import OpenAIChatCompletionsStreamingInterface
 from letta.log import get_logger
@@ -166,6 +167,7 @@ class VoiceAgent(BaseAgent):
         in_memory_message_history = self.pre_process_input_message(input_messages)
 
         # TODO: Define max steps here
+        max_steps = clamp_max_steps(max_steps)
         for _ in range(max_steps):
             # Rebuild memory each loop
             in_context_messages = await self._rebuild_memory_async(in_context_messages, agent_state)

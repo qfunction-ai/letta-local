@@ -48,3 +48,20 @@ the newer database migrations in this release: restore your pre-upgrade
 backup (both the data and the key). The full procedure — the separate
 `keys/` backup, losing the key, maintenance mode, and the rollback steps —
 is in [docs/backup-restore.md](docs/backup-restore.md).
+
+### Step counts are capped server-side
+
+**What changes.** Requests that ask an agent for more than 50 steps in one
+run are capped at 50; a request without a step count uses the default
+(50), or the ceiling if it is lower. The cap is set with
+`LETTA_MAX_STEPS_CEILING` (minimum 1): a value above it runs at the
+ceiling and logs that it did. The ceiling bounds a single agent step loop;
+group `max_turns` is a separate setting and each turn's agent step is
+clamped individually.
+
+**Who is affected.** Only callers that explicitly request more than 50
+steps for one run (for example `max_steps=500`). Such runs stop at the
+ceiling with the usual `max_steps` stop reason instead of running longer.
+
+**The opt-out.** None: the ceiling exists to bound runaway loops. Raise
+`LETTA_MAX_STEPS_CEILING` if your workload genuinely needs longer runs.
