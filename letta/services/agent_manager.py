@@ -846,6 +846,24 @@ class AgentManager:
 
         async with db_registry.async_session() as session, session.begin():
             agent: AgentModel = await AgentModel.read_async(db_session=session, identifier=agent_id, actor=actor)
+
+            # every body-supplied id must live in the actor's organization;
+            # one foreign or missing id refuses the whole update with 404
+            # and nothing is written (the checks run before any write and
+            # the surrounding transaction rolls back on refusal). Only the
+            # families the request actually carries are checked: an empty
+            # list means "clear all", which needs no lookup.
+            from letta.services.helpers.id_scope_helper import assert_ids_in_organization_async
+
+            if agent_update.tool_ids is not None and new_tools:
+                await assert_ids_in_organization_async(session, ToolModel, list(new_tools), actor.organization_id, "tool")
+            if (agent_update.folder_ids is not None or agent_update.source_ids is not None) and new_sources:
+                await assert_ids_in_organization_async(session, SourceModel, list(new_sources), actor.organization_id, "source")
+            if agent_update.block_ids is not None and new_blocks:
+                await assert_ids_in_organization_async(session, BlockModel, list(new_blocks), actor.organization_id, "block")
+            if agent_update.identity_ids is not None and new_idents:
+                await assert_ids_in_organization_async(session, IdentityModel, list(new_idents), actor.organization_id, "identity")
+
             agent.updated_at = datetime.now(timezone.utc)
             agent.last_updated_by_id = actor.id
 

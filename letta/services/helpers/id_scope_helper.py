@@ -18,11 +18,15 @@ async def assert_ids_in_organization_async(session, model: Type, ids: List[str],
     """Assert every id in `ids` names a row of `model` inside
     `organization_id`; otherwise raise NoResultFound (→ 404) with the
     count of the offenders, never the ids themselves. A no-op for an
-    empty list."""
+    empty list. Soft-deleted rows do not count: where the model carries
+    `is_deleted`, a soft-deleted id is refused like a missing one."""
     ids = [i for i in ids if i]
     if not ids:
         return
-    result = await session.execute(select(model.id).where(model.id.in_(ids), model.organization_id == organization_id))
+    query = select(model.id).where(model.id.in_(ids), model.organization_id == organization_id)
+    if hasattr(model, "is_deleted"):
+        query = query.where(model.is_deleted == False)  # noqa: E712 — soft-deleted rows do not resolve
+    result = await session.execute(query)
     found = {row[0] for row in result.all()}
     missing = [i for i in ids if i not in found]
     if missing:

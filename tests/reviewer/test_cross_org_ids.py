@@ -101,6 +101,9 @@ def registry(monkeypatch):
             "block_b": f"block-{uuid.uuid4()}",
             "source_b": f"source-{uuid.uuid4()}",
             "identity_b": f"identity-{uuid.uuid4()}",
+            "tool_a": f"tool-{uuid.uuid4()}",
+            "tool_b": f"tool-{uuid.uuid4()}",
+            "block_b_soft_deleted": f"block-{uuid.uuid4()}",
         }
         async with db_registry.async_session() as session:
             session.add(BlockModel(id=ids["block_a"], label="org a block", value="v", organization_id="org-a"))
@@ -112,18 +115,25 @@ def registry(monkeypatch):
             session.add(BlockModel(id=ids["block_b"], label="org b block", value="v", organization_id="org-b"))
             session.add(SourceModel(id=ids["source_b"], name="org b source", organization_id="org-b", embedding_config={"embedding_model": "openai/text-embedding-3-small", "embedding_endpoint_type": "openai", "embedding_endpoint": "https://api.openai.com/v1", "embedding_dim": 1536}))
             session.add(IdentityModel(id=ids["identity_b"], identifier_key="org-b-identity", name="org b identity", organization_id="org-b", identity_type="org"))
+            # a soft-deleted own-organization block: it must be refused
+            # like a missing one (is_deleted rows do not resolve)
+            session.add(BlockModel(id=ids["block_b_soft_deleted"], label="org b deleted block", value="v", organization_id="org-b", is_deleted=True))
             await session.flush()
         app_b = await principals.create("cross-org app b")
         await AppOrganizationManager().attach(app_b.id, "org-b", acknowledged_shared_default=False)
         token_b = "llapp_" + uuid.uuid4().hex[:8] + "_" + uuid.uuid4().hex
         await AppCredentialManager().create(app_b.id, token_b)
         # the v1 agent type adds the memory tools by name; seed them in
-        # org B so _resolve_tools_async (org-scoped) finds them
+        # org B so _resolve_tools_async (org-scoped) finds them; also a
+        # distinctive org-B tool (for update tests) and an org-A tool
+        # (the foreign id the update tests try)
         from letta.orm import Tool as ToolModel
 
         async with db_registry.async_session() as session:
             for tool_name in ("memory_insert", "memory_replace", "conversation_search"):
                 session.add(ToolModel(id=f"tool-{uuid.uuid4()}", name=tool_name, tool_type="custom", tags=[], return_char_limit=10000, organization_id="org-b"))
+            session.add(ToolModel(id=ids["tool_b"], name="org b probe tool", tool_type="custom", tags=[], return_char_limit=10000, organization_id="org-b"))
+            session.add(ToolModel(id=ids["tool_a"], name="org a probe tool", tool_type="custom", tags=[], return_char_limit=10000, organization_id="org-a"))
             await session.flush()
         # an app principal on an app route needs a user of its organization
         from letta.schemas.user import User as PydanticUser
@@ -146,8 +156,8 @@ def _make_app():
     from letta.services.agent_manager import AgentManager
 
     class _StubServer(MagicMock):
-        def __init__(self):
-            super().__init__()
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
             from letta.services.user_manager import UserManager
 
             manager = UserManager()
@@ -160,6 +170,9 @@ def _make_app():
 
         async def create_agent_async(self, agent_create, actor):
             return await AgentManager().create_agent_async(agent_create, actor=actor)
+
+        async def update_agent_async(self, agent_id, request, actor):
+            return await AgentManager().update_agent_async(agent_id=agent_id, agent_update=request, actor=actor)
 
     app = FastAPI(dependencies=[Depends(enforce_principal)])
     app.add_middleware(AuthMiddleware, password=PASSWORD, insecure=False)
@@ -305,3 +318,115 @@ def test_a_missing_block_id_also_refuses_with_404(registry):
     code, text = _run(_wrapped(app, body))
     assert code == 404, (code, text)
     assert _agent_count() == 0, code
+
+
+# ---- PATCH /v1/agents/{id}: the same rule on every body-supplied id family ----
+
+
+def _make_agent(registry, app):
+    async def body(http):
+        response = await http.post(
+            "/v1/agents/",
+            json=_agent_body(block_ids=[registry["ids"]["block_b"]]),
+            headers=_headers(registry),
+        )
+        return response.status_code, response.json().get("id")
+
+    code, agent_id = _run(_wrapped(app, body))
+    assert code in (200, 201), (code, agent_id)
+    return agent_id
+
+
+def _pivot_counts(agent_id):
+    import asyncio
+
+    from sqlalchemy import text
+
+    from letta.server.db import db_registry
+
+    async def counts():
+        async with db_registry.async_session() as session:
+            rows = (
+                await session.execute(
+                    text(
+                        "SELECT "
+                        "(SELECT COUNT(*) FROM tools_agents WHERE agent_id = :a), "
+                        "(SELECT COUNT(*) FROM sources_agents WHERE agent_id = :a), "
+                        "(SELECT COUNT(*) FROM blocks_agents WHERE agent_id = :a), "
+                        "(SELECT COUNT(*) FROM identities_agents WHERE agent_id = :a)"
+                    ),
+                    {"a": agent_id},
+                )
+            ).one()
+        return {"tools": rows[0], "sources": rows[1], "blocks": rows[2], "identities": rows[3]}
+
+    return asyncio.run(counts())
+
+
+def _patch_agent(registry, app, agent_id, **fields):
+    async def body(http):
+        response = await http.patch(
+            f"/v1/agents/{agent_id}",
+            json=fields,
+            headers=_headers(registry),
+        )
+        return response.status_code, response.text[:300]
+
+    return _run(_wrapped(app, body))
+
+
+def _seeded_agent_fixture(registry):
+    app = _make_app()
+    agent_id = _make_agent(registry, app)
+    before = _pivot_counts(agent_id)
+    return app, agent_id, before
+
+
+def test_updating_an_agent_with_its_own_tool_ids_succeeds(registry):
+    app, agent_id, before = _seeded_agent_fixture(registry)
+
+    code, text = _patch_agent(registry, app, agent_id, tool_ids=[registry["ids"]["tool_b"]])
+    assert code == 200, (code, text)
+    after = _pivot_counts(agent_id)
+    assert after["tools"] == 1, (before, after)
+    assert before["blocks"] == 1 and after["blocks"] == 1, (before, after)
+
+
+def test_a_foreign_tool_id_refuses_the_whole_update_and_the_pivots_are_unchanged(registry):
+    app, agent_id, before = _seeded_agent_fixture(registry)
+
+    code, text = _patch_agent(registry, app, agent_id, tool_ids=[registry["ids"]["tool_a"]])
+    assert code == 404, (code, text)
+    assert _pivot_counts(agent_id) == before
+
+
+def test_a_foreign_block_id_refuses_the_whole_update_and_the_pivots_are_unchanged(registry):
+    app, agent_id, before = _seeded_agent_fixture(registry)
+
+    code, text = _patch_agent(registry, app, agent_id, block_ids=[registry["ids"]["block_a"]])
+    assert code == 404, (code, text)
+    assert _pivot_counts(agent_id) == before
+
+
+def test_a_foreign_source_id_refuses_the_whole_update_and_the_pivots_are_unchanged(registry):
+    app, agent_id, before = _seeded_agent_fixture(registry)
+
+    code, text = _patch_agent(registry, app, agent_id, folder_ids=[registry["ids"]["source_a"]])
+    assert code == 404, (code, text)
+    assert _pivot_counts(agent_id) == before
+
+
+def test_a_foreign_identity_id_refuses_the_whole_update_and_the_pivots_are_unchanged(registry):
+    app, agent_id, before = _seeded_agent_fixture(registry)
+
+    code, text = _patch_agent(registry, app, agent_id, identity_ids=[registry["ids"]["identity_a"]])
+    assert code == 404, (code, text)
+    assert _pivot_counts(agent_id) == before
+
+
+def test_a_soft_deleted_own_organization_block_id_is_refused_like_a_missing_one(registry):
+    app, agent_id, before = _seeded_agent_fixture(registry)
+
+    code, text = _patch_agent(registry, app, agent_id, block_ids=[registry["ids"]["block_b_soft_deleted"]])
+    assert code == 404, (code, text)
+    assert _pivot_counts(agent_id) == before
