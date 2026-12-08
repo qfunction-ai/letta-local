@@ -1,6 +1,6 @@
 from typing import AsyncGenerator, List, Optional, Union
 
-from fastapi import APIRouter, Body, Depends, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from httpx import HTTPStatusError
 from starlette.responses import StreamingResponse
 
@@ -46,6 +46,18 @@ async def create_mcp_server(
     """
     Add a new MCP server to the Letta MCP server config
     """
+    # A stdio server runs a LOCAL subprocess: its env is tool code. Server
+    # credentials and application tokens are refused in it (custom headers
+    # go to a remote server the app chose, so they are left alone)
+    stdio_env = getattr(request.config, "env", None)
+    if stdio_env:
+        from letta.security.server_credentials import reject_sensitive_env_vars
+
+        try:
+            reject_sensitive_env_vars(stdio_env)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
     # TODO: add the tools to the MCP server table we made.
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     new_server = await server.mcp_server_manager.create_mcp_server_from_request(request, actor=actor)
@@ -121,6 +133,16 @@ async def update_mcp_server(
     """
     Update an existing MCP server configuration
     """
+    # Same rule as create: a stdio server's env is tool code
+    stdio_env = getattr(request.config, "env", None)
+    if stdio_env:
+        from letta.security.server_credentials import reject_sensitive_env_vars
+
+        try:
+            reject_sensitive_env_vars(stdio_env)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     # Convert external update payload to internal manager union
     internal_update = convert_update_to_internal(request)

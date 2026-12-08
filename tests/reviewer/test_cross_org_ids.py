@@ -228,6 +228,12 @@ class _StubBatchBase(MagicMock):
         self.job_manager.create_job_async = jobs.create_job_async
         self.job_manager.update_job_by_id_async = jobs.update_job_by_id_async
 
+        from letta.services.sandbox_config_manager import SandboxConfigManager
+
+        sandbox = SandboxConfigManager()
+        self.sandbox_config_manager = MagicMock()
+        self.sandbox_config_manager.create_sandbox_env_var_async = sandbox.create_sandbox_env_var_async
+
     async def create_agent_async(self, agent_create, actor):
         from letta.services.agent_manager import AgentManager
 
@@ -833,6 +839,9 @@ def _make_app_e(monkeypatch):
     app.include_router(groups_router, prefix="/v1")
     app.include_router(identities_router, prefix="/v1")
     app.include_router(messages_router, prefix="/v1")
+    from letta.server.rest_api.routers.v1.sandbox_configs import router as sandbox_configs_router
+
+    app.include_router(sandbox_configs_router, prefix="/v1")
     from fastapi import Request as _Request
     from fastapi.responses import JSONResponse as _JSONResponse
     from letta.errors import AgentFileImportError
@@ -1143,3 +1152,349 @@ def test_creating_a_run_takes_one_narrow_project_query(registry):
     # query per selectin relationship on first attribute access)
     agent_statements = [statement for statement in statements if "from agents" in " ".join(statement.split()).lower()]
     assert len(agent_statements) == 2, statements
+
+
+# ---- app tokens never reach tool code (writes, runtime, scan) ----
+
+TOKEN_MARKER = "llapp_"
+
+
+def _agent_env_var_rows(agent_id):
+    import asyncio
+
+    from sqlalchemy import text
+
+    from letta.server.db import db_registry
+
+    async def counts():
+        async with db_registry.async_session() as session:
+            return (
+                await session.execute(text("SELECT COUNT(*) FROM agent_environment_variables WHERE agent_id = :a"), {"a": agent_id})
+            ).scalar_one()
+
+    return asyncio.run(counts())
+
+
+def test_an_agent_create_with_a_tool_exec_env_carrying_the_token_marker_is_refused(registry):
+    app = _make_app_e(_noop_monkeypatch())
+    baseline = registry["agents_initial"]
+
+    async def body(http):
+        response = await http.post(
+            "/v1/agents/",
+            json={
+                "name": "token probe agent",
+                "tool_exec_environment_variables": {"PROBE_VAR": "x-" + TOKEN_MARKER + "abc"},
+            },
+            headers=_headers(registry),
+        )
+        return response.status_code, response.text[:400]
+
+    code, text = _run(_wrapped(app, body))
+    assert code == 400, (code, text)
+    assert TOKEN_MARKER not in text, text
+    assert _agent_count() == baseline
+
+
+def test_an_agent_create_with_a_secret_carrying_the_token_marker_is_refused(registry):
+    app = _make_app_e(_noop_monkeypatch())
+    baseline = registry["agents_initial"]
+
+    async def body(http):
+        response = await http.post(
+            "/v1/agents/",
+            json={
+                "name": "token probe agent secrets",
+                "secrets": {"PROBE_VAR": "x-" + TOKEN_MARKER + "abc"},
+            },
+            headers=_headers(registry),
+        )
+        return response.status_code, response.text[:400]
+
+    code, text = _run(_wrapped(app, body))
+    assert code == 400, (code, text)
+    assert TOKEN_MARKER not in text, text
+    assert _agent_count() == baseline
+
+
+def test_an_agent_update_with_a_secret_carrying_the_token_marker_is_refused(registry):
+    app = _make_app_e(_noop_monkeypatch())
+    agent_id = _make_agent(registry, app)
+    before_rows = _agent_env_var_rows(agent_id)
+
+    async def body(http):
+        response = await http.patch(
+            f"/v1/agents/{agent_id}",
+            json={"secrets": {"PROBE_VAR": "x-" + TOKEN_MARKER + "abc"}},
+            headers=_headers(registry),
+        )
+        return response.status_code, response.text[:400]
+
+    code, text = _run(_wrapped(app, body))
+    assert code == 400, (code, text)
+    assert TOKEN_MARKER not in text, text
+    assert _agent_env_var_rows(agent_id) == before_rows
+
+
+def test_a_sandbox_env_var_carrying_the_token_marker_is_refused(registry):
+    import asyncio
+
+    from letta.orm.sandbox_config import SandboxConfig
+    from letta.schemas.enums import SandboxType
+    from letta.server.db import db_registry
+    from sqlalchemy import text as _text
+
+    sbx_id = f"sandbox-{uuid.uuid4()}"
+
+    async def seed():
+        async with db_registry.async_session() as session:
+            session.add(SandboxConfig(id=sbx_id, organization_id="org-b", type=SandboxType.LANDLOCK, config={}))
+            await session.flush()
+
+    asyncio.run(seed())
+
+    app = _make_app_e(_noop_monkeypatch())
+
+    async def body(http):
+        # the sandbox-config surface is admin-scoped by design; the check
+        # runs in the route before anything else, so the admin request
+        # reaches it
+        response = await http.post(
+            f"/v1/sandbox-config/{sbx_id}/environment-variable",
+            json={"key": "PROBE_VAR", "value": "x-" + TOKEN_MARKER + "abc"},
+            headers={"Authorization": f"Bearer {PASSWORD}"},
+        )
+        return response.status_code, response.text[:400]
+
+    code, text = _run(_wrapped(app, body))
+    assert code == 400, (code, text)
+    assert TOKEN_MARKER not in text, text
+
+    async def count_rows():
+        async with db_registry.async_session() as session:
+            return (
+                await session.execute(_text("SELECT COUNT(*) FROM sandbox_environment_variables WHERE sandbox_config_id = :s"), {"s": sbx_id})
+            ).scalar_one()
+
+    assert asyncio.run(count_rows()) == 0
+
+
+def test_a_stored_token_value_never_reaches_the_env_built_for_a_run(registry):
+    from letta.schemas.agent import AgentState as PydanticAgentState
+    from letta.schemas.environment_variables import AgentEnvironmentVariable as PydanticEnvVar
+    from letta.schemas.user import User as PydanticUser
+    from letta.services.tool_sandbox.base import AsyncToolSandboxBase
+    from letta.services.sandbox_config_manager import SandboxConfigManager
+
+    class _FakeSandboxBase:
+        provided_sandbox_env_vars = None
+        sandbox_config_manager = SandboxConfigManager()
+        user = PydanticUser.model_construct(id=registry["user_b"], organization_id="org-b")
+        agent_id = None
+        project_id = None
+        tool_id = "tool-probe"
+
+    agent_state = PydanticAgentState.model_construct(
+        id=registry["ids"]["agent_b"],
+        secrets=[
+            PydanticEnvVar.model_construct(
+                id="agent-env-1",
+                key="PROBE_VAR",
+                value="x-" + TOKEN_MARKER + "abc",
+            )
+        ],
+    )
+
+    env = _run(AsyncToolSandboxBase._gather_env_vars(_FakeSandboxBase(), agent_state, None, f"sandbox-{uuid.uuid4()}", False))
+    assert "PROBE_VAR" not in env, sorted(env)
+
+
+# ---- the remaining tool-code env surfaces: modal v1, internal templates, stdio MCP ----
+
+
+def test_modal_v1_env_never_carries_a_token_or_a_server_secret(registry, monkeypatch):
+    import letta.security.server_credentials as server_credentials
+    from letta.schemas.agent import AgentState as PydanticAgentState
+    from letta.schemas.environment_variables import AgentEnvironmentVariable as PydanticEnvVar
+    from letta.schemas.tool import Tool as PydanticTool
+    from letta.schemas.user import User as PydanticUser
+    from letta.services.tool_sandbox.modal_sandbox import AsyncToolSandboxModal
+
+    server_password = "unit-server-password-" + "z" * 24
+    monkeypatch.setattr(server_credentials, "_server_password", server_password, raising=False)
+
+    captured = {}
+
+    class _FakeModalFunc:
+        class remote:
+            @staticmethod
+            async def aio(**kwargs):
+                captured.update(kwargs)
+
+    async def _deployed(timeout: int = 60):
+        return _FakeModalFunc()
+
+    agent_state = PydanticAgentState.model_construct(
+        id=registry["ids"]["agent_b"],
+        llm_config=None,
+        secrets=[
+            PydanticEnvVar.model_construct(id="agent-env-1", key="PROBE_VAR", value="x-" + TOKEN_MARKER + "abc"),
+        ],
+    )
+
+    modal_sandbox = AsyncToolSandboxModal(
+        tool_name="probe_tool",
+        args={},
+        user=PydanticUser.model_construct(id=registry["user_b"], organization_id="org-b"),
+        tool_id="tool-probe",
+        tool_object=PydanticTool.model_construct(id="tool-probe", name="probe_tool", source_code="def probe_tool():\n    return 1\n"),
+        sandbox_env_vars={"SERVER_PW": server_password},
+    )
+    monkeypatch.setattr(modal_sandbox, "_wait_for_modal_function_deployment", _deployed)
+
+    _run(modal_sandbox.run(agent_state=agent_state, additional_env_vars=None))
+
+    assert "env_vars" in captured, sorted(captured)
+    env = captured["env_vars"]
+    assert "PROBE_VAR" not in env, sorted(env)
+    assert "SERVER_PW" not in env, sorted(env)
+    assert server_password not in env.values(), sorted(env.values())
+
+
+def test_the_internal_templates_agent_create_refuses_a_token_env(registry):
+    app = _make_app_e(_noop_monkeypatch())
+    from letta.server.rest_api.routers.v1.internal_templates import router as internal_templates_router
+
+    app.include_router(internal_templates_router, prefix="/v1")
+    baseline = registry["agents_initial"]
+
+    async def body(http):
+        response = await http.post(
+            "/v1/_internal_templates/agents",
+            json={
+                "name": "template token probe",
+                "base_template_id": f"base-template-{uuid.uuid4()}",
+                "template_id": f"template-{uuid.uuid4()}",
+                "deployment_id": f"deployment-{uuid.uuid4()}",
+                "entity_id": f"entity-{uuid.uuid4()}",
+                "llm_config": {"model": "letta-auto", "model_endpoint_type": "openai", "model_endpoint": "", "context_window": 8192, "handle": "letta/auto"},
+                "secrets": {"PROBE_VAR": "x-" + TOKEN_MARKER + "abc"},
+            },
+            headers={"Authorization": f"Bearer {PASSWORD}"},
+        )
+        return response.status_code, response.text[:400]
+
+    code, text = _run(_wrapped(app, body))
+    assert code == 400, (code, text)
+    assert TOKEN_MARKER not in text, text
+    assert _agent_count() == baseline
+
+
+def test_an_mcp_stdio_server_with_a_token_env_is_refused_on_create(registry, monkeypatch):
+    from letta.settings import settings as app_settings
+
+    monkeypatch.setattr(app_settings, "admin_data_plane", "allow")
+    app = _make_app_e(_noop_monkeypatch())
+    from letta.server.rest_api.routers.v1.mcp_servers import router as mcp_servers_router
+
+    app.include_router(mcp_servers_router, prefix="/v1")
+
+    async def body(http):
+        response = await http.post(
+            "/v1/mcp-servers/",
+            json={
+                "server_name": "token-probe-stdio",
+                "config": {
+                    "mcp_server_type": "stdio",
+                    "command": "/bin/cat",
+                    "args": [],
+                    "env": {"PROBE_VAR": "x-" + TOKEN_MARKER + "abc"},
+                },
+            },
+            headers={"Authorization": f"Bearer {PASSWORD}"},
+        )
+        return response.status_code, response.text[:400]
+
+    code, text = _run(_wrapped(app, body))
+    assert code == 400, (code, text)
+    assert TOKEN_MARKER not in text, text
+
+    import asyncio
+
+    from sqlalchemy import text as _text
+
+    from letta.server.db import db_registry as _db
+
+    async def count_servers():
+        async with _db.async_session() as session:
+            return (await session.execute(_text("SELECT COUNT(*) FROM mcp_server WHERE server_name = 'token-probe-stdio'"))).scalar_one()
+
+    assert asyncio.run(count_servers()) == 0
+
+
+def test_an_mcp_stdio_server_with_a_token_env_is_refused_on_update(registry, monkeypatch):
+    from letta.settings import settings as app_settings
+
+    monkeypatch.setattr(app_settings, "admin_data_plane", "allow")
+    import asyncio
+
+    from letta.orm.mcp_server import MCPServer as MCPServerModel
+    from letta.server.db import db_registry as _db
+
+    server_row_id = f"mcp-server-{uuid.uuid4()}"
+
+    async def seed():
+        async with _db.async_session() as session:
+            session.add(MCPServerModel(id=server_row_id, server_name="token-probe-update", organization_id="org-b", server_type="stdio"))
+            await session.flush()
+
+    asyncio.run(seed())
+
+    app = _make_app_e(_noop_monkeypatch())
+    from letta.server.rest_api.routers.v1.mcp_servers import router as mcp_servers_router
+
+    app.include_router(mcp_servers_router, prefix="/v1")
+
+    async def body(http):
+        response = await http.patch(
+            f"/v1/mcp-servers/{server_row_id}",
+            json={
+                "config": {
+                    "mcp_server_type": "stdio",
+                    "command": "/bin/cat",
+                    "args": [],
+                    "env": {"PROBE_VAR": "x-" + TOKEN_MARKER + "abc"},
+                }
+            },
+            headers={"Authorization": f"Bearer {PASSWORD}"},
+        )
+        return response.status_code, response.text[:400]
+
+    code, text = _run(_wrapped(app, body))
+    assert code == 400, (code, text)
+    assert TOKEN_MARKER not in text, text
+
+
+def test_the_mcp_test_route_refuses_a_token_env_in_a_stdio_config(registry):
+    app = _make_app_e(_noop_monkeypatch())
+    from letta.server.rest_api.routers.v1.tools import router as tools_router
+
+    app.include_router(tools_router, prefix="/v1")
+
+    async def body(http):
+        response = await http.post(
+            "/v1/tools/mcp/servers/test",
+            json={
+                "mcp_server_type": "stdio",
+                "server_name": "token-probe-test",
+                "command": "/bin/cat",
+                "args": [],
+                "env": {"PROBE_VAR": "x-" + TOKEN_MARKER + "abc"},
+            },
+            headers=_headers(registry),
+        )
+        return response.status_code, response.text[:400]
+
+    code, text = _run(_wrapped(app, body))
+    assert code == 400, (code, text)
+    assert TOKEN_MARKER not in text, text

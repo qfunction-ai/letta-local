@@ -378,26 +378,26 @@ def test_undecryptable_row_is_counted_and_never_logged(monkeypatch, caplog):
 # ---------------------------------------------------------------------------
 
 
-def test_empty_sensitive_set_skips_the_database(monkeypatch, caplog):
+def test_empty_sensitive_set_still_scans_for_app_tokens(monkeypatch, caplog):
     import logging
 
-    called = {"db": False}
-
-    class BoomModel:
-        @classmethod
-        async def list_async(cls, **kw):
-            called["db"] = True
-            return []
-
-    _sandbox, _agent = _install_fake(([], []), monkeypatch)
+    # Application tokens are matched by SHAPE (the marker anywhere
+    # in the value), not against configured secrets — the scan runs even
+    # when no server secret is configured, and flags a stored token value
+    # naming the owner and the key, never the value.
+    token_value = "tok-" + "llapp_" + "9f2c41d7ab"
+    rows_agent = [FakeRow("agent-env-9", "APP_TOKEN", value=token_value)]
+    _sandbox, _agent = _install_fake(([], _make_pages(rows_agent, 200)), monkeypatch)
     monkeypatch.setattr(sc, "get_sensitive_env_values", lambda: set())
     monkeypatch.setattr(app_settings, "secret_scan_budget_seconds", 30.0)
 
     with caplog.at_level(logging.DEBUG, logger=sc.logger.name):
         asyncio.run(run_scan())
 
-    assert not called["db"]
-    assert any("skipped: no server secrets configured" in r.message for r in caplog.records)
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING and "application token" in r.message]
+    assert len(warnings) == 1, caplog.text
+    assert "APP_TOKEN" in caplog.text
+    assert token_value not in caplog.text
 
 
 # ---------------------------------------------------------------------------

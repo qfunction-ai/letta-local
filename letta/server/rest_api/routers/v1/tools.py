@@ -637,6 +637,17 @@ async def test_mcp_server(
     Test connection to an MCP server without adding it.
     Returns the list of available tools if successful.
     """
+    # A stdio config spawns a LOCAL subprocess with its env: server
+    # credentials and application tokens are refused in it
+    stdio_env = getattr(request, "env", None)
+    if stdio_env:
+        from letta.security.server_credentials import reject_sensitive_env_vars
+
+        try:
+            reject_sensitive_env_vars(stdio_env)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
     client = None
     try:
         actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)

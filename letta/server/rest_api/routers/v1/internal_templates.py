@@ -1,6 +1,6 @@
 from typing import List, Optional
 
-from fastapi import APIRouter, Body, Depends, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from letta.schemas.agent import AgentState, InternalTemplateAgentCreate
@@ -35,6 +35,18 @@ async def create_agent(
     Create a new agent with template-related fields.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+
+    # The rule covers every write: tool-facing env vars here reach tool code
+    # like the /v1/agents route (server credentials and application tokens
+    # are refused; the error names the key, never the value)
+    from letta.security.server_credentials import reject_sensitive_env_vars
+
+    try:
+        reject_sensitive_env_vars(agent.tool_exec_environment_variables)
+        reject_sensitive_env_vars(agent.secrets)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
     # Default to ignore_invalid_tools=True for template-based agent creation
     return await server.agent_manager.create_agent_async(agent, actor=actor, ignore_invalid_tools=True)
 

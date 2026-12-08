@@ -140,6 +140,14 @@ class AsyncToolSandboxModal(AsyncToolSandboxBase):
             if additional_env_vars:
                 env_vars.update(additional_env_vars)
 
+            # This path layered its own dict and previously skipped the env
+            # scrub the other sandboxes apply at env-build time — server
+            # credentials and application tokens must never reach tool code,
+            # so the final dict passes through the same scrub
+            from letta.security.server_credentials import scrub_sensitive_env
+
+            env_vars = scrub_sensitive_env(env_vars)
+
             # Call the modal function (already retrieved at line 101)
             # Convert agent_state to dict to avoid cloudpickle serialization issues
             agent_state_dict = agent_state.model_dump() if agent_state else None

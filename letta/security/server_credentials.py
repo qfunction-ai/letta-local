@@ -329,21 +329,48 @@ def warn_on_short_secrets() -> None:
 
 def scrub_sensitive_env(env: dict[str, str | None]) -> dict[str, str | None]:
     """Drop variables whose VALUE carries a server credential (contains it, raw
-    or URL-encoded — v0.16.39 B-10). Logs key names, never values."""
+    or URL-encoded — v0.16.39 B-10) or an application token anywhere in the
+    value (values stored before the write-time refusal never reach
+    tool code). Logs key names, never values."""
     sensitive = get_sensitive_env_values()
     if not sensitive:
-        return env
+        # the token shape check needs no configured secret: keep scrubbing
+        scrubbed = {}
+        for key, value in env.items():
+            if value is not None and _value_carries_app_token(str(value)):
+                logger.warning(
+                    f"Environment variable '{key}' carries an application token — scrubbed from tool environment. "
+                    "Tokens are stored only as hashes and must never reach tool code."
+                )
+                continue
+            scrubbed[key] = value
+        return scrubbed
     scrubbed = {}
     for key, value in env.items():
-        if value is not None and _value_carries_secret(str(value), sensitive):
+        if value is not None and (_value_carries_secret(str(value), sensitive) or _value_carries_app_token(str(value))):
             logger.warning(
-                f"Environment variable '{key}' matched a server credential — scrubbed from tool environment. "
+                f"Environment variable '{key}' matched a server credential or an application token — "
+                "scrubbed from tool environment. "
                 "The server password must never be given to tools (v0.16.38 L-1/R-1; "
                 "containment matching v0.16.39 B-10)."
             )
             continue
         scrubbed[key] = value
     return scrubbed
+
+
+# Application tokens are stored ONLY as hashes, so the runtime
+# scrub and the startup scan (which match values against live server
+# secrets) cannot recognise a live `llapp_` token. The token SHAPE is
+# matched instead, anywhere in a value: writes are refused, runtime env
+# entries are dropped, and the startup scan flags stored values — the
+# token value itself is never logged or echoed.
+APP_TOKEN_MARKER = "llapp_"
+
+
+def _value_carries_app_token(value: str) -> bool:
+    """True if the value contains the app-token marker anywhere in it."""
+    return APP_TOKEN_MARKER in value
 
 
 def _value_carries_secret(value: str, sensitive: set[str]) -> bool:
@@ -370,16 +397,27 @@ def _value_carries_secret(value: str, sensitive: set[str]) -> bool:
 def validate_env_var_value(key: str, value) -> None:
     """Raise ValueError if an env-var write carries a server credential — the
     password, the Postgres URI, or the encryption key, contained raw or
-    URL-encoded (v0.16.39 B-10; parity with scrub_sensitive_env). API layer
-    wraps as 400."""
+    URL-encoded (v0.16.39 B-10; parity with scrub_sensitive_env) — or an
+    application token anywhere in the value (tokens are stored only
+    as hashes, so value scrubbing cannot recognise a live token; the token
+    SHAPE is refused instead). API layer wraps as 400. Never echoes the
+    value."""
     if value is None:
         return
+    value_str = str(value)
     sensitive = get_sensitive_env_values()
-    if sensitive and _value_carries_secret(str(value), sensitive):
+    if sensitive and _value_carries_secret(value_str, sensitive):
         raise ValueError(
             f"Environment variable '{key}' may not carry a server credential "
             "(server password, database URI, encryption key, or the vLLM proxy key). "
             "Tools that need API access need their own scoped credential (v0.16.39 design item)."
+        )
+    if _value_carries_app_token(value_str):
+        raise ValueError(
+            f"Environment variable '{key}' may not carry an application token. "
+            "Application tokens are stored only as hashes, so a live token in tool "
+            "configuration cannot be recognised or scrubbed by value — values "
+            "containing the app-token marker are refused anywhere in the value."
         )
 
 
@@ -437,17 +475,16 @@ async def scan_stored_values_for_secrets(seen_ids: list[str] | None = None) -> N
     (the latter covers both agents' tool_exec_environment_variables and the
     agents' "secrets" view — they are the same rows). Matching uses the
     runtime strip's own rule: get_sensitive_env_values() +
-    _value_carries_secret(). Encrypted values (value_enc) are decrypted in
-    memory only for the comparison and never logged.
+    _value_carries_secret(), plus the app-token shape check.
+    Encrypted values (value_enc) are decrypted in memory only for the
+    comparison and never logged.
     """
     started = time.monotonic()
 
-    # The strip rule is the single source of truth. Empty set -> nothing can
-    # match; skip the database entirely.
+    # The strip rule is the single source of truth for server secrets.
+    # The app-token shape check runs regardless of configured
+    # secrets — tokens are matched by shape, not by value.
     sensitive = get_sensitive_env_values()
-    if not sensitive:
-        logger.debug("Stored-secret scan skipped: no server secrets configured.")
-        return None
 
     from letta.settings import settings
 
@@ -536,12 +573,12 @@ async def scan_stored_values_for_secrets(seen_ids: list[str] | None = None) -> N
                     continue
                 if plaintext is None:
                     continue
-                if _value_carries_secret(plaintext, sensitive):
+                if _value_carries_secret(plaintext, sensitive) or _value_carries_app_token(plaintext):
                     flagged += 1
                     logger.warning(
-                        "A stored %s %r (owner: %s '%s', organization '%s') carries a server secret "
-                        "— it is scrubbed from tool environments at runtime, but it should not be "
-                        "stored in tool-facing configuration.",
+                        "A stored %s %r (owner: %s '%s', organization '%s') carries a server secret or an "
+                        "application token — it is scrubbed from tool environments at runtime, but it should "
+                        "not be stored in tool-facing configuration.",
                         "sandbox environment variable" if is_sandbox else "agent environment variable (also exposed as agent secrets)",
                         key,
                         "sandbox config" if is_sandbox else "agent",
