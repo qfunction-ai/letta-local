@@ -1,0 +1,7 @@
+# Trivy suppressions for the published image (OS and Node/library
+# packages). Every entry, when one is added, MUST carry an expired_at:
+# trivy stops suppressing after that date, the finding re-appears, and
+# the scan fails — a stale suppression never lives forever. The shape is
+# enforced by tests/reviewer/test_container_publish_workflow.py, which
+# validates entries against a fixture; this file ships empty.
+vulnerabilities: []

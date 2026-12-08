@@ -472,6 +472,19 @@ Letta archived the V1 server in August 2026 and now develops Letta Code, a separ
 
 This code comes from the Letta V1 server (archived upstream; last upstream version 0.16.8). LettaLocal's history was re-rooted, so it shares no git history with upstream. Versions 0.16.9 and later are QFunction's own — upstream 0.16.x tags do not correspond to LettaLocal releases.
 
+## Verifying published images
+
+Release images are published to `ghcr.io/qfunction-ai/letta-local` and signed with Sigstore keyless signing (cosign v3.1.5, the installer's default). Verify with cosign v3 or later:
+
+```
+cosign verify \
+  --certificate-identity "https://github.com/qfunction-ai/letta-local/.github/workflows/container-publish.yml@refs/tags/v0.16.44" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  ghcr.io/qfunction-ai/letta-local:0.16.44
+```
+
+Replace `v0.16.44` with the release tag you pulled (the image tag drops the leading `v`). A signature whose certificate identity does not match this workflow at that tag reference refuses to verify.
+
 ## Contributing
 
 Changes land through a plan-and-review pipeline, not PR gating: work starts with a written plan, gets reviewer passes, and ships by fast-forwarding a work branch to `main`. Releases are annotated tags carrying full release notes; CI (Test Package Installation + Publish container image) fires on tags. GitHub branch protection with required review approvals is deliberately not used — it would deadlock the plan-review cycle. For security issues, use [private vulnerability reporting](https://github.com/qfunction-ai/letta-local/security/advisories/new) — do not open a public issue; see [SECURITY.md](SECURITY.md).

@@ -4,6 +4,14 @@ on:
   push:
     tags:
       - 'v*'
+    branches:
+      - main
+    # a code-only push to main runs the repo-scan job below; paths filters
+    # only evaluate for branch pushes, so tag pushes are unaffected
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.github/**/*.md'
 
 permissions:
   packages: write
@@ -11,10 +19,12 @@ permissions:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: qfunction-ai/letta-local
+  IMAGE_NAME: ${{ github.repository }}
 
 jobs:
   build:
+    # tags build and publish; a main push only triggers the repo-scan job
+    if: startsWith(github.ref, 'refs/tags/v')
     environment: release
     strategy:
       fail-fast: false
@@ -27,9 +37,17 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4 (C7: pinned 2026-12-01)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4 (pinned 2026-12-01)
         with:
           fetch-depth: 0
+
+      - name: Lowercase guard (GHCR requires lowercase image names)
+        run: |
+          if printf '%s' "${IMAGE_NAME}" | grep -q '[A-Z]'; then
+            echo "refusing: IMAGE_NAME '${IMAGE_NAME}' contains uppercase; GHCR requires lowercase" >&2
+            exit 1
+          fi
+          echo "IMAGE_NAME OK: ${IMAGE_NAME}"
 
       - name: Ancestry guard (tags publish only from main)
         run: |
@@ -37,10 +55,10 @@ jobs:
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "tag is not on main: refusing to publish"; exit 1; }
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f  # v3 (C7: pinned 2026-12-01)
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f  # v3 (pinned 2026-12-01)
 
       - name: Login to GHCR
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9  # v3 (C7: pinned 2026-12-01)
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9  # v3 (pinned 2026-12-01)
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -48,7 +66,7 @@ jobs:
 
       - name: Build and push by digest
         id: build
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8  # v6 (C7: pinned 2026-12-01)
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8  # v6 (pinned 2026-12-01)
         with:
           context: .
           platforms: ${{ matrix.platform }}
@@ -65,7 +83,7 @@ jobs:
           echo "${{ matrix.platform }}" > "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4 (C7: pinned 2026-12-01)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4 (pinned 2026-12-01)
         with:
           name: digests-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}
           path: /tmp/digests/*
@@ -75,33 +93,57 @@ jobs:
   merge:
     runs-on: ubuntu-latest
     needs: build
+    # tags publish; a main push only triggers the repo-scan job
+    if: startsWith(github.ref, 'refs/tags/v')
     environment: release
+    # keyless cosign signing needs the workflow's OIDC identity — this job
+    # is the only one that holds it
+    permissions:
+      packages: write
+      contents: read
+      id-token: write
     steps:
+      - name: Checkout the Trivy ignore file
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4 (pinned 2026-12-01)
+        with:
+          sparse-checkout: .trivyignore.yaml
+          sparse-checkout-cone-mode: false
+
+      - name: Lowercase guard (GHCR requires lowercase image names)
+        run: |
+          if printf '%s' "${IMAGE_NAME}" | grep -q '[A-Z]'; then
+            echo "refusing: IMAGE_NAME '${IMAGE_NAME}' contains uppercase; GHCR requires lowercase" >&2
+            exit 1
+          fi
+          echo "IMAGE_NAME OK: ${IMAGE_NAME}"
+
       - name: Download digests
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4 (C7: pinned 2026-12-01)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4 (pinned 2026-12-01)
         with:
           path: /tmp/digests
           pattern: digests-*
           merge-multiple: true
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f  # v3 (C7: pinned 2026-12-01)
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f  # v3 (pinned 2026-12-01)
 
       - name: Login to GHCR
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9  # v3 (C7: pinned 2026-12-01)
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9  # v3 (pinned 2026-12-01)
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract metadata
+      - name: Extract metadata (the sha- pre-release reference only)
+        # the manifest list is created first under the sha- tag only: it is
+        # the pre-release reference the signing steps read back from, and it
+        # is never deleted — release tags are added to the index at the end,
+        # after scan, sign and verify have all passed
         id: meta
-        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051  # v5 (C7: pinned 2026-12-01)
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051  # v5 (pinned 2026-12-01)
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
-            type=raw,value=latest
-            type=match,pattern=v(\d+\.\d+\.\d+(\.\d+)?),group=1
             type=sha,prefix=sha-
 
       - name: Verify SBOM and provenance for both platforms
@@ -160,6 +202,8 @@ jobs:
           done
 
       - name: Create manifest list and push
+        # the index exists from here on, under the sha- reference only; the
+        # release tags are attached at the very end, from the index digest
         working-directory: /tmp/digests
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
@@ -168,22 +212,158 @@ jobs:
             $(echo "$TAGS" | sed 's/^/-t /') \
             $(printf '${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@sha256:%s ' *)
 
-      - name: Verify the tagged manifest list
-        # after create: re-check the ATTESTATIONS the tagged index
-        # carries. A release tag ALWAYS has two platforms: the count of
-        # .manifests[] entries whose platform is NOT unknown/unknown
-        # (attestation manifests carry unknown/unknown) must be exactly
-        # 2, and the .SBOM/.Provenance stubs must be keyed by PLATFORM
-        # with a NON-EMPTY SPDX/SLSA object for EACH platform. Bare
-        # {"SPDX":…} acceptance is gone here — a bare stub cannot
-        # attest two platforms, and the count==2 requirement plus the
-        # keyed-only check keep an amd64-only list from passing. The
-        # per-digest verify step above keeps both shapes.
+      - name: Read back the index (targets come from the registry, not build outputs)
+        # the digests every later step (platform check, scan, sign, verify,
+        # release tags) acts on are read back from the pushed index — the
+        # build job's outputs are never trusted for signing
         env:
           REG: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          VERSION: ${{ steps.meta.outputs.version }}
+          SHA_TAG: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
+          index_digest=$(docker buildx imagetools inspect "${REG}:${SHA_TAG}" --format '{{ .Manifest.Digest }}')
+          printf '%s' "${index_digest}" > /tmp/index_digest
+          docker buildx imagetools inspect "${REG}:${SHA_TAG}" --format '{{ json .Manifest }}' \
+            | jq -r '.manifests[] | select((.platform // {}) | ((.os // "") + "/" + (.architecture // "")) != "unknown/unknown") | [.platform.os, .platform.architecture, .digest] | @tsv' \
+            > /tmp/platform_digests.tsv
+          test -s /tmp/platform_digests.tsv
+          echo "INDEX: ${REG}@${index_digest}"
+
+      - name: Platform check (each digest's config os/architecture must match its label)
+        env:
+          REG: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+        run: |
+          set -euo pipefail
+          while IFS=$'\t' read -r os arch digest; do
+            got=$(docker buildx imagetools inspect "${REG}@${digest}" --format '{{ json .Image }}' | jq -r '.os + "/" + .architecture')
+            if [ "${got}" != "${os}/${arch}" ]; then
+              echo "PLATFORM MISMATCH: the index labels ${os}/${arch} but the digest config says ${got}" >&2
+              exit 1
+            fi
+            echo "PLATFORM OK: ${got} = ${digest}"
+            if [ "${os}" = "linux" ] && [ "${arch}" = "amd64" ]; then printf 'AMD64_DIGEST=%s\n' "${digest}" >> "$GITHUB_ENV"; fi
+            if [ "${os}" = "linux" ] && [ "${arch}" = "arm64" ]; then printf 'ARM64_DIGEST=%s\n' "${digest}" >> "$GITHUB_ENV"; fi
+          done < /tmp/platform_digests.tsv
+
+      - name: Trivy scan (OS and Node packages) — amd64 digest
+        # the gate: CRITICAL and HIGH fixed vulnerabilities fail the job;
+        # LOW/UNKNOWN and unfixed base-image findings go to the report step
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0 (pinned 2026-12-08)
+        with:
+          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ env.AMD64_DIGEST }}
+          format: table
+          scanners: vuln
+          vuln-type: os,library
+          trivyignores: .trivyignore.yaml
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'
+
+      - name: Trivy full report (all severities, not gating) — amd64 digest
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0 (pinned 2026-12-08)
+        if: always()
+        with:
+          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ env.AMD64_DIGEST }}
+          format: table
+          scanners: vuln
+          vuln-type: os,library
+          trivyignores: .trivyignore.yaml
+          exit-code: '0'
+
+      - name: Trivy scan (OS and Node packages) — arm64 digest
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0 (pinned 2026-12-08)
+        if: always()
+        with:
+          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ env.ARM64_DIGEST }}
+          format: table
+          scanners: vuln
+          vuln-type: os,library
+          trivyignores: .trivyignore.yaml
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'
+
+      - name: Trivy full report (all severities, not gating) — arm64 digest
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0 (pinned 2026-12-08)
+        if: always()
+        with:
+          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ env.ARM64_DIGEST }}
+          format: table
+          scanners: vuln
+          vuln-type: os,library
+          trivyignores: .trivyignore.yaml
+          exit-code: '0'
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4 (pinned 2026-12-08)
+
+      - name: Sign the index digest and each platform digest (keyless)
+        # targets are the digests read back from the pushed index, never
+        # build outputs
+        env:
+          REG: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+        run: |
+          set -euo pipefail
+          index_digest=$(cat /tmp/index_digest)
+          refs="${REG}@${index_digest}"
+          while IFS=$'\t' read -r _os _arch digest; do
+            refs="${refs} ${REG}@${digest}"
+          done < /tmp/platform_digests.tsv
+          # word splitting is intended: refs is a space-separated ref list
+          # shellcheck disable=SC2086
+          cosign sign --yes ${refs}
+
+      - name: Verify the signatures
+        env:
+          REG: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+        run: |
+          set -euo pipefail
+          identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/container-publish.yml@refs/tags/${GITHUB_REF_NAME}"
+          issuer="https://token.actions.githubusercontent.com"
+          index_digest=$(cat /tmp/index_digest)
+          cosign verify --certificate-identity "${identity}" --certificate-oidc-issuer "${issuer}" "${REG}@${index_digest}" > /dev/null
+          echo "VERIFIED SIGNED: index ${REG}@${index_digest}"
+          while IFS=$'\t' read -r os arch digest; do
+            cosign verify --certificate-identity "${identity}" --certificate-oidc-issuer "${issuer}" "${REG}@${digest}" > /dev/null
+            echo "VERIFIED SIGNED: ${os}/${arch} ${REG}@${digest}"
+          done < /tmp/platform_digests.tsv
+
+      - name: Tag the release references from the index digest
+        # last step: only now, with scan, sign and verify all green, do the
+        # release tags appear — created from the index digest read back
+        # above; the sha- pre-release reference is never deleted
+        env:
+          REG: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+        run: |
+          set -euo pipefail
+          index_digest=$(cat /tmp/index_digest)
+          version="${GITHUB_REF_NAME#v}"
+          tags=("-t" "${REG}:${version}")
+          # latest moves only for stable releases, never for pre-releases
+          if [[ "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            tags+=("-t" "${REG}:latest")
+          fi
+          docker buildx imagetools create \
+            "${tags[@]}" \
+            "${REG}@${index_digest}"
+
+      - name: Verify the tagged manifest list
+        # after the release tags exist: re-check the ATTESTATIONS the
+        # tagged index carries. A release tag ALWAYS has two platforms: the
+        # count of .manifests[] entries whose platform is NOT unknown/unknown
+        # (attestation manifests carry unknown/unknown) must be exactly 2,
+        # and the .SBOM/.Provenance stubs must be keyed by PLATFORM with a
+        # NON-EMPTY SPDX/SLSA object for EACH platform. Bare {"SPDX":…}
+        # acceptance is gone here — a bare stub cannot attest two platforms,
+        # and the count==2 requirement plus the keyed-only check keep an
+        # amd64-only list from passing. The per-digest verify step above
+        # keeps both shapes.
+        env:
+          REG: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          VERSION="${VERSION#v}"
           docker buildx imagetools inspect "${REG}:${VERSION}"
           manifest_json=$(docker buildx imagetools inspect "${REG}:${VERSION}" --format "{{ json .Manifest }}")
           platform_count=$(printf '%s' "$manifest_json" | jq '[.manifests[] | select((.platform // {}) | ((.os // "") + "/" + (.architecture // "")) != "unknown/unknown")] | length')
@@ -204,3 +384,26 @@ jobs:
             fi
             echo "VERIFIED: ${platform} SBOM+provenance on ${REG}:${VERSION}"
           done
+
+  repo-scan:
+    # a code-only push to main (the paths-ignore filter on the push
+    # trigger already excluded docs-only changes) runs Trivy over the
+    # tree; tag pushes go through build/merge instead
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4 (pinned 2026-12-01)
+
+      - name: Trivy scan (repository code and IaC)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0 (pinned 2026-12-08)
+        with:
+          scan-type: fs
+          format: table
+          scanners: vuln,misconfig
+          trivyignores: .trivyignore.yaml
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'
