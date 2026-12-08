@@ -623,3 +623,132 @@ def test_a_foreign_manager_agent_id_refuses_the_whole_group_update(registry):
     code, text = _run(_wrapped(app, body))
     assert code == 404, (code, text)
     assert _group_counts() == before
+
+
+# ---- attach_files_bulk (the file open/attach path): the same rule on file ids ----
+
+
+def asyncio_run(coroutine):
+    import asyncio
+
+    return asyncio.run(coroutine)
+
+
+def _org_b_actor(registry):
+    from letta.schemas.user import User as PydanticUser
+
+    return PydanticUser.model_construct(id=registry["user_b"], organization_id="org-b")
+
+
+def _file_metadata(agent_org_file_id, file_name, source_id=None):
+    from letta.schemas.file import FileMetadata
+
+    return FileMetadata(id=agent_org_file_id, file_name=file_name, source_id=source_id, organization_id="org-b")
+
+
+def _seed_file(registry, file_id, file_name, org_id, source_id=None, is_deleted=False):
+    import asyncio
+
+    from letta.orm.file import FileContent, FileMetadata as FileMetadataModel
+    from letta.server.db import db_registry
+
+    async def seed():
+        async with db_registry.async_session() as session:
+            session.add(FileMetadataModel(id=file_id, file_name=file_name, source_id=source_id, organization_id=org_id, is_deleted=is_deleted))
+            session.add(FileContent(file_id=file_id, text="hello world"))
+            await session.flush()
+
+    asyncio.run(seed())
+
+
+def _files_agents_rows(agent_id):
+    import asyncio
+
+    from sqlalchemy import text
+
+    from letta.server.db import db_registry
+
+    async def counts():
+        async with db_registry.async_session() as session:
+            return (
+                await session.execute(text("SELECT COUNT(*) FROM files_agents WHERE agent_id = :a"), {"a": agent_id})
+            ).scalar_one()
+
+    return asyncio.run(counts())
+
+
+def test_attaching_its_own_files_to_the_agent_writes_the_rows(registry):
+    from letta.services.files_agents_manager import FileAgentManager
+
+    app = _make_app()
+    agent_id = _make_agent(registry, app)
+    own_file = f"file-{uuid.uuid4()}"
+    _seed_file(registry, own_file, "own file.txt", "org-b", source_id=registry["ids"]["source_b"])
+    before = _files_agents_rows(agent_id)
+    assert before == 0, before
+
+    closed = asyncio_run(
+        FileAgentManager().attach_files_bulk(
+            agent_id=agent_id,
+            files_metadata=[_file_metadata(own_file, "own file.txt", source_id=registry["ids"]["source_b"])],
+            visible_content_map={},
+            actor=_org_b_actor(registry),
+            max_files_open=10,
+        )
+    )
+    assert closed is not None
+    after = _files_agents_rows(agent_id)
+    assert after == 1, (before, after)
+
+
+def test_a_foreign_file_id_refuses_the_whole_attach_and_writes_nothing(registry):
+    from letta.orm.errors import NoResultFound
+    from letta.services.files_agents_manager import FileAgentManager
+
+    app = _make_app()
+    agent_id = _make_agent(registry, app)
+    own_file = f"file-{uuid.uuid4()}"
+    foreign_file = f"file-{uuid.uuid4()}"
+    _seed_file(registry, own_file, "own file.txt", "org-b", source_id=registry["ids"]["source_b"])
+    _seed_file(registry, foreign_file, "org a file.txt", "org-a", source_id=registry["ids"]["source_a"])
+    before = _files_agents_rows(agent_id)
+
+    import pytest as _pytest
+
+    with _pytest.raises(NoResultFound) as excinfo:
+        asyncio_run(
+            FileAgentManager().attach_files_bulk(
+                agent_id=agent_id,
+                files_metadata=[_file_metadata(own_file, "own file.txt", source_id=registry["ids"]["source_b"]), _file_metadata(foreign_file, "org a file.txt", source_id=registry["ids"]["source_a"])],
+                visible_content_map={},
+                actor=_org_b_actor(registry),
+                max_files_open=10,
+            )
+        )
+    assert "1 file" in str(excinfo.value), str(excinfo.value)
+    assert _files_agents_rows(agent_id) == before
+
+
+def test_a_soft_deleted_own_file_is_refused_like_a_missing_one(registry):
+    from letta.orm.errors import NoResultFound
+    from letta.services.files_agents_manager import FileAgentManager
+
+    app = _make_app()
+    agent_id = _make_agent(registry, app)
+    deleted_file = f"file-{uuid.uuid4()}"
+    _seed_file(registry, deleted_file, "deleted file.txt", "org-b", source_id=registry["ids"]["source_b"], is_deleted=True)
+    before = _files_agents_rows(agent_id)
+
+    import pytest as _pytest
+
+    with _pytest.raises(NoResultFound):
+        asyncio_run(
+            FileAgentManager().attach_files_bulk(
+                agent_id=agent_id,
+                files_metadata=[_file_metadata(deleted_file, "deleted file.txt", source_id=registry["ids"]["source_b"])],
+                visible_content_map={},
+                actor=_org_b_actor(registry),
+                max_files_open=10,
+            )
+        )
+    assert _files_agents_rows(agent_id) == before
