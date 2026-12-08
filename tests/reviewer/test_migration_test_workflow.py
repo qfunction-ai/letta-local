@@ -81,3 +81,22 @@ def test_alembic_check_runs_after_upgrade_head():
     assert check_pos[0] != upgrade_pos[0] or check_pos[1] > upgrade_pos[1], (
         "alembic check must run after upgrade head (drift is measured on the migrated schema)"
     )
+
+
+def test_the_pg_routed_step_provisions_a_fresh_database_with_vector():
+    step = next(
+        s for s in _workflow()["jobs"]["test"]["steps"] if s.get("name", "").lower().startswith("postgres-routed")
+    )
+    run = step.get("run", "")
+    assert "DROP DATABASE IF EXISTS" in run and "CREATE DATABASE" in run, (
+        "the step must provision a FRESH database: the service database was migrated and seeded by the earlier steps"
+    )
+    assert run.count("CREATE EXTENSION IF NOT EXISTS vector") >= 2, (
+        "the vector extension must be created in the fresh database and in template1 — "
+        "the per-test databases the fixtures create (CREATE DATABASE) inherit template1"
+    )
+    assert "-d template1" in run, "template1 must get the extension so created databases inherit it"
+    env_uri = (step.get("env") or {}).get("LETTA_TEST_PG_URI", "")
+    assert env_uri.endswith("/pg_routed_tests"), (
+        f"the URI must point at the fresh database, not the migrated+seeded service database; got {env_uri}"
+    )

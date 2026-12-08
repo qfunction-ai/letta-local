@@ -69,9 +69,22 @@ jobs:
         # without this step they would silently never run in CI. The list
         # is enforced by tests/reviewer/test_migration_test_workflow.py:
         # a new file using the marker must be added here.
+        #
+        # The files run against a FRESH database, not the service one: the
+        # earlier steps migrated the service database and the migration-data
+        # tests seeded it, and seeded rows fail the groundwork
+        # migration-down assertions. The vector extension is created in the
+        # fresh database AND in template1 — the per-test databases the
+        # fixtures create (CREATE DATABASE) clone template1, so they inherit
+        # it; without it the baseline migration's VECTOR(4096) column cannot
+        # be created.
         env:
-          LETTA_TEST_PG_URI: postgresql://postgres@localhost:5432/postgres  # the service trusts local connections
+          LETTA_TEST_PG_URI: postgresql://postgres@localhost:5432/pg_routed_tests  # the service trusts local connections
         run: |
+          psql -h localhost -U postgres -d postgres -c 'DROP DATABASE IF EXISTS pg_routed_tests'
+          psql -h localhost -U postgres -d postgres -c 'CREATE DATABASE pg_routed_tests'
+          psql -h localhost -U postgres -d pg_routed_tests -c 'CREATE EXTENSION IF NOT EXISTS vector'
+          psql -h localhost -U postgres -d template1 -c 'CREATE EXTENSION IF NOT EXISTS vector'
           uv run pytest \
             tests/reviewer/test_cross_org_ids.py \
             tests/reviewer/test_admin_apps.py \
