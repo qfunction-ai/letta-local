@@ -54,6 +54,8 @@ def registry(monkeypatch):
     from sqlalchemy.ext.asyncio import create_async_engine
 
     from letta.orm.base import Base
+    from letta.schemas.agent import CreateAgent
+    from letta.schemas.llm_config import LLMConfig
     from letta.settings import model_settings
     import letta.server.db as dbmod
 
@@ -140,7 +142,35 @@ def registry(monkeypatch):
         from letta.services.user_manager import UserManager
 
         user_b = await UserManager().create_actor_async(PydanticUser(name="org b user", organization_id="org-b"))
-        return {"token_b": token_b, "user_b": user_b.id, "ids": ids}
+
+        # real agents in each organization (the group tests need agents,
+        # and cross-organization ones cannot be made through the app)
+        from letta.services.agent_manager import AgentManager
+
+        user_a = await UserManager().create_actor_async(PydanticUser(name="org a user", organization_id="org-a"))
+        # the memory tools must exist in EACH organization that creates a
+        # v1 agent (_resolve_tools_async is org-scoped)
+        from letta.orm import Tool as ToolModel
+
+        async with db_registry.async_session() as session:
+            for tool_name in ("memory_insert", "memory_replace", "conversation_search"):
+                session.add(ToolModel(id=f"tool-{uuid.uuid4()}", name=tool_name, tool_type="custom", tags=[], return_char_limit=10000, organization_id="org-a"))
+            await session.flush()
+        agent_a = await AgentManager().create_agent_async(
+            CreateAgent(name="org a agent", llm_config=LLMConfig(model="letta-auto", model_endpoint_type="openai", model_endpoint="", context_window=8192, handle="letta/auto")), actor=user_a
+        )
+        agent_b = await AgentManager().create_agent_async(
+            CreateAgent(name="org b agent", llm_config=LLMConfig(model="letta-auto", model_endpoint_type="openai", model_endpoint="", context_window=8192, handle="letta/auto")), actor=user_b
+        )
+        ids["agent_a"] = agent_a.id
+        ids["agent_b"] = agent_b.id
+        # the group tests seed agents directly; the create tests assert the
+        # route's agents-count difference against this baseline
+        from sqlalchemy import text as _text
+
+        async with db_registry.async_session() as session:
+            agents_initial = (await session.execute(_text("SELECT COUNT(*) FROM agents"))).scalar_one()
+        return {"token_b": token_b, "user_b": user_b.id, "ids": ids, "agents_initial": agents_initial}
 
     seeded = asyncio.run(seed())
     yield seeded
@@ -174,9 +204,22 @@ def _make_app():
         async def update_agent_async(self, agent_id, request, actor):
             return await AgentManager().update_agent_async(agent_id=agent_id, agent_update=request, actor=actor)
 
+        async def create_group_async(self, group, actor):
+            from letta.services.group_manager import GroupManager
+
+            return await GroupManager().create_group_async(group, actor=actor)
+
+        async def modify_group_async(self, group_id, group_update, actor):
+            from letta.services.group_manager import GroupManager
+
+            return await GroupManager().modify_group_async(group_id=group_id, group_update=group_update, actor=actor)
+
     app = FastAPI(dependencies=[Depends(enforce_principal)])
     app.add_middleware(AuthMiddleware, password=PASSWORD, insecure=False)
     app.include_router(agents_router, prefix="/v1")
+    from letta.server.rest_api.routers.v1.groups import router as groups_router
+
+    app.include_router(groups_router, prefix="/v1")
     # the same 404 mapping the real app installs for NoResultFound
     from fastapi import Request
     from fastapi.responses import JSONResponse
@@ -250,7 +293,7 @@ def test_an_app_creating_an_agent_with_its_own_ids_succeeds(registry):
 
     code, text = _run(_wrapped(app, body))
     assert code in (200, 201), (code, text)
-    assert _agent_count() == 1
+    assert _agent_count() == registry["agents_initial"] + 1
 
 
 def test_a_foreign_block_id_refuses_the_whole_create_with_404_and_writes_nothing(registry):
@@ -267,7 +310,7 @@ def test_a_foreign_block_id_refuses_the_whole_create_with_404_and_writes_nothing
 
     code = _run(_wrapped(app, body))
     assert code == 404, code
-    assert _agent_count() == 0, code
+    assert _agent_count() == registry["agents_initial"], code
 
 
 def test_a_foreign_source_id_refuses_the_whole_create_with_404_and_writes_nothing(registry):
@@ -284,7 +327,7 @@ def test_a_foreign_source_id_refuses_the_whole_create_with_404_and_writes_nothin
 
     code = _run(_wrapped(app, body))
     assert code == 404, code
-    assert _agent_count() == 0, code
+    assert _agent_count() == registry["agents_initial"], code
 
 
 def test_a_foreign_identity_id_refuses_the_whole_create_with_404_and_writes_nothing(registry):
@@ -301,7 +344,7 @@ def test_a_foreign_identity_id_refuses_the_whole_create_with_404_and_writes_noth
 
     code = _run(_wrapped(app, body))
     assert code == 404, code
-    assert _agent_count() == 0, code
+    assert _agent_count() == registry["agents_initial"], code
 
 
 def test_a_missing_block_id_also_refuses_with_404(registry):
@@ -317,7 +360,7 @@ def test_a_missing_block_id_also_refuses_with_404(registry):
 
     code, text = _run(_wrapped(app, body))
     assert code == 404, (code, text)
-    assert _agent_count() == 0, code
+    assert _agent_count() == registry["agents_initial"], code
 
 
 # ---- PATCH /v1/agents/{id}: the same rule on every body-supplied id family ----
@@ -430,3 +473,153 @@ def test_a_soft_deleted_own_organization_block_id_is_refused_like_a_missing_one(
     code, text = _patch_agent(registry, app, agent_id, block_ids=[registry["ids"]["block_b_soft_deleted"]])
     assert code == 404, (code, text)
     assert _pivot_counts(agent_id) == before
+
+
+# ---- POST/PATCH /v1/groups/: the same rule on agent_ids, shared blocks and the manager agent ----
+
+
+def _group_counts():
+    import asyncio
+
+    from sqlalchemy import text
+
+    from letta.server.db import db_registry
+
+    async def counts():
+        async with db_registry.async_session() as session:
+            rows = (
+                await session.execute(
+                    text(
+                        "SELECT "
+                        "(SELECT COUNT(*) FROM groups), "
+                        "(SELECT COUNT(*) FROM groups_agents), "
+                        "(SELECT COUNT(*) FROM groups_blocks)"
+                    )
+                )
+            ).one()
+        return {"groups": rows[0], "groups_agents": rows[1], "groups_blocks": rows[2]}
+
+    return asyncio.run(counts())
+
+
+def _group_body(**overrides):
+    body = {
+        "description": "cross-org group probe",
+        "agent_ids": [],
+        "manager_config": {"manager_type": "round_robin", "max_turns": 5},
+    }
+    body.update(overrides)
+    return body
+
+
+def _post_group(registry, app, payload):
+    async def body(http):
+        response = await http.post("/v1/groups/", json=payload, headers=_headers(registry))
+        return response.status_code, response.text[:300]
+
+    return _run(_wrapped(app, body))
+
+
+def test_creating_a_group_with_its_own_agent_ids_succeeds(registry):
+    app = _make_app()
+
+    code, text = _post_group(registry, app, _group_body(agent_ids=[registry["ids"]["agent_b"]]))
+    assert code in (200, 201), (code, text)
+    counts = _group_counts()
+    assert counts["groups"] == 1 and counts["groups_agents"] == 1, counts
+
+
+def test_a_foreign_agent_id_refuses_the_whole_group_create_and_writes_nothing(registry):
+    app = _make_app()
+
+    code, text = _post_group(registry, app, _group_body(agent_ids=[registry["ids"]["agent_a"]]))
+    assert code == 404, (code, text)
+    counts = _group_counts()
+    assert counts["groups"] == 0 and counts["groups_agents"] == 0, counts
+
+
+def test_a_foreign_shared_block_id_refuses_the_whole_group_create_and_writes_nothing(registry):
+    app = _make_app()
+
+    code, text = _post_group(registry, app, _group_body(agent_ids=[registry["ids"]["agent_b"]], shared_block_ids=[registry["ids"]["block_a"]]))
+    assert code == 404, (code, text)
+    counts = _group_counts()
+    assert counts["groups"] == 0 and counts["groups_agents"] == 0 and counts["groups_blocks"] == 0, counts
+
+
+def test_a_foreign_manager_agent_id_refuses_the_whole_group_create(registry):
+    app = _make_app()
+
+    code, text = _post_group(
+        registry,
+        app,
+        _group_body(agent_ids=[registry["ids"]["agent_b"]], manager_config={"manager_type": "supervisor", "manager_agent_id": registry["ids"]["agent_a"]}),
+    )
+    assert code == 404, (code, text)
+    counts = _group_counts()
+    assert counts["groups"] == 0 and counts["groups_agents"] == 0, counts
+
+
+def test_a_foreign_agent_id_refuses_the_whole_group_update_and_the_pivots_are_unchanged(registry):
+    app = _make_app()
+    code, text = _post_group(registry, app, _group_body(agent_ids=[registry["ids"]["agent_b"]]))
+    assert code in (200, 201), (code, text)
+    group_id = None
+    import asyncio as _aio
+
+    from sqlalchemy import text as _text
+    from letta.server.db import db_registry as _db
+
+    async def _first_group_id():
+        async with _db.async_session() as session:
+            return (await session.execute(_text("SELECT id FROM groups"))).scalar_one()
+
+    group_id = _aio.run(_first_group_id())
+    before = _group_counts()
+
+    async def body(http):
+        response = await http.patch(
+            f"/v1/groups/{group_id}",
+            json={"agent_ids": [registry["ids"]["agent_a"]]},
+            headers=_headers(registry),
+        )
+        return response.status_code, response.text[:300]
+
+    code, text = _run(_wrapped(app, body))
+    assert code == 404, (code, text)
+    assert _group_counts() == before
+
+
+def test_a_foreign_manager_agent_id_refuses_the_whole_group_update(registry):
+    app = _make_app()
+    # created as supervisor with its OWN manager agent, so the PATCH keeps
+    # the same pattern and reaches the manager-agent assignment
+    code, text = _post_group(
+        registry,
+        app,
+        _group_body(agent_ids=[registry["ids"]["agent_b"]], manager_config={"manager_type": "supervisor", "manager_agent_id": registry["ids"]["agent_b"]}),
+    )
+    assert code in (200, 201), (code, text)
+    import asyncio as _aio
+
+    from sqlalchemy import text as _text
+    from letta.server.db import db_registry as _db
+
+    async def _first_group_id():
+        async with _db.async_session() as session:
+            return (await session.execute(_text("SELECT id FROM groups"))).scalar_one()
+
+    group_id = _aio.run(_first_group_id())
+    before = _group_counts()
+
+    async def body(http):
+        response = await http.patch(
+            f"/v1/groups/{group_id}",
+            json={"manager_config": {"manager_type": "supervisor", "manager_agent_id": registry["ids"]["agent_a"]}},
+            headers=_headers(registry),
+        )
+        return response.status_code, response.text[:300]
+
+    code, text = _run(_wrapped(app, body))
+    assert code == 404, (code, text)
+    assert _group_counts() == before

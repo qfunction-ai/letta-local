@@ -114,6 +114,20 @@ class GroupManager:
                 new_group.template_id = group.template_id
                 new_group.deployment_id = group.deployment_id
 
+            # every body-supplied id must live in the actor's organization;
+            # one foreign or missing id refuses the whole create with 404
+            # and nothing is written (the new group is not even in the
+            # session yet, so a refusal writes nothing)
+            from letta.services.helpers.id_scope_helper import assert_ids_in_organization_async
+
+            if group.agent_ids:
+                await assert_ids_in_organization_async(session, AgentModel, list(group.agent_ids), actor.organization_id, "agent")
+            if group.shared_block_ids:
+                await assert_ids_in_organization_async(session, Block, list(group.shared_block_ids), actor.organization_id, "block")
+            _manager_agent_id = getattr(group.manager_config, "manager_agent_id", None)
+            if _manager_agent_id:
+                await assert_ids_in_organization_async(session, AgentModel, [_manager_agent_id], actor.organization_id, "manager agent")
+
             await self._process_agent_relationship_async(session=session, group=new_group, agent_ids=group.agent_ids, allow_partial=False)
 
             if group.shared_block_ids:
@@ -128,6 +142,18 @@ class GroupManager:
     async def modify_group_async(self, group_id: str, group_update: GroupUpdate, actor: PydanticUser) -> PydanticGroup:
         async with db_registry.async_session() as session:
             group = await GroupModel.read_async(db_session=session, identifier=group_id, actor=actor)
+
+            # every body-supplied id must live in the actor's organization;
+            # one foreign or missing id refuses the whole update with 404
+            # and nothing is written (the checks run before any mutation, so
+            # the session never holds a pending write when they fire)
+            from letta.services.helpers.id_scope_helper import assert_ids_in_organization_async
+
+            if group_update.agent_ids:
+                await assert_ids_in_organization_async(session, AgentModel, list(group_update.agent_ids), actor.organization_id, "agent")
+            _manager_agent_id = group_update.manager_config.manager_agent_id if group_update.manager_config else None
+            if _manager_agent_id:
+                await assert_ids_in_organization_async(session, AgentModel, [_manager_agent_id], actor.organization_id, "manager agent")
 
             sleeptime_agent_frequency = None
             max_message_buffer_length = None
