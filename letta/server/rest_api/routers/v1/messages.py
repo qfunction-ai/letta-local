@@ -12,6 +12,7 @@ from letta.schemas.letta_message import LettaMessageSearchResult, LettaMessageUn
 from letta.schemas.letta_request import CreateBatch
 from letta.schemas.letta_response import LettaBatchMessages
 from letta.schemas.message import Message, SearchAllMessagesRequest
+from letta.server.rest_api.principal import principal_storage_id
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
 from letta.server.server import SyncServer
 from letta.settings import settings
@@ -140,6 +141,10 @@ async def create_batch(
             "job_type": "batch_messages",
         },
         callback_url=str(payload.callback_url),
+        # the scheduler resumes this batch outside the request; it carries
+        # the principal explicitly so a revoked or detached app stops the
+        # work at resume time
+        principal_id=principal_storage_id(request),
     )
 
     try:
@@ -155,6 +160,7 @@ async def create_batch(
             sandbox_config_manager=server.sandbox_config_manager,
             job_manager=server.job_manager,
             actor=actor,
+            principal_id=principal_storage_id(request),
         )
         await batch_runner.step_until_request(batch_requests=payload.requests, letta_batch_job_id=batch_job.id)
 

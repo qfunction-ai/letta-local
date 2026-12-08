@@ -28,8 +28,10 @@ class SleeptimeMultiAgentV3(LettaAgentV2):
         agent_state: AgentState,
         actor: User,
         group: Group,
+        principal_id: str | None = None,
     ):
         super().__init__(agent_state, actor)
+        self.principal_id = principal_id
         assert group.manager_type == ManagerType.sleeptime, f"Expected group type to be 'sleeptime', got {group.manager_type}"
         self.group = group
         self.run_ids = []
@@ -171,6 +173,9 @@ class SleeptimeMultiAgentV3(LettaAgentV2):
                 "run_type": "sleeptime_agent_send_message_async",  # is this right?
                 "agent_id": sleeptime_agent_id,
             },
+            # the background task continues this run outside the request; it
+            # carries the parent request's principal explicitly
+            principal_id=self.principal_id,
         )
         run = await self.run_manager.create_run(pydantic_run=run, actor=self.actor)
 

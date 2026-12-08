@@ -22,9 +22,13 @@ class BaseAgentV2(ABC):
     message management, llm api request, tool execution, and context tracking.
     """
 
-    def __init__(self, agent_state: AgentState, actor: User):
+    def __init__(self, agent_state: AgentState, actor: User, principal_id: str | None = None):
         self.agent_state = agent_state
         self.actor = actor
+        # the principal that started the work this agent continues; the
+        # sleeptime runs it issues carry it so a revoked or detached app
+        # stops the work at resume time
+        self.principal_id = principal_id
         self.logger = get_logger(agent_state.id)
         self.conversation_id: str | None = None
 

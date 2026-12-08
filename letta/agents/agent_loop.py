@@ -16,7 +16,7 @@ class AgentLoop:
     """Factory class for instantiating the agent execution loop based on agent type"""
 
     @staticmethod
-    def load(agent_state: AgentState, actor: "User") -> BaseAgentV2:
+    def load(agent_state: AgentState, actor: "User", principal_id: str | None = None) -> BaseAgentV2:
         if agent_state.agent_type in [AgentType.letta_v1_agent, AgentType.sleeptime_agent]:
             if agent_state.enable_sleeptime:
                 if agent_state.multi_agent_group is None:
@@ -36,6 +36,7 @@ class AgentLoop:
                     agent_state=agent_state,
                     actor=actor,
                     group=agent_state.multi_agent_group,
+                    principal_id=principal_id,
                 )
             return LettaAgentV3(
                 agent_state=agent_state,
@@ -55,7 +56,7 @@ class AgentLoop:
                     agent_state=agent_state,
                     actor=actor,
                 )
-            return SleeptimeMultiAgentV3(agent_state=agent_state, actor=actor, group=agent_state.multi_agent_group)
+            return SleeptimeMultiAgentV3(agent_state=agent_state, actor=actor, group=agent_state.multi_agent_group, principal_id=principal_id)
         else:
             return LettaAgentV2(
                 agent_state=agent_state,

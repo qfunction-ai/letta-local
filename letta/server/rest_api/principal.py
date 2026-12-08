@@ -61,6 +61,22 @@ def principal_of(request: Request) -> Optional[Principal]:
     return getattr(request.state, "principal", None)
 
 
+def principal_storage_id(request: Request) -> Optional[str]:
+    """The storage form recorded on background work at enqueue time:
+    'admin', 'app:<app_id>', or None (public principal or no principal —
+    treated as legacy/system and exempt from the resume checks). The value
+    travels as an explicit argument into every task and resume job, never
+    through a contextvar."""
+    principal = principal_of(request)
+    if principal is None:
+        return None
+    if principal.kind == "admin":
+        return "admin"
+    if principal.kind == "app":
+        return f"app:{principal.app_id}"
+    return None
+
+
 async def enforce_principal(request: Request) -> Principal:
     """App-level guard (a global dependency): the route must not run
     without a principal, and the matched route's scope decides who may

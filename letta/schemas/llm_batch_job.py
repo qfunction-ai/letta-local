@@ -59,3 +59,8 @@ class LLMBatchJob(OrmMetadataBase, validate_assignment=True):
         None, description="The most recent polling response received from the LLM provider."
     )
     last_polled_at: Optional[datetime] = Field(None, description="The timestamp of the last polling check for the batch status.")
+
+    # The principal that enqueued this batch ('admin', 'app:<id>', or NULL
+    # for legacy and system) — the scheduler resume reads it to stop when
+    # the app is revoked or detached after enqueueing.
+    principal_id: Optional[str] = Field(None, description="The principal that enqueued this batch.")

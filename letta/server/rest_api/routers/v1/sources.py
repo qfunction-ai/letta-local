@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, Query, UploadFile
+from fastapi import APIRouter, Depends, Query, UploadFile, Request
 from starlette.responses import Response
 
 import letta.constants as constants
@@ -27,6 +27,7 @@ from letta.schemas.source import Source, SourceCreate, SourceUpdate
 from letta.schemas.source_metadata import OrganizationSourcesStats
 from letta.schemas.user import User
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
+from letta.server.rest_api.principal import principal_storage_id
 from letta.server.server import SyncServer
 from letta.services.file_processor.embedder.openai_embedder import OpenAIEmbedder
 from letta.services.file_processor.embedder.pinecone_embedder import PineconeEmbedder
@@ -224,6 +225,7 @@ async def delete_source(
 async def upload_file_to_source(
     file: UploadFile,
     source_id: SourceId,
+    request: Request,
     duplicate_handling: DuplicateFileHandling = Query(DuplicateFileHandling.SUFFIX, description="How to handle duplicate filenames"),
     name: Optional[str] = Query(None, description="Optional custom name to override the uploaded file's name"),
     server: "SyncServer" = Depends(get_letta_server),
@@ -355,7 +357,7 @@ async def upload_file_to_source(
         logger=logger,
         label="file_processor.process",
     )
-    safe_create_task(sleeptime_document_ingest_async(server, source_id, actor), label="sleeptime_document_ingest_async")
+    safe_create_task(sleeptime_document_ingest_async(server, source_id, actor, principal_id=principal_storage_id(request)), label="sleeptime_document_ingest_async")
 
     return file_metadata
 
@@ -452,6 +454,7 @@ async def get_file_metadata(
 @router.delete("/{source_id}/{file_id}", status_code=204, operation_id="delete_file_from_source", deprecated=True)
 async def delete_file_from_source(
     source_id: SourceId,
+    request: Request,
     file_id: FileId,
     server: "SyncServer" = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
@@ -475,7 +478,7 @@ async def delete_file_from_source(
         logger.info(f"Deleting file {file_id} from pinecone index")
         await delete_file_records_from_pinecone_index(file_id=file_id, actor=actor)
 
-    safe_create_task(sleeptime_document_ingest_async(server, source_id, actor, clear_history=True), label="document_ingest_after_delete")
+    safe_create_task(sleeptime_document_ingest_async(server, source_id, actor, clear_history=True, principal_id=principal_storage_id(request)), label="document_ingest_after_delete")
 
 
 async def load_file_to_source_async(server: SyncServer, source_id: str, job_id: str, filename: str, bytes: bytes, actor: User):
@@ -494,12 +497,16 @@ async def load_file_to_source_async(server: SyncServer, source_id: str, job_id: 
         await server.load_file_to_source(source_id, file_path, job_id, actor)
 
 
-async def sleeptime_document_ingest_async(server: SyncServer, source_id: str, actor: User, clear_history: bool = False):
+async def sleeptime_document_ingest_async(
+    server: SyncServer, source_id: str, actor: User, clear_history: bool = False, principal_id: str | None = None
+):
+    # principal_id is the enqueueing request's principal in storage form;
+    # the resume checks in the next round read it as an explicit argument
     source = await server.source_manager.get_source_by_id(source_id=source_id, actor=actor)
     agents = await server.source_manager.list_attached_agents(source_id=source_id, actor=actor)
     for agent in agents:
         if agent.enable_sleeptime:
-            await server.sleeptime_document_ingest_async(agent, source, actor, clear_history)
+            await server.sleeptime_document_ingest_async(agent, source, actor, clear_history, principal_id=principal_id)
 
 
 @trace_method

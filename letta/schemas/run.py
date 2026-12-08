@@ -39,6 +39,11 @@ class Run(RunBase):
     request_config: Optional[LettaRequestConfig] = Field(None, description="The request configuration for the run.")
     stop_reason: Optional[StopReasonType] = Field(None, description="The reason why the run was stopped.")
 
+    # The principal that enqueued this run ('admin', 'app:<id>', or NULL for
+    # legacy and system) — background work reads it to stop when the app is
+    # revoked or detached after enqueueing.
+    principal_id: Optional[str] = Field(None, description="The principal that enqueued this run.")
+
     # Callback configuration
     callback_url: Optional[str] = Field(None, description="If set, POST to this URL when the run completes.")
     callback_sent_at: Optional[datetime] = Field(None, description="Timestamp when the callback was last attempted.")

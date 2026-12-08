@@ -326,7 +326,11 @@ async def persist_messages_background(
     model_name: str,
     proxy_name: str,
     billing_context=None,
+    principal_id: str | None = None,
 ):
+    # principal_id is the enqueueing request's principal in storage form
+    # ('admin', 'app:<id>', or None); the resume checks in the next round
+    # read it as an explicit argument, never through a contextvar
     """
     Background task to persist messages without blocking the response.
 

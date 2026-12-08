@@ -149,6 +149,7 @@ class LettaAgentBatch(BaseAgent):
         job_manager: JobManager,
         actor: User,
         max_steps: int = DEFAULT_MAX_STEPS,
+        principal_id: Optional[str] = None,
     ):
         self.message_manager = message_manager
         self.agent_manager = agent_manager
@@ -160,6 +161,9 @@ class LettaAgentBatch(BaseAgent):
         self.actor = actor
         self.max_steps = clamp_max_steps(max_steps)
         self.client_skills: list = []
+        # the principal that enqueued this batch; the scheduler resume reads
+        # it to stop the work when the app is revoked or detached
+        self.principal_id = principal_id
 
     @trace_method
     async def step_until_request(
@@ -245,6 +249,7 @@ class LettaAgentBatch(BaseAgent):
             actor=self.actor,
             status=JobStatus.running,
             letta_batch_job_id=letta_batch_job_id,
+            principal_id=self.principal_id,
         )
 
         log_event(name="prepare_batch_items")

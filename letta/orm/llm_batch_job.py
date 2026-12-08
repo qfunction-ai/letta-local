@@ -24,6 +24,7 @@ class LLMBatchJob(SqlalchemyBase, OrganizationMixin):
     __table_args__ = (
         Index("ix_llm_batch_job_created_at", "created_at"),
         Index("ix_llm_batch_job_status", "status"),
+        Index("ix_llm_batch_job_principal_id", "principal_id"),
     )
 
     __pydantic_model__ = PydanticLLMBatchJob
@@ -42,6 +43,11 @@ class LLMBatchJob(SqlalchemyBase, OrganizationMixin):
     latest_polling_response: Mapped[Union[BetaMessageBatch]] = mapped_column(
         PollBatchResponseColumn, nullable=True, doc="Last known polling result from LLM provider"
     )
+
+    # The principal that enqueued this batch ('admin', 'app:<id>', or NULL
+    # for legacy and system) — the scheduler resume reads it to stop when
+    # the app is revoked or detached after enqueueing.
+    principal_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, doc="The principal that enqueued this batch.")
 
     last_polled_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True, doc="Last time we polled the provider for status"

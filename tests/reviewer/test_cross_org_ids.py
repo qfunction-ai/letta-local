@@ -229,10 +229,12 @@ class _StubBatchBase(MagicMock):
         self.job_manager.update_job_by_id_async = jobs.update_job_by_id_async
 
         from letta.services.sandbox_config_manager import SandboxConfigManager
+        from letta.services.run_manager import RunManager
 
         sandbox = SandboxConfigManager()
         self.sandbox_config_manager = MagicMock()
         self.sandbox_config_manager.create_sandbox_env_var_async = sandbox.create_sandbox_env_var_async
+        self.run_manager = RunManager()
 
     async def create_agent_async(self, agent_create, actor):
         from letta.services.agent_manager import AgentManager
@@ -1498,3 +1500,225 @@ def test_the_mcp_test_route_refuses_a_token_env_in_a_stdio_config(registry):
     code, text = _run(_wrapped(app, body))
     assert code == 400, (code, text)
     assert TOKEN_MARKER not in text, text
+
+
+# ---- background work carries its principal (storage + recording) ----
+
+
+def _seed_app_for_org_b():
+    """Create an app principal with a live llapp_ credential attached to
+    org-b; returns (app_id, token)."""
+    import asyncio
+    import uuid as _uuid
+
+    from letta.orm.app_security_managers import AppCredentialManager, AppOrganizationManager, AppPrincipalManager
+    from letta.server.db import db_registry
+
+    async def seed():
+        principals = AppPrincipalManager()
+        # an organization belongs to at most one app: clear any previous
+        # mapping for org-b first
+        async with db_registry.async_session() as session:
+            from sqlalchemy import text as _t
+
+            await session.execute(_t("DELETE FROM app_organizations WHERE organization_id = 'org-b'"))
+            await session.flush()
+        app = await principals.create("background-principal app")
+        await AppOrganizationManager().attach(app.id, "org-b", acknowledged_shared_default=False)
+        token = "llapp_" + _uuid.uuid4().hex[:8] + "_" + _uuid.uuid4().hex
+        await AppCredentialManager().create(app.id, token)
+        return app.id, token
+
+    return asyncio.run(seed())
+
+
+def _app_headers(token, reg):
+    return {"Authorization": f"Bearer {token}", "user_id": reg["user_b"]}
+
+
+def _latest_run_principal(agent_id):
+    import asyncio
+
+    from sqlalchemy import text as _text
+
+    from letta.server.db import db_registry as _db
+
+    async def query():
+        async with _db.async_session() as session:
+            return (
+                await session.execute(
+                    _text("SELECT principal_id FROM runs WHERE agent_id = :a ORDER BY created_at DESC, id DESC LIMIT 1"), {"a": agent_id}
+                )
+            ).scalar_one()
+
+    return asyncio.run(query())
+
+
+def test_a_background_message_run_records_the_app_principal(registry):
+    app_id, token = _seed_app_for_org_b()
+    app = _make_app_e(_noop_monkeypatch())
+
+    async def body(http):
+        response = await http.post(
+            f"/v1/agents/{registry['ids']['agent_b']}/messages/async",
+            json={"messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}], "background": True},
+            headers=_app_headers(token, registry),
+        )
+        return response.status_code, response.text
+
+    code, text = _run(_wrapped(app, body))
+    assert code in (200, 201), (code, text)
+    # the route returns the run it created; the recorded principal is on it
+    assert json.loads(text)["principal_id"] == f"app:{app_id}", text[:300]
+
+
+def test_an_admin_message_run_records_admin(registry, monkeypatch):
+    from letta.settings import settings as app_settings
+
+    monkeypatch.setattr(app_settings, "admin_data_plane", "allow")
+    app = _make_app_e(_noop_monkeypatch())
+
+    async def body(http):
+        # the admin credential plus the user_id header resolves the actor
+        # to that user (org-b), so the org-b agent validates
+        response = await http.post(
+            f"/v1/agents/{registry['ids']['agent_b']}/messages/async",
+            json={"messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}], "background": True},
+            headers={"Authorization": f"Bearer {PASSWORD}", "user_id": registry["user_b"]},
+        )
+        return response.status_code, response.text
+
+    code, text = _run(_wrapped(app, body))
+    assert code in (200, 201), (code, text)
+    assert json.loads(text)["principal_id"] == "admin", text[:300]
+
+
+def test_a_run_created_without_a_principal_stays_null(registry):
+    import asyncio
+
+    from letta.schemas.run import Run as PydanticRun
+    from letta.schemas.user import User as PydanticUser
+    from letta.services.run_manager import RunManager
+    from letta.server.db import db_registry as _db
+    from sqlalchemy import text as _text
+
+    actor = PydanticUser.model_construct(id=registry["user_b"], organization_id="org-b")
+    created = asyncio.run(RunManager().create_run(PydanticRun(agent_id=registry["ids"]["agent_b"]), actor))
+
+    async def query():
+        async with _db.async_session() as session:
+            return (await session.execute(_text("SELECT principal_id FROM runs WHERE id = :i"), {"i": created.id})).scalar_one()
+
+    assert asyncio.run(query()) is None
+
+
+def test_the_batch_create_row_records_the_principal(registry, monkeypatch):
+    app_id, token = _seed_app_for_org_b()
+    app = _make_app_e(monkeypatch)
+
+    async def body(http):
+        response = await http.post(
+            "/v1/messages/batches",
+            json={
+                "requests": [
+                    {"agent_id": registry["ids"]["agent_b"], "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]}
+                ]
+            },
+            headers=_app_headers(token, registry),
+        )
+        return response.status_code, response.text[:300]
+
+    code, text = _run(_wrapped(app, body))
+    assert code in (200, 201), (code, text)
+
+    import asyncio
+
+    from sqlalchemy import text as _text
+
+    from letta.server.db import db_registry as _db
+
+    async def query():
+        async with _db.async_session() as session:
+            return (
+                await session.execute(
+                    _text("SELECT principal_id FROM jobs WHERE user_id = :u ORDER BY created_at DESC, id DESC LIMIT 1"), {"u": registry["user_b"]}
+                )
+            ).scalar_one()
+
+    assert asyncio.run(query()) == f"app:{app_id}"
+
+
+def test_the_llm_batch_job_row_records_the_principal(registry):
+    import asyncio
+
+    from anthropic.types.beta.messages import BetaMessageBatch
+
+    from letta.schemas.enums import JobStatus, ProviderType
+    from letta.schemas.user import User as PydanticUser
+    from letta.services.llm_batch_manager import LLMBatchManager
+    from letta.server.db import db_registry as _db
+    from sqlalchemy import text as _text
+
+    actor = PydanticUser.model_construct(id=registry["user_b"], organization_id="org-b")
+    batch_response = BetaMessageBatch.model_construct(id="msgbatch_probe_1")
+    created = asyncio.run(
+        LLMBatchManager().create_llm_batch_job_async(
+            llm_provider=ProviderType.anthropic,
+            create_batch_response=batch_response,
+            actor=actor,
+            letta_batch_job_id="batch-probe-1",
+            status=JobStatus.running,
+            principal_id="app:probe-app",
+        )
+    )
+
+    async def query():
+        async with _db.async_session() as session:
+            return (await session.execute(_text("SELECT principal_id FROM llm_batch_job WHERE id = :i"), {"i": created.id})).scalar_one()
+
+    assert asyncio.run(query()) == "app:probe-app"
+
+
+def test_the_sleeptime_run_records_the_parent_principal(registry):
+    import asyncio
+
+    from letta.schemas.group import ManagerType
+    from letta.groups.sleeptime_multi_agent_v3 import SleeptimeMultiAgentV3
+    from letta.schemas.agent import AgentState as PydanticAgentState
+    from letta.schemas.group import Group as PydanticGroup
+    from letta.schemas.run import Run as PydanticRun
+    from letta.schemas.user import User as PydanticUser
+
+    captured = {}
+
+    class _CapturingRunManager:
+        async def create_run(self, pydantic_run, actor):
+            captured["run"] = pydantic_run
+            return pydantic_run
+
+    from letta.schemas.llm_config import LLMConfig
+
+    group = SleeptimeMultiAgentV3(
+        agent_state=PydanticAgentState.model_construct(
+            id=registry["ids"]["agent_b"],
+            agent_type="sleeptime_agent",
+            llm_config=LLMConfig(
+                model="letta-auto", model_endpoint_type="openai", model_endpoint="", context_window=8192, handle="letta/auto"
+            ),
+        ),
+        actor=PydanticUser.model_construct(id=registry["user_b"], organization_id="org-b"),
+        group=PydanticGroup.model_construct(manager_type=ManagerType.sleeptime),
+        principal_id="app:probe-app",
+    )
+    group.run_manager = _CapturingRunManager()
+
+    async def _noop_step(*args, **kwargs):
+        return None
+
+    group._participant_agent_step = _noop_step
+
+    asyncio.run(group._issue_background_task(registry["ids"]["agent_b"], [], "msg-probe-1", None))
+
+    run = captured.get("run")
+    assert isinstance(run, PydanticRun), run
+    assert run.principal_id == "app:probe-app", run

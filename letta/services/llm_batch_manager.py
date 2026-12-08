@@ -33,6 +33,7 @@ class LLMBatchManager:
         actor: PydanticUser,
         letta_batch_job_id: str,
         status: JobStatus = JobStatus.created,
+        principal_id: Optional[str] = None,
     ) -> PydanticLLMBatchJob:
         """Create a new LLM batch job."""
         async with db_registry.async_session() as session:
@@ -42,6 +43,9 @@ class LLMBatchManager:
                 create_batch_response=create_batch_response,
                 organization_id=actor.organization_id,
                 letta_batch_job_id=letta_batch_job_id,
+                # the scheduler resume reads this to stop the batch when the
+                # app is revoked or detached after enqueueing
+                principal_id=principal_id,
             )
             await batch.create_async(session, actor=actor, no_commit=True, no_refresh=True)
             pydantic_batch = batch.to_pydantic()

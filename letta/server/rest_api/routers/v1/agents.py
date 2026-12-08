@@ -58,6 +58,7 @@ from letta.schemas.usage import LettaUsageStatistics
 from letta.schemas.user import User
 from letta.serialize_schemas.pydantic_agent_schema import AgentSchema
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
+from letta.server.rest_api.principal import principal_storage_id
 from letta.server.server import SyncServer
 from letta.services.lettuce import LettuceClient
 from letta.services.run_manager import RunManager
@@ -1808,6 +1809,10 @@ async def send_message(
                     "run_type": "send_message",
                 },
                 request_config=LettaRequestConfig.from_letta_request(request),
+                # the background task continues this run outside the request;
+                # it carries the principal explicitly so a revoked or
+                # detached app stops the work at resume time
+                principal_id=principal_storage_id(request_obj),
             ),
             actor=actor,
         )
@@ -1836,7 +1841,9 @@ async def send_message(
                 }
             )
 
-        agent_loop = AgentLoop.load(agent_state=agent, actor=actor)
+        # the sleeptime runs issue from this loop; they carry the parent
+        # request's principal explicitly
+        agent_loop = AgentLoop.load(agent_state=agent, actor=actor, principal_id=principal_storage_id(request_obj))
         result = await agent_loop.step(
             request.messages,
             max_steps=request.max_steps,
@@ -2135,6 +2142,7 @@ async def _process_message_background(
     override_system: str | None = None,
     include_compaction_messages: bool = False,
     billing_context: "BillingContext | None" = None,
+    principal_id: str | None = None,
 ) -> None:
     """Background task to process the message and update run status."""
     request_start_timestamp_ns = get_utc_timestamp_ns()
@@ -2157,7 +2165,9 @@ async def _process_message_background(
             # Create a copy of agent state with the overridden llm_config
             agent = agent.model_copy(update={"llm_config": override_llm_config})
 
-        agent_loop = AgentLoop.load(agent_state=agent, actor=actor)
+        # the sleeptime runs issue from this loop; they carry the parent
+        # request's principal explicitly
+        agent_loop = AgentLoop.load(agent_state=agent, actor=actor, principal_id=principal_id)
         result = await agent_loop.step(
             messages,
             max_steps=max_steps,
@@ -2269,6 +2279,7 @@ async def _cleanup_background_task_resources(agent_loop: BaseAgentV2 | LettaAgen
 )
 async def send_message_async(
     agent_id: AgentId,
+    request_obj: Request,
     server: SyncServer = Depends(get_letta_server),
     request: LettaAsyncRequest = Body(...),
     headers: HeaderParams = Depends(get_headers),
@@ -2302,6 +2313,10 @@ async def send_message_async(
             "lettuce": use_lettuce,
         },
         request_config=LettaRequestConfig.from_letta_request(request),
+        # the background task continues this run outside the request; it
+        # carries the principal explicitly so a revoked or detached app
+        # stops the work at resume time
+        principal_id=principal_storage_id(request_obj),
     )
     run = await server.run_manager.create_run(
         pydantic_run=run,
@@ -2338,6 +2353,9 @@ async def send_message_async(
             run_id=run.id,
             server=server,
             actor=actor,
+            # the background task carries the principal explicitly, never
+            # through a contextvar
+            principal_id=principal_storage_id(request_obj),
             agent_id=agent_id,
             messages=request.messages,
             use_assistant_message=request.use_assistant_message,

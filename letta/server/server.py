@@ -1203,8 +1203,10 @@ class SyncServer(object):
         pass
 
     async def sleeptime_document_ingest_async(
-        self, main_agent: AgentState, source: Source, actor: User, clear_history: bool = False
+        self, main_agent: AgentState, source: Source, actor: User, clear_history: bool = False, principal_id: str | None = None
     ) -> None:
+        # principal_id is the enqueueing request's principal in storage
+        # form; subclasses perform the actual ingest
         pass
 
     async def _remove_file_from_agent(self, agent_id: str, file_id: str, actor: User) -> None:

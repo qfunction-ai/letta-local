@@ -31,6 +31,7 @@ class Run(SqlalchemyBase, OrganizationMixin, ProjectMixin, TemplateMixin):
         Index("ix_runs_agent_id", "agent_id"),
         Index("ix_runs_organization_id", "organization_id"),
         Index("ix_runs_conversation_id", "conversation_id"),
+        Index("ix_runs_principal_id", "principal_id"),
     )
 
     # Generate run ID with run- prefix
@@ -47,6 +48,11 @@ class Run(SqlalchemyBase, OrganizationMixin, ProjectMixin, TemplateMixin):
     request_config: Mapped[Optional[LettaRequestConfig]] = mapped_column(
         JSON, nullable=True, doc="The request configuration for the run, stored as JSON."
     )
+
+    # The principal that enqueued this run ('admin', 'app:<id>', or NULL for
+    # legacy and system). Background work reads it to stop when the app is
+    # revoked or detached after enqueueing.
+    principal_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, doc="The principal that enqueued this run.")
 
     # Agent relationship - A run belongs to one agent
     agent_id: Mapped[str] = mapped_column(String, ForeignKey("agents.id"), nullable=False, doc="The agent that owns this run.")
