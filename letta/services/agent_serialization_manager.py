@@ -1190,9 +1190,11 @@ class AgentSerializationManager:
         for agent in schema.agents:
             for file_agent in agent.files_agents:
                 if file_agent.file_id not in file_ids:
-                    errors.append(f"File-agent relationship references non-existent file {file_agent.file_id}")
+                    # count only: the id may belong to another organization
+                    # and must never be echoed back
+                    errors.append("File-agent relationship references a file id not present in this archive")
                 if file_agent.source_id not in source_ids:
-                    errors.append(f"File-agent relationship references non-existent source {file_agent.source_id}")
+                    errors.append("File-agent relationship references a source id not present in this archive")
                 if file_agent.agent_id != agent.id:
                     errors.append(f"File-agent relationship has mismatched agent_id {file_agent.agent_id} vs {agent.id}")
 
