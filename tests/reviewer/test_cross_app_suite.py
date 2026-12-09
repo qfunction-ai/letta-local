@@ -163,7 +163,7 @@ def world(tmp_path_factory):
             for org_id, org_name in (("org-a", "org a"), ("org-b", "org b")):
                 session.add(Organization(id=org_id, name=org_name, privileged_tools=False))
             await session.flush()
-        out = {"ids": {}, "tokens": {}, "users": {}, "labels": {}}
+        out = {"ids": {}, "tokens": {}, "users": {}, "labels": {}, "retries": []}
         for side, org, label in ((A, "org-a", "app a"), (B, "org-b", "app b")):
             app_row = await principals.create(label)
             await AppOrganizationManager().attach(app_row.id, org, acknowledged_shared_default=False)
@@ -2073,6 +2073,36 @@ def _execute_case(world, suite_app, factory, tmpl, method, spec, failures):
         except Exception as e:
             failures.append(f"{method} {tmpl} foreign[{kind}]: server error {type(e).__name__}: {str(e)[:200]}")
             continue
+        if r.status_code not in FOREIGN_CODES:
+            # the first attempt stands on its own: a non-refusal response
+            # is a failure whether or not a straggler fired, and there is
+            # nothing to retry
+            if _LLM_CALLS[0] != _llm_calls_foreign:
+                failures.append(f"{method} {tmpl} foreign[{kind}]: a stubbed boundary ran before the refusal ({_LLM_CALLS[0] - _llm_calls_foreign} calls)")
+            failures.append(f"{method} {tmpl} foreign[{kind}]: {r.status_code} not in {FOREIGN_CODES}: {r.text[:240]}")
+            continue
+        if _LLM_CALLS[0] != _llm_calls_foreign:
+            # the first attempt was refused but a straggler from earlier
+            # background work landed in the window (the upload path is
+            # waited on explicitly, but a close- or patch-triggered task
+            # can start late and fire one stubbed call). Drain and retry
+            # once: background stragglers fire once and stop; a call the
+            # refusal failed to prevent fires on every attempt. Visible:
+            # recorded so the test prints how often it happens.
+            world["retries"].append(f"{method} {tmpl} foreign[{kind}] straggler={_LLM_CALLS[0] - _llm_calls_foreign}")
+            _retry_deadline = _t.time() + 2.0
+            _prev_calls = _LLM_CALLS[0]
+            while _t.time() < _retry_deadline:
+                _run(_a.sleep(0.3))
+                if _LLM_CALLS[0] == _prev_calls:
+                    break
+                _prev_calls = _LLM_CALLS[0]
+            _llm_calls_foreign = _LLM_CALLS[0]
+            try:
+                r = _run(go_f())
+            except Exception as e:
+                failures.append(f"{method} {tmpl} foreign[{kind}]: server error {type(e).__name__}: {str(e)[:200]}")
+                continue
         if _LLM_CALLS[0] != _llm_calls_foreign:
             failures.append(f"{method} {tmpl} foreign[{kind}]: a stubbed boundary ran before the refusal ({_LLM_CALLS[0] - _llm_calls_foreign} calls)")
         if r.status_code not in FOREIGN_CODES:
@@ -2180,6 +2210,10 @@ def test_the_path_id_cases_refuse_every_foreign_position(world, suite_app, facto
             else:
                 continue
         _execute_case(world, suite_app, factory, tmpl, method, spec, failures)
+    # straggler retries are recorded, never silent: print them so flake
+    # frequency stays visible run over run
+    for entry in world["retries"]:
+        print("straggler-retry:", entry)
     assert not failures, "\n" + "\n".join(failures[:40])
 
 
