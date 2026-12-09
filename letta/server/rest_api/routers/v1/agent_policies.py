@@ -259,19 +259,18 @@ def _refuse_app_loop_detection_opt_out(http_request: Request, loop_detection: Op
 
 async def _record_loop_detection_opt_out(agent_id: str, actor, policy: ToolCallPolicy) -> None:
     """Keep the provenance row in step with the stored policy: an admin
-    disable writes the 'loop_detection_off' override (audited); a
-    re-enable removes it, so a later app-written disable cannot inherit
-    the admin's authorisation."""
+    disable UPSERTS the 'loop_detection_off' override (audited — a
+    repeated disable updates the row, never a 500); any enable revokes
+    it, so a later app-written disable cannot inherit the admin's
+    authorisation. Called only when the request itself sets
+    loop_detection; other PATCH fields leave the row untouched."""
     from letta.orm.app_security_managers import AgentSecurityOverrideManager
     from letta.security.audit import AuditLogger
-    from letta.server.db import db_registry
-    from letta.orm.agent_security_overrides import AgentSecurityOverride
-    from sqlalchemy import delete
 
     manager = AgentSecurityOverrideManager()
     disabling = policy.loop_detection is not None and not policy.loop_detection.enabled
     if disabling:
-        await manager.create(agent_id=agent_id, kind="loop_detection_off", value={"enabled": False}, set_by="admin")
+        await manager.upsert(agent_id=agent_id, kind="loop_detection_off", value={"enabled": False}, set_by="admin")
         await AuditLogger().log(
             agent_id=agent_id,
             organization_id=getattr(actor, "organization_id", None),
@@ -280,11 +279,7 @@ async def _record_loop_detection_opt_out(agent_id: str, actor, policy: ToolCallP
             actor_id=getattr(actor, "id", None),
         )
     else:
-        async with db_registry.async_session() as session:
-            await session.execute(
-                delete(AgentSecurityOverride).where(AgentSecurityOverride.agent_id == agent_id, AgentSecurityOverride.kind == "loop_detection_off")
-            )
-            await session.commit()
+        await manager.revoke(agent_id=agent_id, kind="loop_detection_off")
 
 
 def _to_policy(request: ToolCallPolicyRequest) -> ToolCallPolicy:
@@ -481,6 +476,7 @@ async def update_tool_call_policy(
     await _verify_agent_access(agent_id, server, actor)
     policy = _to_policy(request)
     await _save_policy(agent_id, actor, policy, method="put")
+    # a PUT always defines loop_detection: keep the provenance row in step
     await _record_loop_detection_opt_out(agent_id, actor, policy)
     return _to_response(agent_id, policy)
 
@@ -525,7 +521,12 @@ async def patch_tool_call_policy(
         existing.loop_detection = _to_loop_detection(request.loop_detection)
 
     await _save_policy(agent_id, actor, existing, method="patch")
-    await _record_loop_detection_opt_out(agent_id, actor, existing)
+    # touch the provenance row only when THIS request set loop_detection:
+    # a PATCH of other fields must never re-run the admin-disable write
+    # (an insert there would 500 or forge an admin audit event on an app
+    # request)
+    if request.loop_detection is not None:
+        await _record_loop_detection_opt_out(agent_id, actor, existing)
     return _to_response(agent_id, existing)
 
 
@@ -661,7 +662,7 @@ async def set_run_budget_increase(
     from letta.orm.app_security_managers import AgentSecurityOverrideManager
     from letta.security.audit import AuditLogger
 
-    row = await AgentSecurityOverrideManager().create(
+    row = await AgentSecurityOverrideManager().upsert(
         agent_id=agent_id,
         kind="budget_increase",
         value={"token_budget_run": request.token_budget_run},
@@ -675,3 +676,37 @@ async def set_run_budget_increase(
         actor_id=getattr(actor, "id", None),
     )
     return {"agent_id": agent_id, "token_budget_run": row.value.get("token_budget_run"), "set_by": row.set_by}
+
+
+@router.delete(
+    "/{agent_id}/run_budget_increase",
+    operation_id="revoke_run_budget_increase",
+)
+async def revoke_run_budget_increase(
+    agent_id: str,
+    http_request: Request,
+    server: SyncServer = Depends(get_letta_server),
+    headers: HeaderParams = Depends(get_headers),
+):
+    """Revoke a previously granted budget increase (admin only). The
+    agent's run budget falls back to the deployment default and
+    metadata rules on the next run."""
+    principal = getattr(http_request.state, "principal", None)
+    if principal is None or getattr(principal, "kind", None) != "admin":
+        raise HTTPException(status_code=403, detail="budget increases need the admin credential")
+
+    actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    await _verify_agent_access(agent_id, server, actor)
+
+    from letta.orm.app_security_managers import AgentSecurityOverrideManager
+    from letta.security.audit import AuditLogger
+
+    await AgentSecurityOverrideManager().revoke(agent_id=agent_id, kind="budget_increase")
+    await AuditLogger().log(
+        agent_id=agent_id,
+        organization_id=getattr(actor, "organization_id", None),
+        event_type="budget_increase_override_revoked",
+        event_data={},
+        actor_id=getattr(actor, "id", None),
+    )
+    return {"agent_id": agent_id, "revoked": True}

@@ -626,7 +626,12 @@ def create_token_budget(
         ratio = float(raw_ratio)
     except (TypeError, ValueError):
         ratio = 0.7
-    ratio = min(ratio, 0.7)
+    import math
+
+    if not math.isfinite(ratio) or ratio <= 0:
+        ratio = 0.7  # NaN survives min(); a non-finite or non-positive ratio fails open
+    else:
+        ratio = min(ratio, 0.7)
 
     return TokenBudget(
         max_run_tokens=max_run,

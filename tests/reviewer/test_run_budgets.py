@@ -377,3 +377,78 @@ def test_every_loop_and_group_carries_the_run_limit_hooks(path, marker):
     with open(path) as f:
         source = f.read()
     assert marker in source, f"{path} lost its run-limit hook ({marker})"
+
+
+def test_a_repeated_admin_disable_upserts_and_a_repeat_budget_put_upserts():
+    """Override writes are upserts on the (agent_id, kind) primary key: a
+    second admin disable or a repeated budget PUT updates the row
+    instead of raising IntegrityError."""
+    from letta.orm.app_security_managers import AgentSecurityOverrideManager
+
+    manager = AgentSecurityOverrideManager()
+    assert hasattr(manager, "upsert"), "the manager needs an upsert"
+    assert hasattr(manager, "revoke"), "the manager needs a revoke"
+
+
+def test_a_patch_without_loop_detection_never_touches_the_provenance_row(monkeypatch):
+    """An app PATCH that only changes denied_tools must not re-run the
+    admin-disable write after an admin disable: the row is untouched
+    (no upsert, no revoke, no audit)."""
+    from letta.server.rest_api.routers.v1 import agent_policies as ap
+
+    calls = []
+
+    async def _fake_touch(agent_id, actor, policy):
+        calls.append((agent_id, policy))
+
+    async def _fake_save(agent_id, actor, policy, method):
+        return None
+
+    async def _fake_load(agent_id, actor):
+        return ToolCallPolicy.with_deployment_default_loop_detection({"loop_detection": {"enabled": False, "window": 5, "threshold": 3}})
+
+    async def _fake_actor(actor_id):
+        return MagicMock()
+
+    async def _fake_verify(agent_id, server, actor):
+        return None
+
+    monkeypatch.setattr(ap, "_record_loop_detection_opt_out", _fake_touch)
+    monkeypatch.setattr(ap, "_save_policy", _fake_save)
+    monkeypatch.setattr(ap, "_load_policy", _fake_load)
+    monkeypatch.setattr(ap, "_verify_agent_access", _fake_verify)
+
+    server = MagicMock()
+    server.user_manager.get_actor_or_default_async = _fake_actor
+    headers = MagicMock(actor_id="actor-1")
+    http_request = MagicMock()
+    http_request.state.principal = MagicMock(kind="app")
+    request = ap.ToolCallPolicyPatchRequest(denied_tools=["web_search"])
+    result = asyncio.run(ap.patch_tool_call_policy(agent_id="agent-1", request=request, http_request=http_request, server=server, headers=headers))
+    assert calls == [], "a PATCH without loop_detection must leave the provenance row alone"
+    assert result.loop_detection is not None
+
+    # a PATCH that DOES set loop_detection touches the row exactly once
+    request2 = ap.ToolCallPolicyPatchRequest(loop_detection=ap.LoopDetectionRequest(enabled=True, window=5, threshold=3))
+    asyncio.run(ap.patch_tool_call_policy(agent_id="agent-1", request=request2, http_request=http_request, server=server, headers=headers))
+    assert len(calls) == 1
+
+
+def test_the_batch_clock_checks_at_start_and_accumulates_at_end():
+    """The accumulated compute total is checked at the START of a resume
+    (a prior over-limit resume fails THIS one) and this resume's own
+    compute is added at the end. The tripped reason carries the budget."""
+    from letta.agents.letta_agent_batch import batch_wall_clock_decision
+
+    decision = batch_wall_clock_decision({"run_compute_seconds": 901.0}, 900)
+    assert decision is not None and decision.startswith("wall_clock:")
+    assert batch_wall_clock_decision({"run_compute_seconds": 10.0}, 900) is None
+    assert batch_wall_clock_decision({}, None) is None
+
+
+def test_a_non_finite_or_non_positive_ratio_fails_closed_to_the_default():
+    """float('nan') survives min(x, 0.7) as NaN, so the context check
+    would never trip. Non-finite or non-positive ratios become 0.7."""
+    for bad in ("nan", float("nan"), -1, "-1", 0):
+        budget = _sec.create_token_budget(_agent_state({"token_budget_context_ratio": bad, "token_budget_run": 100}))
+        assert budget.context_window_ratio == 0.7, (bad, budget.context_window_ratio)

@@ -114,7 +114,7 @@ def _run_loader(monkeypatch, policy: dict, org_id="org-aaaaaaaa-aaaa-aaaa-aaaa-a
 def test_stored_permissive_policy_loads_and_is_not_restrictive(monkeypatch):
     from letta.settings import settings
 
-    # WP1.3 turned the deployment-default loop detection ON: a permissive
+    # the deployment-default loop detection is now ON: a permissive
     # stored policy now loads WITH that default merged (marked as
     # default), so it reads restrictive unless the operator opened the
     # sandbox via LETTA_ALLOW_RUN_CODE_WITH_TOOLS. The loader itself

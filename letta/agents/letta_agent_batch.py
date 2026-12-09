@@ -135,6 +135,21 @@ async def execute_tool_wrapper(params: ToolExecutionParams) -> tuple[str, ToolEx
         return params.agent_id, ToolExecutionResult(func_return=f"Tool '{params.tool_call_name}' failed to execute.", status="error")
 
 
+def batch_wall_clock_decision(job_metadata: Optional[dict], limit: Optional[int]) -> Optional[str]:
+    """The wall-clock decision for one batch resume, made at its START
+    from the accumulated compute seconds on the job's metadata (this
+    resume's own time is added at its end). Returns the tripped reason
+    string, or None when the run may continue. Provider queue time never
+    enters the total, so it cannot trip the limit."""
+    if limit is None or limit <= 0:
+        return None
+    metadata = job_metadata or {}
+    spent = float(metadata.get("run_compute_seconds", 0.0))
+    if spent > limit:
+        return f"wall_clock:run_wall_clock_seconds={limit} compute_seconds={spent:.1f}s"
+    return None
+
+
 # TODO: Limitations ->
 # TODO: Only works with anthropic for now
 class LettaAgentBatch(BaseAgent):
@@ -289,18 +304,56 @@ class LettaAgentBatch(BaseAgent):
         llm_batch_job = await self.batch_manager.get_llm_batch_job_by_id_async(llm_batch_id=llm_batch_id, actor=self.actor)
 
         # The batch run is wall-clock bounded on OUR compute only: the
-        # clock starts when this resume begins and the accumulated total
-        # lives on the letta job's metadata. Provider queue time (which
-        # can legitimately take hours) never counts. A tripped limit
-        # fails the job with the budget reason instead of marking it
-        # completed.
+        # accumulated total lives on the letta job's metadata and is
+        # checked at the START of each resume; this resume's own compute
+        # is added at the END (in a finally, so a failed resume still
+        # pays for its time). Provider queue time (which can legitimately
+        # take hours) never counts. A tripped limit fails the job with
+        # the budget reason instead of marking it completed.
         import time as _time
 
         from letta.security import agent_security as _sec
         from letta.settings import settings
 
         _resume_started = _time.monotonic()
+        _letta_job = await self.job_manager.get_job_by_id_async(job_id=letta_batch_id, actor=self.actor)
+        _job_metadata = dict(getattr(_letta_job, "metadata", None) or {})
+        _spent_before = float(_job_metadata.get("run_compute_seconds", 0.0))
+        _limit = settings.run_wall_clock_seconds if settings.run_wall_clock_seconds and settings.run_wall_clock_seconds > 0 else None
 
+        _tripped = batch_wall_clock_decision(_job_metadata, _limit)
+        if _tripped is not None:
+            reason = _tripped
+            self.logger.warning(f"Run wall clock budget exceeded for batch {letta_batch_id}: {reason}")
+            await _sec.audit_run_limit_trip(self, f"batch={letta_batch_id} {reason}")
+            _job_metadata["run_limit_tripped"] = reason
+            await self.job_manager.update_job_by_id_async(
+                job_id=letta_batch_id, job_update=JobUpdate(status=JobStatus.failed, metadata=_job_metadata), actor=self.actor
+            )
+            return LettaBatchResponse(
+                letta_batch_id=llm_batch_job.letta_batch_job_id,
+                last_llm_batch_id=llm_batch_job.id,
+                status=llm_batch_job.status,
+                agent_count=0,
+                last_polled_at=get_utc_time(),
+                created_at=llm_batch_job.created_at,
+            )
+
+        try:
+            return await self._resume_step_after_request_checked(
+                letta_batch_id, llm_batch_id, llm_batch_job, _resume_started, _job_metadata, _limit
+            )
+        finally:
+            if _limit is not None:
+                _job_metadata["run_compute_seconds"] = _spent_before + (_time.monotonic() - _resume_started)
+                try:
+                    await self.job_manager.update_job_by_id_async(job_id=letta_batch_id, job_update=JobUpdate(metadata=_job_metadata), actor=self.actor)
+                except Exception:
+                    self.logger.warning("failed to persist the batch compute clock")
+
+    async def _resume_step_after_request_checked(
+        self, letta_batch_id: str, llm_batch_id: str, llm_batch_job, _resume_started, _job_metadata, _limit
+    ) -> LettaBatchResponse:
         ctx = await self._collect_resume_context(llm_batch_id)
 
         log_event(name="update_statuses")
@@ -314,29 +367,6 @@ class LettaAgentBatch(BaseAgent):
 
         log_event(name="mark_steps_done")
         await self._mark_steps_complete_async(llm_batch_id, ctx.agent_ids)
-
-        if settings.run_wall_clock_seconds and settings.run_wall_clock_seconds > 0:
-            letta_job = await self.job_manager.get_job_by_id_async(job_id=letta_batch_id, actor=self.actor)
-            job_metadata = dict(getattr(letta_job, "metadata", None) or {})
-            spent = float(job_metadata.get("run_compute_seconds", 0.0)) + (_time.monotonic() - _resume_started)
-            job_metadata["run_compute_seconds"] = spent
-            if spent > settings.run_wall_clock_seconds:
-                reason = f"wall_clock:run_wall_clock_seconds={settings.run_wall_clock_seconds} compute_seconds={spent:.1f}s"
-                self.logger.warning(f"Run wall clock budget exceeded for batch {letta_batch_id}: {reason}")
-                await _sec.audit_run_limit_trip(self, f"batch={letta_batch_id} {reason}")
-                job_metadata["run_limit_tripped"] = reason
-                await self.job_manager.update_job_by_id_async(
-                    job_id=letta_batch_id, job_update=JobUpdate(status=JobStatus.failed, metadata=job_metadata), actor=self.actor
-                )
-                return LettaBatchResponse(
-                    letta_batch_id=llm_batch_job.letta_batch_job_id,
-                    last_llm_batch_id=llm_batch_job.id,
-                    status=llm_batch_job.status,
-                    agent_count=0,
-                    last_polled_at=get_utc_time(),
-                    created_at=llm_batch_job.created_at,
-                )
-            await self.job_manager.update_job_by_id_async(job_id=letta_batch_id, job_update=JobUpdate(metadata=job_metadata), actor=self.actor)
 
         log_event(name="prepare_next")
         next_reqs, next_step_state = await self._prepare_next_iteration_async(exec_results, ctx, msg_map)

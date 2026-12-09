@@ -196,20 +196,36 @@ class AppCredentialManager:
 class AgentSecurityOverrideManager:
     """Records explicit per-agent security opt-outs, with who set them."""
 
-    async def create(self, agent_id: str, kind: str, value: Optional[dict], set_by: str) -> AgentSecurityOverride:
+    async def upsert(self, agent_id: str, kind: str, value: Optional[dict], set_by: str) -> AgentSecurityOverride:
+        """Insert or replace the (agent_id, kind) row. A repeated write
+        is a normal update, never an IntegrityError."""
         from letta.server.db import db_registry
 
         async with db_registry.async_session() as session:
             row = AgentSecurityOverride(agent_id=agent_id, kind=kind, value=value, set_by=set_by)
-            session.add(row)
+            await session.merge(row)
             await session.flush()
             return row
+
+    # older name kept: callers that mean "write the row, whatever is
+    # there already" should use upsert
+    async def create(self, agent_id: str, kind: str, value: Optional[dict], set_by: str) -> AgentSecurityOverride:
+        return await self.upsert(agent_id, kind, value, set_by)
 
     async def get(self, agent_id: str, kind: str) -> Optional[AgentSecurityOverride]:
         from letta.server.db import db_registry
 
         async with db_registry.async_session() as session:
             return await session.get(AgentSecurityOverride, (agent_id, kind))
+
+    async def revoke(self, agent_id: str, kind: str) -> None:
+        """Remove the (agent_id, kind) row if it exists."""
+        from letta.server.db import db_registry
+        from sqlalchemy import delete
+
+        async with db_registry.async_session() as session:
+            await session.execute(delete(AgentSecurityOverride).where(AgentSecurityOverride.agent_id == agent_id, AgentSecurityOverride.kind == kind))
+            await session.commit()
 
     async def list_for_agent(self, agent_id: str) -> List[AgentSecurityOverride]:
         from letta.server.db import db_registry
