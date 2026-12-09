@@ -146,7 +146,10 @@ directory initialised by postgres 15 will not start: the image's
 entrypoint detects the foreign major before anything touches the
 directory, prints the dump-and-restore path, and exits. The data
 directory is never initialised over and never deleted — move the data
-with pg_dumpall from the old image and restore into the new one.
+with pg_dumpall from the old image, strip the old client's restriction
+markers (`sed -i.bak -E '/^\\\\(un)?restrict /d' letta-dump.sql`: the new
+client refuses a marker it did not mint and would otherwise restore the
+later sections into the wrong database), and restore into the new one.
 
 Postgres 16 data directories start normally: postgres 17 cannot read a
 16 directory either, so those volumes follow the same dump/restore

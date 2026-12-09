@@ -66,7 +66,10 @@ While a provider type is off, its environment configuration is ignored, a bring-
 > the .44 image base is postgres 17 and refuses to start on a data
 > directory initialised by an older major — it prints the
 > dump-and-restore instructions and leaves the directory untouched.
-> Dump with `pg_dumpall` from the old image, start the new image against
+> Dump with `pg_dumpall` from the old image, strip the old client's
+> restriction markers (`sed -i.bak -E '/^\\\\(un)?restrict /d' letta-dump.sql`:
+> the new client refuses a marker it did not mint and would restore the
+> later sections into the wrong database), start the new image against
 > an empty data directory, and restore. Fresh installs are unaffected:
 > new volumes initialise directly on 17. Compose and external databases
 > are unaffected.
