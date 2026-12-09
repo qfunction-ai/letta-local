@@ -6,8 +6,9 @@ is the fixed 1.x release. Our own guard (R2S-6, letta/services/mcp/http_guard.py
 checks every request URL; this moves the dependency out of the range too. The pins were open-ended
 (`mcp[cli]>=1.9.4`, `fastmcp>=2.12.5`), and mcp 2.x and fastmcp 3.x/4.x now exist with breaking changes, so
 any fresh lock could have jumped a major version. Both are now bounded to the line the code is written for.
-mcp 1.30.0 requires uvicorn>=0.31.1, and the server and desktop extras pinned uvicorn==0.29.0 exactly; the maintainer chose
-the smallest step, uvicorn==0.31.1 (2026-12-01). These tests read pyproject.toml and uv.lock; they import nothing.
+mcp 1.30.0 required uvicorn>=0.31.1 (the server and desktop extras sat on uvicorn==0.31.1 since 2026-12-01). fastmcp
+2.14 — the release fixing the 2026 MCP advisories — needs uvicorn>=0.35, so the extras now carry uvicorn>=0.35 and the
+lock resolves 0.56.0 (2026-12-08). These tests read pyproject.toml and uv.lock; they import nothing.
 """
 
 import pathlib
@@ -56,14 +57,15 @@ def _extra(name):
     return re.findall(r'^\s*"([^"]+)"', block, re.M)
 
 
-def test_server_and_desktop_pin_uvicorn_0_31_1():
+def test_server_and_desktop_floor_uvicorn_at_0_35():
     for extra in ("server", "desktop"):
         pins = [d for d in _extra(extra) if d.startswith("uvicorn")]
-        assert pins == ["uvicorn==0.31.1"], (extra, pins)
+        assert pins == ["uvicorn>=0.35"], (extra, pins)
 
 
-def test_locked_uvicorn_is_0_31_1():
-    assert _locked("uvicorn") == (0, 31, 1)
+def test_locked_uvicorn_is_at_least_0_35():
+    major, minor, _patch = _locked("uvicorn")
+    assert (major, minor) >= (0, 35), "fastmcp 2.14 needs uvicorn>=0.35"
 
 
 def test_the_redirect_guard_is_still_wired():
