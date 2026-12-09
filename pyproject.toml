@@ -114,7 +114,7 @@ experimental = [
 ]
 server = [
     "websockets",
-    "fastapi>=0.115.6",
+    "fastapi>=0.115.6,<0.137",  # v0.16.44: FastAPI 0.137 nests included routers instead of merging prefixes, so scope["route"].path loses the /v1 prefix; the route-scope adaptation is planned for a later release
     "uvicorn>=0.35",  # v0.16.44: fastmcp 2.14 (the MCP advisory fixes) needs uvicorn>=0.35; the 0.31.1 floor was mcp 1.30.0's
 ]
 
@@ -150,7 +150,7 @@ external-tools = [
 ]
 desktop = [
     "websockets",
-    "fastapi>=0.115.6",
+    "fastapi>=0.115.6,<0.137",  # v0.16.44: FastAPI 0.137 nests included routers instead of merging prefixes, so scope["route"].path loses the /v1 prefix; the route-scope adaptation is planned for a later release
     "uvicorn>=0.35",  # v0.16.44: fastmcp 2.14 (the MCP advisory fixes) needs uvicorn>=0.35; the 0.31.1 floor was mcp 1.30.0's
     "langchain>=0.3.7",
     "wikipedia>=1.4.0",
