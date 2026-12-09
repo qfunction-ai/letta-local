@@ -92,7 +92,8 @@ docker run -d --name "$OLD_NAME" -v "$VOL:/var/lib/postgresql/data" \
     -e POSTGRES_DB=letta \
     "$OLD_IMAGE" postgres -c listen_addresses='' >/dev/null
 wait_ready "$OLD_NAME"
-DUMP="$(docker exec "$OLD_NAME" pg_dumpall -U letta)"
+DUMP_FILE="/tmp/wp5c-witness-dump-$$.sql"
+docker exec "$OLD_NAME" pg_dumpall -U letta > "$DUMP_FILE"
 docker rm -f "$OLD_NAME" >/dev/null
 docker volume rm -f "$VOL" >/dev/null
 docker volume create "$VOL" >/dev/null
@@ -101,7 +102,10 @@ docker run -d --name "$NEW_NAME" -v "$VOL:/var/lib/postgresql/data" \
     -e POSTGRES_DB=letta \
     "$NEW_IMAGE" postgres -c listen_addresses='' >/dev/null
 wait_ready "$NEW_NAME"
-printf '%s\n' "$DUMP" | docker exec -i "$NEW_NAME" psql -U letta -d letta -q >/dev/null 2>&1
+# pg_dumpall restores into the default database of a fresh cluster
+docker exec -i "$NEW_NAME" psql -U letta -d postgres -q < "$DUMP_FILE" > /tmp/wp5c-witness-restore.log 2>&1 \
+    || { echo "WITNESS FAIL: the restore errored:" >&2; tail -20 /tmp/wp5c-witness-restore.log >&2; exit 1; }
+rm -f "$DUMP_FILE"
 ROW="$(docker exec "$NEW_NAME" psql -U letta -d letta -tAc \
     "SELECT marker FROM upgrade_witness" 2>/dev/null)"
 docker rm -f "$NEW_NAME" >/dev/null

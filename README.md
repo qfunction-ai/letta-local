@@ -59,8 +59,17 @@ While a provider type is off, its environment configuration is ignored, a bring-
 ### Prerequisites
 
 - Python 3.11+
-- PostgreSQL 16 with pgvector extension
+- PostgreSQL 16 or 17 with pgvector extension
 - At least one local inference server (Ollama, vLLM, etc.)
+
+> **Upgrading the single-container image from a postgres 15 volume:**
+> the .44 image base is postgres 17 and refuses to start on a data
+> directory initialised by an older major — it prints the
+> dump-and-restore instructions and leaves the directory untouched.
+> Dump with `pg_dumpall` from the old image, start the new image against
+> an empty data directory, and restore. Fresh installs are unaffected:
+> new volumes initialise directly on 17. Compose and external databases
+> are unaffected.
 
 ### 1. Install
 

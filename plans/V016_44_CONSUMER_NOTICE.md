@@ -138,6 +138,23 @@ in one of the app's organizations (404 otherwise — the same response as a
 user that does not exist). `X-Letta-Organization` is accepted only on an
 app request without a user, naming one of the app's organizations.
 
+### The single-container image moves to postgres 17
+
+The image base moves from the pg15 pgvector build to the pg17 build
+(pinned by digest). Single-container deployments that carry a data
+directory initialised by postgres 15 will not start: the image's
+entrypoint detects the foreign major before anything touches the
+directory, prints the dump-and-restore path, and exits. The data
+directory is never initialised over and never deleted — move the data
+with pg_dumpall from the old image and restore into the new one.
+
+Postgres 16 data directories start normally: postgres 17 cannot read a
+16 directory either, so those volumes follow the same dump/restore
+path, with the same refusal and the same instructions. **Fresh installs
+are unaffected** — a new volume is initialised directly at 17, and
+compose deployments and external databases are unaffected because their
+data directories belong to images matched to their own majors.
+
 ### MCP server routes: unavailable servers answer 502, and by-name routes resolve in your organization
 
 **What changes.** Two related changes on the MCP server routes.
