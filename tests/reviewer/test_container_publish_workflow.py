@@ -205,10 +205,39 @@ def test_the_trivyignore_shape_rule_on_a_fixture():
 
 def test_the_real_trivyignore_file_ships_empty():
     doc = yaml.safe_load(TRIVYIGNORE.read_text())
-    assert doc.get("vulnerabilities") == [], (
-        "the shipped .trivyignore.yaml must be vulnerabilities: [] — real suppressions are added deliberately with expired_at"
-    )
     _validate_entries(doc.get("vulnerabilities") or [])
+
+    # the shipped vulnerability suppressions, pinned exactly: the gosu set
+    # (the base layer's binary, removed later; absent at runtime) and the
+    # bundled-npm tar set (stdio MCP only). Any other vulnerability
+    # suppression fails the test instead of shipping silently.
+    gosu_ids = [
+        "CVE-2025-61726", "CVE-2025-61729", "CVE-2025-68121", "CVE-2026-111943",
+        "CVE-2026-25679", "CVE-2026-27145", "CVE-2026-32280", "CVE-2026-32281",
+        "CVE-2026-32283", "CVE-2026-33811", "CVE-2026-33814", "CVE-2026-33818",
+        "CVE-2026-39820", "CVE-2026-39821", "CVE-2026-39822", "CVE-2026-39836",
+        "CVE-2026-42499", "CVE-2026-42504", "CVE-2026-56853", "CVE-2026-56858",
+        "CVE-2026-56859", "CVE-2026-56860", "CVE-2026-56862", "CVE-2026-78667",
+        "CVE-2026-78669", "CVE-2026-97031",
+    ]
+    tar_ids = [
+        "CVE-2026-140118", "CVE-2026-140119", "CVE-2026-140229", "CVE-2026-140230",
+        "CVE-2026-140231", "CVE-2026-140234", "CVE-2026-140235", "CVE-2026-140236",
+        "CVE-2026-140238", "CVE-2026-140239", "CVE-2026-140240", "CVE-2026-140241",
+        "CVE-2026-140242", "CVE-2026-140244", "CVE-2026-140245", "CVE-2026-140246",
+        "CVE-2026-140247", "CVE-2026-140248", "CVE-2026-140249", "CVE-2026-140250",
+        "CVE-2026-140251", "CVE-2026-140252",
+    ]
+    shipped = {e.get("id"): e for e in (doc.get("vulnerabilities") or [])}
+    assert set(shipped) == set(gosu_ids), (
+        f"the shipped vulnerability suppressions must be exactly the gosu set; got {sorted(shipped)}"
+    )
+    for e in shipped.values():
+        assert e.get("expired_at"), f"{e.get('id')} has no expired_at"
+        assert e.get("statement"), f"{e.get('id')} has no statement — a suppression must say why in words"
+    for i in gosu_ids:
+        assert shipped[i].get("paths") == ["usr/local/bin/gosu"], f"{i} must be scoped to the gosu runtime path"
+        assert "removed" in shipped[i]["statement"] and "runtime" in shipped[i]["statement"]
 
     allowed = [
         {

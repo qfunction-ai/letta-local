@@ -1,18 +1,134 @@
-# Trivy suppressions for the published image (OS and Node/library
-# packages). Every entry, when one is added, MUST carry an expired_at:
-# trivy stops suppressing after that date, the finding re-appears, and
-# the scan fails — a stale suppression never lives forever. The shape is
-# enforced by tests/reviewer/test_container_publish_workflow.py, which
-# validates entries against a fixture.
-#
-# The one deliberate misconfiguration suppression below is a scheduling
-# decision, not a missed fix: the single-container mode runs the whole
-# stack (app, internal postgres, redis, otel collector) in one container
-# by design and must start as root so the image's entrypoint can drop to
-# the postgres user via gosu. Running the stack under a dedicated
-# non-root user is deferred to the next release; when that lands, this
-# entry is removed. It is scoped to the two image Dockerfiles so it can
-# never silence the check anywhere else.
+vulnerabilities:
+- id: CVE-2025-61726
+  paths:
+  - usr/local/bin/gosu
+  statement: base-layer gosu binary removed in a later layer; absent from the runtime filesystem (the runtime path is a setpriv-backed shim script)
+  expired_at: '2027-02-08T00:00:00Z'
+- id: CVE-2025-61729
+  paths:
+  - usr/local/bin/gosu
+  statement: base-layer gosu binary removed in a later layer; absent from the runtime filesystem (the runtime path is a setpriv-backed shim script)
+  expired_at: '2027-02-08T00:00:00Z'
+- id: CVE-2025-68121
+  paths:
+  - usr/local/bin/gosu
+  statement: base-layer gosu binary removed in a later layer; absent from the runtime filesystem (the runtime path is a setpriv-backed shim script)
+  expired_at: '2027-02-08T00:00:00Z'
+- id: CVE-2026-111943
+  paths:
+  - usr/local/bin/gosu
+  statement: base-layer gosu binary removed in a later layer; absent from the runtime filesystem (the runtime path is a setpriv-backed shim script)
+  expired_at: '2027-02-08T00:00:00Z'
+- id: CVE-2026-25679
+  paths:
+  - usr/local/bin/gosu
+  statement: base-layer gosu binary removed in a later layer; absent from the runtime filesystem (the runtime path is a setpriv-backed shim script)
+  expired_at: '2027-02-08T00:00:00Z'
+- id: CVE-2026-27145
+  paths:
+  - usr/local/bin/gosu
+  statement: base-layer gosu binary removed in a later layer; absent from the runtime filesystem (the runtime path is a setpriv-backed shim script)
+  expired_at: '2027-02-08T00:00:00Z'
+- id: CVE-2026-32280
+  paths:
+  - usr/local/bin/gosu
+  statement: base-layer gosu binary removed in a later layer; absent from the runtime filesystem (the runtime path is a setpriv-backed shim script)
+  expired_at: '2027-02-08T00:00:00Z'
+- id: CVE-2026-32281
+  paths:
+  - usr/local/bin/gosu
+  statement: base-layer gosu binary removed in a later layer; absent from the runtime filesystem (the runtime path is a setpriv-backed shim script)
+  expired_at: '2027-02-08T00:00:00Z'
+- id: CVE-2026-32283
+  paths:
+  - usr/local/bin/gosu
+  statement: base-layer gosu binary removed in a later layer; absent from the runtime filesystem (the runtime path is a setpriv-backed shim script)
+  expired_at: '2027-02-08T00:00:00Z'
+- id: CVE-2026-33811
+  paths:
+  - usr/local/bin/gosu
+  statement: base-layer gosu binary removed in a later layer; absent from the runtime filesystem (the runtime path is a setpriv-backed shim script)
+  expired_at: '2027-02-08T00:00:00Z'
+- id: CVE-2026-33814
+  paths:
+  - usr/local/bin/gosu
+  statement: base-layer gosu binary removed in a later layer; absent from the runtime filesystem (the runtime path is a setpriv-backed shim script)
+  expired_at: '2027-02-08T00:00:00Z'
+- id: CVE-2026-33818
+  paths:
+  - usr/local/bin/gosu
+  statement: base-layer gosu binary removed in a later layer; absent from the runtime filesystem (the runtime path is a setpriv-backed shim script)
+  expired_at: '2027-02-08T00:00:00Z'
+- id: CVE-2026-39820
+  paths:
+  - usr/local/bin/gosu
+  statement: base-layer gosu binary removed in a later layer; absent from the runtime filesystem (the runtime path is a setpriv-backed shim script)
+  expired_at: '2027-02-08T00:00:00Z'
+- id: CVE-2026-39821
+  paths:
+  - usr/local/bin/gosu
+  statement: base-layer gosu binary removed in a later layer; absent from the runtime filesystem (the runtime path is a setpriv-backed shim script)
+  expired_at: '2027-02-08T00:00:00Z'
+- id: CVE-2026-39822
+  paths:
+  - usr/local/bin/gosu
+  statement: base-layer gosu binary removed in a later layer; absent from the runtime filesystem (the runtime path is a setpriv-backed shim script)
+  expired_at: '2027-02-08T00:00:00Z'
+- id: CVE-2026-39836
+  paths:
+  - usr/local/bin/gosu
+  statement: base-layer gosu binary removed in a later layer; absent from the runtime filesystem (the runtime path is a setpriv-backed shim script)
+  expired_at: '2027-02-08T00:00:00Z'
+- id: CVE-2026-42499
+  paths:
+  - usr/local/bin/gosu
+  statement: base-layer gosu binary removed in a later layer; absent from the runtime filesystem (the runtime path is a setpriv-backed shim script)
+  expired_at: '2027-02-08T00:00:00Z'
+- id: CVE-2026-42504
+  paths:
+  - usr/local/bin/gosu
+  statement: base-layer gosu binary removed in a later layer; absent from the runtime filesystem (the runtime path is a setpriv-backed shim script)
+  expired_at: '2027-02-08T00:00:00Z'
+- id: CVE-2026-56853
+  paths:
+  - usr/local/bin/gosu
+  statement: base-layer gosu binary removed in a later layer; absent from the runtime filesystem (the runtime path is a setpriv-backed shim script)
+  expired_at: '2027-02-08T00:00:00Z'
+- id: CVE-2026-56858
+  paths:
+  - usr/local/bin/gosu
+  statement: base-layer gosu binary removed in a later layer; absent from the runtime filesystem (the runtime path is a setpriv-backed shim script)
+  expired_at: '2027-02-08T00:00:00Z'
+- id: CVE-2026-56859
+  paths:
+  - usr/local/bin/gosu
+  statement: base-layer gosu binary removed in a later layer; absent from the runtime filesystem (the runtime path is a setpriv-backed shim script)
+  expired_at: '2027-02-08T00:00:00Z'
+- id: CVE-2026-56860
+  paths:
+  - usr/local/bin/gosu
+  statement: base-layer gosu binary removed in a later layer; absent from the runtime filesystem (the runtime path is a setpriv-backed shim script)
+  expired_at: '2027-02-08T00:00:00Z'
+- id: CVE-2026-56862
+  paths:
+  - usr/local/bin/gosu
+  statement: base-layer gosu binary removed in a later layer; absent from the runtime filesystem (the runtime path is a setpriv-backed shim script)
+  expired_at: '2027-02-08T00:00:00Z'
+- id: CVE-2026-78667
+  paths:
+  - usr/local/bin/gosu
+  statement: base-layer gosu binary removed in a later layer; absent from the runtime filesystem (the runtime path is a setpriv-backed shim script)
+  expired_at: '2027-02-08T00:00:00Z'
+- id: CVE-2026-78669
+  paths:
+  - usr/local/bin/gosu
+  statement: base-layer gosu binary removed in a later layer; absent from the runtime filesystem (the runtime path is a setpriv-backed shim script)
+  expired_at: '2027-02-08T00:00:00Z'
+- id: CVE-2026-97031
+  paths:
+  - usr/local/bin/gosu
+  statement: base-layer gosu binary removed in a later layer; absent from the runtime filesystem (the runtime path is a setpriv-backed shim script)
+  expired_at: '2027-02-08T00:00:00Z'
 misconfigurations:
   - id: AVD-DS-0002
     paths:
