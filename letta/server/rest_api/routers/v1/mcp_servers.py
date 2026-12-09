@@ -27,6 +27,9 @@ from letta.server.server import SyncServer
 from letta.services.mcp.oauth_utils import drill_down_exception, oauth_stream_event
 from letta.services.mcp.stdio_client import AsyncStdioMCPClient
 from letta.services.mcp.types import OauthStreamEvent
+from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
+from letta.orm.mcp_server import MCPServer as MCPServerModel
+from letta.orm.tool import Tool as ToolModel
 
 router = APIRouter(prefix="/mcp-servers", tags=["mcp-servers"])
 
@@ -98,6 +101,9 @@ async def retrieve_mcp_server(
     Get a specific MCP server
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+
+    # the MCP server must belong to the caller's organization
+    await assert_id_in_organization_async(MCPServerModel, mcp_server_id, actor.organization_id, "MCP server")
     current_server = await server.mcp_server_manager.get_mcp_server_by_id_async(mcp_server_id=mcp_server_id, actor=actor)
     return await convert_generic_to_union(current_server)
 
@@ -116,6 +122,9 @@ async def delete_mcp_server(
     Delete an MCP server by its ID
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+
+    # the MCP server must belong to the caller's organization
+    await assert_id_in_organization_async(MCPServerModel, mcp_server_id, actor.organization_id, "MCP server")
     await server.mcp_server_manager.delete_mcp_server_by_id(mcp_server_id, actor=actor)
 
 
@@ -144,6 +153,9 @@ async def update_mcp_server(
             raise HTTPException(status_code=400, detail=str(e))
 
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+
+    # the MCP server must belong to the caller's organization
+    await assert_id_in_organization_async(MCPServerModel, mcp_server_id, actor.organization_id, "MCP server")
     # Convert external update payload to internal manager union
     internal_update = convert_update_to_internal(request)
     updated_server = await server.mcp_server_manager.update_mcp_server_by_id(
@@ -162,6 +174,11 @@ async def list_tools_for_mcp_server(
     Get a list of all tools for a specific MCP server
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+
+    # the MCP server must belong to the caller's organization
+    await assert_id_in_organization_async(MCPServerModel, mcp_server_id, actor.organization_id, "MCP server")
+    # the MCP server must belong to the caller's organization
+    await assert_id_in_organization_async(MCPServerModel, mcp_server_id, actor.organization_id, "MCP server")
     # Use the new efficient method that queries from the database using MCPTools mapping
     tools = await server.mcp_server_manager.list_tools_by_mcp_server_from_db(mcp_server_id, actor=actor)
     return tools
@@ -178,6 +195,11 @@ async def retrieve_mcp_tool(
     Get a specific MCP tool by its ID
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+
+    # the MCP server must belong to the caller's organization
+    await assert_id_in_organization_async(MCPServerModel, mcp_server_id, actor.organization_id, "MCP server")
+    # and so must the tool
+    await assert_id_in_organization_async(ToolModel, tool_id, actor.organization_id, "tool")
     tool = await server.mcp_server_manager.get_tool_by_mcp_server(mcp_server_id, tool_id, actor=actor)
     return tool
 
@@ -196,6 +218,10 @@ async def run_mcp_tool(
     The request body should contain the tool arguments in the ToolExecuteRequest format.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+
+    # the MCP server and the tool must belong to the caller's organization
+    await assert_id_in_organization_async(MCPServerModel, mcp_server_id, actor.organization_id, "MCP server")
+    await assert_id_in_organization_async(ToolModel, tool_id, actor.organization_id, "tool")
 
     # Execute the tool
     result, success = await server.mcp_server_manager.execute_mcp_server_tool(
@@ -230,6 +256,11 @@ async def refresh_mcp_server_tools(
     Returns a summary of changes made.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+
+    # the MCP server must belong to the caller's organization
+    await assert_id_in_organization_async(MCPServerModel, mcp_server_id, actor.organization_id, "MCP server")
+    # the MCP server must belong to the caller's organization
+    await assert_id_in_organization_async(MCPServerModel, mcp_server_id, actor.organization_id, "MCP server")
     result = await server.mcp_server_manager.resync_mcp_server_tools(mcp_server_id, actor=actor, agent_id=agent_id)
     return result
 
@@ -259,6 +290,9 @@ async def connect_mcp_server(
     Returns a stream of events handling authorization state and exchange if OAuth is required.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+
+    # the MCP server must belong to the caller's organization
+    await assert_id_in_organization_async(MCPServerModel, mcp_server_id, actor.organization_id, "MCP server")
     mcp_server = await server.mcp_server_manager.get_mcp_server_by_id_async(mcp_server_id=mcp_server_id, actor=actor)
 
     # Convert the MCP server to the appropriate config type

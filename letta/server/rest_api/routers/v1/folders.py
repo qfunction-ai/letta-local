@@ -40,6 +40,9 @@ from letta.services.file_processor.parser.mistral_parser import MistralFileParse
 from letta.settings import settings
 from letta.utils import safe_create_file_processing_task, safe_create_task, sanitize_filename
 from letta.validators import FileId, FolderId
+from letta.orm.file import FileMetadata as FileMetadataModel
+from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
+from letta.orm.source import Source as SourceModel
 
 logger = get_logger(__name__)
 
@@ -440,6 +443,8 @@ async def list_folder_passages(
     List all passages associated with a data folder.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the folder must belong to the caller's organization
+    await assert_id_in_organization_async(SourceModel, folder_id, actor.organization_id, "folder")
     return await server.agent_manager.query_source_passages_async(
         actor=actor,
         source_id=folder_id,
@@ -474,6 +479,8 @@ async def list_files_for_folder(
     List paginated files associated with a data folder.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the folder must belong to the caller's organization
+    await assert_id_in_organization_async(SourceModel, folder_id, actor.organization_id, "folder")
     return await server.file_manager.list_files(
         source_id=folder_id,
         before=before,
@@ -498,6 +505,9 @@ async def retrieve_file(
     Retrieve a file from a folder by ID.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the folder and the file must belong to the caller's organization
+    await assert_id_in_organization_async(SourceModel, folder_id, actor.organization_id, "folder")
+    await assert_id_in_organization_async(FileMetadataModel, file_id, actor.organization_id, "file")
 
     # NoResultFound will propagate and be handled as 404 by the global exception handler
     file_metadata = await server.file_manager.get_file_by_id(

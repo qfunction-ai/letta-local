@@ -212,8 +212,10 @@ class MCPManager:
             current_mcp_tools = await self.list_mcp_server_tools(mcp_server_name, actor=actor, agent_id=agent_id)
         except Exception as e:
             logger.error(f"Failed to fetch tools from MCP server {mcp_server_name}: {e}")
+            # a connection failure is an upstream problem, not a missing
+            # row: 404 stays reserved for the isolation refusal
             raise HTTPException(
-                status_code=404,
+                status_code=502,
                 detail={
                     "code": "MCPServerUnavailable",
                     "message": f"Could not connect to MCP server {mcp_server_name} to resync tools",

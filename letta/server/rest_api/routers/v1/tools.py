@@ -40,6 +40,9 @@ from letta.services.mcp.stdio_client import AsyncStdioMCPClient
 from letta.services.mcp.types import OauthStreamEvent
 from letta.settings import tool_settings
 from letta.validators import ToolId
+from letta.orm.tool import Tool as ToolModel
+from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
+from starlette import status
 
 router = APIRouter(prefix="/tools", tags=["tools"])
 
@@ -56,6 +59,8 @@ async def delete_tool(
     Delete a tool by name
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the tool must belong to the caller's organization
+    await assert_id_in_organization_async(ToolModel, tool_id, actor.organization_id, "tool")
     await server.tool_manager.delete_tool_by_id_async(tool_id=tool_id, actor=actor)
 
 
@@ -440,6 +445,24 @@ async def list_mcp_servers(
 
 # NOTE: async because the MCP client/session calls are async
 # TODO: should we make the return type MCPTool, not Tool (since we don't have ID)?
+async def _mcp_server_in_org(server, actor, mcp_server_name: str) -> None:
+    """The MCP server name must resolve inside the caller's organization
+    before any connection to it is attempted."""
+    from sqlalchemy import select
+
+    from letta.orm.mcp_server import MCPServer as MCPServerModel
+    from letta.server.db import db_registry
+
+    async with db_registry.async_session() as session:
+        row = (
+            await session.execute(
+                select(MCPServerModel.id).where(MCPServerModel.server_name == mcp_server_name, MCPServerModel.organization_id == actor.organization_id)
+            )
+        ).first()
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"MCP server '{mcp_server_name}' not found in this organization")
+
+
 @router.get("/mcp/servers/{mcp_server_name}/tools", response_model=List[MCPTool], operation_id="list_mcp_tools_by_server")
 async def list_mcp_tools_by_server(
     mcp_server_name: str,
@@ -450,6 +473,7 @@ async def list_mcp_tools_by_server(
     Get a list of all tools for a specific MCP server
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    await _mcp_server_in_org(server, actor, mcp_server_name)
     try:
         mcp_tools = await server.mcp_manager.list_mcp_server_tools(mcp_server_name=mcp_server_name, actor=actor)
         return mcp_tools
@@ -480,6 +504,7 @@ async def resync_mcp_server_tools(
     Returns a summary of changes made.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    await _mcp_server_in_org(server, actor, mcp_server_name)
     result = await server.mcp_manager.resync_mcp_server_tools(mcp_server_name=mcp_server_name, actor=actor, agent_id=agent_id)
     return result
 
@@ -495,6 +520,7 @@ async def add_mcp_tool(
     Register a new MCP tool as a Letta server by MCP server + tool name
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    await _mcp_server_in_org(server, actor, mcp_server_name)
 
     if tool_settings.mcp_read_from_config:
         try:
@@ -586,6 +612,7 @@ async def update_mcp_server(
     Update an existing MCP server configuration
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    await _mcp_server_in_org(server, actor, mcp_server_name)
 
     if tool_settings.mcp_read_from_config:
         raise HTTPException(status_code=501, detail="Update not implemented for config file mode, config files to be deprecated.")
@@ -609,12 +636,13 @@ async def delete_mcp_server_from_config(
     """
     Delete a MCP server configuration
     """
+    actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    await _mcp_server_in_org(server, actor, mcp_server_name)
     if tool_settings.mcp_read_from_config:
         # write to config file
         return await server.delete_mcp_server_from_config(server_name=mcp_server_name)
     else:
         # log to DB
-        actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
         mcp_server_id = await server.mcp_manager.get_mcp_server_id_by_name(mcp_server_name, actor)
         await server.mcp_manager.delete_mcp_server_by_id(mcp_server_id, actor=actor)
 

@@ -58,6 +58,10 @@ from letta.schemas.usage import LettaUsageStatistics
 from letta.schemas.user import User
 from letta.serialize_schemas.pydantic_agent_schema import AgentSchema
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
+from letta.orm.message import Message as MessageModel
+from letta.orm.source import Source as SourceModel
+from letta.orm.tool import Tool as ToolModel
+from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
 from letta.server.rest_api.principal import principal_storage_id
 from letta.server.server import SyncServer
 from letta.services.lettuce import LettuceClient
@@ -739,6 +743,10 @@ async def detach_tool_from_agent(
     Detach a tool from an agent.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the agent must belong to the caller's organization
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
+    await assert_id_in_organization_async(ToolModel, tool_id, actor.organization_id, "tool")
+
     await server.agent_manager.detach_tool_async(agent_id=agent_id, tool_id=tool_id, actor=actor)
     if is_1_0_sdk_version(headers):
         return None
@@ -780,6 +788,12 @@ async def modify_approval_for_tool(
         )
 
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the agent must belong to the caller's organization
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
+    # the tool must belong to the caller's organization
+    tool = await server.tool_manager.get_tool_by_name_async(tool_name=tool_name, actor=actor)
+    if tool is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Tool with name {tool_name} not found in this organization")
     await server.agent_manager.modify_approvals_async(agent_id=agent_id, tool_name=tool_name, requires_approval=approval_value, actor=actor)
     if is_1_0_sdk_version(headers):
         return None
@@ -938,6 +952,9 @@ async def detach_source(
     Detach a source from an agent.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the agent must belong to the caller's organization
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
+    await assert_id_in_organization_async(SourceModel, source_id, actor.organization_id, "source")
     agent_state = await server.agent_manager.detach_source_async(agent_id=agent_id, source_id=source_id, actor=actor)
 
     if not agent_state.sources:
@@ -970,6 +987,9 @@ async def detach_folder_from_agent(
     Detach a folder from an agent.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the agent must belong to the caller's organization
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
+    await assert_id_in_organization_async(SourceModel, folder_id, actor.organization_id, "folder")
     agent_state = await server.agent_manager.detach_source_async(agent_id=agent_id, source_id=folder_id, actor=actor)
 
     if not agent_state.sources:
@@ -1006,6 +1026,9 @@ async def close_all_files_for_agent(
     Typically used to reset the working memory view for the agent.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the agent must belong to the caller's organization
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
+
 
     return await server.file_agent_manager.close_all_other_files(agent_id=agent_id, keep_file_names=[], actor=actor)
 
@@ -1025,6 +1048,8 @@ async def open_file_for_agent(
     Returns a list of file names that were closed due to LRU eviction.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the agent must belong to the caller's organization
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
 
     # Get the agent to access files configuration
     per_file_view_window_char_limit, max_files_open = await server.agent_manager.get_agent_files_config_async(
@@ -1073,6 +1098,8 @@ async def close_file_for_agent(
     The file will be removed from the agent's working memory view.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the agent must belong to the caller's organization
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
 
     # Use update_file_agent_by_id to close the file
     await server.file_agent_manager.update_file_agent_by_id(
@@ -1218,6 +1245,9 @@ async def list_files_for_agent(
     Get the files attached to an agent with their open/closed status.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the agent must belong to the caller's organization
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
+
 
     effective_limit = limit or 20
 
@@ -1528,6 +1558,9 @@ async def list_passages(
     Retrieve the memories in an agent's archival memory store (paginated query).
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the agent must belong to the caller's organization
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
+
 
     return await server.get_agent_archival_async(
         agent_id=agent_id,
@@ -1693,6 +1726,11 @@ async def modify_message(
     **Deprecated**: Messages are now considered immutable since they can be shared across
     multiple conversations via forking. This endpoint will be removed in a future version.
     """
+    actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the agent must belong to the caller's organization
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
+    # the message must belong to the caller's organization
+    await assert_id_in_organization_async(MessageModel, message_id, actor.organization_id, "message")
     raise HTTPException(
         status_code=status.HTTP_405_METHOD_NOT_ALLOWED,
         detail="Message editing is no longer supported. Messages are immutable as they may be shared across multiple conversations via forking.",
@@ -1965,6 +2003,9 @@ async def cancel_message(
     """
     # TODO: WHY DOES THIS CANCEL A LIST OF RUNS?
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the agent must belong to the caller's organization
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
+
     logger.info(
         "[Interrupt] Cancel request received for agent=%s by actor=%s (org=%s), explicit_run_ids=%s",
         agent_id,
@@ -2063,6 +2104,8 @@ async def generate_completion(
     """
     # Get actor for permissions
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the agent must belong to the caller's organization
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
 
     # Call the manager to generate the completion
     try:
@@ -2472,6 +2515,9 @@ async def list_groups_for_agent(
 ):
     """Lists the groups for an agent."""
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the agent must belong to the caller's organization
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
+
     logger.info("in list agents with manager_type: %s", manager_type)
     return await server.agent_manager.list_groups_async(
         agent_id=agent_id,
@@ -2547,6 +2593,8 @@ async def summarize_messages(
     """
 
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the agent must belong to the caller's organization
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
     agent = await server.agent_manager.get_agent_by_id_async(agent_id, actor, include_relationships=["multi_agent_group", "tools"])
 
     agent_loop = LettaAgentV3(agent_state=agent, actor=actor)

@@ -38,6 +38,9 @@ from letta.services.file_processor.parser.mistral_parser import MistralFileParse
 from letta.settings import settings
 from letta.utils import safe_create_file_processing_task, safe_create_task, sanitize_filename
 from letta.validators import FileId, SourceId
+from letta.orm.file import FileMetadata as FileMetadataModel
+from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
+from letta.orm.source import Source as SourceModel
 
 logger = get_logger(__name__)
 
@@ -388,6 +391,8 @@ async def list_source_passages(
     List all passages associated with a data source.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the source must belong to the caller's organization
+    await assert_id_in_organization_async(SourceModel, source_id, actor.organization_id, "source")
     return await server.agent_manager.query_source_passages_async(
         actor=actor,
         source_id=source_id,
@@ -414,6 +419,8 @@ async def list_source_files(
     List paginated files associated with a data source.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the source must belong to the caller's organization
+    await assert_id_in_organization_async(SourceModel, source_id, actor.organization_id, "source")
     return await server.file_manager.list_files(
         source_id=source_id,
         limit=limit,
@@ -437,6 +444,10 @@ async def get_file_metadata(
     Retrieve metadata for a specific file by its ID.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the source must belong to the caller's organization
+    await assert_id_in_organization_async(SourceModel, source_id, actor.organization_id, "source")
+    # and so must the file
+    await assert_id_in_organization_async(FileMetadataModel, file_id, actor.organization_id, "file")
 
     # Get file metadata using the file manager
     file_metadata = await server.file_manager.get_file_by_id(

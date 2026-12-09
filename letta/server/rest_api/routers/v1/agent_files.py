@@ -12,7 +12,6 @@ from datetime import datetime, timezone
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from letta.functions.function_sets.file_persistence import _agent_file_dir, _validate_path
