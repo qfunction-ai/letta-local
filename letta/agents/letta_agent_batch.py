@@ -161,6 +161,10 @@ class LettaAgentBatch(BaseAgent):
         self.actor = actor
         self.max_steps = clamp_max_steps(max_steps)
         self.client_skills: list = []
+        # fork-local observability/security attributes: the base class init
+        # is not called on this path, so initialize them here as well
+        from letta.security import agent_security as _sec
+        _sec.init_agent_attributes(self)
         # the principal that enqueued this batch; the scheduler resume reads
         # it to stop the work when the app is revoked or detached
         self.principal_id = principal_id
