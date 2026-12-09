@@ -151,13 +151,33 @@ markers (`sed -i.bak -E '/^\\\\(un)?restrict /d' letta-dump.sql`: the new
 client refuses a marker it did not mint and would otherwise restore the
 later sections into the wrong database), and restore into the new one.
 
-Postgres 16 data directories start normally: postgres 17 cannot read a
-16 directory either, so those volumes follow the same dump/restore
-path, with the same refusal and the same instructions. **Fresh installs
+Postgres 16 data directories are refused the same way: postgres 17
+cannot read a 16 directory, so those volumes follow the same
+dump/restore path, with the same refusal and the same instructions. **Fresh installs
 are unaffected** — a new volume is initialised directly at 17, and
 compose deployments and external databases are unaffected because their
 data directories belong to images matched to their own majors.
 
+### The image carries two deliberate, dated vulnerability suppressions
+
+The release gate fails on fixable CRITICAL/HIGH findings. Two groups
+in the image are fixable upstream but not by this image's build, and
+are suppressed in `.trivyignore.yaml` with an expiry; each suppression
+dies on its date and the gate re-opens.
+
+- **npm's bundled tar** (22 HIGH findings): the tar package ships
+  inside the npm tree bundled in the official Node.js tarball. The
+  fixes require tar 8, which npm's own code does not support yet (npm
+  12.2.3 bundles 7.5.22; installing 8 breaks npm). Suppressed until
+  2027-02-08, scoped to the bundled-npm path. **Reachable only when
+  stdio MCP is enabled** — off by default — which runs local tools via
+  npx and fetches packages.
+- **the base layer's gosu** (26 findings): the gosu binary inside the
+  pgvector base image. The runtime image does not carry it (the
+  privilege drop runs through a setpriv-backed shim), but the scanner
+  still reports the base layer's binary, so the findings remain until
+  the base ships a gosu built on a fixed toolchain. Suppressed until
+  2027-02-08, scoped to the gosu path.
 ### MCP server routes: unavailable servers answer 502, and by-name routes resolve in your organization
 
 **What changes.** Two related changes on the MCP server routes.
