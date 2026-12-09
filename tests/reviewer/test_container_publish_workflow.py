@@ -246,9 +246,11 @@ def test_the_real_trivyignore_file_ships_empty():
             "npm/node_modules/tar/package.json"
         ),
     ]
+    fastmcp_ids = ["CVE-2026-32871", "CVE-2026-27124"]
+    fastmcp_paths = ["app/.venv/lib/python3.11/site-packages/fastmcp-2.14.7.dist-info/METADATA"]
     shipped = {e.get("id"): e for e in (doc.get("vulnerabilities") or [])}
-    assert set(shipped) == set(gosu_ids) | set(tar_ids), (
-        f"the shipped vulnerability suppressions must be exactly the gosu set and the tar set; got {sorted(shipped)}"
+    assert set(shipped) == set(gosu_ids) | set(tar_ids) | set(fastmcp_ids), (
+        f"the shipped vulnerability suppressions must be exactly the gosu set, the tar set, and the fastmcp pair; got {sorted(shipped)}"
     )
     for e in shipped.values():
         assert e.get("expired_at"), f"{e.get('id')} has no expired_at"
@@ -259,6 +261,9 @@ def test_the_real_trivyignore_file_ships_empty():
     for i in tar_ids:
         assert shipped[i].get("paths") == tar_paths, f"{i} must be scoped to both bundled tar package.json paths"
         assert "stdio" in shipped[i]["statement"], f"{i} must name the stdio MCP reachability"
+    for i in fastmcp_ids:
+        assert shipped[i].get("paths") == fastmcp_paths, f"{i} must be scoped to the scanner's fastmcp package path"
+        assert "client" in shipped[i]["statement"], f"{i}'s statement must carry the client-only reachability claim"
 
     allowed = [
         {

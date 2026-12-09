@@ -1,4 +1,14 @@
 vulnerabilities:
+- id: CVE-2026-32871
+  paths:
+  - app/.venv/lib/python3.11/site-packages/fastmcp-2.14.7.dist-info/METADATA
+  statement: letta runs no fastmcp server and uses only its client (the Client class with the SSE and streamable-HTTP transports and client-side OAuth); importing fastmcp loads server-side modules as a side effect, but the affected server-side OpenAPI path handling is never used by letta code, which the import guard test enforces
+  expired_at: '2027-02-07T00:00:00Z'
+- id: CVE-2026-27124
+  paths:
+  - app/.venv/lib/python3.11/site-packages/fastmcp-2.14.7.dist-info/METADATA
+  statement: letta runs no fastmcp server and uses only its client (the Client class with the SSE and streamable-HTTP transports and client-side OAuth); importing fastmcp loads server-side modules as a side effect, but the affected server-side OAuthProxy is never used by letta code, which the import guard test enforces
+  expired_at: '2027-02-07T00:00:00Z'
 - id: CVE-2025-61726
   paths:
   - usr/local/bin/gosu

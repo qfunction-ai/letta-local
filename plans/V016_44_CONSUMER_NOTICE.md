@@ -231,6 +231,14 @@ dies on its date and the gate re-opens.
   still reports the base layer's binary, so the findings remain until
   the base ships a gosu built on a fixed toolchain. Suppressed until
   2027-02-08, scoped to the gosu path.
+- **fastmcp's server side** (2 findings, 1 CRITICAL and 1 HIGH): letta
+  runs no fastmcp server and uses only its client (the Client class
+  with the SSE and streamable-HTTP transports and client-side OAuth).
+  Importing fastmcp loads server-side modules as a side effect, but the
+  affected server-side components are never used by letta code — an
+  import guard test enforces that against the whole `letta/` tree.
+  Suppressed until 2027-02-07, scoped to the scanner's fastmcp package
+  path.
 ### MCP server routes: unavailable servers answer 502, and by-name routes resolve in your organization
 
 **What changes.** Two related changes on the MCP server routes.
