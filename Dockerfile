@@ -173,8 +173,6 @@ RUN chmod 0755 /usr/local/bin/gosu && \
     rm -f /usr/bin/gosu && \
     gosu nobody true
 
-    gosu nobody true
-
 # Add OpenTelemetry Collector configs
 COPY otel/otel-collector-config-file.yaml /etc/otel/config-file.yaml
 COPY otel/otel-collector-config-clickhouse.yaml /etc/otel/config-clickhouse.yaml
