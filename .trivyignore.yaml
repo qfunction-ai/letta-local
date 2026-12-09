@@ -136,4 +136,3 @@ misconfigurations:
       - db/Dockerfile.simple
     statement: The single-container image starts as root so its entrypoint can drop to the postgres user with gosu; a dedicated non-root user for the whole stack is deferred to the next release, tracked for this image line.
     expired_at: "2027-03-31T00:00:00Z"
-vulnerabilities: []
