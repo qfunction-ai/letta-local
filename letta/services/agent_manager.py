@@ -3707,7 +3707,7 @@ class AgentManager:
             row = result.one_or_none()
 
             if row is None:
-                raise ValueError(f"Agent {agent_id} not found")
+                raise NoResultFound(f"Agent {agent_id} not found")
 
             per_file_limit, max_files = row[0], row[1]
 
@@ -3764,7 +3764,7 @@ class AgentManager:
             row = result.scalar_one_or_none()
 
             if row is None:
-                raise ValueError(f"Agent {agent_id} not found")
+                raise NoResultFound(f"Agent {agent_id} not found")
 
             return row
 
@@ -3793,7 +3793,7 @@ class AgentManager:
             row = result.scalar_one_or_none()
 
             if row is None:
-                raise ValueError(f"Agent {agent_id} not found")
+                raise NoResultFound(f"Agent {agent_id} not found")
 
             return row
 
