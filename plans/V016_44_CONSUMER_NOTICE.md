@@ -66,6 +66,59 @@ ceiling with the usual `max_steps` stop reason instead of running longer.
 **The opt-out.** None: the ceiling exists to bound runaway loops. Raise
 `LETTA_MAX_STEPS_CEILING` if your workload genuinely needs longer runs.
 
+### Run budgets and the run wall clock are on by default
+
+**What changes.** Every run is now bounded by two deployment defaults, on
+top of the 50-step ceiling: a per-run token budget of 500,000
+(`LETTA_DEFAULT_TOKEN_BUDGET_RUN`) and a run wall clock of 900 seconds
+(`LETTA_RUN_WALL_CLOCK_SECONDS`, measured on the server's own compute —
+for provider batches, provider queue time never counts). A run that
+trips either stops with the existing `max_tokens_exceeded` stop reason,
+logs the reason, and writes a `run_limit_tripped` security event. A
+batch job whose accumulated compute time exceeds the wall clock fails
+with the budget reason. Tool loop detection is also on by default
+(window 8, threshold 4), merged under any stored policy.
+
+**Who is affected.** Agents that legitimately consume more than 500,000
+tokens or 15 minutes of compute in one run, and agents whose policies
+have no loop detection of their own.
+
+**The opt-out.** An operator can lower a default or disable one
+explicitly with `0` (a warning is logged at startup; negative values are
+refused). Per-agent metadata values (`token_budget_run`,
+`token_budget_step`, `token_budget_context_ratio`) can only lower
+budgets: a per-agent `0`, a negative value, or a non-integer falls back
+to the deployment default and is logged — only the operator's setting
+can disable a budget. Stored per-agent run budgets above 500,000 clamp
+at load. An admin can raise one agent's budget via the
+`PUT /v1/agents/{agent_id}/run_budget_increase` route, which writes an
+audited `budget_increase` override; it is honoured only when the
+operator sets `LETTA_ALLOW_AGENT_BUDGET_INCREASE=true`.
+
+### Loop-detection disables need the admin credential
+
+**What changes.** `PUT`/`PATCH` on an agent's policy with
+`loop_detection.enabled=false` returns 403 ("security opt-outs need the
+admin credential") unless the request carries the admin credential. An
+admin-approved disable records a `loop_detection_off` override (set by
+the admin, audited); re-enabling removes it. Earlier app-set disables
+stop counting: a stored disable without that admin override row falls
+back to the deployment default at load, with a warning. The stricter
+increase rule follows the same shape: an agent's raised budget comes
+only from the admin-written override row's value, never from agent
+metadata, which apps can write.
+
+**Who is affected.** Applications that disabled loop detection on their
+agents through the policy API, and operators relying on per-agent
+metadata to raise budgets above the deployment default.
+
+**The opt-out.** The admin credential: disable through an admin
+request, and set `LETTA_ALLOW_RUN_CODE_WITH_TOOLS=true` if your
+workload needs `run_code_with_tools` on agents whose loop detection
+comes from the deployment default.
+
+
+
 ### Applications (apps) and their organizations
 
 **What changes.** The server can now register applications (apps) through

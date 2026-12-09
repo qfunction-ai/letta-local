@@ -69,6 +69,15 @@ def policy_is_restrictive(
     if policy.max_calls_per_tool:
         return True
     if policy.loop_detection is not None and policy.loop_detection.enabled:
+        # Loop detection that came from the deployment default (not an
+        # admin-stored policy) does not gate the sandbox when the
+        # operator opted in via LETTA_ALLOW_RUN_CODE_WITH_TOOLS. An
+        # admin-stored loop detection still gates.
+        if getattr(policy, "loop_detection_is_default", False):
+            from letta.settings import settings
+
+            if settings.allow_run_code_with_tools:
+                return False
         return True
 
     defaults = policy.defaults

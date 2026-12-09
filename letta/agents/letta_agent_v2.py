@@ -258,7 +258,16 @@ class LettaAgentV2(BaseAgentV2):
         response_letta_messages = []
         credit_task = None
         max_steps = clamp_max_steps(max_steps)
+        self.run_limits = await _sec.load_run_limits(self)
+        self.token_budget = self.run_limits.budget
         for i in range(max_steps):
+            _trip = _sec.check_run_limits(getattr(self, "run_limits", None))
+            if _trip is not None:
+                self.stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded)
+                self.should_continue = False
+                self.logger.warning(f"Run limit exceeded: {_trip}")
+                await _sec.audit_run_limit_trip(self, _trip)
+                break
             remaining_turns = max_steps - i - 1
 
             # Await credit check from previous iteration before running next step
@@ -417,7 +426,16 @@ class LettaAgentV2(BaseAgentV2):
             parse_and_strip_skill_state(in_context_messages, self.tool_rules_solver)
             credit_task = None
             max_steps = clamp_max_steps(max_steps)
+            self.run_limits = await _sec.load_run_limits(self)
+            self.token_budget = self.run_limits.budget
             for i in range(max_steps):
+                _trip = _sec.check_run_limits(getattr(self, "run_limits", None))
+                if _trip is not None:
+                    self.stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded)
+                    self.should_continue = False
+                    self.logger.warning(f"Run limit exceeded: {_trip}")
+                    await _sec.audit_run_limit_trip(self, _trip)
+                    break
                 # Await credit check from previous iteration before running next step
                 if credit_task is not None:
                     if not await credit_task:

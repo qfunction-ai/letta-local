@@ -132,6 +132,12 @@ class VoiceAgent(BaseAgent):
             actor=self.actor,
         )
 
+        # run limits (budget + wall clock) for the voice loop
+        from letta.security import agent_security as _sec
+
+        self.run_limits = await _sec.load_run_limits(self)
+        self.token_budget = self.run_limits.budget
+
         # TODO: Refactor this so it uses our in-house clients
         # TODO: For now, piggyback off of OpenAI client for ease
         if agent_state.llm_config.model_endpoint_type == "anthropic":
@@ -169,6 +175,11 @@ class VoiceAgent(BaseAgent):
         # TODO: Define max steps here
         max_steps = clamp_max_steps(max_steps)
         for _ in range(max_steps):
+            _trip = _sec.check_run_limits(getattr(self, "run_limits", None))
+            if _trip is not None:
+                self.logger.warning(f"Run limit exceeded: {_trip}")
+                await _sec.audit_run_limit_trip(self, _trip)
+                return
             # Rebuild memory each loop
             in_context_messages = await self._rebuild_memory_async(in_context_messages, agent_state)
             openai_messages = convert_in_context_letta_messages_to_openai(in_context_messages, exclude_system_messages=True)

@@ -399,6 +399,33 @@ class Settings(BaseSettings):
     # and an audit event.
     admin_data_plane: Literal["allow", "deny"] = "deny"
 
+    # Run limits: the deployment defaults are ON. An operator can lower
+    # them or disable one explicitly with 0 (warned once at startup);
+    # unset means these defaults. Negative values are refused at startup.
+    default_token_budget_run: int = 500_000
+    run_wall_clock_seconds: int = 900
+    # tool loop detection: a concrete on-config by default; the policy
+    # loader merges it under any stored policy
+    default_loop_detection: dict = Field(
+        default_factory=lambda: {"enabled": True, "window": 8, "threshold": 4}
+    )
+    # the operator switch for per-agent budget increases: without it,
+    # per-agent values can only lower budgets; with it, an increase comes
+    # only from an admin-written agent_security_overrides row of kind
+    # 'budget_increase' (audited), never from agent metadata
+    allow_agent_budget_increase: bool = False
+    # operator switch: allow run_code_with_tools on agents whose loop
+    # detection came from the deployment default rather than an
+    # admin-stored policy
+    allow_run_code_with_tools: bool = False
+
+    @field_validator("default_token_budget_run", "run_wall_clock_seconds")
+    @classmethod
+    def _run_limit_settings_are_not_negative(cls, v):
+        if v is None or v < 0:
+            raise ValueError("run-limit settings refuse negative values (0 disables, explicitly)")
+        return v
+
     letta_dir: Optional[Path] = Field(
         Path(_constants_letta_dir()),
         alias="LETTA_DIR",

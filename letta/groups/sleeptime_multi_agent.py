@@ -211,6 +211,13 @@ class SleeptimeMultiAgent(BaseAgent):
             message.group_id = self.group_id
             new_messages.append(message)
 
+        # one shared run context bounds the group run as a whole;
+        # the main agent and every participant iterate the same instance
+        from letta.security.agent_security import RunLimits, create_token_budget
+
+        _group_limits = RunLimits.for_run(budget=create_token_budget(self.agent_state), group=True)
+        self.run_limits = _group_limits
+
         try:
             # Load main agent
             main_agent = LettaAgent(
@@ -219,6 +226,7 @@ class SleeptimeMultiAgent(BaseAgent):
                 user=self.user,
                 mcp_clients=self.mcp_clients,
             )
+            main_agent.run_limits = _group_limits
             # Perform main agent step
             usage_stats = main_agent.step(
                 input_messages=new_messages,

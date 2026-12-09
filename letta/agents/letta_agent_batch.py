@@ -230,6 +230,11 @@ class LettaAgentBatch(BaseAgent):
 
             agent_tools_mapping[agent_id] = self._prepare_tools_per_agent(agent_state, agent_step_state_mapping[agent_id].tool_rules_solver)
 
+            # Resolve each participant's budget at preparation time
+            # (typed, clamped, defaults-on). A None budget means the
+            # OPERATOR disabled it — agents still enqueue; None never
+            # comes from agent metadata, so no per-agent disable exists.
+
         log_event(name="init_llm_client")
         llm_client = LLMClient.create(
             provider_type=agent_states[0].llm_config.model_endpoint_type,
@@ -282,6 +287,20 @@ class LettaAgentBatch(BaseAgent):
     async def resume_step_after_request(self, letta_batch_id: str, llm_batch_id: str) -> LettaBatchResponse:
         log_event(name="load_context")
         llm_batch_job = await self.batch_manager.get_llm_batch_job_by_id_async(llm_batch_id=llm_batch_id, actor=self.actor)
+
+        # The batch run is wall-clock bounded on OUR compute only: the
+        # clock starts when this resume begins and the accumulated total
+        # lives on the letta job's metadata. Provider queue time (which
+        # can legitimately take hours) never counts. A tripped limit
+        # fails the job with the budget reason instead of marking it
+        # completed.
+        import time as _time
+
+        from letta.security import agent_security as _sec
+        from letta.settings import settings
+
+        _resume_started = _time.monotonic()
+
         ctx = await self._collect_resume_context(llm_batch_id)
 
         log_event(name="update_statuses")
@@ -295,6 +314,29 @@ class LettaAgentBatch(BaseAgent):
 
         log_event(name="mark_steps_done")
         await self._mark_steps_complete_async(llm_batch_id, ctx.agent_ids)
+
+        if settings.run_wall_clock_seconds and settings.run_wall_clock_seconds > 0:
+            letta_job = await self.job_manager.get_job_by_id_async(job_id=letta_batch_id, actor=self.actor)
+            job_metadata = dict(getattr(letta_job, "metadata", None) or {})
+            spent = float(job_metadata.get("run_compute_seconds", 0.0)) + (_time.monotonic() - _resume_started)
+            job_metadata["run_compute_seconds"] = spent
+            if spent > settings.run_wall_clock_seconds:
+                reason = f"wall_clock:run_wall_clock_seconds={settings.run_wall_clock_seconds} compute_seconds={spent:.1f}s"
+                self.logger.warning(f"Run wall clock budget exceeded for batch {letta_batch_id}: {reason}")
+                await _sec.audit_run_limit_trip(self, f"batch={letta_batch_id} {reason}")
+                job_metadata["run_limit_tripped"] = reason
+                await self.job_manager.update_job_by_id_async(
+                    job_id=letta_batch_id, job_update=JobUpdate(status=JobStatus.failed, metadata=job_metadata), actor=self.actor
+                )
+                return LettaBatchResponse(
+                    letta_batch_id=llm_batch_job.letta_batch_job_id,
+                    last_llm_batch_id=llm_batch_job.id,
+                    status=llm_batch_job.status,
+                    agent_count=0,
+                    last_polled_at=get_utc_time(),
+                    created_at=llm_batch_job.created_at,
+                )
+            await self.job_manager.update_job_by_id_async(job_id=letta_batch_id, job_update=JobUpdate(metadata=job_metadata), actor=self.actor)
 
         log_event(name="prepare_next")
         next_reqs, next_step_state = await self._prepare_next_iteration_async(exec_results, ctx, msg_map)

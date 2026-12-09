@@ -451,7 +451,16 @@ class LettaAgentV3(LettaAgentV2):
 
         credit_task = None
         max_steps = clamp_max_steps(max_steps)
+        self.run_limits = await _sec.load_run_limits(self)
+        self.token_budget = self.run_limits.budget
         for i in range(max_steps):
+            _trip = _sec.check_run_limits(getattr(self, "run_limits", None))
+            if _trip is not None:
+                self.stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded)
+                self.should_continue = False
+                self.logger.warning(f"Run limit exceeded: {_trip}")
+                await _sec.audit_run_limit_trip(self, _trip)
+                break
             if i == 1 and follow_up_messages:
                 input_messages_to_persist = follow_up_messages
                 follow_up_messages = []
@@ -742,7 +751,16 @@ class LettaAgentV3(LettaAgentV2):
                 _canary_filter = StreamingCanaryFilter(_canary_value)
 
             max_steps = clamp_max_steps(max_steps)
+            self.run_limits = await _sec.load_run_limits(self)
+            self.token_budget = self.run_limits.budget
             for i in range(max_steps):
+                _trip = _sec.check_run_limits(getattr(self, "run_limits", None))
+                if _trip is not None:
+                    self.stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded)
+                    self.should_continue = False
+                    self.logger.warning(f"Run limit exceeded: {_trip}")
+                    await _sec.audit_run_limit_trip(self, _trip)
+                    break
                 if i == 1 and follow_up_messages:
                     input_messages_to_persist = follow_up_messages
                     follow_up_messages = []

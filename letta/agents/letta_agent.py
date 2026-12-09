@@ -191,8 +191,9 @@ class LettaAgent(BaseAgent):
             include_relationships=["tools", "memory", "tool_exec_environment_variables", "sources"],
             actor=self.actor,
         )
-        # Initialize token budget from agent metadata for this run
-        self.token_budget = _sec.create_token_budget(agent_state)
+        # Initialize the run limits (budget + wall clock) for this run
+        self.run_limits = await _sec.load_run_limits(self)
+        self.token_budget = self.run_limits.budget
         result = await self._step(
             agent_state=agent_state,
             input_messages=input_messages,
@@ -250,6 +251,8 @@ class LettaAgent(BaseAgent):
         await _sec.load_tool_call_policy(self)
         self.agent_state = agent_state
         await _sec.load_canary(self)
+        self.run_limits = await _sec.load_run_limits(self)
+        self.token_budget = self.run_limits.budget
         llm_client = LLMClient.create(
             provider_type=agent_state.llm_config.model_endpoint_type,
             put_inner_thoughts_first=True,
@@ -265,6 +268,12 @@ class LettaAgent(BaseAgent):
 
         max_steps = clamp_max_steps(max_steps)
         for i in range(max_steps):
+            _trip = _sec.check_run_limits(getattr(self, "run_limits", None))
+            if _trip is not None:
+                self.stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded.value)
+                self.logger.warning(f"Run limit exceeded: {_trip}")
+                await _sec.audit_run_limit_trip(self, _trip)
+                break
             if in_context_messages[-1].role == "approval":
                 approval_request_message = in_context_messages[-1]
                 step_metrics = await self.step_manager.get_step_metrics_async(step_id=approval_request_message.step_id, actor=self.actor)
@@ -624,6 +633,8 @@ class LettaAgent(BaseAgent):
         await _sec.load_tool_call_policy(self)
         self.agent_state = agent_state
         await _sec.load_canary(self)
+        self.run_limits = await _sec.load_run_limits(self)
+        self.token_budget = self.run_limits.budget
         llm_client = LLMClient.create(
             provider_type=agent_state.llm_config.model_endpoint_type,
             put_inner_thoughts_first=True,
@@ -639,6 +650,12 @@ class LettaAgent(BaseAgent):
         usage = LettaUsageStatistics()
         max_steps = clamp_max_steps(max_steps)
         for i in range(max_steps):
+            _trip = _sec.check_run_limits(getattr(self, "run_limits", None))
+            if _trip is not None:
+                stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded.value)
+                self.logger.warning(f"Run limit exceeded: {_trip}")
+                await _sec.audit_run_limit_trip(self, _trip)
+                break
             if in_context_messages[-1].role == "approval":
                 approval_request_message = in_context_messages[-1]
                 step_metrics = await self.step_manager.get_step_metrics_async(step_id=approval_request_message.step_id, actor=self.actor)
@@ -993,6 +1010,8 @@ class LettaAgent(BaseAgent):
         await _sec.load_tool_call_policy(self)
         self.agent_state = agent_state
         await _sec.load_canary(self)
+        self.run_limits = await _sec.load_run_limits(self)
+        self.token_budget = self.run_limits.budget
         llm_client = LLMClient.create(
             provider_type=agent_state.llm_config.model_endpoint_type,
             put_inner_thoughts_first=True,
@@ -1008,6 +1027,12 @@ class LettaAgent(BaseAgent):
 
         max_steps = clamp_max_steps(max_steps)
         for i in range(max_steps):
+            _trip = _sec.check_run_limits(getattr(self, "run_limits", None))
+            if _trip is not None:
+                stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded.value)
+                self.logger.warning(f"Run limit exceeded: {_trip}")
+                await _sec.audit_run_limit_trip(self, _trip)
+                break
             if in_context_messages[-1].role == "approval":
                 approval_request_message = in_context_messages[-1]
                 step_metrics = await self.step_manager.get_step_metrics_async(step_id=approval_request_message.step_id, actor=self.actor)

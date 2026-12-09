@@ -20,6 +20,7 @@ Usage in agent files:
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Optional
 
 from letta.log import get_logger
@@ -28,7 +29,7 @@ if TYPE_CHECKING:
     from letta.agents.base_agent import BaseAgent
     from letta.agents.base_agent_v2 import BaseAgentV2
     from letta.agents.token_budget import TokenBudget
-    from letta.security.policy import PolicyDecision
+    from letta.security.policy import PolicyDecision, ToolCallPolicy
 
 logger = get_logger(__name__)
 
@@ -185,14 +186,47 @@ async def load_tool_call_policy(agent) -> None:
             result = await session.execute(stmt)
             policy_model = result.scalar_one_or_none()
             if policy_model and policy_model.policy:
-                agent.policy_checker.update_policy(ToolCallPolicy(**policy_model.policy))
+                policy = ToolCallPolicy.with_deployment_default_loop_detection(policy_model.policy)
             else:
-                agent.policy_checker.update_policy(ToolCallPolicy())
+                policy = ToolCallPolicy.with_deployment_default_loop_detection(None)
+
+            # A stored loop-detection disable counts only when an
+            # agent_security_overrides row of kind 'loop_detection_off'
+            # was written by the admin (the admin PUT/PATCH writes it,
+            # audited). Earlier app-set disables and any future write
+            # path without that row fall back to the deployment default.
+            # An unreadable provenance store counts as no row: the safe
+            # direction keeps the default loop detection ON.
+            from letta.orm.app_security_managers import AgentSecurityOverrideManager
+
+            try:
+                override = await AgentSecurityOverrideManager().get(agent.agent_id, "loop_detection_off")
+            except Exception:
+                override = None
+            policy, skipped = _apply_loop_detection_opt_out(policy, override)
+            if skipped and hasattr(agent, "logger"):
+                agent.logger.warning("stored loop-detection disable ignored: no admin override row; the deployment default applies")
+
+            agent.policy_checker.update_policy(policy)
             # Inject default secret-detection rule if not present
             _inject_default_secret_rule(agent)
     except Exception as e:
         agent.logger.error(f"Failed to load tool call policy, denying all tools (fail-closed): {e}")
         agent.policy_checker.deny_all = True
+
+
+def _apply_loop_detection_opt_out(policy: "ToolCallPolicy", override_row) -> tuple["ToolCallPolicy", bool]:
+    """A stored loop-detection disable counts only when the override row
+    (kind 'loop_detection_off') was written by the admin; the admin
+    PUT/PATCH writes it, audited. Any other stored disable — earlier
+    app-written policies or a future write path without the row — falls
+    back to the deployment default. Returns (policy, skipped)."""
+    from letta.security.policy import ToolCallPolicy
+
+    if policy.loop_detection is not None and not policy.loop_detection.enabled:
+        if override_row is None or getattr(override_row, "set_by", None) != "admin":
+            return ToolCallPolicy.with_deployment_default_loop_detection(None), True
+    return policy, False
 
 
 async def load_canary(agent) -> None:
@@ -503,32 +537,240 @@ async def check_policy(
 # Token budget creation — called per step
 # ---------------------------------------------------------------------------
 
+# A stored per-agent run budget above this clamps at load (the release
+# notice). Only the operator's setting may disable a budget: a per-agent
+# 0, a negative value, or a non-integer falls back to the deployment
+# default and is logged.
+RUN_BUDGET_LOAD_CLAMP = 500_000
 
-def create_token_budget(agent_state) -> "TokenBudget":
+
+def _typed_int(value) -> Optional[int]:
+    """Accept only real integers (bool excluded). None passes through."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if value <= 0:
+        return None  # 0 and negatives are not budgets; the caller logs
+    return value
+
+
+def create_token_budget(
+    agent_state,
+    admin_increase: Optional[int] = None,
+) -> "TokenBudget":
     """Create a TokenBudget from agent metadata.
 
     Pure function — reads from agent_state.metadata and
     agent_state.llm_config.context_window. No self needed.
 
-    Budget settings are stored in agent.metadata, not in LLMConfig
-    (which is HIGH-activity upstream). Budgets are resource management,
-    not security — they stay separate from the policy engine.
+    The deployment default (settings) is ON. Agent metadata can only
+    LOWER the run budget: a stored 0, a negative value, or a non-integer
+    falls back to the deployment default (and is logged by the loader).
+    An admin-written increase arrives through ``admin_increase`` — the
+    value of an agent_security_overrides row of kind 'budget_increase'
+    written by the admin (audited) — and replaces the run budget
+    outright; metadata never raises a budget. Stored metadata values
+    above 500,000 clamp at load (the release notice).
 
     Metadata keys:
-    - token_budget_run: int | None — max cumulative tokens per run
+    - token_budget_run: int — max cumulative tokens per run
     - token_budget_step: int | None — max tokens per single step
     - token_budget_context_ratio: float — fraction of context_window
-      to allow (default 0.7, matching common vLLM --gpu-memory-utilization)
+      (clamped to <= 0.7)
     """
+    import logging
+
     from letta.agents.token_budget import TokenBudget
+    from letta.settings import settings
 
     metadata = getattr(agent_state, "metadata", None) or {}
+
+    deployment_run = _typed_int(settings.default_token_budget_run)
+    if deployment_run is None:
+        deployment_run = None  # the operator disabled the budget (0)
+    if settings.default_token_budget_run == 0:
+        deployment_run = None
+
+    raw_run = metadata.get("token_budget_run")
+    typed_run = _typed_int(raw_run)
+    if raw_run is not None and typed_run is None:
+        logging.getLogger(__name__).warning(
+            f"agent metadata token_budget_run={raw_run!r} is not a positive integer; using the deployment default"
+        )
+
+    if admin_increase is not None:
+        max_run = admin_increase
+    elif deployment_run is None:
+        # the operator disabled the budget; metadata cannot reintroduce it
+        max_run = None
+    elif typed_run is None:
+        max_run = deployment_run
+    else:
+        max_run = min(typed_run, deployment_run)
+    if max_run is not None and admin_increase is None and max_run > RUN_BUDGET_LOAD_CLAMP:
+        max_run = RUN_BUDGET_LOAD_CLAMP  # the release notice clamp
+
+    raw_step = metadata.get("token_budget_step")
+    typed_step = _typed_int(raw_step)
+    if raw_step is not None and typed_step is None:
+        logging.getLogger(__name__).warning(
+            f"agent metadata token_budget_step={raw_step!r} is not a positive integer; ignoring it"
+        )
+    max_step = typed_step
+    if max_step is not None and max_run is not None:
+        max_step = min(max_step, max_run)
+
+    raw_ratio = metadata.get("token_budget_context_ratio", 0.7)
+    try:
+        ratio = float(raw_ratio)
+    except (TypeError, ValueError):
+        ratio = 0.7
+    ratio = min(ratio, 0.7)
+
     return TokenBudget(
-        max_run_tokens=metadata.get("token_budget_run"),
-        max_step_tokens=metadata.get("token_budget_step"),
+        max_run_tokens=max_run,
+        max_step_tokens=max_step,
         context_window_limit=agent_state.llm_config.context_window,
-        context_window_ratio=metadata.get("token_budget_context_ratio", 0.7),
+        context_window_ratio=ratio,
     )
+
+
+# ---------------------------------------------------------------------------
+# Run limits — wall clock + budget, one choke point for every step loop
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class RunLimits:
+    """Per-run limit context: created once at run start, checked every
+    iteration of every step loop via :func:`check_run_limits`.
+
+    ``shared`` runs (groups) pass one instance across participant agents
+    so a group run is bounded as a whole, not per turn.
+    """
+
+    run_started_monotonic: float
+    wall_clock_seconds: Optional[int]
+    budget: Optional["TokenBudget"] = None
+    shared: bool = False
+    tripped_reason: Optional[str] = None
+
+    @classmethod
+    def for_run(cls, budget: Optional["TokenBudget"] = None, group: bool = False) -> "RunLimits":
+        import time as _time
+
+        from letta.settings import settings
+
+        wall = _typed_int(settings.run_wall_clock_seconds)
+        if wall is None and settings.run_wall_clock_seconds == 0:
+            wall = None  # the operator explicitly disabled it
+        return cls(run_started_monotonic=_time.monotonic(), wall_clock_seconds=wall, budget=budget, shared=group)
+
+
+async def load_run_limits(agent) -> "RunLimits":
+    """Load the agent's run limits at the start of a run.
+
+    Reads the budget via :func:`create_token_budget`. When the operator's
+    increase switch is on, an increase comes only from an
+    agent_security_overrides row of kind 'budget_increase' written by the
+    admin — the raised budget is that row's value, never agent metadata.
+    Never raises: a failed provenance read fails closed (no increase).
+    """
+    from letta.settings import settings
+
+    # a group run shares one RunLimits across participants: the group
+    # manager assigned it before the step; reuse it so the whole run is
+    # bounded, not each participant turn
+    existing = getattr(agent, "run_limits", None)
+    if existing is not None and getattr(existing, "shared", False):
+        agent.token_budget = existing.budget
+        return existing
+
+    admin_increase: Optional[int] = None
+    if settings.allow_agent_budget_increase:
+        try:
+            from letta.orm.app_security_managers import AgentSecurityOverrideManager
+
+            row = await AgentSecurityOverrideManager().get(agent.agent_id, "budget_increase")
+            if row is not None and row.set_by == "admin":
+                value = (row.value or {}).get("token_budget_run")
+                typed = _typed_int(value)
+                if typed is not None:
+                    admin_increase = typed
+                    from letta.security.audit import AuditLogger
+
+                    await AuditLogger().log(
+                        agent_id=agent.agent_id,
+                        organization_id=getattr(getattr(agent, "actor", None), "organization_id", None),
+                        event_type="budget_increase_admin_override_used",
+                        event_data={"token_budget_run": typed, "set_by": row.set_by},
+                        actor_id=getattr(getattr(agent, "actor", None), "id", None),
+                    )
+        except Exception as e:
+            if hasattr(agent, "logger"):
+                agent.logger.warning(f"Failed to read the budget increase override; treating as absent: {e}")
+
+    budget = create_token_budget(getattr(agent, "agent_state", None) or agent, admin_increase=admin_increase)
+    limits = RunLimits.for_run(budget=budget)
+    agent.run_limits = limits
+    return limits
+
+
+def check_run_limits(limits: Optional[RunLimits], step_tokens: int = 0, total_run_tokens: int = 0, current_context_tokens: Optional[int] = None) -> Optional[str]:
+    """Check tokens and the wall clock at the top of a step-loop
+    iteration.
+
+    Returns a tripped reason string when the run must stop, else None.
+    The reason is stable and safe to log and audit; the caller sets
+    ``StopReasonType.max_tokens_exceeded`` and records a security event
+    naming the limit that tripped.
+    """
+    import time as _time
+
+    if limits is None:
+        return None
+    if limits.tripped_reason:
+        return limits.tripped_reason
+
+    if limits.budget is not None and (step_tokens or total_run_tokens or current_context_tokens is not None):
+        decision = limits.budget.check(
+            step_tokens=step_tokens,
+            total_run_tokens=total_run_tokens,
+            current_context_tokens=current_context_tokens,
+        )
+        if decision.exceeded:
+            limits.tripped_reason = f"budget:{decision.budget_type}:{decision.reason}"
+            return limits.tripped_reason
+
+    if limits.wall_clock_seconds is not None:
+        elapsed = _time.monotonic() - limits.run_started_monotonic
+        if elapsed > limits.wall_clock_seconds:
+            limits.tripped_reason = f"wall_clock:run_wall_clock_seconds={limits.wall_clock_seconds} elapsed={elapsed:.1f}s"
+            return limits.tripped_reason
+
+    # loop detection stays a per-tool-call decision inside the policy
+    # engine; the deployment default is merged at policy load, and the
+    # operator's run-code carve-out is applied there (policy_gate.py).
+    return None
+
+
+async def audit_run_limit_trip(agent, detail: str) -> None:
+    """Record a security event naming which run limit tripped, so
+    operators can see a stopped run without reading logs."""
+    try:
+        from letta.security.audit import AuditLogger
+
+        await AuditLogger().log(
+            agent_id=getattr(agent, "agent_id", None),
+            organization_id=getattr(getattr(agent, "actor", None), "organization_id", None),
+            event_type="run_limit_tripped",
+            event_data={"detail": detail},
+            actor_id=getattr(getattr(agent, "actor", None), "id", None),
+        )
+    except Exception:
+        if hasattr(agent, "logger"):
+            agent.logger.warning("run limit audit write failed")
 
 
 # ---------------------------------------------------------------------------

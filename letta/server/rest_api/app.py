@@ -183,6 +183,15 @@ async def lifespan(app_: FastAPI):
 
     initialize_readiness_state(reason="warming", source="lifespan_startup")
 
+    # an operator disabling a run-limit default explicitly (0) is
+    # a deliberate act — warn once at startup so it is never silent
+    from letta.settings import settings as _settings
+
+    if _settings.default_token_budget_run <= 0:
+        logging.getLogger(__name__).warning("default_token_budget_run=0: the per-run token budget is DISABLED")
+    if _settings.run_wall_clock_seconds <= 0:
+        logging.getLogger(__name__).warning("run_wall_clock_seconds=0: the run wall clock is DISABLED")
+
     # Initialize event loop watchdog
     try:
         import asyncio

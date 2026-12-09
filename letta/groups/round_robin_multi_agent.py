@@ -52,6 +52,15 @@ class RoundRobinMultiAgent(BaseAgent):
             agents[agent_id] = self.load_participant_agent(agent_id=agent_id)
             message_index[agent_id] = 0
 
+        # one shared run context bounds the group run as a whole —
+        # every participant iterates the same budget/wall-clock instance,
+        # so max_turns cannot multiply LLM calls past the run budget
+        from letta.security.agent_security import RunLimits, create_token_budget
+
+        _group_limits = RunLimits.for_run(budget=create_token_budget(self.agent_state), group=True)
+        for participant_agent in agents.values():
+            participant_agent.run_limits = _group_limits
+
         # Prepare new messages
         new_messages = []
         for message in input_messages:
@@ -61,7 +70,14 @@ class RoundRobinMultiAgent(BaseAgent):
             new_messages.append(message)
 
         try:
+            from letta.security.agent_security import check_run_limits
+
             for i in range(self.max_turns):
+                # the shared run context can end the group run
+                _trip = check_run_limits(_group_limits)
+                if _trip is not None:
+                    self.interface.step_complete()
+                    break
                 # Select speaker
                 speaker_id = self.agent_ids[i % len(self.agent_ids)]
 
