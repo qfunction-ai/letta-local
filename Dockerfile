@@ -69,6 +69,16 @@ ARG NODE_VERSION=26.14.0
 ARG NODE_SHA256_AMD64=9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1
 ARG NODE_SHA256_ARM64=99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833915e872b
 
+# npm replaces the copy bundled in the Node tarball; pinned to an exact
+# release (the then-current npm@latest, registry.npmjs.org/npm/latest).
+# The npm-tree "tar" package is pinned separately: its sha256 was taken
+# from the bytes whose sha512 matches the registry's published
+# integrity string for that exact version
+# (registry.npmjs.org/tar/7.5.24, dist.integrity).
+ARG NPM_VERSION=12.2.3
+ARG TAR_VERSION=7.5.24
+ARG TAR_SHA256=c6720e7bb10839d1bc01261741b12ec0e5f46d16f15f5e5691ce6bae561d85f6
+
 # Allow overriding the OpenTelemetry Collector version and let Docker inject TARGETARCH during build
 ARG OTEL_VERSION=0.166.0
 # sha256s from the release's per-asset sidecar files
@@ -81,6 +91,7 @@ ARG TARGETARCH
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends curl python3 python3-venv libpq-dev redis-server && \
+    apt-get install -y --no-install-recommends --only-upgrade zstd libzstd1 && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # Node.js from the official nodejs.org tarball (https://nodejs.org/dist/),
@@ -102,7 +113,17 @@ RUN set -eux; \
     ln -sf "/usr/local/lib/nodejs/node-v${NODE_VERSION}-linux-${NODE_ARCH}/bin/node" /usr/local/bin/node; \
     ln -sf "/usr/local/lib/nodejs/node-v${NODE_VERSION}-linux-${NODE_ARCH}/bin/npm" /usr/local/bin/npm; \
     ln -sf "/usr/local/lib/nodejs/node-v${NODE_VERSION}-linux-${NODE_ARCH}/bin/npx" /usr/local/bin/npx; \
-    rm -f "/tmp/${NODE_TARBALL}"
+    npm config set prefix "/usr/local/lib/nodejs/node-v${NODE_VERSION}-linux-${NODE_ARCH}" && \
+    npm install -g --no-audit --no-fund npm@${NPM_VERSION} && \
+    cd "/usr/local/lib/nodejs/node-v${NODE_VERSION}-linux-${NODE_ARCH}/lib/node_modules/npm" && \
+    rm -rf node_modules/tar && mkdir -p node_modules/tar && \
+    curl -fsSL "https://registry.npmjs.org/tar/-/tar-${TAR_VERSION}.tgz" -o /tmp/npm-tar.tgz && \
+    echo "${TAR_SHA256}  /tmp/npm-tar.tgz" | sha256sum --check --status && \
+    tar -xzf /tmp/npm-tar.tgz -C node_modules/tar --strip-components=1 && \
+    rm -f /tmp/npm-tar.tgz && \
+    rm -f "/tmp/${NODE_TARBALL}" && \
+    test -f node_modules/tar/package.json && \
+    npm --version
 
 RUN set -eux; \
     case "${TARGETARCH:-amd64}" in \
@@ -119,6 +140,22 @@ RUN set -eux; \
     rm /tmp/otel-collector.tar.gz && \
     mkdir -p /etc/otel
 
+
+# The privilege-drop call sites (the base image's entrypoint and our
+# startup.sh) invoke gosu to drop to the postgres user. The scanner reads
+# binaries on disk, and every gosu binary the base ships - and every
+# release upstream has published - carries Go-runtime findings no gosu
+# release fixes, so the gate cannot pass with any gosu binary present.
+# The binary is replaced by a setpriv-backed shim at the PATH-preferred
+# location and every other copy is removed: the call sites keep their
+# spelling, the privilege drop is done by Debian-packaged util-linux
+# (patched by Debian security), and no gosu binary exists in the image.
+RUN set -eux; \
+    rm -f /usr/bin/gosu /usr/local/bin/gosu; \
+    printf '#!/bin/sh\n[ "$#" -ge 1 ] || exit 1\nu="$1"\nshift\nexec setpriv --reuid="$u" --regid="$(id -g "$u")" --init-groups "$@"\n' > /usr/local/bin/gosu; \
+    chmod 0755 /usr/local/bin/gosu; \
+    command -v setpriv >/dev/null || apt-get install -y --no-install-recommends setpriv; \
+    gosu nobody true
 
 # Add OpenTelemetry Collector configs
 COPY otel/otel-collector-config-file.yaml /etc/otel/config-file.yaml
