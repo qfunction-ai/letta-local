@@ -50,11 +50,11 @@ dependencies = [
     "anthropic>=0.75.0",
     "letta-client>=1.7.12",
     "openai[realtime]>=2.24.0",
-    "opentelemetry-api==1.30.0",
-    "opentelemetry-sdk==1.30.0",
-    "opentelemetry-instrumentation-requests==0.51b0",
-    "opentelemetry-instrumentation-sqlalchemy==0.51b0",
-    "opentelemetry-exporter-otlp==1.30.0",
+    "opentelemetry-api>=1.45.1",
+    "opentelemetry-sdk>=1.45.1",
+    "opentelemetry-instrumentation-requests>=0.58b0",
+    "opentelemetry-instrumentation-sqlalchemy>=0.58b0",
+    "opentelemetry-exporter-otlp>=1.45.1",
     "faker>=36.1.0",
     "colorama>=0.4.6",
     "marshmallow-sqlalchemy>=1.4.1",
@@ -115,7 +115,7 @@ experimental = [
 server = [
     "websockets",
     "fastapi>=0.115.6",
-    "uvicorn==0.31.1",  # v0.16.42: mcp 1.30.0 (the redirect fix) needs uvicorn>=0.31.1; smallest step from 0.29.0
+    "uvicorn>=0.35",  # v0.16.44: fastmcp 2.14 (the MCP advisory fixes) needs uvicorn>=0.35; the 0.31.1 floor was mcp 1.30.0's
 ]
 
 # ====== LLM Providers ======
@@ -151,7 +151,7 @@ external-tools = [
 desktop = [
     "websockets",
     "fastapi>=0.115.6",
-    "uvicorn==0.31.1",  # v0.16.42: mcp 1.30.0 (the redirect fix) needs uvicorn>=0.31.1; smallest step from 0.29.0
+    "uvicorn>=0.35",  # v0.16.44: fastmcp 2.14 (the MCP advisory fixes) needs uvicorn>=0.35; the 0.31.1 floor was mcp 1.30.0's
     "langchain>=0.3.7",
     "wikipedia>=1.4.0",
     "langchain-community>=0.3.7",
