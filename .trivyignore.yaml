@@ -3,5 +3,21 @@
 # trivy stops suppressing after that date, the finding re-appears, and
 # the scan fails — a stale suppression never lives forever. The shape is
 # enforced by tests/reviewer/test_container_publish_workflow.py, which
-# validates entries against a fixture; this file ships empty.
+# validates entries against a fixture.
+#
+# The one deliberate misconfiguration suppression below is a scheduling
+# decision, not a missed fix: the single-container mode runs the whole
+# stack (app, internal postgres, redis, otel collector) in one container
+# by design and must start as root so the image's entrypoint can drop to
+# the postgres user via gosu. Running the stack under a dedicated
+# non-root user is deferred to the next release; when that lands, this
+# entry is removed. It is scoped to the two image Dockerfiles so it can
+# never silence the check anywhere else.
+misconfigurations:
+  - id: AVD-DS-0002
+    paths:
+      - Dockerfile
+      - db/Dockerfile.simple
+    statement: The single-container image starts as root so its entrypoint can drop to the postgres user with gosu; a dedicated non-root user for the whole stack is deferred to the next release, tracked for this image line.
+    expired_at: "2027-03-31"
 vulnerabilities: []

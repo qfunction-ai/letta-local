@@ -22,6 +22,11 @@ TRIVYIGNORE = ROOT / ".trivyignore.yaml"
 README = ROOT / "README.md"
 IDENTITY_PREFIX = "https://github.com/qfunction-ai/letta-local/.github/workflows/container-publish.yml@refs/tags/"
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
+ANY_CONTAINER_STARTS_AS_ROOT = (
+    "The single-container image starts as root so its entrypoint can drop to the "
+    "postgres user with gosu; a dedicated non-root user for the whole stack is "
+    "deferred to the next release, tracked for this image line."
+)
 
 
 def _workflow():
@@ -204,6 +209,28 @@ def test_the_real_trivyignore_file_ships_empty():
         "the shipped .trivyignore.yaml must be vulnerabilities: [] — real suppressions are added deliberately with expired_at"
     )
     _validate_entries(doc.get("vulnerabilities") or [])
+
+    allowed = [
+        {
+            "id": "AVD-DS-0002",
+            "paths": ["Dockerfile", "db/Dockerfile.simple"],
+            "statement": ANY_CONTAINER_STARTS_AS_ROOT,
+            "expired_at": "2027-03-31",
+        },
+    ]
+    shipped = doc.get("misconfigurations") or []
+    assert shipped == allowed, (
+        "the shipped misconfigurations must be exactly the one allowed entry — "
+        f"got: {shipped}"
+    )
+    _validate_entries(shipped)
+    for entry in shipped:
+        assert entry.get("paths") == ["Dockerfile", "db/Dockerfile.simple"], (
+            "the root-as-startup suppression may cover only the two image Dockerfiles"
+        )
+        assert "root" in entry.get("statement", "") and "gosu" in entry.get("statement", ""), (
+            "the suppression's statement must say what the image does and why, not just cite a rule id"
+        )
 
 
 def test_trivy_also_scans_code_only_pushes_to_main():
