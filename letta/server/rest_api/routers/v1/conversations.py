@@ -7,6 +7,8 @@ from pydantic import BaseModel, Field
 from starlette.responses import StreamingResponse
 
 from letta.agents.agent_loop import AgentLoop
+from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
+from letta.orm.conversation import Conversation as ConversationModel
 from letta.agents.letta_agent_v3 import LettaAgentV3
 from letta.constants import REDIS_RUN_ID_PREFIX
 from letta.data_sources.redis_client import NoopAsyncRedisClient, get_redis_client
@@ -235,6 +237,8 @@ async def list_conversation_messages(
         resolved_agent_id = conversation_id
 
     if resolved_agent_id:
+        # the agent must belong to the caller's organization
+        await server.agent_manager.validate_agent_exists_async(resolved_agent_id, actor)
         return await server.get_agent_recall_async(
             agent_id=resolved_agent_id,
             after=after,
@@ -249,6 +253,8 @@ async def list_conversation_messages(
             actor=actor,
         )
 
+    # the conversation must belong to the caller's organization
+    await assert_id_in_organization_async(ConversationModel, conversation_id, actor.organization_id, "conversation")
     return await conversation_manager.list_conversation_messages(
         conversation_id=conversation_id,
         actor=actor,
@@ -711,6 +717,20 @@ async def retrieve_conversation_stream(
     **Deprecated**: Passing an agent ID as conversation_id still works but will be removed.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+
+    # ownership first: agent-direct mode names an agent (checked through the
+    # actor-scoped lookup), the plain path names a conversation
+    stream_resolved_agent_id = None
+    if conversation_id == "default" and request and request.agent_id:
+        stream_resolved_agent_id = request.agent_id
+    elif conversation_id.startswith("agent-"):
+        stream_resolved_agent_id = conversation_id
+    if stream_resolved_agent_id:
+        await server.agent_manager.validate_agent_exists_async(stream_resolved_agent_id, actor)
+    else:
+        # the conversation must belong to the caller's organization
+        await assert_id_in_organization_async(ConversationModel, conversation_id, actor.organization_id, "conversation")
+
     runs_manager = RunManager()
     redis_client = await get_redis_client()
 

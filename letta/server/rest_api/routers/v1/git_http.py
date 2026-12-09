@@ -269,6 +269,14 @@ async def proxy_git_http(
     Requires LETTA_MEMFS_SERVICE_URL to be configured.
     """
 
+    # Authorization first: a repo path that names an agent must name one in
+    # the caller's organization, before anything else is answered.
+    actor = headers.actor
+    agent_id = _parse_agent_id_from_repo_path(path)
+    sync_after_push_context = None
+    if agent_id is not None:
+        await server.agent_manager.validate_agent_exists_async(agent_id, actor)
+
     memfs_url = _get_memfs_service_url()
 
     if not memfs_url:
@@ -285,20 +293,16 @@ async def proxy_git_http(
 
     req_headers = _filter_forward_headers(request.headers.items())
 
-    # The actor is resolved once by get_headers, so the upstream always sees
-    # this server's organization identity — never a client-supplied one.
-    actor = headers.actor
     # Exactly one X-Organization-Id header, set from the authenticated
     # actor; any client-supplied value is dropped.
     req_headers.pop("x-organization-id", None)
     req_headers["x-organization-id"] = actor.organization_id
 
-    # Resolve org_id from the authenticated actor + agent and forward to memfs.
-    agent_id = _parse_agent_id_from_repo_path(path)
-    sync_after_push_context = None
     if agent_id is not None:
-        # Authorization check: ensure the actor can access this agent.
-        await server.agent_manager.get_agent_by_id_async(agent_id=agent_id, actor=actor, include_relationships=[])
+        # Defer post-push sync until after the upstream response stream has fully
+        # completed, so memfs has finished persisting refs/objects.
+        if request.method == "POST" and path.endswith("git-receive-pack"):
+            sync_after_push_context = (actor, agent_id, time.perf_counter())
 
         # Defer post-push sync until after the upstream response stream has fully
         # completed, so memfs has finished persisting refs/objects.

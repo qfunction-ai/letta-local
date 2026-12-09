@@ -201,19 +201,6 @@ async def retrieve_usage_for_run(
     return await runs_manager.get_run_usage(run_id=run_id, actor=actor)
 
 
-@router.get("/{run_id}/metrics", response_model=RunMetrics, operation_id="retrieve_metrics_for_run")
-async def retrieve_metrics_for_run(
-    run_id: str,
-    headers: HeaderParams = Depends(get_headers),
-    server: "SyncServer" = Depends(get_letta_server),
-):
-    """
-    Get run metrics by run ID.
-    """
-    actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
-    runs_manager = RunManager()
-    return await runs_manager.get_run_metrics_async(run_id=run_id, actor=actor)
-
 
 @router.get("/{run_id}/metrics", response_model=RunMetrics, operation_id="retrieve_metrics_for_run")
 async def retrieve_metrics_for_run(
@@ -287,15 +274,19 @@ async def retrieve_trace_for_run(
 
     Requires ClickHouse to be configured for trace storage.
     """
+    actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the run must belong to the caller's organization
+    from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
+    from letta.orm.run import Run as RunModel
+    await assert_id_in_organization_async(RunModel, run_id, actor.organization_id, "run")
+    runs_manager = RunManager()
+
     # OTEL traces are only available when ClickHouse is configured
     if not settings.clickhouse_endpoint:
         raise HTTPException(
             status_code=501,
             detail="OTEL traces require ClickHouse. Set LETTA_CLICKHOUSE_ENDPOINT and configure ClickHouse connection.",
         )
-
-    actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
-    runs_manager = RunManager()
 
     # We assume trace_id is stable across all steps in a run, but individual step rows may
     # lack trace_id (e.g. older data). Grab a few and pick the first populated value.
@@ -318,6 +309,11 @@ async def delete_run(
     Delete a run by its run_id.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the run must belong to the caller's organization
+    from letta.orm.run import Run as RunModel
+    from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
+
+    await assert_id_in_organization_async(RunModel, run_id, actor.organization_id, "run")
     runs_manager = RunManager()
     return await runs_manager.delete_run_by_id(run_id=run_id, actor=actor)
 

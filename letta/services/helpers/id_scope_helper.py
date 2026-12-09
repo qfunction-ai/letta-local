@@ -31,3 +31,15 @@ async def assert_ids_in_organization_async(session, model: Type, ids: List[str],
     missing = [i for i in ids if i not in found]
     if missing:
         raise NoResultFound(f"{len(missing)} {label} id(s) not found in this organization")
+
+
+async def assert_id_in_organization_async(model: Type, id: str, organization_id: str, label: str) -> None:
+    """Assert `id` names a row of `model` inside `organization_id`;
+    otherwise raise NoResultFound (→ 404) with the count of the
+    offenders, never the ids themselves. Soft-deleted rows do not
+    resolve. Single-id form of `assert_ids_in_organization_async` for
+    request-supplied path ids."""
+    from letta.server.db import db_registry
+
+    async with db_registry.async_session() as session:
+        await assert_ids_in_organization_async(session, model, [id], organization_id, label)

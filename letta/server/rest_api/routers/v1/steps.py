@@ -5,6 +5,8 @@ from fastapi import APIRouter, Body, Depends, Header, Query
 from pydantic import BaseModel, Field
 
 from letta.schemas.letta_message import LettaMessageUnion
+from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
+from letta.orm.step import Step as StepModel
 from letta.schemas.message import Message
 from letta.schemas.provider_trace import ProviderTrace
 from letta.schemas.step import Step
@@ -168,5 +170,7 @@ async def update_step_transaction_id(
     """
     Update the transaction ID for a step.
     """
-    actor = await server.user_manager.get_actor_or_default_async(user_id=headers.actor_id)
+    actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the step must belong to the caller's organization
+    await assert_id_in_organization_async(StepModel, step_id, actor.organization_id, "step")
     return await server.step_manager.update_step_transaction_id(actor=actor, step_id=step_id, transaction_id=transaction_id)

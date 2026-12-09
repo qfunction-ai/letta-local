@@ -911,8 +911,12 @@ def _build_git_app(actor_org="org-gitactor-1111"):
     async def _get_agent(agent_id=None, actor=None, include_relationships=None):
         return MagicMock()
 
+    async def _validate_agent(agent_id=None, actor=None):
+        return None
+
     stub_server.user_manager.get_actor_or_default_async = _get_actor
     stub_server.agent_manager.get_agent_by_id_async = _get_agent
+    stub_server.agent_manager.validate_agent_exists_async = _validate_agent
 
     async def _server():
         return stub_server
@@ -1086,12 +1090,12 @@ def test_git_proxy_agent_check_failure_sends_nothing(monkeypatch):
     async def _get_actor(actor_id=None):
         return actor
 
-    async def _get_agent(agent_id=None, actor=None, include_relationships=None):
+    async def _validate_agent(agent_id=None, actor=None):
         raise RuntimeError("agent lookup denied")
 
     stub_server = MagicMock()
     stub_server.user_manager.get_actor_or_default_async = _get_actor
-    stub_server.agent_manager.get_agent_by_id_async = _get_agent
+    stub_server.agent_manager.validate_agent_exists_async = _validate_agent
 
     async def _server():
         return stub_server
