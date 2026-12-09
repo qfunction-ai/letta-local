@@ -47,6 +47,34 @@ from letta.validators import raise_on_invalid_id
 logger = get_logger(__name__)
 
 
+async def void_tool_network_grant(tool_id: str, actor) -> None:
+    """v0.16.44: delete a tool's network grant and audit the void.
+    Fail-open: a deployment without the grants table (the overrides
+    migration is Postgres-only) logs a warning and returns — a source
+    edit must never fail on grant bookkeeping. The runtime hash check
+    in the executor still blocks network either way."""
+    from letta.orm.app_security_managers import ToolNetworkGrantManager
+    from letta.security.audit import AuditLogger
+
+    try:
+        await ToolNetworkGrantManager().revoke(tool_id=tool_id)
+    except Exception as e:
+        logger.warning(f"network grant void skipped for {tool_id}: grants store unavailable ({type(e).__name__})")
+        return
+    try:
+        await AuditLogger().log(
+            agent_id=None,
+            organization_id=actor.organization_id,
+            event_type="tool_network_grant_voided",
+            event_data={"tool_id": tool_id},
+            actor_id=actor.id,
+            scope="deployment",
+        )
+    except Exception as e:
+        logger.warning(f"network grant void audit skipped for {tool_id}: {type(e).__name__}")
+
+
+
 # NOTE: function name and nested modal function decorator name must stay in sync with MODAL_DEFAULT_TOOL_NAME
 def modal_tool_wrapper(tool: PydanticTool, actor: PydanticUser, sandbox_env_vars: dict | None = None, project_id: str = "default"):
     """Create a Modal function wrapper for a tool"""
@@ -1135,6 +1163,17 @@ class ToolManager:
 
             if updated_tool_type:
                 tool.tool_type = updated_tool_type
+
+            # v0.16.44: a change to what the grant hash covers voids the
+            # tool's network grant, making the void visible and audited.
+            # The revoke runs in its OWN session and must never fail the
+            # source edit: a deployment without the grants table (the
+            # overrides migration is Postgres-only) logs and proceeds —
+            # the runtime hash check in the executor is what binds, so
+            # network is blocked regardless.
+            grant_covered = ("source_code", "pip_requirements", "npm_requirements", "tool_type")
+            if any(key in update_data for key in grant_covered) or updated_tool_type is not None:
+                await void_tool_network_grant(tool_id=tool.id, actor=actor)
 
             # Save the updated tool to the database
             tool = await tool.update_async(db_session=session, actor=actor)

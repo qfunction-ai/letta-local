@@ -121,12 +121,21 @@ class SandboxToolExecutor(ToolExecutor):
                     # sandbox object had already snapshotted it — the promote
                     # was dead code, so requires_network tools silently had
                     # connect() blocked by seccomp.
+                    # v0.16.44: the promote also requires a network grant for
+                    # this tool whose hash still matches the tool's source,
+                    # requirements and type — the runtime hash check is what
+                    # binds, so a source change through ANY path voids the
+                    # grant in effect. Fail closed: an unreadable grants
+                    # store counts as no grant.
                     if tool.metadata_ and tool.metadata_.get("requires_network"):
-                        if sandbox_config is None:
-                            sandbox_config = SandboxConfig(type=SandboxType.LANDLOCK, config={})
-                        sandbox_config = sandbox_config.model_copy(update={
-                            "config": {**sandbox_config.config, "allow_tcp_connect": True}
-                        })
+                        from letta.orm.app_security_managers import ToolNetworkGrantManager
+
+                        if await ToolNetworkGrantManager().has_valid_grant(tool):
+                            if sandbox_config is None:
+                                sandbox_config = SandboxConfig(type=SandboxType.LANDLOCK, config={})
+                            sandbox_config = sandbox_config.model_copy(update={
+                                "config": {**sandbox_config.config, "allow_tcp_connect": True}
+                            })
                     sandbox = AsyncToolSandboxLandlock(
                         function_name,
                         function_args,

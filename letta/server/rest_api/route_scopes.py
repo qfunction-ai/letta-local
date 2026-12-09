@@ -54,6 +54,7 @@ ROUTE_SCOPES: Dict[str, str] = {
     "/v1/admin/apps/{app_id}/revoke": "admin",
     "/v1/admin/apps/{app_id}/users": "admin",
     "/v1/admin/apps/{app_id}/users/{user_id}": "admin",
+    "/v1/admin/tools/{tool_id}/network-grant": "admin",
     "/v1/agents/": "app",
     "/v1/agents/count": "app",
     "/v1/agents/import": "app",

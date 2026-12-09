@@ -196,6 +196,16 @@ async def lifespan(app_: FastAPI):
     if _settings.arg_validation_mode != "audit":
         logging.getLogger(__name__).warning(f"arg_validation_mode={_settings.arg_validation_mode}: flagged tool calls are REFUSED, not just recorded")
 
+    # v0.16.44: the number of network grants on the books at startup —
+    # counts only, never tool ids
+    try:
+        from letta.orm.app_security_managers import ToolNetworkGrantManager
+
+        _grants = await ToolNetworkGrantManager().list()
+        logging.getLogger(__name__).info(f"tool_network_grants={len(_grants)}")
+    except Exception as _e:
+        logging.getLogger(__name__).warning(f"tool_network_grants=unavailable ({type(_e).__name__})")
+
     # Initialize event loop watchdog
     try:
         import asyncio

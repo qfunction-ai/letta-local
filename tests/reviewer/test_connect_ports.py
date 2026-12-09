@@ -2,7 +2,7 @@
 
 The sandbox resolves over TCP (RES_OPTIONS=use-vc; seccomp denies UDP), but the Landlock connect rules
 allowed only 80 and 443, so every hostname lookup from a network-enabled tool failed (probe v2, 7293884059).
-The connect ports are now a validated setting: default 53, 80, 443; replaceable with
+The connect ports are now a validated setting: default 53, 443 (plain-HTTP 80 left the v0.16.44 default); replaceable with
 LETTA_LANDLOCK_TCP_CONNECT_PORTS (a sandbox config's allowed_tcp_connect_ports may narrow it, F3); the internal PostgreSQL,
 Redis and server API ports refused (a Landlock port rule opens a port on every address, loopback included).
 The server passes the list to the wrapper, and the wrapper checks it again.
@@ -34,7 +34,7 @@ def _no_env(monkeypatch):
 
 
 def test_default_includes_dns():
-    assert _config().allowed_tcp_connect_ports == [53, 80, 443]
+    assert _config().allowed_tcp_connect_ports == [53, 443]
 
 
 def test_env_var_replaces_the_default(monkeypatch):
@@ -135,7 +135,7 @@ NET_TOOL = {
 def test_wrapper_default_includes_dns(monkeypatch, capsys):
     code, calls, _ = _drive_wrapper(monkeypatch, capsys, dict(NET_TOOL))
     assert code in (None, 0)
-    assert sorted(p for r, p in calls["net_rules"] if r == CONNECT) == [53, 80, 443]
+    assert sorted(p for r, p in calls["net_rules"] if r == CONNECT) == [53, 443]
 
 
 def test_wrapper_refuses_a_reserved_port(monkeypatch, capsys):

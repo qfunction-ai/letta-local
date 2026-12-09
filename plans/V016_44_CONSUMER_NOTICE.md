@@ -319,3 +319,57 @@ setting (environment variable `LETTA_CONTENT_VALIDATION_DEFAULT`,
 `false` to disable) turns validation off for the whole deployment —
 the operator's kill switch, warned once at startup. Per-agent opt-outs
 remain admin-only regardless.
+
+## Sandbox network: the default ports narrow, grants bind network egress to a tool's exact source, sandbox configs are admin-only
+
+**What changes.** The Landlock sandbox is affected; e2b, modal and
+local sandbox types are untouched.
+
+- **The default TCP connect list becomes DNS + https (53, 443).**
+  Plain-HTTP 80 left the default. A deployment that needs 80 re-adds it
+  with `LETTA_LANDLOCK_TCP_CONNECT_PORTS` (the operator's list).
+- **Stored configs intersect with the operator's list at load.** A
+  stored config that named a port the operator later removed no longer
+  fails its every load: it runs narrowed to the ports still on the
+  operator's list, with a warning naming what was dropped. When
+  nothing survives, it runs on the operator's list, with a warning.
+  **API writes still refuse** ports outside the operator's list.
+- **Network egress for a tool now needs a grant.** A `requires_network`
+  tool gets TCP connect only if an admin granted it network access via
+  `POST /v1/admin/tools/{id}/network-grant` **and** the grant's hash
+  still matches the tool's source code, pip/npm requirements and
+  declared type **at run time**. Editing any of those — through any
+  path — makes the stored grant no longer match, and the tool silently
+  (well: warningly — the grants store logs once) loses network until an
+  admin grants again; the update path also deletes the stale grant and
+  audits a `tool_network_grant_voided` event. Revocation is
+  `DELETE /v1/admin/tools/{id}/network-grant`, audited. If the grants
+  store is unavailable (SQLite, or a lookup error), no tool gets
+  network — fail closed, with a warning logged once at the first
+  refusal. Startup logs the number of grants on the books.
+- **Sandbox configs (and their environment variables) are
+  admin-only.** An app credential creating, updating or deleting a
+  sandbox config or a sandbox environment variable now gets 403 "sandbox
+  configs need the admin credential". Reading stays available to apps.
+- **The upgrade strips network settings from stored configs, with a
+  record.** Before .44 every config was made with the server password
+  (configs record no creator), so the upgrade strips
+  `allow_tcp_connect` and stored path grants from **every** stored
+  config, fail closed, and writes exactly what it removed (config id,
+  organization id, the removed fields and values, the timestamp) to the
+  `sandbox_config_upgrade_strips` table. The dry run prints per-org
+  counts. The downgrade restores from that table. **An admin
+  re-enables** a config's network with `PATCH /v1/sandbox-config/{id}`
+  setting `allow_tcp_connect: true` (the admin credential), and
+  re-grants tools with the network-grant API.
+
+**Who is affected.** Deployments whose network-enabled tools relied on
+port 80 by default (re-add it via the operator env var); apps that
+wrote sandbox configs or env vars (now 403 — switch to the admin
+credential); tools marked `requires_network` whose grants are absent
+(no network until an admin grants); operators reading the audit stream
+(grant/void events).
+
+**The opt-out.** None for the admin-only rule. The operator port list
+is the deployment's network policy; stored configs narrow it, never
+widen it.

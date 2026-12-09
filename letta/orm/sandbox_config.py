@@ -38,6 +38,26 @@ class SandboxConfig(SqlalchemyBase, OrganizationMixin):
         "SandboxEnvironmentVariable", back_populates="sandbox_config", cascade="all, delete-orphan"
     )
 
+    def to_pydantic(self) -> "PydanticSandboxConfig":
+        """v0.16.44: THE load point for stored sandbox configs. A stored
+        config's allowed_tcp_connect_ports intersects with the
+        operator's list before the schema validates it — a port the
+        operator later removed narrows (with a warning) instead of
+        refusing the load, and an empty intersection falls back to the
+        operator's list. The WRITE path still refuses: requests go
+        through SandboxConfigCreate, whose field validator calls
+        check_within_operator_ports."""
+        from letta.services.tool_sandbox.net_ports import intersect_with_operator_ports
+
+        data = dict(self.config or {})
+        inner = data.get("config") if isinstance(data.get("config"), dict) else data
+        ports = inner.get("allowed_tcp_connect_ports")
+        if isinstance(ports, list) and ports:
+            inner["allowed_tcp_connect_ports"] = intersect_with_operator_ports(ports, origin=f"sandbox config {self.id}")
+            if isinstance(data.get("config"), dict):
+                data["config"] = inner
+        return PydanticSandboxConfig(type=self.type, config=data, organization_id=self.organization_id)
+
 
 class SandboxEnvironmentVariable(SqlalchemyBase, OrganizationMixin, SandboxConfigMixin):
     """ORM model for environment variables associated with sandboxes."""

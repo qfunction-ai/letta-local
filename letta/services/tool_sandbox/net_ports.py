@@ -1,22 +1,28 @@
 """TCP connect ports for network-enabled sandboxed tools (v0.16.42 P3-0).
 
 Landlock network rules name a port, not an address, so an allowed port is reachable on every host,
-loopback included. The default adds 53 to 80 and 443: glibc resolves over TCP in the sandbox
+loopback included. The default adds 53 and 443: glibc resolves over TCP in the sandbox
 (RES_OPTIONS=use-vc, because the seccomp filter denies UDP), and without 53 a network-enabled tool
-couldn't resolve any hostname (.41 regression, probe P3-0).
+couldn't resolve any hostname (.41 regression, probe P3-0). Plain-HTTP 80 left the default in
+v0.16.44 — https-only egress by default; an operator can re-add it via the env var.
 
 The operator can replace the list (a proxy port, an internal API) with LETTA_LANDLOCK_TCP_CONNECT_PORTS,
-a comma-separated list. Any org user can create a sandbox config, so a config's allowed_tcp_connect_ports
-may only narrow the operator's list, never add to it (independent review F3). The ports of the
-container's own services are refused: the datastores, the server API (8283, and PORT when it differs)
-and the OpenTelemetry collector. Allowing one would open it to every network-enabled tool.
+a comma-separated list. Sandbox configs are admin-only in v0.16.44; a stored config's
+allowed_tcp_connect_ports intersects with the operator's list at load time (v0.16.44), so a config
+that named a port the operator later removed still runs — narrowed, with a warning, never adding to
+the list. The ports of the container's own services are refused: the datastores, the server API
+(8283, and PORT when it differs) and the OpenTelemetry collector. Allowing one would open it to
+every network-enabled tool.
 
 Kept free of other letta imports: the Landlock wrapper imports it before applying the sandbox.
 """
 
+import logging
 import os
 
-DEFAULT_TCP_CONNECT_PORTS = (53, 80, 443)
+logger = logging.getLogger(__name__)
+
+DEFAULT_TCP_CONNECT_PORTS = (53, 443)
 
 RESERVED_TCP_PORTS = {
     5432: "the internal PostgreSQL",
@@ -88,3 +94,27 @@ def check_within_operator_ports(ports, env=None):
             "the list, not add to it"
         )
     return ports
+
+
+def intersect_with_operator_ports(ports, origin="stored config", env=None):
+    """v0.16.44: the LOAD-time rule for stored configs — intersect with
+    the operator's list, warning about what was dropped; when nothing
+    survives, fall back to the operator's list (a config must always
+    resolve to at least one port). The write path keeps refusing via
+    check_within_operator_ports; this only softens stored data that the
+    operator's change invalidated."""
+    allowed = set(operator_connect_ports(env))
+    kept = sorted({p for p in ports if p in allowed})
+    dropped = [p for p in ports if p not in allowed]
+    if dropped:
+        logger.warning(
+            f"{origin}: dropped allowed_tcp_connect_ports {', '.join(str(p) for p in dropped)} — "
+            f"not in the operator's list ({', '.join(str(p) for p in sorted(allowed))})"
+        )
+    if not kept:
+        logger.warning(
+            f"{origin}: no allowed_tcp_connect_ports survive the operator's list — falling back to it "
+            f"({', '.join(str(p) for p in sorted(allowed))})"
+        )
+        kept = sorted(allowed)
+    return kept

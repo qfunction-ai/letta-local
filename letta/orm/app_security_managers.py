@@ -8,10 +8,13 @@ token: only its SHA-256 hash and a display prefix.
 """
 
 import hashlib
+import logging
 import hmac
 import uuid
 from datetime import datetime, timezone
 from typing import List, Optional, Tuple
+
+from pydantic import BaseModel
 
 from letta.orm.agent_security_overrides import AgentSecurityOverride, ToolNetworkGrant
 from letta.orm.app_principals import AppCredential, AppOrganization, AppPrincipal
@@ -237,6 +240,10 @@ class AgentSecurityOverrideManager:
             return list(result.scalars().all())
 
 
+_grants_store_warned = False
+logger = logging.getLogger(__name__)
+
+
 class ToolNetworkGrantManager:
     """Per-tool network grants."""
 
@@ -244,24 +251,57 @@ class ToolNetworkGrantManager:
     def compute_grant_hash(tool) -> str:
         """SHA-256 over a canonical JSON of the tool's source code, pip and
         npm requirements, and source type/language — sorted keys, so the
-        hash changes whenever any of them change."""
+        hash changes whenever any of them change. Requirements arrive as
+        pydantic models on the pydantic Tool and as JSON columns on the
+        ORM row, so both normalize to the same plain structures (lists of
+        dicts in stored order, strings as they are); an enum source type
+        hashes as its value. The ORM row and its to_pydantic() MUST hash
+        identically."""
         import json
 
+        def _plain(value):
+            items = value if isinstance(value, list) else ([] if value is None else [value])
+            out = []
+            for item in items:
+                if isinstance(item, BaseModel):
+                    # exclude_none: a stored {"name": "requests"} (JSON
+                    # columns keep whatever was written) becomes
+                    # PipRequirement(name=..., version=None), and the row
+                    # and the model must hash identically
+                    out.append(item.model_dump(exclude_none=True))
+                elif isinstance(item, dict):
+                    out.append({k: v for k, v in item.items() if v is not None})
+                else:
+                    out.append(str(item))
+            return out
+
+        source_type = getattr(tool, "source_type", "") or ""
+        source_type = source_type.value if hasattr(source_type, "value") else str(source_type)
         canonical = {
             "source_code": tool.source_code,
-            "pip_requirements": tool.pip_requirements,
-            "npm_requirements": tool.npm_requirements,
-            "source_type": str(getattr(tool, "source_type", "") or ""),
+            "pip_requirements": _plain(tool.pip_requirements),
+            "npm_requirements": _plain(tool.npm_requirements),
+            "source_type": source_type,
         }
         encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
     async def grant(self, tool_id: str, grant_hash: str, granted_by: str) -> ToolNetworkGrant:
+        """Upsert: granting a tool that already has a row updates the
+        hash, the granter and the timestamp — never a primary-key 500."""
+        from datetime import datetime, timezone
+
         from letta.server.db import db_registry
 
         async with db_registry.async_session() as session:
-            row = ToolNetworkGrant(tool_id=tool_id, grant_hash=grant_hash, granted_by=granted_by)
-            session.add(row)
+            row = await session.get(ToolNetworkGrant, tool_id)
+            if row is None:
+                row = ToolNetworkGrant(tool_id=tool_id, grant_hash=grant_hash, granted_by=granted_by)
+                session.add(row)
+            else:
+                row.grant_hash = grant_hash
+                row.granted_by = granted_by
+                row.created_at = datetime.now(timezone.utc)
             await session.flush()
             return row
 
@@ -278,3 +318,32 @@ class ToolNetworkGrantManager:
         async with db_registry.async_session() as session:
             result = await session.execute(select(ToolNetworkGrant).order_by(ToolNetworkGrant.created_at))
             return list(result.scalars().all())
+
+    async def revoke(self, tool_id: str) -> None:
+        from letta.server.db import db_registry
+
+        async with db_registry.async_session() as session:
+            row = await session.get(ToolNetworkGrant, tool_id)
+            if row is not None:
+                await session.delete(row)
+                await session.flush()
+
+    async def has_valid_grant(self, tool) -> bool:
+        """v0.16.44: whether this tool may promote allow_tcp_connect — a
+        grant row exists for it AND its hash still matches the tool's
+        source, requirements and type at run time. Fail closed: on any
+        lookup error (SQLite, a missing table, a transient failure) the
+        answer is no network, with a warning logged once."""
+        try:
+            grant = await self.get(tool.id)
+            if grant is None:
+                return False
+            return grant.grant_hash == self.compute_grant_hash(tool)
+        except Exception as e:
+            global _grants_store_warned
+            if not _grants_store_warned:
+                logger.warning(
+                    f"network grants unreadable ({type(e).__name__}) — no tool gets network egress until the grants store answers"
+                )
+                _grants_store_warned = True
+            return False

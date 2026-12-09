@@ -27,6 +27,8 @@ from sqlalchemy import select
 
 from letta.security.audit import AuditLogger
 from letta.security.server_credentials import get_registered_server_password
+from letta.server.rest_api.dependencies import get_letta_server
+from letta.server.server import SyncServer
 
 _APP_TOKEN_ALPHABET = string.ascii_letters + string.digits + "-_"
 APP_TOKEN_PREFIX = "llapp_"
@@ -432,3 +434,66 @@ async def link_user(app_id: str, user_id: str, body: AppUserLink):
             session=session,
         )
     return _user_view(user_id, organization_id)
+
+
+async def _tool_any_org(tool_id: str):
+    """The tool row by id ACROSS the deployment — the admin is
+    deployment-wide, so an org-filtered read would 404 every tool
+    outside the default organization. Returns (source, organization_id)
+    or None when the id is unknown."""
+    from letta.orm.tool import Tool as ToolModel
+    from letta.server.db import db_registry
+
+    async with db_registry.async_session() as session:
+        row = await session.get(ToolModel, tool_id)
+        if row is None:
+            return None
+        return row, row.organization_id
+
+
+@router.post("/tools/{tool_id}/network-grant")
+async def grant_tool_network(tool_id: str):
+    """Grant network egress to a tool: a provenance row whose hash is
+    taken over the tool's source, requirements and type AS THEY ARE
+    NOW. The lookup is deployment-wide (the admin is not org-scoped);
+    an unknown id gets 404. The audit event names the tool's
+    organization."""
+    from letta.orm.app_security_managers import ToolNetworkGrantManager
+    from letta.security.audit import AuditLogger
+
+    found = await _tool_any_org(tool_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="tool not found")
+    row, organization_id = found
+    grant_hash = ToolNetworkGrantManager().compute_grant_hash(row)
+
+    await ToolNetworkGrantManager().grant(tool_id=row.id, grant_hash=grant_hash, granted_by="admin")
+    await AuditLogger().log(
+        event_type="tool_network_grant_recorded",
+        event_data={"tool_id": row.id, "organization_id": organization_id},
+        scope="deployment",
+        principal_id="admin",
+        organization_id=organization_id,
+    )
+
+
+@router.delete("/tools/{tool_id}/network-grant")
+async def revoke_tool_network(tool_id: str):
+    """Revoke a tool's network grant (deployment-wide lookup; unknown id
+    gets 404; the audit event names the tool's organization)."""
+    from letta.orm.app_security_managers import ToolNetworkGrantManager
+    from letta.security.audit import AuditLogger
+
+    found = await _tool_any_org(tool_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="tool not found")
+    row, organization_id = found
+
+    await ToolNetworkGrantManager().revoke(tool_id=row.id)
+    await AuditLogger().log(
+        event_type="tool_network_grant_revoked",
+        event_data={"tool_id": row.id, "organization_id": organization_id},
+        scope="deployment",
+        principal_id="admin",
+        organization_id=organization_id,
+    )
