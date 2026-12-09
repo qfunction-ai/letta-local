@@ -12,6 +12,8 @@ from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_le
 from letta.server.server import SyncServer
 from letta.settings import settings
 from letta.validators import ArchiveId, PassageId
+from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
+from letta.orm.archive import Archive as ArchiveModel
 
 router = APIRouter(prefix="/archives", tags=["archives"])
 
@@ -215,6 +217,8 @@ async def list_agents_for_archive(
     Get a list of agents that have access to an archive with pagination support.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the archive must belong to the caller's organization
+    await assert_id_in_organization_async(ArchiveModel, archive_id, actor.organization_id, "archive")
     return await server.archive_manager.get_agents_for_archive_async(
         archive_id=archive_id,
         actor=actor,

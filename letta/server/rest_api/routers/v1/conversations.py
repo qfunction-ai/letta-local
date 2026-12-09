@@ -7,8 +7,6 @@ from pydantic import BaseModel, Field
 from starlette.responses import StreamingResponse
 
 from letta.agents.agent_loop import AgentLoop
-from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
-from letta.orm.conversation import Conversation as ConversationModel
 from letta.agents.letta_agent_v3 import LettaAgentV3
 from letta.constants import REDIS_RUN_ID_PREFIX
 from letta.data_sources.redis_client import NoopAsyncRedisClient, get_redis_client
@@ -37,6 +35,8 @@ from letta.services.streaming_service import StreamingService
 from letta.services.summarizer.summarizer_config import CompactionSettings
 from letta.settings import settings
 from letta.validators import ConversationId, ConversationIdOrDefault
+from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
+from letta.orm.conversation import Conversation as ConversationModel
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
 

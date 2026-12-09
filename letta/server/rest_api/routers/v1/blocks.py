@@ -8,6 +8,8 @@ from letta.schemas.block import Block, BlockResponse, BlockUpdate, CreateBlock
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
 from letta.server.server import SyncServer
 from letta.utils import is_1_0_sdk_version
+from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
+from letta.orm.block import Block as BlockModel
 from letta.validators import (
     BlockDescriptionSearchQuery,
     BlockId,
@@ -226,6 +228,8 @@ async def list_agents_for_block(
     Raises a 404 if the block does not exist.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the block must belong to the caller's organization
+    await assert_id_in_organization_async(BlockModel, block_id, actor.organization_id, "block")
     if include_relationships is None and is_1_0_sdk_version(headers):
         include_relationships = []  # don't default include all if using new SDK version
     agents = await server.block_manager.get_agents_for_block_async(

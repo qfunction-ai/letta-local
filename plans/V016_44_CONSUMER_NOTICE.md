@@ -78,8 +78,11 @@ acknowledgement** (a flag on the attach request, stored with the
 attachment) because everything in it is shared. The app's credentials
 (`llapp_…` bearer tokens) are shown once at creation, stored only as
 hashes, and can be revoked; at most two active credentials exist per app.
-No data route accepts an app credential yet — that follows in a later
-round.
+An app credential with a `user_id` header is accepted on the data routes.
+Every data route enforces organization isolation: a request resolves only
+rows inside the caller's organization, and an id naming a row in another
+organization is refused with 404 — the same answer as an id that does not
+exist.
 
 **Who is affected.** Only deployments that start using apps. Existing data
 stays exactly where it is: current users, agents and secrets remain in
@@ -98,13 +101,13 @@ internal and documentation routes — in scope terms, the `app` and
 `app_no_user` scopes: agents, blocks, chat/completions, conversations,
 folders, groups, identities, jobs, MCP servers, messages, providers,
 runs, sources, steps, tags, tools, model listing) refuse the server
-password with 403. A request must carry either an app credential or —
-until app identity is fully verified — a `user_id` header naming a user
-in one of the app's organizations.
+password with 403. A request must carry an app credential, together
+with a `user_id` header naming a user in one of the app's organizations
+(until app identity is fully verified).
 
 **Who is affected.** Anyone calling data routes with the server password,
 including the OpenAI-compatible endpoints (`/v1/chat/completions`,
-`/v1/messages`, `/v1/anthropic/v1/messages`, `/v1/models`) and any
+`/v1/messages`, `/v1/models`) and any
 script or integration that authenticates with the password. Existing
 single-user setups that pass a `user_id` header alongside the password
 are affected too: the header alone no longer carries authorization on

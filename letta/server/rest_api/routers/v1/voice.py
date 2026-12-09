@@ -46,6 +46,10 @@ async def create_voice_chat_completions(
     """
     from fastapi import HTTPException
 
+    # the agent must belong to the caller's organization
+    actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    await server.agent_manager.get_agent_by_id_async(agent_id, actor)
+
     logger.warning(f"Deprecated voice-beta endpoint called for agent {agent_id}")
 
     raise HTTPException(
