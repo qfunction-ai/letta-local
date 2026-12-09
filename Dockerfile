@@ -3,7 +3,7 @@
 # inspect pgvector/pgvector:1.0.0-pg17; recorded 2026-12-08)
 FROM pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061 AS builder
 # Install Python and required packages
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \
     python3-venv \
     python3-full \
@@ -80,7 +80,7 @@ ARG OTEL_SHA256_ARM64=595e0f99e24d6e161f6fb4a0deea28ac18c4b93c5a4ee482fd3c0f85cb
 ARG TARGETARCH
 
 RUN apt-get update && \
-    apt-get install -y curl python3 python3-venv libpq-dev redis-server && \
+    apt-get install -y --no-install-recommends curl python3 python3-venv libpq-dev redis-server && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # Node.js from the official nodejs.org tarball (https://nodejs.org/dist/),
