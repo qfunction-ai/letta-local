@@ -491,6 +491,10 @@ class AgentSerializationManager:
                 created_at=datetime.now(timezone.utc),
             )
 
+        except AgentNotFoundForExportError:
+            # a not-found export is a 404, not a processing failure:
+            # re-raise so the API maps it for the caller
+            raise
         except Exception as e:
             logger.error(f"Failed to export agent file: {e}")
             raise AgentExportProcessingError(str(e), e) from e
