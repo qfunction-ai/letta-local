@@ -215,7 +215,7 @@ def test_the_real_trivyignore_file_ships_empty():
             "id": "AVD-DS-0002",
             "paths": ["Dockerfile", "db/Dockerfile.simple"],
             "statement": ANY_CONTAINER_STARTS_AS_ROOT,
-            "expired_at": "2027-03-31",
+            "expired_at": "2027-03-31T00:00:00Z",
         },
     ]
     shipped = doc.get("misconfigurations") or []
