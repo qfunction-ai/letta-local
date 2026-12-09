@@ -2041,9 +2041,19 @@ def _execute_case(world, suite_app, factory, tmpl, method, spec, failures):
                 return await getattr(http, method.lower())(url_f, **kwargs)
 
         # drain provisioning-side background work (file processing, the
-        # own-case async run) so the counter below measures only this request
+        # own-case async run) so the counter below measures only this
+        # request: poll until the counter is stable for one tick, at most
+        # two seconds — a late background task from a previous case must
+        # not be charged to this request
         import asyncio as _a
-        _run(_a.sleep(0.3))
+        import time as _t
+        _drain_deadline = _t.time() + 2.0
+        _prev_calls = _LLM_CALLS[0]
+        while _t.time() < _drain_deadline:
+            _run(_a.sleep(0.3))
+            if _LLM_CALLS[0] == _prev_calls:
+                break
+            _prev_calls = _LLM_CALLS[0]
         _llm_calls_foreign = _LLM_CALLS[0]
         try:
             r = _run(go_f())

@@ -16,12 +16,17 @@
 # removed. The only data in flight is the throwaway sample row this
 # script writes.
 #
-# Usage: pg15_upgrade_witness.sh <new-image-tag>
+# Usage: pg15_upgrade_witness.sh <new-image-tag> <old-image-tag>
+#
+# The old image is the pre-upgrade letta image (the one that initialised
+# real .43 volumes: the pg15 base plus the app's init.sql, which gives
+# the application database its own named schema). A raw pg15 postgres
+# image would not reproduce that layout.
 # Requires docker.
 set -euo pipefail
 
-NEW_IMAGE="${1:?usage: pg15_upgrade_witness.sh <new-image-tag>}"
-OLD_IMAGE="pgvector/pgvector:0.8.1-pg15"
+NEW_IMAGE="${1:?usage: pg15_upgrade_witness.sh <new-image-tag> <old-image-tag>}"
+OLD_IMAGE="${2:?usage: pg15_upgrade_witness.sh <new-image-tag> <old-image-tag>}"
 VOL="wp5c-witness-vol-$$"
 OLD_NAME="wp5c-witness-old-$$"
 NEW_NAME="wp5c-witness-new-$$"
@@ -94,6 +99,12 @@ docker run -d --name "$OLD_NAME" -v "$VOL:/var/lib/postgresql/data" \
 wait_ready "$OLD_NAME"
 DUMP_FILE="/tmp/wp5c-witness-dump-$$.sql"
 docker exec "$OLD_NAME" pg_dumpall -U letta > "$DUMP_FILE"
+# the old major's client marks each section with psql restriction tokens
+# (\restrict/\unrestrict); the new major's psql treats a token it did not
+# mint as invalid and then ignores the section's \connect, which would
+# restore every later section into the wrong database. A trusted admin
+# dump does not need that protection: strip the markers.
+grep -vE '^\\(un)?restrict ' "$DUMP_FILE" > "$DUMP_FILE.clean" && mv "$DUMP_FILE.clean" "$DUMP_FILE"
 docker rm -f "$OLD_NAME" >/dev/null
 docker volume rm -f "$VOL" >/dev/null
 docker volume create "$VOL" >/dev/null
@@ -105,7 +116,7 @@ wait_ready "$NEW_NAME"
 # pg_dumpall restores into the default database of a fresh cluster
 docker exec -i "$NEW_NAME" psql -U letta -d postgres -q < "$DUMP_FILE" > /tmp/wp5c-witness-restore.log 2>&1 \
     || { echo "WITNESS FAIL: the restore errored:" >&2; tail -20 /tmp/wp5c-witness-restore.log >&2; exit 1; }
-rm -f "$DUMP_FILE"
+# DUMP_FILE kept for inspection on failure
 ROW="$(docker exec "$NEW_NAME" psql -U letta -d letta -tAc \
     "SELECT marker FROM upgrade_witness" 2>/dev/null)"
 docker rm -f "$NEW_NAME" >/dev/null
