@@ -99,8 +99,17 @@ ARG TARGETARCH
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends curl python3 python3-venv libpq-dev redis-server && \
-    apt-get install -y --no-install-recommends --only-upgrade zstd libzstd1 && \
+    apt-get install -y --no-install-recommends --only-upgrade \
+        zstd=1.5.7+dfsg-1+deb13u1 \
+        libzstd1=1.5.7+dfsg-1+deb13u1 \
+        libc-bin=2.41-12+deb13u6 \
+        libc6=2.41-12+deb13u6 \
+        libc-l10n=2.41-12+deb13u6 \
+        locales=2.41-12+deb13u6 && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
+# The --only-upgrade line above is a bridge: REMOVE it once the pinned
+# base digest's snapshot carries the fixed zstd (1.5.7+dfsg-1+deb13u1)
+# and glibc (2.41-12+deb13u6).
 
 # Node.js from the official nodejs.org tarball (https://nodejs.org/dist/),
 # verified against the published SHASUMS256.txt lines (vendored as ARGs above)
