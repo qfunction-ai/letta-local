@@ -142,19 +142,20 @@ RUN set -eux; \
 
 
 # The privilege-drop call sites (the base image's entrypoint and our
-# startup.sh) invoke gosu to drop to the postgres user. The scanner reads
-# binaries on disk, and every gosu binary the base ships - and every
-# release upstream has published - carries Go-runtime findings no gosu
-# release fixes, so the gate cannot pass with any gosu binary present.
-# The binary is replaced by a setpriv-backed shim at the PATH-preferred
-# location and every other copy is removed: the call sites keep their
-# spelling, the privilege drop is done by Debian-packaged util-linux
-# (patched by Debian security), and no gosu binary exists in the image.
-RUN set -eux; \
-    rm -f /usr/bin/gosu /usr/local/bin/gosu; \
-    printf '#!/bin/sh\n[ "$#" -ge 1 ] || exit 1\nu="$1"\nshift\nexec setpriv --reuid="$u" --regid="$(id -g "$u")" --init-groups "$@"\n' > /usr/local/bin/gosu; \
-    chmod 0755 /usr/local/bin/gosu; \
-    command -v setpriv >/dev/null || apt-get install -y --no-install-recommends setpriv; \
+# startup.sh) invoke gosu to drop to the postgres user. Every gosu binary
+# the base ships - and every release upstream has published - carries
+# Go-runtime findings no gosu release fixes, so the image ships a
+# setpriv-backed shim instead (gosu-shim.sh, unit-tested), installed at
+# the PATH-preferred location and covering every other copy. The call
+# sites keep their spelling; no gosu binary exists in the image. The
+# grep asserts the file at the runtime path is the shim before the smoke
+# call — the gosu-path suppression below is only safe while that holds.
+COPY gosu-shim.sh /usr/local/bin/gosu
+RUN chmod 0755 /usr/local/bin/gosu && \
+    grep -q '^exec setpriv' /usr/local/bin/gosu && \
+    rm -f /usr/bin/gosu && \
+    gosu nobody true
+
     gosu nobody true
 
 # Add OpenTelemetry Collector configs
