@@ -191,6 +191,10 @@ async def lifespan(app_: FastAPI):
         logging.getLogger(__name__).warning("default_token_budget_run=0: the per-run token budget is DISABLED")
     if _settings.run_wall_clock_seconds <= 0:
         logging.getLogger(__name__).warning("run_wall_clock_seconds=0: the run wall clock is DISABLED")
+    if not _settings.content_validation_default:
+        logging.getLogger(__name__).warning("content_validation_default=false: content/tool validation is DISABLED deployment-wide")
+    if _settings.arg_validation_mode != "audit":
+        logging.getLogger(__name__).warning(f"arg_validation_mode={_settings.arg_validation_mode}: flagged tool calls are REFUSED, not just recorded")
 
     # Initialize event loop watchdog
     try:

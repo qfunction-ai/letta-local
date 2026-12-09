@@ -342,6 +342,17 @@ class AgentManager:
         if not agent_create.llm_config:
             raise ValueError("llm_config is required")
 
+        # v0.16.44: import, clone, template and REST creations never carry
+        # the validation opt-out in metadata — the resolved flags come
+        # from the deployment default plus the admin-provenance
+        # validation_off row (the REST routes enforce the admin rule on
+        # the request itself; this strip covers every other origin)
+        from letta.security.agent_security import ignore_carried_validation_metadata
+
+        stripped_metadata = ignore_carried_validation_metadata(agent_create.metadata, origin=f"agent create ({agent_create.name})")
+        if stripped_metadata is not agent_create.metadata:
+            agent_create.metadata = stripped_metadata
+
         # R2S-1 (F-4/I38-3): create with a full config — the routing fields
         # (model_endpoint/provider) are rebuilt server-side from the handle.
         # NO handle = refuse (fail-closed, same rule as import): a client-

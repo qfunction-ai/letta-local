@@ -282,6 +282,64 @@ async def _record_loop_detection_opt_out(agent_id: str, actor, policy: ToolCallP
         await manager.revoke(agent_id=agent_id, kind="loop_detection_off")
 
 
+def refuse_app_validation_opt_out(http_request, metadata) -> None:
+    """v0.16.44: a validation opt-out is a security opt-out — admin-only.
+
+    Runs BEFORE any write: an app credential setting
+    ``enable_content_validation: false`` gets 403 "security opt-outs
+    need the admin credential" and no agent is created or changed. An
+    admin (or a request without the key) passes. Import, clone and
+    template paths never reach here — they ignore the field and log
+    it."""
+    from fastapi import HTTPException
+
+    if not metadata or "enable_content_validation" not in metadata:
+        return
+    if metadata.get("enable_content_validation") is False:
+        principal = getattr(getattr(http_request, "state", None), "principal", None)
+        if principal is None or getattr(principal, "kind", None) != "admin":
+            raise HTTPException(status_code=403, detail="security opt-outs need the admin credential")
+
+
+async def record_validation_opt_out(metadata, agent_id: str, actor=None, principal_storage=None) -> None:
+    """The provenance half, AFTER the write it belongs to succeeded: an
+    admin disable upserts the audited ``content_validation_off``
+    override row (the kind the landed migration carried explicit
+    pre-.44 opt-outs over as), repeated writes update and never 500; a
+    revoke (an admin ``true``, or an app ``true`` — an app may
+    tighten) removes the row and audits the re-enable, naming whoever
+    made it: `principal_storage` is the storage form
+    principal_storage_id() returns ('admin', 'app:<app_id>' or None);
+    None (public or no principal) records `unknown` — never `admin`.
+    Metadata without the key leaves the row untouched."""
+    from letta.orm.app_security_managers import AgentSecurityOverrideManager
+    from letta.security.audit import AuditLogger
+
+    if not metadata or "enable_content_validation" not in metadata:
+        return
+    requested_off = metadata.get("enable_content_validation") is False
+    manager = AgentSecurityOverrideManager()
+    if requested_off:
+        await manager.upsert(agent_id=agent_id, kind="content_validation_off", value={"enabled": False}, set_by="admin")
+        await AuditLogger().log(
+            agent_id=agent_id,
+            organization_id=getattr(actor, "organization_id", None),
+            event_type="validation_opt_out_recorded",
+            event_data={"set_by": "admin"},
+            actor_id=getattr(actor, "id", None),
+        )
+    else:
+        set_by = principal_storage or "unknown"
+        await manager.revoke(agent_id=agent_id, kind="content_validation_off")
+        await AuditLogger().log(
+            agent_id=agent_id,
+            organization_id=getattr(actor, "organization_id", None),
+            event_type="validation_opt_out_revoked",
+            event_data={"set_by": set_by},
+            actor_id=getattr(actor, "id", None),
+        )
+
+
 def _to_policy(request: ToolCallPolicyRequest) -> ToolCallPolicy:
     """Convert a full API request to an internal ToolCallPolicy."""
     return ToolCallPolicy(

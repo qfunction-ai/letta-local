@@ -249,6 +249,7 @@ class LettaAgent(BaseAgent):
             tool_rules_solver,
         )
         await _sec.load_tool_call_policy(self)
+        await _sec.load_content_validation(self)
         self.agent_state = agent_state
         await _sec.load_canary(self)
         self.run_limits = await _sec.load_run_limits(self)
@@ -631,6 +632,7 @@ class LettaAgent(BaseAgent):
         in_context_messages = current_in_context_messages
         tool_rules_solver = ToolRulesSolver(agent_state.tool_rules)
         await _sec.load_tool_call_policy(self)
+        await _sec.load_content_validation(self)
         self.agent_state = agent_state
         await _sec.load_canary(self)
         self.run_limits = await _sec.load_run_limits(self)
@@ -1008,6 +1010,7 @@ class LettaAgent(BaseAgent):
 
         tool_rules_solver = ToolRulesSolver(agent_state.tool_rules)
         await _sec.load_tool_call_policy(self)
+        await _sec.load_content_validation(self)
         self.agent_state = agent_state
         await _sec.load_canary(self)
         self.run_limits = await _sec.load_run_limits(self)

@@ -67,9 +67,13 @@ def init_agent_attributes(agent: "BaseAgent") -> None:
     agent.token_budget = TokenBudget()
     agent.circuit_breaker = AgentCircuitBreaker()
 
-    # Tool validation (default off — opt-in)
-    agent.tool_output_validation_enabled = False
-    agent.tool_arg_validation_enabled = False
+    # Tool validation — on by default (the deployment's
+    # content_validation_default; the per-step loader refines with the
+    # admin-provenance content_validation_off row)
+    from letta.settings import settings as _settings
+
+    agent.tool_output_validation_enabled = _settings.content_validation_default
+    agent.tool_arg_validation_enabled = _settings.content_validation_default
     # v0.16.34: action on flagged tool output (see init_security read)
     agent.tool_output_action = "warn"
     # v0.16.35: degenerate-generation watchdog (default off)
@@ -93,14 +97,17 @@ def init_security(agent: "BaseAgentV2") -> None:
     agent.canary_checker = CanaryChecker()
     agent.tool_call_recorder = ToolCallRecorder()
 
-    # Read content validation flag from agent metadata.
-    # The teaching-app consumer sends enable_content_validation inside the metadata dict
-    # (top-level field would be dropped by Pydantic extra="ignore").
-    metadata = {}
-    if hasattr(agent, "agent_state") and agent.agent_state:
-        metadata = getattr(agent.agent_state, "metadata", {}) or {}
-    cv_enabled = metadata.get("enable_content_validation", False)
-    agent.tool_output_validation_enabled = cv_enabled
+    # v0.16.44: validators are ON by default (in audit mode). The
+    # constructor sets the deployment default synchronously; the
+    # per-step loader (load_content_validation) refines it with the
+    # admin-provenance validation_off override. Agent metadata no
+    # longer decides: an app credential setting enable_content_validation
+    # gets 403, and import/clone/template copies ignore the field.
+    from letta.settings import settings as _settings
+
+    agent.tool_arg_validation_enabled = _settings.content_validation_default
+    agent.tool_output_validation_enabled = _settings.content_validation_default
+    agent.arg_validation_mode = _settings.arg_validation_mode
     # v0.16.34: action on flagged tool output. "warn" (default) appends
     # the [SECURITY WARNING] and passes content through (today's
     # behavior); "strip" replaces content with a minimal stub; "error"
@@ -108,6 +115,9 @@ def init_security(agent: "BaseAgentV2") -> None:
     # strip/error, flagged text never enters the model's context.
     # v0.16.35: reasoning-generation watchdog — terminates degenerate
     # reasoning streams (consecutive-identical-token collapse). Opt-in.
+    metadata = {}
+    if hasattr(agent, "agent_state") and agent.agent_state:
+        metadata = getattr(agent.agent_state, "metadata", {}) or {}
     agent.reasoning_watchdog = metadata.get("reasoning_watchdog", "off") == "on"
 
     _action = metadata.get("tool_output_action", "warn")
@@ -119,12 +129,66 @@ def init_security(agent: "BaseAgentV2") -> None:
         )
         _action = "warn"
     agent.tool_output_action = _action
-    agent.tool_arg_validation_enabled = cv_enabled
 
 
 # ---------------------------------------------------------------------------
 # Per-step loading — called at the start of each step/stream
 # ---------------------------------------------------------------------------
+
+
+async def content_validation_enabled(agent_state) -> bool:
+    """v0.16.44: whether content/tool validation runs for this agent.
+
+    The deployment default is settings.content_validation_default (the
+    operator's off switch, warned once at startup). A
+    content_validation_off override row disables for this agent — the
+    landed migration carried every explicit enable_content_validation:
+    false over as an admin row, the admin write path upserts and audits
+    it, and re-enabling revokes it. Agent metadata never decides at
+    runtime: copies made by import/clone/template are ignored."""
+    from letta.settings import settings
+
+    if not settings.content_validation_default:
+        return False
+    from letta.orm.app_security_managers import AgentSecurityOverrideManager
+
+    agent_id = getattr(agent_state, "id", None) or getattr(agent_state, "agent_id", None)
+    try:
+        override = await AgentSecurityOverrideManager().get(agent_id, "content_validation_off")
+    except Exception:
+        # an unreadable provenance store counts as no row: the safe
+        # direction keeps validation ON
+        override = None
+    if override is not None and getattr(override, "set_by", None) == "admin":
+        return False
+    return True
+
+
+async def load_content_validation(agent) -> None:
+    """Per-step loader: resolve the validation flags for this run from
+    the deployment default plus the admin-provenance override."""
+    agent_state = getattr(agent, "agent_state", None) or agent
+    enabled = await content_validation_enabled(agent_state)
+    agent.tool_arg_validation_enabled = enabled
+    agent.tool_output_validation_enabled = enabled
+    from letta.settings import settings
+
+    agent.arg_validation_mode = settings.arg_validation_mode
+
+
+def ignore_carried_validation_metadata(metadata: Optional[dict], origin: str) -> Optional[dict]:
+    """v0.16.44: import, clone and template instantiation never carry the
+    validation opt-out. The key is stripped from the metadata and the
+    ignore is logged; the resolved flags come from the deployment
+    default plus the admin-provenance validation_off row."""
+    if not metadata or "enable_content_validation" not in metadata:
+        return metadata
+    cleaned = {k: v for k, v in metadata.items() if k != "enable_content_validation"}
+    logger.warning(
+        f"ignoring carried enable_content_validation={metadata.get('enable_content_validation')!r} on {origin}: "
+        "validation opt-outs are admin-only provenance, not carried metadata"
+    )
+    return cleaned
 
 
 def _inject_default_secret_rule(agent) -> None:
@@ -423,8 +487,14 @@ async def check_policy(
     BaseAgentV2, and the inline policy check in LettaAgent._step().
     """
     from letta.security.policy import PolicyDecision
+    from letta.settings import settings
 
-    # Tool argument validation (opt-in, before policy check)
+    # v0.16.44: tool-argument validation runs by default. The deployment
+    # mode decides what a flag means: "audit" records
+    # ARG_VALIDATION_FLAGGED and the call proceeds; "deny" is today's
+    # refusal. A validator crash refuses under deny (fail closed) and
+    # proceeds-with-event under audit.
+    arg_mode = getattr(agent, "arg_validation_mode", None) or settings.arg_validation_mode
     if getattr(agent, "tool_arg_validation_enabled", False):
         from letta.security.tool_arg_validator import validate_tool_args
         tool_schema = None
@@ -435,25 +505,59 @@ async def check_policy(
                 tool_schema = target_tool.args_json_schema or (
                     target_tool.json_schema.get("parameters") if target_tool.json_schema else None
                 )
-        validation_error = validate_tool_args(tool_name, tool_args or {}, tool_schema)
+        try:
+            validation_error = validate_tool_args(tool_name, tool_args or {}, tool_schema)
+        except Exception as crash:
+            logger.warning(f"Tool arg validation crashed: {crash}")
+            from letta.security import audit_helpers as _ah
+            await _ah.log_arg_validation_flagged(
+                agent.audit_logger, agent.agent_id, agent.actor,
+                tool_name, f"validator crashed: {crash}", step_id, run_id,
+                validator_crashed=True,
+            )
+            if arg_mode == "deny":
+                await _ah.log_tool_denied(
+                    agent.audit_logger, agent.agent_id, agent.actor,
+                    tool_name, f"validator crashed: {crash}", step_id, run_id,
+                    matched_rule="argument_validation_failed",
+                )
+                return PolicyDecision(
+                    allowed=False,
+                    action="deny",
+                    matched_rule="argument_validation_failed",
+                    reason=f"argument validation crashed: {crash}",
+                    audit_entry={
+                        "tool_name": tool_name,
+                        "matched_rule": "argument_validation_failed",
+                        "action": "deny",
+                        "reason": f"argument validation crashed: {crash}",
+                    },
+                )
+            validation_error = None
         if validation_error is not None:
             from letta.security import audit_helpers as _ah
-            await _ah.log_tool_denied(
+            if arg_mode == "deny":
+                await _ah.log_tool_denied(
+                    agent.audit_logger, agent.agent_id, agent.actor,
+                    tool_name, validation_error, step_id, run_id,
+                    matched_rule="argument_validation_failed",
+                )
+                return PolicyDecision(
+                    allowed=False,
+                    action="deny",
+                    matched_rule="argument_validation_failed",
+                    reason=validation_error,
+                    audit_entry={
+                        "tool_name": tool_name,
+                        "matched_rule": "argument_validation_failed",
+                        "action": "deny",
+                        "reason": validation_error,
+                    },
+                )
+            # audit mode: record the flag, the call proceeds
+            await _ah.log_arg_validation_flagged(
                 agent.audit_logger, agent.agent_id, agent.actor,
                 tool_name, validation_error, step_id, run_id,
-                matched_rule="argument_validation_failed",
-            )
-            return PolicyDecision(
-                allowed=False,
-                action="deny",
-                matched_rule="argument_validation_failed",
-                reason=validation_error,
-                audit_entry={
-                    "tool_name": tool_name,
-                    "matched_rule": "argument_validation_failed",
-                    "action": "deny",
-                    "reason": validation_error,
-                },
             )
 
     eval_context = {

@@ -418,12 +418,27 @@ class Settings(BaseSettings):
     # detection came from the deployment default rather than an
     # admin-stored policy
     allow_run_code_with_tools: bool = False
+    # v0.16.44: content/tool validation is ON by default (in audit mode);
+    # this is the operator's off switch, warned once at startup
+    content_validation_default: bool = True
+    # v0.16.44: what happens when tool-argument validation flags a call —
+    # "audit" records ARG_VALIDATION_FLAGGED and proceeds (the default),
+    # "deny" refuses the call; a validator crash refuses under deny and
+    # proceeds-with-event under audit
+    arg_validation_mode: str = "audit"
 
     @field_validator("default_token_budget_run", "run_wall_clock_seconds")
     @classmethod
     def _run_limit_settings_are_not_negative(cls, v):
         if v is None or v < 0:
             raise ValueError("run-limit settings refuse negative values (0 disables, explicitly)")
+        return v
+
+    @field_validator("arg_validation_mode")
+    @classmethod
+    def _arg_validation_mode_is_known(cls, v):
+        if v not in ("audit", "deny"):
+            raise ValueError("arg_validation_mode must be 'audit' or 'deny'")
         return v
 
     letta_dir: Optional[Path] = Field(

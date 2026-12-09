@@ -48,6 +48,7 @@ class SecurityEventType(str, Enum):
     CANARY_OUTPUT_SUSPECTED = "canary_output_suspected"  # skeleton-tier audit-only match (v0.16.37 Part B)
     SECRET_DETECTED = "secret_detected"          # secret in tool args (policy AUDIT)
     INJECTION_DETECTED = "injection_detected"    # prompt injection in tool args (policy AUDIT)
+    ARG_VALIDATION_FLAGGED = "arg_validation_flagged"  # tool-arg validator flagged a call in audit mode (log-and-continue, v0.16.44)
     POLICY_AUDIT_MATCHED = "policy_audit_matched"  # custom AUDIT rule matched (log-and-continue, v0.16.37)
     POLICY_UPDATED = "policy_updated"           # policy mutated via REST PUT/PATCH (v0.16.37, L-13)
 

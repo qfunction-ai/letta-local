@@ -643,6 +643,7 @@ async def create_agent(
     x_project: str | None = Header(
         None, alias="X-Project", description="The project slug to associate with the agent (cloud only)."
     ),  # Only handled by next js middleware
+    http_request: Request = None,
 ):
     """
     Create an agent.
@@ -658,8 +659,24 @@ async def create_agent(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+    # v0.16.44: the same admin-only opt-out rule as modify — the 403
+    # fires BEFORE the create (an app's disable attempt must not leave
+    # an agent behind); an admin disable records the audited
+    # content_validation_off row after the agent exists
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
-    return await server.create_agent_async(agent, actor=actor)
+    if http_request is not None:
+        from letta.server.rest_api.routers.v1.agent_policies import refuse_app_validation_opt_out
+
+        refuse_app_validation_opt_out(http_request, agent.metadata)
+    created = await server.create_agent_async(agent, actor=actor)
+    if http_request is not None and agent.metadata and "enable_content_validation" in agent.metadata:
+        from letta.server.rest_api.principal import principal_storage_id
+        from letta.server.rest_api.routers.v1.agent_policies import record_validation_opt_out
+
+        await record_validation_opt_out(
+            agent.metadata, created.id, actor=actor, principal_storage=principal_storage_id(http_request)
+        )
+    return created
 
 
 @router.patch("/{agent_id}", response_model=AgentState, operation_id="modify_agent")
@@ -668,6 +685,7 @@ async def modify_agent(
     update_agent: UpdateAgent = Body(...),
     server: "SyncServer" = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
+    http_request: Request = None,
 ):
     """Update an existing agent."""
     # v0.16.39 (B-9): env vars carrying server credentials reopen L-3 — same
@@ -681,8 +699,28 @@ async def modify_agent(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+    # v0.16.44: a validation opt-out is a security opt-out — admin-only,
+    # with provenance. An app credential's disable attempt gets 403
+    # before any write; an admin disable upserts the audited
+    # content_validation_off row, and an explicit re-enable revokes it.
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
-    return await server.update_agent_async(agent_id=agent_id, request=update_agent, actor=actor)
+    if http_request is not None:
+        from letta.server.rest_api.routers.v1.agent_policies import refuse_app_validation_opt_out
+
+        refuse_app_validation_opt_out(http_request, update_agent.metadata)
+
+    updated = await server.update_agent_async(agent_id=agent_id, request=update_agent, actor=actor)
+
+    if http_request is not None:
+        # the provenance half runs only after the update succeeded — a
+        # failed PATCH must not leave the row written or revoked
+        from letta.server.rest_api.principal import principal_storage_id
+        from letta.server.rest_api.routers.v1.agent_policies import record_validation_opt_out
+
+        await record_validation_opt_out(
+            update_agent.metadata, agent_id, actor=actor, principal_storage=principal_storage_id(http_request)
+        )
+    return updated
 
 
 @router.get("/{agent_id}/tools", response_model=list[Tool], operation_id="list_tools_for_agent")

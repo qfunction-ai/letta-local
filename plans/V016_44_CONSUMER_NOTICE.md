@@ -264,3 +264,58 @@ config-file MCP servers by name through the API must switch to the API.
 
 **The opt-out.** None: the by-name refusal fails closed on purpose. The
 502 change has no opt-out; it makes the status codes unambiguous.
+
+## Tool-argument and tool-output validators are on by default, in audit mode
+
+**What's scanned.** Every agent's tool arguments are checked before
+execution: arguments are matched against the tool's JSON schema and
+scanned for attack patterns (path traversal and SQL-injection markers).
+In the v3 loop, tool outputs are also scanned for prompt-injection
+patterns. This used to be off unless the teaching app explicitly
+enabled it in agent metadata.
+
+**What changes.** For an operator reading the audit event stream: new
+`arg_validation_flagged` events appear for tool calls whose arguments
+trip the validator. **v3 tool outputs change too**: output validation
+used to be off unless the teaching app enabled it — now a v3 output
+that trips the scanner gets the `[SECURITY WARNING]` appended where
+before it passed through silently (unless the app had opted in, in
+which case nothing changes). **Audit is the default**: a flagged call
+is recorded and proceeds. Deployments that want the stricter posture
+can set `LETTA_ARG_VALIDATION_MODE=deny`, in which case a flagged call
+is refused (`argument_validation_failed`), and a validator crash
+refuses too (fail closed). Under audit, a crash records the event and
+proceeds.
+
+**The opt-out.** Admin-only, with provenance, like the loop-detection
+opt-out: disabling validation for one agent is a `content_validation_off`
+row in the per-agent security overrides, written by the **admin**
+credential and audited; re-enabling revokes the row and audits that
+too. At upgrade, the landed overrides migration carried every agent
+whose stored metadata had an explicit
+`enable_content_validation: false` over as an **admin**
+`content_validation_off` row — those agents **stay off** until an
+admin re-enables one with `PATCH /v1/agents/{id}` and metadata
+`{"enable_content_validation": true}`. Going forward an application
+credential that sends `enable_content_validation: false` gets **403
+"security opt-outs need the admin credential"** (and the agent is not
+created or changed); `true` is still accepted. Metadata alone no
+longer decides anything at runtime; import, clone and template copies
+of the field are ignored and logged.
+
+**Scope.** Output validation runs in the v3 loop only; the v1, v2 and
+voice loops validate arguments but not outputs.
+
+**Who is affected.** Operators reading audit event streams see new
+events. Agents whose metadata had an explicit `false` stay off (see
+the upgrade note). v3-loop agents whose apps had not opted in now see
+the `[SECURITY WARNING]` appended to flagged tool output — that is a
+visible change. Integrating apps: sending
+`enable_content_validation: false` now gets 403; `true` is still
+accepted. Other runs behave exactly as before unless `deny` is chosen.
+
+**The deployment-level switch.** The `content_validation_default`
+setting (environment variable `LETTA_CONTENT_VALIDATION_DEFAULT`,
+`false` to disable) turns validation off for the whole deployment —
+the operator's kill switch, warned once at startup. Per-agent opt-outs
+remain admin-only regardless.

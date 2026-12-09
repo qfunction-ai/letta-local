@@ -208,8 +208,12 @@ class _BadValidator:
 
 
 def test_opted_in_argument_validation_refuses(monkeypatch):
-    """With enable_content_validation in the agent metadata, the loop's
-    argument validation runs here too — a rejected argument is refused."""
+    """Argument validation runs by default (metadata no longer
+    decides); under arg_validation_mode=deny a rejected argument is
+    refused."""
+    from letta.settings import settings
+
+    monkeypatch.setattr(settings, "arg_validation_mode", "deny")
     import letta.security.tool_arg_validator as _tav
 
     monkeypatch.setattr(_tav, "validate_tool_args", _BadValidator.validate_tool_args, raising=False)

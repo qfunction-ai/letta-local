@@ -37,12 +37,6 @@ SANDBOX_NO_INJECTION_MESSAGE = (
 )
 
 
-def _arg_validation_enabled(agent_state) -> bool:
-    """Read the opt-in flag from agent metadata, exactly as init_security does."""
-    metadata = getattr(agent_state, "metadata", {}) or {}
-    return bool(metadata.get("enable_content_validation", False))
-
-
 async def evaluate_direct_tool_call(
     agent_state,
     actor,
@@ -85,6 +79,7 @@ async def evaluate_direct_tool_call(
 
         def __init__(self):
             from letta.security.canary import CanaryChecker
+            from letta.settings import settings as _settings
 
             self.agent_id = agent_state.id
             self.actor = actor
@@ -92,7 +87,12 @@ async def evaluate_direct_tool_call(
             self.audit_logger = AuditLogger()
             self.logger = get_logger(__name__)
             self.agent_state = agent_state
-            self.tool_arg_validation_enabled = _arg_validation_enabled(agent_state)
+            # v0.16.44: the constructor carries the deployment default; the
+            # async resolution below refines it with the
+            # admin-provenance validation_off override
+            self.tool_arg_validation_enabled = _settings.content_validation_default
+            self.tool_output_validation_enabled = _settings.content_validation_default
+            self.arg_validation_mode = _settings.arg_validation_mode
             self.canary_checker = CanaryChecker()
 
     shim = _PolicyAgentShim()
@@ -100,6 +100,10 @@ async def evaluate_direct_tool_call(
         await _sec.load_tool_call_policy(shim)
     except Exception:
         shim.policy_checker.deny_all = True
+    # v0.16.44: the same resolution the loop uses — deployment default
+    # plus the admin-provenance validation_off override
+    shim.tool_arg_validation_enabled = await _sec.content_validation_enabled(agent_state)
+    shim.tool_output_validation_enabled = shim.tool_arg_validation_enabled
 
     # Load the canary the way the loop does (fail-closed on error: a
     # fresh armed value still catches exfiltration).

@@ -566,6 +566,7 @@ class LettaAgentV2(BaseAgentV2):
             self.last_function_response = _load_last_function_response(messages)
             # Security: load policy and canary before any tool execution
             await _sec.load_tool_call_policy(self)
+            await _sec.load_content_validation(self)
             await _sec.load_canary(self)
             valid_tools = await self._get_valid_tools()
             # Set valid_tool_names for prompt-based tool calling fallback

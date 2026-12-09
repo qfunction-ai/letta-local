@@ -736,6 +736,7 @@ class LettaAgentV3(LettaAgentV2):
             # MUST run after apply_isolated_blocks_to_agent_state (above) so
             # the conversation-scoped agent state is what gets read.
             await _sec.load_tool_call_policy(self)
+            await _sec.load_content_validation(self)
             await _sec.load_canary(self)
 
             # Security: initialize streaming canary filter if canary is configured.
@@ -1247,6 +1248,7 @@ class LettaAgentV3(LettaAgentV2):
             self.last_function_response = _load_last_function_response(messages)
             # Security: load policy and canary before any tool execution
             await _sec.load_tool_call_policy(self)
+            await _sec.load_content_validation(self)
             await _sec.load_canary(self)
             valid_tools = await self._get_valid_tools()
             require_tool_call = self.tool_rules_solver.should_force_tool_call()

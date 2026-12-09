@@ -214,8 +214,12 @@ class _BadValidator:
 
 
 def test_opted_in_argument_validation_refuses(monkeypatch):
-    """With enable_content_validation in the agent metadata, the loop's
-    argument validation runs here too — a rejected argument is refused."""
+    """Argument validation runs by default (metadata no longer
+    decides); under arg_validation_mode=deny a rejected argument is
+    refused."""
+    from letta.settings import settings
+
+    monkeypatch.setattr(settings, "arg_validation_mode", "deny")
     actor, server, request, called, _ = _route_env(
         monkeypatch, metadata={"enable_content_validation": True}
     )

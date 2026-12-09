@@ -68,6 +68,32 @@ async def log_tool_denied(
     )
 
 
+async def log_arg_validation_flagged(
+    audit_logger: "AuditLogger",
+    agent_id: str,
+    actor: "User | None",
+    tool_name: str,
+    reason: str,
+    step_id: str | None,
+    run_id: str | None,
+    validator_crashed: bool = False,
+) -> None:
+    """Log an arg_validation_flagged audit event: the tool-argument
+    validator flagged this call in audit mode — the event records it and
+    the call proceeds. Release evidence counts these per rig-suite run."""
+    event_data = {"tool_name": tool_name, "reason": reason, "mode": "audit"}
+    if validator_crashed:
+        event_data["validator_crashed"] = True
+    tool_category = classify_tool(tool_name)
+    if tool_category:
+        event_data["tool_category"] = tool_category
+    await audit_log(
+        audit_logger, agent_id, actor,
+        SecurityEventType.ARG_VALIDATION_FLAGGED, event_data,
+        step_id, run_id, "arg_validation_flagged",
+    )
+
+
 async def log_tool_approval_requested(
     audit_logger: "AuditLogger",
     agent_id: str,
