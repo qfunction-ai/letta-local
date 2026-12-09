@@ -963,6 +963,19 @@ def factory(world, suite_app):
                     )
                     assert r.status_code in (200, 201), r.text
                     file_id = r.json()["id"] if isinstance(r.json(), dict) and "id" in r.json() else r.json()[0]["id"]
+                    # the upload spawns a background processing task whose
+                    # terminal state is the file's processing_status: wait
+                    # for it explicitly (bounded) so no later case's counter
+                    # sample catches its stubbed LLM call mid-flight
+                    import asyncio as _fa
+                    import time as _ft
+                    _fw = _ft.time() + 30.0
+                    while _ft.time() < _fw:
+                        _fr = await http.get(f"/v1/sources/{source_id}/files/{file_id}", headers=h)
+                        _st = (_fr.json() or {}).get("processing_status")
+                        if _st in ("completed", "error"):
+                            break
+                        await _fa.sleep(0.3)
                     return file_id
                 if kind == "conversation":
                     agent_id = ids.get(f"agent_{side}") or ids.get("agent_a") or ids.get("agent_b")
@@ -2040,11 +2053,11 @@ def _execute_case(world, suite_app, factory, tmpl, method, spec, failures):
                     kwargs["json"] = body_f
                 return await getattr(http, method.lower())(url_f, **kwargs)
 
-        # drain provisioning-side background work (file processing, the
-        # own-case async run) so the counter below measures only this
-        # request: poll until the counter is stable for one tick, at most
-        # two seconds — a late background task from a previous case must
-        # not be charged to this request
+        # drain provisioning-side background work (the own-case async
+        # run) so the counter below measures only this request: poll
+        # until the counter is stable for one tick, at most two seconds.
+        # File processing is waited on explicitly at creation (the file's
+        # processing_status reaching a terminal state), not here.
         import asyncio as _a
         import time as _t
         _drain_deadline = _t.time() + 2.0
