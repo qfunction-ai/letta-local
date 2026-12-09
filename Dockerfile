@@ -69,13 +69,13 @@ ARG NODE_SHA256_AMD64=cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663
 ARG NODE_SHA256_ARM64=2babb9eb5264860d540849f4b064a6fbdebcdc323657d9d382ce23d313fd5e09
 
 # Allow overriding the OpenTelemetry Collector version and let Docker inject TARGETARCH during build
-ARG OTEL_VERSION=0.96.0
-# sha256s from the release's opentelemetry-collector-releases_otelcol-contrib_checksums.txt
-# (https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${OTEL_VERSION}/opentelemetry-collector-releases_otelcol-contrib_checksums.txt);
-# the release also publishes a cosign signature for that file, which is NOT
-# verified by this build
-ARG OTEL_SHA256_AMD64=c3857481e9eb7319cd1e6978ed76c2a9e934400cdacf7a6b696579a858fde3ef
-ARG OTEL_SHA256_ARM64=8770bc05103220063670c600cf77b030e30f937aad8d30267ff68d61aafb051d
+ARG OTEL_VERSION=0.166.0
+# sha256s from the release's per-asset sidecar files
+# (https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${OTEL_VERSION}/otelcol-contrib_${OTEL_VERSION}_linux_<arch>.tar.gz.sha256);
+# the release also publishes sigstore signatures for those files, which are
+# NOT verified by this build. Recorded 2026-12-08.
+ARG OTEL_SHA256_AMD64=928cb39c115d428c53211818b7e33cd8b26810b8896dc74e0bd13b8d1457c391
+ARG OTEL_SHA256_ARM64=595e0f99e24d6e161f6fb4a0deea28ac18c4b93c5a4ee482fd3c0f85cbf15582
 ARG TARGETARCH
 
 RUN apt-get update && \
