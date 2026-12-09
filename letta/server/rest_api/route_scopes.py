@@ -92,6 +92,7 @@ ROUTE_SCOPES: Dict[str, str] = {
     "/v1/agents/{agent_id}/messages/{message_id}": "app",
     "/v1/agents/{agent_id}/policy": "app",
     "/v1/agents/{agent_id}/policy/evaluate": "app",
+    "/v1/agents/{agent_id}/run_budget_increase": "admin",
     "/v1/agents/{agent_id}/recompile": "app",
     "/v1/agents/{agent_id}/reset-messages": "app",
     "/v1/agents/{agent_id}/sources": "app",

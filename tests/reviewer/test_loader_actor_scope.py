@@ -112,9 +112,19 @@ def _run_loader(monkeypatch, policy: dict, org_id="org-aaaaaaaa-aaaa-aaaa-aaaa-a
 
 
 def test_stored_permissive_policy_loads_and_is_not_restrictive(monkeypatch):
+    from letta.settings import settings
+
+    # WP1.3 turned the deployment-default loop detection ON: a permissive
+    # stored policy now loads WITH that default merged (marked as
+    # default), so it reads restrictive unless the operator opened the
+    # sandbox via LETTA_ALLOW_RUN_CODE_WITH_TOOLS. The loader itself
+    # still succeeds and clears fail-closed either way.
+    monkeypatch.setattr(settings, "allow_run_code_with_tools", True)
     checker, _ = _run_loader(monkeypatch, {"denied_tools": [], "approval_required_tools": [], "rules": []})
     assert checker.deny_all is False, "a successful load must clear the fail-closed flag"
-    assert policy_is_restrictive(checker) is False, "a permissive stored policy must not restrict the sandbox"
+    assert policy_is_restrictive(checker) is False, "a permissive stored policy must not restrict the sandbox when the operator opened the sandbox"
+    monkeypatch.setattr(settings, "allow_run_code_with_tools", False)
+    assert policy_is_restrictive(checker) is True, "the deployment-default loop detection is ON and gates the sandbox"
 
 
 def test_stored_deny_rule_is_restrictive(monkeypatch):
