@@ -177,8 +177,6 @@ async def list_tools_for_mcp_server(
 
     # the MCP server must belong to the caller's organization
     await assert_id_in_organization_async(MCPServerModel, mcp_server_id, actor.organization_id, "MCP server")
-    # the MCP server must belong to the caller's organization
-    await assert_id_in_organization_async(MCPServerModel, mcp_server_id, actor.organization_id, "MCP server")
     # Use the new efficient method that queries from the database using MCPTools mapping
     tools = await server.mcp_server_manager.list_tools_by_mcp_server_from_db(mcp_server_id, actor=actor)
     return tools
@@ -257,8 +255,6 @@ async def refresh_mcp_server_tools(
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
 
-    # the MCP server must belong to the caller's organization
-    await assert_id_in_organization_async(MCPServerModel, mcp_server_id, actor.organization_id, "MCP server")
     # the MCP server must belong to the caller's organization
     await assert_id_in_organization_async(MCPServerModel, mcp_server_id, actor.organization_id, "MCP server")
     result = await server.mcp_server_manager.resync_mcp_server_tools(mcp_server_id, actor=actor, agent_id=agent_id)

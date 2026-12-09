@@ -137,3 +137,31 @@ an app credential must be accompanied by a `user_id` header naming a user
 in one of the app's organizations (404 otherwise — the same response as a
 user that does not exist). `X-Letta-Organization` is accepted only on an
 app request without a user, naming one of the app's organizations.
+
+### MCP server routes: unavailable servers answer 502, and by-name routes resolve in your organization
+
+**What changes.** Two related changes on the MCP server routes.
+
+1. When an MCP server's upstream connection cannot be established (for
+   example a stdio command that fails to start), the resync and tools
+   routes now answer **502 (bad gateway)** instead of 404. A 404 on these
+   routes now always means the server does not exist **in your
+   organization** — the isolation answer — and never a connection
+   problem.
+2. The routes that address an MCP server **by name** now resolve that
+   name inside the caller's organization and refuse with 404 when the
+   name is unknown or belongs to another organization. When
+   `LETTA_MCP_READ_FROM_CONFIG` is on (MCP servers read from the config
+   file), the by-name routes refuse: a config-file server has no
+   organization, so the name cannot be resolved — the refusal is
+   deliberate fail-closed behaviour, not an error. Configure the server
+   through the API instead, or address config-file servers by id where
+   the route allows it.
+
+**Who is affected.** Integrations that matched on the old 404 for a
+connection failure must now match 502; integrations that addressed
+config-file MCP servers by name through the API must switch to the API
+or id addressing.
+
+**The opt-out.** None: the by-name refusal fails closed on purpose. The
+502 change has no opt-out; it makes the status codes unambiguous.

@@ -304,10 +304,6 @@ async def proxy_git_http(
         if request.method == "POST" and path.endswith("git-receive-pack"):
             sync_after_push_context = (actor, agent_id, time.perf_counter())
 
-        # Defer post-push sync until after the upstream response stream has fully
-        # completed, so memfs has finished persisting refs/objects.
-        if request.method == "POST" and path.endswith("git-receive-pack"):
-            sync_after_push_context = (actor, agent_id, time.perf_counter())
 
     logger.info(
         "proxy_git_http: method=%s path=%s parsed_agent_id=%s actor_id=%s x_org_hdr=%s",
