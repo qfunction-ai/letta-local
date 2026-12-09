@@ -1,7 +1,6 @@
 import traceback
 from typing import Any, Dict, Optional
 
-from letta.functions.ast_parsers import coerce_dict_args_by_annotations, get_function_annotations_from_source
 from letta.log import get_logger
 from letta.otel.tracing import trace_method
 from letta.schemas.agent import AgentState

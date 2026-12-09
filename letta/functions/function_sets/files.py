@@ -146,7 +146,7 @@ async def grep_files(
 
             # I53-2 item 4: the total-deadline check
             if _time.monotonic() > _deadline:
-                return f"grep_files exceeded the 30s total budget (S-5); results may be partial"
+                return "grep_files exceeded the 30s total budget (S-5); results may be partial"
 
             # Apply include filter
             if include_re:

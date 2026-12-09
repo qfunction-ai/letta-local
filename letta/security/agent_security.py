@@ -388,7 +388,7 @@ async def check_policy(
     Replaces the duplicate _check_policy() methods on BaseAgent and
     BaseAgentV2, and the inline policy check in LettaAgent._step().
     """
-    from letta.security.policy import PolicyAction, PolicyDecision
+    from letta.security.policy import PolicyDecision
 
     # Tool argument validation (opt-in, before policy check)
     if getattr(agent, "tool_arg_validation_enabled", False):

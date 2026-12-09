@@ -11,7 +11,6 @@ from letta.schemas.enums import ProviderType
 from letta.schemas.passage import Passage
 from letta.schemas.user import User
 from letta.services.file_processor.embedder.base_embedder import BaseEmbedder
-from letta.settings import model_settings
 
 logger = get_logger(__name__)
 

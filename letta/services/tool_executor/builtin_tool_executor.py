@@ -76,7 +76,6 @@ def _make_pinned_adapter(pinned_ip, orig_host, scheme, http_adapter_cls):
     The HTTPS pool dials pinned_ip (via _dns_host) but keeps orig_host for
     SNI + certificate hostname checking (server_hostname). The HTTP pool
     dials pinned_ip too. Per-request — no global state."""
-    from requests.adapters import HTTPAdapter
     from urllib3.connection import HTTPSConnection, HTTPConnection
 
     class _HTTPSConn(HTTPSConnection):
@@ -480,7 +479,7 @@ class LettaBuiltinToolExecutor(ToolExecutor):
         import html2text
         import requests
         from readability import Document
-        from trafilatura import extract, fetch_url
+        from trafilatura import extract
 
         # Validate URL scheme - only HTTP and HTTPS are supported
         parsed_url = urlparse(url)

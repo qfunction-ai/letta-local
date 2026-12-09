@@ -378,7 +378,7 @@ def generate_step_id(uid: Optional[UUID] = None) -> str:
 
 # Delegated to letta.helpers.json_helpers to keep fork-specific
 # repair logic in a module with zero upstream overlap.
-from letta.helpers.json_helpers import safe_load_tool_call_str as _safe_load_tool_call_str
+from letta.helpers.json_helpers import safe_load_tool_call_str as _safe_load_tool_call_str  # noqa: F401
 
 
 def _json_type_matches(value: Any, expected_type: Any) -> bool:
