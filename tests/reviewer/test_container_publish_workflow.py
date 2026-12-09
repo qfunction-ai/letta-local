@@ -228,9 +228,27 @@ def test_the_real_trivyignore_file_ships_empty():
         "CVE-2026-140247", "CVE-2026-140248", "CVE-2026-140249", "CVE-2026-140250",
         "CVE-2026-140251", "CVE-2026-140252",
     ]
+    tar_ids = [
+        "CVE-2026-140118", "CVE-2026-140119", "CVE-2026-140229", "CVE-2026-140230",
+        "CVE-2026-140231", "CVE-2026-140234", "CVE-2026-140235", "CVE-2026-140236",
+        "CVE-2026-140238", "CVE-2026-140239", "CVE-2026-140240", "CVE-2026-140241",
+        "CVE-2026-140242", "CVE-2026-140244", "CVE-2026-140245", "CVE-2026-140246",
+        "CVE-2026-140247", "CVE-2026-140248", "CVE-2026-140249", "CVE-2026-140250",
+        "CVE-2026-140251", "CVE-2026-140252",
+    ]
+    tar_paths = [
+        (
+            "usr/local/lib/nodejs/node-v26.14.0-linux-arm64/lib/node_modules/"
+            "npm/node_modules/tar/package.json"
+        ),
+        (
+            "usr/local/lib/nodejs/node-v26.14.0-linux-x64/lib/node_modules/"
+            "npm/node_modules/tar/package.json"
+        ),
+    ]
     shipped = {e.get("id"): e for e in (doc.get("vulnerabilities") or [])}
-    assert set(shipped) == set(gosu_ids), (
-        f"the shipped vulnerability suppressions must be exactly the gosu set; got {sorted(shipped)}"
+    assert set(shipped) == set(gosu_ids) | set(tar_ids), (
+        f"the shipped vulnerability suppressions must be exactly the gosu set and the tar set; got {sorted(shipped)}"
     )
     for e in shipped.values():
         assert e.get("expired_at"), f"{e.get('id')} has no expired_at"
@@ -238,6 +256,9 @@ def test_the_real_trivyignore_file_ships_empty():
     for i in gosu_ids:
         assert shipped[i].get("paths") == ["usr/local/bin/gosu"], f"{i} must be scoped to the gosu runtime path"
         assert "removed" in shipped[i]["statement"] and "runtime" in shipped[i]["statement"]
+    for i in tar_ids:
+        assert shipped[i].get("paths") == tar_paths, f"{i} must be scoped to both bundled tar package.json paths"
+        assert "stdio" in shipped[i]["statement"], f"{i} must name the stdio MCP reachability"
 
     allowed = [
         {
