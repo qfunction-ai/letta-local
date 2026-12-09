@@ -62,11 +62,12 @@ FROM pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f3
 
 # Overridable Node.js version with --build-arg NODE_VERSION (FULL version — the
 # tarball checksums are pinned per version, so "22" would check nothing)
-ARG NODE_VERSION=22.23.5
+ARG NODE_VERSION=26.14.0
 # sha256s from https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt (captured
-# 2026-12-04); the build verifies the download against these before extracting.
-ARG NODE_SHA256_AMD64=cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8
-ARG NODE_SHA256_ARM64=2babb9eb5264860d540849f4b064a6fbdebcdc323657d9d382ce23d313fd5e09
+# 2026-12-08; v26 is the current LTS line, Lithium); the build verifies the
+# download against these before extracting.
+ARG NODE_SHA256_AMD64=9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1
+ARG NODE_SHA256_ARM64=99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833915e872b
 
 # Allow overriding the OpenTelemetry Collector version and let Docker inject TARGETARCH during build
 ARG OTEL_VERSION=0.166.0
