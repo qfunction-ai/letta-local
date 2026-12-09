@@ -1,7 +1,7 @@
 # Start with pgvector base for builder
-# digest = the OCI index sha for the 0.8.1-pg15 tag (docker buildx imagetools
-# inspect pgvector/pgvector:0.8.1-pg15; recorded 2026-12-04)
-FROM pgvector/pgvector:0.8.1-pg15@sha256:94aee7e88f98125114657cab98e28c5dfa8dd517a6bf83fd98b503439f1e3de6 AS builder
+# digest = the OCI index sha for the 1.0.0-pg17 tag (docker buildx imagetools
+# inspect pgvector/pgvector:1.0.0-pg17; recorded 2026-12-08)
+FROM pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061 AS builder
 # Install Python and required packages
 RUN apt-get update && apt-get install -y \
     python3 \
@@ -58,7 +58,7 @@ COPY . .
 RUN uv pip install --python /app/.venv/bin/python --no-deps .
 
 # Runtime stage
-FROM pgvector/pgvector:0.8.1-pg15@sha256:94aee7e88f98125114657cab98e28c5dfa8dd517a6bf83fd98b503439f1e3de6 AS runtime
+FROM pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061 AS runtime
 
 # Overridable Node.js version with --build-arg NODE_VERSION (FULL version — the
 # tarball checksums are pinned per version, so "22" would check nothing)
@@ -118,6 +118,7 @@ RUN set -eux; \
     rm /tmp/otel-collector.tar.gz && \
     mkdir -p /etc/otel
 
+
 # Add OpenTelemetry Collector configs
 COPY otel/otel-collector-config-file.yaml /etc/otel/config-file.yaml
 COPY otel/otel-collector-config-clickhouse.yaml /etc/otel/config-clickhouse.yaml
@@ -165,8 +166,12 @@ RUN groupadd --gid 1000 letta && \
 
 # Copy initialization SQL if it exists
 COPY init.sql /docker-entrypoint-initdb.d/
+COPY letta-entrypoint.sh /usr/local/bin/letta-entrypoint.sh
+RUN chmod 0755 /usr/local/bin/letta-entrypoint.sh
 
 EXPOSE 8283
 
-ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
+# The letta entrypoint wraps the base entrypoint with the embedded
+# postgres data-directory major guard (see letta-entrypoint.sh).
+ENTRYPOINT ["/usr/local/bin/letta-entrypoint.sh"]
 CMD ["./letta/server/startup.sh"]
