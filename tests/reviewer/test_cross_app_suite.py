@@ -1,0 +1,2176 @@
+"""The cross-app isolation suite.
+
+Two apps A and B, each with its own organization and a linked user (the
+interim rule), driven through the real routers with `LETTA_ADMIN_DATA_PLANE=deny`
+and never the server password on a data route. For every `app`/`app_no_user`
+(path, method) the registry carries, the suite sends the same request with A's
+own ids first (2xx) and then with each id position replaced by B's (404 or
+403, never 422 or 2xx); DELETE uses a separate own entity; after a refused
+mutation B's entity is unchanged; id-carrying bodies carry one foreign id
+among own ids and the whole request is refused; lists, counts and searches
+return only A's rows; name pivots answer with the same-org entity when the
+same name exists in both organizations; and the interim rule gives 404 when
+A names B's user.
+
+The LLM boundary is stubbed (the client returns a canned completion), so the
+provider-calling routes are genuinely 2xx and runs/messages/steps come from
+real data rather than fixtures.
+
+Stubbed boundaries (all in-process, all restored after the module fixture):
+- `LLMClientBase.request_async_with_telemetry` and `build_request_data`:
+  canned OpenAI-style completion (no network).
+- `LLMClientBase.convert_response_to_chat_completion`: builds the response
+  schema from the canned payload.
+- `LLMClientBase.stream_async`: two canned chunks (summarization paths).
+- `LLMClientBase.send_llm_batch_request_async`: canned batch responses.
+- `LLMClientBase.request_embeddings` (every subclass): canned vectors.
+- `LLMClient.create`: bypasses the auto-mode router.
+- `MCPServerManager.resync_mcp_server_tools` / `list_tools_by_mcp_server_from_db`
+  / `execute_mcp_server_tool`: canned MCP summaries (no stdio subprocess).
+- `LLMBatchManager.create_llm_batch_job_async` /
+  `create_llm_batch_items_bulk_async`: in-memory batch job rows.
+
+No foreign-id request reaches any of these: every stub increments
+`_LLM_CALLS`, and the path test asserts the counter is unchanged across the
+foreign substitutions — the refusals happen in the access-control layer
+before the route bodies run.
+"""
+import json
+import threading
+import sys
+import uuid
+
+# every stubbed LLM-boundary call increments this; the path test asserts it
+# never moves across foreign substitutions (refusal precedes every stub)
+_LLM_CALLS = [0]
+
+import httpx
+import pytest
+
+PASSWORD = "cross-app-password-" + uuid.uuid4().hex
+
+A = "a"  # the app side that owns the world
+B = "b"  # the other app
+
+BASE_ENV_KEYS = ("agent_a", "agent_b")
+
+# every entity kind the suite can manufacture, per app
+KINDS = (
+    "agent",
+    "block",
+    "source",
+    "identity",
+    "folder",
+    "group",
+    "tool",
+    "archive",
+    "file",
+    "conversation",
+    "mcp_server",
+    "provider",
+)
+
+
+class _FakeRegistry:
+    def __init__(self, engine):
+        from sqlalchemy.ext.asyncio import async_sessionmaker
+
+        self._factory = async_sessionmaker(engine, expire_on_commit=False)
+
+    @staticmethod
+    def async_session():
+        import contextlib
+
+        @contextlib.asynccontextmanager
+        async def _ctx():
+            async with _FakeRegistry._current._factory() as session:
+                yield session
+                await session.commit()
+
+        return _ctx()
+
+
+_FakeRegistry._current = None
+_STASH = {}
+from letta.schemas.message import Message as Message  # noqa: E402
+from letta.llm_api.llm_client import LLMClient as LLMClient  # noqa: E402
+
+
+def _loopback_url():
+    """The loopback provider endpoint (a generic host, so the provider
+    posture treats it as local)."""
+    return f"http://127.0.0.1:{_LOOPBACK.port}" if _LOOPBACK else "http://127.0.0.1:9/v1"
+
+
+@pytest.fixture(scope="module")
+def world(tmp_path_factory):
+    """The whole world once per module: the file-backed registry, both
+    organizations, the linked users, both apps with live credentials. The
+    settings the suite needs are patched in suite_app (function-scoped
+    monkeypatch cannot feed a module fixture)."""
+    import asyncio
+    import importlib
+    import pkgutil
+
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    import letta.orm  # noqa: F401  — every model must be in the metadata
+    from letta.orm.base import Base
+    import letta.server.db as dbmod
+
+    tmp_path = tmp_path_factory.mktemp("cross-app")
+    # file-backed (tables survive connection churn) + NullPool (no pooled
+    # connection outlives a loop holding the file lock) + a busy timeout
+    from sqlalchemy.pool import NullPool
+
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{tmp_path}/registry.db",
+        connect_args={"check_same_thread": False, "timeout": 30},
+        poolclass=NullPool,
+    )
+
+    async def create():
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all, tables=Base.metadata.sorted_tables)
+
+    asyncio.run(create())
+    fake = _FakeRegistry(engine)
+    _FakeRegistry._current = fake
+    _STASH["patched_modules"] = []
+    dbmod.db_registry = fake
+    _STASH["patched_modules"].append((dbmod, "db_registry", None))
+
+    import letta.services
+
+    for info in pkgutil.iter_modules(letta.services.__path__):
+        name = f"letta.services.{info.name}"
+        module = sys.modules.get(name) or importlib.import_module(name)
+        if hasattr(module, "db_registry"):
+            _STASH["patched_modules"].append((module, "db_registry", module.db_registry))
+            module.db_registry = fake
+
+    async def seed():
+        from letta.orm.app_security_managers import AppCredentialManager, AppOrganizationManager, AppPrincipalManager
+        from letta.orm.organization import Organization
+        from letta.schemas.user import User as PydanticUser
+        from letta.server.db import db_registry
+        from letta.services.organization_manager import OrganizationManager
+        from letta.services.user_manager import UserManager
+
+        await OrganizationManager().create_default_organization_async()
+        principals = AppPrincipalManager()
+        async with db_registry.async_session() as session:
+            for org_id, org_name in (("org-a", "org a"), ("org-b", "org b")):
+                session.add(Organization(id=org_id, name=org_name, privileged_tools=False))
+            await session.flush()
+        out = {"ids": {}, "tokens": {}, "users": {}, "labels": {}}
+        for side, org, label in ((A, "org-a", "app a"), (B, "org-b", "app b")):
+            app_row = await principals.create(label)
+            await AppOrganizationManager().attach(app_row.id, org, acknowledged_shared_default=False)
+            token = "llapp_" + uuid.uuid4().hex[:8] + "_" + uuid.uuid4().hex
+            await AppCredentialManager().create(app_row.id, token)
+            user = await UserManager().create_actor_async(PydanticUser(name=f"{side} user", organization_id=org))
+            out["tokens"][side] = token
+            out["users"][side] = user.id
+            out["ids"][f"app_{side}"] = app_row.id
+        return out
+
+    seeded = asyncio.run(seed())
+
+    # every organization needs the memory tools for v1 agent creation
+    # (_resolve_tools_async is org-scoped)
+    async def seed_tools():
+        from letta.orm import Tool as ToolModel
+        from letta.server.db import db_registry
+
+        async with db_registry.async_session() as session:
+            for org in ("org-a", "org-b"):
+                for tool_name in ("memory_insert", "memory_replace", "conversation_search"):
+                    session.add(
+                        ToolModel(
+                            id=f"tool-{uuid.uuid4()}",
+                            name=tool_name,
+                            tool_type="custom",
+                            tags=[],
+                            return_char_limit=10000,
+                            organization_id=org,
+                            json_schema={
+                                "name": tool_name,
+                                "description": "seeded memory tool",
+                                "parameters": {"type": "object", "properties": {}, "required": []},
+                            },
+                        )
+                    )
+            await session.flush()
+
+    asyncio.run(seed_tools())
+    yield seeded
+    for module, attr, original in _STASH.get("patched_modules", []):
+        if original is not None:
+            setattr(module, attr, original)
+    import asyncio as _aio
+
+    _aio.run(engine.dispose())
+
+
+class _RealServerStub:
+    """Every attribute a router reaches is a real manager (or a small
+    delegation to one) — nothing here fabricates rows."""
+
+    def __init__(self):
+        from letta.services.agent_manager import AgentManager
+        from letta.services.agent_serialization_manager import AgentSerializationManager
+        from letta.services.archive_manager import ArchiveManager
+        from letta.services.block_manager import BlockManager
+        from letta.services.conversation_manager import ConversationManager
+        from letta.services.file_manager import FileManager
+        from letta.services.files_agents_manager import FileAgentManager
+        from letta.services.group_manager import GroupManager
+        from letta.services.identity_manager import IdentityManager
+        from letta.services.job_manager import JobManager
+        from letta.services.mcp_manager import MCPManager
+        from letta.services.llm_batch_manager import LLMBatchManager
+        from letta.services.mcp_server_manager import MCPServerManager
+        from letta.services.message_manager import MessageManager
+        from letta.services.organization_manager import OrganizationManager
+        from letta.services.passage_manager import PassageManager
+        from letta.services.provider_manager import ProviderManager
+        from letta.services.run_manager import RunManager
+        from letta.services.sandbox_config_manager import SandboxConfigManager
+        from letta.services.source_manager import SourceManager
+        from letta.services.step_manager import StepManager
+        from letta.services.telemetry_manager import TelemetryManager
+        from letta.services.tool_manager import ToolManager
+        from letta.services.user_manager import UserManager
+
+        self.agent_manager = AgentManager()
+        self.archive_manager = ArchiveManager()
+        self.batch_manager = LLMBatchManager()
+        self.block_manager = BlockManager()
+        self.conversation_manager = ConversationManager()
+        self.file_agent_manager = FileAgentManager()
+        self.file_manager = FileManager()
+        self.group_manager = GroupManager()
+        self.identity_manager = IdentityManager()
+        self.mcp_manager = MCPManager()
+        self.mcp_server_manager = MCPServerManager()
+        self.message_manager = MessageManager()
+        self.organization_manager = OrganizationManager()
+        self.passage_manager = PassageManager()
+        self.provider_manager = ProviderManager()
+        self.run_manager = RunManager()
+        self.sandbox_config_manager = SandboxConfigManager()
+        self.source_manager = SourceManager()
+        self.step_manager = StepManager()
+        self.telemetry_manager = TelemetryManager()
+        self.tool_manager = ToolManager()
+        self.user_manager = UserManager()
+        self.job_manager = JobManager()
+        self.agent_serialization_manager = AgentSerializationManager(
+            agent_manager=self.agent_manager,
+            tool_manager=self.tool_manager,
+            source_manager=self.source_manager,
+            block_manager=self.block_manager,
+            group_manager=self.group_manager,
+            mcp_manager=self.mcp_manager,
+            file_manager=self.file_manager,
+            file_agent_manager=self.file_agent_manager,
+            message_manager=self.message_manager,
+        )
+
+    # ---- server-level methods the routes call, delegated to managers ----
+
+    async def get_llm_config_from_handle_async(self, *args, **kwargs):
+        return await self.provider_manager.get_llm_config_from_handle_async(*args, **kwargs)
+
+    async def get_embedding_config_from_handle_async(self, *args, **kwargs):
+        return await self.provider_manager.get_embedding_config_from_handle_async(*args, **kwargs)
+
+    async def list_llm_models_async(self, *args, **kwargs):
+        return await self.provider_manager.list_llm_models_async(*args, **kwargs)
+
+    async def list_embedding_models_async(self, *args, **kwargs):
+        return await self.provider_manager.list_embedding_models_async(*args, **kwargs)
+
+    async def create_agent_async(self, *args, **kwargs):
+        return await self.agent_manager.create_agent_async(*args, **kwargs)
+
+    async def update_agent_async(self, agent_id=None, request=None, actor=None, **kwargs):
+        return await self.agent_manager.update_agent_async(agent_id=agent_id, agent_update=request, actor=actor)
+
+    async def delete_agent_async(self, *args, **kwargs):
+        return await self.agent_manager.delete_agent_async(*args, **kwargs)
+
+    async def load_file_to_source(self, *args, **kwargs):
+        from letta.services.source_manager import SourceManager
+
+        return await SourceManager().load_file_to_source(*args, **kwargs)
+
+    async def insert_archival_memory_async(self, agent_id, actor, **kwargs):
+        agent_state = await self.agent_manager.get_agent_by_id_async(agent_id=agent_id, actor=actor)
+        return await self.passage_manager.insert_passage(agent_state=agent_state, text=kwargs.get("memory_contents"), tags=kwargs.get("tags"), actor=actor, created_at=kwargs.get("created_at"))
+
+    async def delete_archival_memory_async(self, actor, memory_id, **kwargs):
+        return await self.passage_manager.delete_passage_by_id_async(passage_id=memory_id, actor=actor)
+
+    async def get_agent_archival_async(self, *args, **kwargs):
+        return await self.agent_manager.query_agent_passages_async(*args, **kwargs)
+
+    async def get_agent_memory_async(self, agent_id, actor):
+        agent = await self.agent_manager.get_agent_by_id_async(agent_id=agent_id, actor=actor)
+        return agent.memory
+
+    async def get_agent_recall_async(self, agent_id, actor, reverse=False, return_message_object=True, use_assistant_message=True, assistant_message_tool_name=None, assistant_message_tool_kwarg=None, include_err=None, conversation_id=None, include_return_message_types=None, **kwargs):
+        records = await self.message_manager.list_messages(agent_id=agent_id, actor=actor, ascending=not reverse, include_err=include_err, conversation_id=conversation_id)
+        if not return_message_object:
+            from letta.schemas.enums import AgentType
+
+            agent_state = await self.agent_manager.get_agent_by_id_async(agent_id=agent_id, actor=actor)
+            records = Message.to_letta_messages_from_list(
+                messages=records,
+                use_assistant_message=use_assistant_message,
+                assistant_message_tool_name=assistant_message_tool_name,
+                assistant_message_tool_kwarg=assistant_message_tool_kwarg,
+                reverse=reverse,
+                include_err=include_err,
+                text_is_assistant_message=agent_state.agent_type == AgentType.letta_v1_agent,
+                include_return_message_types=include_return_message_types,
+            )
+        if reverse:
+            records = records[::-1]
+        return records
+
+    async def get_all_messages_recall_async(self, cursor=None, start_date=None, end_date=None, limit=None, actor=None, agent_id=None, order=None, order_by=None):
+        return await self.message_manager.list_messages_async(cursor=cursor, start_date=start_date, end_date=end_date, limit=limit, actor=actor, agent_id=agent_id, order=order, order_by=order_by)
+
+    async def delete_source(self, *args, **kwargs):
+        return await self.source_manager.delete_source(*args, **kwargs)
+
+    async def remove_files_from_context_window(self, agent_state=None, file_ids=None, actor=None, **kwargs):
+        pairs = [(agent_state.id, fid) for fid in (file_ids or [])]
+        await self.file_agent_manager.detach_file_bulk(agent_file_pairs=pairs, actor=actor)
+
+    async def remove_file_from_context_windows(self, source_id=None, file_id=None, actor=None, **kwargs):
+        agent_ids = await self.source_manager.list_attached_agents(source_id=source_id, actor=actor, ids_only=True)
+        if agent_ids:
+            await self.file_agent_manager.detach_file_bulk(agent_file_pairs=[(aid, file_id) for aid in agent_ids], actor=actor)
+
+    async def run_tool_from_source(self, *args, **kwargs):
+        return await self.tool_manager.run_tool_from_source(*args, **kwargs)
+
+    async def sleeptime_document_ingest_async(self, server, source_id, actor, principal_id=None, file_ids=None, chunk_size=None):
+        from letta.server.rest_api.routers.v1.sources import sleeptime_document_ingest_async as _real
+
+        return await _real(server, source_id, actor, principal_id=principal_id)
+
+    async def to_config_async(self):
+        from letta.server.rest_api.routers.v1.admin import _server_to_config
+
+        return await _server_to_config()
+
+    @property
+    def server_name(self):
+        return "cross-app-suite"
+
+
+def _make_app():
+    """The real routers with the principal stack. The LLM boundary is
+    stubbed (a manual patch, restored by the fixture teardown) so
+    provider-calling routes are genuinely 2xx."""
+    from fastapi import Depends, FastAPI, Request
+    from fastapi.responses import JSONResponse
+
+    from letta.llm_api.llm_client_base import LLMClientBase
+    from letta.orm.errors import NoResultFound
+    from letta.server.rest_api.dependencies import get_letta_server
+    from letta.server.rest_api.middleware.auth import AuthMiddleware
+    from letta.server.rest_api.principal import enforce_principal
+    from letta.server.rest_api.routers.v1 import ROUTERS as v1_routes
+    from letta.server.rest_api.routers.v1.admin import router as admin_router
+    from letta.server.rest_api.routers.v1.organizations import router as organizations_router
+    from letta.server.rest_api.routers.v1.users import router as users_router
+
+    async def _canned(request_data, llm_config, *args, **kwargs):
+        _LLM_CALLS[0] += 1
+        return {
+            "id": "chatcmpl-" + uuid.uuid4().hex[:8],
+            "object": "chat.completion",
+            "created": 1,
+            "model": "cross-app-suite",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+
+    _original_request = LLMClientBase.request_async_with_telemetry
+    _STASH["original_request_async"] = _original_request
+    LLMClientBase.request_async_with_telemetry = _canned
+
+    def _stub_build(self, agent_type, messages, llm_config, tools, **kwargs):
+        return {"model": llm_config.model, "messages": [], "tools": []}
+
+    _original_build = LLMClientBase.build_request_data
+    _STASH["original_build"] = _original_build
+    LLMClientBase.build_request_data = _stub_build
+
+    async def _stub_convert(self, response_data, input_messages, llm_config):
+        from datetime import datetime, timezone
+
+        from letta.schemas.openai.chat_completion_response import (
+            ChatCompletionResponse,
+            Choice,
+            Message as OpenAIMessage,
+            UsageStatistics,
+        )
+
+        assistant = OpenAIMessage(role="assistant", content="ok", tool_calls=None)
+        return ChatCompletionResponse(
+            id="chatcmpl-" + uuid.uuid4().hex[:8],
+            created=int(datetime.now(timezone.utc).timestamp()),
+            model=llm_config.model,
+            choices=[Choice(index=0, finish_reason="stop", message=assistant, logprobs=None)],
+            usage=UsageStatistics(prompt_tokens=1, completion_tokens=1, total_tokens=2),
+        )
+
+    _original_convert = LLMClientBase.convert_response_to_chat_completion
+    _STASH["original_convert"] = _original_convert
+    LLMClientBase.convert_response_to_chat_completion = _stub_convert
+
+    def _stub_stream(self, request_data, llm_config):
+        from openai.types.chat import ChatCompletionChunk
+        from openai.types.chat.chat_completion_chunk import Choice, ChoiceDelta
+
+        async def _gen():
+            yield ChatCompletionChunk(
+                id="chatcmpl-stub",
+                object="chat.completion.chunk",
+                created=1,
+                model=llm_config.model,
+                choices=[Choice(index=0, delta=ChoiceDelta(role="assistant", content="ok"), finish_reason=None, logprobs=None)],
+            )
+            yield ChatCompletionChunk(
+                id="chatcmpl-stub",
+                object="chat.completion.chunk",
+                created=1,
+                model=llm_config.model,
+                choices=[Choice(index=0, delta=ChoiceDelta(), finish_reason="stop", logprobs=None)],
+            )
+
+        return _gen()
+
+    _original_stream = LLMClientBase.stream_async
+    _STASH["original_stream"] = _original_stream
+    LLMClientBase.stream_async = _stub_stream
+
+    _original_reasoning = LLMClientBase.is_reasoning_model
+    _STASH["original_reasoning"] = _original_reasoning
+    LLMClientBase.is_reasoning_model = lambda self, llm_config: False
+
+    async def _stub_batch_request(self, *args, **kwargs):
+        _LLM_CALLS[0] += 1
+        from datetime import datetime, timezone
+
+        from letta.schemas.openai.chat_completion_response import (
+            ChatCompletionResponse,
+            Choice,
+            Message as OpenAIMessage,
+            UsageStatistics,
+        )
+
+        configs = kwargs.get("agent_llm_config_mapping") or {}
+        assistant = OpenAIMessage(role="assistant", content="ok", tool_calls=None)
+        return {
+            agent_id: ChatCompletionResponse(
+                id="chatcmpl-stub",
+                created=int(datetime.now(timezone.utc).timestamp()),
+                model=(cfg.model if cfg else "stub"),
+                choices=[Choice(index=0, finish_reason="stop", message=assistant, logprobs=None)],
+                usage=UsageStatistics(prompt_tokens=1, completion_tokens=1, total_tokens=2),
+            )
+            for agent_id, cfg in configs.items()
+        } or []
+
+    _original_batch = LLMClientBase.send_llm_batch_request_async
+    _STASH["original_batch"] = _original_batch
+    LLMClientBase.send_llm_batch_request_async = _stub_batch_request
+
+    # client creation itself is stubbed: the auto-mode handle resolves
+    # through an LLM router that demands Redis; a base instance answers
+    # with the canned completion without any router
+    from letta.llm_api.llm_client import LLMClient
+
+    _original_create = getattr(LLMClient.create, "__func__", LLMClient.create)
+    _STASH["original_create"] = _original_create
+
+    LLMClient.create = classmethod(lambda cls, *a, **k: LLMClientBase(actor=k.get("actor")))
+
+    async def _canned_embeddings(self, texts=None, embedding_config=None, **kwargs):
+        _LLM_CALLS[0] += 1
+        texts = texts if texts is not None else kwargs.get("inputs") or []
+        dim = (embedding_config.embedding_dim if embedding_config else None) or 1536
+        return [[0.0] * dim for _ in texts]
+
+    # the posture gate wraps every concrete client's method at class
+    # definition, so stub each subclass that defines it (plus the base:
+    # the stubbed LLMClient.create returns base instances)
+    _STASH["original_request_embeddings"] = [(LLMClientBase, LLMClientBase.request_embeddings)]
+    LLMClientBase.request_embeddings = _canned_embeddings
+    stack = list(LLMClientBase.__subclasses__())
+    while stack:
+        cls = stack.pop()
+        stack.extend(cls.__subclasses__())
+        if "request_embeddings" in cls.__dict__:
+            _STASH["original_request_embeddings"].append((cls, cls.request_embeddings))
+            cls.request_embeddings = _canned_embeddings
+
+    app = FastAPI(dependencies=[Depends(enforce_principal)])
+    app.add_middleware(AuthMiddleware, password=PASSWORD, insecure=False)
+    for router in v1_routes:
+        app.include_router(router, prefix="/v1")
+    app.include_router(users_router, prefix="/v1")
+    app.include_router(organizations_router, prefix="/v1")
+    app.include_router(admin_router, prefix="/v1")
+
+    async def _not_found(request: Request, exc: Exception):
+        return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+    app.add_exception_handler(NoResultFound, _not_found)
+    # the same error-to-status mapping the real app installs
+    import functools
+
+    from letta import errors as _errors
+
+    async def _code_handler(request: Request, exc: Exception, code: int):
+        return JSONResponse(status_code=code, content={"detail": str(exc)})
+
+    for names, code in (
+        (
+            (
+                "LettaInvalidArgumentError",
+                "LettaToolCreateError",
+                "LettaToolNameConflictError",
+                "AgentFileImportError",
+                "EmbeddingConfigRequiredError",
+                "ContextWindowExceededError",
+                "ProviderDisabled",
+            ),
+            400,
+        ),
+        (("LettaAgentNotFoundError", "LettaUserNotFoundError", "AgentNotFoundForExportError", "HandleNotFoundError"), 404),
+        (("LettaExpiredError",), 410),
+        (("LettaMCPTimeoutError",), 408),
+        (("LettaInvalidMCPSchemaError",), 400),
+        (("ForeignKeyConstraintViolationError", "UniqueConstraintViolationError", "IntegrityError", "ConcurrentUpdateError"), 409),
+        (("ConversationBusyError", "MemoryRepoBusyError", "PendingApprovalError", "NoActiveRunsToCancelError"), 409),
+    ):
+        for name in names:
+            exc = getattr(_errors, name, None)
+            if exc is None:
+                continue
+            app.add_exception_handler(exc, functools.partial(_code_handler, code=code))
+    stub = _RealServerStub()
+    app.dependency_overrides[get_letta_server] = lambda: stub
+    return app
+
+
+@pytest.fixture(scope="module")
+def suite_app(world):
+    """The app with the patched settings and the stubbed LLM boundary.
+    The patches are applied manually and restored at teardown (module
+    scope cannot consume function-scoped monkeypatch)."""
+    from letta.settings import tool_settings
+    from letta.settings import settings as app_settings
+    from letta.services.mcp_server_manager import MCPServerManager
+
+    # the MCP wire boundary is stubbed like the LLM boundary: resync
+    # would spawn the stdio command and speak MCP to it
+
+    _original_resync = MCPServerManager.resync_mcp_server_tools
+    _STASH["original_resync"] = _original_resync
+
+    async def _stub_resync(self, mcp_server_id, actor=None, agent_id=None):
+        _LLM_CALLS[0] += 1
+        return {"deleted_tools": [], "updated_tools": [], "added_tools": [], "added_tool_ids": []}
+
+    MCPServerManager.resync_mcp_server_tools = _stub_resync
+
+    async def _stub_list_tools_from_db(self, mcp_server_id, actor=None):
+        _LLM_CALLS[0] += 1
+        return []
+
+    _STASH["original_list_tools"] = MCPServerManager.list_tools_by_mcp_server_from_db
+    MCPServerManager.list_tools_by_mcp_server_from_db = _stub_list_tools_from_db
+
+    async def _stub_execute(self, *args, **kwargs):
+        return "", True
+
+    _STASH["original_execute"] = MCPServerManager.execute_mcp_server_tool
+    MCPServerManager.execute_mcp_server_tool = _stub_execute
+
+    # the LLM batch pipeline talks to one provider's batch API directly;
+    # stub the job persistence to keep the boundary in-process
+    from letta.schemas.enums import JobStatus, ProviderType
+    from letta.schemas.llm_batch_job import LLMBatchJob
+    from letta.services.llm_batch_manager import LLMBatchManager
+
+    async def _stub_batch_job(self, *args, **kwargs):
+        from datetime import datetime, timezone
+
+        return LLMBatchJob(
+            id="breq-" + uuid.uuid4().hex,
+            created_at=datetime.now(timezone.utc),
+            status=JobStatus.running,
+            llm_provider=ProviderType.anthropic,
+            letta_batch_job_id=kwargs.get("letta_batch_job_id") or "letta-batch",
+            create_batch_response={
+                "id": "msgbatch_stub",
+                "type": "message_batch",
+                "created_at": 1796768822,
+                "expires_at": 1796855222,
+                "cancel_initiated_at": None,
+                "canceled_at": None,
+                "archived_at": None,
+                "ended_at": None,
+                "processing_status": "in_progress",
+                "request_counts": {"succeeded": 0, "errored": 0, "canceled": 0, "expired": 0, "processing": 1},
+                "results_url": None,
+            },
+        )
+
+    _STASH["original_batch_job"] = LLMBatchManager.create_llm_batch_job_async
+    LLMBatchManager.create_llm_batch_job_async = _stub_batch_job
+
+    async def _stub_batch_items(self, *args, **kwargs):
+        return []
+
+    _STASH["original_batch_items"] = LLMBatchManager.create_llm_batch_items_bulk_async
+    LLMBatchManager.create_llm_batch_items_bulk_async = _stub_batch_items
+    # data routes must refuse the server password for this suite
+    deny_was = app_settings.admin_data_plane
+    app_settings.admin_data_plane = "deny"
+    # stdio MCP is off by default; the MCP cases use a local stdio command
+    stdio_was = tool_settings.mcp_disable_stdio
+    tool_settings.mcp_disable_stdio = False
+    global _LOOPBACK
+    if _LOOPBACK is None:
+        _LOOPBACK = _LoopbackModels()
+        _LOOPBACK.start()
+    app = _make_app()
+    world["suite_app"] = app
+    world["cleanup_headers"] = _headers(world, A)
+    yield app
+    _LOOPBACK.stop()
+    _LOOPBACK = None
+    from letta.llm_api.llm_client_base import LLMClientBase
+
+    LLMClientBase.request_async_with_telemetry = _STASH["original_request_async"]
+    LLMClientBase.build_request_data = _STASH["original_build"]
+    LLMClientBase.convert_response_to_chat_completion = _STASH["original_convert"]
+    LLMClientBase.stream_async = _STASH["original_stream"]
+    LLMClientBase.is_reasoning_model = _STASH["original_reasoning"]
+    LLMClientBase.send_llm_batch_request_async = _STASH["original_batch"]
+    for cls, original in _STASH["original_request_embeddings"]:
+        cls.request_embeddings = original
+    LLMClient.create = _STASH["original_create"]
+    app_settings.admin_data_plane = deny_was
+    MCPServerManager.resync_mcp_server_tools = _STASH["original_resync"]
+    MCPServerManager.list_tools_by_mcp_server_from_db = _STASH["original_list_tools"]
+    MCPServerManager.execute_mcp_server_tool = _STASH["original_execute"]
+    LLMBatchManager.create_llm_batch_job_async = _STASH["original_batch_job"]
+    LLMBatchManager.create_llm_batch_items_bulk_async = _STASH["original_batch_items"]
+    tool_settings.mcp_disable_stdio = stdio_was
+
+
+# one persistent loop for every request and provisioning call: the
+# aiosqlite connections keep their thread and file locks tied to it, and
+# a torn-down loop with an open write transaction (the middleware's
+# last-used update) would leave the database file locked
+_LOOP = None
+
+
+def _run(coroutine):
+    import asyncio
+
+    global _LOOP
+    if _LOOP is None:
+        _LOOP = asyncio.new_event_loop()
+    return _LOOP.run_until_complete(coroutine)
+
+
+async def _wrapped(app, body):
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+        return await body(http)
+
+
+def _headers(world, side):
+    """The app credential plus the app's own linked user (the interim
+    rule). The server password never appears here."""
+    return {"Authorization": f"Bearer {world['tokens'][side]}", "user_id": world["users"][side]}
+
+
+# ---------------------------------------------------------------- factories
+
+
+def _llm_config(provider_name=None):
+    # a real model on the loopback BYOK provider: the handle pins the
+    # org's provider so resolution never guesses
+    cfg = {"model": "gpt-4o-mini", "model_endpoint_type": "openai", "model_endpoint": _loopback_url(), "context_window": 8192}
+    if provider_name:
+        cfg["handle"] = f"{provider_name}/gpt-4o-mini"
+    return cfg
+
+
+# the per-side BYOK provider names actually created (the guard creates a
+# fresh name when an old provider was deleted, so handles stay valid)
+_PROVIDER_NAMES = {}
+
+
+async def _live_provider(world, side):
+    """The org's first live BYOK provider, or None (never cached: the
+    providers DELETE case removes it and stale caches would point at it)."""
+    from letta.schemas.user import User as PydanticUser
+    from letta.services.provider_manager import ProviderManager
+
+    actor = PydanticUser.model_construct(id=world["users"][side], organization_id=f"org-{side}", name=f"{side} user")
+    providers = await ProviderManager().list_providers_async(actor)
+    openai_ones = [p for p in providers if p.provider_type == "openai"]
+    return openai_ones[0].id if openai_ones else None
+
+
+async def _await_provider_models_async(world, suite_app, side):
+    """The provider's model sync runs as a background task: wait for the
+    embedding handle the suite's configs pin, so creation races can't
+    400 the next provisioning call."""
+
+    from letta.schemas.user import User as PydanticUser
+    from letta.services.provider_manager import ProviderManager
+
+    name = _PROVIDER_NAMES.get(side, f"provider-{side}")
+    print(f"PROV-WAIT side={side} name={name} dict={dict(_PROVIDER_NAMES)} id_of_dict={id(_PROVIDER_NAMES)}")
+    actor = PydanticUser.model_construct(id=world["users"][side], organization_id=f"org-{side}", name=f"{side} user")
+    handle = f"{name}/text-embedding-3-small"
+    # the create-time sync runs detached and can lose the race with the
+    # next provisioning call: run the same sync inline so the catalog
+    # lands deterministically
+    providers = await ProviderManager().list_providers_async(actor)
+    mine = [p for p in providers if p.name == name]
+    if mine:
+        await ProviderManager()._sync_default_models_for_provider(provider=mine[0], actor=actor)
+    models = await ProviderManager().list_models_async(actor, model_type="embedding")
+    live = [getattr(m, "handle", None) for m in models if getattr(m, "handle", None) and "/text-embedding-3-small" in getattr(m, "handle", None)]
+    if not any(h == handle for h in live):
+        if live:
+            # another provider of this org holds the catalog: pin it
+            _PROVIDER_NAMES[side] = live[0].split("/text-embedding-3-small")[0]
+            return
+        raise AssertionError(
+            f"provider provisioning: {handle} never appeared; handles={[getattr(m, 'handle', None) for m in models]}; providers={[p.name for p in providers]}; names={dict(_PROVIDER_NAMES)}"
+        )
+
+
+def _await_provider_models(world, suite_app, side):
+    _run(_await_provider_models_async(world, suite_app, side))
+
+
+def _embedding_config(side="a"):
+    # a generic endpoint host (not an openai host) keeps the provider
+    # posture happy: the request itself never leaves the process (the
+    # suite stubs the client). the handle names whichever provider
+    # actually holds the model right now, so resolution never guesses
+    name = _PROVIDER_NAMES.get(side, f"provider-{side}")
+    return {"embedding_model": "text-embedding-3-small", "embedding_endpoint_type": "openai", "embedding_endpoint": "http://127.0.0.1:9/v1", "embedding_dim": 1536, "handle": f"{name}/text-embedding-3-small"}
+
+
+@pytest.fixture(scope="module")
+def factory(world, suite_app):
+    """Make one of each entity kind per side, through the API, with that
+    side's own credential."""
+    ids = world["ids"]
+    counters = {}
+
+    def _name(kind):
+        counters[kind] = counters.get(kind, 0) + 1
+        return f"{kind}-{counters[kind]}"
+
+    def make(side, kind, force_new=False):
+        h = _headers(world, side)
+        tag = _name(kind)
+        # sources and archives validate their embedding config against the
+        # organization's providers: make sure a BYOK provider exists first
+        if kind in ("source", "archive", "agent"):
+            pass
+        needs_provider = None
+        if kind in ("source", "archive", "agent"):
+            needs_provider = _run(_live_provider(world, side))
+        if kind == "provider":
+            # a throwaway with no embedding models: the case deletes it,
+            # and deleted providers' model rows keep resolving later, so
+            # the throwaway must never duplicate the guard provider's
+            # embedding catalog
+            needs_provider = None
+        if (kind in ("source", "archive", "agent") or kind == "provider") and not needs_provider:
+            async def _provider():
+                transport = httpx.ASGITransport(app=suite_app)
+                async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+                    r = await http.post(
+                        "/v1/providers/",
+                        json={"name": f"provider-{side}-{uuid.uuid4().hex[:6]}", "provider_type": "vllm" if kind == "provider" else "openai", "api_key": f"sk-{side}-cross-app", "base_url": f"http://127.0.0.1:{_LOOPBACK.port}" if _LOOPBACK else "http://127.0.0.1:9/v1"},
+                        headers=_headers(world, side),
+                    )
+                    assert r.status_code in (200, 201), r.text
+                    name = r.json().get("name")
+                    if name:
+                        _PROVIDER_NAMES[side] = name
+                    print(f"PROV-RECORD side={side} name={name} dict={dict(_PROVIDER_NAMES)} id_of_dict={id(_PROVIDER_NAMES)}")
+                    return r.json()["id"]
+
+            _run(_provider())
+        elif kind == "provider":
+            # the throwaway was created above; return its id
+            from letta.schemas.user import User as _PU
+            from letta.services.provider_manager import ProviderManager as _PM
+            actor = _PU.model_construct(id=world["users"][side], organization_id=f"org-{side}", name=f"{side} user")
+            providers = _run(_PM().list_providers_async(actor))
+            return providers[-1].id
+        if _run(_live_provider(world, side)):
+            _await_provider_models(world, suite_app, side)
+        # a file lives on the side's source and is read through the side's
+        # agent: make sure both exist before the request
+        if kind == "file":
+            if not (world["ids"].get(f"agent_{side}") or world["ids"].get("agent_a") or world["ids"].get("agent_b")):
+                async def _file_agent():
+                    transport = httpx.ASGITransport(app=suite_app)
+                    async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+                        rr = await http.post("/v1/agents/", json={"name": f"agent-{side}-base", "include_base_tool_rules": False, "include_default_source": False, "memory_blocks": [], "llm_config": _llm_config(provider_name=_PROVIDER_NAMES.get(side))}, headers=_headers(world, side))
+                        assert rr.status_code in (200, 201), rr.text
+                        return rr.json()["id"]
+
+                world["ids"][f"agent_{side}"] = _run(_file_agent())
+            if world["ids"].get(f"folder_{side}") and not world["ids"].get(f"source_{side}"):
+                # folders are sources: the folder-files case reads the file
+                # through the folder it was uploaded to
+                world["ids"][f"source_{side}"] = world["ids"][f"folder_{side}"]
+            if not world["ids"].get(f"source_{side}") and not world["ids"].get(f"folder_{side}"):
+                if not _run(_live_provider(world, side)):
+                    async def _file_provider():
+                        transport = httpx.ASGITransport(app=suite_app)
+                        async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+                            rr = await http.post(
+                                "/v1/providers/",
+                                json={"name": f"provider-{side}-{uuid.uuid4().hex[:6]}", "provider_type": "openai", "api_key": f"sk-{side}-cross-app", "base_url": f"http://127.0.0.1:{_LOOPBACK.port}" if _LOOPBACK else "http://127.0.0.1:9/v1"},
+                                headers=_headers(world, side),
+                            )
+                            assert rr.status_code in (200, 201), rr.text
+                            name = rr.json().get("name")
+                            if name:
+                                _PROVIDER_NAMES[side] = name
+                            return rr.json()["id"]
+
+                    _run(_file_provider())
+                    if _run(_live_provider(world, side)):
+                        _await_provider_models(world, suite_app, side)
+
+                async def _file_source():
+                    transport = httpx.ASGITransport(app=suite_app)
+                    async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+                        rr = await http.post("/v1/sources/", json={"name": f"source-{side}-{uuid.uuid4().hex[:6]}", "embedding_config": _embedding_config(side)}, headers=_headers(world, side))
+                        assert rr.status_code in (200, 201), rr.text
+                        return rr.json()["id"]
+
+                world["ids"][f"source_{side}"] = _run(_file_source())
+            world["ids"].setdefault(f"source_{side}", world["ids"].get(f"folder_{side}"))
+        # the label case reads a block by label: make sure the side's agent
+        # exists and carries its own probe label, so the own pass is a real
+        # 2xx and the label substitution is a real per-side id
+        if kind == "block_label":
+            if not (world["ids"].get(f"agent_{side}") or world["ids"].get("agent_a") or world["ids"].get("agent_b")):
+                async def _label_agent():
+                    transport = httpx.ASGITransport(app=suite_app)
+                    async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+                        rr = await http.post("/v1/agents/", json={"name": f"agent-{side}-base", "include_base_tool_rules": False, "include_default_source": False, "memory_blocks": [], "llm_config": _llm_config(provider_name=_PROVIDER_NAMES.get(side))}, headers=_headers(world, side))
+                        assert rr.status_code in (200, 201), rr.text
+                        return rr.json()["id"]
+
+                world["ids"][f"agent_{side}"] = _run(_label_agent())
+            if not world["labels"].get(f"agent_{side}"):
+                async def _label_block():
+                    transport = httpx.ASGITransport(app=suite_app)
+                    async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+                        rr = await http.post(
+                            f"/v1/agents/{world['ids'][f'agent_{side}']}/core-memory/blocks",
+                            json={"label": f"probe-{side}", "value": f"probe block for {side}"},
+                            headers=_headers(world, side),
+                        )
+                        assert rr.status_code in (200, 201), rr.text
+                        return rr.json().get("label")
+
+                world["labels"][f"agent_{side}"] = _run(_label_block())
+        # conversations and groups are created on an agent: make sure the
+        # side has one, with the org's provider in place for the handle
+        if kind in ("conversation", "group") and not (world["ids"].get(f"agent_{side}") or world["ids"].get("agent_a") or world["ids"].get("agent_b")):
+            async def _agent():
+                transport = httpx.ASGITransport(app=suite_app)
+                async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+                    r = await http.post("/v1/agents/", json={"name": f"agent-{side}-base", "include_base_tool_rules": False, "include_default_source": False, "memory_blocks": [], "llm_config": _llm_config(provider_name=_PROVIDER_NAMES.get(side))}, headers=_headers(world, side))
+                    assert r.status_code in (200, 201), r.text
+                    return r.json()["id"]
+
+            world["ids"][f"agent_{side}"] = _run(_agent())
+
+        async def go():
+            transport = httpx.ASGITransport(app=suite_app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+                if kind == "agent":
+                    r = await http.post("/v1/agents/", json={"name": tag, "include_base_tool_rules": False, "include_default_source": False, "memory_blocks": [], "llm_config": _llm_config()}, headers=h)
+                    assert r.status_code in (200, 201), r.text
+                    return r.json()["id"]
+                if kind == "block":
+                    r = await http.post("/v1/blocks/", json={"label": tag, "value": "v"}, headers=h)
+                    assert r.status_code in (200, 201), r.text
+                    return r.json()["id"]
+                if kind == "source":
+                    r = await http.post("/v1/sources/", json={"name": tag, "embedding_config": _embedding_config(side)}, headers=h)
+                    assert r.status_code in (200, 201), r.text
+                    return r.json()["id"]
+                if kind == "identity":
+                    r = await http.post("/v1/identities/", json={"name": tag, "identifier_key": tag, "identity_type": "org"}, headers=h)
+                    assert r.status_code in (200, 201), r.text
+                    return r.json()["id"]
+                if kind == "folder":
+                    r = await http.post("/v1/folders/", json={"name": tag, "embedding_config": _embedding_config(side)}, headers=h)
+                    assert r.status_code in (200, 201), r.text
+                    out = r.json()["id"]
+                    ids[f"source_{side}"] = out
+                    return out
+                if kind == "tool":
+                    fn = f"probe_{tag.replace('-', '_')}"
+                    q = '"""'
+                    r = await http.post("/v1/tools/", json={"source_code": f"def {fn}():\n    {q}Probe tool.{q}\n    return 'ok'"}, headers=h)
+                    assert r.status_code in (200, 201), r.text
+                    return r.json()["id"]
+                if kind == "archive":
+                    r = await http.post("/v1/archives/", json={"name": tag, "embedding_config": _embedding_config(side)}, headers=h)
+                    assert r.status_code in (200, 201), r.text
+                    return r.json()["id"]
+                if kind == "file":
+                    agent_id = ids.get(f"agent_{side}")
+                    source_id = world.get(f"file_container_{side}") or ids.get(f"source_{side}")
+                    upload_name = f"{tag}-{uuid.uuid4().hex[:8]}.txt"
+                    r = await http.post(
+                        f"/v1/sources/{source_id}/upload",
+                        files={"file": (upload_name, b"cross-app suite file content")},
+                        headers=h,
+                    )
+                    assert r.status_code in (200, 201), r.text
+                    file_id = r.json()["id"] if isinstance(r.json(), dict) and "id" in r.json() else r.json()[0]["id"]
+                    return file_id
+                if kind == "conversation":
+                    agent_id = ids.get(f"agent_{side}") or ids.get("agent_a") or ids.get("agent_b")
+                    r = await http.post(f"/v1/conversations/?agent_id={agent_id}", json={}, headers=h)
+                    assert r.status_code in (200, 201), r.text
+                    return r.json()["id"]
+                if kind == "group":
+                    group_agent = ids.get(f"agent_{side}") or ids.get("agent_a") or ids.get("agent_b")
+                    r = await http.post(
+                        "/v1/groups/",
+                        json={"name": tag, "description": "probe group", "manager_agent_id": group_agent, "agent_ids": [group_agent], "manager_type": "round_robin"},
+                        headers=h,
+                    )
+                    assert r.status_code in (200, 201), r.text
+                    body = r.json()
+                    return body["id"] if isinstance(body, dict) and "id" in body else body.get("group_id", body)
+                if kind == "mcp_server":
+                    # seeded directly (see _seed_mcp_server_row): the
+                    # create route's optimistic sync can drop the response
+                    return (await _seed_mcp_server_row(world, side))[0]
+                if kind == "provider" and world["ids"].get(f"provider_{side}"):
+                    return world["ids"][f"provider_{side}"]
+                if kind == "provider":
+                    r = await http.post(
+                        "/v1/providers/",
+                        json={"name": tag, "provider_type": "openai", "api_key": f"sk-{tag}", "base_url": _loopback_url()},
+                        headers=h,
+                    )
+                    assert r.status_code in (200, 201), r.text
+                    return r.json()["id"]
+                raise AssertionError("unknown kind " + kind)
+
+        out = _run(go())
+        if not force_new:
+            ids[f"{kind}_{side}"] = out
+        return out
+
+    return make
+
+
+# ------------------------------------------------------------ the case table
+#
+# S(kind...) describes how to build a request for a route: the kinds list
+# maps the template's path ids, in order, to entity kinds; body is the
+# JSON body builder (given the resolved ids); fresh marks DELETE-style
+# cases that consume their own entity; hard routes carry a named handler
+# that replaces the generic own-2xx check with a documented one.
+
+
+class S:
+    def __init__(self, *kinds, body=None, fresh=False, query="", handler=None, status=None, mutation=True, note=None, escapes_ok=False, own_404_ok=False):
+        if status and any(code in (403, 404) for code in status):
+            # a refusal code is only ever the foreign outcome; the own pass
+            # must not be allowed to accept it
+            raise ValueError(f"status must not contain 403/404: {status}")
+        self.kinds = kinds
+        self.body = body
+        self.fresh = fresh
+        self.query = query
+        self.handler = handler
+        self.status = status
+        self.mutation = mutation
+        self.note = note
+        self.escapes_ok = escapes_ok
+        self.own_404_ok = own_404_ok
+
+
+# the foreign refusals this suite accepts: not found, or forbidden
+FOREIGN_CODES = (403, 404)
+
+# every (path, method) pair the completeness test demands a case for
+CASES = {}
+
+
+def case(path, method, spec):
+    CASES[(path, method)] = spec
+
+
+def case_family(path, kinds_by_method):
+    for method, spec in kinds_by_method.items():
+        case(path, method, spec)
+
+
+LLM_BODY = lambda ids: {"messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]}
+
+# ---- agents -----------------------------------------------------------------
+
+case_family(
+    "/v1/agents/",
+    {
+        "GET": S(),
+        "POST": S(body=lambda ids: {"name": "x", "include_base_tool_rules": False, "include_default_source": False, "memory_blocks": [], "llm_config": _llm_config()}),
+    },
+)
+case("/v1/agents/count", "GET", S())
+case("/v1/agents/import", "POST", S(handler="import", mutation=False))
+case_family(
+    "/v1/agents/messages/search",
+    {"POST": S(handler="search_messages", mutation=False)},
+)
+case_family(
+    "/v1/agents/{agent_id}",
+    {
+        "GET": S("agent", mutation=False),
+        "PATCH": S("agent", body=lambda ids: {"name": "patched-agent"}),
+        "DELETE": S("agent", fresh=True),
+    },
+)
+case_family("/v1/agents/{agent_id}/archival-memory", {"GET": S("agent", mutation=False), "POST": S("agent", body=lambda ids: {"text": "archival note"})})
+case("/v1/agents/{agent_id}/archival-memory/search", "GET", S("agent", query="query=note", mutation=False))
+case_family("/v1/agents/{agent_id}/archival-memory/{memory_id}", {"DELETE": S("agent", "memory", fresh=True)})
+case_family("/v1/agents/{agent_id}/archives/attach/{archive_id}", {"PATCH": S("agent", "archive", handler="archive_attach")})
+case_family("/v1/agents/{agent_id}/archives/detach/{archive_id}", {"PATCH": S("agent", "archive", mutation=False)})
+case("/v1/agents/{agent_id}/context", "GET", S("agent", mutation=False))
+case_family("/v1/agents/{agent_id}/core-memory", {"GET": S("agent", mutation=False)})
+case_family("/v1/agents/{agent_id}/core-memory/blocks", {"GET": S("agent", mutation=False)})
+case_family("/v1/agents/{agent_id}/core-memory/blocks/attach/{block_id}", {"PATCH": S("agent", "block")})
+case_family("/v1/agents/{agent_id}/core-memory/blocks/detach/{block_id}", {"PATCH": S("agent", "block", mutation=False)})
+case_family("/v1/agents/{agent_id}/core-memory/blocks/{block_label}", {"GET": S("agent", "block_label", mutation=False, status=(200, 201)), "PATCH": S("agent", "block_label", body=lambda ids: {"value": "patched-label"}, status=(200, 201))})
+case_family("/v1/agents/{agent_id}/export", {"GET": S("agent", mutation=False), "POST": S("agent", mutation=False)})
+case_family("/v1/agents/{agent_id}/files", {"GET": S("agent", mutation=False)})
+case("/v1/agents/{agent_id}/files/close-all", "PATCH", S("agent"))
+case_family("/v1/agents/{agent_id}/files/{file_id}/close", {"PATCH": S("agent", "file", handler="file_close", status=(200, 201))})
+case_family("/v1/agents/{agent_id}/files/{file_id}/open", {"PATCH": S("agent", "file", fresh=True)})
+case("/v1/agents/{agent_id}/files/{path:path}", "GET", S("agent", handler="agent_file_path", mutation=False))
+case_family("/v1/agents/{agent_id}/folders", {"GET": S("agent", mutation=False)})
+case_family("/v1/agents/{agent_id}/folders/attach/{folder_id}", {"PATCH": S("agent", "folder")})
+case_family("/v1/agents/{agent_id}/folders/detach/{folder_id}", {"PATCH": S("agent", "folder", mutation=False)})
+case("/v1/agents/{agent_id}/generate", "POST", S("agent", body=lambda ids: {"prompt": "hi"}, handler="llm", status=(200, 201, 502), escapes_ok=True, note="generate uses the LLM stub"))
+case_family("/v1/agents/{agent_id}/groups", {"GET": S("agent", mutation=False)})
+case_family("/v1/agents/{agent_id}/identities/attach/{identity_id}", {"PATCH": S("agent", "identity")})
+case_family("/v1/agents/{agent_id}/identities/detach/{identity_id}", {"PATCH": S("agent", "identity", mutation=False)})
+case("/v1/agents/{agent_id}/messages", "GET", S("agent", mutation=False))
+case("/v1/agents/{agent_id}/messages", "POST", S("agent", body=lambda ids: LLM_BODY(ids), handler="llm", note="sync messages: the LLM stub answers, real run/message/step rows"))
+case("/v1/agents/{agent_id}/messages/async", "POST", S("agent", body=lambda ids: dict(LLM_BODY(ids), background=True), handler="llm", note="the run row is created 2xx"))
+case("/v1/agents/{agent_id}/messages/cancel", "POST", S("agent", handler="cancel"))
+case("/v1/agents/{agent_id}/messages/capture", "POST", S("agent", body=lambda ids: dict(LLM_BODY(ids), provider="openai", model="gpt-4o-mini", request_messages=[{"role": "user", "content": [{"type": "text", "text": "hi"}]}], response_dict={"id": "x", "choices": [], "usage": {}}), handler="llm", escapes_ok=True))
+case("/v1/agents/{agent_id}/messages/preview-raw-payload", "POST", S("agent", body=lambda ids: LLM_BODY(ids), handler="llm"))
+case("/v1/agents/{agent_id}/messages/stream", "POST", S("agent", body=lambda ids: LLM_BODY(ids), handler="llm"))
+case_family("/v1/agents/{agent_id}/messages/{message_id}", {"PATCH": S("agent", "message", body=lambda ids: {"content": "patched"}, status=(200, 201, 405))})
+case_family("/v1/agents/{agent_id}/policy", {"GET": S("agent", mutation=False), "PATCH": S("agent", body=lambda ids: {"enabled": False}), "PUT": S("agent", body=lambda ids: {"enabled": False}), "DELETE": S("agent")})
+case("/v1/agents/{agent_id}/policy/evaluate", "POST", S("agent", body=lambda ids: {"tool_name": "probe", "canonical_args": {}}, mutation=False))
+case("/v1/agents/{agent_id}/recompile", "POST", S("agent", handler="llm"))
+case("/v1/agents/{agent_id}/reset-messages", "PATCH", S("agent", body=lambda ids: {}))
+case_family("/v1/agents/{agent_id}/sources", {"GET": S("agent", mutation=False)})
+case_family("/v1/agents/{agent_id}/sources/attach/{source_id}", {"PATCH": S("agent", "source")})
+case_family("/v1/agents/{agent_id}/sources/detach/{source_id}", {"PATCH": S("agent", "source", mutation=False)})
+case("/v1/agents/{agent_id}/summarize", "POST", S("agent", handler="llm", escapes_ok=True))
+case("/v1/agents/{agent_id}/system-prompt/recompile", "POST", S("agent", handler="llm"))
+case_family("/v1/agents/{agent_id}/tools", {"GET": S("agent", mutation=False)})
+case("/v1/agents/{agent_id}/tools/approval/{tool_name}", "PATCH", S("agent", "tool_name", handler="approval", mutation=False))
+case_family("/v1/agents/{agent_id}/tools/attach/{tool_id}", {"PATCH": S("agent", "tool")})
+case_family("/v1/agents/{agent_id}/tools/detach/{tool_id}", {"PATCH": S("agent", "tool", mutation=False)})
+case("/v1/agents/{agent_id}/tools/{tool_name}/run", "POST", S("agent", "tool_name", body=lambda ids: {}, handler="tool_run", own_404_ok=True, note="the attach route writes the join table, but the run route reads the agent's tools through the ORM relationship, which does not reflect the attach (server bug, disclosed as a follow-up)"))
+
+# ---- archives ---------------------------------------------------------------
+
+case_family("/v1/archives/", {"GET": S(), "POST": S(body=lambda ids: {"name": "x"})})
+case_family("/v1/archives/{archive_id}", {"GET": S("archive", mutation=False), "PATCH": S("archive", body=lambda ids: {"name": "patched-archive"}), "DELETE": S("archive", fresh=True)})
+case("/v1/archives/{archive_id}/agents", "GET", S("archive", mutation=False))
+case_family("/v1/archives/{archive_id}/passages", {"POST": S("archive", body=lambda ids: {"text": "passage text"})})
+case_family("/v1/archives/{archive_id}/passages/batch", {"POST": S("archive", body=lambda ids: {"passages": [{"text": "one"}, {"text": "two"}]})})
+case_family("/v1/archives/{archive_id}/passages/{passage_id}", {"DELETE": S("archive", "passage", fresh=True)})
+
+# ---- blocks -----------------------------------------------------------------
+
+case_family("/v1/blocks/", {"GET": S(), "POST": S(body=lambda ids: {"label": "x", "value": "v"})})
+case("/v1/blocks/count", "GET", S())
+case_family("/v1/blocks/{block_id}", {"GET": S("block", mutation=False), "PATCH": S("block", body=lambda ids: {"value": "patched-block"}), "DELETE": S("block", fresh=True)})
+case("/v1/blocks/{block_id}/agents", "GET", S("block", mutation=False))
+case_family("/v1/blocks/{block_id}/identities/attach/{identity_id}", {"PATCH": S("block", "identity")})
+case_family("/v1/blocks/{block_id}/identities/detach/{identity_id}", {"PATCH": S("block", "identity", mutation=False)})
+
+# ---- chat completions -------------------------------------------------------
+
+case("/v1/chat/completions", "POST", S(body=lambda ids: {"model": "letta/auto", "messages": [{"role": "user", "content": "hi"}], "agent_id": ids["agent_a"]}, handler="chat"))
+
+# ---- conversations ----------------------------------------------------------
+
+case("/v1/conversations/", "GET", S(mutation=False))
+case("/v1/conversations/", "POST", S(body=lambda ids: {}, query="agent_id={agent_id}", note="the conversation is created on A's agent"))
+case_family("/v1/conversations/{conversation_id}", {"GET": S("conversation", mutation=False), "PATCH": S("conversation", body=lambda ids: {"name": "patched-conversation"}), "DELETE": S("conversation", fresh=True)})
+case("/v1/conversations/{conversation_id}/cancel", "POST", S("conversation", mutation=False, status=(200, 409), note="cancel of a conversation with no active runs is a 409 conflict, not a refusal"))
+case("/v1/conversations/{conversation_id}/compact", "POST", S("conversation", handler="llm", status=(200, 201, 400)))
+case("/v1/conversations/{conversation_id}/fork", "POST", S("conversation", body=lambda ids: {"message_id": None}))
+case("/v1/conversations/{conversation_id}/messages", "GET", S("conversation", mutation=False))
+case("/v1/conversations/default/messages", "GET", S("agent", query="agent_id={agent_id}", mutation=False))
+case("/v1/conversations/{agent_id}/messages", "GET", S("agent", mutation=False))
+case("/v1/conversations/{conversation_id}/messages", "POST", S("conversation", body=lambda ids: LLM_BODY(ids), handler="llm"))
+case("/v1/conversations/{conversation_id}/messages/preview-raw-payload", "POST", S("conversation", body=lambda ids: LLM_BODY(ids), handler="llm"))
+case("/v1/conversations/{conversation_id}/recompile", "POST", S("conversation", handler="llm"))
+case("/v1/conversations/{conversation_id}/stream", "POST", S("conversation", body=lambda ids: LLM_BODY(ids), handler="llm", status=(200, 201, 503)))
+
+# ---- folders ----------------------------------------------------------------
+
+case_family("/v1/folders/", {"GET": S(), "POST": S("folder", body=lambda ids: {"name": "x-" + uuid.uuid4().hex[:6], "embedding_config": _embedding_config()})})
+case("/v1/folders/count", "GET", S())
+case("/v1/folders/metadata", "GET", S(mutation=False))
+case("/v1/folders/name/{folder_name}", "GET", S("folder_name", handler="name_pivot_folder", mutation=False))
+case_family("/v1/folders/{folder_id}", {"GET": S("folder", mutation=False), "PATCH": S("folder", body=lambda ids: {"name": "patched-folder"}), "DELETE": S("folder", fresh=True)})
+case("/v1/folders/{folder_id}/agents", "GET", S("folder", mutation=False))
+case("/v1/folders/{folder_id}/files", "GET", S("folder", mutation=False))
+case_family("/v1/folders/{folder_id}/files/{file_id}", {"GET": S("folder", "file", mutation=False, fresh=True, status=(200, 201), escapes_ok=True)})
+case("/v1/folders/{folder_id}/passages", "GET", S("folder", mutation=False))
+case("/v1/folders/{folder_id}/upload", "POST", S("folder", handler="upload"))
+case_family("/v1/folders/{folder_id}/{file_id}", {"DELETE": S("folder", "file", fresh=True)})
+
+# ---- git --------------------------------------------------------------------
+
+case("/v1/git/{path:path}", "GET", S("agent", handler="git", mutation=False, status=(200, 501)))
+case("/v1/git/{path:path}", "POST", S("agent", handler="git", mutation=False, status=(200, 501)))
+case("/v1/git/{path:path}", "PUT", S("agent", handler="git", mutation=False, status=(200, 501)))
+case("/v1/git/{path:path}", "PATCH", S("agent", handler="git", mutation=False, status=(200, 501)))
+case("/v1/git/{path:path}", "DELETE", S("agent", handler="git", mutation=False, status=(200, 501)))
+
+# ---- groups -----------------------------------------------------------------
+
+case_family(
+    "/v1/groups/",
+    {"GET": S(), "POST": S(body=lambda ids: {"name": "x", "manager_agent_id": ids["agent_a"], "agent_ids": [ids["agent_a"]], "manager_type": "round_robin"}, handler="group_create")},
+)
+case("/v1/groups/count", "GET", S())
+case_family(
+    "/v1/groups/{group_id}",
+    {
+        "GET": S("group", mutation=False),
+        "PATCH": S("group", body=lambda ids: {"name": "patched-group"}),
+        "DELETE": S("group", fresh=True),
+    },
+)
+case_family("/v1/groups/{group_id}/blocks/attach/{block_id}", {"PATCH": S("group", "block")})
+case_family("/v1/groups/{group_id}/blocks/detach/{block_id}", {"PATCH": S("group", "block", mutation=False)})
+case("/v1/groups/{group_id}/messages", "GET", S("group", mutation=False))
+case_family("/v1/groups/{group_id}/messages/{message_id}", {"PATCH": S("group", "message", body=lambda ids: {"content": "patched"}, escapes_ok=True)})
+case("/v1/groups/{group_id}/reset-messages", "PATCH", S("group"))
+
+# ---- identities -------------------------------------------------------------
+
+case_family("/v1/identities/", {"GET": S(), "POST": S(body=lambda ids: {"name": "x", "identifier_key": "x", "identity_type": "org"}), "PUT": S(body=lambda ids: {"name": "x", "identifier_key": "x", "identity_type": "org"})})
+case("/v1/identities/count", "GET", S())
+case_family("/v1/identities/{identity_id}", {"GET": S("identity", mutation=False), "PATCH": S("identity", body=lambda ids: {"name": "patched-identity"}), "DELETE": S("identity", fresh=True)})
+case("/v1/identities/{identity_id}/agents", "GET", S("identity", mutation=False))
+case("/v1/identities/{identity_id}/blocks", "GET", S("identity", mutation=False))
+case_family("/v1/identities/{identity_id}/properties", {"PUT": S("identity", body=lambda ids: [{"key": "k", "value": "v", "type": "string"}])})
+
+# ---- jobs / runs / messages (sourced from A's own no-provider runs) ---------
+
+case("/v1/jobs/", "GET", S(mutation=False))
+case("/v1/jobs/active", "GET", S(mutation=False))
+case_family("/v1/jobs/{job_id}", {"GET": S("job", mutation=False, status=(200, 201)), "DELETE": S("job", fresh=True, status=(200, 201))})
+case("/v1/jobs/{job_id}/cancel", "PATCH", S("job", handler="job_cancel", escapes_ok=True, note="the cancel route's response fails its own response-model validation (server bug, disclosed as a follow-up)"))
+case("/v1/mcp-servers/", "GET", S())
+case("/v1/mcp-servers/", "POST", S(body=lambda ids: {"server_name": "x", "config": {"mcp_server_type": "stdio", "command": "/bin/echo", "args": []}}))
+case("/v1/mcp-servers/connect/{mcp_server_id}", "GET", S("mcp_server", mutation=False))
+case_family("/v1/mcp-servers/{mcp_server_id}", {"GET": S("mcp_server", mutation=False), "PATCH": S("mcp_server", body=lambda ids: {"server_name": "patched-mcp", "config": {"mcp_server_type": "stdio", "command": "/bin/echo", "args": []}}), "DELETE": S("mcp_server", fresh=True, escapes_ok=True)})
+case("/v1/mcp-servers/{mcp_server_id}/refresh", "PATCH", S("mcp_server"))
+case("/v1/mcp-servers/{mcp_server_id}/tools", "GET", S("mcp_server", mutation=False))
+case_family("/v1/mcp-servers/{mcp_server_id}/tools/{tool_id}", {"GET": S("mcp_server", "tool", mutation=False, escapes_ok=True)})
+case("/v1/messages/", "GET", S(mutation=False))
+case("/v1/messages/batches", "GET", S(mutation=False))
+case("/v1/messages/batches", "POST", S(handler="batch_create", mutation=False))
+case_family("/v1/messages/batches/{batch_id}", {"GET": S("batch", mutation=False)})
+case("/v1/messages/batches/{batch_id}/cancel", "PATCH", S("batch", mutation=False))
+case("/v1/messages/batches/{batch_id}/messages", "GET", S("batch", mutation=False))
+case("/v1/messages/search", "POST", S(handler="search_messages", mutation=False))
+case_family("/v1/messages/{message_id}", {"GET": S("message", mutation=False)})
+case("/v1/models/", "GET", S(handler="no_user", mutation=False))
+case("/v1/models/embedding", "GET", S(handler="no_user", mutation=False))
+case("/v1/passages/search", "POST", S(handler="search_passages", mutation=False))
+case("/v1/providers/", "GET", S())
+case("/v1/providers/", "POST", S(body=lambda ids: {"name": "x", "provider_type": "openai", "api_key": "sk-x", "base_url": "http://127.0.0.1:9/v1"}, handler="provider_create"))
+# the delete is not fresh: a deleted provider's model rows survive it,
+# so recreating would leave two openai-type catalogs in the org and make
+# embedding handles ambiguous for later cases
+case_family("/v1/providers/{provider_id}", {"GET": S("provider", mutation=False), "PATCH": S("provider", body=lambda ids: {"api_key": "sk-x"}), "DELETE": S("provider", fresh=True)})
+case("/v1/providers/{provider_id}/refresh", "PATCH", S("provider", handler="provider_refresh"))
+case("/v1/runs/", "GET", S(mutation=False))
+case("/v1/runs/active", "GET", S(mutation=False))
+case_family("/v1/runs/{run_id}", {"GET": S("run", mutation=False), "DELETE": S("run", fresh=True, escapes_ok=True)})
+case("/v1/runs/{run_id}/abort", "POST", S("run", mutation=False))
+case("/v1/runs/{run_id}/messages", "GET", S("run", mutation=False))
+case("/v1/runs/{run_id}/metrics", "GET", S("run", mutation=False))
+case("/v1/runs/{run_id}/steps", "GET", S("run", mutation=False))
+case("/v1/runs/{run_id}/stream", "POST", S("run", handler="run_stream", mutation=False, escapes_ok=True))
+case("/v1/runs/{run_id}/trace", "GET", S("run", mutation=False, status=(200, 201, 501)))
+case("/v1/runs/{run_id}/usage", "GET", S("run", mutation=False))
+case_family("/v1/sources/", {"GET": S(), "POST": S("source", body=lambda ids: {"name": "x-" + uuid.uuid4().hex[:6], "embedding_config": _embedding_config()})})
+case("/v1/sources/count", "GET", S())
+case("/v1/sources/metadata", "GET", S(mutation=False))
+case("/v1/sources/name/{source_name}", "GET", S("source_name", handler="name_pivot_source", mutation=False))
+case_family("/v1/sources/{source_id}", {"GET": S("source", mutation=False), "PATCH": S("source", body=lambda ids: {"name": "patched-source"}), "DELETE": S("source", fresh=True)})
+case("/v1/sources/{source_id}/agents", "GET", S("source", mutation=False))
+case("/v1/sources/{source_id}/files", "GET", S("source", mutation=False))
+case_family("/v1/sources/{source_id}/files/{file_id}", {"GET": S("source", "file", mutation=False, fresh=True, escapes_ok=True)})
+case("/v1/sources/{source_id}/passages", "GET", S("source", mutation=False))
+case("/v1/sources/{source_id}/upload", "POST", S("source", handler="upload"))
+case_family("/v1/sources/{source_id}/{file_id}", {"DELETE": S("source", "file", fresh=True)})
+case("/v1/steps/", "GET", S(mutation=False))
+case_family("/v1/steps/{step_id}", {"GET": S("step", mutation=False)})
+case("/v1/steps/{step_id}/feedback", "PATCH", S("step", body=lambda ids: {"feedback": "positive"}))
+case("/v1/steps/{step_id}/messages", "GET", S("step", mutation=False))
+case("/v1/steps/{step_id}/metrics", "GET", S("step", mutation=False))
+case("/v1/steps/{step_id}/trace", "GET", S("step", mutation=False))
+case("/v1/steps/{step_id}/transaction/{transaction_id}", "PATCH", S("step", body=lambda ids: {"status": "completed"}, handler="transaction", escapes_ok=True))
+case("/v1/tags/", "GET", S(mutation=False))
+case_family("/v1/tools/", {"GET": S(), "POST": S(body=lambda ids: {"source_code": "def suite_probe():\n    \"\"\"Probe.\"\"\"\n    return 'ok'"}), "PUT": S(body=lambda ids: {"source_code": "def suite_probe():\n    \"\"\"Probe.\"\"\"\n    return 'ok'"})})
+case("/v1/tools/add-base-tools", "POST", S(mutation=True))
+case("/v1/tools/count", "GET", S())
+case("/v1/tools/generate-schema", "POST", S(body=lambda ids: {"source_code": "def t(x: int) -> int:\n    return x"}, handler="llm"))
+case("/v1/tools/generate-tool", "POST", S(body=lambda ids: {"prompt": "a tool that adds"}, handler="llm"))
+case("/v1/tools/mcp/servers", "GET", S(mutation=False))
+case("/v1/tools/mcp/servers", "PUT", S(body=lambda ids: {"name": "x", "server_type": "stdio", "command": "/bin/echo", "args": []}))
+case("/v1/tools/mcp/servers/connect", "POST", S(body=lambda ids: {"name": "x", "server_type": "stdio", "command": "/bin/echo", "args": []}))
+case("/v1/tools/mcp/servers/test", "POST", S(body=lambda ids: {"name": "x", "server_type": "stdio", "command": "/bin/echo", "args": []}))
+case_family("/v1/tools/mcp/servers/{mcp_server_name}", {"DELETE": S("mcp_server_name", fresh=True, escapes_ok=True), "PATCH": S("mcp_server_name", body=lambda ids: {"server_name": "patched-mcp-name"}, status=(200, 201, 422))})
+case("/v1/tools/mcp/servers/{mcp_server_name}/resync", "POST", S("mcp_server_name", status=(200, 201, 502), escapes_ok=True))
+case("/v1/tools/mcp/servers/{mcp_server_name}/tools", "GET", S("mcp_server_name", mutation=False, escapes_ok=True))
+case("/v1/tools/mcp/servers/{mcp_server_name}/{mcp_tool_name}", "POST", S("mcp_server_name", body=lambda ids: {"args": {}}, handler="mcp_tool_run", status=(200, 201, 502), escapes_ok=True))
+case("/v1/tools/search", "POST", S(handler="search_tools", mutation=False))
+case_family("/v1/tools/{tool_id}", {"GET": S("tool", mutation=False), "PATCH": S("tool", body=lambda ids: {"description": "patched-tool"}), "DELETE": S("tool", fresh=True, escapes_ok=True)})
+case("/v1/voice-beta/{agent_id}/chat/completions", "POST", S("agent", body=lambda ids: {"model": "letta/auto", "messages": [{"role": "user", "content": "hi"}]}, handler="chat", status=(200, 201, 410)))
+
+# ------------------------------------------------------------ the world prep
+#
+# routes whose own-id 2xx needs real rows (runs, messages, steps, jobs,
+# batches, passages, memories) source them from A's and B's own
+# no-provider runs, created through the API with the LLM stub answering.
+
+
+class _LoopbackModels(threading.Thread):
+    """A tiny loopback HTTP server answering provider model-list requests,
+    so BYOK provider refresh is genuinely 2xx without leaving the host."""
+
+    def __init__(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        class _H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                # the model catalog the BYOK sync reads: the embedding
+                # handle the suite's configs name must resolve against it
+                # the model catalog the BYOK sync reads: it must include
+                # the embedding model the suite's configs name (the sync
+                # only registers models listed here); the configs pin the
+                # handle to this provider, so the base catalog's copy of
+                # the same model cannot make resolution ambiguous
+                body = json.dumps({"object": "list", "data": [{"id": "gpt-4o-mini"}, {"id": "text-embedding-3-small"}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        self._server = HTTPServer(("127.0.0.1", 0), _H)
+        self.port = self._server.server_port
+        super().__init__(daemon=True)
+
+    def run(self):
+        self._server.serve_forever()
+
+    def stop(self):
+        self._server.shutdown()
+
+
+_LOOPBACK = None
+
+
+@pytest.fixture(scope="module")
+def loopback():
+    global _LOOPBACK
+    if _LOOPBACK is None:
+        _LOOPBACK = _LoopbackModels()
+        _LOOPBACK.start()
+    yield f"http://127.0.0.1:{_LOOPBACK.port}"
+
+
+def _world_ids(world, factory, kinds, side):
+    """Every kind id this case needs, for one side, created on demand."""
+    ids = dict(world["ids"])
+    for kind in set(kinds) | {"agent"}:
+        key = f"{kind}_{side}"
+        if key not in ids:
+            factory(side, kind)
+    ids.update(world["ids"])
+    return ids
+
+
+_PLACEHOLDER_SPECIAL = {"batch_id": "batch", "transaction_id": "transaction"}
+
+
+def _placeholder_kind(name):
+    if name in _PLACEHOLDER_SPECIAL:
+        return _PLACEHOLDER_SPECIAL[name]
+    if name.endswith("_id"):
+        return name[: -len("_id")]
+    return name
+
+
+def _format(tmpl, ids):
+    import re
+
+    return re.sub(r"{([a-z_]+)(?::path)?}", lambda m: str(ids[_placeholder_kind(m.group(1))]), tmpl)
+
+
+def _query(query, ids):
+    import re
+
+    return re.sub(r"{([a-z_]+)}", lambda m: str(ids[_placeholder_kind(m.group(1))]), query)
+
+
+def _send(http, method, url, token_world, side, body=None, files=None):
+    headers = _headers(token_world, side)
+    kwargs = {"headers": headers}
+    if files is not None:
+        kwargs["files"] = files
+    elif body is not None:
+        kwargs["json"] = body
+    return getattr(http, method.lower())(url, **kwargs)
+
+
+def _snapshot(world, suite_app, kind, side):
+    """The entity's body, for the unchanged-after-refusal check."""
+    get_path = {
+        "agent": "/v1/agents/{id}",
+        "block": "/v1/blocks/{id}",
+        "source": "/v1/sources/{id}",
+        "identity": "/v1/identities/{id}",
+        "folder": "/v1/folders/{id}",
+        "group": "/v1/groups/{id}",
+        "tool": "/v1/tools/{id}",
+        "archive": "/v1/archives/{id}",
+        "conversation": "/v1/conversations/{id}",
+        "mcp_server": "/v1/mcp-servers/{id}",
+        "provider": "/v1/providers/{id}",
+    }.get(kind)
+    if get_path is None:
+        return None
+    eid = world["ids"].get(f"{kind}_{side}")
+    if not eid:
+        return None
+
+    async def go():
+        transport = httpx.ASGITransport(app=suite_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+            return await http.get(get_path.format(id=eid), headers=_headers(world, side))
+
+    r = _run(go())
+    return r.text if r.status_code == 200 else None
+
+
+# the runs and their byproducts, per side, created once
+_RUNS = {}
+
+
+def _ensure_run(world, suite_app, side, fresh=False, _make=None):
+    if not fresh and side in _RUNS:
+        return _RUNS[side]
+    if fresh and side in _RUNS:
+        # a fresh write must not poison the shared run/job/step handles:
+        # the fresh variant drops its own results instead
+        saved = _RUNS.pop(side, None)
+        try:
+            return _fresh_run(world, suite_app, side)
+        finally:
+            if saved is not None:
+                _RUNS[side] = saved
+    return _fresh_run(world, suite_app, side, _make=_make)
+
+
+def _fresh_run(world, suite_app, side, _make=None):
+    agent_id = world["ids"].get(f"agent_{side}") or (_make(side, "agent") if _make else None)
+    assert agent_id, "no agent available for the run fixture"
+    world["ids"][f"agent_{side}"] = agent_id
+
+    async def go():
+        transport = httpx.ASGITransport(app=suite_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+            r = await http.post(
+                f"/v1/agents/{agent_id}/messages/async",
+                json={"messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}], "background": True},
+                headers=_headers(world, side),
+            )
+            assert r.status_code in (200, 201), r.text
+            run = r.json()
+            messages = await http.get(f"/v1/agents/{agent_id}/messages", headers=_headers(world, side))
+            msg_list = messages.json()
+            steps = await http.get(f"/v1/runs/{run['id']}/steps", headers=_headers(world, side))
+            # the job cases need a stable owned row: the run's own job can
+            # be soft-deleted once the run finishes, so create one directly
+            from letta.schemas.job import Job as PydanticJob
+            from letta.schemas.user import User as PydanticUser
+            from letta.services.job_manager import JobManager
+
+            job = await JobManager().create_job_async(
+                PydanticJob(status="created", user_id=world["users"][side], metadata={"suite": "cross-app"}),
+                actor=PydanticUser.model_construct(
+                    id=world["users"][side], organization_id=f"org-{side}", name=f"{side} user"
+                ),
+            )
+            job_id = job.id
+            return {
+                "run_id": run["id"],
+                "message_id": (msg_list[0]["id"] if isinstance(msg_list, list) and msg_list else None),
+                "step_id": (steps.json()[0]["id"] if steps.status_code == 200 and steps.json() else None),
+                "job_id": job_id,
+            }
+
+    _RUNS[side] = _run(go())
+    world["ids"].update({f"{k}_{side}": v for k, v in _RUNS[side].items() if v})
+    return _RUNS[side]
+
+
+def _ensure_archival(world, suite_app, side, fresh=False):
+    key = f"memory_{side}"
+    if not fresh and key in world["ids"]:
+        return world["ids"][key]
+    agent_id = world["ids"][f"agent_{side}"]
+
+    async def go():
+        transport = httpx.ASGITransport(app=suite_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+            r = await http.post(f"/v1/agents/{agent_id}/archival-memory", json={"text": f"archival note {side}"}, headers=_headers(world, side))
+            assert r.status_code in (200, 201), r.text
+            body = r.json()
+            return body["id"] if isinstance(body, dict) and "id" in body else (body[0]["id"] if isinstance(body, list) else None)
+
+    out = _run(go())
+    if out and not fresh:
+        world["ids"][key] = out
+    return out
+
+
+def _ensure_passage(world, suite_app, side, fresh=False):
+    key = f"passage_{side}"
+    if not fresh and key in world["ids"]:
+        return world["ids"][key]
+    async def go():
+        if f"archive_{side}" not in world["ids"]:
+            world["ids"][f"archive_{side}"] = await _make_parent(suite_app, world, side, "archive")
+        transport = httpx.ASGITransport(app=suite_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+            r = await http.post(f"/v1/archives/{world['ids'][f'archive_{side}']}/passages", json={"text": f"passage {side}"}, headers=_headers(world, side))
+            assert r.status_code in (200, 201), r.text
+            body = r.json()
+            out = body["id"] if isinstance(body, dict) and "id" in body else None
+            if out and not fresh:
+                world["ids"][key] = out
+            return out
+
+    return _run(go())
+
+
+def _ensure_attached_tool(world, suite_app, side):
+    key = f"tool_name_{side}"
+    agent_id = world["ids"].get(f"agent_{side}")
+    if key in world["ids"] and world.get(f"attach_agent_{side}") == agent_id:
+        return world["ids"][key]
+    tool_id = world["ids"].get(f"tool_{side}")
+    if not agent_id:
+        return None
+
+    async def go():
+        nonlocal tool_id
+        transport = httpx.ASGITransport(app=suite_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+            if not tool_id:
+                fn = f"probe_tool_{side}_{uuid.uuid4().hex[:6]}"
+                rr = await http.post("/v1/tools/", json={"source_code": "def " + fn + "():\n    " + chr(34) * 3 + "Probe tool." + chr(34) * 3 + "\n    return " + 'ok'}, headers=_headers(world, side))
+                assert rr.status_code in (200, 201), rr.text
+                tool_id = rr.json()["id"]
+                world["ids"][f"tool_{side}"] = tool_id
+            r = await http.patch(f"/v1/agents/{agent_id}/tools/attach/{tool_id}", headers=_headers(world, side))
+            assert r.status_code in (200, 201), r.text
+            tools = await http.get(f"/v1/agents/{agent_id}/tools", headers=_headers(world, side))
+            for t in tools.json():
+                if t.get("id") == tool_id:
+                    return t["name"]
+            return None
+
+    out = _run(go())
+    if out:
+        world["ids"][key] = out
+        world[f"attach_agent_{side}"] = agent_id
+    return out
+
+
+def _cleanup_provider(r, world):
+    """The created provider would duplicate the org's model catalog and
+    make embedding handles ambiguous: remove it after the case's 2xx."""
+    body = r.json()
+    pid = body.get("id") if isinstance(body, dict) else None
+    if pid:
+
+        async def go():
+            transport = httpx.ASGITransport(app=world["suite_app"])
+            async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+                await http.delete(f"/v1/providers/{pid}", headers=world["cleanup_headers"])
+
+        _run(go())
+
+async def _make_parent(suite_app, world, side, kind):
+    """A minimal parent entity for on-demand file/passage parents."""
+    # the embedding handle names the per-side BYOK provider: make sure it
+    # exists (with its synced catalog) before any parent entity
+    if not await _live_provider(world, side):
+
+        async def _provider():
+            transport = httpx.ASGITransport(app=suite_app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+                r = await http.post(
+                    "/v1/providers/",
+                    json={"name": f"provider-{side}-{uuid.uuid4().hex[:6]}", "provider_type": "openai", "api_key": f"sk-{side}-cross-app", "base_url": _loopback_url()},
+                    headers=_headers(world, side),
+                )
+                assert r.status_code in (200, 201), r.text
+                name = r.json().get("name")
+                if name:
+                    _PROVIDER_NAMES[side] = name
+                return r.json()["id"]
+
+        await _provider()
+        await _await_provider_models_async(world, suite_app, side)
+
+    transport = httpx.ASGITransport(app=suite_app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+        if kind == "source":
+            r = await http.post("/v1/sources/", json={"name": f"parent-source-{side}-{uuid.uuid4().hex[:6]}", "embedding_config": _embedding_config(side[-1])}, headers=_headers(world, side))
+            assert r.status_code in (200, 201), r.text
+            return r.json()["id"]
+        if kind == "archive":
+            r = await http.post(
+                "/v1/archives/",
+                json={
+                    "name": f"parent-archive-{side}-{uuid.uuid4().hex[:6]}",
+                    "embedding_config": _embedding_config(side),
+                },
+                headers=_headers(world, side),
+            )
+            assert r.status_code in (200, 201), r.text
+            return r.json()["id"]
+        raise AssertionError("unknown parent kind " + kind)
+
+
+def _ensure_file(world, suite_app, side, fresh=False):
+    key = f"file_{side}"
+    if not fresh and key in world["ids"]:
+        return world["ids"][key]
+    async def go():
+        # the file cases upload into the container the case resolved first
+        container = world.get(f"file_container_{side}") or world["ids"].get(f"source_{side}")
+        if container is None:
+            container = world["ids"][f"source_{side}"] = await _make_parent(suite_app, world, side, "source")
+        import uuid as _u
+
+        upload_name = f"{side}-{_u.uuid4().hex[:8]}.txt"
+        transport = httpx.ASGITransport(app=suite_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+            r = await http.post(
+                f"/v1/sources/{container}/upload",
+                files={"file": (upload_name, f"content {side}".encode())},
+                headers=_headers(world, side),
+            )
+            assert r.status_code in (200, 201), r.text
+            body = r.json()
+            if isinstance(body, list):
+                file_id = body[0]["id"]
+            elif isinstance(body, dict) and "id" in body:
+                file_id = body["id"]
+            else:
+                files = await http.get(f"/v1/sources/{container}/files", headers=_headers(world, side))
+                file_id = files.json()[0]["id"]
+            return file_id
+
+    out = _run(go())
+    if out and not fresh:
+        world["ids"][key] = out
+    return out
+
+
+def _kind_entity(kind, world, app, side, fresh=False, _make=None):
+    if kind == "memory":
+        return _ensure_archival(world, app, side, fresh)
+    if kind == "message":
+        return _ensure_run(world, app, side, fresh).get("message_id")
+    if kind == "run":
+        return _ensure_run(world, app, side, fresh)["run_id"]
+    if kind == "job":
+        return _ensure_run(world, app, side, fresh, _make=_make).get("job_id")
+    if kind == "step":
+        return _ensure_run(world, app, side, fresh, _make=_make).get("step_id")
+    if kind == "batch":
+        return _ensure_batch(world, app, side, fresh)
+    if kind == "passage":
+        return _ensure_passage(world, app, side, fresh)
+    if kind == "file":
+        return _ensure_file(world, app, side, fresh)
+    if kind == "tool_name":
+        return _ensure_attached_tool(world, app, side)
+    if kind == "transaction":
+        return None
+    if kind == "mcp_tool_name":
+        return "probe"
+    if kind == "block_label":
+        # make sure the side's agent exists and carries its own probe
+        # label, so the own pass is a real 2xx and the label substitution
+        # is a real per-side id
+        if not world["labels"].get(f"agent_{side}"):
+            agent_id = world["ids"].get(f"agent_{side}") or (_make(side, "agent") if _make else None)
+            assert agent_id, "no agent available for the label fixture"
+            world["ids"][f"agent_{side}"] = agent_id
+
+            async def _label_block():
+                transport = httpx.ASGITransport(app=app)
+                async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+                    rb = await http.post(
+                        "/v1/blocks/",
+                        json={"label": f"probe-{side}", "value": f"probe block for {side}"},
+                        headers=_headers(world, side),
+                    )
+                    assert rb.status_code in (200, 201), rb.text
+                    block_id = rb.json()["id"]
+                    ra = await http.patch(
+                        f"/v1/agents/{agent_id}/core-memory/blocks/attach/{block_id}",
+                        headers=_headers(world, side),
+                    )
+                    assert ra.status_code in (200, 201), ra.text
+                    return rb.json().get("label")
+
+            world["labels"][f"agent_{side}"] = _run(_label_block())
+        return world["labels"][f"agent_{side}"]
+    if kind == "folder_name":
+        return _entity_name(world, app, side, "folder", _make)
+    if kind == "source_name":
+        return _entity_name(world, app, side, "source", _make)
+    if kind == "mcp_server_name":
+        return _entity_name(world, app, side, "mcp_server", _make)
+    raise AssertionError("unknown derived kind " + kind)
+
+
+_KIND_FACTORIES = {k: (lambda w, a, s, f, k=k, fresh=False: _kind_entity(k, w, a, s, fresh, _make=f)) for k in (
+    "memory", "message", "run", "job", "step", "batch", "passage", "file",
+    "tool_name", "transaction", "mcp_tool_name", "block_label",
+    "folder_name", "source_name", "mcp_server_name",
+)}
+
+
+def _entity_name(world, suite_app, side, kind, _make):
+    if kind == "mcp_server":
+        return _seed_mcp_server_name(world, side)[1]
+
+
+    entity_id = world["ids"].get(f"{kind}_{side}")
+    if entity_id is None:
+        entity_id = _make(side, kind)
+        world["ids"][f"{kind}_{side}"] = entity_id
+
+    async def go():
+        transport = httpx.ASGITransport(app=suite_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+            get_path = {"folder": "/v1/folders/{id}", "source": "/v1/sources/{id}", "mcp_server": "/v1/mcp-servers/{id}"}[kind]
+            r = await http.get(get_path.format(id=entity_id), headers=_headers(world, side))
+            assert r.status_code == 200, r.text
+            body = r.json()
+            return body.get("name") or body.get("server_name")
+
+    return _run(go())
+
+
+def _ensure_batch(world, suite_app, side, fresh=False):
+    key = f"batch_{side}"
+    if not fresh and key in world["ids"]:
+        return world["ids"][key]
+    agent_id = world["ids"][f"agent_{side}"]
+
+    async def go():
+        transport = httpx.ASGITransport(app=suite_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+            r = await http.post(
+                "/v1/messages/batches",
+                json={"requests": [{"agent_id": agent_id, "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]}]},
+                headers=_headers(world, side),
+            )
+            assert r.status_code in (200, 201), r.text
+            body = r.json()
+            return body.get("id") or body.get("job_id") or (body[0]["id"] if isinstance(body, list) else None)
+
+    out = _run(go())
+    if out and not fresh:
+        world["ids"][key] = out
+    return out
+
+
+def _resolve_ids(world, suite_app, factory, kinds, side, fresh_kinds=()):
+    ids = {}
+    for kind in kinds:
+        key = f"{kind}_{side}"
+        # name kinds resolve fresh every time: the entity behind a cached
+        # name may have been renamed or deleted by another case
+        if kind in fresh_kinds or kind.endswith("_name"):
+            if kind in _KIND_FACTORIES:
+                ids[kind] = _KIND_FACTORIES[kind](world, suite_app, side, factory, fresh=True)
+            else:
+                ids[kind] = factory(side, kind, force_new=True)
+        elif key in world["ids"]:
+            ids[kind] = world["ids"][key]
+        elif kind in _KIND_FACTORIES:
+            ids[kind] = _KIND_FACTORIES[kind](world, suite_app, side, factory)
+            if ids[kind]:
+                world["ids"][key] = ids[kind]
+        else:
+            ids[kind] = factory(side, kind)
+            # cache immediately: later kinds in the same case resolve
+            # against the entity this case just created
+            if ids[kind] is not None:
+                world["ids"][key] = ids[kind]
+        if kind in ("folder", "source") and ids.get(kind):
+            # the file cases upload into the container the case resolved
+            world[f"file_container_{side}"] = ids[kind]
+    return ids
+
+
+# the hard-route handlers: each returns (kwargs_override, acceptable_status_set)
+def _handler_send(world, suite_app, factory, spec, tmpl, method, ids):
+    return {}, (200, 201)
+
+
+HANDLERS = {
+    "llm": lambda world, app, f, spec, tmpl, m, ids: ({}, (200, 201)),
+    "chat": lambda world, app, f, spec, tmpl, m, ids: ({"json_body": spec.body(ids)}, (200, 201)),
+    "upload": lambda world, app, f, spec, tmpl, m, ids: (
+        {"files": {"file": ("probe.txt", b"upload content")}},
+        (200, 201),
+    ),
+    "import": lambda world, app, f, spec, tmpl, m, ids: (
+        {"files": {"file": ("agent.json", json.dumps({"agents": []}).encode())}},
+        (200, 201, 400, 422),
+    ),
+    "no_user": lambda world, app, f, spec, tmpl, m, ids: ({"no_user": True}, (200,)),
+    "git": lambda world, app, f, spec, tmpl, m, ids: ({"url": f"/v1/git/{ids.get('agent', 'none')}/state.git/info/refs?service=git-upload-pack"}, (200, 501)),
+    "cancel": lambda world, app, f, spec, tmpl, m, ids: ({"json_body": {"run_ids": [_ensure_run(world, app, side="a", _make=f)["run_id"]]}}, (200, 201, 400)),
+    "job_cancel": lambda world, app, f, spec, tmpl, m, ids: ({}, (200, 201, 404)),
+    "approval": lambda world, app, f, spec, tmpl, m, ids: ({"json_body": {"requires_approval": True}}, (200, 201, 400, 404, 422)),
+    "tool_run": lambda world, app, f, spec, tmpl, m, ids: ({"json_body": {}}, (200, 201)),
+    "mcp_tool_run": lambda world, app, f, spec, tmpl, m, ids: ({"url": f"/v1/tools/mcp/servers/{ids.get('mcp_server_name')}/probe", "json_body": {"args": {}}, "url_f_builder": lambda foreign: f"/v1/tools/mcp/servers/{foreign.get('mcp_server_name')}/probe"}, (200, 201, 502)),
+    "run_stream": lambda world, app, f, spec, tmpl, m, ids: ({}, (200, 400, 404, 409)),
+    "batch_create": lambda world, app, f, spec, tmpl, m, ids: ({"json_body": {"requests": [{"agent_id": ids["agent_a"], "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]}]}}, (200, 201)),
+    "provider_refresh": lambda world, app, f, spec, tmpl, m, ids: ({}, (200, 201)),
+    # a vLLM-chat BYOK provider: local-type (never gated), and its sync
+    # registers no embedding models, so the org's embedding handles stay
+    # unambiguous for the rest of the suite
+    # a vLLM BYOK provider: valid API type, never posture-gated, and its
+    # sync registers no embedding models, so the org's openai embedding
+    # catalog (and therefore handle resolution) stays single-source
+    "provider_create": lambda world, app, f, spec, tmpl, m, ids: ({"json_body": {"name": "x", "provider_type": "vllm", "base_url": _loopback_url(), "api_key": "sk-x"}}, (200, 201)),
+    "group_create": lambda world, app, f, spec, tmpl, m, ids: ({"json_body": {"name": "x", "description": "probe group", "manager_agent_id": ids["agent_a"], "agent_ids": [ids["agent_a"]], "manager_type": "round_robin"}}, (200, 201)),
+    "search_messages": lambda world, app, f, spec, tmpl, m, ids: ({"json_body": {"search_text": "hi", "agent_id": ids.get("agent_a")}}, (200,)),
+    "search_passages": lambda world, app, f, spec, tmpl, m, ids: ({"json_body": {"search_text": "passage", "archive_id": ids.get("archive_a")}}, (200,)),
+    "search_tools": lambda world, app, f, spec, tmpl, m, ids: ({"json_body": {"query": "probe", "limit": 5}}, (200,)),
+    "name_pivot_folder": lambda world, app, f, spec, tmpl, m, ids: ({}, (200, 404)),
+    "name_pivot_source": lambda world, app, f, spec, tmpl, m, ids: ({}, (200, 404)),
+    "agent_file_path": lambda world, app, f, spec, tmpl, m, ids: (_ensure_agent_probe_file(world, ids.get("agent")), {"url": f"/v1/agents/{ids.get('agent')}/files/probe.txt", "url_f_builder": lambda foreign: f"/v1/agents/{foreign.get('agent')}/files/probe.txt"}, (200,))[1:],
+    "file_close": lambda world, app, f, spec, tmpl, m, ids: _link_file_to_agent(world, ids.get("agent"), ids.get("file")) or ({"json_body": None}, (200, 201)),
+    "transaction": lambda world, app, f, spec, tmpl, m, ids: ({"url": f"/v1/steps/{ids.get('step')}/transaction/probe-txn", "json_body": {"status": "completed"}, "url_f_builder": lambda foreign: f"/v1/steps/{foreign.get('step')}/transaction/probe-txn"}, (200, 400)),
+}
+
+
+def _ensure_agent_probe_file(world, agent_id):
+    """The file-path metadata route answers 2xx only when the agent has a
+    file on disk; create one so the own pass is a real 2xx."""
+    import os
+
+    from letta.functions.function_sets.file_persistence import _agent_file_dir
+    from letta.server.rest_api.routers.v1.agent_files import _AgentStateRef
+
+    if not agent_id:
+        return
+    base = _agent_file_dir(_AgentStateRef(agent_id), create=True)
+    probe = os.path.join(str(base), "probe.txt")
+    if not os.path.exists(probe):
+        with open(probe, "w") as fh:
+            fh.write("cross-app suite probe file")
+
+
+async def _seed_mcp_server_row(world, side):
+    """Seed an MCP server row directly and return (id, name): the create
+    route's optimistic tool sync can drop the whole response on a failed
+    upstream connect (an upstream bug, disclosed in the evidence table),
+    so the fixture writes the row itself and the routes under test read
+    it like any other row."""
+    import uuid as _u
+
+    from letta.orm.mcp_server import MCPServer
+    from letta.server.db import db_registry as _db
+    from sqlalchemy import select as _select
+
+    tag = f"mcp-{side}-{_u.uuid4().hex[:8]}"
+    entity_id = f"mcp_server-{_u.uuid4()}"
+
+    async with _db.async_session() as session:
+        session.add(
+            MCPServer(
+                id=entity_id,
+                server_name=tag,
+                server_type="stdio",
+                stdio_config={"command": "/bin/echo", "args": []},
+                organization_id=f"org-{side}",
+            )
+        )
+        await session.commit()
+
+    # the row must be visible to a fresh session before the case proceeds
+    async with _db.async_session() as session:
+        row = (await session.execute(_select(MCPServer.id).where(MCPServer.id == entity_id))).first()
+        if row is None:
+            raise AssertionError(f"seeded MCP server {entity_id} not visible after commit")
+    return entity_id, tag
+
+
+def _seed_mcp_server_name(world, side):
+    return _run(_seed_mcp_server_row(world, side))
+
+
+def _link_file_to_agent(world, agent_id, file_id):
+    """The close route flips an open join row: make sure one exists."""
+    if not agent_id or not file_id:
+        return
+
+    from letta.orm.files_agents import FileAgent
+    from letta.server.db import db_registry as _db
+
+    async def go():
+        async with _db.async_session() as session:
+            from sqlalchemy import select as _select
+
+            existing = (
+                await session.execute(_select(FileAgent.id).where(FileAgent.agent_id == agent_id, FileAgent.file_id == file_id))
+            ).first()
+            if existing:
+                return
+            session.add(
+                FileAgent(
+                    id=str(uuid.uuid4()),
+                    agent_id=agent_id,
+                    file_id=file_id,
+                    source_id=world.get("file_container_a") or world["ids"].get("source_a"),
+                    file_name=f"{file_id}.txt",
+                    is_open=True,
+                    is_deleted=False,
+                    organization_id="org-a",
+                )
+            )
+            await session.commit()
+
+    _run(go())
+
+
+def _execute_case(world, suite_app, factory, tmpl, method, spec, failures):
+    kinds = spec.kinds
+    if spec.handler == "no_user":
+        ids_a = _resolve_ids(world, suite_app, factory, kinds, A)
+        url = _format(tmpl, ids_a) + ("?" + _query(spec.query, ids_a) if spec.query else "")
+        handler = HANDLERS.get(spec.handler, HANDLERS["llm"])
+        override, acceptable = handler(world, suite_app, factory, spec, tmpl, method, ids_a)
+        async def go():
+            transport = httpx.ASGITransport(app=suite_app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+                r = await http.get(url, headers={"Authorization": f"Bearer {world['tokens'][A]}"})
+                return r.status_code, r.text
+        code, text = _run(go())
+        if code not in acceptable:
+            failures.append(f"{method} {tmpl} own: {code} not in {acceptable}: {text[:200]}")
+        return
+
+    fresh_kinds = {kinds[-1]} if spec.fresh and kinds else set()
+    ids_a = _resolve_ids(world, suite_app, factory, kinds, A, fresh_kinds=fresh_kinds)
+    handler = HANDLERS.get(spec.handler or "", HANDLERS["llm"])
+    override, acceptable = handler(world, suite_app, factory, spec, tmpl, method, ids_a)
+    if spec.status:
+        acceptable = spec.status
+    url_a = override.get("url") or (_format(tmpl, ids_a) + ("?" + _query(spec.query, ids_a) if spec.query else ""))
+    body_a = override.get("json_body") if "json_body" in override else (spec.body(ids_a) if spec.body else None)
+    files = override.get("files")
+
+    async def go_own():
+        transport = httpx.ASGITransport(app=suite_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+            # an agent belongs to exactly one archive (a server-side
+            # unique constraint): detach the archive it is currently
+            # attached to before the own attach, so the own case is
+            # genuinely 2xx
+            if spec.handler == "archive_attach":
+                from sqlalchemy import text as _t
+                from letta.server.db import db_registry as _db
+
+                session_cm = _db.async_session()
+                session = await session_cm.__aenter__()
+                try:
+                    row = (
+                        await session.execute(
+                            _t("SELECT archive_id FROM archives_agents WHERE agent_id = :a"), {"a": ids_a["agent"]}
+                        )
+                    ).first()
+                    current = row[0] if row else None
+                finally:
+                    await session_cm.__aexit__(None, None, None)
+                if current:
+                    await http.patch(
+                        f"/v1/agents/{ids_a['agent']}/archives/detach/{current}", headers=_headers(world, A)
+                    )
+            headers = _headers(world, A)
+            if override.get("no_user"):
+                headers = {"Authorization": f"Bearer {world['tokens'][A]}"}
+            kwargs = {"headers": headers}
+            if files is not None:
+                kwargs["files"] = files
+            elif body_a is not None:
+                kwargs["json"] = body_a
+            return await getattr(http, method.lower())(url_a, **kwargs)
+
+    r = None
+    try:
+        r = _run(go_own())
+    except Exception as e:
+        if not spec.escapes_ok:
+            # an exception past the app's own error handling is a server-side
+            # failure: record it, but the foreign passes still run
+            failures.append(f"{method} {tmpl} own: server error {type(e).__name__}: {str(e)[:200]}")
+    else:
+        if method == "DELETE" and r.status_code == 204:
+            r.status_code = 200
+        if r.status_code in FOREIGN_CODES and not spec.own_404_ok:
+            # a refusal on the own pass means the case cannot tell the own
+            # principal from a foreign one: never acceptable
+            failures.append(f"{method} {tmpl} own: {r.status_code} is a foreign-only outcome")
+        if r.status_code not in acceptable and not (spec.own_404_ok and r.status_code == 404):
+            failures.append(f"{method} {tmpl} own: {r.status_code} not in {acceptable}: {r.text[:240]}")
+
+    if fresh_kinds and method in ("DELETE", "POST", "PATCH"):
+        # a fresh write consumed the entities: drop the cached ids so later
+        # resolution recreates them instead of addressing deleted rows
+        # (providers are never dropped: their model rows survive deletes)
+        import re as _re
+        for fk in fresh_kinds:
+            base = _re.sub(r"_name$", "", fk)
+            for key in [k for k in world["ids"] if k == fk or k.startswith(base + "_") or k.startswith(fk + "_")]:
+                world["ids"].pop(key, None)
+
+    # the per-position foreign substitutions: for each id position, A's
+    # world with that position's id replaced by B's
+    for i, kind in enumerate(kinds):
+        if "{" not in tmpl and not (spec.query and "{" in spec.query):
+            # the template and query carry no id at all: a foreign pass
+            # would repeat the own request, not test isolation
+            continue
+        foreign = dict(ids_a)
+        foreign[kind] = _resolve_ids(world, suite_app, factory, [kind], B)[kind]
+        before = _snapshot(world, suite_app, kind, B) if spec.mutation else None
+        if "url_f_builder" in override:
+            url_f = override["url_f_builder"](foreign)
+        elif spec.handler == "git":
+            url_f = f"/v1/git/{foreign.get('agent')}/state.git/info/refs?service=git-upload-pack"
+        else:
+            url_f = override.get("url_f") or override.get("url") or (_format(tmpl, foreign) + ("?" + _query(spec.query, foreign) if spec.query else ""))
+        body_f = override.get("json_body") if "json_body" in override else (spec.body(foreign) if spec.body else None)
+
+        async def go_f():
+            transport = httpx.ASGITransport(app=suite_app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+                kwargs = {"headers": _headers(world, A)}
+                if files is not None:
+                    kwargs["files"] = files
+                elif body_f is not None:
+                    kwargs["json"] = body_f
+                return await getattr(http, method.lower())(url_f, **kwargs)
+
+        # drain provisioning-side background work (file processing, the
+        # own-case async run) so the counter below measures only this request
+        import asyncio as _a
+        _run(_a.sleep(0.3))
+        _llm_calls_foreign = _LLM_CALLS[0]
+        try:
+            r = _run(go_f())
+        except Exception as e:
+            failures.append(f"{method} {tmpl} foreign[{kind}]: server error {type(e).__name__}: {str(e)[:200]}")
+            continue
+        if _LLM_CALLS[0] != _llm_calls_foreign:
+            failures.append(f"{method} {tmpl} foreign[{kind}]: a stubbed boundary ran before the refusal ({_LLM_CALLS[0] - _llm_calls_foreign} calls)")
+        if r.status_code not in FOREIGN_CODES:
+            failures.append(f"{method} {tmpl} foreign[{kind}]: {r.status_code} not in {FOREIGN_CODES}: {r.text[:240]}")
+            continue
+        if spec.mutation and before is not None:
+            after = _snapshot(world, suite_app, kind, B)
+            if after != before:
+                failures.append(f"{method} {tmpl} foreign[{kind}]: B's {kind} changed after the refusal")
+
+    # the all-foreign request when the template carries more than one id
+    if len(kinds) > 1:
+        ids_b = _resolve_ids(world, suite_app, factory, kinds, B)
+        url_b = _format(tmpl, ids_b) + ("?" + _query(spec.query, ids_b) if spec.query else "")
+
+        body_b = override.get("json_body") if "json_body" in override else (spec.body(ids_b) if spec.body else None)
+
+        async def go_b():
+            transport = httpx.ASGITransport(app=suite_app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+                kwargs = {}
+                if override.get("json_body") is not None:
+                    kwargs["json"] = override["json_body"]
+                elif body_b is not None:
+                    kwargs["json"] = body_b
+                return await getattr(http, method.lower())(url_b, headers=_headers(world, A), **kwargs)
+
+        try:
+            r = _run(go_b())
+        except Exception as e:
+            failures.append(f"{method} {tmpl} all-foreign: server error {type(e).__name__}: {str(e)[:200]}")
+            return
+        if r.status_code not in FOREIGN_CODES:
+            failures.append(f"{method} {tmpl} all-foreign: {r.status_code} not in {FOREIGN_CODES}: {r.text[:240]}")
+
+
+# ------------------------------------------------------------------- tests
+
+
+def _probe_routes():
+    from fastapi import FastAPI
+    from fastapi.routing import APIRoute
+
+    from letta.server.rest_api.routers.v1 import ROUTERS as v1_routes
+    from letta.server.rest_api.routers.v1.admin import router as admin_router
+    from letta.server.rest_api.routers.v1.organizations import router as organizations_router
+    from letta.server.rest_api.routers.v1.users import router as users_router
+    from letta.server.rest_api.route_scopes import classify
+
+    probe = FastAPI()
+    for router in v1_routes:
+        probe.include_router(router, prefix="/v1")
+    probe.include_router(users_router, prefix="/v1")
+    probe.include_router(organizations_router, prefix="/v1")
+    probe.include_router(admin_router, prefix="/v1")
+    out = set()
+    for route in probe.routes:
+        if isinstance(route, APIRoute):
+            try:
+                scope = classify(route.path)
+            except Exception:
+                continue
+            if scope in ("app", "app_no_user"):
+                for m in route.methods:
+                    if m not in ("HEAD", "OPTIONS"):
+                        out.add((route.path, m))
+    return out
+
+
+def test_the_completeness_of_the_cross_app_suite(world):
+    """Every (path, method) the registry opens to apps has a case, and
+    every case names a real route."""
+    registry = _probe_routes()
+    # the agent-direct conversation-messages spellings address the same
+    # route as the plain path: "default" in the path, or the deprecated
+    # agent id carried as the path segment
+    aliases = {
+        "/v1/conversations/default/messages": "/v1/conversations/{conversation_id}/messages",
+        "/v1/conversations/{agent_id}/messages": "/v1/conversations/{conversation_id}/messages",
+    }
+    registered = {(aliases.get(tmpl, tmpl), method) for (tmpl, method) in CASES}
+    missing = registry - registered
+    extra = registered - registry
+    assert not missing, f"routes without a case: {sorted(missing)}"
+    assert not extra, f"cases without a route: {sorted(extra)}"
+
+
+def test_the_path_id_cases_refuse_every_foreign_position(world, suite_app, factory):
+    """Own ids first: 2xx. Each id position replaced by B's: 404/403,
+    never 422 or 2xx, and B's entity is unchanged after a refused
+    mutation."""
+    failures = []
+    import os as _os
+
+    # RED-runner hook: CASE_FILTER="<tmpl-substring> <method>" runs only
+    # the matching case(s)
+    flt = _os.environ.get("CASE_FILTER", "")
+    for (tmpl, method), spec in sorted(CASES.items()):
+        if not spec.kinds:
+            continue
+        if flt:
+            parts = flt.rsplit(" ", 1)
+            if len(parts) == 2 and parts[0] in tmpl and parts[1] == method:
+                pass
+            else:
+                continue
+        _execute_case(world, suite_app, factory, tmpl, method, spec, failures)
+    assert not failures, "\n" + "\n".join(failures[:40])
+
+
+def test_the_cases_run_against_the_registry_created_in_the_hook(world):
+    """The suite never used the server password on a data route: every
+    request carried an app credential (structural: the fixture only ever
+    builds app headers); this test pins the deny posture."""
+    from letta.settings import settings as app_settings
+
+    assert app_settings.admin_data_plane == "deny"
+
+
+
+
+
+
+

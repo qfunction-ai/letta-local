@@ -151,17 +151,15 @@ app request without a user, naming one of the app's organizations.
 2. The routes that address an MCP server **by name** now resolve that
    name inside the caller's organization and refuse with 404 when the
    name is unknown or belongs to another organization. When
-   `LETTA_MCP_READ_FROM_CONFIG` is on (MCP servers read from the config
+   `MCP_READ_FROM_CONFIG` is on (MCP servers read from the config
    file), the by-name routes refuse: a config-file server has no
    organization, so the name cannot be resolved — the refusal is
    deliberate fail-closed behaviour, not an error. Configure the server
-   through the API instead, or address config-file servers by id where
-   the route allows it.
+   through the API instead.
 
 **Who is affected.** Integrations that matched on the old 404 for a
 connection failure must now match 502; integrations that addressed
-config-file MCP servers by name through the API must switch to the API
-or id addressing.
+config-file MCP servers by name through the API must switch to the API.
 
 **The opt-out.** None: the by-name refusal fails closed on purpose. The
 502 change has no opt-out; it makes the status codes unambiguous.
