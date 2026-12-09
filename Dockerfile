@@ -57,6 +57,14 @@ COPY . .
 # dependencies are already synced and cached.
 RUN uv pip install --python /app/.venv/bin/python --no-deps .
 
+# The runtime venv carries no build tooling: the venv bootstrap seeds
+# wheel, and setuptools vendors wheel and jaraco.context copies under
+# _vendor — none of which the runtime loads.
+RUN rm -rf \
+        /app/.venv/lib/python3.11/site-packages/wheel* \
+        /app/.venv/lib/python3.11/site-packages/setuptools/_vendor/wheel-* \
+        /app/.venv/lib/python3.11/site-packages/setuptools/_vendor/jaraco.context-*
+
 # Runtime stage
 FROM pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061 AS runtime
 
