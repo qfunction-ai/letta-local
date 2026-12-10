@@ -117,7 +117,6 @@ async def poll_batch_updates(server: SyncServer, batch_jobs: List[LLMBatchJob], 
     return results
 
 
-@trace_method
 async def _resume_attribution(batch_row, actor):
     """The attribution for a resumed batch: the external mapping (issuer
     + subject) lives on the ORM user row, not the API schema — read it
@@ -137,6 +136,7 @@ async def _resume_attribution(batch_row, actor):
     return await attribution_for_resume(batch_row.principal_id, _user_row)
 
 
+@trace_method
 async def process_completed_batches(
     server: SyncServer, batch_results: List[BatchPollingResult], metrics: BatchPollingMetrics
 ) -> List[ItemUpdateInfo]:

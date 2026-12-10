@@ -1319,10 +1319,10 @@ def test_the_sandbox_refusal_event_carries_the_app_attribution(attribution_world
 def test_a_resumed_batch_keeps_the_subject(attribution_world, monkeypatch):
     """The batch resume derives its attribution from the ORM user row
     (not the API schema): a batch resumed under an app with a mapped
-    subject writes events carrying the issuer AND the subject. At
-    d9032cbf the resume passed the pydantic actor, whose row has no
-    external columns, so the subject was lost — this test's event
-    assertion fails there."""
+    subject writes events carrying the issuer AND the subject. The RED
+    is the mutation at the tip that makes the helper pass the pydantic
+    actor (whose schema has no external columns) instead of the ORM row:
+    the event's subject assertion fails."""
     import uuid
 
     from sqlalchemy.ext.asyncio import create_async_engine
@@ -1412,15 +1412,7 @@ def test_a_resumed_batch_keeps_the_subject(attribution_world, monkeypatch):
 
     import letta.jobs.llm_batch_job_polling as _polling
 
-    helper = getattr(_polling, "_resume_attribution", None)
-    if helper is not None:
-        attribution = asyncio.run(helper(batch_row, actor))
-    else:
-        # the staged sha's inline path: the pydantic actor straight to
-        # the resume helper — its row has no external columns
-        from letta.security.principal_resume import attribution_for_resume
-
-        attribution = asyncio.run(attribution_for_resume(batch_row.principal_id, actor))
+    attribution = asyncio.run(_polling._resume_attribution(batch_row, actor))
 
     # the resumed events are written with this attribution: write one
     # through the real audit channel and assert the row
