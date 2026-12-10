@@ -4,7 +4,7 @@ on:
   # break without a .py change (alembic.ini, a dependency bump in uv.lock).
   pull_request:
   push:
-    branches: [ main, 'letta/**' ]
+    branches: [ main, 'letta/**', 'stage/**' ]
   workflow_dispatch:
 permissions:
   contents: read
@@ -55,6 +55,9 @@ jobs:
           LETTA_PG_DB: postgres
           LETTA_PG_HOST: localhost
         run: |
+          uv run alembic upgrade head
+          uv run alembic check
+          uv run alembic downgrade -1
           uv run alembic upgrade head
           uv run alembic check
 
