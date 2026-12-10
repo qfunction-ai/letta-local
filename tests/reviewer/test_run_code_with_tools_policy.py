@@ -94,6 +94,8 @@ def _agent_state(policy=None, deny_all=False, tool_rules=None):
 
 
 def _executor():
+    from letta.security.audit import Attribution
+
     return LettaBuiltinToolExecutor(
         message_manager=MagicMock(),
         agent_manager=MagicMock(),
@@ -101,6 +103,7 @@ def _executor():
         run_manager=MagicMock(),
         passage_manager=MagicMock(),
         actor=MagicMock(),
+        attribution=Attribution.NO_API_PRINCIPAL,
     )
 
 

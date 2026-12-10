@@ -308,6 +308,7 @@ def test_execute_passes_through_result_object(monkeypatch):
     monkeypatch.setitem(__import__("sys").modules, "e2b_code_interpreter", fake_module)
 
     executor = LettaBuiltinToolExecutor(
+        attribution=Attribution.NO_API_PRINCIPAL,
         message_manager=MagicMock(),
         agent_manager=MagicMock(),
         block_manager=MagicMock(),
@@ -387,6 +388,7 @@ def test_run_code_restrictive_no_injection(monkeypatch):
     monkeypatch.setitem(__import__("sys").modules, "e2b_code_interpreter", fake_module)
 
     executor = LettaBuiltinToolExecutor(
+        attribution=Attribution.NO_API_PRINCIPAL,
         message_manager=MagicMock(),
         agent_manager=MagicMock(),
         block_manager=MagicMock(),
@@ -454,6 +456,7 @@ def test_run_code_permissive_injects(monkeypatch):
     monkeypatch.setitem(__import__("sys").modules, "e2b_code_interpreter", fake_module)
 
     executor = LettaBuiltinToolExecutor(
+        attribution=Attribution.NO_API_PRINCIPAL,
         message_manager=MagicMock(),
         agent_manager=MagicMock(),
         block_manager=MagicMock(),
@@ -510,6 +513,7 @@ def test_executor_actor_reaches_loader(monkeypatch):
     monkeypatch.setitem(__import__("sys").modules, "e2b_code_interpreter", fake_module)
 
     executor = LettaBuiltinToolExecutor(
+        attribution=Attribution.NO_API_PRINCIPAL,
         message_manager=MagicMock(),
         agent_manager=MagicMock(),
         block_manager=MagicMock(),
@@ -547,6 +551,7 @@ def test_loader_exception_leaves_fail_closed(monkeypatch):
     monkeypatch.setitem(__import__("sys").modules, "e2b_code_interpreter", fake_module)
 
     executor = LettaBuiltinToolExecutor(
+        attribution=Attribution.NO_API_PRINCIPAL,
         message_manager=MagicMock(),
         agent_manager=MagicMock(),
         block_manager=MagicMock(),

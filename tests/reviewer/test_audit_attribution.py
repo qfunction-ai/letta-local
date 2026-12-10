@@ -1081,3 +1081,236 @@ def test_the_route_level_denial_carries_the_attribution(attribution_world, monke
     assert event.idp_subject == "route-user-5"
     assert event.principal_scope == "app"
     _reset_route()
+
+
+def test_the_sandbox_refusal_event_carries_the_app_attribution(attribution_world, monkeypatch):
+    """The factory forwards the attribution to the executor: a
+    run_code_with_tools refusal under an app attribution writes the real
+    policy_audit_matched event row carrying the app, the issuer and the
+    subject. (At fafada60 the factory dropped the attribution — the
+    event was lost and counted as a write failure.)"""
+    import json
+    import time as _time
+    import uuid
+
+    import jwt as pyjwt
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from unittest.mock import MagicMock
+
+    import letta.server.db as dbmod
+    from letta.orm.base import Base
+
+    engine = create_async_engine("sqlite+aiosqlite://", connect_args={"check_same_thread": False})
+
+    async def _create():
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all, tables=Base.metadata.sorted_tables)
+
+    asyncio.run(_create())
+    _FakeRegistry._current = _FakeRegistry(engine)
+    monkeypatch.setattr(dbmod, "db_registry", _FakeRegistry._current)
+
+    import importlib
+    import pkgutil
+    import sys
+
+    import letta.services
+
+    for info in pkgutil.iter_modules(letta.services.__path__):
+        name = f"letta.services.{info.name}"
+        module = sys.modules.get(name) or importlib.import_module(name)
+        if hasattr(module, "db_registry"):
+            monkeypatch.setattr(module, "db_registry", _FakeRegistry._current)
+
+    from letta.orm.organization import Organization
+    from letta.orm.app_security_managers import AppCredentialManager, AppOrganizationManager, AppPrincipalManager
+    from letta.orm.agent import Agent as AgentModel
+    from letta.services.organization_manager import OrganizationManager
+    from letta.server.db import db_registry
+
+    async def _seed():
+        await OrganizationManager().create_default_organization_async()
+        async with db_registry.async_session() as session:
+            session.add(Organization(id="org-sandbox", name="sandbox org", privileged_tools=False))
+            await session.flush()
+            principals = AppPrincipalManager()
+            app = await principals.create("sandbox app", session=session)
+            await AppOrganizationManager().attach(app.id, "org-sandbox", acknowledged_shared_default=False, session=session)
+            token = "llapp_" + uuid.uuid4().hex[:8] + "_" + uuid.uuid4().hex
+            await AppCredentialManager().create(app.id, token, session=session)
+            agent = AgentModel(
+                id="agent-sandbox-1",
+                name="sandbox agent",
+                organization_id="org-sandbox",
+                agent_type="letta_v1_agent",
+                system="system",
+                message_buffer_autoclear=False,
+                enable_sleeptime=False,
+                hidden=False,
+                max_files_open=0,
+                per_file_view_window_char_limit=0,
+            )
+            session.add(agent)
+            await session.commit()
+            return app.id, token
+
+    app_id, token = asyncio.run(_seed())
+
+    import letta.orm.deployment_state as _ds
+
+    stored = {}
+
+    class _FakeDeploymentManager:
+        async def set_if_absent(self, key, value):
+            if key not in stored:
+                stored[key] = value
+                return True
+            return False
+
+        async def get(self, key):
+            return stored.get(key)
+
+    monkeypatch.setattr(_ds, "DeploymentStateManager", _FakeDeploymentManager)
+    from letta.security.app_identity import reset_deployment_id_cache, get_deployment_id_async
+
+    reset_deployment_id_cache()
+    deployment_id = asyncio.run(get_deployment_id_async())
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk = json.loads(pyjwt.algorithms.RSAAlgorithm.to_jwk(key.public_key()))
+    jwk["kid"] = "k1"
+    jwk["alg"] = "RS256"
+
+    from letta.server.rest_api.routers.v1.admin import set_app_identity
+
+    asyncio.run(
+        set_app_identity(
+            app_id,
+            {"app_assertion": {"public_keys": [jwk], "algorithms": ["RS256"], "max_lifetime_seconds": 300}, "provisioning": "preprovisioned"},
+        )
+    )
+
+    from letta.services.user_manager import UserManager
+    from types import SimpleNamespace as _NS
+
+    mapped_actor = _NS(id="user-mapped-7", organization_id="org-sandbox", name="mapped")
+
+    async def _by_external(self, org_id, issuer, subject):
+        return mapped_actor
+
+    monkeypatch.setattr(UserManager, "get_actor_by_external_identity_async", _by_external)
+
+    # the attribution exactly as the real app builds it: the assertion
+    # verified through get_headers with the real principal stack
+    from unittest.mock import MagicMock as _MM
+
+    import letta.server.rest_api.dependencies as deps
+
+    now = int(_time.time())
+    assertion = pyjwt.encode(
+        {"iss": app_id, "sub": "sandbox-user-3", "aud": deployment_id, "exp": now + 120, "iat": now},
+        key,
+        algorithm="RS256",
+        headers={"kid": "k1", "typ": "JWT"},
+    )
+    request = _MM()
+    request.state.principal = _NS(kind="app", app_id=app_id, credential_id="cred-sandbox")
+    request.scope = {"route": _NS(path="/v1/agents/agent-sandbox-1/tools/run")}
+    request.headers = {"X-Letta-User-Assertion": assertion}
+    kwargs = dict(
+        actor_id=None,
+        user_agent=None,
+        project_id=None,
+        letta_source=None,
+        sdk_version=None,
+        message_async=None,
+        letta_v1_agent=None,
+        letta_v1_agent_message_async=None,
+        modal_sandbox=None,
+        openai_responses_websocket=None,
+        letta_organization=None,
+        billing_plan_type=None,
+        billing_cost_source=None,
+        billing_customer_id=None,
+    )
+    headers = asyncio.run(deps.get_headers(request=request, **kwargs))
+    attribution = headers.attribution
+    assert attribution is not None and attribution.principal_scope == "app", attribution
+
+    # the executor through the REAL manager + factory chain: the
+    # attribution must survive to the executor
+    from letta.security.policy import LoopDetectionConfig, ToolCallPolicy
+    import letta.services.tool_executor.builtin_tool_executor as _bte
+
+    async def _load_restrictive(agent_state, actor=None):
+        from letta.security.policy import PolicyChecker as _PC
+
+        return _PC(ToolCallPolicy(loop_detection=LoopDetectionConfig(enabled=True)))
+
+    monkeypatch.setattr(_bte, "_load_policy_for_state", _load_restrictive)
+
+    from letta.schemas.agent import AgentState as _AgentStateSchema
+    from letta.schemas.llm_config import LLMConfig as _LC
+
+    agent_state = _AgentStateSchema.model_construct(
+        id="agent-sandbox-1",
+        name="sandbox agent",
+        agent_type="letta_v1_agent",
+        llm_config=_LC(model="letta-auto", model_endpoint_type="openai", model_endpoint="", context_window=8000),
+        system="system",
+        tools=[],
+        tool_rules=[],
+        memory=None,
+        mcp_clients={},
+    )
+
+    from letta.schemas.enums import ToolType as _ToolType
+    from letta.services.tool_executor.tool_execution_manager import ToolExecutorFactory
+
+    executor = ToolExecutorFactory.get_executor(
+            _ToolType.LETTA_BUILTIN,
+            message_manager=MagicMock(),
+            agent_manager=MagicMock(),
+            block_manager=MagicMock(),
+            run_manager=MagicMock(),
+            passage_manager=MagicMock(),
+            actor=mapped_actor,
+            attribution=attribution,
+    )
+    assert getattr(executor, "attribution", None) is not None, "the factory must forward the attribution to the executor"
+
+    # no sandbox may be created under the restrictive policy
+    import types as _types
+
+    class _FakeSandbox:
+        @staticmethod
+        async def create(*args, **kwargs):
+            raise AssertionError("the sandbox must not be created under a restrictive policy")
+
+    fake_module = _types.ModuleType("e2b_code_interpreter")
+    fake_module.AsyncSandbox = _FakeSandbox
+    monkeypatch.setitem(__import__("sys").modules, "e2b_code_interpreter", fake_module)
+
+    result = asyncio.run(executor.run_code_with_tools(agent_state=agent_state, code="print('x')"))
+    assert result.status == "error", f"a restrictive policy must refuse run_code_with_tools: {result}"
+
+    async def _read():
+        from letta.orm.security_event import SecurityEvent
+        from letta.server.db import db_registry
+
+        async with db_registry.async_session() as session:
+            from sqlalchemy import select
+
+            result = await session.execute(select(SecurityEvent).where(SecurityEvent.event_type == "policy_audit_matched"))
+            return result.scalars().all()
+
+    events = asyncio.run(_read())
+    assert len(events) == 1, len(events)
+    event = events[0]
+    assert event.principal_id == app_id
+    assert event.idp_issuer == app_id
+    assert event.idp_subject == "sandbox-user-3"
+    assert event.principal_scope == "app"
+    assert event.agent_id == "agent-sandbox-1"
+    reset_deployment_id_cache()

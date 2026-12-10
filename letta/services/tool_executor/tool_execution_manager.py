@@ -54,8 +54,25 @@ class ToolExecutorFactory:
         actor: User,
         attribution=None,
     ) -> ToolExecutor:
-        """Get the appropriate executor for the given tool type."""
+        """Get the appropriate executor for the given tool type. The
+        attribution is REQUIRED and forwarded to the executor (the
+        sandbox audit events carry it)."""
+        if attribution is None:
+            raise ValueError("attribution is required: the executor's audit events carry it")
         executor_class = cls._executor_map.get(tool_type, SandboxToolExecutor)
+        import inspect
+
+        accepts = inspect.signature(executor_class.__init__).parameters
+        if "attribution" in accepts:
+            return executor_class(
+                message_manager=message_manager,
+                agent_manager=agent_manager,
+                block_manager=block_manager,
+                run_manager=run_manager,
+                passage_manager=passage_manager,
+                actor=actor,
+                attribution=attribution,
+            )
         return executor_class(
             message_manager=message_manager,
             agent_manager=agent_manager,
@@ -82,6 +99,10 @@ class ToolExecutionManager:
         sandbox_env_vars: Optional[Dict[str, Any]] = None,
         attribution=None,
     ):
+        # the request's audit attribution — REQUIRED: the executor's
+        # sandbox audit events carry it (a None would silently drop them)
+        if attribution is None:
+            raise ValueError("attribution is required: the executor's audit events carry it")
         self.message_manager = message_manager
         self.agent_manager = agent_manager
         self.block_manager = block_manager

@@ -139,6 +139,10 @@ class LettaBuiltinToolExecutor(ToolExecutor):
         actor: User,
         attribution=None,
     ):
+        # the request's audit attribution — REQUIRED: the sandbox policy
+        # audit events carry it
+        if attribution is None:
+            raise ValueError("attribution is required: the sandbox audit events carry it")
         super().__init__(message_manager, agent_manager, block_manager, run_manager, passage_manager, actor)
         self.attribution = attribution
 

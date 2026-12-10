@@ -123,6 +123,7 @@ async def execute_tool_wrapper(params: ToolExecutionParams) -> tuple[str, ToolEx
             actor=params.actor,
             sandbox_config=params.sbx_config,
             sandbox_env_vars=params.sbx_env_vars,
+            attribution=getattr(params, "attribution", None),
         )
         tool_execution_result = await mgr.execute_tool_async(
             function_name=params.tool_call_name,

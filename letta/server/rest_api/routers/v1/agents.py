@@ -907,6 +907,7 @@ async def run_tool_for_agent(
         passage_manager=server.passage_manager,
         actor=actor,
         sandbox_env_vars=sandbox_env_vars,
+        attribution=getattr(headers, "attribution", None),
     )
 
     tool_execution_result = await tool_execution_manager.execute_tool_async(

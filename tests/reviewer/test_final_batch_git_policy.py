@@ -596,6 +596,7 @@ def test_run_code_unloadable_policy_injects_nothing(monkeypatch):
     from letta.services.tool_executor.builtin_tool_executor import LettaBuiltinToolExecutor
 
     executor = LettaBuiltinToolExecutor(
+        attribution=Attribution.NO_API_PRINCIPAL,
         message_manager=MagicMock(),
         agent_manager=MagicMock(),
         block_manager=MagicMock(),
@@ -666,6 +667,7 @@ def test_run_code_loader_receives_executor_actor(monkeypatch):
     from letta.services.tool_executor.builtin_tool_executor import LettaBuiltinToolExecutor
 
     executor = LettaBuiltinToolExecutor(
+        attribution=Attribution.NO_API_PRINCIPAL,
         message_manager=MagicMock(),
         agent_manager=MagicMock(),
         block_manager=MagicMock(),
@@ -696,6 +698,7 @@ def _make_executor_with_audit_spy(state, monkeypatch, custom_tool):
     from letta.services.tool_executor.builtin_tool_executor import LettaBuiltinToolExecutor
 
     executor = LettaBuiltinToolExecutor(
+        attribution=Attribution.NO_API_PRINCIPAL,
         message_manager=MagicMock(),
         agent_manager=MagicMock(),
         block_manager=MagicMock(),
