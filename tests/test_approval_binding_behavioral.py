@@ -34,6 +34,7 @@ from letta.schemas.embedding_config import EmbeddingConfig
 from letta.schemas.letta_message import ApprovalReturn
 from letta.schemas.llm_config import LLMConfig
 from letta.schemas.memory import Memory
+from letta.security.audit import Attribution
 from letta.schemas.message import Message, MessageRole, ToolReturn
 from openai.types.chat.chat_completion_message_tool_call import (
     Function as OpenAIFunction,
@@ -86,7 +87,9 @@ def _make_agent(cls) -> LettaAgentV3 | LettaAgentV2:
         message_ids=[f"message-{uuid.uuid4()}"],  # production agents always carry message_ids
     )
     with patch(f"letta.agents.{cls.__module__.split('.')[-1]}.LLMClient.create", return_value=MagicMock()):
-        return cls(agent_state=agent_state, actor=actor)
+        # CI's tests job builds the agent outside a request — the
+        # attribution is the sanctioned no-principal fallback
+        return cls(agent_state=agent_state, actor=actor, attribution=Attribution.NO_API_PRINCIPAL)
 
 
 def _make_v3_agent() -> LettaAgentV3:
