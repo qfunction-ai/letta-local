@@ -1314,3 +1314,138 @@ def test_the_sandbox_refusal_event_carries_the_app_attribution(attribution_world
     assert event.principal_scope == "app"
     assert event.agent_id == "agent-sandbox-1"
     reset_deployment_id_cache()
+
+
+def test_a_resumed_batch_keeps_the_subject(attribution_world, monkeypatch):
+    """The batch resume derives its attribution from the ORM user row
+    (not the API schema): a batch resumed under an app with a mapped
+    subject writes events carrying the issuer AND the subject. At
+    d9032cbf the resume passed the pydantic actor, whose row has no
+    external columns, so the subject was lost — this test's event
+    assertion fails there."""
+    import uuid
+
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    import importlib
+    import pkgutil
+    import sys
+
+    import letta.server.db as dbmod
+    from letta.orm.base import Base
+
+    engine = create_async_engine("sqlite+aiosqlite://", connect_args={"check_same_thread": False})
+
+    async def _create():
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all, tables=Base.metadata.sorted_tables)
+
+    asyncio.run(_create())
+    _FakeRegistry._current = _FakeRegistry(engine)
+    monkeypatch.setattr(dbmod, "db_registry", _FakeRegistry._current)
+
+    import letta.services
+
+    for info in pkgutil.iter_modules(letta.services.__path__):
+        name = f"letta.services.{info.name}"
+        module = sys.modules.get(name) or importlib.import_module(name)
+        if hasattr(module, "db_registry"):
+            monkeypatch.setattr(module, "db_registry", _FakeRegistry._current)
+
+    from letta.orm.organization import Organization
+    from letta.orm.user import User as UserModel
+    from letta.orm.app_security_managers import AppCredentialManager, AppOrganizationManager, AppPrincipalManager
+    from letta.services.organization_manager import OrganizationManager
+    from letta.server.db import db_registry
+
+    async def _seed():
+        await OrganizationManager().create_default_organization_async()
+        async with db_registry.async_session() as session:
+            session.add(Organization(id="org-batch", name="batch org", privileged_tools=False))
+            await session.flush()
+            principals = AppPrincipalManager()
+            app = await principals.create("batch app", session=session)
+            await AppOrganizationManager().attach(app.id, "org-batch", acknowledged_shared_default=False, session=session)
+            token = "llapp_" + uuid.uuid4().hex[:8] + "_" + uuid.uuid4().hex
+            await AppCredentialManager().create(app.id, token, session=session)
+            # the mapped user row: the verified external mapping
+            user = UserModel(
+                id="user-batchmapped000000000000000000000",
+                name="batch mapped",
+                organization_id="org-batch",
+                is_deleted=False,
+                external_issuer=app.id,
+                external_subject="batch-subject-9",
+            )
+            session.add(user)
+            await session.commit()
+            return app.id
+
+    app_id = asyncio.run(_seed())
+
+    import letta.orm.deployment_state as _ds
+
+    stored = {}
+
+    class _FakeDeploymentManager:
+        async def set_if_absent(self, key, value):
+            if key not in stored:
+                stored[key] = value
+                return True
+            return False
+
+        async def get(self, key):
+            return stored.get(key)
+
+    monkeypatch.setattr(_ds, "DeploymentStateManager", _FakeDeploymentManager)
+    from letta.security.app_identity import reset_deployment_id_cache
+
+    reset_deployment_id_cache()
+
+    # the resume path, as production drives it: the pydantic actor from
+    # the manager plus the batch row's principal_id
+    from letta.schemas.user import User as PydanticUser
+    from letta.schemas.llm_batch_job import LLMBatchJob
+
+    actor = PydanticUser.model_construct(id="user-batchmapped000000000000000000000", organization_id="org-batch")
+    batch_row = LLMBatchJob.model_construct(principal_id=f"app:{app_id}")
+
+    import letta.jobs.llm_batch_job_polling as _polling
+
+    helper = getattr(_polling, "_resume_attribution", None)
+    if helper is not None:
+        attribution = asyncio.run(helper(batch_row, actor))
+    else:
+        # the staged sha's inline path: the pydantic actor straight to
+        # the resume helper — its row has no external columns
+        from letta.security.principal_resume import attribution_for_resume
+
+        attribution = asyncio.run(attribution_for_resume(batch_row.principal_id, actor))
+
+    # the resumed events are written with this attribution: write one
+    # through the real audit channel and assert the row
+    from letta.security.audit import AuditLogger, audit_log
+
+    async def _write_and_read():
+        await audit_log(
+            AuditLogger(),
+            event_type="deployment_event",
+            event_data={"kind": "batch_resume"},
+            scope="deployment",
+            attribution=attribution,
+        )
+        from letta.orm.security_event import SecurityEvent
+        from sqlalchemy import select
+
+        async with db_registry.async_session() as session:
+            result = await session.execute(select(SecurityEvent).where(SecurityEvent.event_type == "deployment_event"))
+            return result.scalars().all()
+
+    events = asyncio.run(_write_and_read())
+    assert len(events) == 1, len(events)
+    event = events[0]
+    assert event.principal_id == app_id
+    assert event.idp_issuer == app_id
+    assert event.idp_subject == "batch-subject-9"
+    assert event.principal_scope == "app"
+    reset_deployment_id_cache()

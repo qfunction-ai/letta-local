@@ -118,6 +118,25 @@ async def poll_batch_updates(server: SyncServer, batch_jobs: List[LLMBatchJob], 
 
 
 @trace_method
+async def _resume_attribution(batch_row, actor):
+    """The attribution for a resumed batch: the external mapping (issuer
+    + subject) lives on the ORM user row, not the API schema — read it
+    like the background message task does, so resumed events keep the
+    subject."""
+    from letta.orm.user import User as UserModel
+    from letta.security.principal_resume import attribution_for_resume
+    from letta.server.db import db_registry
+
+    _user_row = None
+    if actor is not None:
+        try:
+            async with db_registry.async_session() as session:
+                _user_row = await session.get(UserModel, actor.id)
+        except Exception:
+            _user_row = None
+    return await attribution_for_resume(batch_row.principal_id, _user_row)
+
+
 async def process_completed_batches(
     server: SyncServer, batch_results: List[BatchPollingResult], metrics: BatchPollingMetrics
 ) -> List[ItemUpdateInfo]:
@@ -256,7 +275,6 @@ async def poll_running_llm_batches(server: "SyncServer") -> List[LettaBatchRespo
 
             async def _resume(batch_row: LLMBatchJob) -> LettaBatchResponse:
                 actor: User = await server.user_manager.get_actor_by_id_async(batch_row.created_by_id)
-                from letta.security.principal_resume import attribution_for_resume
 
                 runner = LettaAgentBatch(
                     message_manager=server.message_manager,
@@ -267,7 +285,7 @@ async def poll_running_llm_batches(server: "SyncServer") -> List[LettaBatchRespo
                     sandbox_config_manager=server.sandbox_config_manager,
                     job_manager=server.job_manager,
                     actor=actor,
-                    attribution=await attribution_for_resume(batch_row.principal_id, actor),
+                    attribution=await _resume_attribution(batch_row, actor),
                 )
                 return await runner.resume_step_after_request(
                     letta_batch_id=batch_row.letta_batch_job_id,
