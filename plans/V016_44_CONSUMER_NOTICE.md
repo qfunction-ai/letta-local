@@ -373,3 +373,30 @@ credential); tools marked `requires_network` whose grants are absent
 **The opt-out.** None for the admin-only rule. The operator port list
 is the deployment's network policy; stored configs narrow it, never
 widen it.
+
+
+## Health narrows to the coarse set; the detail moves to the admin posture
+
+`/v1/health` now returns only: `status`, `version`, `secure_mode`,
+`encryption`, `sandbox_enforced`. The sandbox detail fields consumers
+may have read there — `sandbox_executor`, `allow_unsandboxed`,
+`landlock_abi`, `landlock_net_rules_enforced`,
+`audit_write_failures`, `sandbox_reduced_isolation` — moved to
+`GET /v1/admin/posture` (admin credential). If you parsed health for
+those, re-point to posture; `sandbox_enforced` is the derived public
+signal that tools run isolated (an isolating executor with neither the
+unsandboxed nor the reduced-isolation opt-in active — the kernel's
+network-rules support does not factor in, because network tools already
+fail closed without it and filesystem isolation still holds).
+`/v1/ready/` is unchanged.
+
+Compose deployments now require `LETTA_PG_PASSWORD` and
+`LETTA_ENCRYPTION_KEY` in `.env` (compose refuses to start without
+them; the README generates both, and the composed database URI no longer
+falls back to the old default password). Existing volumes: if your
+database still uses the old default password, follow the README's
+rotation sequence (the password enters via stdin, never a command line);
+while the server connects with the known default it logs a warning — the
+value is never logged. The new `GET /v1/admin/posture` reports the
+database-password state only as a boolean, never the value or its
+length.

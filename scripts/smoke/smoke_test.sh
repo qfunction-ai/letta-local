@@ -1697,10 +1697,11 @@ else
 fi
 
 # ---------------------------------------------------------------- check 18
-# check 18: health endpoint exposes sandbox/audit honesty fields
-# (v0.16.37 A5/A6, P-8). LLM-free.
-echo "== check 18: health sandbox fields =="
-R18="$(curl -s -f "${BASE}/v1/health/" -H "User-Agent: letta-client/1.0" || true)"
+# check 18 (v0.16.44 re-point): the detail fields moved from
+# /v1/health to GET /v1/admin/posture (admin credential) — read posture.
+# LLM-free.
+echo "== check 18: posture sandbox fields =="
+R18="$(curl -s -f "${BASE}/v1/admin/posture" -H "User-Agent: letta-client/1.0" || true)"
 R18_FIELDS="$(echo "${R18}" | python3 -c '
 import sys, json
 try:
@@ -1710,9 +1711,9 @@ try:
 except Exception:
     print("PARSE_ERROR")' 2>/dev/null || echo PARSE_ERROR)"
 if [ "${R18_FIELDS}" = "OK" ]; then
-  ok "18. health sandbox fields present"
+  ok "18. posture sandbox fields present"
 else
-  bad "18. health sandbox fields (${R18_FIELDS})"
+  bad "18. posture sandbox fields (${R18_FIELDS})"
 fi
 
 # ---------------------------------------------------------------- check 19

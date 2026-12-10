@@ -436,6 +436,18 @@ async def link_user(app_id: str, user_id: str, body: AppUserLink):
     return _user_view(user_id, organization_id)
 
 
+@router.get("/posture")
+async def get_posture():
+    """The deployment's detailed security posture: the sandbox/audit
+    detail that moved off the public health schema plus the enforcement
+    facts. No secret or key material — the response is scanned against
+    every configured secret class in the tests."""
+    from letta.schemas.admin_posture import AdminPosture
+    from letta.security.posture import build_posture
+
+    return AdminPosture(**(await build_posture()))
+
+
 async def _tool_any_org(tool_id: str):
     """The tool row by id ACROSS the deployment — the admin is
     deployment-wide, so an org-filtered read would 404 every tool

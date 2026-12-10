@@ -210,6 +210,45 @@ Ambiguous rows block `--apply` unless you re-enter those secrets through the API
   python -c "import secrets;print(secrets.token_urlsafe(48))"
   ```
 - **The plaintext opt-out**: `LETTA_ALLOW_PLAINTEXT_SECRETS=true` restores the old plaintext behaviour for deployments that cannot set a key. It is **refused on a database that is already encrypted** — once the key check row exists, the server and the preflight stop with "this database is encrypted; the plaintext opt-out cannot be used on it".
+
+#### Keys and passwords (docker compose)
+
+Compose requires both a database password and an encryption key — the
+stack refuses to start without them.
+
+Generate both into `.env` (never commit that file). The encryption key
+is generated **once** and kept — a key regenerated on every boot cannot
+read the secrets stored before it:
+
+```bash
+echo "LETTA_PG_PASSWORD=$(openssl rand -base64 24 | tr '+/' '-_')" >> .env
+KEY="$(openssl rand -hex 32)"
+echo "LETTA_ENCRYPTION_KEY=$KEY" >> .env
+unset KEY
+```
+
+The password uses base64url, so it holds no quote characters — safe to
+embed in the `ALTER USER` statement below.
+
+**Existing volume?** If your database was created with the old default
+password, rotate it without losing data:
+
+1. Put the old default into `.env` as the database password (the value `letta`) and start the stack.
+2. Generate the new password into a shell variable, then pipe the `ALTER USER` statement into psql — the password never appears on a command line. Update `.env` to the new value before dropping the variable:
+   ```bash
+   NEWPW="$(openssl rand -base64 24 | tr '+/' '-_')"
+   printf "ALTER USER letta PASSWORD '%s';\n" "$NEWPW" | docker compose exec -T letta-db psql -U letta -d letta
+   grep -v '^LETTA_PG_PASSWORD=' .env > .env.new
+   printf 'LETTA_PG_PASSWORD=%s\n' "$NEWPW" >> .env.new
+   mv .env.new .env && chmod 600 .env
+   unset NEWPW
+   ```
+3. If you set `LETTA_PG_URI`, update its password part too, then restart the stack.
+
+While the server connects with the known default it logs a warning at
+startup (the value itself is never logged). `GET /v1/admin/posture`
+(admin credential) carries the sandbox/audit detail that used to be on
+`/v1/health`.
 - **There is no key rotation in this release**: changing the key on a database that holds encrypted rows trips the mismatch check (maintenance mode, `key_mismatch`). Losing the key costs only the stored secrets: agents, memory and messages are unaffected, and the recovery is `docker exec <container> letta deployment key-reset --discard-secrets --yes` followed by re-entering the secrets — see [docs/backup-restore.md](docs/backup-restore.md).
 
 ## Configuration
@@ -449,7 +488,7 @@ pytest tests/integration_test_local_model_agent.py -v
 ### Open holes
 
 - **L-7 — encryption key handling.**
-- **L-8 — Landlock network rules depend on the kernel.** Where the kernel accepts them (Docker Desktop with kernel 7.0.14 / ABI 8 in our tests; Linux 6.7+), sandboxed tools can connect only to the allowed ports (default 53, 80, 443); the database, Redis and server ports are always refused, and the release rig checks this on every run. Where the kernel rejects them (seen on older Docker Desktop kernels; the health endpoint reports `landlock_net_rules_enforced: false`), network-enabled tools are refused, and other tools' connections are not port-restricted by Landlock, so authentication is what protects the local API.
+- **L-8 — Landlock network rules depend on the kernel.** Where the kernel accepts them (Docker Desktop with kernel 7.0.14 / ABI 8 in our tests; Linux 6.7+), sandboxed tools can connect only to the allowed ports (default 53, 80, 443); the database, Redis and server ports are always refused, and the release rig checks this on every run. Where the kernel rejects them (seen on older Docker Desktop kernels; `GET /v1/admin/posture` reports `landlock_net_rules_enforced: false`), network-enabled tools are refused, and other tools' connections are not port-restricted by Landlock, so authentication is what protects the local API.
 - **L-9 — seccomp filter coverage.**
 - **Approval run-scoping (RC-7).** Approval binding matches `tool_call_id` only, with no run_id check; the last-two-messages gate is the only temporal scope.
 - **numpy/OpenBLAS sandbox hang (RC-8) — mitigated in v0.16.39.** Sandboxed tools now run with single-threaded BLAS; confirmed live (numpy 2.3.2 import + compute under Landlock). See [Known issues](#known-issues).

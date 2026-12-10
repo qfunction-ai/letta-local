@@ -55,6 +55,31 @@ def resolve_server_password() -> str:
     return _server_password
 
 
+def db_password_is_legacy_default() -> bool:
+    """v0.16.44: whether the database password the server resolves
+    is the known compose default ('letta'). Used only for the startup
+    warning and the posture boolean — the value and its length are never
+    logged or reported. A constant-time compare, like every password
+    comparison here."""
+    import hmac as _hmac
+
+    from letta.settings import settings
+
+    resolved = getattr(settings, 'pg_password', None)
+    if not resolved:
+        try:
+            from urllib.parse import urlparse, uses_netloc
+
+            uri = settings.letta_pg_uri
+            parsed = urlparse(str(uri))
+            resolved = parsed.password or ''
+        except Exception:
+            resolved = ''
+    if not resolved:
+        return False
+    return _hmac.compare_digest(resolved.encode('utf-8'), b'letta') and resolved == 'letta'
+
+
 def _password_file_path() -> Path | None:
     try:
         from letta.settings import settings

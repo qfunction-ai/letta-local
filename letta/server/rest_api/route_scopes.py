@@ -46,6 +46,7 @@ ROUTE_SCOPES: Dict[str, str] = {
     "/v1/_internal_templates/deployment/{deployment_id}": "admin",
     "/v1/_internal_templates/groups": "admin",
     "/v1/admin/apps": "admin",
+    "/v1/admin/posture": "admin",
     "/v1/admin/apps/{app_id}": "admin",
     "/v1/admin/apps/{app_id}/credentials": "admin",
     "/v1/admin/apps/{app_id}/credentials/{credential_id}/revoke": "admin",

@@ -196,6 +196,15 @@ async def lifespan(app_: FastAPI):
     if _settings.arg_validation_mode != "audit":
         logging.getLogger(__name__).warning(f"arg_validation_mode={_settings.arg_validation_mode}: flagged tool calls are REFUSED, not just recorded")
 
+    # v0.16.44: connecting with the known compose default DB
+    # password is a visible warning — the value is never logged
+    from letta.security.server_credentials import db_password_is_legacy_default
+
+    if db_password_is_legacy_default():
+        logging.getLogger(__name__).warning(
+            "database password is the known compose default; rotate it (README: Keys and passwords) — the value is never logged"
+        )
+
     # v0.16.44: the number of network grants on the books at startup —
     # counts only, never tool ids
     try:

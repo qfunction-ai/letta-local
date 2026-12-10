@@ -15,9 +15,15 @@ def _health():
     return health_schema
 
 
-def test_health_schema_has_the_field():
+def test_health_schema_hands_the_field_to_posture():
+    """: the field moved from the public health schema to the admin
+    posture — health no longer carries it, posture must."""
     schema = _health()
-    assert "sandbox_reduced_isolation" in schema.Health.model_fields
+    assert "sandbox_reduced_isolation" not in schema.Health.model_fields
+
+    from letta.schemas.admin_posture import AdminPosture
+
+    assert "sandbox_reduced_isolation" in AdminPosture.model_fields
 
 
 def test_reduced_isolation_opt_in_active_reflects_env_and_uid(monkeypatch):
