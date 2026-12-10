@@ -275,6 +275,7 @@ async def _send_agent_direct_message(
     actor,
     billing_context: "BillingContext | None" = None,
     openai_responses_websocket: bool = False,
+    attribution=None,
 ) -> StreamingResponse | LettaResponse:
     """
     Handle agent-direct messaging with locking but without conversation features.
@@ -312,6 +313,7 @@ async def _send_agent_direct_message(
             should_lock=True,
             billing_context=billing_context,
             openai_responses_websocket=openai_responses_websocket,
+            attribution=attribution,
         )
         return result
 
@@ -378,7 +380,7 @@ async def _send_agent_direct_message(
             for otid in message_otids:
                 await redis_client.set_otid_run_mapping(otid, run.id)
 
-        agent_loop = AgentLoop.load(agent_state=agent, actor=actor)
+        agent_loop = AgentLoop.load(agent_state=agent, actor=actor, attribution=attribution)
         return await agent_loop.step(
             request.messages,
             max_steps=request.max_steps,
@@ -451,6 +453,7 @@ async def send_conversation_message(
             actor=actor,
             billing_context=headers.billing_context,
             openai_responses_websocket=bool(headers.experimental_params and headers.experimental_params.openai_responses_websocket),
+            attribution=getattr(headers, "attribution", None),
         )
 
     # Normal conversation mode
@@ -494,6 +497,7 @@ async def send_conversation_message(
             conversation_id=conversation_id,
             billing_context=headers.billing_context,
             openai_responses_websocket=bool(headers.experimental_params and headers.experimental_params.openai_responses_websocket),
+            attribution=getattr(headers, "attribution", None),
         )
         return result
 
@@ -549,7 +553,7 @@ async def send_conversation_message(
     redis_client = await get_redis_client()
     await redis_client.set(f"{REDIS_RUN_ID_PREFIX}:{conversation.agent_id}", run.id if run else None)
 
-    agent_loop = AgentLoop.load(agent_state=agent, actor=actor)
+    agent_loop = AgentLoop.load(agent_state=agent, actor=actor, attribution=getattr(headers, "attribution", None))
     return await agent_loop.step(
         request.messages,
         max_steps=request.max_steps,
@@ -608,7 +612,7 @@ async def preview_conversation_model_request(
             override_llm_config = await server.get_llm_config_from_handle_async(actor=actor, handle=request.override_model)
             agent = agent.model_copy(update={"llm_config": override_llm_config})
 
-        agent_loop = AgentLoop.load(agent_state=agent, actor=actor)
+        agent_loop = AgentLoop.load(agent_state=agent, actor=actor, attribution=getattr(headers, "attribution", None))
         return await agent_loop.build_request(
             input_messages=request.messages,
             client_skills=request.client_skills,
@@ -651,7 +655,7 @@ async def preview_conversation_model_request(
         )
         agent = agent.model_copy(update={"llm_config": override_llm_config})
 
-    agent_loop = AgentLoop.load(agent_state=agent, actor=actor)
+    agent_loop = AgentLoop.load(agent_state=agent, actor=actor, attribution=getattr(headers, "attribution", None))
     return await agent_loop.build_request(
         input_messages=request.messages,
         client_skills=request.client_skills,
@@ -1078,7 +1082,7 @@ async def compact_conversation(
         # Agent-direct mode: compact agent's default conversation
         agent = await server.agent_manager.get_agent_by_id_async(resolved_agent_id, actor, include_relationships=["multi_agent_group"])
         in_context_messages = await server.message_manager.get_messages_by_ids_async(message_ids=agent.message_ids, actor=actor)
-        agent_loop = LettaAgentV3(agent_state=agent, actor=actor)
+        agent_loop = LettaAgentV3(agent_state=agent, actor=actor, attribution=getattr(headers, "attribution", None))
     else:
         # Get the conversation to find the agent_id
         conversation = await conversation_manager.get_conversation_by_id(
@@ -1096,7 +1100,7 @@ async def compact_conversation(
         )
 
         # Create agent loop with conversation context
-        agent_loop = LettaAgentV3(agent_state=agent, actor=actor, conversation_id=conversation_id)
+        agent_loop = LettaAgentV3(agent_state=agent, actor=actor, conversation_id=conversation_id, attribution=getattr(headers, "attribution", None))
 
     if not in_context_messages:
         raise HTTPException(

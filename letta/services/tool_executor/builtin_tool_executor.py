@@ -28,15 +28,18 @@ async def _load_policy_for_state(agent_state: "AgentState", actor=None):
     return await load_policy_for_state(agent_state, actor)
 
 
-async def _audit_sandbox_policy_event(agent_state, actor, tool_name: str, detail: str) -> None:
+async def _audit_sandbox_policy_event(agent_state, actor, tool_name: str, detail: str, attribution=None) -> None:
     """Record a policy audit event for a sandbox-path refusal or
     downgrade (the loop's policy audit channel, applied to the sandbox
     tools)."""
     try:
-        from letta.security.audit import AuditLogger
+        from letta.security.audit import Attribution, AuditLogger
         from letta.security.audit_helpers import log_policy_audit_matched
 
-        await log_policy_audit_matched(AuditLogger(), agent_state.id, actor, tool_name, detail, None, None)
+        await log_policy_audit_matched(
+            AuditLogger(), agent_state.id, actor, tool_name, detail, None, None,
+            attribution=attribution or Attribution.NO_API_PRINCIPAL,
+        )
     except Exception:
         logger.warning("Failed to record the sandbox policy audit event", exc_info=True)
 
@@ -178,7 +181,7 @@ class LettaBuiltinToolExecutor(ToolExecutor):
             checker.deny_all = True
 
         if policy_is_restrictive(checker, getattr(agent_state, "tool_rules", None)):
-            await _audit_sandbox_policy_event(agent_state, getattr(self, "actor", None), "run_code_with_tools", RESTRICTIVE_MESSAGE)
+            await _audit_sandbox_policy_event(agent_state, getattr(self, "actor", None), "run_code_with_tools", RESTRICTIVE_MESSAGE, attribution=getattr(self, "attribution", None))
             return ToolExecutionResult(
                 status="error",
                 func_return=RESTRICTIVE_MESSAGE,
@@ -296,7 +299,7 @@ class LettaBuiltinToolExecutor(ToolExecutor):
             checker.deny_all = True
         if policy_is_restrictive(checker, getattr(agent_state, "tool_rules", None)):
             inject_tools = False
-            await _audit_sandbox_policy_event(agent_state, getattr(self, "actor", None), "run_code", SANDBOX_NO_INJECTION_MESSAGE)
+            await _audit_sandbox_policy_event(agent_state, getattr(self, "actor", None), "run_code", SANDBOX_NO_INJECTION_MESSAGE, attribution=getattr(self, "attribution", None))
 
         if tool_settings.e2b_api_key is None:
             raise ValueError("E2B_API_KEY is not set")

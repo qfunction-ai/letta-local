@@ -14,6 +14,7 @@ from letta.schemas.user import User
 if TYPE_CHECKING:
     from letta.schemas.letta_request import ClientSkillSchema, ClientToolSchema
     from letta.schemas.provider_trace import BillingContext
+    from letta.security.audit import Attribution
 
 
 class BaseAgentV2(ABC):
@@ -22,13 +23,21 @@ class BaseAgentV2(ABC):
     message management, llm api request, tool execution, and context tracking.
     """
 
-    def __init__(self, agent_state: AgentState, actor: User, principal_id: str | None = None):
+    def __init__(self, agent_state: AgentState, actor: User, principal_id: str | None = None, attribution: "Attribution" = None):
         self.agent_state = agent_state
         self.actor = actor
         # the principal that started the work this agent continues; the
         # sleeptime runs it issues carry it so a revoked or detached app
         # stops the work at resume time
         self.principal_id = principal_id
+        # the request's explicit audit attribution — REQUIRED: built by
+        # the loader from the request principal, or derived from the
+        # run's user row on resume; there is no silent no-principal
+        # default (the AST gate forbids NO_API_PRINCIPAL outside the
+        # approved files)
+        if attribution is None:
+            raise ValueError("attribution is required: build it from the request principal, or derive it from the run's user row on resume")
+        self.attribution = attribution
         self.logger = get_logger(agent_state.id)
         self.conversation_id: str | None = None
 

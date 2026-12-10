@@ -63,6 +63,11 @@ class SecurityEvent(SqlalchemyBase):
     principal_id: Mapped[Optional[str]] = mapped_column(
         String, nullable=True, doc="The API principal that made the request ('admin' or the application id) for events caused by an API call."
     )
+    principal_scope: Mapped[Optional[str]] = mapped_column(
+        String,
+        nullable=True,
+        doc="The scope of the principal that caused this event: 'deployment' (admin), 'app', or NULL when the event was not caused by an API call.",
+    )
     idp_issuer: Mapped[Optional[str]] = mapped_column(
         String, nullable=True, doc="The identity provider's issuer URL for identity-caused events."
     )

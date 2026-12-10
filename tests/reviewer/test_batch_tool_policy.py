@@ -16,7 +16,7 @@ from unittest.mock import MagicMock
 import letta.security.agent_security as _sec_module
 from letta.agents.letta_agent_batch import ToolExecutionParams, execute_tool_wrapper
 from letta.schemas.user import User
-from letta.security.audit import SecurityEventType
+from letta.security.audit import Attribution, SecurityEventType
 from letta.security.policy import (
     PolicyAction,
     PolicyChecker,
@@ -87,6 +87,7 @@ def _params(state):
         actor=User(id="user-00000000-0000-0000-0000-000000000001", name="batch-actor"),
         sbx_config=MagicMock(),
         sbx_env_vars={},
+        attribution=Attribution.NO_API_PRINCIPAL,
     )
 
 

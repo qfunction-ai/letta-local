@@ -884,7 +884,7 @@ async def run_tool_for_agent(
     # validation. One shared implementation with the batch path.
     from letta.security.direct_tool_policy import evaluate_direct_tool_call
 
-    _outcome, _reason, _canonical_args = await evaluate_direct_tool_call(agent, actor, tool, tool_name, request.args)
+    _outcome, _reason, _canonical_args = await evaluate_direct_tool_call(agent, actor, tool, tool_name, request.args, direct_attribution=getattr(headers, "attribution", None))
     if _outcome != "allow":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_reason)
 
@@ -1853,6 +1853,7 @@ async def send_message(
             run_type="send_message",
             billing_context=headers.billing_context,
             openai_responses_websocket=bool(headers.experimental_params and headers.experimental_params.openai_responses_websocket),
+            attribution=getattr(headers, "attribution", None),
         )
         return result
 
@@ -1901,6 +1902,7 @@ async def send_message(
 
     run_update_metadata = None
     result = None
+    agent_loop = None
     run_status = RunStatus.failed  # Default to failed, updated on success
     try:
         # Handle request-level logprobs override
@@ -1918,8 +1920,14 @@ async def send_message(
             )
 
         # the sleeptime runs issue from this loop; they carry the parent
-        # request's principal explicitly
-        agent_loop = AgentLoop.load(agent_state=agent, actor=actor, principal_id=principal_storage_id(request_obj))
+        # request's principal explicitly — and the request's audit
+        # attribution rides along
+        agent_loop = AgentLoop.load(
+            agent_state=agent,
+            actor=actor,
+            principal_id=principal_storage_id(request_obj),
+            attribution=getattr(headers, "attribution", None),
+        )
         result = await agent_loop.step(
             request.messages,
             max_steps=request.max_steps,
@@ -2018,6 +2026,7 @@ async def send_message_streaming(
         run_type="send_message_streaming",
         billing_context=headers.billing_context,
         openai_responses_websocket=bool(headers.experimental_params and headers.experimental_params.openai_responses_websocket),
+        attribution=getattr(headers, "attribution", None),
     )
 
     return result
@@ -2224,9 +2233,34 @@ async def _process_message_background(
     include_compaction_messages: bool = False,
     billing_context: "BillingContext | None" = None,
     principal_id: str | None = None,
+    attribution=None,
 ) -> None:
     """Background task to process the message and update run status."""
     request_start_timestamp_ns = get_utc_timestamp_ns()
+    # the merge helper is imported at the TOP (not inside the try): the
+    # failure handlers below reference it, and an exception raised
+    # before a try-local import would break the handler itself
+    from letta.services.streaming_service import _merge_security_flags
+
+    # resumed work derives its attribution when the enqueue-time value
+    # isn't in memory (a restart): runs carry principal_id only — admin
+    # resumes as the deployment principal; an app principal's issuer and
+    # subject come from the actor's verified external mapping
+    # (users.external_issuer/external_subject), read from the ORM row
+    # (not the API schema)
+    if attribution is None and principal_id:
+        from letta.orm.user import User as UserModel
+        from letta.security.principal_resume import attribution_for_resume
+        from letta.server.db import db_registry
+
+        try:
+            _user_row = None
+            if actor is not None and principal_id.startswith("app:"):
+                async with db_registry.async_session() as session:
+                    _user_row = await session.get(UserModel, actor.id)
+            attribution = await attribution_for_resume(principal_id, _user_row)
+        except Exception:
+            attribution = None
 
     # the resume check: a revoked or detached app stops the work here,
     # before any step runs; the run is failed with a neutral stop reason
@@ -2258,8 +2292,14 @@ async def _process_message_background(
             agent = agent.model_copy(update={"llm_config": override_llm_config})
 
         # the sleeptime runs issue from this loop; they carry the parent
-        # request's principal explicitly
-        agent_loop = AgentLoop.load(agent_state=agent, actor=actor, principal_id=principal_id)
+        # request's principal explicitly — and the attribution (built at
+        # enqueue, passed through the task arguments) rides along
+        agent_loop = AgentLoop.load(
+            agent_state=agent,
+            actor=actor,
+            principal_id=principal_id,
+            attribution=attribution,
+        )
         result = await agent_loop.step(
             messages,
             max_steps=max_steps,
@@ -2275,10 +2315,6 @@ async def _process_message_background(
         runs_manager = RunManager()
         from letta.schemas.enums import RunStatus
         from letta.schemas.letta_stop_reason import StopReasonType
-
-        # v0.16.33: the ONE module-level definition (streaming_service);
-        # the v0.16.32 local closure is replaced by the import.
-        from letta.services.streaming_service import _merge_security_flags
 
         # Handle cases where stop_reason might be None (defensive)
         if result.stop_reason and result.stop_reason.stop_reason == "cancelled":
@@ -2446,8 +2482,9 @@ async def send_message_async(
             server=server,
             actor=actor,
             # the background task carries the principal explicitly, never
-            # through a contextvar
+            # through a contextvar — and the attribution rides along
             principal_id=principal_storage_id(request_obj),
+            attribution=getattr(headers, "attribution", None),
             agent_id=agent_id,
             messages=request.messages,
             use_assistant_message=request.use_assistant_message,
@@ -2597,7 +2634,7 @@ async def preview_model_request(
         override_llm_config = await server.get_llm_config_from_handle_async(actor=actor, handle=request.override_model)
         agent = agent.model_copy(update={"llm_config": override_llm_config})
 
-    agent_loop = AgentLoop.load(agent_state=agent, actor=actor)
+    agent_loop = AgentLoop.load(agent_state=agent, actor=actor, attribution=getattr(headers, "attribution", None))
     return await agent_loop.build_request(
         input_messages=request.messages,
         client_skills=request.client_skills,
@@ -2635,7 +2672,7 @@ async def summarize_messages(
     await server.agent_manager.validate_agent_exists_async(agent_id, actor)
     agent = await server.agent_manager.get_agent_by_id_async(agent_id, actor, include_relationships=["multi_agent_group", "tools"])
 
-    agent_loop = LettaAgentV3(agent_state=agent, actor=actor)
+    agent_loop = LettaAgentV3(agent_state=agent, actor=actor, attribution=getattr(headers, "attribution", None))
     in_context_messages = await server.message_manager.get_messages_by_ids_async(message_ids=agent.message_ids, actor=actor)
 
     # Early return if there's nothing to compact (only system message, or system + summary)

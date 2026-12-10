@@ -23,6 +23,8 @@ import uuid
 from urllib.parse import urlparse
 
 import pytest
+
+from letta.security.audit import Attribution
 from sqlalchemy import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -519,7 +521,7 @@ def test_a_failed_deployment_scope_write_logs_at_error(caplog):
         with caplog.at_level("ERROR"):
 
             async def body():
-                await audit_log(AuditLogger(), event_type="deployment_event", event_data={"x": 1}, scope="deployment")
+                await audit_log(AuditLogger(), event_type="deployment_event", event_data={"x": 1}, scope="deployment", attribution=Attribution.NO_API_PRINCIPAL)
 
             asyncio.run(body())
     errors = [r for r in caplog.records if r.levelno == 40]
@@ -537,7 +539,7 @@ def test_an_agent_scope_failure_keeps_the_warning(caplog):
         with caplog.at_level("WARNING"):
 
             async def body():
-                await audit_log(AuditLogger(), agent_id="agent-1", actor=None, event_type="tool_executed", event_data={}, scope="agent")
+                await audit_log(AuditLogger(), agent_id="agent-1", actor=None, event_type="tool_executed", event_data={}, scope="agent", attribution=Attribution.NO_API_PRINCIPAL)
 
             asyncio.run(body())
     warnings = [r for r in caplog.records if r.levelno == 30]
@@ -557,7 +559,7 @@ def test_an_empty_event_type_writes_nothing_and_counts_as_a_failure(registry, ca
             asyncio.run(AuditLogger().log(agent_id="agent-1", organization_id="org-1", event_type="", event_data={}))
 
         with caplog.at_level("WARNING"):
-            asyncio.run(audit_log(AuditLogger(), agent_id="agent-1", event_type="", event_data={}))
+            asyncio.run(audit_log(AuditLogger(), agent_id="agent-1", event_type="", event_data={}, attribution=Attribution.NO_API_PRINCIPAL))
 
     async def count_rows():
         async with db_registry.async_session() as session:

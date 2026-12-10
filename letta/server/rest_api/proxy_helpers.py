@@ -327,6 +327,7 @@ async def persist_messages_background(
     proxy_name: str,
     billing_context=None,
     principal_id: str | None = None,
+    attribution=None,
 ):
     """
     Background task to persist messages without blocking the response.
@@ -360,6 +361,7 @@ async def persist_messages_background(
             assistant_message=assistant_message,
             model=model_name,
             billing_context=billing_context,
+            attribution=attribution,
         )
         if result.get("success"):
             logger.info(f"[{proxy_name}] Persisted messages: {result['messages_created']} messages saved")

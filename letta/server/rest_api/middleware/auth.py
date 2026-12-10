@@ -22,12 +22,16 @@ A-9 bytes behaviour). request.state.principal is exactly one of:
   token exists or was revoked.
 """
 
+import asyncio
 import hmac
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
+from letta.log import get_logger
 from letta.server.rest_api.principal import Principal
+
+logger = get_logger(__name__)
 
 APP_TOKEN_PREFIX = "llapp_"
 
@@ -58,6 +62,94 @@ def _header_bytes(value):
         return value.encode("latin-1")
     except UnicodeEncodeError:
         return value.encode("utf-8")
+
+
+# the credential-refusal event rate limit: the first N refusals of a
+# flood are written individually; everything after is counted, and the
+# count flushes as ONE summary event when a window closes without any
+# refusal (the flood ended). No token material is ever recorded — the
+# refusal reason and the route only. `clock` is injectable (monotonic
+# seconds) so the windows are testable.
+_CREDENTIAL_REFUSAL_WINDOW_SECONDS = 60.0
+_CREDENTIAL_REFUSAL_MAX_PER_WINDOW = 10
+_credential_refusal_window_start = 0.0
+_credential_refusal_in_window = 0
+_credential_refusal_overflow = 0
+_credential_refusal_individuals_used = 0
+_credential_refusal_flush_tasks: list = []
+
+
+def _credential_refusal_clock() -> float:
+    import time
+
+    return time.monotonic()
+
+
+async def _record_credential_refusal(request, reason: str, app_id: str = None) -> None:
+    """Write the deployment-scope auth_credential_refused event,
+    rate-limited: the first N of a flood individually, then a count;
+    the count flushes as one ERROR-class summary event when a window
+    closes without any refusal."""
+    global _credential_refusal_window_start, _credential_refusal_in_window, _credential_refusal_overflow
+    global _credential_refusal_individuals_used
+
+    now = _credential_refusal_clock()
+    if now - _credential_refusal_window_start >= _CREDENTIAL_REFUSAL_WINDOW_SECONDS:
+        if _credential_refusal_overflow:
+            # the window closed with counted refusals: flush the count
+            # as one summary event and reopen the individual allowance
+            await _flush_credential_refusal_overflow()
+            _credential_refusal_overflow = 0
+            _credential_refusal_individuals_used = 0
+        _credential_refusal_window_start = now
+        _credential_refusal_in_window = 0
+    _credential_refusal_in_window += 1
+    if _credential_refusal_individuals_used < _CREDENTIAL_REFUSAL_MAX_PER_WINDOW:
+        _credential_refusal_individuals_used += 1
+    else:
+        _credential_refusal_overflow += 1
+        return
+
+    from letta.security.audit import AuditLogger
+
+    try:
+        await AuditLogger().log(
+            event_type="auth_credential_refused",
+            event_data={"reason": reason, "route": request.url.path, **({"app_id": app_id} if app_id else {})},
+            scope="deployment",
+            principal_id=app_id,
+            principal_scope="app" if app_id else None,
+        )
+    except Exception:
+        logger.warning("credential-refusal audit write failed", exc_info=True)
+
+
+async def _flush_credential_refusal_overflow() -> None:
+    """Write the per-window overflow count as one summary event — an
+    ERROR-class type, awaited by the caller."""
+    global _credential_refusal_overflow
+
+    from letta.security.audit import AuditLogger
+
+    overflow = _credential_refusal_overflow
+    _credential_refusal_overflow = 0
+    if overflow <= 0:
+        return
+    task = asyncio.create_task(
+        AuditLogger().log(
+            event_type="auth_credential_refused_overflow",
+            event_data={"count": overflow, "window_seconds": _CREDENTIAL_REFUSAL_WINDOW_SECONDS},
+            scope="deployment",
+            principal_scope="deployment",
+        )
+    )
+    # keep a reference so the task cannot be garbage-collected mid-run,
+    # and await it: the caller (the refusal path) holds the request
+    _credential_refusal_flush_tasks.append(task)
+    try:
+        await task
+    finally:
+        _credential_refusal_flush_tasks.remove(task)
 
 
 class AuthMiddleware(BaseHTTPMiddleware):
@@ -104,6 +196,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 # like a revoked one
                 attachments = await AppOrganizationManager().list_for_app(row.app_id)
                 if not attachments:
+                    await _record_credential_refusal(request, "app_detached", app_id=row.app_id)
                     return JSONResponse(content={"detail": "Unauthorized"}, status_code=401)
                 request.state.principal = Principal(kind="app", app_id=row.app_id, credential_id=row.id)
                 # mounts (static files) never run route dependencies, so the
@@ -113,6 +206,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                     return JSONResponse(content={"detail": "app credential is not accepted outside the API"}, status_code=403)
                 return await call_next(request)
 
+        await _record_credential_refusal(request, "unknown_or_bad_credential")
         return JSONResponse(
             content={"detail": "Unauthorized"},
             status_code=401,

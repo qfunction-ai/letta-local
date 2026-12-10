@@ -27,8 +27,6 @@ from sqlalchemy import select
 
 from letta.security.audit import AuditLogger
 from letta.security.server_credentials import get_registered_server_password
-from letta.server.rest_api.dependencies import get_letta_server
-from letta.server.server import SyncServer
 
 _APP_TOKEN_ALPHABET = string.ascii_letters + string.digits + "-_"
 APP_TOKEN_PREFIX = "llapp_"
@@ -143,7 +141,7 @@ async def _write_audit(event_type: str, event_data: dict, session=None) -> None:
     one, the write opens its own session. These events are not fail-open:
     a failed write raises, so a route that cannot audit does not report
     success."""
-    await AuditLogger().log(event_type=event_type, event_data=event_data, scope="deployment", principal_id="admin", session=session)
+    await AuditLogger().log(event_type=event_type, event_data=event_data, scope="deployment", principal_id="admin", principal_scope="deployment", session=session)
 
 
 async def _active_credential_count(session, app_id: str) -> int:
@@ -524,6 +522,7 @@ async def grant_tool_network(tool_id: str):
         event_data={"tool_id": row.id, "organization_id": organization_id},
         scope="deployment",
         principal_id="admin",
+        principal_scope="deployment",
         organization_id=organization_id,
     )
 
@@ -546,5 +545,6 @@ async def revoke_tool_network(tool_id: str):
         event_data={"tool_id": row.id, "organization_id": organization_id},
         scope="deployment",
         principal_id="admin",
+        principal_scope="deployment",
         organization_id=organization_id,
     )

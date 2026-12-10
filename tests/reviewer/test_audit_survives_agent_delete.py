@@ -68,5 +68,7 @@ def test_it_is_the_only_head():
 def test_the_list_endpoint_needs_no_agent_row():
     src = (ROOT / "letta/server/rest_api/routers/v1/security.py").read_text()
     body = src.split("async def list_security_events(", 1)[1].split("\n@router", 1)[0]
-    assert "SecurityEvent.organization_id == actor.organization_id" in body
+    # the visibility is set-based: an actor's organization (or, for an
+    # app, its attached organizations) — never an agent join
+    assert "organization_id.in_(org_scope)" in body
     assert "join(" not in body and "get_agent" not in body  # events of a deleted agent stay listable

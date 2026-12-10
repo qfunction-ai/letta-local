@@ -77,6 +77,7 @@ async def apply_output_filters(agent, response: "LettaResponse") -> "LettaRespon
                     agent.actor,
                     None,  # step_id not available at this point
                     None,  # run_id not available at this point
+                    attribution=agent.attribution,
                 )
             else:
                 # v0.16.37 Part B: skeleton-tier audit-only scan. Strict was
@@ -96,6 +97,7 @@ async def apply_output_filters(agent, response: "LettaResponse") -> "LettaRespon
                         _skel,
                         None,  # step_id not available at this point
                         None,  # run_id not available at this point
+                        attribution=agent.attribution,
                     )
             filtered_messages.append(filtered)
 

@@ -12,10 +12,9 @@ event_data carries the policy being deleted).
 
 from unittest.mock import AsyncMock, patch
 
-import pytest
 
 from letta.schemas.user import User
-from letta.security.audit import SecurityEventType
+from letta.security.audit import Attribution, SecurityEventType
 from letta.security.audit_helpers import log_policy_updated
 from letta.server.rest_api.routers.v1.agent_policies import _save_policy
 from letta.security.policy import ToolCallPolicy
@@ -31,7 +30,7 @@ class TestLogPolicyUpdatedHelper:
         policy = ToolCallPolicy(denied_tools=["web_search"]).model_dump()
 
         with patch("letta.security.audit_helpers.audit_log", new=AsyncMock()) as mock_log:
-            await log_policy_updated(audit_logger, "agent-1", _actor(), policy, method="put")
+            await log_policy_updated(audit_logger, "agent-1", _actor(), policy, method="put", attribution=Attribution.NO_API_PRINCIPAL)
 
         mock_log.assert_awaited_once()
         args = mock_log.await_args.args
@@ -41,7 +40,7 @@ class TestLogPolicyUpdatedHelper:
     async def test_actor_id_derived_from_actor(self):
         audit_logger = AsyncMock()
         with patch("letta.security.audit_helpers.audit_log", new=AsyncMock()) as mock_log:
-            await log_policy_updated(audit_logger, "agent-1", _actor(), {}, method="patch")
+            await log_policy_updated(audit_logger, "agent-1", _actor(), {}, method="patch", attribution=Attribution.NO_API_PRINCIPAL)
         # audit_log derives actor_id/organization_id from the actor internally;
         # the actor must be passed through, not dropped
         assert mock_log.await_args.args[2] is not None  # actor passed through

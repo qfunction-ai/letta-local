@@ -32,6 +32,7 @@ from letta.log import get_logger
 from letta.agents import agent_hardening as _hard
 from letta.agents.token_budget import enforce_budget_override
 from letta.security import agent_security as _sec
+from letta.security.audit import Attribution
 from letta.security import audit_helpers as _ah
 from letta.security import output_filter as _outf
 from letta.observability import step_recorder_integration as _sri
@@ -112,8 +113,9 @@ class LettaAgentV2(BaseAgentV2):
         self,
         agent_state: AgentState,
         actor: User,
+        attribution: Attribution = None,
     ):
-        super().__init__(agent_state, actor)
+        super().__init__(agent_state, actor, attribution=attribution)
         self.logger = get_logger(agent_state.id)
         self.tool_rules_solver = ToolRulesSolver(tool_rules=agent_state.tool_rules)
         self.llm_client = LLMClient.create(
@@ -329,7 +331,7 @@ class LettaAgentV2(BaseAgentV2):
 
         # Security: log message_sent when the agent responds to the user
         if self.stop_reason.stop_reason == StopReasonType.end_turn.value:
-            await _ah.log_message_sent(self.audit_logger, self.agent_id, self.actor, None, run_id)
+            await _ah.log_message_sent(self.audit_logger, self.agent_id, self.actor, None, run_id, attribution=self.attribution)
 
         result = LettaResponse(messages=response_letta_messages, stop_reason=self.stop_reason, usage=self.usage)
         # Security: output filter runs before return (before audit log reflects redacted content)
@@ -503,7 +505,7 @@ class LettaAgentV2(BaseAgentV2):
         # Security: log message_sent when the agent responds to the user
         # Fire unconditionally — not gated on run_id (audit_logger handles run_id=None)
         if self.stop_reason and self.stop_reason.stop_reason == StopReasonType.end_turn.value:
-            await _ah.log_message_sent(self.audit_logger, self.agent_id, self.actor, None, run_id)
+            await _ah.log_message_sent(self.audit_logger, self.agent_id, self.actor, None, run_id, attribution=self.attribution)
 
         await self._request_checkpoint_finish(
             request_span=request_span, request_start_timestamp_ns=request_start_timestamp_ns, run_id=run_id
@@ -1350,7 +1352,7 @@ class LettaAgentV2(BaseAgentV2):
                 func_return="Tool call blocked: potential prompt exfiltration detected.",
             )
             # Audit log: canary detected
-            await _ah.log_canary_detected(self.audit_logger, self.agent_id, self.actor, tool_call_name, step_id, run_id)
+            await _ah.log_canary_detected(self.audit_logger, self.agent_id, self.actor, tool_call_name, step_id, run_id, attribution=self.attribution)
         elif policy_decision.action == "require_approval" and not is_approval:
             # Policy requires approval — same code path as RequiresApprovalToolRule
             # SKIP the ToolRulesSolver approval check to prevent double approval
@@ -1374,6 +1376,7 @@ class LettaAgentV2(BaseAgentV2):
                 self.audit_logger, self.agent_id, self.actor,
                 tool_call_name, "policy: approval_required_tools",
                 step_id, run_id,
+                attribution=self.attribution,
             )
         elif not policy_decision.allowed:
             tool_execution_result = ToolExecutionResult(
@@ -1386,6 +1389,7 @@ class LettaAgentV2(BaseAgentV2):
                 tool_call_name, policy_decision.reason,
                 step_id, run_id,
                 matched_rule=policy_decision.matched_rule,
+                attribution=self.attribution,
             )
         elif not is_approval and tool_rules_solver.is_requires_approval_tool(tool_call_name):
             tool_args[REQUEST_HEARTBEAT_PARAM] = request_heartbeat
@@ -1413,6 +1417,7 @@ class LettaAgentV2(BaseAgentV2):
                     self.audit_logger, self.agent_id, self.actor,
                     tool_call_name, "tool_rule_violation",
                     step_id, run_id,
+                    attribution=self.attribution,
                 )
             else:
                 # Track tool execution time
@@ -1442,6 +1447,7 @@ class LettaAgentV2(BaseAgentV2):
                     self.audit_logger, self.agent_id, self.actor,
                     tool_call_id, tool_call_name,
                     step_id, run_id,
+                    attribution=self.attribution,
                 )
 
                 # Record tool call for observability

@@ -311,6 +311,7 @@ async def _write_key_reset_event(session, mode: str, nulled: dict, legacy_left: 
         event_data={"mode": mode, "nulled": nulled, "legacy_rows_left": legacy_left, "via": "cli"},
         scope="deployment",
         principal_id="admin",
+        principal_scope="deployment",
         session=session,
     )
 

@@ -27,6 +27,9 @@ def _make_agent(rules=None):
     agent.actor = None
     agent.agent_id = "test-agent"
     agent.tool_arg_validation_enabled = False
+    from letta.security.audit import Attribution
+
+    agent.attribution = Attribution.NO_API_PRINCIPAL
     return agent
 
 
@@ -60,7 +63,7 @@ class TestAuditEntryLogging:
         from letta.security import audit_helpers
         logged = []
 
-        async def fake_log(logger, agent_id, actor, tool_name, label, step_id, run_id, matched_rule=None):
+        async def fake_log(logger, agent_id, actor, tool_name, label, step_id, run_id, matched_rule=None, *, attribution=None):
             logged.append(("secret", tool_name, label, matched_rule))
 
         monkeypatch.setattr(audit_helpers, "log_secret_detected", fake_log)
@@ -76,7 +79,7 @@ class TestAuditEntryLogging:
         from letta.security import audit_helpers
         logged = []
 
-        async def fake_log(logger, agent_id, actor, tool_name, matched_rule, step_id, run_id):
+        async def fake_log(logger, agent_id, actor, tool_name, matched_rule, step_id, run_id, *, attribution=None):
             logged.append(("audit", tool_name, matched_rule))
 
         monkeypatch.setattr(audit_helpers, "log_policy_audit_matched", fake_log)
@@ -114,7 +117,7 @@ class TestAuditWarningGate:
         from letta.security import audit_helpers
         logged = []
 
-        async def fake_log(logger, agent_id, actor, tool_name, label, step_id, run_id, matched_rule=None):
+        async def fake_log(logger, agent_id, actor, tool_name, label, step_id, run_id, matched_rule=None, *, attribution=None):
             logged.append(tool_name)
 
         monkeypatch.setattr(audit_helpers, "log_secret_detected", fake_log)

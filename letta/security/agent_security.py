@@ -62,7 +62,6 @@ def init_agent_attributes(agent: "BaseAgent") -> None:
     agent.audit_logger = AuditLogger()
     agent.policy_checker = PolicyChecker()
     agent.canary_checker = CanaryChecker()
-
     # Hardening
     agent.token_budget = TokenBudget()
     agent.circuit_breaker = AgentCircuitBreaker()
@@ -514,12 +513,14 @@ async def check_policy(
                 agent.audit_logger, agent.agent_id, agent.actor,
                 tool_name, f"validator crashed: {crash}", step_id, run_id,
                 validator_crashed=True,
+                attribution=agent.attribution,
             )
             if arg_mode == "deny":
                 await _ah.log_tool_denied(
                     agent.audit_logger, agent.agent_id, agent.actor,
                     tool_name, f"validator crashed: {crash}", step_id, run_id,
                     matched_rule="argument_validation_failed",
+                    attribution=agent.attribution,
                 )
                 return PolicyDecision(
                     allowed=False,
@@ -541,6 +542,7 @@ async def check_policy(
                     agent.audit_logger, agent.agent_id, agent.actor,
                     tool_name, validation_error, step_id, run_id,
                     matched_rule="argument_validation_failed",
+                    attribution=agent.attribution,
                 )
                 return PolicyDecision(
                     allowed=False,
@@ -558,6 +560,7 @@ async def check_policy(
             await _ah.log_arg_validation_flagged(
                 agent.audit_logger, agent.agent_id, agent.actor,
                 tool_name, validation_error, step_id, run_id,
+                attribution=agent.attribution,
             )
 
     eval_context = {
@@ -609,18 +612,21 @@ async def check_policy(
                     agent.audit_logger, agent.agent_id, agent.actor,
                     tool_name, label, step_id, run_id,
                     matched_rule=matched_rule,
+                    attribution=agent.attribution,
                 )
             elif operator == "contains_injection":
                 await _ah.log_injection_detected(
                     agent.audit_logger, agent.agent_id, agent.actor,
                     tool_name, injection_label, step_id, run_id,
                     matched_rule=matched_rule,
+                    attribution=agent.attribution,
                 )
             else:
                 # Custom AUDIT rule — log the match itself
                 await _ah.log_policy_audit_matched(
                     agent.audit_logger, agent.agent_id, agent.actor,
                     tool_name, matched_rule, step_id, run_id,
+                    attribution=agent.attribution,
                 )
 
         # P-7 (review): the model-facing warning text is appended ONLY for
@@ -815,6 +821,10 @@ async def load_run_limits(agent) -> "RunLimits":
                         event_type="budget_increase_admin_override_used",
                         event_data={"token_budget_run": typed, "set_by": row.set_by},
                         actor_id=getattr(getattr(agent, "actor", None), "id", None),
+                        principal_scope=getattr(getattr(agent, "attribution", None), "principal_scope", None),
+                        principal_id=getattr(getattr(agent, "attribution", None), "principal_id", None),
+                        idp_issuer=getattr(getattr(agent, "attribution", None), "idp_issuer", None),
+                        idp_subject=getattr(getattr(agent, "attribution", None), "idp_subject", None),
                     )
         except Exception as e:
             if hasattr(agent, "logger"):
@@ -876,6 +886,10 @@ async def audit_run_limit_trip(agent, detail: str) -> None:
             event_type="run_limit_tripped",
             event_data={"detail": detail},
             actor_id=getattr(getattr(agent, "actor", None), "id", None),
+            principal_scope=getattr(getattr(agent, "attribution", None), "principal_scope", None),
+            principal_id=getattr(getattr(agent, "attribution", None), "principal_id", None),
+            idp_issuer=getattr(getattr(agent, "attribution", None), "idp_issuer", None),
+            idp_subject=getattr(getattr(agent, "attribution", None), "idp_subject", None),
         )
     except Exception:
         if hasattr(agent, "logger"):

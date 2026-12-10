@@ -67,4 +67,26 @@ async def record_refused_principal(principal_id: str, organization_id: Optional[
         run_id=run_id,
         scope="organization",
         principal_id=principal_id,
+        principal_scope="app" if principal_id and principal_id.startswith(APP_PREFIX) else ("deployment" if principal_id == "admin" else None),
     )
+
+
+async def attribution_for_resume(principal_id: Optional[str], run_user):
+    """Build the explicit Attribution for resumed work: runs and jobs
+    carry `principal_id` ONLY ('admin' or 'app:<id>') — the issuer and
+    subject are derived from the run's user row (the verified external
+    mapping), never stored on the run. `run_user` is the run's linked
+    user (or None)."""
+    from letta.security.audit import Attribution
+
+    if not principal_id:
+        return Attribution.NO_API_PRINCIPAL
+    if principal_id == "admin":
+        return Attribution(principal_id="admin", idp_issuer=None, idp_subject=None, principal_scope="deployment")
+    if not principal_id.startswith(APP_PREFIX):
+        return Attribution.NO_API_PRINCIPAL
+    issuer = getattr(run_user, "external_issuer", None) if run_user is not None else None
+    subject = getattr(run_user, "external_subject", None) if run_user is not None else None
+    if issuer and subject:
+        return Attribution(principal_id=principal_id[len(APP_PREFIX):], idp_issuer=issuer, idp_subject=subject, principal_scope="app")
+    return Attribution(principal_id=principal_id[len(APP_PREFIX):], idp_issuer=None, idp_subject=None, principal_scope="app")

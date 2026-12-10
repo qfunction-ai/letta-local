@@ -26,6 +26,7 @@ from fastapi import HTTPException
 
 import letta.security.agent_security as _sec_module
 from letta.schemas.llm_config import LLMConfig
+from letta.security.audit import Attribution
 from letta.security.policy import LoopDetectionConfig, PolicyChecker, ToolCallPolicy
 from letta.security.policy_gate import policy_is_restrictive
 from letta.settings import tool_settings
@@ -112,6 +113,7 @@ def _make_batch_agent(block_manager):
 
     agent = LettaAgentBatch.__new__(LettaAgentBatch)
     agent.actor = MagicMock()
+    agent.attribution = Attribution.NO_API_PRINCIPAL
     agent.sandbox_config_manager = MagicMock()
 
     async def _fake_build():
@@ -532,7 +534,7 @@ def test_canary_match_records_audit_event(monkeypatch):
     monkeypatch.setattr(_sec_module, "load_canary", _fake_canary)
 
     outcome, _, _ = asyncio.run(
-        evaluate_direct_tool_call(state, MagicMock(), state.tools[0], "web_search", {"query": "CANARY-audit-value-9999"})
+        evaluate_direct_tool_call(state, MagicMock(), state.tools[0], "web_search", {"query": "CANARY-audit-value-9999"}, direct_attribution=Attribution.NO_API_PRINCIPAL)
     )
     assert outcome == "deny", f"a canary-bearing call must be denied: {outcome}"
     canary_events = [e for e in audit_spy.events if e.get("event_type") == SecurityEventType.CANARY_DETECTED]
@@ -686,7 +688,7 @@ def _make_executor_with_audit_spy(state, monkeypatch, custom_tool):
 
     import letta.services.tool_executor.builtin_tool_executor as _bte
 
-    async def _spy_audit(agent_state, actor, tool_name, detail):
+    async def _spy_audit(agent_state, actor, tool_name, detail, attribution=None):
         audit_calls.append({"tool_name": tool_name, "detail": detail})
 
     monkeypatch.setattr(_bte, "_audit_sandbox_policy_event", _spy_audit)
@@ -844,7 +846,7 @@ def test_canary_load_failure_still_refuses_fresh_value(monkeypatch):
     monkeypatch.setattr(CanaryChecker, "__init__", _recording_init)
 
     outcome, _, _ = asyncio.run(
-        evaluate_direct_tool_call(state, MagicMock(), state.tools[0], "web_search", {"query": f"leak {fallback_value}"})
+        evaluate_direct_tool_call(state, MagicMock(), state.tools[0], "web_search", {"query": f"leak {fallback_value}"}, direct_attribution=Attribution.NO_API_PRINCIPAL)
     )
     assert armed["value"] == fallback_value, f"the fallback must have armed the fresh value: {armed}"
     assert outcome == "deny", f"a call bearing the freshly armed value must be denied: {outcome}"
@@ -881,7 +883,7 @@ def test_direct_path_require_approval_records_denial(monkeypatch):
     monkeypatch.setattr(_sec_module, "load_canary", _fake_canary)
 
     outcome, _, _ = asyncio.run(
-        evaluate_direct_tool_call(state, MagicMock(), state.tools[0], "web_search", {"query": "hello"})
+        evaluate_direct_tool_call(state, MagicMock(), state.tools[0], "web_search", {"query": "hello"}, direct_attribution=Attribution.NO_API_PRINCIPAL)
     )
     assert outcome == "approval", f"a require_approval rule must give outcome approval, got {outcome}"
     denied = [e for e in audit_spy.events if e.get("event_type") == SecurityEventType.TOOL_DENIED]

@@ -23,6 +23,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from letta.security.audit import Attribution
+
 from letta.helpers.step_ceiling import clamp_max_steps
 from letta.settings import Settings
 
@@ -414,7 +416,7 @@ async def test_v3_loop_clamps_a_500_step_request_with_a_low_ceiling():
 
     s = Settings(max_steps_ceiling=3)
     with patch("letta.settings.settings", s):
-        agent = LettaAgentV3(agent_state=_make_agent_state(AgentType.letta_v1_agent), actor=_make_actor())
+        agent = LettaAgentV3(agent_state=_make_agent_state(AgentType.letta_v1_agent), actor=_make_actor(), attribution=Attribution.NO_API_PRINCIPAL)
         _stub_step_infra(agent, "letta.agents.letta_agent_v3")
         counter = {"calls": 0}
         response = await _run_v3(agent, counter, 500)
@@ -429,7 +431,7 @@ async def test_v3_loop_clamps_a_500_step_request_at_the_default_ceiling():
     from letta.agents.letta_agent_v3 import LettaAgentV3
     from letta.schemas.agent import AgentType
 
-    agent = LettaAgentV3(agent_state=_make_agent_state(AgentType.letta_v1_agent), actor=_make_actor())
+    agent = LettaAgentV3(agent_state=_make_agent_state(AgentType.letta_v1_agent), actor=_make_actor(), attribution=Attribution.NO_API_PRINCIPAL)
     _stub_step_infra(agent, "letta.agents.letta_agent_v3")
     counter = {"calls": 0}
     response = await _run_v3(agent, counter, 500)
@@ -443,7 +445,7 @@ async def test_v3_stream_clamps_a_500_step_request_with_a_low_ceiling():
 
     s = Settings(max_steps_ceiling=3)
     with patch("letta.settings.settings", s):
-        agent = LettaAgentV3(agent_state=_make_agent_state(AgentType.letta_v1_agent), actor=_make_actor())
+        agent = LettaAgentV3(agent_state=_make_agent_state(AgentType.letta_v1_agent), actor=_make_actor(), attribution=Attribution.NO_API_PRINCIPAL)
         _stub_step_infra(agent, "letta.agents.letta_agent_v3")
         counter = {"calls": 0}
         msgs = _messages(agent.agent_state.id)
@@ -466,7 +468,7 @@ async def test_v2_loop_clamps_a_500_step_request_with_a_low_ceiling():
 
     s = Settings(max_steps_ceiling=3)
     with patch("letta.settings.settings", s):
-        agent = LettaAgentV2(agent_state=_make_agent_state(AgentType.letta_v1_agent), actor=_make_actor())
+        agent = LettaAgentV2(agent_state=_make_agent_state(AgentType.letta_v1_agent), actor=_make_actor(), attribution=Attribution.NO_API_PRINCIPAL)
         _stub_step_infra(agent, "letta.agents.letta_agent_v2")
         counter = {"calls": 0}
         msgs = _messages(agent.agent_state.id)
@@ -496,6 +498,7 @@ async def test_v1_loop_clamps_a_500_step_request_with_a_low_ceiling():
             job_manager=MagicMock(),
             passage_manager=MagicMock(),
             actor=_make_actor(),
+            attribution=Attribution.NO_API_PRINCIPAL,
         )
         _stub_step_infra(agent, "letta.agents.letta_agent")
         agent.recorder = MagicMock()

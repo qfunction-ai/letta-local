@@ -15,6 +15,8 @@ from unittest.mock import MagicMock
 
 import httpx
 import pytest
+
+from letta.security.audit import Attribution
 from fastapi import Depends, FastAPI
 
 from letta.server.rest_api.middleware.auth import AuthMiddleware
@@ -1735,6 +1737,7 @@ def test_the_sleeptime_run_records_the_parent_principal(registry):
         actor=PydanticUser.model_construct(id=registry["user_b"], organization_id="org-b"),
         group=PydanticGroup.model_construct(manager_type=ManagerType.sleeptime),
         principal_id="app:probe-app",
+        attribution=Attribution.NO_API_PRINCIPAL,
     )
     group.run_manager = _CapturingRunManager()
 
@@ -1943,7 +1946,9 @@ def test_an_admin_principal_background_run_passes_the_resume_gate(registry, monk
     # the admin principal passed the gate: the step entry was reached
     assert spy.entered is True
     assert _refusal_event_count("admin") == 0
-    assert stored.status == RunStatus.created, stored
+    # the spy's error is a real step failure and the (now fixed) failure
+    # handler records it on the run — the refusal gate itself stayed silent
+    assert stored.status == RunStatus.failed, stored
 
 
 def _revoked_batch_response():
@@ -2167,6 +2172,7 @@ def test_the_sleeptime_task_refuses_a_revoked_principal(registry, monkeypatch):
         actor=actor,
         group=_sleeptime_group_with_body_fields(),
         principal_id=f"app:{app_id}",
+        attribution=Attribution.NO_API_PRINCIPAL,
     )
     group.run_manager = _CapturingRunManager()
     from unittest.mock import AsyncMock
@@ -2217,6 +2223,7 @@ def test_the_sleeptime_task_v4_refuses_a_revoked_principal(registry, monkeypatch
         actor=actor,
         group=_sleeptime_group_with_body_fields(),
         principal_id=f"app:{app_id}",
+        attribution=Attribution.NO_API_PRINCIPAL,
     )
     group.run_manager = _CapturingRunManager()
     from unittest.mock import AsyncMock

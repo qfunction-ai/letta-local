@@ -256,6 +256,8 @@ async def poll_running_llm_batches(server: "SyncServer") -> List[LettaBatchRespo
 
             async def _resume(batch_row: LLMBatchJob) -> LettaBatchResponse:
                 actor: User = await server.user_manager.get_actor_by_id_async(batch_row.created_by_id)
+                from letta.security.principal_resume import attribution_for_resume
+
                 runner = LettaAgentBatch(
                     message_manager=server.message_manager,
                     agent_manager=server.agent_manager,
@@ -265,6 +267,7 @@ async def poll_running_llm_batches(server: "SyncServer") -> List[LettaBatchRespo
                     sandbox_config_manager=server.sandbox_config_manager,
                     job_manager=server.job_manager,
                     actor=actor,
+                    attribution=await attribution_for_resume(batch_row.principal_id, actor),
                 )
                 return await runner.resume_step_after_request(
                     letta_batch_id=batch_row.letta_batch_job_id,

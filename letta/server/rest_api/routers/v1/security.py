@@ -8,7 +8,7 @@ append-only.
 from datetime import datetime
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
@@ -46,25 +46,47 @@ class SecurityEventListResponse(BaseModel):
 async def list_security_events(
     agent_id: Optional[str] = Query(None, description="Filter by agent ID"),
     event_type: Optional[str] = Query(None, description="Filter by event type"),
+    principal_id: Optional[str] = Query(None, description="Filter by the causing principal ('admin' or the application id); the admin credential only"),
     since: Optional[datetime] = Query(None, description="Only return events after this timestamp"),
     until: Optional[datetime] = Query(None, description="Only return events before this timestamp"),
     limit: int = Query(100, description="Maximum number of events to return", ge=1, le=1000),
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
+    request: Request = None,
 ):
     """List security events from the audit log.
 
     Append-only, no write endpoints. Filter by agent_id, event_type,
-    since (timestamp), and until (timestamp). Results are ordered by
-    created_at descending. Deployment-scope events are never returned
-    through an organization listing — they are deployment-wide, not
-    the organization's.
+    principal_id, since (timestamp), and until (timestamp). Results are
+    ordered by created_at descending. An app sees only events in its
+    own attached organizations; deployment-scope rows are
+    deployment-wide and never appear in an organization listing. The
+    admin credential sees everything (the organization filter lifts)
+    and may filter by principal.
     """
     from letta.orm.security_event import SecurityEvent
     from letta.server.db import db_registry
     from sqlalchemy import select, desc
 
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+
+    # the caller's principal decides the visibility: admin sees
+    # everything (and may filter by principal); an app sees its own
+    # organizations' events
+    from letta.orm.app_security_managers import AppOrganizationManager
+
+    principal = getattr(request.state, "principal", None) if request is not None else None
+
+    org_scope = None
+    if principal is not None and principal.kind == "admin":
+        org_scope = None  # the admin sees everything
+    elif principal is not None and principal.kind == "app":
+        org_scope = [a.organization_id for a in await AppOrganizationManager().list_for_app(principal.app_id)]
+        if principal_id is not None and principal_id != principal.app_id:
+            # an app cannot filter for someone else's events
+            raise HTTPException(status_code=403, detail="principal filtering is admin-only")
+    else:
+        org_scope = [actor.organization_id]
 
     async with db_registry.async_session() as session:
         stmt = select(SecurityEvent).order_by(desc(SecurityEvent.created_at)).limit(limit)
@@ -73,15 +95,20 @@ async def list_security_events(
             stmt = stmt.where(SecurityEvent.agent_id == agent_id)
         if event_type:
             stmt = stmt.where(SecurityEvent.event_type == event_type)
+        if principal_id is not None and org_scope is None:
+            stmt = stmt.where(SecurityEvent.principal_id == principal_id)
         if since:
             stmt = stmt.where(SecurityEvent.created_at >= since)
         if until:
             stmt = stmt.where(SecurityEvent.created_at <= until)
 
-        # Scope to the actor's organization; deployment-scope rows are
-        # deployment-wide and never appear in an organization listing.
-        stmt = stmt.where(SecurityEvent.organization_id == actor.organization_id)
-        stmt = stmt.where(SecurityEvent.scope != "deployment")
+        # the visibility scope; deployment-scope rows are
+        # deployment-wide and never appear in an organization listing
+        if org_scope is None:
+            pass  # the admin credential: no organization restriction
+        else:
+            stmt = stmt.where(SecurityEvent.organization_id.in_(org_scope))
+            stmt = stmt.where(SecurityEvent.scope != "deployment")
 
         result = await session.execute(stmt)
         events = result.scalars().all()

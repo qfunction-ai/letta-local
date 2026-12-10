@@ -190,8 +190,9 @@ class LettaAgentV3(LettaAgentV2):
         agent_state: AgentState,
         actor: User,
         conversation_id: str | None = None,
+        attribution=None,
     ):
-        super().__init__(agent_state, actor)
+        super().__init__(agent_state, actor, attribution=attribution)
         # Set conversation_id after parent init (which calls _initialize_state)
         self.conversation_id = conversation_id
 
@@ -553,7 +554,7 @@ class LettaAgentV3(LettaAgentV2):
         # Security: log message_sent when the agent responds to the user
         # (end_turn means the agent produced text output instead of a tool call)
         if self.stop_reason.stop_reason == StopReasonType.end_turn.value:
-            await _ah_audit.log_message_sent(self.audit_logger, self.agent_id, self.actor, None, run_id)
+            await _ah_audit.log_message_sent(self.audit_logger, self.agent_id, self.actor, None, run_id, attribution=self.attribution)
 
         # construct the response
         response_letta_messages = Message.to_letta_messages_from_list(
@@ -817,6 +818,7 @@ class LettaAgentV3(LettaAgentV2):
                             if detected:
                                 await _ah_audit.log_canary_output_detected(
                                     self.audit_logger, self.agent_id, self.actor, None, run_id,
+                                    attribution=self.attribution,
                                 )
                                 _canary_filter.mark_warning()
                             if safe_text or detected:
@@ -866,6 +868,7 @@ class LettaAgentV3(LettaAgentV2):
                         _canary_filter.skeleton_match,
                         None,
                         run_id,
+                        attribution=self.attribution,
                     )
                 if flush_tail:
                     from letta.helpers.datetime_helpers import get_utc_time as _now
@@ -922,7 +925,7 @@ class LettaAgentV3(LettaAgentV2):
             # Security: log message_sent when the agent responds to the user
             # (end_turn means the agent produced text output instead of a tool call)
             if self.stop_reason.stop_reason == StopReasonType.end_turn.value:
-                await _ah_audit.log_message_sent(self.audit_logger, self.agent_id, self.actor, None, run_id)
+                await _ah_audit.log_message_sent(self.audit_logger, self.agent_id, self.actor, None, run_id, attribution=self.attribution)
 
         except Exception as e:
             # Use repr() if str() is empty (happens with Exception() with no args)
@@ -2326,7 +2329,8 @@ class LettaAgentV3(LettaAgentV2):
             for _cb in _canary_blocked_approval_candidates:
                 self._security_blocked_tool_call_ids.add(_cb.id)
                 await _ah_audit.log_canary_detected(
-                    self.audit_logger, self.agent_id, self.actor, _cb.function.name, step_id, run_id
+                    self.audit_logger, self.agent_id, self.actor, _cb.function.name, step_id, run_id,
+                    attribution=self.attribution
                 )
 
             if requested_tool_calls:
@@ -2536,12 +2540,12 @@ class LettaAgentV3(LettaAgentV2):
         async def _run_one(spec: Dict[str, Any]):
             if spec.get("error"):
                 # Audit log: malformed tool call
-                await _ah_audit.log_tool_denied(self.audit_logger, self.agent_id, self.actor, spec["name"], "malformed_arguments", step_id, run_id)
+                await _ah_audit.log_tool_denied(self.audit_logger, self.agent_id, self.actor, spec["name"], "malformed_arguments", step_id, run_id, attribution=self.attribution)
                 return ToolExecutionResult(status="error", func_return=spec["error"]), 0
             if spec["violated"]:
                 result = _build_rule_violation_result(spec["name"], valid_tool_names, tool_rules_solver)
                 # Audit log: tool rule violation
-                await _ah_audit.log_tool_denied(self.audit_logger, self.agent_id, self.actor, spec["name"], "tool_rule_violation", step_id, run_id)
+                await _ah_audit.log_tool_denied(self.audit_logger, self.agent_id, self.actor, spec["name"], "tool_rule_violation", step_id, run_id, attribution=self.attribution)
                 return result, 0
             # Security: policy decision comes stashed from the pre-approval gate
             # (v0.16.37 A3) — the check already ran once per call.
@@ -2564,7 +2568,7 @@ class LettaAgentV3(LettaAgentV2):
                 # v0.16.37 (A8): record the blocked id — the streaming holdback
                 # and storage redaction key off this set.
                 self._security_blocked_tool_call_ids.add(spec["id"])
-                await _ah_audit.log_canary_detected(self.audit_logger, self.agent_id, self.actor, spec["name"], step_id, run_id)
+                await _ah_audit.log_canary_detected(self.audit_logger, self.agent_id, self.actor, spec["name"], step_id, run_id, attribution=self.attribution)
                 return ToolExecutionResult(
                     status="error",
                     func_return="Tool call blocked: potential prompt exfiltration detected.",
@@ -2573,7 +2577,7 @@ class LettaAgentV3(LettaAgentV2):
                 # Deny (policy REQUIRE_APPROVAL that somehow bypassed the
                 # step-2 gate also lands here — fail-closed)
                 self._security_blocked_tool_call_ids.add(spec["id"])
-                await _ah_audit.log_tool_denied(self.audit_logger, self.agent_id, self.actor, spec["name"], policy_decision.reason, step_id, run_id, matched_rule=policy_decision.matched_rule)
+                await _ah_audit.log_tool_denied(self.audit_logger, self.agent_id, self.actor, spec["name"], policy_decision.reason, step_id, run_id, matched_rule=policy_decision.matched_rule, attribution=self.attribution)
                 return ToolExecutionResult(
                     status="error",
                     func_return=f"Tool '{spec['name']}' is denied by the security policy. {policy_decision.reason}",
@@ -2631,7 +2635,7 @@ class LettaAgentV3(LettaAgentV2):
                 )
             dt = get_utc_timestamp_ns() - t0
             # Audit log: tool executed (with category classification)
-            await _ah_audit.log_tool_executed(self.audit_logger, self.agent_id, self.actor, spec["id"], spec["name"], step_id, run_id)
+            await _ah_audit.log_tool_executed(self.audit_logger, self.agent_id, self.actor, spec["id"], spec["name"], step_id, run_id, attribution=self.attribution)
             # Record tool call for observability
             try:
                 # Parse retrieval results for archival_memory_search (audit logging)

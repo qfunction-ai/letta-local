@@ -16,6 +16,7 @@ this specific call do?" The audit log answers "what happened in
 chronological order?" One source of truth per fact.
 """
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 from typing import TYPE_CHECKING, Optional
@@ -130,6 +131,7 @@ class AuditLogger:
         principal_id: Optional[str] = None,
         idp_issuer: Optional[str] = None,
         idp_subject: Optional[str] = None,
+        principal_scope: Optional[str] = None,
         session: Optional["AsyncSession"] = None,
     ) -> None:
         """Persist a security event to the audit log.
@@ -141,6 +143,11 @@ class AuditLogger:
 
         event_type is required: a call that omits it raises ValueError
         rather than writing an untyped event.
+
+        principal_scope records what the CAUSING principal was
+        ('deployment' for admin, 'app' for an application principal,
+        NULL when the event was not caused by an API call) — separate
+        from `scope`, which records what the event is ABOUT.
 
         session: when given, the event is written into the caller's
         session and transaction (flushed, not committed) so the mutation
@@ -162,6 +169,7 @@ class AuditLogger:
             event_data=event_data or {},
             actor_id=actor_id,
             principal_id=principal_id,
+            principal_scope=principal_scope,
             idp_issuer=idp_issuer,
             idp_subject=idp_subject,
             scope=scope,
@@ -200,6 +208,45 @@ def get_audit_write_failures() -> int:
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class Attribution:
+    """Who caused an audit event, carried explicitly — never read from
+    a context. `principal_id` is 'admin' or the app id; issuer/subject
+    are the verified identity (or None); `principal_scope` is
+    'deployment' (admin), 'app', or None for events with no API cause
+    (startup, the CLI)."""
+
+    principal_id: Optional[str]
+    idp_issuer: Optional[str]
+    idp_subject: Optional[str]
+    principal_scope: Optional[str]
+
+
+NO_API_PRINCIPAL = Attribution(principal_id=None, idp_issuer=None, idp_subject=None, principal_scope=None)
+# reachable either way: module-level constant or class attribute
+Attribution.NO_API_PRINCIPAL = NO_API_PRINCIPAL
+
+# event types that log write failures at ERROR whatever their scope:
+# authentication denials and admin management — losing one of those is
+# never a warning-level loss
+ERROR_ALWAYS_EVENT_TYPES = frozenset(
+    {
+        "auth_request_denied",
+        "auth_request_denied_overflow",
+        "auth_credential_refused",
+        "auth_credential_refused_overflow",
+        "admin.app.created",
+        "admin.app.identity.set",
+        "admin.app.identity.cleared",
+        "admin.app.revoked",
+        "admin.app.credential.created",
+        "admin.app.credential.revoked",
+        "admin.app.organization.attached",
+        "admin.app.organization.detached",
+    }
+)
+
+
 async def audit_log(
     audit_logger: AuditLogger,
     agent_id: Optional[str] = None,
@@ -211,9 +258,8 @@ async def audit_log(
     label: str = "",
     actor_id: str | None = None,
     scope: str = "agent",
-    principal_id: str | None = None,
-    idp_issuer: str | None = None,
-    idp_subject: str | None = None,
+    *,
+    attribution: Attribution,
 ) -> None:
     """Write an audit log entry. Never raises — errors are logged and swallowed.
 
@@ -221,10 +267,15 @@ async def audit_log(
     calling ``audit_logger.log()`` directly, which requires the caller
     to wrap the call in its own try/except.
 
+    `attribution` is REQUIRED and keyword-only: who caused the event,
+    carried explicitly (never read from a context). Sites with no API
+    cause pass NO_API_PRINCIPAL.
+
     A failed deployment-scope write is logged at ERROR (deployment-wide
-    events are rare and each one matters); agent-scope failures keep
-    today's WARNING behaviour. The ERROR line carries the event type,
-    never the event data.
+    events are rare and each one matters), as is a failure of an
+    ERROR_ALWAYS event type (auth denials, admin management); other
+    agent-scope failures keep today's WARNING behaviour. The ERROR line
+    carries the event type, never the event data.
     """
     try:
         await audit_logger.log(
@@ -236,16 +287,17 @@ async def audit_log(
             run_id=run_id,
             actor_id=actor_id or (actor.id if actor else None),
             scope=scope,
-            principal_id=principal_id,
-            idp_issuer=idp_issuer,
-            idp_subject=idp_subject,
+            principal_id=attribution.principal_id,
+            principal_scope=attribution.principal_scope,
+            idp_issuer=attribution.idp_issuer,
+            idp_subject=attribution.idp_subject,
         )
     except Exception as e:
         suffix = f" ({label})" if label else ""
         global _audit_write_failures
         _audit_write_failures += 1
-        if scope == "deployment":
-            logger.error(f"Failed to write deployment-scope audit log: event_type={event_type}{suffix}: {e}")
+        if scope == "deployment" or event_type in ERROR_ALWAYS_EVENT_TYPES:
+            logger.error(f"Failed to write audit log (ERROR-class event): event_type={event_type}{suffix}: {e}")
         else:
             logger.warning(f"Failed to write audit log{suffix}: {e}")
 

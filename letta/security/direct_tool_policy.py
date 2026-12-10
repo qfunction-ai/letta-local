@@ -43,6 +43,7 @@ async def evaluate_direct_tool_call(
     tool,
     tool_name: str,
     args: Optional[dict],
+    direct_attribution=None,
 ) -> Tuple[str, Optional[str], dict]:
     """Check one direct tool call against the agent's tool-call policy.
 
@@ -85,6 +86,7 @@ async def evaluate_direct_tool_call(
             self.actor = actor
             self.policy_checker = PolicyChecker()
             self.audit_logger = AuditLogger()
+            self.attribution = direct_attribution
             self.logger = get_logger(__name__)
             self.agent_state = agent_state
             # v0.16.44: the constructor carries the deployment default; the
@@ -125,7 +127,7 @@ async def evaluate_direct_tool_call(
     if canary_checker.check(canonical_args):
         from letta.security.audit_helpers import log_canary_detected
 
-        await log_canary_detected(shim.audit_logger, shim.agent_id, actor, tool_name, None, None)
+        await log_canary_detected(shim.audit_logger, shim.agent_id, actor, tool_name, None, None, attribution=shim.attribution)
         reason = f"Tool '{tool_name}' was denied by the security policy."
         return "deny", reason, canonical_args
 
@@ -138,7 +140,7 @@ async def evaluate_direct_tool_call(
             reason = APPROVAL_MESSAGE.format(name=tool_name)
             from letta.security.audit_helpers import log_tool_denied
 
-            await log_tool_denied(shim.audit_logger, shim.agent_id, actor, tool_name, reason, None, None, matched_rule="requires_approval_tool_rule")
+            await log_tool_denied(shim.audit_logger, shim.agent_id, actor, tool_name, reason, None, None, matched_rule="requires_approval_tool_rule", attribution=shim.attribution)
             return "approval", reason, canonical_args
 
     decision = await _sec.check_policy(shim, tool_name, canonical_args, None, None)
@@ -147,11 +149,12 @@ async def evaluate_direct_tool_call(
 
         if decision.action == "require_approval":
             reason = APPROVAL_MESSAGE.format(name=tool_name)
-            await log_tool_denied(shim.audit_logger, shim.agent_id, actor, tool_name, reason, None, None, matched_rule=decision.matched_rule)
+            await log_tool_denied(shim.audit_logger, shim.agent_id, actor, tool_name, reason, None, None, matched_rule=decision.matched_rule, attribution=shim.attribution)
         else:
             reason = DENY_MESSAGE.format(name=tool_name)
             await log_tool_denied(
-                shim.audit_logger, shim.agent_id, actor, tool_name, decision.reason, None, None, matched_rule=decision.matched_rule
+                shim.audit_logger, shim.agent_id, actor, tool_name, decision.reason, None, None, matched_rule=decision.matched_rule,
+                attribution=shim.attribution,
             )
         return "deny" if decision.action != "require_approval" else "approval", reason, canonical_args
 

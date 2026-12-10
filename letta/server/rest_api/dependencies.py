@@ -9,9 +9,71 @@ from letta.errors import LettaInvalidArgumentError
 from letta.otel.tracing import tracer
 from letta.schemas.enums import PrimitiveType
 from letta.schemas.provider_trace import BillingContext
+from letta.security.audit import Attribution
 from letta.validators import PRIMITIVE_ID_PATTERNS
 
 logger = logging.getLogger(__name__)
+
+# the denial-event rate limit: the first N denial events per window per
+# app are written individually, then one summary event when the cap is
+# first crossed per window
+_DENIAL_WINDOW_SECONDS = 60.0
+_DENIAL_MAX_PER_WINDOW = 10
+
+
+def _configured_issuer_for(app_id: str, config) -> Optional[str]:
+    """The app's CONFIGURED issuer: the OIDC issuer when OIDC is
+    configured; for app_assertion the issuer IS the app (the assertion's
+    `iss` must equal the app id), so that is the configured value."""
+    if config is None:
+        return None
+    if config.oidc is not None:
+        return config.oidc.issuer
+    if config.app_assertion is not None:
+        return app_id
+    return None
+
+
+async def _write_auth_denial_event(app_id: str, reason: str, route: Optional[str], config, windows: dict) -> None:
+    """Write the auth-denial audit event for one app request:
+    principal_id is the app, idp_issuer is the app's CONFIGURED issuer,
+    idp_subject is NEVER recorded (the claim is unverified by definition
+    here). Rate-limited per app — the first N per window individually,
+    then one overflow summary when the cap is first crossed. ERROR-classed
+    on write failure; the denial itself still returns 401."""
+    import time as _time
+
+    from letta.security.audit import Attribution, AuditLogger, audit_log
+
+    window = windows.get(app_id)
+    now = _time.monotonic()
+    if window is None or now - window[0] >= _DENIAL_WINDOW_SECONDS:
+        window = (now, 0, 0)
+        windows[app_id] = window
+    count = window[1] + 1
+    overflow = window[2]
+    issuer = _configured_issuer_for(app_id, config)
+    if count > _DENIAL_MAX_PER_WINDOW:
+        overflow += 1
+        windows[app_id] = (window[0], count, overflow)
+        if count == _DENIAL_MAX_PER_WINDOW + 1:
+            # one summary event when the cap is first crossed
+            await audit_log(
+                AuditLogger(),
+                event_type="auth_request_denied_overflow",
+                event_data={"route": route},
+                scope="deployment",
+                attribution=Attribution(principal_id=app_id, idp_issuer=issuer, idp_subject=None, principal_scope="app"),
+            )
+        return
+    windows[app_id] = (window[0], count, overflow)
+    await audit_log(
+        AuditLogger(),
+        event_type="auth_request_denied",
+        event_data={"reason": reason, "route": route},
+        scope="deployment",
+        attribution=Attribution(principal_id=app_id, idp_issuer=issuer, idp_subject=None, principal_scope="app"),
+    )
 
 if TYPE_CHECKING:
     from letta.server.server import SyncServer
@@ -43,6 +105,10 @@ class HeaderParams(BaseModel):
     # the resolved actor (a User in production; typed loosely so tests can
     # supply a stand-in) — resolved ONCE by get_headers
     actor: Optional[Any] = None
+    # who caused this request, built ONCE by get_headers from the
+    # principal (never a context read); the agent loops carry it into
+    # their audit writes
+    attribution: Optional[Any] = None
     user_agent: Optional[str] = None
     project_id: Optional[str] = None
     letta_source: Optional[str] = None
@@ -119,6 +185,26 @@ async def get_headers(
                 )
 
         actor = None
+        attribution = None
+
+        # the auth-denial event rate limit, keyed per app: the first N
+        # denial events per window per app are written individually,
+        # then a count — a flood of bad assertions cannot fill the
+        # events table
+        _denial_window_seconds = 60.0
+        _denial_max_per_window = 10
+        _denial_windows = {}
+
+        async def _auth_denial_event(reason: str, config=None) -> None:
+            """The get_headers denial write: module-level helper (so the
+            denial path is testable directly), rate-limited per app."""
+            await _write_auth_denial_event(
+                app_id=principal.app_id,
+                reason=reason,
+                route=path_template,
+                config=config,
+                windows=_denial_windows,
+            )
 
         if principal is not None and principal.kind == "admin":
             if not getattr(principal, "insecure", False):
@@ -144,6 +230,7 @@ async def get_headers(
                                 event_data={"route": path_template},
                                 scope="deployment",
                                 principal_id="admin",
+                                principal_scope="deployment",
                             )
                         except Exception:
                             pass  # the audit write must not break the allowed request
@@ -176,6 +263,7 @@ async def get_headers(
                         configured = True
                     allow_header = not configured
                 if not allow_header:
+                    await _auth_denial_event("user_id_header_refused")
                     raise HTTPException(status_code=401, detail="Unauthorized")
                 from letta.orm.errors import NoResultFound
                 from letta.services.user_manager import UserManager
@@ -202,7 +290,6 @@ async def get_headers(
                         # verification generically
                         raise HTTPException(status_code=401, detail="Unauthorized")
                 if assertion is not None and identity_config_raw:
-                    from letta.orm.app_security_managers import AppOrganizationManager
                     from letta.schemas.app_identity import AppIdentityConfig
                     from letta.security.app_identity import AppIdentityError, get_deployment_id_async, verify_user_assertion
                     from letta.services.user_manager import UserManager
@@ -212,6 +299,7 @@ async def get_headers(
                     except Exception:
                         # a malformed identity config refuses verification
                         # generically, like any other failure
+                        await _auth_denial_event("identity_config_invalid")
                         raise HTTPException(status_code=401, detail="Unauthorized")
 
                     try:
@@ -241,8 +329,10 @@ async def get_headers(
                                     jwks_keys=fresh_keys,
                                 )
                             except (AppIdentityError, JwksFetchError):
+                                await _auth_denial_event("assertion_invalid", identity_config)
                                 raise HTTPException(status_code=401, detail="Unauthorized")
                         else:
+                            await _auth_denial_event("assertion_invalid", identity_config)
                             raise HTTPException(status_code=401, detail="Unauthorized")
 
                     attachments = await _attached_orgs(principal)
@@ -250,6 +340,7 @@ async def get_headers(
                     if len(org_ids) > 1 and not identity_config.organization_claim:
                         # more than one organization and no claim to
                         # disambiguate: refuse rather than guess
+                        await _auth_denial_event("organization_ambiguous", identity_config)
                         raise HTTPException(status_code=401, detail="Unauthorized")
                     if identity_config.organization_claim:
                         candidates = [org for org in org_ids if verified.organization == org]
@@ -276,15 +367,34 @@ async def get_headers(
                         except Exception:
                             # unknown subject under preprovisioned is a
                             # generic 401, like every verification failure
+                            await _auth_denial_event("unknown_subject", identity_config)
                             raise HTTPException(status_code=401, detail="Unauthorized")
+                    attribution = Attribution(
+                        principal_id=principal.app_id, idp_issuer=verified.issuer, idp_subject=verified.subject, principal_scope="app"
+                    )
                 elif scope_kind == SCOPE_APP_NO_USER:
                     actor = await _app_context_actor(principal, letta_organization)
+                    attribution = Attribution(
+                        principal_id=principal.app_id, idp_issuer=None, idp_subject=None, principal_scope="app"
+                    )
                 else:
                     raise HTTPException(status_code=401, detail="Unauthorized")
+
+        # the request attribution, built ONCE here and carried explicitly
+        # (the agent loops pass it into their audit writes; never a
+        # context read)
+        if attribution is None:
+            if principal is not None and principal.kind == "admin":
+                attribution = Attribution(principal_id="admin", idp_issuer=None, idp_subject=None, principal_scope="deployment")
+            elif principal is not None and principal.kind == "app":
+                attribution = Attribution(principal_id=principal.app_id, idp_issuer=None, idp_subject=None, principal_scope="app")
+            else:
+                attribution = Attribution.NO_API_PRINCIPAL
 
         return HeaderParams(
             actor_id=actor.id if actor is not None else actor_id,
             actor=actor,
+            attribution=attribution,
             user_agent=user_agent,
             project_id=project_id,
             letta_source=letta_source,
@@ -316,8 +426,6 @@ async def _resolve_oidc_keys(app_id: str, identity_config):
     """The key set for an OIDC-configured app: the inline `jwks` keys
     when configured inline, or the fetched-and-cached keys for a
     `jwks_uri`. A fetch failure is a generic 401 (fail closed)."""
-    from letta.schemas.app_identity import AppIdentityConfig
-
     if identity_config.oidc is None:
         return None
     if identity_config.oidc.jwks is not None:

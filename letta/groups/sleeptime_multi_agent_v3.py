@@ -29,8 +29,9 @@ class SleeptimeMultiAgentV3(LettaAgentV2):
         actor: User,
         group: Group,
         principal_id: str | None = None,
+        attribution=None,
     ):
-        super().__init__(agent_state, actor)
+        super().__init__(agent_state, actor, attribution=attribution)
         self.principal_id = principal_id
         assert group.manager_type == ManagerType.sleeptime, f"Expected group type to be 'sleeptime', got {group.manager_type}"
         self.group = group
@@ -249,6 +250,7 @@ class SleeptimeMultiAgentV3(LettaAgentV2):
             sleeptime_agent = LettaAgentV3(
                 agent_state=sleeptime_agent_state,
                 actor=self.actor,
+                attribution=self.attribution,
             )
 
             # Perform sleeptime agent step

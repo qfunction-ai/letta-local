@@ -54,6 +54,7 @@ class ToolExecutionParams:
     actor: User
     sbx_config: SandboxConfig
     sbx_env_vars: Dict[str, Any]
+    attribution: Any = None
 
 
 @dataclass
@@ -82,7 +83,8 @@ async def _policy_gate_for(params: ToolExecutionParams, target_tool) -> tuple[Op
     from letta.security.direct_tool_policy import evaluate_direct_tool_call
 
     outcome, reason, canonical_args = await evaluate_direct_tool_call(
-        params.agent_state, params.actor, target_tool, params.tool_call_name, params.tool_args
+        params.agent_state, params.actor, target_tool, params.tool_call_name, params.tool_args,
+        direct_attribution=getattr(params, "attribution", None),
     )
     return (reason if outcome != "allow" else None), canonical_args
 
@@ -165,6 +167,7 @@ class LettaAgentBatch(BaseAgent):
         actor: User,
         max_steps: int = DEFAULT_MAX_STEPS,
         principal_id: Optional[str] = None,
+        attribution=None,
     ):
         self.message_manager = message_manager
         self.agent_manager = agent_manager
@@ -174,6 +177,7 @@ class LettaAgentBatch(BaseAgent):
         self.sandbox_config_manager = sandbox_config_manager
         self.job_manager = job_manager
         self.actor = actor
+        self.attribution = attribution
         self.max_steps = clamp_max_steps(max_steps)
         self.client_skills: list = []
         # fork-local observability/security attributes: the base class init
@@ -530,6 +534,7 @@ class LettaAgentBatch(BaseAgent):
                 actor=self.actor,
                 sbx_config=sbx_cfg,
                 sbx_env_vars=sbx_env,
+                attribution=self.attribution,
             )
 
             if ctx.tool_call_name_map[aid] == rethink_memory_tool_name:

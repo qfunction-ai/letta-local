@@ -803,6 +803,7 @@ async def capture_and_persist_messages(
     assistant_message: str,
     model: Optional[str] = None,
     billing_context: BillingContext | None = None,
+    attribution=None,
 ) -> Dict[str, Any]:
     """
     Capture user and assistant messages and persist them to the database.
@@ -862,7 +863,7 @@ async def capture_and_persist_messages(
         if sleeptime_group:
             from letta.groups.sleeptime_multi_agent_v4 import SleeptimeMultiAgentV4
 
-            sleeptime_agent_loop = SleeptimeMultiAgentV4(agent_state=agent, actor=actor, group=sleeptime_group)
+            sleeptime_agent_loop = SleeptimeMultiAgentV4(agent_state=agent, actor=actor, group=sleeptime_group, attribution=attribution)
             sleeptime_agent_loop.response_messages = response_messages
             run_ids = await sleeptime_agent_loop.run_sleeptime_agents(billing_context=billing_context)
             logger.info(f"Triggered sleeptime agents, run_ids: {run_ids}")

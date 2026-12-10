@@ -35,7 +35,6 @@ import jwt as pyjwt
 
 from letta.schemas.app_identity import (
     ALLOWED_ALGORITHMS,
-    ASSERTION_MAX_LIFETIME_SECONDS,
     AppAssertionIdentityConfig,
     AppIdentityConfig,
     OidcIdentityConfig,

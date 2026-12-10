@@ -69,6 +69,8 @@ async def void_tool_network_grant(tool_id: str, actor) -> None:
             event_data={"tool_id": tool_id},
             actor_id=actor.id,
             scope="deployment",
+            principal_id="admin",
+            principal_scope="deployment",
         )
     except Exception as e:
         logger.warning(f"network grant void audit skipped for {tool_id}: {type(e).__name__}")

@@ -277,6 +277,8 @@ async def _record_loop_detection_opt_out(agent_id: str, actor, policy: ToolCallP
             event_type="loop_detection_opt_out_recorded",
             event_data={"set_by": "admin"},
             actor_id=getattr(actor, "id", None),
+            principal_id="admin",
+            principal_scope="deployment",
         )
     else:
         await manager.revoke(agent_id=agent_id, kind="loop_detection_off")
@@ -327,6 +329,8 @@ async def record_validation_opt_out(metadata, agent_id: str, actor=None, princip
             event_type="validation_opt_out_recorded",
             event_data={"set_by": "admin"},
             actor_id=getattr(actor, "id", None),
+            principal_id="admin",
+            principal_scope="deployment",
         )
     else:
         set_by = principal_storage or "unknown"
@@ -337,6 +341,8 @@ async def record_validation_opt_out(metadata, agent_id: str, actor=None, princip
             event_type="validation_opt_out_revoked",
             event_data={"set_by": set_by},
             actor_id=getattr(actor, "id", None),
+            principal_id="admin",
+            principal_scope="deployment",
         )
 
 
@@ -470,7 +476,7 @@ async def _save_policy(agent_id: str, actor, policy: ToolCallPolicy, method: str
         await _create_or_update()
 
     # Audit the mutation (fail-open; see docstring for ordering rationale)
-    from letta.security.audit import AuditLogger
+    from letta.security.audit import Attribution, AuditLogger
     from letta.security.audit_helpers import log_policy_updated
 
     await log_policy_updated(
@@ -479,6 +485,7 @@ async def _save_policy(agent_id: str, actor, policy: ToolCallPolicy, method: str
         actor,
         policy.model_dump(),
         method,
+        attribution=Attribution(principal_id="admin", idp_issuer=None, idp_subject=None, principal_scope="deployment"),
     )
 
 
@@ -670,7 +677,7 @@ async def delete_tool_call_policy(
             await session.flush()
 
     # Audit the reset (fail-open, after commit — same rationale as _save_policy)
-    from letta.security.audit import AuditLogger
+    from letta.security.audit import Attribution, AuditLogger
     from letta.security.audit_helpers import log_policy_updated
 
     await log_policy_updated(
@@ -679,6 +686,7 @@ async def delete_tool_call_policy(
         actor,
         deleted_policy.model_dump(),
         method="delete",
+        attribution=Attribution(principal_id="admin", idp_issuer=None, idp_subject=None, principal_scope="deployment"),
     )
 
     # Return the default policy with all 5 fields
@@ -732,6 +740,8 @@ async def set_run_budget_increase(
         event_type="budget_increase_override_recorded",
         event_data={"token_budget_run": request.token_budget_run},
         actor_id=getattr(actor, "id", None),
+        principal_id="admin",
+        principal_scope="deployment",
     )
     return {"agent_id": agent_id, "token_budget_run": row.value.get("token_budget_run"), "set_by": row.set_by}
 
@@ -766,5 +776,7 @@ async def revoke_run_budget_increase(
         event_type="budget_increase_override_revoked",
         event_data={},
         actor_id=getattr(actor, "id", None),
+        principal_id="admin",
+        principal_scope="deployment",
     )
     return {"agent_id": agent_id, "revoked": True}

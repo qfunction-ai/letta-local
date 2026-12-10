@@ -137,6 +137,7 @@ async def anthropic_messages_proxy(
             request_data=request_data,
             proxy_name=PROXY_NAME,
                                 principal_id=principal_storage_id(request),
+                                attribution=getattr(headers, "attribution", None),
         )
         # Re-encode the modified request
         import json
@@ -197,6 +198,7 @@ async def anthropic_messages_proxy(
                                 model_name=model_name,
                                 proxy_name=PROXY_NAME,
                                 principal_id=principal_storage_id(request),
+                                attribution=getattr(headers, "attribution", None),
                             )
                         )
                         _background_tasks.add(task)
@@ -254,6 +256,7 @@ async def anthropic_messages_proxy(
                                     model_name=model_name,
                                     proxy_name=PROXY_NAME,
                                 principal_id=principal_storage_id(request),
+                                attribution=getattr(headers, "attribution", None),
                                 )
                             )
                             _background_tasks.add(task)

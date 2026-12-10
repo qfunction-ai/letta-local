@@ -217,6 +217,7 @@ class StreamingService:
         should_lock: bool = False,
         billing_context: "BillingContext | None" = None,
         openai_responses_websocket: bool = False,
+        attribution=None,
     ) -> tuple[Optional[PydanticRun], Union[StreamingResponse, LettaResponse]]:
         """
         Create a streaming response for an agent.
@@ -348,6 +349,9 @@ class StreamingService:
         # create run if tracking is enabled
         run = None
         run_update_metadata = None
+        # initialized so the finally-path's security-flag merge cannot hit
+        # an unbound name when the loop load itself fails
+        agent_loop = None
 
         try:
             if settings.track_agent_run:
@@ -365,7 +369,7 @@ class StreamingService:
                     await redis_client.set_otid_run_mapping(otid, run.id)
 
             # use agent loop for streaming
-            agent_loop = AgentLoop.load(agent_state=agent, actor=actor)
+            agent_loop = AgentLoop.load(agent_state=agent, actor=actor, attribution=attribution)
 
             # create the base stream with error handling
             raw_stream = self._create_error_aware_stream(

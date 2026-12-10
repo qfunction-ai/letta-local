@@ -24,6 +24,7 @@ import asyncio
 from unittest.mock import MagicMock, patch
 
 from letta.schemas.tool import Tool as _ToolSchema
+from letta.security.audit import Attribution
 
 
 def _tool(name: str) -> _ToolSchema:
@@ -112,6 +113,7 @@ def _rethink_param(state, actor, args=None):
         actor=actor,
         sbx_config=MagicMock(),
         sbx_env_vars={},
+        attribution=Attribution.NO_API_PRINCIPAL,
     )
 
 
@@ -138,6 +140,7 @@ def _make_batch_agent(block_manager):
 
     agent = LettaAgentBatch.__new__(LettaAgentBatch)
     agent.actor = MagicMock()
+    agent.attribution = Attribution.NO_API_PRINCIPAL
     agent.sandbox_config_manager = MagicMock()
 
     async def _fake_build():
@@ -590,7 +593,7 @@ def test_canary_call_denied_and_audited(monkeypatch):
 
     tool = state.tools[0]
     outcome, reason, _ = asyncio.run(
-        evaluate_direct_tool_call(state, actor, tool, "web_search", {"query": "CANARY-test-value-1234"})
+        evaluate_direct_tool_call(state, actor, tool, "web_search", {"query": "CANARY-test-value-1234"}, direct_attribution=Attribution.NO_API_PRINCIPAL)
     )
     assert outcome == "deny", f"a canary-bearing call must be denied: {outcome}"
     assert reason is not None and "denied" in reason.lower(), f"the reason must be neutral: {reason}"
@@ -612,7 +615,7 @@ def test_canary_check_runs_before_approval(monkeypatch):
 
     tool = state.tools[0]
     outcome, _, _ = asyncio.run(
-        evaluate_direct_tool_call(state, actor, tool, "web_search", {"query": "CANARY-test-value-1234"})
+        evaluate_direct_tool_call(state, actor, tool, "web_search", {"query": "CANARY-test-value-1234"}, direct_attribution=Attribution.NO_API_PRINCIPAL)
     )
     assert outcome == "deny", f"the canary check must run before approval gating: {outcome}"
 
@@ -644,7 +647,7 @@ def test_approval_refusal_records_denial_audit(monkeypatch):
     monkeypatch.setattr(_sec_module, "load_tool_call_policy", _fake_load)
 
     tool = state.tools[0]
-    outcome, _, _ = asyncio.run(evaluate_direct_tool_call(state, actor, tool, "web_search", {"query": "x"}))
+    outcome, _, _ = asyncio.run(evaluate_direct_tool_call(state, actor, tool, "web_search", {"query": "x"}, direct_attribution=Attribution.NO_API_PRINCIPAL))
     assert outcome == "approval", f"the tool-rule refusal must gate: {outcome}"
     denied = [e for e in audit_spy.events if e.get("event_type") == SecurityEventType.TOOL_DENIED]
     assert denied, f"the approval refusal must record the denial audit event: {audit_spy.events}"
@@ -679,6 +682,7 @@ def test_batch_gate_failure_returns_neutral_message(monkeypatch):
         actor=actor,
         sbx_config=MagicMock(),
         sbx_env_vars={},
+        attribution=Attribution.NO_API_PRINCIPAL,
     )
     from letta.schemas.tool import Tool  # noqa: F401 (kept for parity with the other rows)
 

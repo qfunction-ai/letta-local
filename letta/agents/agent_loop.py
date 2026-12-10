@@ -10,13 +10,19 @@ from letta.schemas.enums import AgentType
 
 if TYPE_CHECKING:
     from letta.orm import User
+    from letta.security.audit import Attribution
 
 
 class AgentLoop:
     """Factory class for instantiating the agent execution loop based on agent type"""
 
     @staticmethod
-    def load(agent_state: AgentState, actor: "User", principal_id: str | None = None) -> BaseAgentV2:
+    def load(
+        agent_state: AgentState,
+        actor: "User",
+        principal_id: str | None = None,
+        attribution: "Attribution" = None,
+    ) -> BaseAgentV2:
         if agent_state.agent_type in [AgentType.letta_v1_agent, AgentType.sleeptime_agent]:
             if agent_state.enable_sleeptime:
                 if agent_state.multi_agent_group is None:
@@ -31,16 +37,19 @@ class AgentLoop:
                     return LettaAgentV3(
                         agent_state=agent_state,
                         actor=actor,
+                        attribution=attribution,
                     )
                 return SleeptimeMultiAgentV4(
                     agent_state=agent_state,
                     actor=actor,
                     group=agent_state.multi_agent_group,
                     principal_id=principal_id,
+                    attribution=attribution,
                 )
             return LettaAgentV3(
                 agent_state=agent_state,
                 actor=actor,
+                attribution=attribution,
             )
         elif agent_state.enable_sleeptime and agent_state.agent_type != AgentType.voice_convo_agent:
             if agent_state.multi_agent_group is None:
@@ -55,10 +64,12 @@ class AgentLoop:
                 return LettaAgentV2(
                     agent_state=agent_state,
                     actor=actor,
+                    attribution=attribution,
                 )
-            return SleeptimeMultiAgentV3(agent_state=agent_state, actor=actor, group=agent_state.multi_agent_group, principal_id=principal_id)
+            return SleeptimeMultiAgentV3(agent_state=agent_state, actor=actor, group=agent_state.multi_agent_group, principal_id=principal_id, attribution=attribution)
         else:
             return LettaAgentV2(
                 agent_state=agent_state,
                 actor=actor,
+                attribution=attribution,
             )

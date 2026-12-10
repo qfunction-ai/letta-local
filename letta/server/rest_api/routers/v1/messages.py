@@ -161,6 +161,7 @@ async def create_batch(
             job_manager=server.job_manager,
             actor=actor,
             principal_id=principal_storage_id(request),
+            attribution=getattr(headers, "attribution", None),
         )
         await batch_runner.step_until_request(batch_requests=payload.requests, letta_batch_job_id=batch_job.id)
 
