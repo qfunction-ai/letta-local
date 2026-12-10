@@ -206,3 +206,195 @@ def test_two_concurrent_misses_make_one_fetch():
     a, b = asyncio.run(_read())
     assert a == b
     assert len(fetches) == 1
+
+
+def test_the_request_is_pinned_to_the_judged_address():
+    """DNS rebinding: the fetch must connect to the address the
+    judgment approved, never re-resolve. The MockTransport sees a
+    request whose URL host IS the judged IP, with the Host header set
+    to the hostname and the SNI extension carrying it."""
+    seen = {}
+
+    def handler(request):
+        seen["host"] = request.url.host
+        seen["host_header"] = request.headers.get("host")
+        seen["sni"] = request.extensions.get("sni_hostname")
+        return httpx.Response(200, json=GOOD_JWKS)
+
+    transport = httpx.MockTransport(handler)
+    keys = asyncio.run(
+        jwks.fetch_jwks("https://keys.example/jwks", transport=transport, resolver=RESOLVER)
+    )
+    assert keys == GOOD_JWKS["keys"]
+    assert seen["host"] == PUBLIC_DNS, seen
+    assert seen["host_header"] == "keys.example", seen
+    assert seen["sni"] == "keys.example", seen
+
+
+def test_repointing_the_uri_refuses_the_old_keys_immediately(real_identity_world_factory=None):
+    """An admin repointing `jwks_uri` (rotating away from a compromised
+    IdP): the old endpoint's keys must stop verifying IMMEDIATELY —
+    even when the new endpoint is down, there is no stale fallback
+    because the new URI's cache is cold. The cache is keyed on
+    (app_id, jwks_uri) and the route clears it."""
+    from letta.server.rest_api.routers.v1.admin import set_app_identity
+    from letta.orm.app_security_managers import AppPrincipalManager
+    from letta.security.app_identity import get_deployment_id_async, reset_deployment_id_cache
+
+    reset_deployment_id_cache()
+    world = _identity_world()
+    app_id = world["app_id"]
+
+    old_uri = "https://old-idp.example/jwks"
+    new_uri = "https://new-idp.example/jwks"
+
+    rogue = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    rogue_jwk = json.loads(pyjwt.algorithms.RSAAlgorithm.to_jwk(rogue.public_key()))
+    rogue_jwk["kid"] = "good-kid"
+    rogue_jwk["alg"] = "RS256"
+
+    def old_handler(request):
+        return httpx.Response(200, json={"keys": [rogue_jwk]})
+
+    old_transport = httpx.MockTransport(old_handler)
+
+    async def _configure_old():
+        await set_app_identity(
+            app_id,
+            {
+                "oidc": {
+                    "issuer": "https://idp.example",
+                    "audiences": ["my-client"],
+                    "jwks_uri": old_uri,
+                    "algorithms": ["RS256"],
+                    "max_token_age_seconds": 7200,
+                }
+            },
+        )
+
+    asyncio.run(_configure_old())
+
+    cache = jwks._cache
+    old_keys = asyncio.run(cache.get_keys(app_id, old_uri, transport=old_transport, resolver=RESOLVER))
+    assert old_keys == [rogue_jwk]
+
+    # the admin repoints to the new IdP; the route clears the cache
+    async def _configure_new():
+        await set_app_identity(
+            app_id,
+            {
+                "oidc": {
+                    "issuer": "https://idp.example",
+                    "audiences": ["my-client"],
+                    "jwks_uri": new_uri,
+                    "algorithms": ["RS256"],
+                    "max_token_age_seconds": 7200,
+                }
+            },
+        )
+
+    asyncio.run(_configure_new())
+
+    # the new endpoint is DOWN: no stale fallback exists for the new
+    # URI — the old keys cannot verify
+    down = httpx.MockTransport(lambda request: httpx.Response(503))
+    with pytest.raises(JwksFetchError):
+        asyncio.run(cache.get_keys(app_id, new_uri, transport=down, resolver=RESOLVER))
+    # and the old URI's cache is gone too: fetching it again hits the
+    # endpoint (a fresh fetch), not a cached entry
+    assert not any(k[0] == app_id and k[1] == old_uri for k in jwks._entries.keys())
+
+
+class _FakeRegistry:
+    _current = None
+
+    def __init__(self, engine):
+        from sqlalchemy.ext.asyncio import async_sessionmaker
+
+        self._factory = async_sessionmaker(engine, expire_on_commit=False)
+
+    @staticmethod
+    def async_session():
+        import contextlib
+
+        @contextlib.asynccontextmanager
+        async def _ctx():
+            async with _FakeRegistry._current._factory() as session:
+                yield session
+
+        return _ctx()
+
+
+def _identity_world():
+    """A minimal real-database world (the dependency suite's rig) for
+    route-driven cache tests."""
+    import importlib
+    import pkgutil
+    import sys
+
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from letta.orm.base import Base
+    import letta.server.db as dbmod
+
+    engine = create_async_engine("sqlite+aiosqlite://", connect_args={"check_same_thread": False})
+
+    async def create():
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all, tables=Base.metadata.sorted_tables)
+
+    asyncio.run(create())
+    fake = _FakeRegistry(engine)
+    _FakeRegistry._current = fake
+    dbmod.db_registry = fake
+
+    import letta.services
+
+    for info in pkgutil.iter_modules(letta.services.__path__):
+        name = f"letta.services.{info.name}"
+        module = sys.modules.get(name) or importlib.import_module(name)
+        if hasattr(module, "db_registry"):
+            module.db_registry = fake
+
+    from letta.orm.organization import Organization
+    from letta.server.db import db_registry
+
+    async def seed():
+        from letta.orm.app_security_managers import AppPrincipalManager
+        from letta.services.organization_manager import OrganizationManager
+
+        await OrganizationManager().create_default_organization_async()
+        async with db_registry.async_session() as session:
+            session.add(Organization(id="org-jwks", name="jwks org", privileged_tools=False))
+            await session.flush()
+            app = await AppPrincipalManager().create("jwks app", session=session)
+            await session.commit()
+            return app.id
+
+    app_id = asyncio.run(seed())
+    from letta.security.app_identity import reset_deployment_id_cache as _r
+
+    _r()
+    return {"app_id": app_id}
+
+
+def test_an_explicit_port_rides_the_host_header():
+    """A jwks_uri on a non-default port: the pinned URL carries the
+    port and the Host header reads hostname:port — what httpx itself
+    would send."""
+    seen = {}
+
+    def handler(request):
+        seen["host"] = request.url.host
+        seen["port"] = request.url.port
+        seen["host_header"] = request.headers.get("host")
+        return httpx.Response(200, json=GOOD_JWKS)
+
+    transport = httpx.MockTransport(handler)
+    keys = asyncio.run(
+        jwks.fetch_jwks("https://keys.example:8443/jwks", transport=transport, resolver=RESOLVER)
+    )
+    assert keys == GOOD_JWKS["keys"]
+    assert seen["host"] == PUBLIC_DNS, seen
+    assert seen["port"] == 8443, seen
+    assert seen["host_header"] == "keys.example:8443", seen

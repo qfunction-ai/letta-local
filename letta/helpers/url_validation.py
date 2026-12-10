@@ -159,3 +159,24 @@ def check_resolved_addresses(hostname: str, ips: list) -> None:
         seen_ips.add(ip_text)
         if not is_public_for_egress(ip_text):
             raise ValueError(f"Hostname resolves to non-public IP: {ip_text}")
+
+
+def pinned_url(url: str, ip: str) -> str:
+    """Build a URL with the hostname replaced by an ALREADY-VALIDATED IP
+    (the shared form of the image fetch's `_pinned_url`): the connection
+    goes to the judged address so no second DNS lookup can rebind it.
+    The Host header must be set separately (see
+    request_sni_extensions' caller pattern)."""
+    parsed = urlparse(url)
+    ip_str = f"[{ip}]" if ":" in str(ip) else str(ip)
+    port_part = f":{parsed.port}" if parsed.port else ""
+    return f"{parsed.scheme}://{ip_str}{port_part}{parsed.path}{'?' + parsed.query if parsed.query else ''}"
+
+
+def request_sni_extensions(original_url: str) -> dict:
+    """httpx request extensions for a pinned-IP fetch: TLS must verify
+    the certificate for the ORIGINAL hostname (no IP SANs on public
+    certs), while the connection itself goes to the pinned address.
+    The shared form of the image fetch's `_request_extensions`."""
+    parsed = urlparse(original_url)
+    return {"sni_hostname": parsed.hostname} if parsed.hostname else {}

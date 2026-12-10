@@ -222,6 +222,11 @@ async def set_app_identity(app_id: str, config: dict):
     except Exception as e:
         raise HTTPException(status_code=422, detail=f"invalid identity config: {e}")
     await AppPrincipalManager().set_identity_config(app_id, validated.model_dump())
+    # a repointed (or newly set) jwks_uri must not keep verifying with
+    # the old endpoint's cached keys — drop the app's JWKS cache
+    from letta.security.jwks import clear_app
+
+    clear_app(app_id)
     mechanism = "oidc" if validated.oidc is not None else "app_assertion"
     await _write_audit("admin.app.identity.set", {"app_id": app_id, "mechanism": mechanism})
     return await _app_view(app_id)
@@ -234,6 +239,10 @@ async def clear_app_identity(app_id: str):
 
     await _app_or_404(AppPrincipalManager(), app_id)
     await AppPrincipalManager().set_identity_config(app_id, None)
+    # a cleared configuration drops the app's JWKS cache too
+    from letta.security.jwks import clear_app
+
+    clear_app(app_id)
     await _write_audit("admin.app.identity.cleared", {"app_id": app_id})
     return await _app_view(app_id)
 

@@ -36,7 +36,7 @@ from typing import Dict, List, Optional
 
 import httpx
 
-from letta.helpers.url_validation import is_public_for_egress
+from letta.helpers.url_validation import is_public_for_egress, pinned_url, request_sni_extensions
 
 JWKS_TIMEOUT_SECONDS = 5.0
 JWKS_MAX_BYTES = 256 * 1024
@@ -64,9 +64,16 @@ class _Entry:
     fetched_at: float
 
 
-_entries: Dict[str, _Entry] = {}
-_inflight: Dict[str, asyncio.Lock] = {}
-_last_unknown_kid_refresh: Dict[str, float] = {}
+# keyed on (app_id, jwks_uri): an admin repointing the URI (rotating away
+# from a compromised IdP) must not have the old endpoint's keys keep
+# verifying — a new URI starts with a cold cache immediately
+def _cache_key(app_id: str, jwks_uri: str):
+    return (app_id, jwks_uri)
+
+
+_entries: Dict = {}
+_inflight: Dict = {}
+_last_unknown_kid_refresh: Dict = {}
 
 
 def reset_cache() -> None:
@@ -74,6 +81,18 @@ def reset_cache() -> None:
     _entries.clear()
     _inflight.clear()
     _last_unknown_kid_refresh.clear()
+
+
+def clear_app(app_id: str) -> None:
+    """Drop an app's cached keys, in-flight locks and rate-limit
+    markers — called when the admin identity configuration changes, so
+    a repointed (or cleared) jwks_uri never keeps verifying with the
+    old endpoint's keys."""
+    dropped = [k for k in list(_entries.keys()) + list(_inflight.keys()) + list(_last_unknown_kid_refresh.keys()) if k[0] == app_id]
+    for key in dropped:
+        _entries.pop(key, None)
+        _inflight.pop(key, None)
+        _last_unknown_kid_refresh.pop(key, None)
 
 
 def set_resolver(resolver) -> None:
@@ -117,13 +136,23 @@ async def fetch_jwks(url: str, *, transport=None, resolver=None) -> List[Dict]:
         judged.append(ip_text)
     if not judged:
         raise JwksFetchError("DNS returned no addresses")
+    # pin to the judged address (the first IPv4, else the first entry):
+    # the connection goes to what was judged — no second resolution can
+    # rebind it. TLS still verifies the hostname (sni_hostname), and the
+    # Host header keeps virtual hosts working — carrying an explicit
+    # non-default port, exactly as httpx itself would send it.
+    pin = next((ip for ip in judged if ":" not in ip), judged[0])
+    request_url = pinned_url(url, pin)
+    host_header = host if parsed.port in (None, 443) else f"{host}:{parsed.port}"
 
     limits = httpx.Timeout(JWKS_TIMEOUT_SECONDS)
     async with httpx.AsyncClient(
         follow_redirects=False, timeout=limits, transport=transport
     ) as client:
         try:
-            async with client.stream("GET", url, extensions={"sni_hostname": host}) as response:
+            async with client.stream(
+                "GET", request_url, headers={"Host": host_header}, extensions=request_sni_extensions(url)
+            ) as response:
                 if response.status_code != 200:
                     raise JwksFetchError(f"the jwks endpoint answered {response.status_code}")
                 # a redirect that the client would have followed is an
@@ -160,20 +189,22 @@ class JwksCache:
         self._clock = clock
 
     async def get_keys(self, app_id: str, jwks_uri: str, *, transport=None, resolver=None) -> List[Dict]:
-        """Cache-first read: fresh (≤ 5 min) serves without a fetch; a
-        miss or an expired entry refreshes single-flight; a refresh
-        failure inside the 1-hour stale window serves the cached keys;
-        beyond it — or with no cache at all — it refuses."""
-        entry = _entries.get(app_id)
+        """Cache-first read keyed on (app_id, jwks_uri): fresh
+        (≤ 5 min) serves without a fetch; a miss or an expired entry
+        refreshes single-flight; a refresh failure inside the 1-hour
+        stale window serves the cached keys; beyond it — or with no
+        cache at all — it refuses."""
+        key = _cache_key(app_id, jwks_uri)
+        entry = _entries.get(key)
         now = self._clock()
         if entry is not None and (now - entry.fetched_at) < JWKS_FRESH_SECONDS:
             return entry.keys
 
-        lock = _inflight.setdefault(app_id, asyncio.Lock())
+        lock = _inflight.setdefault(key, asyncio.Lock())
         async with lock:
             # single-flight: another coroutine may have refreshed while
             # this one waited
-            entry = _entries.get(app_id)
+            entry = _entries.get(key)
             now = self._clock()
             if entry is not None and (now - entry.fetched_at) < JWKS_FRESH_SECONDS:
                 return entry.keys
@@ -185,20 +216,22 @@ class JwksCache:
                     # stale-if-error, inside the 1-hour window
                     return entry.keys
                 raise
-            _entries[app_id] = _Entry(keys=keys, fetched_at=now)
+            _entries[key] = _Entry(keys=keys, fetched_at=now)
             return keys
 
     async def refresh_for_unknown_kid(self, app_id: str, jwks_uri: str, *, transport=None, resolver=None) -> List[Dict]:
-        """An unknown `kid` may trigger ONE refresh per minute per app —
-        an attacker cycling fake kids cannot drive fetching. The fetch
-        itself is unconditional (it bypasses the fresh window)."""
+        """An unknown `kid` may trigger ONE refresh per minute per
+        app+endpoint — an attacker cycling fake kids cannot drive
+        fetching. The fetch itself is unconditional (it bypasses the
+        fresh window)."""
+        key = _cache_key(app_id, jwks_uri)
         now = self._clock()
-        last = _last_unknown_kid_refresh.get(app_id)
+        last = _last_unknown_kid_refresh.get(key)
         if last is not None and (now - last) < UNKNOWN_KID_REFRESH_MIN_SECONDS:
             raise JwksFetchError("unknown-kid refresh is rate-limited")
-        _last_unknown_kid_refresh[app_id] = now
+        _last_unknown_kid_refresh[key] = now
         keys = await fetch_jwks(jwks_uri, transport=transport, resolver=resolver)
-        _entries[app_id] = _Entry(keys=keys, fetched_at=now)
+        _entries[key] = _Entry(keys=keys, fetched_at=now)
         return keys
 
 
