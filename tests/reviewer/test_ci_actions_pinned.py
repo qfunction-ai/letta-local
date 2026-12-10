@@ -38,8 +38,13 @@ def test_every_pin_names_its_tag():
 
 
 def test_migration_tester_runs_on_every_pull_request():
-    text = (WORKFLOWS / "migration-test.yml").read_text()
-    on = text.split("\njobs:", 1)[0]
-    assert "pull_request:" in on
-    assert "paths:" not in on, "the Migration Tester still has a path filter"
-    assert re.search(r"branches: \[ main, 'letta/\*\*' \]", on), "the Migration Tester does not run on release-branch pushes"
+    import yaml
+
+    workflow = yaml.safe_load((WORKFLOWS / "migration-test.yml").read_text())
+    on = workflow.get(True) or workflow.get("on") or {}
+    push_branches = (on.get("push") or {}).get("branches") or []
+    assert "pull_request:" in (WORKFLOWS / "migration-test.yml").read_text().split("\njobs:", 1)[0]
+    assert "paths:" not in (WORKFLOWS / "migration-test.yml").read_text().split("\njobs:", 1)[0], (
+        "the Migration Tester still has a path filter"
+    )
+    assert "main" in push_branches and "letta/**" in push_branches, "the Migration Tester does not run on release-branch pushes"
