@@ -107,6 +107,7 @@ from letta.services.passage_manager import PassageManager
 from letta.services.source_manager import SourceManager
 from letta.services.tool_manager import ToolManager
 from letta.settings import DatabaseChoice, settings
+from letta.schemas.message import stored_system_text
 from letta.utils import (
     bounded_gather,
     calculate_file_defaults_based_on_context_window,
@@ -1657,7 +1658,7 @@ class AgentManager:
             logger.warning(f"No system message found for agent {agent_state.id} and user {actor}")
             return agent_state
 
-        curr_system_message_openai = curr_system_message.to_openai_dict()
+        curr_system_message_openai = {"content": stored_system_text(curr_system_message)}
 
         # note: we only update the system prompt if the core memory is changed
         # this means that the archival/recall memory statistics may be someout out of date
@@ -1747,7 +1748,7 @@ class AgentManager:
             logger.warning(f"No system message found for agent {agent_state.id} and user {actor}")
             return agent_state, curr_system_message, num_messages, num_archival_memories
 
-        curr_system_message_openai = curr_system_message.to_openai_dict()
+        curr_system_message_openai = {"content": stored_system_text(curr_system_message)}
 
         # note: we only update the system prompt if the core memory is changed
         # this means that the archival/recall memory statistics may be someout out of date

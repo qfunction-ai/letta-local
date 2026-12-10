@@ -447,6 +447,10 @@ class Settings(BaseSettings):
             raise ValueError("arg_validation_mode must be 'audit' or 'deny'")
         return v
 
+    # the tool-result / file-content data labels at request render
+    # (defaults on; off restores the pre-label bodies exactly)
+    label_tool_results: bool = True
+
     letta_dir: Optional[Path] = Field(
         Path(_constants_letta_dir()),
         alias="LETTA_DIR",

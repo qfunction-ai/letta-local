@@ -1447,7 +1447,9 @@ async def recompile_agent(
     if system_message is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"No system message found for agent '{agent_id}'")
 
-    return system_message.to_openai_dict().get("content", "")
+    from letta.schemas.message import stored_system_text
+
+    return stored_system_text(system_message)
 
 
 @router.post(

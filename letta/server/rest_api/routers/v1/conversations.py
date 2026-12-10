@@ -1000,7 +1000,9 @@ async def recompile_conversation(
         if system_message is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"No system message found for agent '{resolved_agent_id}'")
 
-        return system_message.to_openai_dict().get("content", "")
+        from letta.schemas.message import stored_system_text
+
+        return stored_system_text(system_message)
 
     conversation = await conversation_manager.get_conversation_by_id(
         conversation_id=conversation_id,
@@ -1018,7 +1020,9 @@ async def recompile_conversation(
     if system_message is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"No system message found for conversation '{conversation_id}'")
 
-    compiled_content = system_message.to_openai_dict().get("content", "")
+    from letta.schemas.message import stored_system_text
+
+    compiled_content = stored_system_text(system_message)
 
     if not dry_run:
         in_context_messages = await conversation_manager.get_messages_for_conversation(

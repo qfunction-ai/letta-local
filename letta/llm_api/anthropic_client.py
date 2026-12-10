@@ -680,6 +680,11 @@ class AnthropicClient(LLMClientBase):
         system_content = system
         if system_content is None:
             system_content = messages[0].content if isinstance(messages[0].content, str) else messages[0].content[0].text
+        # the data notice is render-time: appended exactly once (idempotent)
+        from letta.security.message_labelling import apply_data_notice, labels_enabled
+
+        if labels_enabled():
+            system_content = apply_data_notice(system_content)
         data["system"] = self._add_cache_control_to_system_message(system_content)
         data["messages"] = PydanticMessage.to_anthropic_dicts_from_list(
             messages=messages[1:],
