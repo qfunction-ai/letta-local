@@ -10,6 +10,11 @@ from letta.schemas.tool import Tool
 from letta.schemas.tool_execution_result import ToolExecutionResult
 from letta.schemas.user import User
 from letta.services.tool_executor.tool_executor_base import ToolExecutor
+from letta.services.agent_manager import AgentManager
+from letta.services.block_manager import BlockManager
+from letta.services.message_manager import MessageManager
+from letta.services.passage_manager import PassageManager
+from letta.services.run_manager import RunManager
 from letta.settings import tool_settings
 
 logger = get_logger(__name__)
@@ -33,12 +38,12 @@ async def _audit_sandbox_policy_event(agent_state, actor, tool_name: str, detail
     downgrade (the loop's policy audit channel, applied to the sandbox
     tools)."""
     try:
-        from letta.security.audit import Attribution, AuditLogger
+        from letta.security.audit import AuditLogger
         from letta.security.audit_helpers import log_policy_audit_matched
 
         await log_policy_audit_matched(
             AuditLogger(), agent_state.id, actor, tool_name, detail, None, None,
-            attribution=attribution or Attribution.NO_API_PRINCIPAL,
+            attribution=attribution,
         )
     except Exception:
         logger.warning("Failed to record the sandbox policy audit event", exc_info=True)
@@ -124,6 +129,19 @@ def _make_pinned_adapter(pinned_ip, orig_host, scheme, http_adapter_cls):
 class LettaBuiltinToolExecutor(ToolExecutor):
     """Executor for built in Letta tools."""
 
+    def __init__(
+        self,
+        message_manager: MessageManager,
+        agent_manager: AgentManager,
+        block_manager: BlockManager,
+        run_manager: RunManager,
+        passage_manager: PassageManager,
+        actor: User,
+        attribution=None,
+    ):
+        super().__init__(message_manager, agent_manager, block_manager, run_manager, passage_manager, actor)
+        self.attribution = attribution
+
     @trace_method
     async def execute(
         self,
@@ -181,7 +199,7 @@ class LettaBuiltinToolExecutor(ToolExecutor):
             checker.deny_all = True
 
         if policy_is_restrictive(checker, getattr(agent_state, "tool_rules", None)):
-            await _audit_sandbox_policy_event(agent_state, getattr(self, "actor", None), "run_code_with_tools", RESTRICTIVE_MESSAGE, attribution=getattr(self, "attribution", None))
+            await _audit_sandbox_policy_event(agent_state, getattr(self, "actor", None), "run_code_with_tools", RESTRICTIVE_MESSAGE, attribution=self.attribution)
             return ToolExecutionResult(
                 status="error",
                 func_return=RESTRICTIVE_MESSAGE,
@@ -299,7 +317,7 @@ class LettaBuiltinToolExecutor(ToolExecutor):
             checker.deny_all = True
         if policy_is_restrictive(checker, getattr(agent_state, "tool_rules", None)):
             inject_tools = False
-            await _audit_sandbox_policy_event(agent_state, getattr(self, "actor", None), "run_code", SANDBOX_NO_INJECTION_MESSAGE, attribution=getattr(self, "attribution", None))
+            await _audit_sandbox_policy_event(agent_state, getattr(self, "actor", None), "run_code", SANDBOX_NO_INJECTION_MESSAGE, attribution=self.attribution)
 
         if tool_settings.e2b_api_key is None:
             raise ValueError("E2B_API_KEY is not set")

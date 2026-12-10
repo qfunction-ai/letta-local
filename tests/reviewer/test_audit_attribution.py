@@ -6,6 +6,7 @@ row; a revoked app's work is refused and audited; an app's events query
 returns none of another app's events. No MagicMock principals."""
 
 import asyncio
+import uuid
 import json
 import time
 
@@ -627,10 +628,15 @@ def test_the_middleware_refusal_rate_limit(attribution_world, monkeypatch):
     from fastapi import FastAPI
     from starlette.testclient import TestClient
 
+    import letta.server.rest_api.middleware.auth as auth_module
     from letta.server.rest_api.middleware.auth import AuthMiddleware
 
     clock = {"t": 1000.0}
-    monkeypatch.setattr("letta.server.rest_api.middleware.auth._credential_refusal_clock", lambda: clock["t"])
+    monkeypatch.setattr(auth_module, "_credential_refusal_clock", lambda: clock["t"])
+    monkeypatch.setattr(auth_module, "_credential_refusal_window_start", 0.0)
+    monkeypatch.setattr(auth_module, "_credential_refusal_in_window", 0)
+    monkeypatch.setattr(auth_module, "_credential_refusal_overflow", 0)
+    monkeypatch.setattr(auth_module, "_credential_refusal_individuals_used", 0)
 
     app = FastAPI()
 
@@ -665,14 +671,15 @@ def test_the_middleware_refusal_rate_limit(attribution_world, monkeypatch):
             )
             return result.scalars().all()
 
-    # mid-flood: the first ten are individual; the flood's tail is counted
+    # each window wrote its own first ten individually; the tails count
     events = asyncio.run(_read())
     individual = [e for e in events if e.event_type == "auth_credential_refused"]
-    assert len(individual) == 10, len(individual)
+    assert len(individual) == 20, len(individual)
     assert len([e for e in events if e.event_type == "auth_credential_refused_overflow"]) == 0
 
-    # the window closes on the next refusal: the counted fifteen flush
-    # as ONE summary event, and every refusal was still answered 401
+    # the window closes on the next refusal: the counted tail (the five
+    # over the second window's allowance) flushes as ONE summary event,
+    # and every refusal was still answered 401
     clock["t"] += 61.0
     closing = client.get("/v1/things", headers={"Authorization": "Bearer password closing-attempt"})
     assert closing.status_code == 401
@@ -680,4 +687,397 @@ def test_the_middleware_refusal_rate_limit(attribution_world, monkeypatch):
     events = asyncio.run(_read())
     overflow = [e for e in events if e.event_type == "auth_credential_refused_overflow"]
     assert len(overflow) == 1, len(overflow)
-    assert overflow[0].event_data["count"] == 15
+    assert overflow[0].event_data["count"] == 5
+
+
+def test_the_middleware_allowance_reopens_each_window(attribution_world, monkeypatch):
+    """The individual allowance resets at every window boundary: 3
+    refusals in one window, then 10 in a later window — all 13 written
+    individually (ten ordinary refusals must not silence later ones)."""
+    from fastapi import FastAPI
+    from starlette.testclient import TestClient
+
+    import letta.server.rest_api.middleware.auth as auth_module
+    from letta.server.rest_api.middleware.auth import AuthMiddleware
+
+    clock = {"t": 2000.0}
+    monkeypatch.setattr(auth_module, "_credential_refusal_clock", lambda: clock["t"])
+    monkeypatch.setattr(auth_module, "_credential_refusal_window_start", 0.0)
+    monkeypatch.setattr(auth_module, "_credential_refusal_in_window", 0)
+    monkeypatch.setattr(auth_module, "_credential_refusal_overflow", 0)
+    monkeypatch.setattr(auth_module, "_credential_refusal_individuals_used", 0)
+
+    app = FastAPI()
+
+    @app.get("/v1/things")
+    async def things():
+        return {"ok": True}
+
+    app.add_middleware(AuthMiddleware, password="server-password", insecure=False)
+    client = TestClient(app, raise_server_exceptions=True)
+
+    statuses = []
+    for i in range(13):
+        if i == 3:
+            clock["t"] += 61.0  # a new window: the allowance reopens
+        response = client.get("/v1/things", headers={"Authorization": "Bearer password attempt"})
+        statuses.append(response.status_code)
+
+    assert all(code == 401 for code in statuses), statuses
+
+    async def _read():
+        from letta.orm.security_event import SecurityEvent
+        from letta.server.db import db_registry
+
+        async with db_registry.async_session() as session:
+            from sqlalchemy import select
+
+            result = await session.execute(select(SecurityEvent).where(SecurityEvent.event_type == "auth_credential_refused"))
+            return result.scalars().all()
+
+    events = asyncio.run(_read())
+    assert len(events) == 13, len(events)
+
+
+def test_a_failing_flush_still_answers_401_and_logs_error(attribution_world, monkeypatch, caplog):
+    """A failed overflow write never raises out of the middleware: the
+    refusal is still 401, the failure is logged at ERROR, and the
+    failure is counted."""
+    import logging
+
+    from fastapi import FastAPI
+    from starlette.testclient import TestClient
+
+    import letta.server.rest_api.middleware.auth as auth_module
+    from letta.security.audit import AuditLogger
+    from letta.server.rest_api.middleware.auth import AuthMiddleware
+
+    clock = {"t": 3000.0}
+    monkeypatch.setattr(auth_module, "_credential_refusal_clock", lambda: clock["t"])
+    monkeypatch.setattr(auth_module, "_credential_refusal_window_start", 0.0)
+    monkeypatch.setattr(auth_module, "_credential_refusal_in_window", 0)
+    monkeypatch.setattr(auth_module, "_credential_refusal_overflow", 0)
+    monkeypatch.setattr(auth_module, "_credential_refusal_individuals_used", 0)
+
+    real_log = AuditLogger.log
+
+    async def _failing_log(self, **kwargs):
+        if kwargs.get("event_type") == "auth_credential_refused_overflow":
+            raise RuntimeError("the events table is unavailable")
+        return await real_log(self, **kwargs)
+
+    monkeypatch.setattr(AuditLogger, "log", _failing_log)
+
+    app = FastAPI()
+
+    @app.get("/v1/things")
+    async def things():
+        return {"ok": True}
+
+    app.add_middleware(AuthMiddleware, password="server-password", insecure=False)
+    client = TestClient(app, raise_server_exceptions=True)
+
+    statuses = []
+    with caplog.at_level(logging.ERROR):
+        for i in range(12):
+            if i == 11:
+                clock["t"] += 61.0  # the flood's window closes on this (the twelfth) refusal
+            response = client.get("/v1/things", headers={"Authorization": "Bearer password attempt"})
+            statuses.append(response.status_code)
+
+    assert all(code == 401 for code in statuses), statuses
+    assert any(r.levelno == logging.ERROR and "overflow audit write failed" in r.message for r in caplog.records), caplog.records
+    assert auth_module._credential_refusal_write_failures >= 1
+
+
+def _denial_rig(monkeypatch, assertion_key):
+    """A real app over HTTP: the auth middleware, the principal guard,
+    a real app row + credential, an app_assertion identity config, and
+    the real get_headers. Returns (client, app_id, token, key)."""
+    import importlib
+    import json
+    import pkgutil
+    import sys
+    import uuid
+
+    import jwt as pyjwt
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    import letta.server.db as dbmod
+    from letta.orm.base import Base
+
+    engine = create_async_engine("sqlite+aiosqlite://", connect_args={"check_same_thread": False})
+
+    async def _create():
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all, tables=Base.metadata.sorted_tables)
+
+    asyncio.run(_create())
+    _FakeRegistry._current = _FakeRegistry(engine)
+    monkeypatch.setattr(dbmod, "db_registry", _FakeRegistry._current)
+
+    import letta.services
+
+    for info in pkgutil.iter_modules(letta.services.__path__):
+        name = f"letta.services.{info.name}"
+        module = sys.modules.get(name) or importlib.import_module(name)
+        if hasattr(module, "db_registry"):
+            monkeypatch.setattr(module, "db_registry", _FakeRegistry._current)
+
+    from letta.orm.organization import Organization
+    from letta.orm.app_security_managers import AppCredentialManager, AppOrganizationManager, AppPrincipalManager
+    from letta.services.organization_manager import OrganizationManager
+    from letta.server.db import db_registry
+
+    async def _seed():
+        await OrganizationManager().create_default_organization_async()
+        async with db_registry.async_session() as session:
+            session.add(Organization(id="org-denial", name="denial org", privileged_tools=False))
+            await session.flush()
+            principals = AppPrincipalManager()
+            app = await principals.create("denial app", session=session)
+            await AppOrganizationManager().attach(app.id, "org-denial", acknowledged_shared_default=False, session=session)
+            token = "llapp_" + uuid.uuid4().hex[:8] + "_" + uuid.uuid4().hex
+            await AppCredentialManager().create(app.id, token, session=session)
+            await session.commit()
+            return app.id, token
+
+    app_id, token = asyncio.run(_seed())
+
+    import letta.orm.deployment_state as _ds
+
+    stored = {}
+
+    class _FakeDeploymentManager:
+        async def set_if_absent(self, key, value):
+            if key not in stored:
+                stored[key] = value
+                return True
+            return False
+
+        async def get(self, key):
+            return stored.get(key)
+
+    monkeypatch.setattr(_ds, "DeploymentStateManager", _FakeDeploymentManager)
+    from letta.security.app_identity import reset_deployment_id_cache
+
+    reset_deployment_id_cache()
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk = json.loads(pyjwt.algorithms.RSAAlgorithm.to_jwk(key.public_key()))
+    jwk["kid"] = "k1"
+    jwk["alg"] = "RS256"
+
+    from letta.server.rest_api.routers.v1.admin import set_app_identity
+
+    asyncio.run(
+        set_app_identity(
+            app_id,
+            {"app_assertion": {"public_keys": [jwk], "algorithms": ["RS256"], "max_lifetime_seconds": 300}, "provisioning": "preprovisioned"},
+        )
+    )
+    return app_id, token, key
+
+
+def test_the_denial_limit_limits_through_the_real_app(attribution_world, monkeypatch):
+    """25 bad assertions for ONE app, over real HTTP through the real
+    get_headers: exactly 10 auth_request_denied events plus one overflow
+    summary, and every response is 401. (A per-request windows dict
+    would never limit — 25 individuals.)"""
+    import time as _time
+
+    import jwt as pyjwt
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from fastapi import Depends, FastAPI
+    from starlette.testclient import TestClient
+
+    import letta.server.rest_api.dependencies as deps
+    from letta.server.rest_api.dependencies import HeaderParams, get_headers
+    from letta.server.rest_api.middleware.auth import AuthMiddleware
+    from letta.server.rest_api.principal import enforce_principal
+
+    app_id, token, key = _denial_rig(monkeypatch, None)
+
+    # the deny-limit windows live at MODULE level; start this test fresh
+    monkeypatch.setattr(deps, "_denial_windows", {}, raising=False)
+
+    app = FastAPI(dependencies=[Depends(enforce_principal)])
+
+    @app.post("/v1/tags/", response_model=dict)
+    async def tags(headers: HeaderParams = Depends(get_headers)):
+        return {"ok": True}
+
+    app.add_middleware(AuthMiddleware, password="server-password", insecure=False)
+    client = TestClient(app, raise_server_exceptions=True)
+
+    now = int(_time.time())
+    rogue = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+    statuses = []
+    for i in range(25):
+        assertion = pyjwt.encode(
+            {"iss": app_id, "sub": f"attacker-{i}", "aud": "deployment-x", "exp": now + 600, "iat": now},
+            rogue,
+            algorithm="RS256",
+            headers={"kid": "k1", "typ": "JWT"},
+        )
+        response = client.post(
+            "/v1/tags/",
+            headers={"Authorization": f"Bearer {token}", "X-Letta-User-Assertion": assertion},
+        )
+        statuses.append(response.status_code)
+
+    assert all(code == 401 for code in statuses), statuses
+
+    async def _read():
+        from letta.orm.security_event import SecurityEvent
+        from letta.server.db import db_registry
+
+        async with db_registry.async_session() as session:
+            from sqlalchemy import select
+
+            result = await session.execute(
+                select(SecurityEvent).where(SecurityEvent.event_type.in_(["auth_request_denied", "auth_request_denied_overflow"]))
+            )
+            return result.scalars().all()
+
+    events = asyncio.run(_read())
+    denied = [e for e in events if e.event_type == "auth_request_denied"]
+    overflow = [e for e in events if e.event_type == "auth_request_denied_overflow"]
+    assert len(denied) == 10, len(denied)
+    assert len(overflow) == 1, len(overflow)
+    for event in denied:
+        assert event.principal_id == app_id
+        assert event.idp_subject is None
+    from letta.security.app_identity import reset_deployment_id_cache as _reset_limit
+
+    _reset_limit()
+
+
+def test_the_route_level_denial_carries_the_attribution(attribution_world, monkeypatch):
+    """Through the real app over HTTP: an app credential plus a VERIFIED
+    assertion on the direct tool route, calling a denied tool — the
+    tool_denied row carries the app, the issuer, the subject and the app
+    principal scope."""
+    import time as _time
+
+    import jwt as pyjwt
+    from fastapi import Depends, FastAPI
+    from starlette.testclient import TestClient
+
+    from letta.security.audit import AuditLogger
+    from letta.security.app_identity import reset_deployment_id_cache as _reset_route
+    from letta.server.rest_api.dependencies import get_letta_server
+    from letta.server.rest_api.middleware.auth import AuthMiddleware
+    from letta.server.rest_api.principal import enforce_principal
+
+    app_id, token, key = _denial_rig(monkeypatch, None)
+
+    from letta.schemas.tool import Tool
+    from letta.schemas.agent import AgentState as AgentStateSchema
+    from letta.schemas.llm_config import LLMConfig
+
+    tool = Tool(
+        name="web_search",
+        tool_type="custom",
+        description="probe",
+        source_type="python",
+        source_code="def web_search(query):" + chr(10) + "    return 'ok'",
+    )
+    agent_id_value = f"agent-{uuid.uuid4()}"
+    agent_state = AgentStateSchema.model_construct(
+        id=agent_id_value,
+        name="route agent",
+        agent_type="letta_v1_agent",
+        llm_config=LLMConfig(model="m", model_endpoint_type="openai", model_endpoint="http://localhost", context_window=8000),
+        system="system",
+        tools=[tool],
+        tool_rules=[],
+        memory=None,
+        mcp_clients={},
+    )
+
+    class _StubServer:
+        def __init__(self):
+            from types import SimpleNamespace as _NS
+
+            self.agent_manager = _NS(get_agent_by_id_async=self._get_agent)
+            self.user_manager = _NS(get_actor_or_default_async=self._actor_default)
+
+        async def _get_agent(self, agent_id, actor, include_relationships=None):
+            return agent_state
+
+        async def _actor_default(self, actor_id):
+            from types import SimpleNamespace as _NS
+
+            return _NS(id="user-x", organization_id="org-denial")
+
+    import letta.security.agent_security as _sec_module
+    from letta.security.policy import PolicyChecker, ToolCallPolicy
+
+    async def _fake_load_policy(shim):
+        shim.policy_checker = PolicyChecker(ToolCallPolicy())
+        shim.policy_checker.deny_all = True
+        shim.audit_logger = AuditLogger()
+
+    async def _fake_load_canary(shim):
+        return None
+
+    monkeypatch.setattr(_sec_module, "load_tool_call_policy", _fake_load_policy)
+    monkeypatch.setattr(_sec_module, "load_canary", _fake_load_canary)
+
+    app = FastAPI(dependencies=[Depends(enforce_principal)])
+    app.dependency_overrides[get_letta_server] = lambda: _StubServer()
+
+    from letta.server.rest_api.routers.v1.agents import router as agents_router
+
+    app.include_router(agents_router, prefix="/v1")
+    app.add_middleware(AuthMiddleware, password="server-password", insecure=False)
+    client = TestClient(app, raise_server_exceptions=False)
+
+    from letta.security.app_identity import get_deployment_id_async
+    from letta.services.user_manager import UserManager
+
+    from types import SimpleNamespace as _NS
+
+    mapped_actor = _NS(id="user-mapped-1", organization_id="org-denial", name="mapped")
+
+    async def _by_external(self, org_id, issuer, subject):
+        return mapped_actor
+
+    monkeypatch.setattr(UserManager, "get_actor_by_external_identity_async", _by_external)
+
+    deployment_id = asyncio.run(get_deployment_id_async())
+    now = int(_time.time())
+    assertion = pyjwt.encode(
+        {"iss": app_id, "sub": "route-user-5", "aud": deployment_id, "exp": now + 120, "iat": now},
+        key,
+        algorithm="RS256",
+        headers={"kid": "k1", "typ": "JWT"},
+    )
+    response = client.post(
+        f"/v1/agents/{agent_id_value}/tools/web_search/run",
+        headers={"Authorization": f"Bearer {token}", "X-Letta-User-Assertion": assertion},
+        json={"args": {"query": "hello"}},
+    )
+    assert response.status_code == 403, (response.status_code, response.text[:300])
+
+    async def _read():
+        from letta.orm.security_event import SecurityEvent
+        from letta.server.db import db_registry
+
+        async with db_registry.async_session() as session:
+            from sqlalchemy import select
+
+            result = await session.execute(select(SecurityEvent).where(SecurityEvent.event_type.in_(["tool_denied", "auth_request_denied"])))
+            return result.scalars().all()
+
+    events = asyncio.run(_read())
+    assert len(events) == 1, len(events)
+    event = events[0]
+    assert event.principal_id == app_id
+    assert event.idp_issuer == app_id  # app_assertion: the issuer IS the app
+    assert event.idp_subject == "route-user-5"
+    assert event.principal_scope == "app"
+    _reset_route()

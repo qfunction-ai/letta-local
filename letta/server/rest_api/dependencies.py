@@ -16,9 +16,12 @@ logger = logging.getLogger(__name__)
 
 # the denial-event rate limit: the first N denial events per window per
 # app are written individually, then one summary event when the cap is
-# first crossed per window
+# first crossed per window. The windows dict is MODULE-LEVEL — a
+# per-request dict would start a fresh window on every request and
+# never limit anything.
 _DENIAL_WINDOW_SECONDS = 60.0
 _DENIAL_MAX_PER_WINDOW = 10
+_denial_windows: dict = {}
 
 
 def _configured_issuer_for(app_id: str, config) -> Optional[str]:
@@ -190,11 +193,8 @@ async def get_headers(
         # the auth-denial event rate limit, keyed per app: the first N
         # denial events per window per app are written individually,
         # then a count — a flood of bad assertions cannot fill the
-        # events table
-        _denial_window_seconds = 60.0
-        _denial_max_per_window = 10
-        _denial_windows = {}
-
+        # events table. The windows live at MODULE level (a per-request
+        # dict would reset on every request and never limit).
         async def _auth_denial_event(reason: str, config=None) -> None:
             """The get_headers denial write: module-level helper (so the
             denial path is testable directly), rate-limited per app."""

@@ -471,6 +471,7 @@ class VoiceAgent(BaseAgent):
             passage_manager=self.passage_manager,
             sandbox_env_vars=sandbox_env_vars,
             actor=self.actor,
+            attribution=self.attribution,
         )
 
         # Remove request heartbeat / pre_exec_message

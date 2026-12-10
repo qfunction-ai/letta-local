@@ -1713,6 +1713,7 @@ class SyncServer(object):
         tool_args_json_schema: Optional[Dict[str, Any]] = None,
         tool_json_schema: Optional[Dict[str, Any]] = None,
         pip_requirements: Optional[List[PipRequirement]] = None,
+        attribution=None,
     ) -> ToolReturnMessage:
         """Run a tool from source code"""
 
@@ -1763,6 +1764,7 @@ class SyncServer(object):
                 passage_manager=self.passage_manager,
                 actor=actor,
                 sandbox_env_vars=tool_env_vars,
+                attribution=attribution,
             )
 
             # TODO: Integrate sandbox result

@@ -52,6 +52,7 @@ class ToolExecutorFactory:
         run_manager: RunManager,
         passage_manager: PassageManager,
         actor: User,
+        attribution=None,
     ) -> ToolExecutor:
         """Get the appropriate executor for the given tool type."""
         executor_class = cls._executor_map.get(tool_type, SandboxToolExecutor)
@@ -79,6 +80,7 @@ class ToolExecutionManager:
         agent_state: Optional[AgentState] = None,
         sandbox_config: Optional[SandboxConfig] = None,
         sandbox_env_vars: Optional[Dict[str, Any]] = None,
+        attribution=None,
     ):
         self.message_manager = message_manager
         self.agent_manager = agent_manager
@@ -86,6 +88,7 @@ class ToolExecutionManager:
         self.run_manager = run_manager
         self.passage_manager = passage_manager
         self.agent_state = agent_state
+        self.attribution = attribution
         self.logger = get_logger(__name__)
         self.actor = actor
         self.sandbox_config = sandbox_config
@@ -108,6 +111,7 @@ class ToolExecutionManager:
                 run_manager=self.run_manager,
                 passage_manager=self.passage_manager,
                 actor=self.actor,
+                attribution=self.attribution,
             )
 
             def _metrics_callback(exec_time_ms: int, exc):

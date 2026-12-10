@@ -77,6 +77,7 @@ _credential_refusal_in_window = 0
 _credential_refusal_overflow = 0
 _credential_refusal_individuals_used = 0
 _credential_refusal_flush_tasks: list = []
+_credential_refusal_write_failures = 0
 
 
 def _credential_refusal_clock() -> float:
@@ -97,10 +98,13 @@ async def _record_credential_refusal(request, reason: str, app_id: str = None) -
     if now - _credential_refusal_window_start >= _CREDENTIAL_REFUSAL_WINDOW_SECONDS:
         if _credential_refusal_overflow:
             # the window closed with counted refusals: flush the count
-            # as one summary event and reopen the individual allowance
+            # as one summary event
             await _flush_credential_refusal_overflow()
             _credential_refusal_overflow = 0
-            _credential_refusal_individuals_used = 0
+        # the individual allowance reopens at EVERY window boundary —
+        # without overflow too, or ten ordinary refusals would silence
+        # every later one
+        _credential_refusal_individuals_used = 0
         _credential_refusal_window_start = now
         _credential_refusal_in_window = 0
     _credential_refusal_in_window += 1
@@ -121,13 +125,17 @@ async def _record_credential_refusal(request, reason: str, app_id: str = None) -
             principal_scope="app" if app_id else None,
         )
     except Exception:
-        logger.warning("credential-refusal audit write failed", exc_info=True)
+        # an ERROR-class event type: a failed write logs at ERROR and
+        # is counted as a write failure
+        global _credential_refusal_write_failures
+        _credential_refusal_write_failures += 1
+        logger.error("credential-refusal audit write failed", exc_info=True)
 
 
 async def _flush_credential_refusal_overflow() -> None:
     """Write the per-window overflow count as one summary event — an
     ERROR-class type, awaited by the caller."""
-    global _credential_refusal_overflow
+    global _credential_refusal_overflow, _credential_refusal_write_failures
 
     from letta.security.audit import AuditLogger
 
@@ -144,10 +152,15 @@ async def _flush_credential_refusal_overflow() -> None:
         )
     )
     # keep a reference so the task cannot be garbage-collected mid-run,
-    # and await it: the caller (the refusal path) holds the request
+    # and await it inside a try: a failed write must never raise out of
+    # the middleware (the refusal itself still returns 401) — it is
+    # logged at ERROR and counted as a write failure
     _credential_refusal_flush_tasks.append(task)
     try:
         await task
+    except Exception:
+        _credential_refusal_write_failures += 1
+        logger.error("credential-refusal overflow audit write failed", exc_info=True)
     finally:
         _credential_refusal_flush_tasks.remove(task)
 

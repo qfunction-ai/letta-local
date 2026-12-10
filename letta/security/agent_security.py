@@ -821,10 +821,10 @@ async def load_run_limits(agent) -> "RunLimits":
                         event_type="budget_increase_admin_override_used",
                         event_data={"token_budget_run": typed, "set_by": row.set_by},
                         actor_id=getattr(getattr(agent, "actor", None), "id", None),
-                        principal_scope=getattr(getattr(agent, "attribution", None), "principal_scope", None),
-                        principal_id=getattr(getattr(agent, "attribution", None), "principal_id", None),
-                        idp_issuer=getattr(getattr(agent, "attribution", None), "idp_issuer", None),
-                        idp_subject=getattr(getattr(agent, "attribution", None), "idp_subject", None),
+                        principal_scope=agent.attribution.principal_scope,
+                        principal_id=agent.attribution.principal_id,
+                        idp_issuer=agent.attribution.idp_issuer,
+                        idp_subject=agent.attribution.idp_subject,
                     )
         except Exception as e:
             if hasattr(agent, "logger"):
@@ -886,10 +886,10 @@ async def audit_run_limit_trip(agent, detail: str) -> None:
             event_type="run_limit_tripped",
             event_data={"detail": detail},
             actor_id=getattr(getattr(agent, "actor", None), "id", None),
-            principal_scope=getattr(getattr(agent, "attribution", None), "principal_scope", None),
-            principal_id=getattr(getattr(agent, "attribution", None), "principal_id", None),
-            idp_issuer=getattr(getattr(agent, "attribution", None), "idp_issuer", None),
-            idp_subject=getattr(getattr(agent, "attribution", None), "idp_subject", None),
+            principal_scope=agent.attribution.principal_scope,
+            principal_id=agent.attribution.principal_id,
+            idp_issuer=agent.attribution.idp_issuer,
+            idp_subject=agent.attribution.idp_subject,
         )
     except Exception:
         if hasattr(agent, "logger"):

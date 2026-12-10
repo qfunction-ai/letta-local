@@ -407,6 +407,7 @@ async def run_tool_from_source(
         raise HTTPException(status_code=400, detail=str(e))
 
     return await server.run_tool_from_source(
+        attribution=getattr(headers, "attribution", None),
         tool_source=request.source_code,
         tool_source_type=request.source_type,
         tool_args=request.args,
