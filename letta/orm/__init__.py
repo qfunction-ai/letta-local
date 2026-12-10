@@ -39,6 +39,7 @@ from letta.orm.sandbox_config import (
     SandboxConfig as SandboxConfig,
     SandboxEnvironmentVariable as SandboxEnvironmentVariable,
 )
+from letta.orm.sandbox_config_upgrade_strip import SandboxConfigUpgradeStrip as SandboxConfigUpgradeStrip
 from letta.orm.source import Source as Source
 from letta.orm.sources_agents import SourcesAgents as SourcesAgents
 from letta.orm.step import Step as Step
