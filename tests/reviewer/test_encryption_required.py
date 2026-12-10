@@ -64,9 +64,9 @@ def test_a_broken_key_source_makes_the_constructors_raise(monkeypatch, tmp_path)
     opt-out: a broken key source must never fall through to plaintext."""
     import letta.constants as letta_constants
 
-    monkeypatch.setattr(settings, "encryption_key", "wp11d-test-key-abcdefghijklmnopqrstuvwxyz")
+    monkeypatch.setattr(settings, "encryption_key", "test-key-abcdefghijklmnopqrstuvwxyz")
     other = tmp_path / "other-key"
-    other.write_text("wp11d-a-different-key-abcdefghijklmnopqrstuvwxyz")
+    other.write_text("a-different-key-abcdefghijklmnopqrstuvwxyz")
     monkeypatch.setattr(settings, "encryption_key_file", str(other))
     monkeypatch.setattr(letta_constants, "LETTA_DIR", str(tmp_path))
     monkeypatch.setattr(settings, "allow_plaintext_secrets", True)
@@ -157,18 +157,18 @@ def test_a_broken_key_source_refuses_startup(monkeypatch, caplog, tmp_path):
     naming the exception class — never a value — opt-out or not."""
     check = _isolate_startup_check(monkeypatch, caplog, tmp_path)
     key_file = tmp_path / "other-key"
-    key_file.write_text("wp11d-a-different-key-abcdefghijklmnopqrstuvwxyz")
-    monkeypatch.setattr(settings, "encryption_key", "wp11d-test-key-abcdefghijklmnopqrstuvwxyz")
+    key_file.write_text("a-different-key-abcdefghijklmnopqrstuvwxyz")
+    monkeypatch.setattr(settings, "encryption_key", "test-key-abcdefghijklmnopqrstuvwxyz")
     monkeypatch.setattr(settings, "encryption_key_file", str(key_file))
     monkeypatch.setattr(settings, "allow_plaintext_secrets", True)
     with pytest.raises(RuntimeError) as excinfo:
         check(secure=True)
     assert "ValueError" in str(excinfo.value)
-    assert "wp11d" not in str(excinfo.value)  # no key material
+    assert "abcdefghijklmnopqrstuvwxyz" not in str(excinfo.value)  # no key material (either key)
 
 
 def test_with_a_key_the_startup_check_is_quiet(monkeypatch, caplog):
-    monkeypatch.setattr(settings, "encryption_key", "wp11d-test-key-abcdefghijklmnopqrstuvwxyz")
+    monkeypatch.setattr(settings, "encryption_key", "test-key-abcdefghijklmnopqrstuvwxyz")
     monkeypatch.setenv("LETTA_REQUIRE_ENCRYPTION", "false")
     from letta.security import server_credentials
 
