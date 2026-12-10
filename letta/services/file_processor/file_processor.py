@@ -33,7 +33,12 @@ class FileProcessor:
         embedder: BaseEmbedder,
         actor: User,
         max_file_size: int = 50 * 1024 * 1024,  # 50MB default
+        attribution=None,
     ):
+        # the request's audit attribution — carried explicitly so the
+        # hidden_unicode_removed event names the requester (background
+        # ingest passes what its job carries)
+        self.attribution = attribution
         self.file_parser = file_parser
         self.embedder = embedder
         self.max_file_size = max_file_size
@@ -196,8 +201,19 @@ class FileProcessor:
             log_event("file_processor.ocr_started", {"filename": filename, "file_size": len(content), "mime_type": file_metadata.file_type})
             ocr_response = await self.file_parser.extract_text(content, mime_type=file_metadata.file_type)
 
-            # update file with raw text
+            # update file with raw text — the INDEXED text is
+            # normalized (a leading BOM dropped; the raw upload is
+            # unchanged) before it is stored and inserted into context
             raw_markdown_text = "".join([page.markdown for page in ocr_response.pages])
+            from letta.security.hidden_unicode import normalize_and_audit
+
+            raw_markdown_text = await normalize_and_audit(
+                raw_markdown_text,
+                self.attribution,
+                seam='file_ingest',
+                organization_id=getattr(self.actor, 'organization_id', None),
+                file_ingest=True,
+            )
             log_event(
                 "file_processor.ocr_completed",
                 {"filename": filename, "pages_extracted": len(ocr_response.pages), "text_length": len(raw_markdown_text)},

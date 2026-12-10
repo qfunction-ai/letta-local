@@ -29,6 +29,10 @@ _NO_API_PRINCIPAL_ALLOWED_FILES = {
     "letta/cli/deployment_cli.py",
     "letta/cli/secrets_cli.py",
     "letta/server/startup.py",
+    # the hidden-unicode audit channel: a seam without a threaded
+    # attribution (background ingest) writes its event under
+    # NO_API_PRINCIPAL instead of skipping the write
+    "letta/security/hidden_unicode.py",
 }
 
 

@@ -204,6 +204,7 @@ class GitEnabledBlockManager(BlockManager):
         block_id: str,
         block_update: BlockUpdate,
         actor: PydanticUser,
+        attribution=None,
     ) -> PydanticBlock:
         """Update a block. If git-enabled, commits to git first."""
         t_start = time.perf_counter()
@@ -230,6 +231,17 @@ class GitEnabledBlockManager(BlockManager):
             # 1. Commit to git (source of truth)
             # Resolve each field: use the update value if provided, else fall back
             # to the current block value from Postgres.
+            # normalize before the git commit — the git file and the
+            # Postgres row must both carry the cleaned value
+            if block_update.value:
+                from letta.security.hidden_unicode import normalize_and_audit
+
+                block_update.value = await normalize_and_audit(
+                    block_update.value,
+                    attribution,
+                    seam='block_value',
+                    organization_id=actor.organization_id,
+                )
             resolved_value = block_update.value if block_update.value is not None else block.value
             resolved_description = block_update.description if block_update.description is not None else block.description
             resolved_limit = block_update.limit if block_update.limit is not None else block.limit
@@ -291,7 +303,7 @@ class GitEnabledBlockManager(BlockManager):
         else:
             # Fall back to standard PostgreSQL-only behavior
             t0 = time.perf_counter()
-            result = await super().update_block_async(block_id, block_update, actor)
+            result = await super().update_block_async(block_id, block_update, actor, attribution=attribution)
             logger.info(f"[GIT_PERF] super().update_block_async took {(time.perf_counter() - t0) * 1000:.2f}ms")
 
             total_time = (time.perf_counter() - t_start) * 1000

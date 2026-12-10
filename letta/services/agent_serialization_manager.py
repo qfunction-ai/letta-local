@@ -511,6 +511,7 @@ class AgentSerializationManager:
         override_embedding_config: Optional[EmbeddingConfig] = None,
         override_llm_config: Optional[LLMConfig] = None,
         project_id: Optional[str] = None,
+        attribution=None,
     ) -> ImportResult:
         """
         Import AgentFileSchema into the database.
@@ -634,9 +635,21 @@ class AgentSerializationManager:
             # 2. Create blocks (no dependencies) - using batch create for efficiency
             if schema.blocks:
                 # convert block schemas to pydantic blocks (excluding IDs to create new blocks)
+                # agent-file import writes block values directly —
+                # normalize each value (the raw upload stays unchanged)
+                from letta.security.hidden_unicode import normalize_and_audit
+
                 pydantic_blocks = []
                 for block_schema in schema.blocks:
-                    pydantic_blocks.append(Block(**block_schema.model_dump(exclude={"id"})))
+                    block_data = block_schema.model_dump(exclude={"id"})
+                    if block_data.get("value"):
+                        block_data["value"] = await normalize_and_audit(
+                            block_data["value"],
+                            attribution,
+                            seam='agent_file_import',
+                            organization_id=getattr(actor, 'organization_id', None),
+                        )
+                    pydantic_blocks.append(Block(**block_data))
 
                 # batch create all blocks at once
                 created_blocks = await self.block_manager.batch_create_blocks_async(pydantic_blocks, actor)
@@ -941,11 +954,33 @@ class AgentSerializationManager:
                 placeholder_message_ids = list(agent_state.message_ids) if agent_state.message_ids else []
 
                 # Create messages for this agent
+                # agent-file import writes message text directly —
+                # normalize each message's text content (the raw upload
+                # stays unchanged)
+                from letta.security.hidden_unicode import normalize_and_audit
+
                 messages = []
                 for message_schema in agent_schema.messages:
                     # Convert MessageSchema back to Message, setting agent_id to new DB ID
                     message_data = message_schema.model_dump(exclude={"id", "type"})
                     message_data["agent_id"] = agent_db_id  # Remap agent_id to new database ID
+                    content = message_data.get("content")
+                    if isinstance(content, str):
+                        message_data["content"] = await normalize_and_audit(
+                            content,
+                            attribution,
+                            seam='agent_file_import',
+                            organization_id=getattr(actor, 'organization_id', None),
+                        )
+                    elif isinstance(content, list):
+                        for part in content:
+                            if isinstance(part, dict) and part.get("type") == "text" and part.get("text"):
+                                part["text"] = await normalize_and_audit(
+                                    part["text"],
+                                    attribution,
+                                    seam='agent_file_import',
+                                    organization_id=getattr(actor, 'organization_id', None),
+                                )
                     message_obj = Message(**message_data)
                     messages.append(message_obj)
                     # Map file ID to the generated database ID immediately

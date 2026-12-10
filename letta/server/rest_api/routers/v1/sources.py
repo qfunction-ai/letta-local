@@ -353,7 +353,7 @@ async def upload_file_to_source(
     # Use cloud processing for all files (simple files always, complex files with Mistral key)
     logger.info("Running experimental cloud based file processing...")
     safe_create_file_processing_task(
-        load_file_to_source_cloud(server, agent_states, content, source_id, actor, source.embedding_config, file_metadata),
+        load_file_to_source_cloud(server, agent_states, content, source_id, actor, source.embedding_config, file_metadata, attribution=getattr(headers, "attribution", None)),
         file_metadata=file_metadata,
         server=server,
         actor=actor,
@@ -534,6 +534,7 @@ async def load_file_to_source_cloud(
     actor: User,
     embedding_config: EmbeddingConfig,
     file_metadata: FileMetadata,
+    attribution=None,
 ):
     # Choose parser based on mistral API key availability
     if settings.mistral_api_key:
@@ -551,5 +552,6 @@ async def load_file_to_source_cloud(
     else:
         embedder = OpenAIEmbedder(embedding_config=embedding_config, actor=actor)
 
-    file_processor = FileProcessor(file_parser=file_parser, embedder=embedder, actor=actor)
+    # background/ingest work carries the request attribution explicitly
+    file_processor = FileProcessor(file_parser=file_parser, embedder=embedder, actor=actor, attribution=attribution)
     await file_processor.process(agent_states=agent_states, source_id=source_id, content=content, file_metadata=file_metadata)

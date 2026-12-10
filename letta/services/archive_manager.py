@@ -293,6 +293,7 @@ class ArchiveManager:
         tags: Optional[List[str]] = None,
         created_at: Optional[str] = None,
         actor: PydanticUser = None,
+        attribution=None,
     ) -> PydanticPassage:
         """Create a passage in an archive.
 
@@ -348,6 +349,7 @@ class ArchiveManager:
         created_passage = await passage_manager.create_agent_passage_async(
             pydantic_passage=passage,
             actor=actor,
+            attribution=attribution,
         )
 
         # If archive uses Turbopuffer, also write to Turbopuffer (dual-write)

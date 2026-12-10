@@ -120,12 +120,26 @@ class PassageManager:
 
     @enforce_types
     @trace_method
-    async def create_agent_passage_async(self, pydantic_passage: PydanticPassage, actor: PydanticUser) -> PydanticPassage:
+    async def create_agent_passage_async(
+        self, pydantic_passage: PydanticPassage, actor: PydanticUser, attribution=None
+    ) -> PydanticPassage:
         """Create a new agent passage."""
         if not pydantic_passage.archive_id:
             raise ValueError("Agent passage must have archive_id")
         if pydantic_passage.source_id:
             raise ValueError("Agent passage cannot have source_id")
+
+        # the persisted text is normalized (the API-created
+        # passage entry point)
+        from letta.security.hidden_unicode import normalize_and_audit
+
+        if pydantic_passage.text:
+            pydantic_passage.text = await normalize_and_audit(
+                pydantic_passage.text,
+                attribution,
+                seam='passage_api',
+                organization_id=actor.organization_id,
+            )
 
         data = pydantic_passage.model_dump(to_orm=True)
 
@@ -273,13 +287,25 @@ class PassageManager:
     @enforce_types
     @trace_method
     async def create_source_passage_async(
-        self, pydantic_passage: PydanticPassage, file_metadata: PydanticFileMetadata, actor: PydanticUser
+        self, pydantic_passage: PydanticPassage, file_metadata: PydanticFileMetadata, actor: PydanticUser, attribution=None
     ) -> PydanticPassage:
         """Create a new source passage."""
         if not pydantic_passage.source_id:
             raise ValueError("Source passage must have source_id")
         if pydantic_passage.archive_id:
             raise ValueError("Source passage cannot have archive_id")
+
+        # the persisted text is normalized (file ingest chunks)
+        from letta.security.hidden_unicode import normalize_and_audit
+
+        if pydantic_passage.text:
+            pydantic_passage.text = await normalize_and_audit(
+                pydantic_passage.text,
+                attribution,
+                seam='passage_ingest',
+                organization_id=actor.organization_id,
+                file_ingest=True,
+            )
 
         data = pydantic_passage.model_dump(to_orm=True)
 
@@ -435,15 +461,27 @@ class PassageManager:
     @enforce_types
     @trace_method
     async def create_many_source_passages_async(
-        self, passages: List[PydanticPassage], file_metadata: PydanticFileMetadata, actor: PydanticUser
+        self, passages: List[PydanticPassage], file_metadata: PydanticFileMetadata, actor: PydanticUser, attribution=None
     ) -> List[PydanticPassage]:
         """Create multiple source passages."""
+        from letta.security.hidden_unicode import normalize_and_audit
+
         source_passages = []
         for p in passages:
             if not p.source_id:
                 raise ValueError("Source passage must have source_id")
             if p.archive_id:
                 raise ValueError("Source passage cannot have archive_id")
+
+            # the persisted text is normalized (file ingest chunks)
+            if p.text:
+                p.text = await normalize_and_audit(
+                    p.text,
+                    attribution,
+                    seam='passage_ingest',
+                    organization_id=actor.organization_id,
+                    file_ingest=True,
+                )
 
             data = p.model_dump(to_orm=True)
 
@@ -537,6 +575,7 @@ class PassageManager:
         tags: Optional[List[str]] = None,
         created_at: Optional[datetime] = None,
         strict_mode: bool = False,
+        attribution=None,
     ) -> List[PydanticPassage]:
         """Insert passage(s) into archival memory
 
@@ -589,6 +628,7 @@ class PassageManager:
                 passage = await self.create_agent_passage_async(
                     PydanticPassage(**passage_data),
                     actor=actor,
+                    attribution=attribution,
                 )
                 passages.append(passage)
 

@@ -438,6 +438,7 @@ async def _import_agent(
     env_vars: Optional[dict[str, Any]] = None,
     override_embedding_handle: Optional[str] = None,
     override_model_handle: Optional[str] = None,
+    attribution=None,
 ) -> List[str]:
     """
     Import an agent using the new AgentFileSchema format.
@@ -472,6 +473,7 @@ async def _import_agent(
         override_embedding_config=embedding_config_override,
         override_llm_config=llm_config_override,
         project_id=project_id,
+        attribution=attribution,
     )
 
     if not import_result.success:
@@ -599,6 +601,7 @@ async def import_agent(
             env_vars=env_vars,
             override_embedding_handle=final_embedding_handle,
             override_model_handle=final_model_handle,
+            attribution=getattr(headers, "attribution", None),
         )
     else:
         # This is a legacy AgentSchema
@@ -1403,7 +1406,7 @@ async def modify_block_for_agent(
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
 
     block = await server.agent_manager.modify_block_by_label_async(
-        agent_id=agent_id, block_label=block_label, block_update=block_update, actor=actor
+        agent_id=agent_id, block_label=block_label, block_update=block_update, actor=actor, attribution=getattr(headers, "attribution", None)
     )
 
     # This should also trigger a system prompt change in the agent

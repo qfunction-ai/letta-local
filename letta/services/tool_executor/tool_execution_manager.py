@@ -148,7 +148,78 @@ class ToolExecutionManager:
 
             # trim result
             # Convert to string representation, preserving dict structure when within limit
-            return_str = json.dumps(result.func_return) if isinstance(result.func_return, dict) else str(result.func_return)
+            # the one seam where any tool return enters the model
+            # context (built-in, MCP, custom, run_code, multi-agent and
+            # search all funnel through the manager) — normalize before
+            # the return is packaged. Dicts are normalized recursively
+            # (keys and values) and KEEP their type; json.dumps is only
+            # used for the length check.
+            from letta.security.hidden_unicode import normalize_and_audit, normalize_structure_and_audit
+
+            organization_id = getattr(self.actor, "organization_id", None)
+            agent_id = self.agent_state.id if self.agent_state is not None else None
+            if isinstance(result.func_return, dict):
+                result.func_return = await normalize_structure_and_audit(
+                    result.func_return,
+                    self.attribution,
+                    seam='tool_return',
+                    organization_id=organization_id,
+                    agent_id=agent_id,
+                    audit_key=agent_id,
+                )
+            elif isinstance(result.func_return, list):
+                result.func_return = await normalize_structure_and_audit(
+                    result.func_return,
+                    self.attribution,
+                    seam='tool_return',
+                    organization_id=organization_id,
+                    agent_id=agent_id,
+                    audit_key=agent_id,
+                )
+            elif isinstance(result.func_return, str):
+                normalized = await normalize_and_audit(
+                    result.func_return,
+                    self.attribution,
+                    seam='tool_return',
+                    organization_id=organization_id,
+                    agent_id=agent_id,
+                    audit_key=agent_id,
+                )
+                if len(normalized) > tool.return_char_limit:
+                    result.func_return = FUNCTION_RETURN_VALUE_TRUNCATED(normalized, len(normalized), tool.return_char_limit)
+                else:
+                    result.func_return = normalized
+                return result
+            elif isinstance(result.func_return, tuple):
+                # normalized as a structure, like a list
+                result.func_return = await normalize_structure_and_audit(
+                    result.func_return,
+                    self.attribution,
+                    seam='tool_return',
+                    organization_id=organization_id,
+                    agent_id=agent_id,
+                    audit_key=agent_id,
+                )
+            elif result.func_return is None or isinstance(result.func_return, (bool, int, float)):
+                # these scalars cannot carry hidden characters — keep
+                # their type
+                return result
+            else:
+                # anything else: as before — stringify, normalize, cap
+                normalized = await normalize_and_audit(
+                    str(result.func_return),
+                    self.attribution,
+                    seam='tool_return',
+                    organization_id=organization_id,
+                    agent_id=agent_id,
+                    audit_key=agent_id,
+                )
+                if len(normalized) > tool.return_char_limit:
+                    result.func_return = FUNCTION_RETURN_VALUE_TRUNCATED(normalized, len(normalized), tool.return_char_limit)
+                else:
+                    result.func_return = normalized
+                return result
+            return_str = json.dumps(result.func_return, ensure_ascii=False)
             if len(return_str) > tool.return_char_limit:
                 result.func_return = FUNCTION_RETURN_VALUE_TRUNCATED(return_str, len(return_str), tool.return_char_limit)
             return result

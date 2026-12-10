@@ -153,6 +153,7 @@ async def _prepare_in_context_messages_no_persist_async(
     actor: User,
     run_id: Optional[str] = None,
     conversation_id: Optional[str] = None,
+    attribution=None,
 ) -> Tuple[List[Message], List[Message]]:
     """
     Prepares in-context messages for an agent, based on the current state and a new user input.
@@ -293,7 +294,7 @@ async def _prepare_in_context_messages_no_persist_async(
             )
         validate_approval_tool_call_ids(current_in_context_messages[-1], input_messages[0])
         new_in_context_messages = await create_approval_response_message_from_input(
-            agent_state=agent_state, input_message=input_messages[0], run_id=run_id
+            agent_state=agent_state, input_message=input_messages[0], run_id=run_id, attribution=attribution
         )
         follow_up = [m for m in input_messages[1:] if isinstance(m, MessageCreate)]
         skipped = [m for m in input_messages[1:] if not isinstance(m, MessageCreate)]

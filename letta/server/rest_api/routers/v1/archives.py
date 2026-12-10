@@ -250,6 +250,7 @@ async def create_passage_in_archive(
         tags=passage.tags,
         created_at=passage.created_at,
         actor=actor,
+        attribution=getattr(headers, "attribution", None),
     )
 
 

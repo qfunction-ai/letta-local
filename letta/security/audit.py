@@ -50,6 +50,7 @@ class SecurityEventType(str, Enum):
     SECRET_DETECTED = "secret_detected"          # secret in tool args (policy AUDIT)
     INJECTION_DETECTED = "injection_detected"    # prompt injection in tool args (policy AUDIT)
     ARG_VALIDATION_FLAGGED = "arg_validation_flagged"  # tool-arg validator flagged a call in audit mode (log-and-continue, v0.16.44)
+    HIDDEN_UNICODE_REMOVED = "hidden_unicode_removed"  # invisible/spoofable characters removed at a context or persistence seam
     POLICY_AUDIT_MATCHED = "policy_audit_matched"  # custom AUDIT rule matched (log-and-continue, v0.16.37)
     POLICY_UPDATED = "policy_updated"           # policy mutated via REST PUT/PATCH (v0.16.37, L-13)
 
@@ -260,6 +261,7 @@ async def audit_log(
     scope: str = "agent",
     *,
     attribution: Attribution,
+    organization_id: str | None = None,
 ) -> None:
     """Write an audit log entry. Never raises — errors are logged and swallowed.
 
@@ -280,7 +282,7 @@ async def audit_log(
     try:
         await audit_logger.log(
             agent_id=agent_id,
-            organization_id=actor.organization_id if actor else None,
+            organization_id=organization_id or (actor.organization_id if actor else None),
             event_type=event_type,
             event_data=event_data,
             step_id=step_id,

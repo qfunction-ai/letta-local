@@ -317,7 +317,7 @@ class LettaAgentV3(LettaAgentV2):
             )
 
         in_context_messages, input_messages_to_persist = await _prepare_in_context_messages_no_persist_async(
-            input_messages, self.agent_state, self.message_manager, self.actor, None, conversation_id=conversation_id
+            input_messages, self.agent_state, self.message_manager, self.actor, None, conversation_id=conversation_id, attribution=self.attribution
         )
 
         response = self._step(
@@ -404,6 +404,7 @@ class LettaAgentV3(LettaAgentV2):
             self.actor,
             run_id,
             conversation_id=conversation_id,
+            attribution=self.attribution,
         )
         follow_up_messages = []
         if len(input_messages_to_persist) > 1 and input_messages_to_persist[0].role == "approval":
@@ -717,6 +718,7 @@ class LettaAgentV3(LettaAgentV2):
                 self.actor,
                 run_id,
                 conversation_id=conversation_id,
+                attribution=self.attribution,
             )
             follow_up_messages = []
             if len(input_messages_to_persist) > 1 and input_messages_to_persist[0].role == "approval":

@@ -1961,7 +1961,9 @@ class AgentManager:
     @enforce_types
     @raise_on_invalid_id(param_name="agent_id", expected_prefix=PrimitiveType.AGENT)
     @trace_method
-    async def update_memory_if_changed_async(self, agent_id: str, new_memory: Memory, actor: PydanticUser) -> PydanticAgentState:
+    async def update_memory_if_changed_async(
+        self, agent_id: str, new_memory: Memory, actor: PydanticUser, attribution=None
+    ) -> PydanticAgentState:
         """
         Update internal memory object and system prompt if there have been modifications.
 
@@ -1994,7 +1996,7 @@ class AgentManager:
                         # may contain conversation-isolated blocks with different IDs
                         block_id = new_memory.get_block(label).id
                         await self.block_manager.update_block_async(
-                            block_id=block_id, block_update=BlockUpdate(value=updated_value), actor=actor
+                            block_id=block_id, block_update=BlockUpdate(value=updated_value), actor=actor, attribution=attribution
                         )
 
                 # Note: New blocks are already persisted in the creation methods,
@@ -2317,6 +2319,7 @@ class AgentManager:
         block_label: str,
         block_update: BlockUpdate,
         actor: PydanticUser,
+        attribution=None,
     ) -> PydanticBlock:
         """Modifies a block attached to an agent by its label."""
 
@@ -2353,6 +2356,18 @@ class AgentManager:
                 # Extract tags from update data (it's not a column on the block table)
                 new_tags = update_data.pop("tags", None)
 
+                # normalize the value before the raw setattr write (the
+                # most common client path — the core-memory PATCH route)
+                from letta.security.hidden_unicode import normalize_and_audit
+
+                if update_data.get("value"):
+                    update_data["value"] = await normalize_and_audit(
+                        update_data["value"],
+                        attribution,
+                        seam='block_value',
+                        organization_id=actor.organization_id,
+                    )
+
                 for key, value in update_data.items():
                     setattr(matched_block, key, value)
 
@@ -2381,6 +2396,7 @@ class AgentManager:
             block_id=block_id_for_custom_manager,
             block_update=block_update,
             actor=actor,
+            attribution=attribution,
         )
 
     @enforce_types

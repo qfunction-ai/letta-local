@@ -173,7 +173,7 @@ async def create_input_messages(
 
 
 async def create_approval_response_message_from_input(
-    agent_state: AgentState, input_message: ApprovalCreate, run_id: Optional[str] = None
+    agent_state: AgentState, input_message: ApprovalCreate, run_id: Optional[str] = None, attribution=None
 ) -> List[Message]:
     async def maybe_convert_tool_return_message(maybe_tool_return: LettaToolReturn):
         if isinstance(maybe_tool_return, LettaToolReturn):
@@ -181,6 +181,16 @@ async def create_approval_response_message_from_input(
 
             # Handle tool_return content - can be string or list of content parts (text/image)
             if isinstance(tool_return_content, str):
+                # a CLIENT-SUPPLIED tool return enters the model
+                # context without the tool manager — normalize it here
+                from letta.security.hidden_unicode import normalize_and_audit
+
+                tool_return_content = await normalize_and_audit(
+                    tool_return_content,
+                    attribution,
+                    seam='client_tool_return',
+                    organization_id=getattr(agent_state, 'organization_id', None),
+                )
                 # String content - wrap with package_function_response as before
                 func_response = package_function_response(maybe_tool_return.status == "success", tool_return_content, agent_state.timezone)
             else:

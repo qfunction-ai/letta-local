@@ -246,7 +246,7 @@ class LettaAgent(BaseAgent):
             actor=self.actor,
         )
         current_in_context_messages, new_in_context_messages = await _prepare_in_context_messages_no_persist_async(
-            input_messages, agent_state, self.message_manager, self.actor
+            input_messages, agent_state, self.message_manager, self.actor, attribution=self.attribution
         )
         initial_messages = new_in_context_messages
         in_context_messages = current_in_context_messages
@@ -635,7 +635,7 @@ class LettaAgent(BaseAgent):
             4. Processes the response
         """
         current_in_context_messages, new_in_context_messages = await _prepare_in_context_messages_no_persist_async(
-            input_messages, agent_state, self.message_manager, self.actor
+            input_messages, agent_state, self.message_manager, self.actor, attribution=self.attribution
         )
         initial_messages = new_in_context_messages
         in_context_messages = current_in_context_messages
@@ -1012,7 +1012,7 @@ class LettaAgent(BaseAgent):
             actor=self.actor,
         )
         current_in_context_messages, new_in_context_messages = await _prepare_in_context_messages_no_persist_async(
-            input_messages, agent_state, self.message_manager, self.actor
+            input_messages, agent_state, self.message_manager, self.actor, attribution=self.attribution
         )
         initial_messages = new_in_context_messages
         in_context_messages = current_in_context_messages
