@@ -220,9 +220,30 @@ async def get_headers(
                             identity_config,
                             principal.app_id,
                             await get_deployment_id_async(),
+                            jwks_keys=await _resolve_oidc_keys(principal.app_id, identity_config),
                         )
-                    except AppIdentityError:
-                        raise HTTPException(status_code=401, detail="Unauthorized")
+                    except AppIdentityError as e:
+                        # an unknown kid with a jwks_uri configured may
+                        # trigger ONE rate-limited refresh and retry;
+                        # every other failure (and a rate-limited or
+                        # failed refresh) is a generic 401
+                        from letta.security.app_identity import UnknownKidIdentityError
+                        from letta.security.jwks import JwksFetchError
+
+                        if isinstance(e, UnknownKidIdentityError) and identity_config.oidc is not None and identity_config.oidc.jwks_uri:
+                            try:
+                                fresh_keys = await _refresh_for_unknown_kid(principal.app_id, identity_config)
+                                verified = verify_user_assertion(
+                                    assertion,
+                                    identity_config,
+                                    principal.app_id,
+                                    await get_deployment_id_async(),
+                                    jwks_keys=fresh_keys,
+                                )
+                            except (AppIdentityError, JwksFetchError):
+                                raise HTTPException(status_code=401, detail="Unauthorized")
+                        else:
+                            raise HTTPException(status_code=401, detail="Unauthorized")
 
                     attachments = await _attached_orgs(principal)
                     org_ids = [attachment.organization_id for attachment in attachments]
@@ -289,6 +310,37 @@ async def _attached_orgs(principal):
     from letta.orm.app_security_managers import AppOrganizationManager
 
     return await AppOrganizationManager().list_for_app(principal.app_id)
+
+
+async def _resolve_oidc_keys(app_id: str, identity_config):
+    """The key set for an OIDC-configured app: the inline `jwks` keys
+    when configured inline, or the fetched-and-cached keys for a
+    `jwks_uri`. A fetch failure is a generic 401 (fail closed)."""
+    from letta.schemas.app_identity import AppIdentityConfig
+
+    if identity_config.oidc is None:
+        return None
+    if identity_config.oidc.jwks is not None:
+        inline = identity_config.oidc.jwks
+        return inline.get("keys", []) if isinstance(inline, dict) and "keys" in inline else (inline or [])
+    if identity_config.oidc.jwks_uri:
+        from letta.security import jwks
+
+        try:
+            return await jwks.get_keys(app_id, identity_config.oidc)
+        except Exception:
+            # a JWKS outage (or any fetch failure) refuses generically
+            raise HTTPException(status_code=401, detail="Unauthorized")
+    return []
+
+
+async def _refresh_for_unknown_kid(app_id: str, identity_config):
+    """The unknown-kid path: one rate-limited refresh per minute per
+    app. Raises on rate-limit or fetch failure (the caller renders a
+    generic 401)."""
+    from letta.security import jwks
+
+    return await jwks.refresh_for_unknown_kid(app_id, identity_config.oidc)
 
 
 async def _app_context_actor(principal, letta_organization):

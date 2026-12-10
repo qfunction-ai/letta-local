@@ -54,6 +54,13 @@ class AppIdentityError(Exception):
     this as a generic 401 — the reason is never in the response."""
 
 
+class UnknownKidIdentityError(AppIdentityError):
+    """Verification failed because the token's `kid` is not among the
+    known keys. With a `jwks_uri` configured, the dependency layer may
+    attempt ONE rate-limited refresh and retry; without one it is a
+    generic 401 like any other failure."""
+
+
 @dataclass
 class VerifiedSubject:
     issuer: str
@@ -104,7 +111,7 @@ def _select_key(token: str, keys: list, configured_algorithms: List[str]) -> Tup
         raise AppIdentityError("kid required")
     candidates = [k for k in keys if kid is None or k.get("kid") == kid]
     if not candidates:
-        raise AppIdentityError("unknown kid")
+        raise UnknownKidIdentityError("unknown kid")
     for key in candidates:
         if _alg_matches_key(alg, key):
             return key, alg
