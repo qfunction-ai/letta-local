@@ -286,10 +286,39 @@ def test_under_allow_admin_gets_200_and_the_warning_and_event_are_written_once(r
     assert event_data["route"] == "/v1/tags/", rows
 
 
-# ---- app with a user: own org 200, other org 404, nonexistent 404 ----
+# ---- app with a user_id header: 401 under the default  ----
 
 
-def test_app_with_its_own_user_passes_and_foreign_or_missing_users_get_404(registry):
+def test_a_user_id_header_on_an_app_request_is_401_under_the_default(registry):
+    app = _make_app()
+    token = registry["token_one"]
+    user_one = registry["user_one"]
+    user_two = registry["user_two"]
+
+    async def body(http):
+        def hdr(user):
+            return {"Authorization": f"Bearer {token}", "user_id": user}
+
+        return {
+            "own_user": (await http.get("/v1/tags/", headers=hdr(user_one))).status_code,
+            "own_user_actor": (await http.get("/v1/tags/", headers=hdr(user_one))).json().get("actor_id"),
+            "other_org_user": (await http.get("/v1/tags/", headers=hdr(user_two))).status_code,
+            "nonexistent_user": (await http.get("/v1/tags/", headers=hdr(f"user-{uuid.uuid4()}"))).status_code,
+        }
+
+    codes = _run(_wrapped(app, body))
+    assert codes["own_user"] == 401, codes
+    assert codes["other_org_user"] == 401, codes
+    assert codes["nonexistent_user"] == 401, codes
+
+
+def test_the_migration_switch_restores_the_attribution_header_for_unconfigured_apps(registry, monkeypatch):
+    """The migration aid (default off): apps WITHOUT identity config get
+    the attribution-only header behaviour back — own user passes,
+    foreign/missing get 404."""
+    from letta.settings import settings
+
+    monkeypatch.setattr(settings, "app_allow_user_header", True, raising=False)
     app = _make_app()
     token = registry["token_one"]
     user_one = registry["user_one"]

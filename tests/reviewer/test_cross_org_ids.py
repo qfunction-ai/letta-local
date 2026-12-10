@@ -49,6 +49,12 @@ _FakeRegistry._current = None
 @pytest.fixture()
 def registry(monkeypatch, tmp_path):
     import asyncio
+
+    # this suite exercises the pre-verified-identity attribution-only header flows for
+    # apps without identity config — restored by the migration switch
+    from letta.settings import settings as app_settings
+
+    monkeypatch.setattr(app_settings, "app_allow_user_header", True, raising=False)
     import importlib
     import pkgutil
 

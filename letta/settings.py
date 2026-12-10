@@ -399,6 +399,12 @@ class Settings(BaseSettings):
     # and an audit event.
     admin_data_plane: Literal["allow", "deny"] = "deny"
 
+    #  migration aid (plan v4, flagged to the operator): restore the
+    #  trusted `user_id` header for app requests WITHOUT identity
+    # config. Default OFF — an app with identity_config never falls back
+    # to the header, and the startup warns when this is on.
+    app_allow_user_header: bool = False
+
     # Run limits: the deployment defaults are ON. An operator can lower
     # them or disable one explicitly with 0 (warned once at startup);
     # unset means these defaults. Negative values are refused at startup.

@@ -205,6 +205,13 @@ async def lifespan(app_: FastAPI):
             "database password is the known compose default; rotate it (README: Keys and passwords) — the value is never logged"
         )
 
+    #  migration aid: the trusted app user_id header is restored for
+    # unconfigured apps only — warned once at startup
+    if settings.app_allow_user_header:
+        logging.getLogger(__name__).warning(
+            "LETTA_ALLOW_APP_USER_HEADER is on: the trusted app user_id header is restored for apps without identity config — migrate to verified identity; it never applies to apps with identity config"
+        )
+
     # v0.16.44: the number of network grants on the books at startup —
     # counts only, never tool ids
     try:

@@ -22,6 +22,7 @@ dependencies = [
     "setuptools>=70",
     "prettytable>=3.9.0",
     "docstring-parser>=0.16,<0.17",
+    "pyjwt[crypto]>=2.15.1",
     "httpx>=0.28.0",
     "numpy>=2.1.0",
     "demjson3>=3.0.6",

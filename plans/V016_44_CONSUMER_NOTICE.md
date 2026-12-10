@@ -400,3 +400,43 @@ while the server connects with the known default it logs a warning — the
 value is never logged. The new `GET /v1/admin/posture` reports the
 database-password state only as a boolean, never the value or its
 length.
+
+## Verified delegated identity 
+
+An app can now verify its end users instead of naming them. With
+identity configured on the app (admin-written `identity_config`),
+requests carry a signed assertion in the `X-Letta-User-Assertion`
+header; the server verifies it (inline public keys or OIDC via JWKS)
+and maps the subject to a user by (organization, issuer, subject).
+JIT provisioning is available per app but OFF by default.
+
+**The trusted client `user_id` header is ended for apps.** An app
+request carrying a `user_id` header is refused (401), whether or not
+the app has identity configured. An app with identity configured acts
+as the verified subject; an app without it can use only
+`app_no_user` routes with the app-context actor. An operator may set
+the migration switch (see the README: `LETTA_ALLOW_APP_USER_HEADER`,
+default off) to restore the  attribution-only header behaviour
+for apps WITHOUT identity config — a migration aid with a startup
+warning; it never applies to apps with identity config. Example,
+configured app (verified subject):
+
+```
+Authorization: Bearer llapp_...
+X-Letta-User-Assertion: <signed assertion for the end user>
+```
+
+Example, unconfigured app under the migration switch:
+
+```
+Authorization: Bearer llapp_...
+user_id: user-<uuid>        # attribution only — restored by the switch
+```
+
+There is **no per-user authorization inside an organization**:
+verified identity gives attribution and organization isolation only —
+a verified subject's user can do everything that user can do. There
+is no `jti` replay check within the assertion's ≤300-second lifetime;
+the app credential is also required on every request, which is the
+replay boundary. Tokens are never logged; the `kid`, `iss` and `sub`
+may appear in logs and audit events.

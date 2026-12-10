@@ -1,3 +1,4 @@
+import asyncio
 from typing import List, Optional
 
 from sqlalchemy import select
@@ -16,6 +17,12 @@ from letta.settings import settings
 from letta.utils import enforce_types
 
 logger = get_logger(__name__)
+
+
+# the JIT single-flight lock: process-local serialization for concurrent
+# first requests of the same subject; the database's unique index remains
+# the cross-replica guarantee
+_jit_singleflight_lock = asyncio.Lock()
 
 
 class UserManager:
@@ -98,6 +105,71 @@ class UserManager:
                 raise NoResultFound(f"User not found with id={actor_id}")
 
             return user.to_pydantic()
+
+    async def get_actor_by_external_identity_async(self, organization_id: str, external_issuer: str, external_subject: str) -> PydanticUser:
+        """Fetch the user mapped to (org, external_issuer, external_subject)
+        — the  verified-identity subject mapping, keyed on the
+        `uq_users_external_identity` unique index."""
+        async with db_registry.async_session() as session:
+            stmt = select(UserModel).where(
+                UserModel.organization_id == organization_id,
+                UserModel.external_issuer == external_issuer,
+                UserModel.external_subject == external_subject,
+            )
+            result = await session.execute(stmt)
+            user = result.scalar_one_or_none()
+            if not user:
+                raise NoResultFound(f"User not found for external identity ({external_issuer}, {external_subject})")
+            return user.to_pydantic()
+
+    async def upsert_actor_by_external_identity_async(
+        self, organization_id: str, external_issuer: str, external_subject: str, name: Optional[str] = None
+    ) -> PydanticUser:
+        """JIT provisioning: create the mapped user on the unique index,
+        tolerating a concurrent creator. Two layers of serialization:
+        a process-local single-flight lock (one event loop, many
+        concurrent first requests) and the database's unique index
+        itself — the cross-replica guarantee. A loser of the index race
+        re-reads instead of racing."""
+        import asyncio as _asyncio
+        import uuid as _uuid
+
+        async def _read():
+            async with db_registry.async_session() as session:
+                stmt = select(UserModel).where(
+                    UserModel.organization_id == organization_id,
+                    UserModel.external_issuer == external_issuer,
+                    UserModel.external_subject == external_subject,
+                )
+                result = await session.execute(stmt)
+                user = result.scalar_one_or_none()
+                return user.to_pydantic() if user else None
+
+        async with _jit_singleflight_lock:
+            existing = await _read()
+            if existing:
+                return existing
+            async with db_registry.async_session() as session:
+                user = UserModel(
+                    id=f"user-{_uuid.uuid4()}",
+                    organization_id=organization_id,
+                    external_issuer=external_issuer,
+                    external_subject=external_subject,
+                    name=name or f"{external_subject} (provisioned)",
+                    is_deleted=False,
+                )
+                session.add(user)
+                try:
+                    await session.commit()
+                    await session.refresh(user)
+                    return user.to_pydantic()
+                except Exception:
+                    await session.rollback()
+            # lost the index race (another replica won): re-read
+            existing = await _read()
+            if existing:
+                return existing
+            raise RuntimeError(f"JIT provisioning could not resolve the concurrent create for ({external_issuer}, {external_subject})")
 
     @enforce_types
     @trace_method

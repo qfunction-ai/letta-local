@@ -647,6 +647,10 @@ def suite_app(world):
     # data routes must refuse the server password for this suite
     deny_was = app_settings.admin_data_plane
     app_settings.admin_data_plane = "deny"
+    # the suite's app flows use the pre-verified-identity attribution-only header for
+    # apps without identity config — restored by the migration switch
+    header_was = app_settings.app_allow_user_header
+    app_settings.app_allow_user_header = True
     # stdio MCP is off by default; the MCP cases use a local stdio command
     stdio_was = tool_settings.mcp_disable_stdio
     tool_settings.mcp_disable_stdio = False
@@ -672,6 +676,7 @@ def suite_app(world):
         cls.request_embeddings = original
     LLMClient.create = _STASH["original_create"]
     app_settings.admin_data_plane = deny_was
+    app_settings.app_allow_user_header = header_was
     MCPServerManager.resync_mcp_server_tools = _STASH["original_resync"]
     MCPServerManager.list_tools_by_mcp_server_from_db = _STASH["original_list_tools"]
     MCPServerManager.execute_mcp_server_tool = _STASH["original_execute"]
@@ -2231,3 +2236,115 @@ def test_the_cases_run_against_the_registry_created_in_the_hook(world):
 
 
 
+
+
+def test_the_verified_identity_boundary_on_the_cross_app_world(world, suite_app):
+    """The default (verified-identity) mode exercised on the suite's own
+    world: the foreign app is configured with app_assertion (through the
+    admin route), its linked user carries the external mapping, and a
+    signed assertion acts as that user — own passes; the foreign cases
+    stay in {401, 403, 404}."""
+    import base64 as _b64
+    import hashlib as _hashlib
+    import hmac as _hmac
+    import json as _json
+    import time as _time
+    import uuid as _uuid
+
+    import jwt as _jwt
+    from cryptography.hazmat.primitives import serialization as _serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa as _rsa
+
+    from letta.orm.app_security_managers import AppPrincipalManager
+    from letta.server.rest_api.routers.v1.admin import set_app_identity
+    from letta.services.user_manager import UserManager
+    from letta.schemas.user import UserUpdate
+
+    app_b_id = world["ids"]["app_b"] if "app_b" in world.get("ids", {}) else world["ids"].get("b")
+    assert app_b_id, list(world["ids"].keys())
+
+    key = _rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk = _json.loads(_jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key()))
+    jwk["kid"] = "suite-key-1"
+    jwk["alg"] = "RS256"
+
+    # the deployment id, pre-seeded (pg on_conflict is unusable on sqlite)
+    deployment_id = "deployment-suite-" + _uuid.uuid4().hex[:12]
+
+    async def _seed():
+        from letta.orm.deployment_state import DeploymentState
+        from letta.server.db import db_registry
+        from datetime import datetime, timezone
+
+        async with db_registry.async_session() as session:
+            session.add(
+                DeploymentState(key="deployment_id", value=deployment_id, updated_at=datetime.now(timezone.utc))
+            )
+            # the preprovisioned mapping: B's linked user carries the
+            # external identity the assertion will present (the ORM
+            # columns are admin-set, not part of the public user schema)
+            from letta.orm.user import User as UserModel
+
+            user = await session.get(UserModel, world["users"]["b"])
+            user.external_issuer = app_b_id
+            user.external_subject = "verified-user-b"
+            await session.commit()
+            return user.id
+
+    _run(_seed())
+
+    async def _configure():
+        from letta.security.app_identity import reset_deployment_id_cache
+
+        reset_deployment_id_cache()
+        await set_app_identity(
+            app_b_id,
+            {
+                "app_assertion": {"public_keys": [jwk], "algorithms": ["RS256"], "max_lifetime_seconds": 300},
+                "provisioning": "preprovisioned",
+            },
+        )
+
+    _run(_configure())
+
+    now = int(_time.time())
+    payload = {
+        "iss": app_b_id,
+        "sub": "verified-user-b",
+        "aud": deployment_id,
+        "exp": now + 120,
+        "iat": now,
+    }
+    header = _b64.urlsafe_b64encode(_json.dumps({"alg": "RS256", "typ": "JWT", "kid": "suite-key-1"}).encode()).rstrip(b"=").decode()
+    body = _b64.urlsafe_b64encode(_json.dumps(payload).encode()).rstrip(b"=").decode()
+    signing_input = f"{header}.{body}".encode()
+    from cryptography.hazmat.primitives import hashes as _hashes
+    from cryptography.hazmat.primitives.asymmetric import padding as _padding
+
+    signature = key.sign(signing_input, _padding.PKCS1v15(), _hashes.SHA256())
+    real_sig = _b64.urlsafe_b64encode(signature).rstrip(b"=").decode()
+    assertion = f"{header}.{body}.{real_sig}"
+
+    async def body_fn(http):
+        own = await http.get(
+            "/v1/tags/",
+            headers={"Authorization": f"Bearer {world['tokens']['b']}", "X-Letta-User-Assertion": assertion},
+        )
+        foreign_a = await http.get(
+            "/v1/tags/",
+            headers={"Authorization": f"Bearer {world['tokens']['a']}", "X-Letta-User-Assertion": assertion},
+        )
+        foreign_b = await http.get(
+            "/v1/tags/",
+            headers={"Authorization": f"Bearer {world['tokens']['b']}", "user_id": world["users"]["a"]},
+        )
+        return {
+            "own": own.status_code,
+            "foreign_a": foreign_a.status_code,
+            "foreign_b_header": foreign_b.status_code,
+        }
+
+    codes = _run(_wrapped(suite_app, body_fn))
+    assert codes["own"] == 200, codes
+    assert codes["foreign_a"] in (401, 403, 404), codes
+    assert codes["foreign_b_header"] in (401, 403, 404), codes

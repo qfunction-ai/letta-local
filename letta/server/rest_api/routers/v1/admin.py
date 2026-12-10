@@ -208,6 +208,36 @@ async def get_app(app_id: str):
     return await _app_view(app_id)
 
 
+@router.put("/apps/{app_id}/identity")
+async def set_app_identity(app_id: str, config: dict):
+    """Write the app's identity configuration. Validated by
+    AppIdentityConfig — invalid input is a 422. The audit records the
+    mechanism only, never key material."""
+    from letta.orm.app_security_managers import AppPrincipalManager
+    from letta.schemas.app_identity import AppIdentityConfig
+
+    await _app_or_404(AppPrincipalManager(), app_id)
+    try:
+        validated = AppIdentityConfig(**config)
+    except Exception as e:
+        raise HTTPException(status_code=422, detail=f"invalid identity config: {e}")
+    await AppPrincipalManager().set_identity_config(app_id, validated.model_dump())
+    mechanism = "oidc" if validated.oidc is not None else "app_assertion"
+    await _write_audit("admin.app.identity.set", {"app_id": app_id, "mechanism": mechanism})
+    return await _app_view(app_id)
+
+
+@router.delete("/apps/{app_id}/identity")
+async def clear_app_identity(app_id: str):
+    """Clear the app's identity configuration. Audited."""
+    from letta.orm.app_security_managers import AppPrincipalManager
+
+    await _app_or_404(AppPrincipalManager(), app_id)
+    await AppPrincipalManager().set_identity_config(app_id, None)
+    await _write_audit("admin.app.identity.cleared", {"app_id": app_id})
+    return await _app_view(app_id)
+
+
 @router.post("/apps/{app_id}/revoke")
 async def revoke_app(app_id: str):
     from letta.orm.app_principals import AppPrincipal

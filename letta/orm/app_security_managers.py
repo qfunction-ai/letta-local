@@ -44,6 +44,22 @@ class AppPrincipalManager:
         async with db_registry.async_session() as session:
             return await session.get(AppPrincipal, principal_id)
 
+    async def set_identity_config(self, principal_id: str, identity_config: Optional[dict]) -> Optional[AppPrincipal]:
+        """Write (or clear) the app's identity configuration. The config
+        is validated by the caller (AppIdentityConfig) — the route's
+        audit records the mechanism, never the key material."""
+        from letta.server.db import db_registry
+
+        async with db_registry.async_session() as session:
+            principal = await session.get(AppPrincipal, principal_id)
+            if principal is None:
+                return None
+            principal.identity_config = identity_config
+            principal.updated_at = datetime.now(timezone.utc)
+            await session.commit()
+            await session.refresh(principal)
+            return principal
+
     async def list(self) -> List[AppPrincipal]:
         from letta.server.db import db_registry
         from sqlalchemy import select

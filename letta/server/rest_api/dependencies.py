@@ -154,7 +154,29 @@ async def get_headers(
 
             actor = await UserManager().get_actor_or_default_async(actor_id=actor_id)
         elif principal is not None and principal.kind == "app":
+            # : the trusted client `user_id` header is ENDED for
+            # apps. A header on an app request is 401 — whether or not
+            # the app has identity_config — unless the operator enabled
+            # LETTA_ALLOW_APP_USER_HEADER, which restores today's
+            # attribution-only behaviour for apps WITHOUT identity
+            # config only (a migration aid, never for configured apps).
             if actor_id is not None:
+                allow_header = False
+                if settings.app_allow_user_header:
+                    # the app's identity config lives on its row, loaded by
+                    # id — the Principal carries only kind/app_id/
+                    # credential_id. A load error counts as configured
+                    # (fail closed): the header is refused.
+                    from letta.orm.app_security_managers import AppPrincipalManager
+
+                    try:
+                        row = await AppPrincipalManager().get(principal.app_id)
+                        configured = bool(row is not None and row.identity_config)
+                    except Exception:
+                        configured = True
+                    allow_header = not configured
+                if not allow_header:
+                    raise HTTPException(status_code=401, detail="Unauthorized")
                 from letta.orm.errors import NoResultFound
                 from letta.services.user_manager import UserManager
 
@@ -166,10 +188,78 @@ async def get_headers(
                 if resolved.organization_id not in org_ids:
                     raise HTTPException(status_code=404, detail="user not found")
                 actor = resolved
-            elif scope_kind == SCOPE_APP_NO_USER:
-                actor = await _app_context_actor(principal, letta_organization)
             else:
-                raise HTTPException(status_code=401, detail="Unauthorized")
+                assertion = request.headers.get("X-Letta-User-Assertion")
+                identity_config_raw = None
+                if assertion is not None:
+                    from letta.orm.app_security_managers import AppPrincipalManager
+
+                    try:
+                        row = await AppPrincipalManager().get(principal.app_id)
+                        identity_config_raw = row.identity_config if row is not None else None
+                    except Exception:
+                        # fail closed: a config load error refuses
+                        # verification generically
+                        raise HTTPException(status_code=401, detail="Unauthorized")
+                if assertion is not None and identity_config_raw:
+                    from letta.orm.app_security_managers import AppOrganizationManager
+                    from letta.schemas.app_identity import AppIdentityConfig
+                    from letta.security.app_identity import AppIdentityError, get_deployment_id_async, verify_user_assertion
+                    from letta.services.user_manager import UserManager
+
+                    try:
+                        identity_config = AppIdentityConfig(**identity_config_raw)
+                    except Exception:
+                        # a malformed identity config refuses verification
+                        # generically, like any other failure
+                        raise HTTPException(status_code=401, detail="Unauthorized")
+
+                    try:
+                        verified = verify_user_assertion(
+                            assertion,
+                            identity_config,
+                            principal.app_id,
+                            await get_deployment_id_async(),
+                        )
+                    except AppIdentityError:
+                        raise HTTPException(status_code=401, detail="Unauthorized")
+
+                    attachments = await _attached_orgs(principal)
+                    org_ids = [attachment.organization_id for attachment in attachments]
+                    if len(org_ids) > 1 and not identity_config.organization_claim:
+                        # more than one organization and no claim to
+                        # disambiguate: refuse rather than guess
+                        raise HTTPException(status_code=401, detail="Unauthorized")
+                    if identity_config.organization_claim:
+                        candidates = [org for org in org_ids if verified.organization == org]
+                        if len(candidates) == 0:
+                            raise HTTPException(status_code=401, detail="Unauthorized")
+                        if len(candidates) > 1:
+                            # the claim matched two of the app's
+                            # organizations: ambiguous, refused
+                            raise HTTPException(status_code=401, detail="Unauthorized")
+                        target_org = candidates[0]
+                    else:
+                        target_org = org_ids[0]
+
+                    manager = UserManager()
+                    if identity_config.provisioning == "jit":
+                        actor = await manager.upsert_actor_by_external_identity_async(
+                            target_org, verified.issuer, verified.subject
+                        )
+                    else:
+                        try:
+                            actor = await manager.get_actor_by_external_identity_async(
+                                target_org, verified.issuer, verified.subject
+                            )
+                        except Exception:
+                            # unknown subject under preprovisioned is a
+                            # generic 401, like every verification failure
+                            raise HTTPException(status_code=401, detail="Unauthorized")
+                elif scope_kind == SCOPE_APP_NO_USER:
+                    actor = await _app_context_actor(principal, letta_organization)
+                else:
+                    raise HTTPException(status_code=401, detail="Unauthorized")
 
         return HeaderParams(
             actor_id=actor.id if actor is not None else actor_id,
