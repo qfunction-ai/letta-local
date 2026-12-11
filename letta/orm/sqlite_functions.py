@@ -9,8 +9,9 @@ from letta.constants import MAX_EMBEDDING_DIM
 from letta.log import get_logger
 from letta.settings import DatabaseChoice, settings
 
-if settings.database_engine == DatabaseChoice.SQLITE:
-    import sqlite_vec
+# Vector serialization below uses the sqlite-vec "raw bytes" format
+# inlined as float32 tobytes() — see the note in letta/helpers/converters.py
+# for why the old conditional import of sqlite_vec had to go.
 
 logger = get_logger(__name__)
 
@@ -29,7 +30,7 @@ def adapt_array(arr):
 
     # Ensure float32 for compatibility
     arr = arr.astype(np.float32)
-    return sqlite_vec.serialize_float32(arr.tolist())
+    return np.asarray(arr, dtype=np.float32).tobytes()
 
 
 def convert_array(text):
