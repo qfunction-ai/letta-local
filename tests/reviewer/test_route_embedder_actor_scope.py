@@ -52,8 +52,10 @@ def routed(monkeypatch):
     class _FakeParser:
         pass
 
-    monkeypatch.setattr(folders_router, "MarkitdownFileParser", _FakeParser)
-    monkeypatch.setattr(sources_router, "MarkitdownFileParser", _FakeParser)
+    # the routes choose the parser through the shared factory
+    import letta.services.file_processor.parser as parser_pkg
+
+    monkeypatch.setattr(parser_pkg, "build_file_parser", lambda env=None: _FakeParser())
 
     class _FakeProcessor:
         def __init__(self, *a, **kw):

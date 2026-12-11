@@ -191,7 +191,8 @@ async def _preflight_async() -> int:
         legacy = classification["legacy"]
         plaintext_n = counts[_RowClass.PLAINTEXT]
         unmarked_n = counts[_RowClass.UNMARKED_ENCRYPTED]
-        legacy_n = sum(legacy.values())
+        legacy_n = legacy["move"] + legacy["clear"]
+        kept_n = legacy["kept"]
 
         # 2. key check (no writes)
         status, message = await key_check_status_async()
@@ -209,7 +210,8 @@ async def _preflight_async() -> int:
         if ambiguous_rows:
             logger.error(
                 "deployment preflight: ambiguous stored secrets need a manual decision "
-                f"(plaintext={plaintext_n} unmarked={unmarked_n} legacy={legacy_n} ambiguous={len(ambiguous_rows)})"
+                f"(plaintext={plaintext_n} unmarked={unmarked_n} legacy_move={legacy['move']} "
+                f"legacy_clear={legacy['clear']} kept={kept_n} ambiguous={len(ambiguous_rows)})"
             )
             for row_ref in ambiguous_rows:
                 logger.error(f"deployment preflight ambiguous row: {row_ref}")
@@ -219,7 +221,8 @@ async def _preflight_async() -> int:
         to_rewrite = plaintext_n + unmarked_n
         logger.info(
             "deployment preflight counts: "
-            f"plaintext={plaintext_n} unmarked_encrypted={unmarked_n} legacy={legacy_n} marked={classification['marked']}"
+            f"plaintext={plaintext_n} unmarked_encrypted={unmarked_n} legacy_move={legacy['move']} "
+            f"legacy_clear={legacy['clear']} kept={kept_n} marked={classification['marked']}"
         )
         if to_rewrite == 0 and legacy_n == 0:
             logger.info("deployment preflight: nothing to rewrite")

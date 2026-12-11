@@ -105,10 +105,10 @@ def test_json_null_rows_are_not_counted_and_apply_clears_without_moving(db, regi
     conn.close()
 
     counts = _legacy_counts()
-    assert counts == {"clear": 0, "move": 0}, "JSON null is not legacy plaintext: nothing counted"
+    assert counts == {"clear": 0, "move": 0, "kept": 0}, "JSON null is not legacy plaintext: nothing counted"
 
     dry = _dry_run()
-    assert dry["legacy"] == {"clear": 0, "move": 0}, "no report warning for JSON-null rows"
+    assert dry["legacy"] == {"clear": 0, "move": 0, "kept": 0}, "no report warning for JSON-null rows"
 
     changed, _skipped = _run_apply()
     assert changed is True, "apply still runs (the residue clear)"
@@ -130,7 +130,7 @@ def test_a_real_json_headers_row_is_still_moved(db, registry):
     conn.close()
 
     counts = _legacy_counts()
-    assert counts == {"clear": 0, "move": 1}, "a real headers row is still counted as a move"
+    assert counts == {"clear": 0, "move": 1, "kept": 0}, "a real headers row is still counted as a move"
 
     changed, _moved_skipped = _run_apply()
     assert changed is True
@@ -150,7 +150,7 @@ def test_a_ds1_cleared_row_is_still_untouched(db, registry):
     conn.close()
 
     counts = _legacy_counts()
-    assert counts == {"clear": 0, "move": 0}, "a cleared row is not legacy plaintext"
+    assert counts == {"clear": 0, "move": 0, "kept": 0}, "a cleared row is not legacy plaintext"
 
     _changed, _cleared_skipped = _run_apply()
     legacy_after, enc_after = _row(db, "k-cleared")

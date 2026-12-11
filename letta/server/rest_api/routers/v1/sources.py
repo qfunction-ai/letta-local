@@ -33,8 +33,6 @@ from letta.services.file_processor.embedder.openai_embedder import OpenAIEmbedde
 from letta.services.file_processor.embedder.pinecone_embedder import PineconeEmbedder
 from letta.services.file_processor.file_processor import FileProcessor
 from letta.services.file_processor.file_types import get_allowed_media_types, get_extension_to_mime_type_map, register_mime_types
-from letta.services.file_processor.parser.markitdown_parser import MarkitdownFileParser
-from letta.services.file_processor.parser.mistral_parser import MistralFileParser
 from letta.settings import settings
 from letta.utils import safe_create_file_processing_task, safe_create_task, sanitize_filename
 from letta.validators import FileId, SourceId
@@ -536,11 +534,11 @@ async def load_file_to_source_cloud(
     file_metadata: FileMetadata,
     attribution=None,
 ):
-    # Choose parser based on mistral API key availability
-    if settings.mistral_api_key:
-        file_parser = MistralFileParser()
-    else:
-        file_parser = MarkitdownFileParser()
+    # One place chooses the parser; Mistral is a cloud provider, so the
+    # provider posture gates it like any other cloud call.
+    from letta.services.file_processor.parser import build_file_parser
+
+    file_parser = build_file_parser()
 
     # determine which embedder to use - turbopuffer takes precedence
     if should_use_tpuf():

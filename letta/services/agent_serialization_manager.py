@@ -47,8 +47,6 @@ from letta.services.file_manager import FileManager
 from letta.services.file_processor.embedder.openai_embedder import OpenAIEmbedder
 from letta.services.file_processor.embedder.pinecone_embedder import PineconeEmbedder
 from letta.services.file_processor.file_processor import FileProcessor
-from letta.services.file_processor.parser.markitdown_parser import MarkitdownFileParser
-from letta.services.file_processor.parser.mistral_parser import MistralFileParser
 from letta.services.files_agents_manager import FileAgentManager
 from letta.services.group_manager import GroupManager
 from letta.services.mcp_manager import MCPManager
@@ -93,7 +91,11 @@ class AgentSerializationManager:
         self.file_manager = file_manager
         self.file_agent_manager = file_agent_manager
         self.message_manager = message_manager
-        self.file_parser = MistralFileParser() if settings.mistral_api_key else MarkitdownFileParser()
+        # One place chooses the parser; Mistral is a cloud provider, so the
+        # provider posture gates it like any other cloud call.
+        from letta.services.file_processor.parser import build_file_parser
+
+        self.file_parser = build_file_parser()
 
         # ID mapping state for export
         self._db_to_file_ids: Dict[str, str] = {}

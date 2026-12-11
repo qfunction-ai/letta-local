@@ -402,8 +402,13 @@ def test_upgrade_logs_never_contain_values(monkeypatch, caplog):
 
 def test_the_legacy_plan():
     from letta.cli.secrets_cli import legacy_action
+    from letta.helpers.crypto_utils import CryptoUtils
 
-    assert legacy_action("text", "tok", "enc:v1:x") == "clear"
+    # a "clear" plan requires the encrypted copy to verify under the
+    # current key; a copy that does not decrypt keeps the legacy value
+    assert legacy_action("text", "tok", CryptoUtils.encrypt("tok")) == "clear"
+    assert legacy_action("text", "tok", "not-valid-ciphertext") == "kept"
+    assert legacy_action("text", "tok", "enc:v1:x") == "kept"
     assert legacy_action("text", "tok", None) == "move"
     assert legacy_action("text", None, None) is None
     assert legacy_action("text", "", None) is None
