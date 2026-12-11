@@ -842,6 +842,13 @@ async def modify_approval_for_tool(
     return await server.agent_manager.get_agent_by_id_async(agent_id=agent_id, actor=actor)
 
 
+def tool_gate_refusal_reason(result) -> "Optional[str]":
+    """The caller-facing refusal reason carried on a sandbox-path refusal
+    result (the run-code gate, the sandbox gates), or None for any other
+    result — ordinary tool failures keep the erased-func_return behaviour."""
+    return getattr(result, "_refusal_reason", None)
+
+
 @router.post("/{agent_id}/tools/{tool_name}/run", response_model=ToolExecutionResult, operation_id="run_tool_for_agent")
 async def run_tool_for_agent(
     agent_id: AgentId,
@@ -918,6 +925,13 @@ async def run_tool_for_agent(
         function_args=_canonical_args,
         tool=tool,
     )
+
+    # a sandbox-path refusal (the run-code gate, the sandbox gates) marks
+    # itself with the caller-facing named reason: surface it as 403, the
+    # same shape as this route's own policy-deny path above
+    refusal_reason = tool_gate_refusal_reason(tool_execution_result)
+    if refusal_reason is not None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=refusal_reason)
 
     # don't return a result if the tool execution failed
     if tool_execution_result.status == "error":

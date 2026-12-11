@@ -212,7 +212,12 @@ class SandboxToolExecutor(ToolExecutor):
                         agent_state, actor, tool.name, SANDBOX_GATE_DENIED_MESSAGE, attribution=self.attribution
                     )
                     logger.warning(f"Tool refused by a sandbox gate: {type(refusal).__name__}")
-                    return self._handle_execution_error(refusal, function_name, traceback.format_exc())
+                    result = self._handle_execution_error(refusal, function_name, str(refusal))
+                    # the structured marker carries the caller-facing named
+                    # refusal (with its remedy, without the traceback); the
+                    # direct route maps it to 403
+                    result._refusal_reason = str(refusal)
+                    return result
 
             # Promote staging files (sandbox tools that wrote to .staging/)
             # Isolated from tool execution — a promotion failure should not

@@ -184,8 +184,10 @@ class LettaBuiltinToolExecutor(ToolExecutor):
         )
 
     async def run_code_with_tools(self, agent_state: "AgentState", code: str) -> ToolExecutionResult:
-        from e2b_code_interpreter import AsyncSandbox
-
+        # The gate runs FIRST — before anything touches the E2B dependency —
+        # so a restrictive-policy agent gets the named refusal and its
+        # tool_denied audit event on every deployment, including ones
+        # without the cloud-tool-sandbox extra installed.
         from letta.security.policy_gate import RESTRICTIVE_MESSAGE, policy_is_restrictive
         from letta.utils import get_friendly_error_msg
 
@@ -204,14 +206,30 @@ class LettaBuiltinToolExecutor(ToolExecutor):
 
         if policy_is_restrictive(checker, getattr(agent_state, "tool_rules", None)):
             await _audit_sandbox_tool_denied(agent_state, getattr(self, "actor", None), "run_code_with_tools", RESTRICTIVE_MESSAGE, attribution=self.attribution)
-            return ToolExecutionResult(
+            refusal = ToolExecutionResult(
                 status="error",
                 func_return=RESTRICTIVE_MESSAGE,
                 agent_state=agent_state,
             )
+            refusal._refusal_reason = RESTRICTIVE_MESSAGE
+            return refusal
+
+        try:
+            from e2b_code_interpreter import AsyncSandbox
+        except ImportError as e:
+            logger.warning("e2b_code_interpreter unavailable: %s", type(e).__name__)
+            return ToolExecutionResult(
+                status="error",
+                func_return="run_code_with_tools needs the E2B sandbox, which is not available in this deployment (the `cloud-tool-sandbox` extra is not installed)",
+                agent_state=agent_state,
+            )
 
         if tool_settings.e2b_api_key is None:
-            raise ValueError("E2B_API_KEY is not set")
+            return ToolExecutionResult(
+                status="error",
+                func_return="run_code_with_tools needs the E2B sandbox, which is not available in this deployment (E2B_API_KEY is not set)",
+                agent_state=agent_state,
+            )
 
         env = {"LETTA_AGENT_ID": agent_state.id}
         env.update(agent_state.get_agent_env_vars_as_dict())
@@ -302,8 +320,9 @@ class LettaBuiltinToolExecutor(ToolExecutor):
         )
 
     async def run_code(self, agent_state: "AgentState", code: str, language: Literal["python", "js", "ts", "r", "java"]) -> str:
-        from e2b_code_interpreter import AsyncSandbox
-
+        # The no-injection decision runs FIRST — before anything touches the
+        # E2B dependency — so the downgrade and its audit are decided on
+        # every deployment, including ones without the extra installed.
         from letta.security.direct_tool_policy import SANDBOX_NO_INJECTION_MESSAGE
         from letta.security.policy_gate import policy_is_restrictive
 
@@ -323,8 +342,30 @@ class LettaBuiltinToolExecutor(ToolExecutor):
             inject_tools = False
             await _audit_sandbox_tool_denied(agent_state, getattr(self, "actor", None), "run_code", SANDBOX_NO_INJECTION_MESSAGE, attribution=self.attribution)
 
+        try:
+            from e2b_code_interpreter import AsyncSandbox
+        except ImportError as e:
+            logger.warning("e2b_code_interpreter unavailable: %s", type(e).__name__)
+            return json.dumps(
+                {
+                    "status": "error",
+                    "func_return": "run_code needs the E2B sandbox, which is not available in this deployment (the `cloud-tool-sandbox` extra is not installed)",
+                    "stdout": [],
+                    "stderr": [],
+                },
+                ensure_ascii=False,
+            )
+
         if tool_settings.e2b_api_key is None:
-            raise ValueError("E2B_API_KEY is not set")
+            return json.dumps(
+                {
+                    "status": "error",
+                    "func_return": "run_code needs the E2B sandbox, which is not available in this deployment (E2B_API_KEY is not set)",
+                    "stdout": [],
+                    "stderr": [],
+                },
+                ensure_ascii=False,
+            )
 
         # Create the sandbox, using template if configured (similar to tool_execution_sandbox.py)
         if tool_settings.e2b_sandbox_template_id:

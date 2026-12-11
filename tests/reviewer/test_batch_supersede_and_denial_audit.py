@@ -192,11 +192,18 @@ def test_run_code_downgrade_records_tool_denied(monkeypatch, denial_spy):
     executor = LettaBuiltinToolExecutor.__new__(LettaBuiltinToolExecutor)
     executor.attribution = None
 
-    with pytest.raises(ValueError, match="E2B_API_KEY"):
-        # the downgrade lets the call continue (tool injection off); the
-        # next checkpoint is the missing e2b key, so the observable end is
-        # that error — the audit event is what this test pins
-        asyncio.run(executor.run_code(agent_state=state, code="print('x')", language="python"))
+    out = asyncio.run(executor.run_code(agent_state=state, code="print('x')", language="python"))
+    # the downgrade lets the call continue (tool injection off); the next
+    # checkpoint is the missing e2b dependency, so the observable end is
+    # the NAMED error (never a raise, never a traceback) — the audit event
+    # is what this test pins
+    import json
+
+    parsed = json.loads(out)
+    assert parsed["status"] == "error"
+    assert "E2B_API_KEY is not set" in parsed["func_return"]
+    assert "needs the E2B sandbox" in parsed["func_return"]
+    assert "Traceback" not in json.dumps(parsed)
     assert len(denial_spy) == 1, f"exactly one tool_denied event expected, got {denial_spy}"
     assert denial_spy[0]["tool_name"] == "run_code"
     assert denial_spy[0]["reason"], "the event must carry the downgrade reason"

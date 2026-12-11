@@ -458,3 +458,110 @@ def test_reencrypt_never_writes_the_check_row(fresh_pg):
     assert mcp_rows[0][1].startswith("enc:v1:")
     stored = _table_rows(uri, "deployment_state", ["key"], order_by="key")
     assert stored == []  # no check row
+
+
+# ---- the run-code gate refusal surfaces on the direct route ----
+#
+# The run-code gate refuses a restrictive-policy agent before anything
+# touches the E2B dependency, records the tool_denied audit event, and
+# the direct route maps the structured refusal marker to 403 with the
+# caller-facing reason (the same shape as the route's own policy-deny
+# path). This is the route-level half of the gate-first fix; the
+# executor-level half lives in test_run_code_gate_first.py.
+
+
+def test_the_run_code_gate_refusal_surfaces_as_403_with_the_reason_and_the_audit(fresh_pg):
+    import asyncio
+    from types import SimpleNamespace
+
+    import pytest as _pytest
+    from fastapi import HTTPException
+    from sqlalchemy import select
+
+    fresh_pg()
+
+    from letta.orm.agent import Agent as AgentModel
+    from letta.orm.security_event import SecurityEvent as SecurityEventModel
+    from letta.orm.tool import Tool as ToolModel
+    from letta.orm.tools_agents import ToolsAgents
+    from letta.schemas.enums import AgentType, ToolType
+    from letta.schemas.mcp_server import ToolExecuteRequest
+    from letta.security.policy_gate import RESTRICTIVE_MESSAGE
+    from letta.server.db import db_registry
+    from letta.server.rest_api.routers.v1.agents import run_tool_for_agent
+    from letta.services.agent_manager import AgentManager
+    from letta.services.user_manager import UserManager
+
+    async def world():
+        actor = await UserManager().get_actor_or_default_async()
+
+        agent_id = "agent-9a7b8c6d-0000-4000-8000-000000000001"
+        tool_id = "tool-5d4e3f2a-0000-4000-8000-000000000001"
+        async with db_registry.async_session() as session:
+            session.add(
+                AgentModel(
+                    id=agent_id,
+                    name="run-code-gate",
+                    system="s",
+                    agent_type=AgentType.letta_v1_agent,
+                    organization_id=actor.organization_id,
+                    _created_by_id=actor.id,
+                    _last_updated_by_id=actor.id,
+                )
+            )
+            session.add(
+                ToolModel(
+                    id=tool_id,
+                    name="run_code_with_tools",
+                    tool_type=ToolType.letta_builtin,
+                    organization_id=actor.organization_id,
+                    _created_by_id=actor.id,
+                    _last_updated_by_id=actor.id,
+                )
+            )
+            session.add(ToolsAgents(agent_id=agent_id, tool_id=tool_id))
+            await session.commit()
+        return actor, agent_id
+
+    actor, agent_id = asyncio.run(world())
+
+    server = SimpleNamespace(
+        user_manager=UserManager(),
+        agent_manager=AgentManager(),
+        message_manager=SimpleNamespace(),
+        run_manager=SimpleNamespace(),
+        block_manager=SimpleNamespace(),
+        passage_manager=SimpleNamespace(),
+    )
+    request = ToolExecuteRequest(args={"code": "print('diag-should-not-run')"})
+
+    async def call_route():
+        return await run_tool_for_agent(
+            agent_id=agent_id,
+            tool_name="run_code_with_tools",
+            request=request,
+            server=server,
+            headers=SimpleNamespace(actor_id=None, attribution=None),
+        )
+
+    try:
+        result = asyncio.run(call_route())
+    except HTTPException as e:
+        assert e.status_code == 403, e.status_code
+        assert e.detail == RESTRICTIVE_MESSAGE, e.detail
+    else:
+        _pytest.fail(f"the route returned a 200-shaped result instead of the 403 refusal: {str(result)[:200]}")
+
+    async def event_count():
+        async with db_registry.async_session() as session:
+            rows = (
+                await session.execute(
+                    select(SecurityEventModel).where(
+                        SecurityEventModel.agent_id == agent_id, SecurityEventModel.event_type == "tool_denied"
+                    )
+                )
+            ).scalars().all()
+            return len(rows)
+
+    events = asyncio.run(event_count())
+    assert events == 1, f"exactly one tool_denied audit event expected, found {events}"
