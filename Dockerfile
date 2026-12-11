@@ -224,8 +224,17 @@ COPY --from=builder /app .
 
 # A dangling interpreter must fail the BUILD, not the first boot: the venv's
 # python and alembic run here, in the final stage, before anything else.
-RUN /app/.venv/bin/python -c "import letta" && \
-    /app/.venv/bin/alembic --help > /dev/null
+# The import runs against a THROWAWAY LETTA_DIR that this RUN removes —
+# letta.log creates <LETTA_DIR>/logs at import, and a /root/.letta baked
+# into the image would trip startup.sh's pre-v0.16.41 banner at runtime
+# (skipping the LETTA_DIR export, breaking tool execution and the managed
+# key path on every default deployment). The build fails if /root/.letta
+# exists afterwards. No ENV LETTA_DIR is set: real pre-.41 volumes must
+# still be detected.
+RUN LETTA_DIR=/tmp/build-check /app/.venv/bin/python -c "import letta" && \
+    LETTA_DIR=/tmp/build-check /app/.venv/bin/alembic --help > /dev/null && \
+    rm -rf /tmp/build-check && \
+    test ! -e /root/.letta
 
 # Force DNS over TCP at runtime (Landlock sandbox blocks UDP; glibc resolver needs TCP)
 # Handled by RES_OPTIONS=use-vc in the compose environment — no /etc/resolv.conf write needed.
