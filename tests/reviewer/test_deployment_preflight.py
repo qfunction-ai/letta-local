@@ -508,21 +508,9 @@ LEGACY_SANDBOX_ID = "sandbox-a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
 
 
 async def _ensure_default_actor():
-    """The migrations create the schema, not the default organization and
-    actor — those are the server's startup job. Create them the way the
-    startup does so the manager calls have a real actor."""
-    from letta.orm.organization import Organization as OrganizationModel
-    from letta.server.db import db_registry
-    from letta.services.user_manager import UserManager
+    from tests.reviewer.conftest import ensure_default_actor
 
-    org_id = "org-00000000-0000-4000-8000-000000000000"
-    async with db_registry.async_session() as session:
-        exists = (await session.execute(select(OrganizationModel).where(OrganizationModel.id == org_id))).scalar_one_or_none()
-        if exists is None:
-            session.add(OrganizationModel(id=org_id, name="default_org", privileged_tools=False))
-            await session.commit()
-    return await UserManager().create_default_actor_async(org_id=org_id)
-
+    return await ensure_default_actor()
 
 async def _seed_legacy_row(organization_id: str, config: dict) -> str:
     """Insert a .43-shaped row: type local, the org, a config that differs

@@ -179,3 +179,25 @@ def _wait_for_log(caplog, fragment, timeout=30.0):
             return
         time.sleep(0.1)
     raise AssertionError(f"log fragment not seen within {timeout}s: {fragment}")
+
+
+async def ensure_default_actor():
+    """The migrations create the schema, not the default organization and
+    actor — those are the server's startup job. Create them the way the
+    startup does so the manager calls have a real actor. Shared by the
+    preflight tests and the Postgres-routed route tests."""
+    from sqlalchemy import select
+
+    from letta.orm.organization import Organization as OrganizationModel
+    from letta.server.db import db_registry
+    from letta.services.user_manager import UserManager
+
+    org_id = "org-00000000-0000-4000-8000-000000000000"
+    async with db_registry.async_session() as session:
+        exists = (
+            await session.execute(select(OrganizationModel).where(OrganizationModel.id == org_id))
+        ).scalar_one_or_none()
+        if exists is None:
+            session.add(OrganizationModel(id=org_id, name="default_org", privileged_tools=False))
+            await session.commit()
+    return await UserManager().create_default_actor_async(org_id=org_id)

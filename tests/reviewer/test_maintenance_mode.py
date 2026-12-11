@@ -486,6 +486,7 @@ def test_the_run_code_gate_refusal_surfaces_as_403_with_the_reason_and_the_audit
     from letta.orm.tools_agents import ToolsAgents
     from letta.schemas.enums import AgentType, ToolType
     from letta.schemas.mcp_server import ToolExecuteRequest
+    from letta.security.audit import Attribution
     from letta.security.policy_gate import RESTRICTIVE_MESSAGE
     from letta.server.db import db_registry
     from letta.server.rest_api.routers.v1.agents import run_tool_for_agent
@@ -493,17 +494,47 @@ def test_the_run_code_gate_refusal_surfaces_as_403_with_the_reason_and_the_audit
     from letta.services.user_manager import UserManager
 
     async def world():
-        actor = await UserManager().get_actor_or_default_async()
+        from tests.reviewer.conftest import ensure_default_actor
+
+        actor = await ensure_default_actor()
 
         agent_id = "agent-9a7b8c6d-0000-4000-8000-000000000001"
         tool_id = "tool-5d4e3f2a-0000-4000-8000-000000000001"
         async with db_registry.async_session() as session:
+            from letta.orm.provider import Provider as ProviderOrm
+            from letta.orm.provider_model import ProviderModel as ProviderModelOrm
+
+            session.add(
+                ProviderOrm(
+                    id="provider-11111111-0000-4000-8000-000000000001",
+                    name="ollama",
+                    provider_type="ollama",
+                    provider_category="base",
+                    base_url="http://localhost:11434",
+                    organization_id=actor.organization_id,
+                )
+            )
+            session.add(
+                ProviderModelOrm(
+                    id="model-22222222-0000-4000-8000-000000000001",
+                    handle="ollama/gpt-x",
+                    display_name="gpt-x",
+                    name="gpt-x",
+                    provider_id="provider-11111111-0000-4000-8000-000000000001",
+                    organization_id=actor.organization_id,
+                    model_type="llm",
+                    model_endpoint_type="ollama",
+                )
+            )
             session.add(
                 AgentModel(
                     id=agent_id,
                     name="run-code-gate",
                     system="s",
                     agent_type=AgentType.letta_v1_agent,
+                    llm_config={"model": "gpt-x", "model_endpoint_type": "ollama", "model_endpoint_url": "http://localhost:1", "context_window": 8000},
+                    message_buffer_autoclear=False,
+                    enable_sleeptime=False,
                     organization_id=actor.organization_id,
                     _created_by_id=actor.id,
                     _last_updated_by_id=actor.id,
@@ -513,12 +544,15 @@ def test_the_run_code_gate_refusal_surfaces_as_403_with_the_reason_and_the_audit
                 ToolModel(
                     id=tool_id,
                     name="run_code_with_tools",
-                    tool_type=ToolType.letta_builtin,
+                    tool_type=ToolType.LETTA_BUILTIN,
+                    tags=[],
+                    return_char_limit=8000,
                     organization_id=actor.organization_id,
                     _created_by_id=actor.id,
                     _last_updated_by_id=actor.id,
                 )
             )
+            await session.flush()
             session.add(ToolsAgents(agent_id=agent_id, tool_id=tool_id))
             await session.commit()
         return actor, agent_id
@@ -541,7 +575,10 @@ def test_the_run_code_gate_refusal_surfaces_as_403_with_the_reason_and_the_audit
             tool_name="run_code_with_tools",
             request=request,
             server=server,
-            headers=SimpleNamespace(actor_id=None, attribution=None),
+            headers=SimpleNamespace(
+                actor_id=None,
+                attribution=Attribution(principal_id="admin", idp_issuer=None, idp_subject=None, principal_scope="deployment"),
+            ),
         )
 
     try:
