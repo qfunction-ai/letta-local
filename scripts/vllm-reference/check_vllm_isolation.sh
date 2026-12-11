@@ -39,10 +39,14 @@ fail() { echo "FAIL: $*"; FAIL=$((FAIL + 1)); }
 if [ -z "$N3_ONLY" ]; then  # stage 1: the full-stack checks (GPU session)
 
 # http_status METHOD URL [AUTH_HEADER_VALUE] -> prints the HTTP status, or "ERR:<reason>" if no response
+# The auth value (when present, a Bearer credential) goes through the exec
+# environment, not argv — a credential in argv is visible to every process
+# listing on the container. Read once into the header, then removed.
 http_status() {
-  $COMPOSE exec -T letta python3 - "$1" "$2" "${3:-}" <<'PY'
-import sys, urllib.request, urllib.error
-method, url, auth = sys.argv[1], sys.argv[2], sys.argv[3]
+  VLLM_PROBE_AUTH="${3:-}" $COMPOSE exec -T -e VLLM_PROBE_AUTH letta python3 - "$1" "$2" <<'PY'
+import os, sys, urllib.request, urllib.error
+method, url = sys.argv[1], sys.argv[2]
+auth = os.environ.pop("VLLM_PROBE_AUTH", "")
 data = b"{}" if method == "POST" else None
 req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
 if auth:
@@ -137,11 +141,11 @@ done
 # before this verdict line; LOCAL mode keeps the original unguarded form — identical
 # behaviour, an abort here is the local mode's failure mode.)
 if [ -n "${VLLM_REMOTE:-}" ]; then
-status=$($COMPOSE exec -T letta python3 - "$PROXY_KEY" <<'PY' || true
-import json, sys, urllib.request, urllib.error
+status=$(VLLM_PROBE_KEY="$PROXY_KEY" $COMPOSE exec -T -e VLLM_PROBE_KEY letta python3 - <<'PY' || true
+import json, os, sys, urllib.request, urllib.error
 body = json.dumps({"model": "not-a-pinned-model", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1}).encode()
 req = urllib.request.Request("http://vllm-proxy:8080/v1/chat/completions", data=body, method="POST",
-                             headers={"Content-Type": "application/json", "Authorization": "Bearer " + sys.argv[1]})
+                             headers={"Content-Type": "application/json", "Authorization": "Bearer " + os.environ.pop("VLLM_PROBE_KEY", "")})
 try:
     print(urllib.request.urlopen(req, timeout=30).status)
 except urllib.error.HTTPError as e:
@@ -151,11 +155,11 @@ except Exception as e:
 PY
 )
 else
-status=$($COMPOSE exec -T letta python3 - "$PROXY_KEY" <<'PY'
-import json, sys, urllib.request, urllib.error
+status=$(VLLM_PROBE_KEY="$PROXY_KEY" $COMPOSE exec -T -e VLLM_PROBE_KEY letta python3 - <<'PY'
+import json, os, sys, urllib.request, urllib.error
 body = json.dumps({"model": "not-a-pinned-model", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1}).encode()
 req = urllib.request.Request("http://vllm-proxy:8080/v1/chat/completions", data=body, method="POST",
-                             headers={"Content-Type": "application/json", "Authorization": "Bearer " + sys.argv[1]})
+                             headers={"Content-Type": "application/json", "Authorization": "Bearer " + os.environ.pop("VLLM_PROBE_KEY", "")})
 try:
     print(urllib.request.urlopen(req, timeout=30).status)
 except urllib.error.HTTPError as e:
@@ -170,16 +174,16 @@ case "$status" in 4??) pass "unpinned model rejected ($status)";; *) fail "unpin
 # /v1/models must list exactly the served name.
 # (REMOTE mode only: the `|| true`, same reason as above; LOCAL mode unguarded.)
 if [ -n "${VLLM_REMOTE:-}" ]; then
-models=$($COMPOSE exec -T letta python3 - "$PROXY_KEY" <<'PY' || true
-import json, sys, urllib.request
-req = urllib.request.Request("http://vllm-proxy:8080/v1/models", headers={"Authorization": "Bearer " + sys.argv[1]})
+models=$(VLLM_PROBE_KEY="$PROXY_KEY" $COMPOSE exec -T -e VLLM_PROBE_KEY letta python3 - <<'PY' || true
+import json, os, sys, urllib.request
+req = urllib.request.Request("http://vllm-proxy:8080/v1/models", headers={"Authorization": "Bearer " + os.environ.pop("VLLM_PROBE_KEY", "")})
 print(",".join(sorted(m["id"] for m in json.load(urllib.request.urlopen(req, timeout=10))["data"])))
 PY
 )
 else
-models=$($COMPOSE exec -T letta python3 - "$PROXY_KEY" <<'PY'
-import json, sys, urllib.request
-req = urllib.request.Request("http://vllm-proxy:8080/v1/models", headers={"Authorization": "Bearer " + sys.argv[1]})
+models=$(VLLM_PROBE_KEY="$PROXY_KEY" $COMPOSE exec -T -e VLLM_PROBE_KEY letta python3 - <<'PY'
+import json, os, sys, urllib.request
+req = urllib.request.Request("http://vllm-proxy:8080/v1/models", headers={"Authorization": "Bearer " + os.environ.pop("VLLM_PROBE_KEY", "")})
 print(",".join(sorted(m["id"] for m in json.load(urllib.request.urlopen(req, timeout=10))["data"])))
 PY
 )
