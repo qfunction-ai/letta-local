@@ -391,13 +391,16 @@ def reencrypt(
     preflight writes the key check row. reencrypt itself NEVER writes the
     key check row.
     """
-    # requires a key
+    # requires a key — the same resolver the server and the deployment
+    # preflight use: the environment, then LETTA_ENCRYPTION_KEY_FILE, then
+    # the managed keys/encryption_key file startup.sh writes
     from letta.settings import settings
 
-    if not getattr(settings, "encryption_key", None):
+    if not settings.resolved_encryption_key()[0]:
         raise typer.BadParameter(
-            "No encryption key configured (LETTA_ENCRYPTION_KEY). The command requires one — "
-            "re-encrypting requires knowing the destination key."
+            "No encryption key configured (LETTA_ENCRYPTION_KEY, LETTA_ENCRYPTION_KEY_FILE, or the managed "
+            "keys/encryption_key file). The command requires one — re-encrypting requires knowing the "
+            "destination key."
         )
 
     if apply and not yes:
@@ -468,7 +471,7 @@ def report_unmarked_secret_rows() -> None:
     """
     from letta.settings import settings
 
-    if not getattr(settings, "encryption_key", None):
+    if not settings.resolved_encryption_key()[0]:
         return
     import asyncio as _aio
 

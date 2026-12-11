@@ -342,15 +342,38 @@ def _read_managed_pg_password() -> Optional[str]:
     pgdata_copy = _read_secret_file(os.path.join(pgdata_dir, ".letta_pg_password"), treat_unreadable_as_absent=True)
     if pgdata_copy is not None:
         return pgdata_copy
-    return _read_secret_file(os.path.join(_constants_letta_dir(), "pg_password"), treat_unreadable_as_absent=True)
+    for candidate in _managed_letta_dirs():
+        copy_ = _read_secret_file(os.path.join(candidate, "pg_password"), treat_unreadable_as_absent=True)
+        if copy_ is not None:
+            return copy_
+    return None
 
 
 # The managed key lives under <letta_dir>/keys/encryption_key so that a
 # docker exec'd CLI — which inherits no environment — still resolves the
 # same key the server uses.
 _MANAGED_KEY_SUBPATH = os.path.join("keys", "encryption_key")
+# The image's data directory: startup.sh exports LETTA_DIR=/data/letta into
+# its own process, but a `docker exec`'d CLI inherits the container
+# environment — where LETTA_DIR may be unset — and would otherwise resolve
+# the managed files at ~/.letta and miss them. When LETTA_DIR is unset the
+# managed-location lookup checks this directory too (the same choice
+# startup.sh makes); an explicitly set LETTA_DIR is never widened.
+_IMAGE_DATA_DIR = "/data/letta"
 _KEY_CHARSET = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
 _KEY_MIN_LENGTH = 32
+
+
+def _managed_letta_dirs() -> list:
+    """The directories the managed-file lookup consults: the resolved
+    LETTA_DIR always; the image's /data/letta as well — only when LETTA_DIR
+    is unset — so a docker exec'd CLI (no environment) finds the files the
+    server wrote there."""
+    dirs = [str(_constants_letta_dir())]
+    explicit = os.environ.get("LETTA_DIR")
+    if not explicit and _IMAGE_DATA_DIR != dirs[0]:
+        dirs.append(_IMAGE_DATA_DIR)
+    return dirs
 
 # Each distinct source is logged once; the key value and length never are.
 _LOGGED_KEY_SOURCES: set = set()
@@ -766,12 +789,15 @@ class Settings(BaseSettings):
 
     def encryption_file_path(self) -> Optional[str]:
         """The key file to consult: the explicit setting when set, otherwise
-        the managed location when that file exists. None when neither."""
+        the managed location when that file exists — under the resolved
+        LETTA_DIR, and (with LETTA_DIR unset) under the image's data
+        directory as well. None when neither exists."""
         if self.encryption_key_file:
             return self.encryption_key_file
-        managed = os.path.join(_constants_letta_dir(), _MANAGED_KEY_SUBPATH)
-        if os.path.exists(managed):
-            return managed
+        for candidate in _managed_letta_dirs():
+            managed = os.path.join(candidate, _MANAGED_KEY_SUBPATH)
+            if os.path.exists(managed):
+                return managed
         return None
 
     @property
