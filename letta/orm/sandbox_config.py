@@ -56,7 +56,21 @@ class SandboxConfig(SqlalchemyBase, OrganizationMixin):
             inner["allowed_tcp_connect_ports"] = intersect_with_operator_ports(ports, origin=f"sandbox config {self.id}")
             if isinstance(data.get("config"), dict):
                 data["config"] = inner
-        return PydanticSandboxConfig(type=self.type, config=data, organization_id=self.organization_id)
+        # The id and the metadata columns travel with the load: callers
+        # address the stored row by the returned id (the startup's
+        # create-or-update, the sandbox env-var lookups, the REST views).
+        # Omitting them made the schema generate a fresh id, and every
+        # caller then addressed a row that does not exist.
+        return PydanticSandboxConfig(
+            id=self.id,
+            type=self.type,
+            config=data,
+            organization_id=self.organization_id,
+            created_by_id=self._created_by_id,
+            last_updated_by_id=self._last_updated_by_id,
+            created_at=self.created_at,
+            updated_at=self.updated_at,
+        )
 
 
 class SandboxEnvironmentVariable(SqlalchemyBase, OrganizationMixin, SandboxConfigMixin):

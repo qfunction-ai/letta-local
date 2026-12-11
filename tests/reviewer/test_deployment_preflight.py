@@ -18,6 +18,7 @@ LETTA_TEST_PG_URI to a postgresql:// URI (the Migration Tester variable);
 without it only the SQLite-skip and static tests run.
 """
 
+import asyncio
 import logging
 import os
 import pathlib
@@ -29,7 +30,13 @@ import pytest
 from typer.testing import CliRunner
 
 from letta.helpers.crypto_utils import CryptoUtils
+from letta.schemas.environment_variables import SandboxEnvironmentVariableCreate
+from letta.schemas.sandbox_config import LocalSandboxConfig, SandboxConfig, SandboxConfigCreate, SandboxType
+from letta.services.sandbox_config_manager import SandboxConfigManager
+from letta.services.user_manager import UserManager
 from letta.settings import settings
+from sqlalchemy import select
+from letta.orm.sandbox_config import SandboxConfig as SandboxConfigModel
 from tests.reviewer.conftest import (
     AMBIGUOUS_VALUE,
     KEY_CHECK_PROBE,
@@ -482,3 +489,205 @@ def test_startup_sh_runs_preflight_after_the_migration_and_before_the_collector(
         assert f"{code})" in start
     # the preflight is NOT exported into the environment
     assert "export LETTA_ENCRYPTION_KEY" not in start
+
+
+# ---- the sandbox config identity round trip (Blocker-5) ----
+#
+# SandboxConfig.to_pydantic() is the load point for stored sandbox
+# configs. When it drops the row's id, the schema generates a fresh one,
+# and every caller of the returned id — the startup's create-or-update,
+# the sandbox env-var lookups, the REST views — addresses a row that does
+# not exist: a restored .43 row (the documented dump-and-restore
+# migration) crashes the server at startup, a .44 operator who changes
+# the tool sandbox directory between restarts crashes it too, and
+# sandbox-level environment variables are never delivered to tools on
+# fresh databases. These tests pin the identity and the field round trip
+# through the manager's own calls, on a fresh Postgres database each.
+
+LEGACY_SANDBOX_ID = "sandbox-a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
+
+
+async def _ensure_default_actor():
+    """The migrations create the schema, not the default organization and
+    actor — those are the server's startup job. Create them the way the
+    startup does so the manager calls have a real actor."""
+    from letta.orm.organization import Organization as OrganizationModel
+    from letta.server.db import db_registry
+    from letta.services.user_manager import UserManager
+
+    org_id = "org-00000000-0000-4000-8000-000000000000"
+    async with db_registry.async_session() as session:
+        exists = (await session.execute(select(OrganizationModel).where(OrganizationModel.id == org_id))).scalar_one_or_none()
+        if exists is None:
+            session.add(OrganizationModel(id=org_id, name="default_org", privileged_tools=False))
+            await session.commit()
+    return await UserManager().create_default_actor_async(org_id=org_id)
+
+
+async def _seed_legacy_row(organization_id: str, config: dict) -> str:
+    """Insert a .43-shaped row: type local, the org, a config that differs
+    from what the current boot would write."""
+    from letta.server.db import db_registry
+
+    async with db_registry.async_session() as session:
+        row = SandboxConfigModel(
+            id=LEGACY_SANDBOX_ID,
+            type=SandboxType.LOCAL,
+            organization_id=organization_id,
+            config=config,
+        )
+        session.add(row)
+        await session.commit()
+    return row.id
+
+
+async def _sandbox_table_rows() -> list:
+    from letta.server.db import db_registry
+
+    async with db_registry.async_session() as session:
+        return list((await session.execute(select(SandboxConfigModel))).scalars().all())
+
+
+def test_the_startup_update_path_addresses_the_existing_sandbox_row(fresh_pg):
+    """A .43-shaped row: the startup's create-or-update must update THE
+    seeded row, not die on an id the load point invented."""
+    fresh_pg()
+
+    async def run():
+        actor = await _ensure_default_actor()
+        seeded_id = await _seed_legacy_row(actor.organization_id, {"sandbox_dir": "/legacy/tool-exec-dir"})
+        mgr = SandboxConfigManager()
+        try:
+            returned = await mgr.create_or_update_sandbox_config_async(
+                SandboxConfigCreate(config=LocalSandboxConfig(sandbox_dir="/app/tool-exec-dir")), actor=actor
+            )
+        except Exception as e:
+            from letta.orm.errors import NoResultFound
+
+            if isinstance(e, NoResultFound):
+                pytest.fail(
+                    "the create-or-update path raised NoResultFound: the load point handed it a generated id "
+                    f"instead of the stored row's ({type(e).__name__}: {e})"
+                )
+            raise
+        return seeded_id, returned, await _sandbox_table_rows()
+
+    seeded_id, returned, rows = asyncio.run(run())
+    assert returned.id == seeded_id == LEGACY_SANDBOX_ID, (
+        f"the returned id must be the stored row's ({seeded_id}), got {returned.id}"
+    )
+    assert len(rows) == 1, f"the update must keep one row, found {len(rows)}"
+    assert rows[0].config.get("sandbox_dir") == "/app/tool-exec-dir", "the stored config must be the new one"
+
+
+def test_two_sandbox_writes_to_the_same_type_keep_one_row(fresh_pg):
+    fresh_pg()
+
+    async def run():
+        actor = await _ensure_default_actor()
+        mgr = SandboxConfigManager()
+        first = await mgr.create_or_update_sandbox_config_async(
+            SandboxConfigCreate(config=LocalSandboxConfig(sandbox_dir="/tools-a")), actor=actor
+        )
+        second = await mgr.create_or_update_sandbox_config_async(
+            SandboxConfigCreate(config=LocalSandboxConfig(sandbox_dir="/tools-b")), actor=actor
+        )
+        return first, second, await _sandbox_table_rows()
+
+    first, second, rows = asyncio.run(run())
+    assert second.id == first.id, f"the second write must address the first row ({first.id}), got {second.id}"
+    assert len(rows) == 1, f"one row must remain, found {len(rows)}"
+
+
+def test_an_unchanged_sandbox_lookup_returns_the_stored_id(fresh_pg):
+    fresh_pg()
+
+    async def run():
+        actor = await _ensure_default_actor()
+        mgr = SandboxConfigManager()
+        stored = await mgr.create_or_update_sandbox_config_async(
+            SandboxConfigCreate(config=LocalSandboxConfig(sandbox_dir="/tools-a")), actor=actor
+        )
+        found = await mgr.get_sandbox_config_by_type_async(SandboxType.LOCAL, actor=actor)
+        return stored, found
+
+    stored, found = asyncio.run(run())
+    assert found is not None
+    assert found.id == stored.id, f"the lookup must return the stored id ({stored.id}), got {found.id}"
+
+
+def test_sandbox_env_vars_are_delivered_through_the_default_config_id(fresh_pg):
+    fresh_pg()
+
+    async def run():
+        actor = await _ensure_default_actor()
+        mgr = SandboxConfigManager()
+        await mgr.create_or_update_sandbox_config_async(
+            SandboxConfigCreate(config=LocalSandboxConfig(sandbox_dir="/tools-a")), actor=actor
+        )
+        # the env var is created on the id read from the TABLE, not on the
+        # id the load point handed back — on the defect the latter is a
+        # phantom that would fail here with a foreign-key error instead of
+        # the assertion below
+        from letta.server.db import db_registry
+
+        async with db_registry.async_session() as session:
+            row = (await session.execute(select(SandboxConfigModel))).scalars().one()
+        await mgr.create_sandbox_env_var_async(
+            SandboxEnvironmentVariableCreate(key="UPG_PROBE_VAR", value="probe-value"),
+            sandbox_config_id=row.id,
+            actor=actor,
+        )
+        cfg = await mgr.get_or_create_default_sandbox_config_async(SandboxType.LOCAL, actor)
+        env = await mgr.get_sandbox_env_vars_as_dict_async(sandbox_config_id=cfg.id, actor=actor)
+        return cfg, env
+
+    cfg, env = asyncio.run(run())
+    assert "UPG_PROBE_VAR" in env, (
+        f"the sandbox env var must be delivered through the default config's id ({cfg.id}); "
+        f"the dict held {sorted(env)}"
+    )
+
+
+def test_the_sandbox_load_point_carries_every_orm_column(fresh_pg):
+    fresh_pg()
+
+    async def run():
+        actor = await _ensure_default_actor()
+        mgr = SandboxConfigManager()
+        stored = await mgr.create_or_update_sandbox_config_async(
+            SandboxConfigCreate(config=LocalSandboxConfig(sandbox_dir="/tools-a")), actor=actor
+        )
+        found = await mgr.get_sandbox_config_by_type_async(SandboxType.LOCAL, actor=actor)
+        from letta.server.db import db_registry
+
+        async with db_registry.async_session() as session:
+            row = (await session.execute(select(SandboxConfigModel))).scalars().one()
+        return stored, found, row
+
+    stored, found, row = asyncio.run(run())
+
+    # the field list is built from the schema and the ORM columns, with the
+    # creator fields mapped to their underscore-prefixed columns
+    # the field list is built from the TABLE: every schema field that is
+    # also a column travels (directly or through its underscore-prefixed
+    # creator column); a schema field added later that is also a column is
+    # picked up automatically
+    cols = {c.key for c in SandboxConfigModel.__table__.columns}
+    column_for = {}
+    for field in SandboxConfig.model_fields:
+        if field in cols:
+            column_for[field] = field
+        elif "_" + field in cols:
+            column_for[field] = "_" + field
+    assert {"id", "created_by_id", "last_updated_by_id"}.issubset(column_for), (
+        "the round trip must at least cover the identity and the creator fields; "
+        f"the mapping held {sorted(column_for)}"
+    )
+    for field, column in column_for.items():
+        expected = getattr(row, column)
+        actual = getattr(found, field)
+        assert actual == expected, (
+            f"the load point must carry {field}: the row has {expected!r}, the pydantic has {actual!r}"
+        )
+    assert stored.id == row.id
