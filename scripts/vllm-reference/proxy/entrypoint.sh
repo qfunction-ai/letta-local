@@ -26,8 +26,10 @@ else
 fi
 
 # Refuse keys that could break out of the nginx string literal or are too weak.
+# The charset is [A-Za-z0-9] so the conf template can embed the key in a
+# regex map key without escaping.
 case "$PROXY_KEY$UPSTREAM_KEY" in
-  *[!A-Za-z0-9_-]*) echo "FATAL: keys must be [A-Za-z0-9_-] only (generate with: openssl rand -hex 32)" >&2; exit 1 ;;
+  *[!A-Za-z0-9]*) echo "FATAL: keys must be [A-Za-z0-9] only (since v0.16.44 '-' and '_' are refused); generate with: openssl rand -hex 32" >&2; exit 1 ;;
 esac
 if [ ${#PROXY_KEY} -lt 32 ] || [ ${#UPSTREAM_KEY} -lt 32 ]; then
   echo "FATAL: keys must be at least 32 characters" >&2
