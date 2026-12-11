@@ -693,7 +693,7 @@ def _make_executor_with_audit_spy(state, monkeypatch, custom_tool):
     async def _spy_audit(agent_state, actor, tool_name, detail, attribution=None):
         audit_calls.append({"tool_name": tool_name, "detail": detail})
 
-    monkeypatch.setattr(_bte, "_audit_sandbox_policy_event", _spy_audit)
+    monkeypatch.setattr(_bte, "_audit_sandbox_tool_denied", _spy_audit)
 
     from letta.services.tool_executor.builtin_tool_executor import LettaBuiltinToolExecutor
 

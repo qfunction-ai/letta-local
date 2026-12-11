@@ -1086,8 +1086,7 @@ def test_the_route_level_denial_carries_the_attribution(attribution_world, monke
 def test_the_sandbox_refusal_event_carries_the_app_attribution(attribution_world, monkeypatch):
     """The factory forwards the attribution to the executor: a
     run_code_with_tools refusal under an app attribution writes the real
-    policy_audit_matched event row carrying the app, the issuer and the
-    subject. (At fafada60 the factory dropped the attribution — the
+    tool_denied event row carrying the app, the issuer and the subject. (At fafada60 the factory dropped the attribution — the
     event was lost and counted as a write failure.)"""
     import json
     import time as _time
@@ -1302,7 +1301,7 @@ def test_the_sandbox_refusal_event_carries_the_app_attribution(attribution_world
         async with db_registry.async_session() as session:
             from sqlalchemy import select
 
-            result = await session.execute(select(SecurityEvent).where(SecurityEvent.event_type == "policy_audit_matched"))
+            result = await session.execute(select(SecurityEvent).where(SecurityEvent.event_type == "tool_denied"))
             return result.scalars().all()
 
     events = asyncio.run(_read())

@@ -12,6 +12,7 @@ from letta.schemas.user import User
 from letta.services.agent_manager import AgentManager
 from letta.services.sandbox_credentials_service import SandboxCredentialsService
 from letta.services.tool_executor.tool_executor_base import ToolExecutor
+from letta.services.helpers.tool_execution_helper import SandboxRefusalError, ToolVenvDisabledError
 from letta.services.tool_sandbox.local_sandbox import AsyncToolSandboxLocal
 from letta.settings import tool_settings
 from letta.types import JsonDict
@@ -22,6 +23,26 @@ logger = get_logger(__name__)
 
 class SandboxToolExecutor(ToolExecutor):
     """Executor for sandboxed tools."""
+
+    def __init__(
+        self,
+        message_manager=None,
+        agent_manager=None,
+        block_manager=None,
+        run_manager=None,
+        passage_manager=None,
+        actor=None,
+        attribution=None,
+    ):
+        super().__init__(
+            message_manager=message_manager,
+            agent_manager=agent_manager,
+            block_manager=block_manager,
+            run_manager=run_manager,
+            passage_manager=passage_manager,
+            actor=actor,
+        )
+        self.attribution = attribution
 
     @trace_method
     async def execute(
@@ -99,6 +120,16 @@ class SandboxToolExecutor(ToolExecutor):
 
             # Fallback to E2B, DOCKER, or LOCAL if Modal wasn't tried or failed
             if tool_execution_result is None:
+                # The sandbox gates refuse (SandboxRefusalError: the
+                # identity/uid gates, the local-sandbox fail-closed opt-in)
+                # or fail closed (ToolVenvDisabledError) — the named
+                # refusal becomes an error result and one tool_denied
+                # audit event, through this single wiring point.
+                SANDBOX_GATE_DENIED_MESSAGE = "This tool call was refused by the sandbox security gate."
+                NETWORK_GRANT_MISSING_MESSAGE = (
+                    "This tool declares network access but has no valid network grant; networking is blocked for this run."
+                )
+
                 if tool_settings.sandbox_type == SandboxType.E2B:
                     from letta.services.tool_sandbox.e2b_sandbox import AsyncToolSandboxE2B
 
@@ -136,6 +167,15 @@ class SandboxToolExecutor(ToolExecutor):
                             sandbox_config = sandbox_config.model_copy(update={
                                 "config": {**sandbox_config.config, "allow_tcp_connect": True}
                             })
+                        else:
+                            # a downgrade: the call runs, but networking is
+                            # blocked because no valid grant is in effect —
+                            # recorded the same way a refusal is
+                            from letta.services.tool_executor.builtin_tool_executor import _audit_sandbox_tool_denied
+
+                            await _audit_sandbox_tool_denied(
+                                agent_state, actor, tool.name, NETWORK_GRANT_MISSING_MESSAGE, attribution=self.attribution
+                            )
                     sandbox = AsyncToolSandboxLandlock(
                         function_name,
                         function_args,
@@ -160,7 +200,19 @@ class SandboxToolExecutor(ToolExecutor):
                         sandbox_env_vars=sandbox_env_vars,
                     )
 
-                tool_execution_result = await sandbox.run(agent_state=agent_state_copy)
+                try:
+                    tool_execution_result = await sandbox.run(agent_state=agent_state_copy)
+                except (ToolVenvDisabledError, SandboxRefusalError) as refusal:
+                    # the audit reason is the fixed string; the caller keeps
+                    # the named refusal (it carries the remedy), exactly as
+                    # before this wiring existed
+                    from letta.services.tool_executor.builtin_tool_executor import _audit_sandbox_tool_denied
+
+                    await _audit_sandbox_tool_denied(
+                        agent_state, actor, tool.name, SANDBOX_GATE_DENIED_MESSAGE, attribution=self.attribution
+                    )
+                    logger.warning(f"Tool refused by a sandbox gate: {type(refusal).__name__}")
+                    return self._handle_execution_error(refusal, function_name, traceback.format_exc())
 
             # Promote staging files (sandbox tools that wrote to .staging/)
             # Isolated from tool execution — a promotion failure should not

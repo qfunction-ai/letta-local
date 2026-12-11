@@ -143,6 +143,13 @@ class ToolVenvDisabledError(RuntimeError):
     """RR-4: raised wherever a tool venv would be created or used."""
 
 
+class SandboxRefusalError(RuntimeError):
+    """A sandbox security gate refused to run this tool call at all
+    (the sandbox identity or uid gates, or the local-sandbox fail-closed
+    opt-in). Carrying its own type lets the executor record the refusal
+    as a tool_denied audit event with a fixed reason."""
+
+
 def refuse_tool_venv(config) -> None:
     """RR-4: fail closed when a sandbox config asks for a tool venv."""
     if getattr(config, "use_venv", False):

@@ -92,7 +92,9 @@ def decide_server_identity():
     try:
         _pw = _pwd.getpwnam("letta")
     except KeyError as exc:
-        raise RuntimeError(
+        from letta.services.helpers.tool_execution_helper import SandboxRefusalError
+
+        raise SandboxRefusalError(
             "Sandbox uid unavailable: the 'letta' user does not exist in this "
             "environment. Sandboxed tool execution requires the separate sandbox "
             "uid (S-2/U-5); refusing to run tools as the server uid. Use the "
@@ -104,7 +106,9 @@ def decide_server_identity():
         # the 'letta' entry maps to uid 0: a root server's "switch" to it
         # would be a no-op and tools would run as root (38cde045 refused
         # this; keep refusing, whatever the server's own euid)
-        raise RuntimeError(
+        from letta.services.helpers.tool_execution_helper import SandboxRefusalError
+
+        raise SandboxRefusalError(
             "The sandbox user 'letta' maps to uid 0 (found pw_uid=0): there "
             "would be NO uid separation between the server and sandboxed "
             "tools. Refusing to run tools. Fix the account so the sandbox "
@@ -657,7 +661,9 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
         # decision passed in, so a future caller passing a wrong value
         # must not silently run tools with no switch and no marker
         if identity_mode not in ("root", "reduced"):
-            raise RuntimeError(
+            from letta.services.helpers.tool_execution_helper import SandboxRefusalError
+
+            raise SandboxRefusalError(
                 f"Unknown sandbox identity mode {identity_mode!r}: refusing to "
                 "run tools. This is an internal error (the mode comes from "
                 "decide_server_identity), not an operator configuration issue."

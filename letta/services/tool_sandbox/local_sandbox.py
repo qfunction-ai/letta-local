@@ -77,7 +77,9 @@ class AsyncToolSandboxLocal(AsyncToolSandboxBase):
         import os as _os
 
         if _os.environ.get("LETTA_ALLOW_UNSANDBOXED", "").lower() not in ("1", "true", "yes"):
-            raise RuntimeError(
+            from letta.services.helpers.tool_execution_helper import SandboxRefusalError
+
+            raise SandboxRefusalError(
                 "SandboxType.LOCAL refused (S-3 fail-closed): the local sandbox "
                 "runs tool code WITHOUT Landlock/seccomp isolation. Set "
                 "LETTA_ALLOW_UNSANDBOXED=true in the SERVER environment to "

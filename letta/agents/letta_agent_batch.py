@@ -638,9 +638,24 @@ class LettaAgentBatch(BaseAgent):
                 continue
 
             block_id = target_block.id
-            queued_positions[block_id] = len(result)
 
-            # This is sensitive to multiple agents overwriting the same memory block
+            # The last call to a block in this resume wins. An earlier
+            # queued call for the same block is refused, naming the call
+            # that superseded it, in either arrival order.
+            if block_id in queued_positions:
+                earlier_agent_id, _earlier = result[queued_positions[block_id]]
+                result[queued_positions[block_id]] = (
+                    earlier_agent_id,
+                    ToolExecutionResult(
+                        func_return=(
+                            f"This memory update was superseded by a later call to the same block "
+                            f"from agent {param.agent_id}."
+                        ),
+                        status="error",
+                    ),
+                )
+
+            queued_positions[block_id] = len(result)
             updates[block_id] = new_value
 
             # TODO: This is quite ugly and confusing - this is mostly to align with the returns of other tools
