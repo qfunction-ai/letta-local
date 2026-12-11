@@ -54,6 +54,9 @@ logger = get_logger(__name__)
 class GoogleVertexClient(LLMClientBase):
     MAX_RETRIES = model_settings.gemini_max_retries
     provider_label = "Google Vertex"
+    # v0.16.44: the provider type this client counts tokens for;
+    # the count_tokens gate checks it against LETTA_CLOUD_PROVIDERS.
+    count_tokens_provider_type = "google_vertex"
 
     def _get_client(self, llm_config: Optional[LLMConfig] = None):
         timeout_ms = int(settings.llm_request_timeout_seconds * 1000)
@@ -1096,6 +1099,12 @@ class GoogleVertexClient(LLMClientBase):
         Returns:
             The total token count for the input
         """
+        # v0.16.44: token counting is a provider call like any
+        # other — the same cloud-provider rule the LLM path applies to
+        # generation applies here.
+        from letta.llm_api.provider_posture import check_allowed
+
+        check_allowed(self.count_tokens_provider_type, None)
         from letta.llm_api.google_constants import GOOGLE_MODEL_FOR_API_KEY_CHECK
 
         client = self._get_client()

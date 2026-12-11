@@ -17,6 +17,7 @@ logger = get_logger(__name__)
 
 
 class GoogleAIClient(GoogleVertexClient):
+    count_tokens_provider_type = "google_ai"
     provider_label = "Google AI"
 
     def _get_client(self, llm_config: Optional[LLMConfig] = None):

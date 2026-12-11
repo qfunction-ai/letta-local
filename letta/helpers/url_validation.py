@@ -90,6 +90,18 @@ def validate_mcp_server_url(url: str, *, resolve_hostname: bool = True) -> str:
     return url
 
 
+def validate_callback_url(url: str) -> None:
+    """The save-time judgment for user-supplied callback URLs (jobs, runs,
+    batch requests): the same static checks the egress guard makes at send
+    time, WITHOUT DNS — scheme, host syntax, localhost-style names, and
+    private/loopback/link-local literals are refused here, at create and
+    update, before anything is stored. Resolution and the per-address
+    checks stay at send time (the guard re-judges with the resolved
+    addresses and pins the connection).
+    """
+    validate_mcp_server_url(url, resolve_hostname=False)
+
+
 def _is_ipv4_compatible(ip) -> bool:
     """IPv4-compatible form (RFC 4291 s2.5.5.1, deprecated): ::/96 with
     a nonzero embedded IPv4 — bits 32-127 all zero except the embedded

@@ -298,6 +298,18 @@ class ProviderCreate(ProviderBase):
     def strip_whitespace(cls, v: str | None) -> str | None:
         return v.strip() if isinstance(v, str) else v
 
+    @field_validator("base_url")
+    @classmethod
+    def _base_url_host_is_clean(cls, v: str | None) -> str | None:
+        # v0.16.44: userinfo or a malformed (non-IDNA) host in a
+        # provider base URL is refused at configuration time, through the
+        # shared host normalizer in provider_posture.
+        if v:
+            from letta.llm_api.provider_posture import normalize_cloud_host
+
+            normalize_cloud_host(v)
+        return v
+
 
 class ProviderUpdate(ProviderBase):
     api_key: str = Field(..., description="API key or secret key used for requests to the provider.")
@@ -305,6 +317,18 @@ class ProviderUpdate(ProviderBase):
     region: str | None = Field(None, description="Region used for requests to the provider.")
     base_url: str | None = Field(None, description="Base URL used for requests to the provider.")
     api_version: str | None = Field(None, description="API version used for requests to the provider.")
+
+    @field_validator("base_url")
+    @classmethod
+    def _base_url_host_is_clean(cls, v: str | None) -> str | None:
+        # v0.16.44: userinfo or a malformed (non-IDNA) host in a
+        # provider base URL is refused at configuration time, through the
+        # shared host normalizer in provider_posture.
+        if v:
+            from letta.llm_api.provider_posture import normalize_cloud_host
+
+            normalize_cloud_host(v)
+        return v
 
     @field_validator("api_key", "access_key", mode="before")
     @classmethod

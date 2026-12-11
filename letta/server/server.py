@@ -687,6 +687,16 @@ class SyncServer(object):
                 log_event(name="start get_embedding_config_from_handle", attributes=embedding_config_params)
                 request.embedding_config = await self.get_embedding_config_from_handle_async(actor=actor, **embedding_config_params)
                 log_event(name="end get_embedding_config_from_handle", attributes=embedding_config_params)
+        # v0.16.44: a resolved embedding config obeys the provider
+        # posture — a handle resolving to a disabled cloud provider is
+        # refused at create.
+        if request.embedding_config is not None:
+            from letta.llm_api.provider_posture import ProviderDisabled, check_config
+
+            try:
+                check_config(request.embedding_config)
+            except ProviderDisabled as e:
+                raise LettaInvalidArgumentError(str(e), argument_name="embedding")
 
         # If git-backed memory is requested on create, we enable it *after* agent creation.
         # We strip the tag during creation so `enable_git_memory_for_agent` can be the
@@ -813,6 +823,15 @@ class SyncServer(object):
 
         if request.embedding is not None:
             request.embedding_config = await self.get_embedding_config_from_handle_async(handle=request.embedding, actor=actor)
+        # v0.16.44: the same posture gate at update — a handle
+        # resolving to a disabled cloud provider is refused.
+        if request.embedding_config is not None:
+            from letta.llm_api.provider_posture import ProviderDisabled, check_config
+
+            try:
+                check_config(request.embedding_config)
+            except ProviderDisabled as e:
+                raise LettaInvalidArgumentError(str(e), argument_name="embedding")
 
         if request.enable_sleeptime:
             agent = await self.agent_manager.get_agent_by_id_async(agent_id=agent_id, actor=actor)

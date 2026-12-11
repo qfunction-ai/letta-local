@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import TYPE_CHECKING, List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, model_serializer
+from pydantic import field_validator, BaseModel, ConfigDict, Field, model_serializer
 
 from letta.schemas.enums import PrimitiveType
 
@@ -102,6 +102,17 @@ class JobUpdate(JobBase):
     status: Optional[JobStatus] = Field(None, description="The status of the job.")
 
     model_config = ConfigDict(extra="ignore")  # Ignores extra fields
+
+    @field_validator("callback_url")
+    @classmethod
+    def _callback_url_refuses_internal_targets(cls, v: Optional[str]) -> Optional[str]:
+        # v0.16.44: the save-time judgment, no DNS — the egress
+        # guard re-judges with resolution and pinning at send time.
+        if v:
+            from letta.helpers.url_validation import validate_callback_url
+
+            validate_callback_url(v)
+        return v
 
 
 class LettaRequestConfig(BaseModel):

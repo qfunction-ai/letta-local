@@ -140,7 +140,9 @@ async def create_batch(
         metadata={
             "job_type": "batch_messages",
         },
-        callback_url=str(payload.callback_url),
+        # None stays None: str(None) would be the literal "None", which the
+        # save-time callback validation rightly refuses.
+        callback_url=str(payload.callback_url) if payload.callback_url else None,
         # the scheduler resumes this batch outside the request; it carries
         # the principal explicitly so a revoked or detached app stops the
         # work at resume time
