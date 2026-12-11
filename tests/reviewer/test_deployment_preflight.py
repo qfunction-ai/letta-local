@@ -98,13 +98,17 @@ def test_the_right_key_is_ok_and_a_second_run_makes_zero_writes(fresh_pg):
 def test_a_kept_only_database_logs_kept_and_nothing_to_rewrite(fresh_pg, caplog):
     """A legacy row whose encrypted copy was written under another key is
     kept: the preflight reports kept=1, says nothing to rewrite, and
-    never claims it re-encrypted rows."""
-    from tests.reviewer.conftest import KEY_WRONG, _pg_parts, _run_preflight, _seed, _wait_for_log
+    never claims it re-encrypted rows. The key-check row is seeded first,
+    encrypted under the configured key — kept applies only after the key
+    check matches; without it the marked wrong-key value reads as a bad
+    key, not a bad row."""
+    from tests.reviewer.conftest import KEY_WRONG, KEY_CHECK_PROBE, KEY_CHECK_STATE_KEY, _run_preflight, _seed, _wait_for_log
 
-    uri = _pg_parts(fresh_pg)
+    uri = fresh_pg()
+    _seed(uri, [f"INSERT INTO deployment_state (key, value) VALUES ('{KEY_CHECK_STATE_KEY}', '{CryptoUtils.encrypt(KEY_CHECK_PROBE)}')"])
     wrong_key_value = CryptoUtils.encrypt("the-readable-copy", master_key=KEY_WRONG)
     _seed(
-        uri.plain,
+        uri,
         [
             "INSERT INTO providers (id, name, provider_type, provider_category, api_key, api_key_enc, organization_id) "
             f"VALUES ('provider-kept-01', 'kept', 'openai_compatible', 'base', 'the-readable-copy', "
@@ -115,11 +119,38 @@ def test_a_kept_only_database_logs_kept_and_nothing_to_rewrite(fresh_pg, caplog)
     result = _run_preflight()
     assert result.exit_code == 0, result.output
 
-    assert _wait_for_log(caplog, "kept=1"), "the counts line must report kept=1"
-    assert _wait_for_log(caplog, "deployment preflight: nothing to rewrite"), "a kept-only database has nothing to rewrite"
+    _wait_for_log(caplog, "kept=1")
+    _wait_for_log(caplog, "deployment preflight: nothing to rewrite")
     assert not any("re-encrypted" in record.getMessage() for record in caplog.records), [
         record.getMessage() for record in caplog.records
     ]
+
+
+def test_a_kept_only_database_without_a_key_check_row_exits_2(fresh_pg, caplog):
+    """Without a key-check row, a marked value that does not decrypt is
+    a wrong-key database, not a kept row: the probe refuses and the
+    preflight exits 2 (the safe behaviour the kept test above builds
+    on)."""
+    from tests.reviewer.conftest import KEY_WRONG, _run_preflight, _seed
+
+    uri = fresh_pg()
+    wrong_key_value = CryptoUtils.encrypt("the-readable-copy", master_key=KEY_WRONG)
+    _seed(
+        uri,
+        [
+            "INSERT INTO providers (id, name, provider_type, provider_category, api_key, api_key_enc, organization_id) "
+            f"VALUES ('provider-kept-02', 'kept', 'openai_compatible', 'base', 'the-readable-copy', "
+            f"'{wrong_key_value}', '00000000-0000-0000-0000-000000000000')"
+        ],
+    )
+
+    before = _snapshot(uri)
+
+    with caplog.at_level(logging.INFO):
+        result = _run_preflight()
+    assert result.exit_code == 2
+    assert "not the key the database was encrypted with" in caplog.text
+    assert _snapshot(uri) == before  # a refused run writes nothing
 
 
 def test_the_wrong_key_exits_2_and_writes_nothing(fresh_pg, caplog):
