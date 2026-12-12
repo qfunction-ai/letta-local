@@ -524,13 +524,54 @@ class AgentManager:
         async with db_registry.async_session() as session:
             async with session.begin():
                 # Note: This will need to be modified if _resolve_tools needs an async version
-                name_to_id, id_to_name, requires_approval = await self._resolve_tools_async(
-                    session,
-                    tool_names,
-                    supplied_ids,
-                    actor.organization_id,
-                    ignore_invalid_tools=ignore_invalid_tools,
-                )
+                try:
+                    name_to_id, id_to_name, requires_approval = await self._resolve_tools_async(
+                        session,
+                        tool_names,
+                        supplied_ids,
+                        actor.organization_id,
+                        ignore_invalid_tools=ignore_invalid_tools,
+                    )
+                except ValueError:
+                    # Self-healing: an organization created without the
+                    # base tools (a fresh app's organization, any org
+                    # created outside the startup seeding) upserts them
+                    # for its requesting actor and the resolution retries
+                    # once — but ONLY when the resolution failed because
+                    # base tools are missing from this organization:
+                    # every missing name must be one the upsert itself
+                    # would write (the gate reads the same function-set
+                    # source the upsert iterates). Any other failure —
+                    # an unknown custom name, a typo — re-raises with no
+                    # write: a bad request can never rewrite the base
+                    # rows or churn their updated-at attribution.
+                    from letta.orm.tool import Tool as ToolModel
+                    from letta.services.tool_manager import ToolManager, base_tool_names
+                    from sqlalchemy import select as sa_select
+
+                    tool_manager = ToolManager()
+                    found_names = set(
+                        (
+                            await session.execute(
+                                sa_select(ToolModel.name).where(
+                                    ToolModel.name.in_(tool_names),
+                                    ToolModel.organization_id == actor.organization_id,
+                                )
+                            )
+                        ).scalars()
+                    )
+                    missing_names = set(tool_names) - found_names
+                    if not missing_names or not missing_names <= base_tool_names():
+                        raise
+
+                    await tool_manager.upsert_base_tools_async(actor=actor)
+                    name_to_id, id_to_name, requires_approval = await self._resolve_tools_async(
+                        session,
+                        tool_names,
+                        supplied_ids,
+                        actor.organization_id,
+                        ignore_invalid_tools=ignore_invalid_tools,
+                    )
 
                 tool_ids = set(name_to_id.values()) | set(id_to_name.keys())
                 tool_names = set(name_to_id.keys())  # now canonical

@@ -1,5 +1,5 @@
 import importlib
-from typing import List, Optional, Set, Union
+from typing import Dict, List, Optional, Set, Union
 
 from pydantic import ValidationError
 from sqlalchemy import and_, func, or_, select
@@ -45,6 +45,55 @@ from letta.utils import enforce_types, fire_and_forget, printd
 from letta.validators import raise_on_invalid_id
 
 logger = get_logger(__name__)
+
+
+def _base_tool_types() -> Dict[str, ToolType]:
+    """The exact tool_type mapping upsert_base_tools_async writes: every
+    name LETTA's function-set modules provide that falls into a known
+    base tool set. The agent-creation repair gates on the same mapping
+    (ToolManager.base_tool_names), so the repair can only ever heal names
+    the upsert itself writes — never anything a request names."""
+    functions_to_schema = {}
+    for module_name in LETTA_TOOL_MODULE_NAMES:
+        try:
+            module = importlib.import_module(module_name)
+            functions_to_schema.update(load_function_set(module))
+        except ValueError as e:
+            logger.warning(f"Error loading function set '{module_name}': {e}")
+        except Exception as e:
+            raise e
+
+    tool_types: Dict[str, ToolType] = {}
+    for name in functions_to_schema:
+        if name not in LETTA_TOOL_SET:
+            continue
+        if name in BASE_TOOLS:
+            tool_types[name] = ToolType.LETTA_CORE
+        elif name in BASE_MEMORY_TOOLS:
+            tool_types[name] = ToolType.LETTA_MEMORY_CORE
+        elif name in BASE_SLEEPTIME_TOOLS:
+            tool_types[name] = ToolType.LETTA_SLEEPTIME_CORE
+        elif name in calculate_multi_agent_tools():
+            tool_types[name] = ToolType.LETTA_MULTI_AGENT_CORE
+        elif name in BASE_VOICE_SLEEPTIME_TOOLS or name in BASE_VOICE_SLEEPTIME_CHAT_TOOLS:
+            tool_types[name] = ToolType.LETTA_VOICE_SLEEPTIME_CORE
+        elif name in BUILTIN_TOOLS:
+            tool_types[name] = ToolType.LETTA_BUILTIN
+        elif name in FILES_TOOLS:
+            tool_types[name] = ToolType.LETTA_FILES_CORE
+        elif name in FILE_PERSISTENCE_TOOLS:
+            tool_types[name] = ToolType.LETTA_FILE_PERSISTENCE_CORE
+        else:
+            logger.warning(f"Tool name {name} is not in any known base tool set, skipping")
+    return tool_types
+
+
+def base_tool_names() -> Set[str]:
+    """The exact set of names upsert_base_tools_async can write (see
+    _base_tool_types). The agent-creation repair gates on this so it
+    heals only organizations whose missing names are all base tools —
+    a request naming anything else never triggers a write."""
+    return set(_base_tool_types())
 
 
 async def void_tool_network_grant(tool_id: str, actor) -> None:
@@ -1280,45 +1329,14 @@ class ToolManager:
         Optimized bulk implementation using single database session and batch operations.
         """
 
-        functions_to_schema = {}
-        for module_name in LETTA_TOOL_MODULE_NAMES:
-            try:
-                module = importlib.import_module(module_name)
-                functions_to_schema.update(load_function_set(module))
-            except ValueError as e:
-                logger.warning(f"Error loading function set '{module_name}': {e}")
-            except Exception as e:
-                raise e
+        tool_types = _base_tool_types()
+        if allowed_types is not None:
+            tool_types = {name: tool_type for name, tool_type in tool_types.items() if tool_type in allowed_types}
 
-        # prepare tool data for bulk operations
+        # prepare tool data for bulk operations (name-sorted: the same
+        # stable order the Postgres upsert locks rows in)
         tool_data_list = []
-        for name, schema in functions_to_schema.items():
-            if name not in LETTA_TOOL_SET:
-                continue
-
-            if name in BASE_TOOLS:
-                tool_type = ToolType.LETTA_CORE
-            elif name in BASE_MEMORY_TOOLS:
-                tool_type = ToolType.LETTA_MEMORY_CORE
-            elif name in BASE_SLEEPTIME_TOOLS:
-                tool_type = ToolType.LETTA_SLEEPTIME_CORE
-            elif name in calculate_multi_agent_tools():
-                tool_type = ToolType.LETTA_MULTI_AGENT_CORE
-            elif name in BASE_VOICE_SLEEPTIME_TOOLS or name in BASE_VOICE_SLEEPTIME_CHAT_TOOLS:
-                tool_type = ToolType.LETTA_VOICE_SLEEPTIME_CORE
-            elif name in BUILTIN_TOOLS:
-                tool_type = ToolType.LETTA_BUILTIN
-            elif name in FILES_TOOLS:
-                tool_type = ToolType.LETTA_FILES_CORE
-            elif name in FILE_PERSISTENCE_TOOLS:
-                tool_type = ToolType.LETTA_FILE_PERSISTENCE_CORE
-            else:
-                logger.warning(f"Tool name {name} is not in any known base tool set, skipping")
-                continue
-
-            if allowed_types is not None and tool_type not in allowed_types:
-                continue
-
+        for name, tool_type in sorted(tool_types.items()):
             # create pydantic tool for validation and conversion
             parallel_safe = name in LETTA_PARALLEL_SAFE_TOOLS
             pydantic_tool = PydanticTool(
