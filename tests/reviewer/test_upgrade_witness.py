@@ -47,15 +47,16 @@ def _run(tmp_path, **extra):
     return r, log
 
 
-def test_self_test_passes_with_the_p03_canaries(tmp_path):
+def test_self_test_passes_with_the_migration_canaries(tmp_path):
     r, log = _run(tmp_path, UPG_SELF_TEST="1")
     assert r.returncode == 0, r.stdout[-1500:]
     assert "== self-test: 0 failed ==" in r.stdout
-    for name in ("P0-3 one row, latest", "P0-3 one row, wrong one", "P0-3 two rows left", "P0-3 audit event",
-                 "P0-3 no audit event", "P0-3 constraint", "P0-3 no constraint", "alembic clean", "alembic drift",
-                 "alembic did not run", "alembic verdict masks the password", "K-9 renamed", "K-9 still shared",
-                 "K-9 no answer", "GET 400 shows the whole refusal",
-                 "tool unparsable shows the response"):
+    for name in ("policy migration: one row left, the latest", "policy migration: one row left, but not the latest",
+                 "policy migration: two rows left", "policy migration: audit event", "policy migration: no audit event",
+                 "policy migration: constraint", "policy migration: no constraint", "alembic clean", "alembic drift",
+                 "alembic did not run", "alembic verdict masks the password", "model migration: renamed handle",
+                 "model migration: the old handle still shared", "model migration: no psql answer",
+                 "GET 400 shows the whole refusal", "tool unparsable shows the response"):
         assert re.search(rf"^  ok    {re.escape(name)}$", r.stdout, re.M), name
     assert log == ""
 
@@ -68,7 +69,7 @@ def test_upg_from_is_required(tmp_path):
 
 def test_upg_from_must_be_a_known_version(tmp_path):
     r, log = _run(tmp_path, UPG_FROM="0.16.39", OLD_IMAGE="img:old", NEW_IMAGE="img:new")
-    assert r.returncode == 2 and "0.16.40.1, 0.16.41 or 0.16.42" in r.stderr
+    assert r.returncode == 2 and "0.16.40.1, 0.16.41, 0.16.42 or 0.16.43" in r.stderr
     assert log == ""
 
 
@@ -87,7 +88,7 @@ def test_from_0_16_41_there_is_no_layout_move():
     assert guard != -1 and text.index("fi", copy) > copy
     # 0.16.41 moved LETTA_DIR to /data/letta; 0.16.42 keeps that layout; only
     # the 0.16.40.1 generation still reads /root/.letta
-    assert 'if [ "${UPG_FROM}" = "0.16.41" ] || [ "${UPG_FROM}" = "0.16.42" ]; then OLD_DIR=/data/letta; else OLD_DIR=/root/.letta; fi' in text
+    assert 'if [ "${UPG_FROM}" = "0.16.41" ] || [ "${UPG_FROM}" = "0.16.42" ] || [ "${UPG_FROM}" = "0.16.43" ]; then OLD_DIR=/data/letta; else OLD_DIR=/root/.letta; fi' in text
     assert 'cat ${OLD_DIR}/agent_files/${AGENT_ID}/upg/notes.txt' in text
 
 
@@ -96,16 +97,16 @@ def test_gen1_plants_a_duplicate_and_checks_it_took():
     assert '-X PUT "${BASE}/v1/agents/${AGENT_ID}/policy"' in text
     plant = text[text.index("INSERT INTO tool_call_policies"):text.index('[ "${G1_ROWS}" = "2" ]')]
     assert "'tcp-upg-planted'" in plant and "'2020-01-01', '2020-01-01'" in plant
-    assert re.search(r'\[ "\$\{G1_ROWS\}" = "2" \] \|\| \{ inv "P0-3 the duplicate policy was not planted', text)
+    assert re.search(r'\[ "\$\{G1_ROWS\}" = "2" \] \|\| \{ inv "the duplicate policy was not planted', text)
     # planted before gen 1 goes down
     assert text.index("tcp-upg-planted") < text.index("compose down >/dev/null 2>&1   # NO -v")
 
 
-def test_gen2_runs_the_five_p03_verdicts_and_expects_12():
+def test_gen2_runs_the_duplicate_policy_verdicts_and_expects_12():
     text = UPG.read_text()
-    gen2 = text[text.index('echo "== gen 2: P0-3 on the upgraded database =="'):]
+    gen2 = text[text.index('echo "== gen 2: the duplicate-policy migration on the upgraded database =="'):]
     for call in ("verdict_upg_policy_rows", "verdict_upg_dedup_event", "verdict_upg_constraint",
-                 'verdict_upg_get "P0-3 policy API on the upgraded agent"', "verdict_upg_alembic"):
+                 'verdict_upg_get "policy API on the upgraded agent"', "verdict_upg_alembic"):
         assert call in gen2, call
     assert "id = 'sevt-p03-tcp-upg-planted'" in gen2 and "event_data->>'method' = 'migration_dedup'" in gen2
     assert "(expected PASS: 16, or 21 from 0.16.42)" in text
@@ -145,32 +146,32 @@ def test_post_evidence_upg_requires_upg_from(tmp_path):
     assert mark.exists()
 
 
-def test_gen1_plants_a_k9_collision_and_gen2_checks_the_migration():
-    # v4 (K-9): migration c41f9e2a7b3d runs on a real upgraded database with a BYOK model under a server prefix.
+def test_gen1_plants_the_byok_collision_and_gen2_checks_the_migration():
+    # v4: migration c41f9e2a7b3d runs on a real upgraded database with a BYOK model under a server prefix.
     text = UPG.read_text()
-    plant = text[text.index("# v4 (K-9): a BYOK model listed"):text.index("compose down >/dev/null 2>&1   # NO -v")]
+    plant = text[text.index("# v4 path: a BYOK model listed"):text.index("compose down >/dev/null 2>&1   # NO -v")]
     assert "provider_category = 'byok'" in plant and "handle = 'openai-proxy/k9-model'" in plant
     assert "SELECT * FROM providers WHERE organization_id IS NULL" in plant  # copied from the old version's own rows
     assert "'{provider_name}'" in plant and "_created_by_id = (SELECT _created_by_id FROM agents" in plant
-    gen2 = text[text.index('echo "== gen 2: K-9 on the upgraded database =="'):text.index("R_OUT=")]
+    gen2 = text[text.index('echo "== gen 2: the model migration on the upgraded database =="'):text.index("R_OUT=")]
     # 0.16.42 already lives under the rename migration (its own): one shape verdict +
     # a load verdict; the pre-0.16.42 path keeps the rename watch (3 + 1 get).
     assert 'if [ "${UPG_FROM}" = "0.16.42" ]; then' in gen2
-    assert gen2.count("verdict_upg_k9 ") == 4 and 'verdict_upg_get "K-9 the pinned agent loads"' in gen2
+    assert gen2.count("verdict_upg_k9 ") == 4 and 'verdict_upg_get "the pinned agent loads"' in gen2
     assert "id = 'sevt-k9-${K9_ID}'" in gen2 and "event_data->>'method' = 'pinned_to_byok'" in gen2
     assert gen2.count('"k9upg/k9-model"') == 3
     # the plant failing is INVALID for all four, not a silent pass
     assert 'for _k9 in "model renamed" "agent pinned" "audit event" "agent loads"; do' in gen2
 
 
-def test_a_k9_load_refusal_prints_the_rows_it_was_rebuilt_from():
-    # v4.1: both v4 runs failed "K-9 the pinned agent loads" with the cause cut off at 160 characters.
+def test_a_migrated_model_load_refusal_prints_the_rows_it_was_rebuilt_from():
+    # v4.1: both v4 runs failed "the pinned agent loads" with the cause cut off at 160 characters.
     text = UPG.read_text()
     assert 'head -c 160 <<< "$3"' not in text
     assert "tr -s '[:space:]' ' ' <<< \"$3\" | head -c 700" in text
-    gen2 = text[text.index('echo "== gen 2: K-9 on the upgraded database =="'):text.index("R_OUT=")]
+    gen2 = text[text.index('echo "== gen 2: the model migration on the upgraded database =="'):text.index("R_OUT=")]
     diag = gen2[gen2.index('if [ "${G2_KCODE}" != 200 ]; then'):gen2.index("else\n  for _k9 in")]
-    for row in ("K-9 provider row", "K-9 model row", "K-9 agent llm_config"):
+    for row in ("the migrated provider row", "the migrated model row", "the migrated agent llm_config"):
         assert f'echo "  diag  {row}: ' in diag, row
     assert "FROM providers WHERE id = '${K9_PROV}'" in diag and "FROM provider_models WHERE id = '${K9_MODEL}'" in diag
     assert "(api_key_enc IS NOT NULL OR api_key IS NOT NULL)::text" in diag  # whether a key is set, never the key
@@ -188,7 +189,7 @@ def test_the_planted_ids_have_the_shape_the_server_validates():
     assert re.match(r"^provider-[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$", prov), prov
     assert re.match(r"^model-[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$", model), model
     assert "k9upg'" not in text.replace("name = 'k9upg'", "")  # no hand-made id left anywhere
-    plant = text[text.index("# v4 (K-9): a BYOK model listed"):text.index("compose down >/dev/null 2>&1   # NO -v")]
+    plant = text[text.index("# v4 path: a BYOK model listed"):text.index("compose down >/dev/null 2>&1   # NO -v")]
     assert "UPDATE k9p SET id = '${K9_PROV}'" in plant and "UPDATE k9m SET id = '${K9_MODEL}'" in plant
     assert "provider_id = '${K9_PROV}'" in plant
 

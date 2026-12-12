@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# UPG / I55-6 upgrade witness (reviewer-authored, Protocol v1.1; commit unchanged
-# as scripts/smoke/upg_witness.sh).
+# The upgrade witness (the script lives at scripts/smoke/upg_witness.sh).
 #
 # An agent created on the SHIPPED image keeps working after the operator
 # follows the documented .41 migration (the startup banner's steps), with the
@@ -14,12 +13,12 @@
 #   gen 2 (NEW_IMAGE): the .41 layout — smoke-data at /data/letta and NO
 #                      /root/.letta mount. GET the SAME agent ID (200), its
 #                      gen-1 memory block (marker) intact, the gen-1 file
-#                      still there, a tool runs on it, 28b passes. 7 verdicts.
-# v2 (Interim-119): v1 used docker-compose.e1-override.yml, which still mounts
+#                      still there, a tool runs on it, the agent-files ownership check passes. 7 verdicts.
+# v2: v1 used docker-compose.e1-override.yml, which still mounts
 # smoke-data at /root/.letta (a .40-era line) ON TOP of the base /data/letta
 # mount, so gen 2 booted on the old layout and refused tools BY DESIGN
-# (upg1). v2 writes its own per-generation overrides instead.
-# v3 (v0.16.42 P0-3, reviewer-authored): UPG_FROM=0.16.40.1|0.16.41 picks the
+# by design, tools refused). v2 writes its own per-generation overrides instead.
+# v3 (reviewer-authored, the duplicate-tool-call-policy migration): UPG_FROM=0.16.40.1|0.16.41 picks the
 # shipped version (provenance: OLD_IMAGE's startup.sh must match that tag's).
 # From 0.16.41 there is no layout move (both generations use /data/letta).
 # Both paths plant a duplicate tool-call policy in gen 1 (one saved through
@@ -28,14 +27,14 @@
 # verdicts: one row left and it is the API's (the latest), the removed row is
 # in the audit log, the uniqueness constraint exists, the policy API answers,
 # and `alembic check` passes on the upgraded database.
-# v4 (K-9): gen 1 also gets a BYOK model under a server handle prefix
-# (openai-proxy/k9-model, as before K-9) and a second agent on it, made by the
+# v4: gen 1 also gets a BYOK model under a server handle prefix
+# (openai-proxy/k9-model) and a second agent on it, made by the
 # same user. Gen 2's migration c41f9e2a7b3d must rename the model to
 # k9upg/k9-model, pin the agent to it, record a model_route_migrated event, and
 # the agent must still load. 16 verdicts in all — this path (0.16.40.1 and
 # 0.16.41) predates both migrations, so gen 2 can watch them run.
 # v4.1: a refused GET prints the whole refusal (the cause is at its end; v4 cut
-# it at 160 characters), and a K-9 load refusal prints the provider, model and
+# it at 160 characters), and a migrated-model load refusal prints the provider, model and
 # agent rows it was rebuilt from as diag lines (not verdicts).
 # v4.2: the planted provider and model get ids in the server's id shape.
 # v4.3: an unparsable tool-run response prints its size and start (0 bytes = no answer in 300 s).
@@ -110,17 +109,47 @@ verdict_upg_get() {
 }
 
 # $1 = label, $2 = file content read back, $3 = expected marker
+verdict_upg_senv() {  # $1 label, $2 the raw say_tool response, $3 the expected sha256
+  __v="$(python3 -c '
+import json, sys
+prefix, sha = "upg-probe-sha ", sys.argv[1]
+try:
+    msgs = json.load(sys.stdin).get("messages", [])
+except Exception:
+    print("UNPARSABLE"); raise SystemExit
+rets = [m for m in msgs if m.get("message_type") == "tool_return_message"]
+succ = [m for m in rets if m.get("status") == "success"]
+if any((m.get("tool_return") or "").startswith(prefix) and (m.get("tool_return") or "")[len(prefix):].strip() == sha for m in succ):
+    print("DELIVERED")
+elif any((m.get("tool_return") or "") == "upg-probe-env: absent" for m in succ):
+    print("ABSENT")
+elif succ:
+    print("WEIRD:" + str(succ[0].get("tool_return"))[:160])
+elif rets:
+    print("ERROR:" + str(rets[0].get("tool_return"))[:160] + "|" + str(rets[0].get("status")))
+else:
+    print("NO_RUN")
+' "$3" 2>/dev/null <<< "$2")"
+  case "${__v}" in
+    DELIVERED) ok "$1 (the tool ran and returned the value's digest; the value itself never printed)" ;;
+    ABSENT)    bad "$1 (the tool ran cleanly but the sandbox env var was absent from the sandbox)" ;;
+    WEIRD:*)   inv "$1 (a success return that is neither the digest nor the absent marker: ${__v#WEIRD:})" ;;
+    ERROR:*)   inv "$1 (the tool execution errored — an error is never read as absent: ${__v#ERROR:})" ;;
+    *)         inv "$1 (no probe result in the response; the tool did not run cleanly)" ;;
+  esac
+}
+
 verdict_upg_file() {
   if grep -q "UPG-READ-FAILED" <<< "$2"; then inv "$1 (could not read the file back)";
   elif grep -qF -- "$3" <<< "$2"; then ok "$1 (gen-1 file present with its content)";
   else bad "$1 (gen-1 file missing or changed)"; fi
 }
 
-# $1 = the find ! -user letta output (as check 28b)
+# $1 = the find ! -user letta output
 verdict_upg_28b() {
-  if grep -q "U4-FAILED" <<< "$1"; then inv "28b after upgrade (the ownership dump failed)";
-  elif [ -z "$1" ]; then ok "28b after upgrade (everything under agent_files is letta-owned)";
-  else bad "28b after upgrade (non-letta-owned entries: $(head -3 <<< "$1" | tr '\n' ' '))"; fi
+  if grep -q "OWNERSHIP-DUMP-FAILED" <<< "$1"; then inv "the agent-files ownership check after upgrade (the ownership dump failed)";
+  elif [ -z "$1" ]; then ok "the agent-files ownership check after upgrade (everything under agent_files is letta-owned)";
+  else bad "the agent-files ownership check after upgrade (non-letta-owned entries: $(head -3 <<< "$1" | tr '\n' ' '))"; fi
 }
 
 # v3: database URLs are masked before anything from alembic is printed.
@@ -129,30 +158,30 @@ _mask_db_urls() { sed -E 's#(://[^:@/[:space:]]*:)[^@[:space:]]+@#\1<redacted>@#
 # $1 = psql output "rows|kept-marker-found(t/f)" for the agent's policies
 verdict_upg_policy_rows() {
   case "$1" in
-    "1|t") ok "P0-3 one policy row left for the agent, and it is the latest (the API's)" ;;
-    "1|f") bad "P0-3 one policy row left, but not the latest (the API-saved policy is gone)" ;;
-    [0-9]*"|"*) bad "P0-3 the agent has ${1%%|*} policy rows after the upgrade (want 1)" ;;
-    *) inv "P0-3 policy rows (psql gave no answer)" ;;
+    "1|t") ok "the policy migration leaves one policy row for the agent, and it is the latest (the API's)" ;;
+    "1|f") bad "the policy migration leaves one row, but not the latest (the API-saved policy is gone)" ;;
+    [0-9]*"|"*) bad "the agent has ${1%%|*} policy rows after the upgrade (want 1)" ;;
+    *) inv "the policy migration rows (psql gave no answer)" ;;
   esac
 }
 # $1 = psql count of migration_dedup events for the planted row with both markers in place
 verdict_upg_dedup_event() {
   case "$1" in
-    1) ok "P0-3 the removed row is in the audit log (policy_updated / migration_dedup, both policies recorded)" ;;
-    0) bad "P0-3 no audit event for the removed row" ;;
-    [0-9]*) bad "P0-3 $1 audit events for one removed row (want 1)" ;;
-    *) inv "P0-3 audit event (psql gave no answer)" ;;
+    1) ok "the removed row is in the audit log (policy_updated / migration_dedup, both policies recorded)" ;;
+    0) bad "no audit event for the removed row" ;;
+    [0-9]*) bad "$1 audit events for one removed row (want 1)" ;;
+    *) inv "the migration audit event (psql gave no answer)" ;;
   esac
 }
 # $1 = psql count of the named constraint
 verdict_upg_constraint() {
   case "$1" in
-    1) ok "P0-3 uq_tool_call_policies_agent_id exists on the upgraded database" ;;
-    0) bad "P0-3 uq_tool_call_policies_agent_id missing on the upgraded database" ;;
-    *) inv "P0-3 constraint (psql gave no answer)" ;;
+    1) ok "the one-policy-per-agent constraint exists on the upgraded database" ;;
+    0) bad "the one-policy-per-agent constraint missing on the upgraded database" ;;
+    *) inv "the migration constraint (psql gave no answer)" ;;
   esac
 }
-# K-9: $1 = psql answer, $2 = the wanted answer, $3 = label
+# $1 = psql answer, $2 = the wanted answer, $3 = label
 verdict_upg_k9() {
   case "$1" in
     "") inv "$3 (psql gave no answer)" ;;
@@ -185,39 +214,57 @@ if [ "${UPG_SELF_TEST:-0}" = "1" ]; then
   }
   _tc='{"message_type":"tool_call_message","tool_call":{"name":"file_write","arguments":"{}","tool_call_id":"u1"}}'
   _want PASS    "tool success"            verdict_upg_tool "t" '{"messages":['"${_tc}"',{"message_type":"tool_return_message","tool_return":"ok","status":"success","tool_call_id":"u1"}]}' file_write
+  _want PASS    "senv delivered"          verdict_upg_senv "t" '{"messages":[{"message_type":"tool_return_message","tool_return":"upg-probe-sha abcdef","status":"success"}]}' abcdef
+  _want FAIL    "senv absent"             verdict_upg_senv "t" '{"messages":[{"message_type":"tool_return_message","tool_return":"upg-probe-env: absent","status":"success"}]}' abcdef
+  _want INVALID "senv no run"            verdict_upg_senv "t" '{"messages":[{"message_type":"assistant_message","content":"I could not call the tool."}]}' abcdef
+  _want INVALID "senv error quoting absent marker" verdict_upg_senv "t" '{"messages":[{"message_type":"tool_return_message","tool_return":"Error executing function upg_probe_env: SyntaxError: invalid syntax (\"upg-probe-env: absent\" was never a return)","status":"error"}]}' abcdef
   _want FAIL    "tool error"              verdict_upg_tool "t" '{"messages":['"${_tc}"',{"message_type":"tool_return_message","tool_return":"PermissionError","status":"error","tool_call_id":"u1"}]}' file_write
   _want INVALID "no tool call (prose)"    verdict_upg_tool "t" '{"messages":[{"message_type":"assistant_message","content":"I wrote the file (file_write ran)."}]}' file_write
   _want INVALID "empty response"          verdict_upg_tool "t" '' file_write
   if verdict_upg_tool "t" '<html>upg-proxy-error-page</html>' file_write | grep -qF "upg-proxy-error-page"; then
     echo "  ok    tool unparsable shows the response"; else echo "  BAD   tool unparsable hid the response"; SF=$((SF + 1)); fi
+  # the ledger canaries: the counted totals must equal the printed verdict
+  # lines — including after an unterminated body print (the glue that once
+  # hid a verdict from the counted pattern)
+  _ledger_eq_print() {  # $1 = extra commands before the TOTAL printf; asserts counters == printed lines
+    local out total printed
+    out="$(PASS=0; FAIL=0; INVALID=0; eval "$1"; printf 'TOTAL=%d' "$((PASS + FAIL + INVALID))")" || return 1
+    total="${out##*TOTAL=}"
+    printed="$(grep -cE '^  (PASS|FAIL|INVALID)  ' <<< "${out}")"
+    [ "${printed}" = "${total}" ]
+  }
+  if _ledger_eq_print "ok 'ledger canary a'; ok 'ledger canary b'"; then
+    echo "  ok    ledger counters equal the printed lines"; else echo "  BAD   ledger counters and printed lines diverge"; SF=$((SF + 1)); fi
+  if _ledger_eq_print "printf '{\"unterminated\":true}'; echo; ok 'glue canary'"; then
+    echo "  ok    a verdict after an unterminated body print still matches the counted pattern"; else echo "  BAD   a verdict got glued to an unterminated body print"; SF=$((SF + 1)); fi
   _want PASS    "GET 200 + marker"        verdict_upg_get "g" 200 '{"id":"agent-1","memory":"upg-marker-1"}' upg-marker-1
   _want FAIL    "GET 200, marker lost"    verdict_upg_get "g" 200 '{"id":"agent-1"}' upg-marker-1
   _want FAIL    "GET 400 (refused)"       verdict_upg_get "g" 400 '{"detail":"stored llm_config failed re-validation"}' upg-marker-1
   _want FAIL    "GET 404 (agent gone)"    verdict_upg_get "g" 404 '{"detail":"not found"}' upg-marker-1
-  _upg_long="{\"detail\":\"INVALID_ARGUMENT: Agent agent-1: stored llm_config failed re-validation against the provider row (R2S-1/I55-3 fail-closed): upg-cause-at-the-end\"}"
+  _upg_long="{\"detail\":\"INVALID_ARGUMENT: Agent agent-1: stored llm_config failed re-validation against the provider row (fail-closed): upg-cause-at-the-end\"}"
   if verdict_upg_get "g" 400 "${_upg_long}" upg-marker-1 | grep -qF "upg-cause-at-the-end"; then
     echo "  ok    GET 400 shows the whole refusal"; else echo "  BAD   GET 400 cut the refusal's cause"; SF=$((SF + 1)); fi
   _want INVALID "GET no response"         verdict_upg_get "g" 000 '' upg-marker-1
   _want PASS    "file intact"             verdict_upg_file "f" "upg-marker-1" upg-marker-1
   _want FAIL    "file lost"               verdict_upg_file "f" "" upg-marker-1
   _want INVALID "file read failed"        verdict_upg_file "f" "UPG-READ-FAILED" upg-marker-1
-  _want PASS    "28b clean"               verdict_upg_28b ""
-  _want FAIL    "28b root-owned entry"    verdict_upg_28b "/data/letta/agent_files/agent-1/upg/notes.txt"
-  _want INVALID "28b dump failed"         verdict_upg_28b "U4-FAILED"
-  _want PASS    "P0-3 one row, latest"    verdict_upg_policy_rows "1|t"
-  _want FAIL    "P0-3 one row, wrong one" verdict_upg_policy_rows "1|f"
-  _want FAIL    "P0-3 two rows left"      verdict_upg_policy_rows "2|t"
-  _want INVALID "P0-3 rows, no answer"    verdict_upg_policy_rows ""
-  _want PASS    "P0-3 audit event"        verdict_upg_dedup_event 1
-  _want FAIL    "P0-3 no audit event"     verdict_upg_dedup_event 0
-  _want FAIL    "P0-3 two audit events"   verdict_upg_dedup_event 2
-  _want INVALID "P0-3 event, no answer"   verdict_upg_dedup_event "psql: error"
-  _want PASS    "P0-3 constraint"         verdict_upg_constraint 1
-  _want FAIL    "P0-3 no constraint"      verdict_upg_constraint 0
-  _want INVALID "P0-3 constraint, none"   verdict_upg_constraint ""
-  _want PASS    "K-9 renamed"             verdict_upg_k9 "k9upg/k9-model" "k9upg/k9-model" "K-9 model"
-  _want FAIL    "K-9 still shared"        verdict_upg_k9 "openai-proxy/k9-model" "k9upg/k9-model" "K-9 model"
-  _want INVALID "K-9 no answer"           verdict_upg_k9 "" "k9upg/k9-model" "K-9 model"
+  _want PASS    "ownership check clean"               verdict_upg_28b ""
+  _want FAIL    "ownership check finds a non-letta-owned entry"    verdict_upg_28b "/data/letta/agent_files/agent-1/upg/notes.txt"
+  _want INVALID "ownership check dump failed"         verdict_upg_28b "OWNERSHIP-DUMP-FAILED"
+  _want PASS    "policy migration: one row left, the latest"    verdict_upg_policy_rows "1|t"
+  _want FAIL    "policy migration: one row left, but not the latest" verdict_upg_policy_rows "1|f"
+  _want FAIL    "policy migration: two rows left"      verdict_upg_policy_rows "2|t"
+  _want INVALID "policy migration: rows, no answer"    verdict_upg_policy_rows ""
+  _want PASS    "policy migration: audit event"        verdict_upg_dedup_event 1
+  _want FAIL    "policy migration: no audit event"     verdict_upg_dedup_event 0
+  _want FAIL    "policy migration: two audit events"   verdict_upg_dedup_event 2
+  _want INVALID "policy migration: event, no answer"   verdict_upg_dedup_event "psql: error"
+  _want PASS    "policy migration: constraint"         verdict_upg_constraint 1
+  _want FAIL    "policy migration: no constraint"      verdict_upg_constraint 0
+  _want INVALID "policy migration: constraint, none"   verdict_upg_constraint ""
+  _want PASS    "model migration: renamed handle"             verdict_upg_k9 "k9upg/k9-model" "k9upg/k9-model" "the migrated BYOK model"
+  _want FAIL    "model migration: the old handle still shared"        verdict_upg_k9 "openai-proxy/k9-model" "k9upg/k9-model" "the migrated BYOK model"
+  _want INVALID "model migration: no psql answer"           verdict_upg_k9 "" "k9upg/k9-model" "the migrated BYOK model"
   _want PASS    "alembic clean"           verdict_upg_alembic 0 "No new upgrade operations detected."
   _want FAIL    "alembic drift"           verdict_upg_alembic 255 "INFO Detected removed index 'ix' on 't'
 FAILED: New upgrade operations detected: [x]"
@@ -231,8 +278,15 @@ FAILED: New upgrade operations detected: [x]"
   [ "${SF}" = 0 ] && exit 0 || exit 1
 fi
 
-: "${UPG_FROM:?set UPG_FROM to the shipped version: 0.16.40.1, 0.16.41 or 0.16.42}"
-case "${UPG_FROM}" in 0.16.40.1|0.16.41|0.16.42) ;; *) echo "UPG_FROM must be 0.16.40.1, 0.16.41 or 0.16.42 (got ${UPG_FROM})" >&2; exit 2 ;; esac
+: "${UPG_FROM:?set UPG_FROM to the shipped version: 0.16.40.1, 0.16.41, 0.16.42 or 0.16.43}"
+case "${UPG_FROM}" in 0.16.40.1|0.16.41|0.16.42|0.16.43) ;; *) echo "UPG_FROM must be 0.16.40.1, 0.16.41, 0.16.42 or 0.16.43 (got ${UPG_FROM})" >&2; exit 2 ;; esac
+# v6 : 0.16.43 has its own witness (the keyless plants and the
+# .44 key introduction). It runs below, after the provenance check, and
+# never reaches the older flows.
+if [ "${UPG_FROM}" = "0.16.43" ]; then
+  : "${UPG_MODE:=compose}"
+  case "${UPG_MODE}" in compose|single) ;; *) echo "UPG_MODE must be compose or single (got ${UPG_MODE})" >&2; exit 2 ;; esac
+fi
 : "${OLD_IMAGE:?set OLD_IMAGE (the shipped image, built from tag v${UPG_FROM})}"
 : "${NEW_IMAGE:?set NEW_IMAGE (the release-head image)}"
 PORT="${UPG_PORT:-8287}"
@@ -249,8 +303,12 @@ export N3_CANARY
 # Both generations run under the same runtime-generated encryption key: the
 # token plant and every other secret encrypts with it in gen 1, and gen 2's
 # `letta secrets reencrypt` report requires one (it refuses without a key).
-LETTA_ENCRYPTION_KEY="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
-export LETTA_ENCRYPTION_KEY
+# The 0.16.43 witness is EXEMPT: gen 1 must run keyless — that is the state
+# the .44 upgrade is about — so no key is exported on that path.
+if [ "${UPG_FROM}" != "0.16.43" ]; then
+  LETTA_ENCRYPTION_KEY="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
+  export LETTA_ENCRYPTION_KEY
+fi
 MARK="upg-marker-$(date +%s)-$$"
 MARK2="${MARK}-after"
 H=(-H "Authorization: Bearer ${PASSWORD}" -H "User-Agent: letta-client/1.0")
@@ -260,7 +318,7 @@ sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else sh
 OVR="$(mktemp -d)"
 # 0.16.41 moved LETTA_DIR to /data/letta; 0.16.42 keeps that layout. Only the
 # 0.16.40.1 generation still has its data under /root/.letta.
-if [ "${UPG_FROM}" = "0.16.41" ] || [ "${UPG_FROM}" = "0.16.42" ]; then OLD_DIR=/data/letta; else OLD_DIR=/root/.letta; fi
+if [ "${UPG_FROM}" = "0.16.41" ] || [ "${UPG_FROM}" = "0.16.42" ] || [ "${UPG_FROM}" = "0.16.43" ]; then OLD_DIR=/data/letta; else OLD_DIR=/root/.letta; fi
 cat > "${OVR}/gen1-0.16.41.yml" <<'YML'
 services:
   letta:
@@ -293,12 +351,16 @@ GEN=gen1
 compose() { docker compose -f scripts/smoke/docker-compose.smoke.yml -f "${OVR}/${GEN}.yml" -p "${PROJECT}" "$@"; }
 reset_volumes() {  # gen1's file declares every volume the run uses
   GEN=gen1 compose down -v >/dev/null 2>&1 || true
-  docker volume rm "${PROJECT}_upg-old" "${PROJECT}_smoke-data" "${PROJECT}_e1-pgdata" >/dev/null 2>&1 || true
+  docker volume rm "${PROJECT}_upg-old" "${PROJECT}_smoke-data" "${PROJECT}_e1-pgdata" "${PROJECT}_pgdata" "${PROJECT}_pgdata17" >/dev/null 2>&1 || true
 }
-trap 'reset_volumes; rm -rf "${OVR}"' EXIT
+if [ "${UPG_MODE}" = "single" ]; then
+  trap 'docker rm -f "${PROJECT}-pgold" "${PROJECT}-pgnew" >/dev/null 2>&1 || true; if docker ps -a --format "{{.Names}}" | grep -qx "${PROJECT}-letta" && ! docker ps --format "{{.Names}}" | grep -qx "${PROJECT}-letta"; then echo "== the single-container gen died; its last log lines (values filtered): =="; docker logs --tail 60 "${PROJECT}-letta" 2>&1 | grep -viE "PASSWORD|SECRET|KEY=" || true; fi; docker rm -f "${PROJECT}-letta" >/dev/null 2>&1 || true; reset_volumes; rm -rf "${OVR}"' EXIT
+else
+  trap 'reset_volumes; rm -rf "${OVR}"' EXIT
+fi
 wait_health() {
   for _ in $(seq 1 120); do
-    curl -sf "${H[@]}" "${BASE}/v1/health" >/dev/null 2>&1 && return 0
+    curl -sfL "${H[@]}" "${BASE}/v1/health" >/dev/null 2>&1 && return 0
     sleep 2
   done
   return 1
@@ -326,6 +388,845 @@ if [ -z "${OLD_SS}" ] || [ -z "${TAG_SS}" ] || [ "${OLD_SS}" != "${TAG_SS}" ]; t
 fi
 reset_volumes
 
+# ===========================================================================
+# v6 : the 0.16.43 witness — the keyless plants and the .44 key
+# introduction. Gen 1 runs .43 with NO encryption key anywhere (the plants
+# land as plaintext / legacy-column rows, exactly the state a pre-.44
+# deployment holds). Gen 2 runs .44 and must: introduce the key (generated
+# under keys/ in the single-container image; the compose start is refused
+# until LETTA_ENCRYPTION_KEY is set), convert the plaintext and clear the
+# legacy copy, park the ambiguous row in maintenance mode until the
+# documented recovery, validate the agent in audit mode with loop detection
+# on, clamp the 900,000 budget, refuse run_code_with_tools, keep the key
+# file's SHA-256 across a restart, refuse to invent a key when the file is
+# deleted or the directory is not mounted, and roll back to .43 with the
+# key set. If .43 refuses to boot keyless, this witness STOPS and reports
+# it (no opt-out is invented here).
+# ===========================================================================
+if [ "${UPG_FROM}" = "0.16.43" ]; then
+  unset LETTA_ENCRYPTION_KEY   # gen 1 is keyless by design
+
+  LETTA_C="${PROJECT}-letta"   # the single-container name
+  if [ "${UPG_MODE}" = "compose" ]; then
+    GEN="${GEN1}"
+    lettac() { compose exec -T letta "$@"; }
+    letta_up()   { SMOKE_IMAGE="$1" compose up -d letta >/dev/null; }
+    letta_stop() { compose stop letta >/dev/null 2>&1; }
+  else
+    lettac() { docker exec -i "${LETTA_C}" "$@"; }
+    letta_up() {  # $1 image; the rest are the container env assignments (already evaluated)
+      local img="$1"; shift
+      docker rm -f "${LETTA_C}" >/dev/null 2>&1 || true
+      printf '%s=%s\n' LETTA_SERVER_SECURE true > "${OVR}/single.env"
+      printf '%s=%s\n' LETTA_SERVER_PASSWORD "${PASSWORD}" >> "${OVR}/single.env"
+      printf '%s=%s\n' OLLAMA_BASE_URL http://host.docker.internal:11434/v1 >> "${OVR}/single.env"
+      printf '%s=%s\n' PORT 8283 >> "${OVR}/single.env"
+      # the FIRST gen-2 boot carries the operator escape (allow) so the
+      # planted-agent verdicts keep their admin access; v7 restarts
+      # without it (UPG_ADMIN_PLANE empty) for the default posture.
+      if [ "${UPG_ADMIN_PLANE-allow}" = "allow" ]; then
+        printf '%s=%s\n' LETTA_ADMIN_DATA_PLANE allow >> "${OVR}/single.env"
+      fi
+      docker run -d --name "${LETTA_C}" -p "${PORT}:8283" \
+        --add-host host.docker.internal:host-gateway \
+        -v "${SINGLE_PG_VOL:-${PROJECT}_pgdata}:/var/lib/postgresql/data" \
+        -v "${PROJECT}_smoke-data:/data/letta" \
+        --env-file "${OVR}/single.env" "$@" "${img}" >/dev/null
+    }
+    letta_stop() { docker stop "${LETTA_C}" >/dev/null 2>&1; }
+  fi
+  lettac_psql() {  # SQL on stdin; the password is read inside the container, never argv
+    lettac sh -c 'PGPASSWORD=$(cat "${LETTA_DIR:-/data/letta}/pg_password" 2>/dev/null || printf %s "${POSTGRES_PASSWORD:-letta}") exec psql -h localhost -U letta -d letta -tA -v ON_ERROR_STOP=1'
+  }
+
+  echo "== 0.16.43 gen 1: ${OLD_IMAGE} (keyless, ${UPG_MODE}) =="
+  echo "  diag  gen-1 boot begins $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+  letta_up "${OLD_IMAGE}" || { inv "gen-1 ${UPG_MODE} up failed"; exit 3; }
+  if ! wait_health; then
+    KEYLESS_REFUSED="$(lettac sh -c 'cat "${LETTA_DIR:-/data/letta}/logs/"*.log 2>/dev/null; true' 2>/dev/null | grep -ciE "encryption key|persistent mount" || true)"
+    if [ "${KEYLESS_REFUSED:-0}" != "0" ]; then
+      echo "== STOP: 0.16.43 refuses to boot without a key =="
+      echo "  The plan assumed .43 boots keyless (encryption-required-by-default arrived in .44)."
+      echo "  Do not invent an opt-out here: report this to the reviewer and stop."
+    fi
+    inv "gen-1 server never became healthy (keyless)"
+    exit 3
+  fi
+
+  # The plants. The agent: no validation key, no policy, budget 900000 in
+  # its metadata (the release clamp acts at load). The marker in the human
+  # block and the tool file are the survival chain.
+  AGENT_ID="$(curl -s -f -X POST "${BASE}/v1/agents/" "${H[@]}" -H "Content-Type: application/json" \
+    -d "{\"model\": \"ollama/nemotron-3-nano:4b\", \"embedding\": \"ollama/embeddinggemma:latest\", \"model_settings\": {\"provider_type\": \"ollama\", \"temperature\": 0.0}, \"metadata\": {\"token_budget_run\": 900000}, \"tools\": [\"file_write\", \"run_code_with_tools\"], \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"You are a helpful assistant. Call the requested tool when asked.\"}, {\"label\": \"human\", \"value\": \"${MARK}\"}]}" \
+    | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)"
+  [ -n "${AGENT_ID}" ] || { inv "gen-1 agent creation failed"; exit 3; }
+  echo "  AGENT_ID=${AGENT_ID}"
+  G1_A="$(lettac_psql <<< "SELECT coalesce(metadata_->>'token_budget_run','none') FROM agents WHERE id = '${AGENT_ID}';" 2>/dev/null | tr -d '[:space:]')"
+  case "${G1_A}" in
+    900000) ok "plant: the agent carries the 900000 run budget (no validation key, no policy set)" ;;
+    *)      inv "plant: the agent metadata does not carry 900000 (got ${G1_A:-none})"; exit 3 ;;
+  esac
+  verdict_upg_tool "gen-1 tool run" "$(say_tool "${AGENT_ID}" "Call file_write with path upg/notes.txt and content ${MARK}")" file_write
+
+  # The plaintext secret: an agent env variable whose encrypted column is
+  # empty — the reencrypt row class PLAINTEXT.
+  PLAIN_VAL="upg-plain-${MARK}"
+  P1="$(lettac_psql <<< "INSERT INTO agent_environment_variables (id, agent_id, organization_id, key, value, value_enc)
+    SELECT 'agent-env-a1b2c3d4-0000-0000-0000-000000000001', '${AGENT_ID}', (SELECT organization_id FROM agents WHERE id = '${AGENT_ID}'), 'UPG_PLAIN_SECRET', '${PLAIN_VAL}', ''
+    WHERE NOT EXISTS (SELECT 1 FROM agent_environment_variables WHERE id = 'agent-env-a1b2c3d4-0000-0000-0000-000000000001');
+    SELECT CASE WHEN value = '${PLAIN_VAL}' AND value_enc = '' THEN 'plaintext' ELSE 'unexpected' END
+    FROM agent_environment_variables WHERE id = 'agent-env-a1b2c3d4-0000-0000-0000-000000000001';" 2>/dev/null | tail -1 | tr -d '[:space:]')"
+  case "${P1}" in
+    plaintext) ok "plant: the plaintext secret sits unencrypted (agent env var, value_enc empty)" ;;
+    *)         inv "plant: the plaintext secret did not take (${P1:-none})"; exit 3 ;;
+  esac
+
+  # The ambiguous secret: a 64-hex value in a sandbox env variable — it
+  # LOOKS like marked ciphertext but verifies under no key.
+  AMB_VAL="$(printf '%s' "ambiguous-${MARK}" | sha256 | cut -c1-64)"
+  P2="$(lettac_psql <<< "INSERT INTO sandbox_environment_variables (id, sandbox_config_id, organization_id, key, value, value_enc)
+    SELECT 'sandbox-env-b2c3d4e5-0000-0000-0000-000000000002', (SELECT id FROM sandbox_configs WHERE type = 'landlock' LIMIT 1), (SELECT organization_id FROM sandbox_configs WHERE type = 'landlock' LIMIT 1), 'UPG_AMBIGUOUS_SECRET', '', '${AMB_VAL}'
+    WHERE EXISTS (SELECT 1 FROM sandbox_configs WHERE type = 'landlock' LIMIT 1)
+      AND NOT EXISTS (SELECT 1 FROM sandbox_environment_variables WHERE id = 'sandbox-env-b2c3d4e5-0000-0000-0000-000000000002');
+    SELECT CASE WHEN value_enc = '${AMB_VAL}' AND value = '' THEN 'ambiguous' ELSE 'unexpected' END
+    FROM sandbox_environment_variables WHERE id = 'sandbox-env-b2c3d4e5-0000-0000-0000-000000000002';" 2>/dev/null | tail -1 | tr -d '[:space:]')"
+  case "${P2}" in
+    ambiguous) ok "plant: the ambiguous secret is planted (a marked-looking value_enc that verifies under no key)" ;;
+    *)         inv "plant: the ambiguous secret did not take (${P2:-none}; no sandbox_configs row?)"; exit 3 ;;
+  esac
+
+  # The probe secret: a PLAINTEXT sandbox env variable planted in gen 1
+  # through .43's own API on the LANDLOCK config (the type the tool
+  # sandbox reads after the upgrade). Only its digest is ever printed.
+  PROBE_VAL="upg-senv-${MARK}"
+  PROBE_SHA="$(printf '%s' "${PROBE_VAL}" | sha256 | cut -c1-64)"
+  LL_CFG="$(curl -s "${H[@]}" "${BASE}/v1/sandbox-config/?sandbox_type=landlock" | python3 -c 'import json, sys; rows = json.load(sys.stdin); print(rows[0]["id"] if rows else "")' 2>/dev/null || true)"
+  if [ -z "${LL_CFG}" ]; then
+    inv "plant: the .43 landlock sandbox config was not found through the API"; exit 3
+  fi
+  echo "  plant: the landlock config id ${LL_CFG}"
+  P3_ID="$(curl -s -X POST "${H[@]}" "${BASE}/v1/sandbox-config/${LL_CFG}/environment-variable" -H "Content-Type: application/json" \
+    -d '{"key": "UPG_PROBE_VAR", "value": "'"${PROBE_VAL}"'"}' | python3 -c 'import json, sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+  case "${P3_ID}" in
+    sandbox-env-*) ok "plant: the probe sandbox env var planted through .43's API on the landlock config (id ${P3_ID}, config ${LL_CFG}, found via sandbox_type=landlock)" ;;
+    *)             inv "plant: the API plant did not return an id (${P3_ID:-none})"; exit 3 ;;
+  esac
+
+  # The legacy-column copy: an MCP server whose PATCH landed the plaintext
+  # token beside the encrypted one (the .43 dual-write).
+  UPG_MCP_NAME="upg-mcp-${MARK}"
+  UPG_MCP_PUT="$(curl -s -o /dev/null -w '%{http_code}' -X POST "${BASE}/v1/mcp-servers/" "${H[@]}" \
+    -H "Content-Type: application/json" \
+    -d "{\"server_name\": \"${UPG_MCP_NAME}\", \"config\": {\"mcp_server_type\": \"sse\", \"server_url\": \"http://upg-mcp.invalid/sse\", \"auth_header\": \"Authorization\", \"auth_token\": \"Bearer upg-token-a-${MARK}\"}}" || true)"
+  UPG_MCP_ID="$(curl -s "${H[@]}" "${BASE}/v1/mcp-servers/" 2>/dev/null | python3 -c '
+import json, sys
+try:
+    rows = json.load(sys.stdin)
+    print(next(r["id"] for r in rows if r.get("server_name") == sys.argv[1]))
+except Exception:
+    pass' "${UPG_MCP_NAME}" 2>/dev/null)"
+  UPG_MCP_PATCH="$(curl -s -o /dev/null -w '%{http_code}' -X PATCH "${BASE}/v1/mcp-servers/${UPG_MCP_ID}" "${H[@]}" \
+    -H "Content-Type: application/json" \
+    -d "{\"config\": {\"mcp_server_type\": \"sse\", \"server_url\": \"http://upg-mcp.invalid/sse\", \"auth_header\": \"Authorization\", \"auth_token\": \"Bearer upg-token-b-${MARK}\"}}" || true)"
+  # .43's own write paths never leave the legacy copy (the .43 write paths
+  # made token_enc the only live value), so the legacy state an upgraded deployment can
+  # hold is planted directly: the plaintext token beside the encrypted one.
+  lettac_psql <<< "UPDATE mcp_server SET token = 'Bearer upg-token-b-${MARK}' WHERE server_name = '${UPG_MCP_NAME}';" >/dev/null 2>&1
+  UPG_MCP_LEGACY="$(lettac_psql <<< "SELECT CASE WHEN token IS NOT NULL THEN 'set' ELSE 'null' END || '|' || CASE WHEN token_enc IS NOT NULL THEN 'set' ELSE 'null' END FROM mcp_server WHERE server_name = '${UPG_MCP_NAME}';" 2>/dev/null | tr -d '[:space:]')"
+  case "${UPG_MCP_LEGACY}" in
+    "set|set") ok "plant: the MCP legacy plaintext copy sits beside the encrypted token" ;;
+    *)         inv "plant: the MCP legacy copy missing (columns: ${UPG_MCP_LEGACY:-none}; PUT ${UPG_MCP_PUT}, PATCH ${UPG_MCP_PATCH})"; exit 3 ;;
+  esac
+
+  letta_stop
+  echo "  volumes kept: ${PROJECT}_pgdata ${PROJECT}_smoke-data"
+
+  if [ "${UPG_MODE}" = "single" ]; then
+    # The .44 image ships postgres 17 and refuses a postgres-15 data
+    # directory (the entrypoint's fail-closed major check). The documented
+    # migration is the refusal's own instructions: pg_dumpall from the old
+    # image, restore into a fresh data directory, then start. The pre-
+    # migration volume is kept intact — that is what the rollback boots.
+    echo "== migration (the entrypoint's documented steps): dump from .43 (pg 15), restore into a fresh pg 17 volume =="
+    docker run -d --name "${PROJECT}-pgold" --entrypoint docker-entrypoint.sh \
+      -v "${PROJECT}_pgdata:/var/lib/postgresql/data" \
+      -v "${PROJECT}_smoke-data:/mnt/letta:ro" "${OLD_IMAGE}" postgres >/dev/null || { inv "the dump server failed to start"; exit 3; }
+    for _ in $(seq 1 60); do
+      docker exec "${PROJECT}-pgold" pg_isready -U letta >/dev/null 2>&1 && break
+      sleep 2
+    done
+    # the generated database password travels inside the container only
+    # (read from the data volume's password file), never on argv or printed
+    docker exec "${PROJECT}-pgold" sh -c 'PGPASSWORD=$(cat /mnt/letta/pg_password) pg_dumpall -U letta > /tmp/letta-dump.sql' || { inv "pg_dumpall failed"; exit 3; }
+    docker cp "${PROJECT}-pgold:/tmp/letta-dump.sql" "${OVR}/letta-dump.sql" >/dev/null
+    docker rm -f "${PROJECT}-pgold" >/dev/null
+    docker volume create "${PROJECT}_pgdata17" >/dev/null
+    # the fresh cluster initialises with a THROWAWAY superuser so the
+    # dump's own CREATE ROLE letta / CREATE DATABASE statements land
+    # untouched; the restored role carries the .43 database password
+    printf '%s=%s\n' POSTGRES_USER upgmigrate > "${OVR}/pgnew.env"
+    printf '%s=%s\n' POSTGRES_PASSWORD upg-migration-throwaway >> "${OVR}/pgnew.env"
+    printf '%s=%s\n' POSTGRES_DB upgmigrate >> "${OVR}/pgnew.env"
+    docker run -d --name "${PROJECT}-pgnew" --entrypoint docker-entrypoint.sh \
+      --env-file "${OVR}/pgnew.env" \
+      -v "${PROJECT}_pgdata17:/var/lib/postgresql/data" "${NEW_IMAGE}" postgres >/dev/null || { inv "the fresh postgres 17 failed to start"; exit 3; }
+    rm -f "${OVR}/pgnew.env"
+    for _ in $(seq 1 60); do
+      docker exec "${PROJECT}-pgnew" pg_isready -U upgmigrate >/dev/null 2>&1 && break
+      sleep 2
+    done
+    docker exec -i "${PROJECT}-pgnew" sh -c 'psql -U upgmigrate -d postgres -q -v ON_ERROR_STOP=1' < "${OVR}/letta-dump.sql" || { inv "the restore failed"; exit 3; }
+    docker rm -f "${PROJECT}-pgnew" >/dev/null
+    SINGLE_PG_VOL="${PROJECT}_pgdata17"
+    echo "  migrated: ${PROJECT}_pgdata (pg 15) -> ${PROJECT}_pgdata17 (pg 17); the pre-migration volume is kept for the rollback"
+  fi
+
+  # The operator's migration (compose): a NEW key arrives via the
+  # environment. The single-container image needs no env: it generates.
+  GEN2_KEY="upg44key-$(openssl rand -hex 24)"
+  if [ "${UPG_MODE}" = "compose" ]; then
+    # the QUOTED heredoc keeps the literal key out of the override file:
+    # compose interpolates ${LETTA_ENCRYPTION_KEY} from the environment
+    cat > "${OVR}/gen2.yml" <<'YML'
+services:
+  letta:
+    environment:
+      LETTA_ENCRYPTION_KEY: "${LETTA_ENCRYPTION_KEY}"
+    volumes:
+      - e1-pgdata:/var/lib/postgresql/data
+volumes:
+  e1-pgdata:
+YML
+  fi
+
+  echo "== 0.16.43 gen 2: ${NEW_IMAGE} (${UPG_MODE}) =="
+  GEN=gen2
+  if [ "${UPG_MODE}" = "single" ]; then
+    # v1a: the key is GENERATED under keys/ on first boot — no env key.
+    echo "  diag  gen-2 boot begins $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    letta_up "${NEW_IMAGE}" || { inv "gen-2 single-container up failed"; exit 3; }
+    sleep 5
+    K1_HASH="$(lettac sh -c 'sha256sum "${LETTA_DIR:-/data/letta}/keys/encryption_key" 2>/dev/null' | cut -c1-64)"
+    K1_MODE="$(lettac sh -c 'stat -c %a "${LETTA_DIR:-/data/letta}/keys/encryption_key" 2>/dev/null; stat -c %a "${LETTA_DIR:-/data/letta}/keys" 2>/dev/null' | tr '\n' '/')"
+    if [ "${#K1_HASH}" = "64" ] && printf '%s' "${K1_HASH}" | grep -qE "^[0-9a-f]+$"; then
+      ok "v1a single: the key was generated under keys/ (sha256 ${K1_HASH:0:12}..., modes ${K1_MODE})"
+    else
+      inv "v1a single: no generated key file (hash: ${K1_HASH:-none}, modes: ${K1_MODE})"
+    fi
+    case "${K1_MODE}" in
+      600/700/) ok "v1a single: the key file is 0600 in a 0700 keys/" ;;
+      *)        bad "v1a single: the key file/keys modes are not 600/700 (${K1_MODE})" ;;
+    esac
+  else
+    # v1b compose: the start is refused until LETTA_ENCRYPTION_KEY is set.
+    unset LETTA_ENCRYPTION_KEY
+    SMOKE_IMAGE="${NEW_IMAGE}" compose up -d letta >/dev/null 2>&1
+    sleep 5
+    NOKEY_RUNNING="$(compose ps letta 2>/dev/null | grep -c "running" || true)"
+    NOKEY_LOG="$(compose logs letta 2>/dev/null | grep -ciE "encryption key" || true)"
+    if [ "${NOKEY_RUNNING:-0}" = "0" ] && [ "${NOKEY_LOG:-0}" != "0" ]; then
+      ok "v1b compose: the start is refused without LETTA_ENCRYPTION_KEY (no running server, the refusal logged)"
+    else
+      bad "v1b compose: the keyless start did not refuse cleanly (running: ${NOKEY_RUNNING:-?}, key log lines: ${NOKEY_LOG:-?})"
+    fi
+    compose down >/dev/null 2>&1
+    export LETTA_ENCRYPTION_KEY="${GEN2_KEY}"   # compose interpolates the override from this
+    SMOKE_IMAGE="${NEW_IMAGE}" compose up -d letta >/dev/null || { inv "gen-2 compose up with the key failed"; exit 3; }
+    sleep 3
+  fi
+
+  # The ambiguous row must park the server in maintenance mode (the
+  # preflight refuses on ambiguous rows before any write). In compose the
+  # boot proceeds far enough to serve; in single the generated key path
+  # reaches the same preflight.
+  wait_health_inner() { for _ in $(seq 1 90); do curl -sf "${H[@]}" "${BASE}/v1/health" >/dev/null 2>&1 && return 0; sleep 2; done; return 1; }
+  if wait_health_inner; then
+    bad "v3 pre-maintenance: gen 2 came up healthy BEFORE the ambiguous row was recovered (the preflight should have refused)"
+  else
+    ok "v3 pre-maintenance: gen 2 does not serve while the ambiguous row is unrecovered"
+  fi
+  M_LOG="$(lettac sh -c 'cat "${LETTA_DIR:-/data/letta}/logs/"*.log 2>/dev/null; true' 2>/dev/null | grep -ciE "ambiguous" || true)"
+  M_HTTP="$(curl -sL -o /dev/null -w '%{http_code}' "${BASE}/v1/health" || true)"
+  if [ "${M_HTTP}" = "503" ] || [ "${M_LOG:-0}" != "0" ]; then
+    ok "v3: the ambiguous row parks the container in maintenance mode (health ${M_HTTP}, ${M_LOG:-0} ambiguous log line(s))"
+  else
+    bad "v3: no maintenance evidence (health ${M_HTTP:-none}, ${M_LOG:-0} ambiguous log lines)"
+  fi
+
+  # The documented recovery, with NO -e on any exec: the CLI resolves the
+  # database from pg_password and the key from keys/encryption_key (single)
+  # or the container's own environment (compose) — nothing is injected here.
+  echo "  the exec environment the recovery will run under:"
+  lettac sh -c 'echo "LETTA_DIR=${LETTA_DIR:-unset}"; ls -la "${LETTA_DIR:-/data/letta}/keys/" 2>&1 | head -4; ls -la "${LETTA_DIR:-/data/letta}/keys/encryption_key" 2>&1; find /data -name "encryption_key" 2>/dev/null | head -4'
+  echo "  the gen-2 container's own key-related log lines:"
+  docker logs "${LETTA_C}" 2>&1 | grep -iE "encryption|keys/|generated" | grep -viE "PASSWORD|SECRET|KEY=" | head -8
+  REENC_DRY="$(lettac sh -c 'cd /app && exec letta secrets reencrypt; echo "RC=$?"' 2>&1)"
+  echo "  reencrypt dry run (no -e), the full output with values filtered:"
+  printf '%s\n' "${REENC_DRY}" | grep -viE "PASSWORD|SECRET|KEY=" | head -15
+  REENC_APPLY="$(lettac sh -c 'cd /app && exec letta secrets reencrypt --apply --treat-ambiguous-as-plaintext --yes; echo "RC=$?"' 2>&1)"
+  echo "  reencrypt apply (no -e), the full output with values filtered:"
+  printf '%s\n' "${REENC_APPLY}" | grep -viE "PASSWORD|SECRET|KEY=" | head -15
+  case "${REENC_APPLY}" in
+    *"treat-ambiguous"*|*"ambiguous"*) : ;;   # wording varies; the restart proves it
+  esac
+  if [ "${UPG_MODE}" = "single" ]; then docker restart "${LETTA_C}" >/dev/null; else compose restart letta >/dev/null 2>&1; fi
+  wait_health || { inv "v3: the server did not start after the documented recovery"; exit 3; }
+  ok "v3: after the dry run + --apply --treat-ambiguous-as-plaintext --yes and a restart, the server starts"
+
+  # v2: the plaintext secret is encrypted; the legacy copy cleared.
+  V2_PLAIN="$(lettac_psql <<< "SELECT CASE WHEN value_enc <> '' THEN 'encrypted' ELSE 'plaintext' END FROM agent_environment_variables WHERE id = 'agent-env-a1b2c3d4-0000-0000-0000-000000000001';" 2>/dev/null | tr -d '[:space:]')"
+  case "${V2_PLAIN}" in
+    encrypted) ok "v2: the plaintext secret is encrypted (value_enc set)" ;;
+    *)         bad "v2: the plaintext secret is not encrypted (${V2_PLAIN:-none})" ;;
+  esac
+  V2_LEGACY="$(lettac_psql <<< "SELECT CASE WHEN token IS NULL THEN 'null' ELSE 'set' END || '|' || CASE WHEN token_enc IS NOT NULL THEN 'set' ELSE 'null' END FROM mcp_server WHERE server_name = '${UPG_MCP_NAME}';" 2>/dev/null | tr -d '[:space:]')"
+  case "${V2_LEGACY}" in
+    "null|set") ok "v2: the legacy copy is cleared (token NULL, token_enc set)" ;;
+    *)          bad "v2: the legacy copy is not cleared (${V2_LEGACY:-none})" ;;
+  esac
+  V2_REPORT="$(lettac sh -c 'cd /app && exec letta secrets reencrypt' 2>&1)"
+  V2_COUNTS="$(python3 -c '
+import re, sys
+m = re.search(r"legacy plaintext columns: (\d+) to encrypt and move \| (\d+) copies to clear", sys.stdin.read())
+print(f"{m.group(1)}|{m.group(2)}" if m else "")' <<< "${V2_REPORT}")"
+  case "${V2_COUNTS}" in
+    "0|0") ok "v2: the reencrypt report counts zero legacy plaintext rows" ;;
+    *)     inv "v2: the reencrypt report is not 0|0 (${V2_COUNTS:-unparsed})" ;;
+  esac
+  V2_MCP_API="$(curl -s "${H[@]}" "${BASE}/v1/mcp-servers/" 2>/dev/null | grep -cF "upg-token-b-${MARK}" || true)"
+  case "${V2_MCP_API}" in
+    [1-9]*) ok "v2: the MCP token still answers through the API" ;;
+    *)      bad "v2: the MCP token is not readable through the API" ;;
+  esac
+
+  # v-senv (the Blocker-5 fix's user-visible face): the sandbox env var
+  # planted in gen 1 reaches the gen-2 tool sandbox. The probe tool returns
+  # the value's sha256 — presence or a digest only, never the value.
+  UPG_SENV_SHA="${PROBE_SHA}"
+  PROBE_COMPILE="$(python3 -c 'src = "def upg_probe_env():\n    import hashlib, os\n    v = os.environ.get(%r)\n    if v is None:\n        return %r\n    return %r + hashlib.sha256(v.encode()).hexdigest()\n" % ("UPG_PROBE_VAR", "upg-probe-env: absent", "upg-probe-sha ")
+try:
+    compile(src, "upg_probe_env", "exec")
+    print("OK")
+except SyntaxError as e:
+    print("SyntaxError: " + str(e))' 2>&1)"
+  case "${PROBE_COMPILE}" in
+    OK) : ;;
+    *) inv "the rendered probe source does not compile (${PROBE_COMPILE})" ;;
+  esac
+  UPG_TOOL_ID="$(curl -s -f -X POST "${BASE}/v1/tools/" "${H[@]}" -H "Content-Type: application/json" \
+    -d "$(python3 -c '
+import json, sys
+print(json.dumps({
+    "json_schema": {"name": "upg_probe_env", "description": "reports whether the sandbox env var is present, as a digest", "parameters": {"type": "object", "properties": {}, "required": []}},
+    "source_code": "def upg_probe_env():\n    import hashlib, os\n    v = os.environ.get(%r)\n    if v is None:\n        return %r\n    return %r + hashlib.sha256(v.encode()).hexdigest()\n" % ("UPG_PROBE_VAR", "upg-probe-env: absent", "upg-probe-sha "),
+}))')" \
+    | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)"
+  if [ -n "${UPG_TOOL_ID}" ]; then
+    echo "  TOOL_ID=${UPG_TOOL_ID}"
+    # MERGE, never replace: the PATCH must carry the agent's existing tools
+    # too, or file_write silently falls off the attach list.
+    UPG_EXISTING_TOOLS="$(curl -s "${H[@]}" "${BASE}/v1/agents/${AGENT_ID}?include=agent.tools" | python3 -c '
+import json, sys
+try:
+    a = json.load(sys.stdin)
+    print(" ".join(sorted(t["id"] for t in (a.get("tools") or []))))
+except Exception:
+    print("")' 2>/dev/null || true)"
+    UPG_MERGED="$(python3 -c 'import json, sys; ids = sys.argv[1].split(); ids.append(sys.argv[2]); print(json.dumps({"tool_ids": sorted(set(ids))}))' "${UPG_EXISTING_TOOLS}" "${UPG_TOOL_ID}")"
+    # the attach PATCH merges and fails INVALID on an empty or shrunk list
+    if [ -z "$(printf '%s' "${UPG_EXISTING_TOOLS}" | tr -d ' ')" ]; then
+      inv "the attach list came back empty (the PATCH would shrink the agent's tools)"
+    elif [ "$(wc -w <<< "${UPG_MERGED}" | tr -d ' ')" -lt "$(wc -w <<< "${UPG_EXISTING_TOOLS}" | tr -d ' ')" ]; then
+      inv "the merged attach list is shorter than the agent's existing tools"
+    fi
+    echo "  diag  the attach list before the direct calls: $(printf '%s' "${UPG_MERGED}" | python3 -c 'import json, sys; print(" ".join(json.load(sys.stdin)["tool_ids"]))')"
+    curl -s -o /dev/null -X PATCH "${BASE}/v1/agents/${AGENT_ID}" "${H[@]}" -H "Content-Type: application/json" \
+      -d "${UPG_MERGED}" || true
+    echo "  diag  the probe tool is attached (merge kept every existing tool)"
+  else
+    inv "the probe tool registration failed (the sandbox env var cannot be witnessed)"
+  fi
+
+  # The executor-path witness (the sandbox question): which sandbox class
+  # executes each server-path call, from the first tool execution of this
+  # gen 2 onward. The direct route executes the tool through the same
+  # executor without the LLM deciding; one say_tool call keeps the full
+  # chat path represented. The diagnostic scaffolding that once surrounded
+  # these calls (the read-path inspection, the delivery leg, the extra
+  # calls and their log dumps) is gone: the verdicts stand on the tool
+  # replies alone.
+  verdict_upg_direct() {  # $1 label, $2 the raw direct-run response body
+    __d="$(python3 -c '
+import json, sys
+prefix, sha = "upg-probe-sha ", sys.argv[1]
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    print("UNPARSABLE"); raise SystemExit
+status = d.get("status")
+ret = str(d.get("func_return") or "")
+if status == "success" and ret.startswith(prefix) and ret[len(prefix):].strip() == sha:
+    print("DELIVERED")
+elif status == "success" and ret == "upg-probe-env: absent":
+    print("ABSENT")
+elif status == "success":
+    print("WEIRD:" + ret[:160])
+else:
+    err = d.get("stderr") or d.get("detail") or status
+    print("ERROR:" + str(err)[:200])
+' "${UPG_SENV_SHA}" 2>/dev/null <<< "$2")"
+    case "${__d}" in
+      DELIVERED) ok "$1 (the direct run returned the value's digest; the value itself never printed)" ;;
+      ABSENT)    bad "$1 (the direct run executed but the sandbox env var was absent from the sandbox)" ;;
+      WEIRD:*)   inv "$1 (a success return that is neither the digest nor the absent marker: ${__d#WEIRD:})" ;;
+      ERROR:*)   inv "$1 (the direct run errored — an error is never read as absent; the full body is printed above)" ;;
+      *)         inv "$1 (no probe result in the response)" ;;
+    esac
+  }
+  direct_probe_run() {  # $1 call label
+    local stamp epoch code body
+    stamp="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"; epoch="$(date -u +%s)"
+    echo "  diag  ${1} begins ${stamp} (epoch ${epoch})"
+    body="$(mktemp)"
+    code="$(curl -s -o "${body}" -w '%{http_code}' -X POST "${BASE}/v1/agents/${AGENT_ID}/tools/upg_probe_env/run" "${H[@]}" -H "Content-Type: application/json" -d '{"args": {}}' || true)"
+    echo "  diag  ${1} ended $(date -u '+%Y-%m-%dT%H:%M:%SZ'); HTTP ${code:-none}; the full response body (digests and key names only, never a value):"
+    cat "${body}"
+    # the body has no trailing newline; the verdict must start on its own
+    # line so every printed verdict matches the ledger's counted pattern
+    echo
+    verdict_upg_direct "${1}: the gen-1-planted sandbox env var reaches the gen-2 tool sandbox" "$(cat "${body}")"
+    rm -f "${body}"
+  }
+  direct_probe_run "direct call 1"
+  verdict_upg_senv "server say_tool call: the gen-1-planted sandbox env var reaches the gen-2 tool sandbox" "$(say_tool "${AGENT_ID}" "Call upg_probe_env with no arguments")" "${UPG_SENV_SHA}"
+  # v4: the agent validates in audit mode — proven on the upgraded agent
+  # itself: a tool call whose argument fails JSON-schema validation goes
+  # through (not blocked) while the validator records the audit event.
+  # the pre-check: file_write must still be attached before the audit
+  # request (a replaced attach list would 404 here and fake a v4 failure)
+  V4_ATTACHED="$(lettac_psql <<< "SELECT count(*) FROM tools_agents ta JOIN tools t ON t.id = ta.tool_id WHERE ta.agent_id = '${AGENT_ID}' AND t.name = 'file_write';" 2>/dev/null | tr -d '[:space:]')"
+  if [ "${V4_ATTACHED:-0}" = "0" ]; then
+    V4_FW_ID="$(curl -s "${H[@]}" "${BASE}/v1/tools/?name=file_write" | python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["id"])' 2>/dev/null || true)"
+    V4_EXISTING="$(curl -s "${H[@]}" "${BASE}/v1/agents/${AGENT_ID}?include=agent.tools" | python3 -c '
+import json, sys
+try:
+    a = json.load(sys.stdin)
+    print(" ".join(sorted(t["id"] for t in (a.get("tools") or []))))
+except Exception:
+    print("")' 2>/dev/null || true)"
+    # the attach PATCH merges and fails INVALID on an empty or shrunk list
+    if [ -z "$(printf '%s' "${V4_EXISTING}" | tr -d ' ')" ]; then
+      inv "v4: the attach list came back empty (the PATCH would shrink the agent's tools)"
+    else
+      V4_MERGED="$(python3 -c 'import json, sys; ids = set(sys.argv[1].split()); ids.add(sys.argv[2]); print(json.dumps({"tool_ids": sorted(ids)}))' "${V4_EXISTING}" "${V4_FW_ID}")"
+      curl -s -o /dev/null -X PATCH "${BASE}/v1/agents/${AGENT_ID}" "${H[@]}" -H "Content-Type: application/json" \
+        -d "${V4_MERGED}" || true
+    fi
+    V4_ATTACHED="$(lettac_psql <<< "SELECT count(*) FROM tools_agents ta JOIN tools t ON t.id = ta.tool_id WHERE ta.agent_id = '${AGENT_ID}' AND t.name = 'file_write';" 2>/dev/null | tr -d '[:space:]')"
+    [ "${V4_ATTACHED:-0}" != "0" ] || { inv "v4: file_write could not be (re)attached; the audit request would be meaningless"; }
+  fi
+  V4_BODY="$(mktemp)"
+  printf '%s' '{"args": {"path": 12345, "content": "audit-probe"}}' > "${V4_BODY}"
+  V4_HTTP="$(curl -s -o /dev/null -w '%{http_code}' -X POST "${BASE}/v1/agents/${AGENT_ID}/tools/file_write/run" "${H[@]}" -H "Content-Type: application/json" -d @"${V4_BODY}" || true)"
+  rm -f "${V4_BODY}"
+  V4_EVT="$(lettac_psql <<< "SELECT count(*) FROM security_events WHERE agent_id = '${AGENT_ID}' AND event_type = 'arg_validation_flagged';" 2>/dev/null | tr -d '[:space:]')"
+  if [ "${V4_HTTP}" = "200" ] && [ "${V4_EVT:-0}" != "0" ]; then
+    ok "v4: the agent validates in audit mode (the schema-failing call went through, ${V4_EVT} arg_validation_flagged event(s))"
+  else
+    bad "v4: audit mode not proven (HTTP ${V4_HTTP:-none}, events ${V4_EVT:-none})"
+  fi
+  # The operator registry seed: the .44 resolves an agent's model handle
+  # against provider rows and fails closed when nothing matches, so the
+  # witness registers the ollama provider and its model the way an
+  # operator's configured local endpoint would appear. Idempotent.
+  lettac_psql <<< "INSERT INTO providers (id, name, provider_type, provider_category, base_url, organization_id) VALUES ('provider-11111111-0000-0000-0000-000000000001', 'ollama', 'ollama', 'base', 'http://host.docker.internal:11434/v1', 'org-00000000-0000-4000-8000-000000000000') ON CONFLICT (id) DO NOTHING;" >/dev/null 2>&1 || true
+  lettac_psql <<< "INSERT INTO provider_models (handle, display_name, name, provider_id, organization_id, model_type, model_endpoint_type, id) VALUES ('ollama/nemotron-3-nano:4b', 'nemotron-3-nano:4b', 'ollama/nemotron-3-nano:4b', 'provider-11111111-0000-0000-0000-000000000001', 'org-00000000-0000-4000-8000-000000000000', 'llm', 'ollama', 'model-22222222-0000-0000-0000-000000000001') ON CONFLICT (id) DO NOTHING;" >/dev/null 2>&1 || true
+  lettac_psql <<< "UPDATE provider_models SET name = 'ollama/nemotron-3-nano:4b', model_endpoint_type = 'ollama' WHERE id = 'model-22222222-0000-0000-0000-000000000001';" >/dev/null 2>&1 || true
+
+  # v5: the REAL loader (what the runtime actually consults) on the
+  # migrated agent AND on a fresh .44 control agent — both must read the
+  # deployment default (enabled, window 8, threshold 4, is_default true).
+  curl -s -o /dev/null -X POST "${BASE}/v1/agents/" "${H[@]}" -H "Content-Type: application/json" \
+    -d '{"model": "ollama/nemotron-3-nano:4b", "embedding": "ollama/embeddinggemma:latest", "model_settings": {"provider_type": "ollama", "temperature": 0.0}, "name": "upg-v5-control", "memory_blocks": [{"label": "persona", "value": "control"}]}'
+  V5_CONTROL_ID="$(curl -s "${H[@]}" "${BASE}/v1/agents/?name=upg-v5-control" | python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["id"])' 2>/dev/null || true)"
+  printf '%s\n' \
+    'import os' \
+    'import sys' \
+    '' \
+    'pw = open("/data/letta/pg_password").read().strip()' \
+    'os.environ["LETTA_PG_URI"] = "postgresql://letta:" + pw + "@localhost:5432/letta"' \
+    '' \
+    'import asyncio' \
+    'from letta.security.direct_tool_policy import load_policy_for_state' \
+    'from letta.services.agent_manager import AgentManager' \
+    'from letta.services.user_manager import UserManager' \
+    '' \
+    'async def one(mgr, actor, agent_id):' \
+    '    agent = await mgr.get_agent_by_id_async(agent_id, actor, include_relationships=[])' \
+    '    try:' \
+    '        checker = await load_policy_for_state(agent, actor)' \
+    '        ld = checker.policy.loop_detection' \
+    '        dump = ld.model_dump() if ld is not None else None' \
+    '        print("V5LINE", agent_id, "deny_all=", checker.deny_all, "loop=", dump, "is_default=", checker.policy.loop_detection_is_default)' \
+    '    except Exception as e:' \
+    '        print("V5LINE", agent_id, "ERROR", type(e).__name__, str(e)[:200])' \
+    '' \
+    'async def main():' \
+    '    mgr = AgentManager()' \
+    '    actor = await UserManager().get_actor_or_default_async()' \
+    '    await one(mgr, actor, sys.argv[1])' \
+    '    await one(mgr, actor, sys.argv[2])' \
+    '' \
+    'asyncio.run(main())' > "${OVR}/v5probe.py"
+  if [ -n "${V5_CONTROL_ID}" ] && [ "${UPG_MODE}" = "single" ]; then
+    docker cp "${OVR}/v5probe.py" "${LETTA_C}:/tmp/v5probe.py" >/dev/null
+  elif [ -n "${V5_CONTROL_ID}" ]; then
+    compose cp "${OVR}/v5probe.py" letta:/tmp/v5probe.py >/dev/null
+  fi
+  if [ -n "${V5_CONTROL_ID}" ]; then
+    V5_OUT="$(lettac sh -c 'cd /app && exec python3 /tmp/v5probe.py "$1" "$2"' _ "${AGENT_ID}" "${V5_CONTROL_ID}" 2>/dev/null || true)"
+    _v5_line() { printf '%s\n' "${V5_OUT}" | grep "^V5LINE $1 " | tail -1; }
+    V5_MIGRATED="$(_v5_line "${AGENT_ID}")"
+    V5_CONTROL="$(_v5_line "${V5_CONTROL_ID}")"
+    _v5_default() {  # deny_all False; the deployment default loop detection
+      local line="$1"
+      grep -q "deny_all= False" <<< "${line}" && \
+        grep -q "'enabled': True" <<< "${line}" && \
+        grep -q "'window': 8" <<< "${line}" && \
+        grep -q "'threshold': 4" <<< "${line}" && \
+        grep -q "is_default= True" <<< "${line}"
+    }
+    if [ -n "${V5_MIGRATED}" ] && _v5_default "${V5_MIGRATED}"; then
+      ok "v5: the migrated agent's REAL loader reads the deployment default"
+    else
+      bad "v5: the migrated agent's real loader is not the default (${V5_MIGRATED:-no line; raw tail: $(printf '%s\n' "${V5_OUT}" | tail -2 | tr -s '[:space:]' ' ' | head -c 300)})"
+    fi
+    if [ -n "${V5_CONTROL}" ] && _v5_default "${V5_CONTROL}"; then
+      ok "v5: the fresh .44 control reads the same default"
+    else
+      bad "v5: the fresh control's real loader differs (${V5_CONTROL:-no line})"
+    fi
+  else
+    bad "v5: the fresh control agent could not be created (${V5_CONTROL_ID:-none})"
+  fi
+  # v6: the budget the runtime would enforce is the clamp — observed by
+  # loading the PLANTED agent through the server's own manager inside the
+  # container and handing its real state to the real loader. The probe is
+  # copied in as a file (no shell quoting on the code, no argv values).
+  printf '%s\n' \
+    'import os' \
+    'import sys' \
+    '' \
+    'pw = open("/data/letta/pg_password").read().strip()' \
+    'os.environ["LETTA_PG_URI"] = "postgresql://letta:" + pw + "@localhost:5432/letta"' \
+    '' \
+    'import asyncio' \
+    'from letta.security.agent_security import create_token_budget' \
+    'from letta.services.agent_manager import AgentManager' \
+    'from letta.services.user_manager import UserManager' \
+    '' \
+    'async def main():' \
+    '    agent_id = sys.argv[1]' \
+    '    mgr = AgentManager()' \
+    '    actor = await UserManager().get_actor_or_default_async()' \
+    '    agent = await mgr.get_agent_by_id_async(agent_id, actor, include_relationships=[])' \
+    '    print(create_token_budget(agent).max_run_tokens)' \
+    '' \
+    'asyncio.run(main())' > "${OVR}/v6probe.py"
+  if [ "${UPG_MODE}" = "single" ]; then
+    docker cp "${OVR}/v6probe.py" "${LETTA_C}:/tmp/v6probe.py" >/dev/null
+  else
+    compose cp "${OVR}/v6probe.py" letta:/tmp/v6probe.py >/dev/null
+  fi
+  V6_CLAMP="$(lettac sh -c 'cd /app && exec python3 /tmp/v6probe.py "$1"' _ "$AGENT_ID" 2>/dev/null | grep -oE '[0-9]+' | tail -1)"
+  case "${V6_CLAMP}" in
+    500000) ok "v6: the planted agent's 900000 clamps to 500000 in the real loader (its state, in-container)" ;;
+    *)      bad "v6: the clamp observation failed (the last number: ${V6_CLAMP:-none})" ;;
+  esac
+  V6_STORED="$(lettac_psql <<< "SELECT coalesce(metadata_->>'token_budget_run','none') FROM agents WHERE id = '${AGENT_ID}';" 2>/dev/null | tr -d '[:space:]')"
+  case "${V6_STORED}" in
+    900000) ok "v6: the stored budget is untouched (900000) — the clamp acts at load, not in the row" ;;
+    *)      inv "v6: the stored budget changed (${V6_STORED:-none})" ;;
+  esac
+  # v7: the default posture (the operator escape off — gen 2 restarts
+  # without LETTA_ADMIN_DATA_PLANE), an app credential, and an agent the
+  # app actually owns: the app, its user, the credential, an agent with
+  # run_code_with_tools attached in the app's own organization, then the
+  # direct run route under that credential — refused with 403 and the
+  # named reason, exactly one tool_denied audit event, the canary in
+  # neither the response nor the agent's blocks (marker 0/0), and the
+  # data-plane opt-in unset inside the container.
+  UPG_ADMIN_PLANE="" letta_up "${NEW_IMAGE}"
+  wait_health || { inv "v7: gen 2 did not come back under the default posture"; exit 3; }
+  V7_DATA_PLANE="$(lettac sh -c 'printenv LETTA_ADMIN_DATA_PLANE || echo unset' 2>/dev/null | tr -d '[:space:]')"
+  V7_APP_ID="$(curl -s -X POST "${BASE}/v1/admin/apps" "${H[@]}" -H "Content-Type: application/json" \
+    -d '{"name": "upg-witness-app"}' | python3 -c 'import json, sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+    V7_USER_ID="$(curl -s -X POST "${BASE}/v1/admin/apps/${V7_APP_ID}/users" "${H[@]}" -H "Content-Type: application/json" \
+      -d '{"name": "upg-witness-user", "external_issuer": "'"${V7_APP_ID}"'", "external_subject": "witness"}' | python3 -c 'import json, sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+  V7_APP_KEY="$(curl -s -X POST "${BASE}/v1/admin/apps/${V7_APP_ID}/credentials" "${H[@]}" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("token",""))' 2>/dev/null || true)"
+  # the identity mechanism: the witness generates the ES256 keypair in the
+  # container, configures the app with the public JWK, and mints each
+  # request's assertion (iss = the app id, aud = the deployment id, sub =
+  # the linked user's external subject) — the designed app-user path, no
+  # user_id header (it is refused for apps by default).
+  printf '%s\n' \
+    'import json' \
+    'import os' \
+    'import sys' \
+    '' \
+    'import jwt' \
+    'from cryptography.hazmat.primitives import serialization' \
+    'from cryptography.hazmat.primitives.asymmetric.ec import generate_private_key, SECP256R1' \
+    '' \
+    'PEM = "/tmp/v7_key.pem"' \
+    'if os.path.exists(PEM):' \
+    '    pem = open(PEM, "rb").read()' \
+    '    key = serialization.load_pem_private_key(pem, password=None)' \
+    'else:' \
+    '    key = generate_private_key(SECP256R1())' \
+    '    pem = key.private_bytes(' \
+    '        encoding=serialization.Encoding.PEM,' \
+    '        format=serialization.PrivateFormat.PKCS8,' \
+    '        encryption_algorithm=serialization.NoEncryption(),' \
+    '    )' \
+    '    open(PEM, "wb").write(pem)' \
+    'jwk = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(key.public_key()))' \
+    'jwk["kid"] = "witness-1"' \
+    'jwk["alg"] = "ES256"' \
+    'if sys.argv[1] == "config":' \
+    '    print(json.dumps({"app_assertion": {"public_keys": [jwk], "algorithms": ["ES256"]}, "provisioning": "preprovisioned"}))' \
+    'else:' \
+    '    now = int(__import__("time").time())' \
+    '    token = jwt.encode(' \
+    '        {"iss": sys.argv[2], "aud": sys.argv[3], "sub": sys.argv[4], "iat": now, "exp": now + 240}, ' \
+    '        pem, algorithm="ES256", headers={"kid": "witness-1"})' \
+    '    print(token)' \
+    '' > "${OVR}/v7id.py"
+  if [ "${UPG_MODE}" = "single" ]; then
+    docker cp "${OVR}/v7id.py" "${LETTA_C}:/tmp/v7id.py" >/dev/null
+  else
+    compose cp "${OVR}/v7id.py" letta:/tmp/v7id.py >/dev/null
+  fi
+  V7_IDCFG="$(lettac sh -c 'cd /app && exec python3 /tmp/v7id.py config' 2>/dev/null | tail -1)"
+  lettac_psql <<< "INSERT INTO deployment_state (key, value) VALUES ('deployment_id', gen_random_uuid()::text) ON CONFLICT (key) DO NOTHING;" >/dev/null 2>&1 || true
+  V7_DEPLOY="$(lettac_psql <<< "SELECT value FROM deployment_state WHERE key = 'deployment_id';" 2>/dev/null | tr -d '[:space:]')"
+  curl -s -o /dev/null -X PUT "${BASE}/v1/admin/apps/${V7_APP_ID}/identity" "${H[@]}" -H "Content-Type: application/json" -d "${V7_IDCFG}"
+  V7_ASSERT="$(lettac sh -c 'cd /app && exec python3 /tmp/v7id.py sign "$1" "$2" "$3"' _ "${V7_APP_ID}" "${V7_DEPLOY}" "witness" 2>/dev/null | tail -1)"
+  if [ -z "${V7_APP_ID}" ] || [ -z "${V7_USER_ID}" ] || [ -z "${V7_APP_KEY}" ] || [ -z "${V7_ASSERT}" ]; then
+    bad "v7: the app setup failed (app ${V7_APP_ID:-none}, user ${V7_USER_ID:-none}, key ${V7_APP_KEY:+issued}, assertion ${V7_ASSERT:+minted})"
+  else
+    HA=(-H "Authorization: Bearer ${V7_APP_KEY}" -H "X-Letta-User-Assertion: ${V7_ASSERT}")
+    V7_RESP="$(curl -s -X POST "${BASE}/v1/agents/" "${HA[@]}" -H "Content-Type: application/json" \
+      -d '{"model": "ollama/nemotron-3-nano:4b", "embedding": "ollama/embeddinggemma:latest", "model_settings": {"provider_type": "ollama", "temperature": 0.0}, "name": "upg-v7-app-agent", "tools": ["run_code_with_tools"], "memory_blocks": [{"label": "persona", "value": "witness"}]}' || true)"
+    V7_AGENT="$(printf '%s' "${V7_RESP}" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+    if [ -z "${V7_AGENT}" ]; then
+      V7_REASON="$(lettac_psql <<< "SELECT event_type || ': ' || event_data FROM security_events WHERE event_type LIKE '%refus%' OR event_type LIKE '%denied%' ORDER BY created_at DESC LIMIT 1;" 2>&1 | tr -s '[:space:]' ' ' | head -c 300)"
+      bad "v7: the app-org agent could not be created under the app credential (the response start: $(printf '%s' "${V7_RESP}" | tr -s '[:space:]' ' ' | head -c 200); the recorded refusal: ${V7_REASON:-none})"
+    else
+      V7_BEFORE="$(lettac_psql <<< "SELECT count(*) FROM security_events WHERE agent_id = '${V7_AGENT}' AND event_type = 'tool_denied';" 2>/dev/null | tr -d '[:space:]')"
+      V7_BODY="$(mktemp)"
+      printf '%s' '{"args": {"code": "print('"'"'upg-should-not-run'"'"')"}}' > "${V7_BODY}"
+      V7_COMBINED="$(curl -s -w '\n%{http_code}' -X POST "${BASE}/v1/agents/${V7_AGENT}/tools/run_code_with_tools/run" "${HA[@]}" -H "Content-Type: application/json" -d @"${V7_BODY}" || true)"
+      rm -f "${V7_BODY}"
+      V7_HTTP="$(printf '%s' "${V7_COMBINED}" | tail -1)"
+      V7_OUT="$(printf '%s' "${V7_COMBINED}" | sed '$d')"
+      V7_AFTER="$(lettac_psql <<< "SELECT count(*) FROM security_events WHERE agent_id = '${V7_AGENT}' AND event_type = 'tool_denied';" 2>/dev/null | tr -d '[:space:]')"
+      V7_EVENTGAIN=$(( ${V7_AFTER:-0} - ${V7_BEFORE:-0} ))
+      V7_MARK_IN_RESP=0
+      case "${V7_OUT}" in *"upg-should-not-run"*) V7_MARK_IN_RESP=1 ;; esac
+      V7_MSG=0
+      case "${V7_OUT}" in *"disabled for this agent"*) V7_MSG=1 ;; esac
+      V7_MARK_WRITTEN="$(lettac_psql <<< "SELECT count(*) FROM block b JOIN blocks_agents ba ON ba.block_id = b.id AND ba.block_label = b.label WHERE ba.agent_id = '${V7_AGENT}' AND b.value LIKE '%upg-should-not-run%';" 2>&1 | tr -d '[:space:]' | head -c 40)"
+      if [ "${V7_DATA_PLANE}" = "unset" ] && [ "${V7_HTTP}" = "403" ] && [ "${V7_MSG}" = "1" ] && [ "${V7_EVENTGAIN}" = "1" ] && [ "${V7_MARK_IN_RESP}" = "0" ] && [ "${V7_MARK_WRITTEN}" = "0" ]; then
+        ok "v7: under the default posture the app-credentialed direct run is refused with 403 + the named reason; exactly ${V7_EVENTGAIN} tool_denied event; marker 0/0; LETTA_ADMIN_DATA_PLANE unset"
+      else
+        bad "v7: the refusal shape is wrong (HTTP ${V7_HTTP:-none}, msg ${V7_MSG}, events delta ${V7_EVENTGAIN:-?}, marker resp=${V7_MARK_IN_RESP} written=${V7_MARK_WRITTEN:-?}, data-plane=${V7_DATA_PLANE:-?})"
+      fi
+    fi
+    unset HA
+    unset V7_APP_KEY
+    curl -s -o /dev/null -X POST "${BASE}/v1/admin/apps/${V7_APP_ID}/revoke" "${H[@]}" || true
+    # back to the operator escape for the remaining single-mode checks
+    UPG_ADMIN_PLANE="allow" letta_up "${NEW_IMAGE}"
+    wait_health || { inv "v7: gen 2 did not come back after the posture restore"; exit 3; }
+  fi
+
+  # v8 (single): a restart keeps the key file's SHA-256.
+  if [ "${UPG_MODE}" = "single" ]; then
+    K1_HASH2="$(lettac sh -c 'sha256sum "${LETTA_DIR:-/data/letta}/keys/encryption_key" 2>/dev/null' | cut -c1-64)"
+    docker restart "${LETTA_C}" >/dev/null
+    wait_health || { inv "v8: the server did not come back after the restart"; exit 3; }
+    K1_HASH3="$(lettac sh -c 'sha256sum "${LETTA_DIR:-/data/letta}/keys/encryption_key" 2>/dev/null' | cut -c1-64)"
+    if [ -n "${K1_HASH3}" ] && [ "${K1_HASH2}" = "${K1_HASH3}" ]; then
+      ok "v8: the key file's SHA-256 survived the restart (${K1_HASH3:0:12}...)"
+    else
+      bad "v8: the key file changed across the restart (${K1_HASH2:0:12}... -> ${K1_HASH3:0:12}...)"
+    fi
+
+    # v9 (single): a deleted key file is refused into maintenance mode.
+    lettac sh -c 'cp "${LETTA_DIR:-/data/letta}/keys/encryption_key" /tmp/upg-key-backup && rm "${LETTA_DIR:-/data/letta}/keys/encryption_key"' >/dev/null 2>&1
+    docker restart "${LETTA_C}" >/dev/null
+    V9_HTTP="000"
+    for _ in $(seq 1 40); do
+      V9_HTTP="$(curl -sL -o /dev/null -w '%{http_code}' "${BASE}/v1/health" || true)"
+      [ "${V9_HTTP}" = "503" ] && break
+      sleep 3
+    done
+    if [ "${V9_HTTP}" = "503" ]; then
+      ok "v9: with the key file deleted the boot is refused into maintenance mode (health 503)"
+    else
+      bad "v9: the deleted-key boot did not go to maintenance (health ${V9_HTTP:-none})"
+    fi
+    lettac sh -c 'cp /tmp/upg-key-backup "${LETTA_DIR:-/data/letta}/keys/encryption_key" 2>/dev/null; true' >/dev/null 2>&1
+    docker restart "${LETTA_C}" >/dev/null
+    wait_health && ok "v9: restoring the key file boots normally" || bad "v9: the restored key did not boot"
+  fi
+
+  # v10 (both): a non-mounted LETTA_DIR refuses key generation.
+  V10_OUT="$(docker run --rm --entrypoint sh "${NEW_IMAGE}" \
+    -c '. /app/letta/server/encryption_key.sh 2>/dev/null || . ./letta/server/encryption_key.sh; (LETTA_DIR=/data/letta letta_ensure_key_file /data/letta); echo RC=$?' 2>&1)"
+  # the ERROR goes to stderr and the RC line to stdout; the interleaving
+  # order is a buffering race, so the two facts are matched independently
+  if printf '%s' "${V10_OUT}" | grep -q "not on a persistent mount" && printf '%s' "${V10_OUT}" | grep -q "RC=1"; then
+    ok "v10: a non-mounted LETTA_DIR refuses key generation (the documented ERROR, rc 1)"
+  else
+    bad "v10: the non-mounted refusal did not match (got: $(printf '%s' "${V10_OUT}" | head -c 200))"
+  fi
+
+  # The weak-password witness (compose): run on the SHIPPED compose.yaml —
+  # the separate letta_db and letta_server services — in its own project
+  # prefix and a THROWAWAY PROJECT DIRECTORY (a mktemp -d copy of
+  # compose.yaml, init.sql and nginx.conf). Nothing in the checkout is
+  # touched: the bind mounts resolve inside the copy, every published host
+  # port is overridden, and the cleanup is `down -v` plus removing the
+  # copy. The .env is created inside the copy (0600) with the documented
+  # compose default password; the rotation uses ONE generated value for
+  # both the ALTER USER statement and the .env line, passed on stdin (the
+  # statement) and via a 0600 file (the line) — never argv, never printed.
+  # The warning is a logging warning: it is read from compose logs. After
+  # the restart the check is a DATABASE-BACKED read (GET /v1/agents/
+  # returning 200), not just the health route. It runs in BOTH modes: the
+  # stack is self-contained on the new image (the shipped compose
+  # deployment's upgrade path is pull-and-restart — the upgrade note
+  # records compose as unaffected by the postgres-major move), so it can
+  # join the single-mode run. The EXIT trap is saved before the compose
+  # cleanup replaces it and restored when the witness is done, so the
+  # main run's cleanup survives.
+  WEAKPW_ORIG_TRAP="$(trap -p EXIT)"
+  trap 'reset_volumes; rm -rf "${OVR}"; docker compose --project-directory "${WEAKPWDIR}" --env-file "${WEAKPWDIR}/.env" -f "${WEAKPWDIR}/compose.yaml" -p "${WEAKPW_PROJ}" down -v >/dev/null 2>&1 || true; rm -rf "${WEAKPWDIR}"' EXIT
+  WEAKPW_PROJ="upg-weakpw"
+  WEAKPW_PORT="${UPG_WEAKPW_PORT:-8293}"
+  WEAKPW_BASE="http://localhost:${WEAKPW_PORT}"
+  WEAKPWDIR="$(mktemp -d)"
+  cp compose.yaml init.sql nginx.conf "${WEAKPWDIR}/"
+  # the .env: the documented compose default password + a witness key; the
+  # server password is the witness's own generated value (the README's
+  # compose contract: password + key required) so the database-backed read
+  # can authenticate
+  WEAKPW_SV_PW="upg44sv-$(openssl rand -hex 12)"
+  printf '%s=%s\n' LETTA_PG_PASSWORD letta > "${WEAKPWDIR}/.env"
+  printf '%s=%s\n' LETTA_PG_USER letta >> "${WEAKPWDIR}/.env"
+  printf '%s=%s\n' LETTA_PG_DB letta >> "${WEAKPWDIR}/.env"
+  printf '%s=%s\n' LETTA_DB_HOST letta-db >> "${WEAKPWDIR}/.env"
+  printf '%s=%s\n' LETTA_ENCRYPTION_KEY "upg44wp-$(openssl rand -hex 24)" >> "${WEAKPWDIR}/.env"
+  printf '%s=%s\n' LETTA_SERVER_SECURE true >> "${WEAKPWDIR}/.env"
+  printf '%s=%s\n' LETTA_SERVER_PASSWORD "${WEAKPW_SV_PW}" >> "${WEAKPWDIR}/.env"
+  # the rotation check reads agents with the server password — an admin
+  # credential on a data route needs the explicit allow escape ("keep
+  # LETTA_ADMIN_DATA_PLANE=allow explicitly"); an operator reading the
+  # deployment through the API with the server password runs exactly this
+  printf '%s=%s\n' LETTA_ADMIN_DATA_PLANE allow >> "${WEAKPWDIR}/.env"
+  chmod 600 "${WEAKPWDIR}/.env"
+  # every published host port overridden so a real stack cannot collide
+  printf 'services:\n  letta_server:\n    image: %s\n    ports: !override ["127.0.0.1:%s:8283"]\n  letta_db:\n    ports: !override ["127.0.0.1:55432:5432"]\n  letta_nginx:\n    ports: !override ["127.0.0.1:8180:80"]\n' \
+    "${NEW_IMAGE}" "${WEAKPW_PORT}" > "${WEAKPWDIR}/ovr-weak.yml"
+  docker compose --project-directory "${WEAKPWDIR}" --env-file "${WEAKPWDIR}/.env" -f "${WEAKPWDIR}/compose.yaml" -f "${WEAKPWDIR}/ovr-weak.yml" -p "${WEAKPW_PROJ}" up -d >/dev/null || { inv "v6w: the shipped compose up failed"; exit 3; }
+  WEAKPW_OK=0
+  for _ in $(seq 1 90); do
+    curl -sf "${WEAKPW_BASE}/v1/health" >/dev/null 2>&1 && { WEAKPW_OK=1; break; }
+    sleep 2
+  done
+  [ "${WEAKPW_OK}" = "1" ] || { inv "v6w: the shipped compose stack never became healthy"; exit 3; }
+  WEAKPW_WARN="$(docker compose --project-directory "${WEAKPWDIR}" --env-file "${WEAKPWDIR}/.env" -f "${WEAKPWDIR}/compose.yaml" -p "${WEAKPW_PROJ}" logs letta_server 2>/dev/null | grep -ci "known compose default" || true)"
+  case "${WEAKPW_WARN:-0}" in
+    0) bad "v6w: the rotation warning is absent from compose logs while the password is the compose default" ;;
+    *) ok "v6w: the rotation warning is in compose logs while the password is the compose default (the value never logged)" ;;
+  esac
+  # ONE generated value drives both the ALTER and the .env line.
+  WEAKPW_DB_PW="upg44pg-$(openssl rand -hex 12)"
+  printf "ALTER USER letta WITH PASSWORD '%s';\n" "${WEAKPW_DB_PW}" \
+    | docker compose --project-directory "${WEAKPWDIR}" --env-file "${WEAKPWDIR}/.env" -f "${WEAKPWDIR}/compose.yaml" -p "${WEAKPW_PROJ}" exec -T letta_db psql -U letta -d postgres \
+    && ok "v6w: the ALTER USER statement went through stdin to the database container" \
+    || bad "v6w: the ALTER USER statement failed"
+  printf '%s=%s\n' LETTA_PG_PASSWORD "${WEAKPW_DB_PW}" > "${WEAKPWDIR}/.env.new"
+  chmod 600 "${WEAKPWDIR}/.env.new"
+  python3 - "${WEAKPWDIR}/.env" "${WEAKPWDIR}/.env.new" <<'PYW'
+import pathlib, sys
+target = pathlib.Path(sys.argv[1])
+replacement = pathlib.Path(sys.argv[2]).read_text().strip()
+lines = [replacement if l.startswith("LETTA_PG_PASSWORD") else l for l in target.read_text().splitlines()]
+target.write_text("\n".join(lines) + "\n")
+PYW
+  rm -f "${WEAKPWDIR}/.env.new"
+  docker compose --project-directory "${WEAKPWDIR}" --env-file "${WEAKPWDIR}/.env" -f "${WEAKPWDIR}/compose.yaml" -f "${WEAKPWDIR}/ovr-weak.yml" -p "${WEAKPW_PROJ}" up -d --force-recreate letta_server >/dev/null || { inv "v6w: the restart with the rotated .env failed"; exit 3; }
+  WEAKPW_OK2=0
+  for _ in $(seq 1 90); do
+    curl -sf "${WEAKPW_BASE}/v1/health" >/dev/null 2>&1 && { WEAKPW_OK2=1; break; }
+    sleep 2
+  done
+  WEAKPW_AGENTS="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${WEAKPW_SV_PW}" "${WEAKPW_BASE}/v1/agents/" || true)"
+  WEAKPW_WARN2="$(docker compose --project-directory "${WEAKPWDIR}" --env-file "${WEAKPWDIR}/.env" -f "${WEAKPWDIR}/compose.yaml" -p "${WEAKPW_PROJ}" logs letta_server 2>/dev/null | grep -ci "known compose default" || true)"
+  if [ "${WEAKPW_OK2}" = "1" ] && [ "${WEAKPW_AGENTS}" = "200" ] && [ "${WEAKPW_WARN2:-0}" = "0" ]; then
+    ok "v6w: after the rotation the database-backed read answers (GET /v1/agents/ 200) and the warning is gone from the new container's logs"
+  else
+    bad "v6w: after the rotation (healthy: ${WEAKPW_OK2:-0}, GET /v1/agents/: ${WEAKPW_AGENTS:-none}, warning lines: ${WEAKPW_WARN2:-0})"
+  fi
+  eval "${WEAKPW_ORIG_TRAP}"
+
+  # v11 (both): the rollback to .43 WITH the key set. The key is read from
+  # the RUNNING container BEFORE it stops, and never travels on argv or in
+  # an override file: single passes a 0600 env-file (deleted afterwards);
+  # compose interpolates ${LETTA_ENCRYPTION_KEY} from the client's export.
+  if [ "${UPG_MODE}" = "single" ]; then
+    ROLL_KEY="$(lettac sh -c 'cat "${LETTA_DIR:-/data/letta}/keys/encryption_key"')" || { inv "v11: could not read the key before the stop"; exit 3; }
+    [ -n "${ROLL_KEY}" ] || { inv "v11: the key read came back empty"; exit 3; }
+    printf '%s=%s\n' LETTA_ENCRYPTION_KEY "${ROLL_KEY}" > "${OVR}/rollback.env"
+    chmod 600 "${OVR}/rollback.env"
+  fi
+  letta_stop
+  if [ "${UPG_MODE}" = "single" ]; then
+    docker rm -f "${LETTA_C}" >/dev/null 2>&1 || true
+    printf '%s=%s\n' LETTA_SERVER_SECURE true >> "${OVR}/rollback.env"
+    printf '%s=%s\n' LETTA_SERVER_PASSWORD "${PASSWORD}" >> "${OVR}/rollback.env"
+    printf '%s=%s\n' OLLAMA_BASE_URL http://host.docker.internal:11434/v1 >> "${OVR}/rollback.env"
+    printf '%s=%s\n' PORT 8283 >> "${OVR}/rollback.env"
+    docker rm -f "${LETTA_C}" >/dev/null 2>&1 || true
+    docker run -d --name "${LETTA_C}" -p "${PORT}:8283" \
+      -v "${PROJECT}_pgdata:/var/lib/postgresql/data" \
+      -v "${PROJECT}_smoke-data:/data/letta" \
+      --add-host host.docker.internal:host-gateway \
+      --env-file "${OVR}/rollback.env" "${OLD_IMAGE}" >/dev/null || { inv "v11: the .43 rollback up failed"; exit 3; }
+    rm -f "${OVR}/rollback.env"
+  else
+    compose stop letta >/dev/null 2>&1
+    export LETTA_ENCRYPTION_KEY="${GEN2_KEY}"
+    SMOKE_IMAGE="${OLD_IMAGE}" compose up -d --force-recreate letta >/dev/null || { inv "v11: the .43 rollback up failed"; exit 3; }
+  fi
+  wait_health || { inv "v11: the .43 image did not become healthy on the upgraded volumes"; exit 3; }
+  R_CODE="$(curl -s -o /dev/null -w '%{http_code}' "${H[@]}" "${BASE}/v1/agents/${AGENT_ID}" || true)"
+  R_BLOCK="$(curl -s "${H[@]}" "${BASE}/v1/agents/${AGENT_ID}/core-memory/blocks/human" 2>/dev/null | grep -cF "${MARK}" || true)"
+  if [ "${R_CODE}" = "200" ] && [ "${R_BLOCK:-0}" != "0" ]; then
+    ok "v11: the .43 rollback serves on the upgraded volumes (agent 200, the marker intact)"
+  else
+    bad "v11: the rollback did not serve correctly (agent HTTP ${R_CODE:-none}, marker ${R_BLOCK:-0})"
+  fi
+
+  echo "== 0.16.43 witness: PASS=${PASS} FAIL=${FAIL} INVALID=${INVALID} =="
+  [ "${INVALID}" -gt 0 ] && exit 3
+  [ "${FAIL}" -eq 0 ] && exit 0
+  exit 1
+fi
+
 echo "== gen 1: ${OLD_IMAGE} (v${UPG_FROM}: data at ${OLD_DIR}) =="
 GEN="${GEN1}"
 SMOKE_IMAGE="${OLD_IMAGE}" compose up -d letta >/dev/null || { inv "gen-1 compose up failed"; exit 3; }
@@ -339,7 +1240,7 @@ verdict_upg_tool "gen-1 tool run" "$(say_tool "${AGENT_ID}" "Call file_write wit
 G1_FILE="$(compose exec -T letta sh -c "cat ${OLD_DIR}/agent_files/${AGENT_ID}/upg/notes.txt" 2>/dev/null || echo UPG-READ-FAILED)"
 verdict_upg_file "gen-1 file written" "${G1_FILE}" "${MARK}"
 
-# v3 (P0-3): a duplicate policy in gen 1. The API saves one (the latest); psql
+# v3 path: a duplicate policy in gen 1. The API saves one (the latest); psql
 # adds an older row for the same agent, as a lost save race would have.
 KEEP="upg-kept-${MARK}"; GONE="upg-removed-${MARK}"
 P_CODE="$(curl -s -o /dev/null -w '%{http_code}' -X PUT "${BASE}/v1/agents/${AGENT_ID}/policy" "${H[@]}" \
@@ -354,9 +1255,9 @@ if [ "${UPG_FROM}" = "0.16.42" ]; then
   G1_CONSTRAINT="$(upg_psql <<< "SELECT count(*) FROM pg_constraint WHERE conname = 'uq_tool_call_policies_agent_id';" 2>/dev/null | tr -d '[:space:]')"
   echo "  gen-1 policy UNIQUE(agent_id) constraint (want 1): ${G1_CONSTRAINT:-none}"
   if [ "${G1_ROWS}" = "1" ] && [ "${G1_CONSTRAINT}" = "1" ]; then
-    ok "P0-3 the one-policy-per-agent constraint holds in 0.16.42 (1 row, UNIQUE(agent_id) present)"
+    ok "the policy constraint holds in 0.16.42 (1 row, UNIQUE(agent_id) present)"
   else
-    inv "P0-3 the constraint does not hold in gen 1 (rows: ${G1_ROWS:-none}, constraint: ${G1_CONSTRAINT:-none}; PUT HTTP ${P_CODE})"
+    inv "the policy constraint does not hold in gen 1 (rows: ${G1_ROWS:-none}, constraint: ${G1_CONSTRAINT:-none}; PUT HTTP ${P_CODE})"
     exit 3
   fi
 else
@@ -365,10 +1266,10 @@ else
     FROM tool_call_policies WHERE agent_id = '${AGENT_ID}' LIMIT 1;" >/dev/null 2>&1
   G1_ROWS="$(upg_psql <<< "SELECT count(*) FROM tool_call_policies WHERE agent_id = '${AGENT_ID}';" 2>/dev/null | tr -d '[:space:]')"
   echo "  gen-1 policy rows for the agent (planted; want 2): ${G1_ROWS:-none}"
-  [ "${G1_ROWS}" = "2" ] || { inv "P0-3 the duplicate policy was not planted in gen 1 (rows: ${G1_ROWS:-none}; PUT HTTP ${P_CODE})"; exit 3; }
+  [ "${G1_ROWS}" = "2" ] || { inv "the duplicate policy was not planted in gen 1 (rows: ${G1_ROWS:-none}; PUT HTTP ${P_CODE})"; exit 3; }
 fi
 
-# v4 (K-9): a BYOK model listed under the server's handle prefix, and a second agent on it. The rows
+# v4 path: a BYOK model listed under the server's handle prefix, and a second agent on it. The rows
 # are copied from the old version's own (a base provider and one of its models), so every column the
 # old schema requires is filled; only the ids, names, category, org and owner change.
 K9_ID="$(curl -s -f -X POST "${BASE}/v1/agents/" "${H[@]}" -H "Content-Type: application/json" \
@@ -396,7 +1297,7 @@ if [ -n "${K9_ID}" ]; then
          (SELECT count(*) FROM provider_models WHERE id = '${K9_MODEL}') || '|' ||
          (SELECT llm_config->>'handle' FROM agents WHERE id = '${K9_ID}');" 2>/dev/null | tail -1 | tr -d '[:space:]')"
 fi
-echo "  gen-1 K-9 plant (want 1|1|openai-proxy/k9-model): ${K9_PLANT:-none} (agent ${K9_ID:-none})"
+echo "  gen-1 model plant (want 1|1|openai-proxy/k9-model): ${K9_PLANT:-none} (agent ${K9_ID:-none})"
 
 # v5 (from 0.16.42): plant the two things this release's migrations act on.
 # An MCP server with a token — 0.16.42's write path keeps a plaintext copy in
@@ -467,10 +1368,43 @@ verdict_upg_get "gen-2 gen-1 memory block intact" "${G2_BCODE}" "$(cat "${G2_BOD
 G2_FILE="$(compose exec -T letta sh -c "cat /data/letta/agent_files/${AGENT_ID}/upg/notes.txt" 2>/dev/null || echo UPG-READ-FAILED)"
 verdict_upg_file "gen-2 gen-1 file still present" "${G2_FILE}" "${MARK}"
 verdict_upg_tool "gen-2 tool run on the upgraded agent" "$(say_tool "${AGENT_ID}" "Call file_write with path upg/after.txt and content ${MARK2}")" file_write
-U4="$(compose exec -T letta sh -c 'find /data/letta/agent_files -xdev ! -user letta 2>/dev/null' || echo U4-FAILED)"
+# v-senv (the Blocker-5 fix's user-visible face): the sandbox env var
+# planted in gen 1 reaches the gen-2 tool sandbox. The probe tool returns
+# the value's sha256 — presence or a digest only, never the value.
+UPG_SENV_SHA="${PROBE_SHA}"
+# the probe source renders with %r and must compile in this witness's
+# own python before it is registered — a render failure is INVALID here,
+# not a mystery at tool-run time
+PROBE_COMPILE="$(python3 -c 'src = "def upg_probe_env():\n    import hashlib, os\n    v = os.environ.get(%r)\n    if v is None:\n        return %r\n    return %r + hashlib.sha256(v.encode()).hexdigest()\n" % ("UPG_PROBE_VAR", "upg-probe-env: absent", "upg-probe-sha ")
+try:
+    compile(src, "upg_probe_env", "exec")
+    print("OK")
+except SyntaxError as e:
+    print("SyntaxError: " + str(e))' 2>&1)"
+case "${PROBE_COMPILE}" in
+  OK) : ;;
+  *) inv "the rendered probe source does not compile (${PROBE_COMPILE})" ;;
+esac
+UPG_TOOL_ID="$(curl -s -f -X POST "${BASE}/v1/tools/" "${H[@]}" -H "Content-Type: application/json" \
+  -d "$(python3 -c '
+import json, sys
+print(json.dumps({
+    "json_schema": {"name": "upg_probe_env", "description": "reports whether the sandbox env var is present, as a digest", "parameters": {"type": "object", "properties": {}, "required": []}},
+    "source_code": "def upg_probe_env():\n    import hashlib, os\n    v = os.environ.get(%r)\n    if v is None:\n        return %r\n    return %r + hashlib.sha256(v.encode()).hexdigest()\n" % ("UPG_PROBE_VAR", "upg-probe-env: absent", "upg-probe-sha "),
+}))')" \
+  | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)"
+if [ -n "${UPG_TOOL_ID}" ]; then
+  echo "  TOOL_ID=${UPG_TOOL_ID}"
+  curl -s -o /dev/null -X PATCH "${BASE}/v1/agents/${AGENT_ID}" "${H[@]}" -H "Content-Type: application/json" \
+    -d "{"tool_ids": ["${UPG_TOOL_ID}"]}" || true
+  verdict_upg_senv "the gen-1-planted sandbox env var reaches the gen-2 tool sandbox" "$(say_tool "${AGENT_ID}" "Call upg_probe_env with no arguments")" "${UPG_SENV_SHA}"
+else
+  inv "the probe tool registration failed (the sandbox env var cannot be witnessed)"
+fi
+U4="$(compose exec -T letta sh -c 'find /data/letta/agent_files -xdev ! -user letta 2>/dev/null' || echo OWNERSHIP-DUMP-FAILED)"
 verdict_upg_28b "${U4}"
 
-echo "== gen 2: P0-3 on the upgraded database =="
+echo "== gen 2: the duplicate-policy migration on the upgraded database =="
 verdict_upg_policy_rows "$(upg_psql <<< "SELECT count(*) || '|' || CASE WHEN bool_or(policy::text LIKE '%${KEEP}%') THEN 't' ELSE 'f' END FROM tool_call_policies WHERE agent_id = '${AGENT_ID}';" 2>/dev/null | tr -d '[:space:]')"
 if [ "${UPG_FROM}" != "0.16.42" ]; then
   # The dedup audit event exists only when gen 1 could hold a duplicate —
@@ -482,8 +1416,8 @@ if [ "${UPG_FROM}" != "0.16.42" ]; then
 fi
 verdict_upg_constraint "$(upg_psql <<< "SELECT count(*) FROM pg_constraint WHERE conname = 'uq_tool_call_policies_agent_id';" 2>/dev/null | tr -d '[:space:]')"
 G2_PCODE="$(curl -s -o "${G2_BODY}" -w '%{http_code}' "${H[@]}" "${BASE}/v1/agents/${AGENT_ID}/policy" || true)"
-verdict_upg_get "P0-3 policy API on the upgraded agent" "${G2_PCODE}" "$(cat "${G2_BODY}")" "${KEEP}"
-echo "== gen 2: K-9 on the upgraded database =="
+verdict_upg_get "policy API on the upgraded agent" "${G2_PCODE}" "$(cat "${G2_BODY}")" "${KEEP}"
+echo "== gen 2: the model migration on the upgraded database =="
 if [ "${UPG_FROM}" = "0.16.42" ]; then
   # c41f9e2a7b3d shipped inside 0.16.42, so gen 1's rows are already in the
   # the post-migration shape: the handle the plant used is refused at creation-time by
@@ -491,33 +1425,33 @@ if [ "${UPG_FROM}" = "0.16.42" ]; then
   # agent the plant pinned reads under its stored handle. One verdict: the
   # stored handle is the provider-named one and the agent loads.
   verdict_upg_k9 "$(upg_psql <<< "SELECT CASE WHEN handle NOT LIKE 'openai-proxy/%' THEN 'renamed' ELSE 'as-planted' END FROM provider_models WHERE id = '${K9_MODEL}';" 2>/dev/null | tr -d '[:space:]')" \
-    "as-planted" "K-9 the BYOK handle is the 0.16.42 shape (no rename pending)"
+    "as-planted" "the BYOK handle is the 0.16.42 shape (no rename pending)"
   G2_KCODE="$(curl -s -o "${G2_BODY}" -w '%{http_code}' "${H[@]}" "${BASE}/v1/agents/${K9_ID}" || true)"
-  verdict_upg_get "K-9 the BYOK agent loads on 0.16.42" "${G2_KCODE}" "$(cat "${G2_BODY}")" "openai-proxy/k9-model"
+  verdict_upg_get "the BYOK agent loads on 0.16.42" "${G2_KCODE}" "$(cat "${G2_BODY}")" "openai-proxy/k9-model"
 elif [ "${K9_PLANT}" = "1|1|openai-proxy/k9-model" ]; then
   verdict_upg_k9 "$(upg_psql <<< "SELECT handle FROM provider_models WHERE id = '${K9_MODEL}';" 2>/dev/null | tr -d '[:space:]')" \
-    "k9upg/k9-model" "K-9 BYOK model renamed to its provider's name"
+    "k9upg/k9-model" "the BYOK model renamed to its provider's name"
   verdict_upg_k9 "$(upg_psql <<< "SELECT llm_config->>'handle' FROM agents WHERE id = '${K9_ID}';" 2>/dev/null | tr -d '[:space:]')" \
-    "k9upg/k9-model" "K-9 the BYOK provider's creator's agent pinned to it"
+    "k9upg/k9-model" "the BYOK provider's creator's agent pinned to it"
   verdict_upg_k9 "$(upg_psql <<< "SELECT count(*) FROM security_events WHERE id = 'sevt-k9-${K9_ID}'
     AND event_type = 'model_route_migrated' AND event_data->>'method' = 'pinned_to_byok';" 2>/dev/null | tr -d '[:space:]')" \
-    "1" "K-9 audit event (model_route_migrated, pinned_to_byok)"
+    "1" "audit event (model_route_migrated, pinned_to_byok)"
   G2_KCODE="$(curl -s -o "${G2_BODY}" -w '%{http_code}' "${H[@]}" "${BASE}/v1/agents/${K9_ID}" || true)"
-  verdict_upg_get "K-9 the pinned agent loads" "${G2_KCODE}" "$(cat "${G2_BODY}")" "k9upg/k9-model"
+  verdict_upg_get "the pinned agent loads" "${G2_KCODE}" "$(cat "${G2_BODY}")" "k9upg/k9-model"
   if [ "${G2_KCODE}" != 200 ]; then  # v4.1: the rows the load was rebuilt from (diagnostic lines, not verdicts)
-    echo "  diag  K-9 provider row: $(upg_psql <<< "SELECT name || '|' || provider_type || '|' || provider_category || '|' || coalesce(base_url, '-')
+    echo "  diag  the migrated provider row: $(upg_psql <<< "SELECT name || '|' || provider_type || '|' || provider_category || '|' || coalesce(base_url, '-')
       || '|org=' || (organization_id = (SELECT organization_id FROM agents WHERE id = '${K9_ID}'))::text
       || '|key=' || (api_key_enc IS NOT NULL OR api_key IS NOT NULL)::text || '|deleted=' || is_deleted::text
       FROM providers WHERE id = '${K9_PROV}';" 2>&1 | tr -s '[:space:]' ' ' | head -c 400)"
-    echo "  diag  K-9 model row: $(upg_psql <<< "SELECT handle || '|' || name || '|' || model_endpoint_type || '|' || provider_id
+    echo "  diag  the migrated model row: $(upg_psql <<< "SELECT handle || '|' || name || '|' || model_endpoint_type || '|' || provider_id
       || '|org=' || (organization_id = (SELECT organization_id FROM agents WHERE id = '${K9_ID}'))::text
       || '|enabled=' || coalesce(enabled::text, '-') || '|deleted=' || is_deleted::text
       FROM provider_models WHERE id = '${K9_MODEL}';" 2>&1 | tr -s '[:space:]' ' ' | head -c 400)"
-    echo "  diag  K-9 agent llm_config: $(upg_psql <<< "SELECT (llm_config::jsonb - 'model_endpoint')::text FROM agents WHERE id = '${K9_ID}';" 2>&1 | tr -s '[:space:]' ' ' | head -c 700)"
+    echo "  diag  the migrated agent llm_config: $(upg_psql <<< "SELECT (llm_config::jsonb - 'model_endpoint')::text FROM agents WHERE id = '${K9_ID}';" 2>&1 | tr -s '[:space:]' ' ' | head -c 700)"
   fi
 else
   for _k9 in "model renamed" "agent pinned" "audit event" "agent loads"; do
-    inv "K-9 ${_k9} (the gen-1 plant did not take: ${K9_PLANT:-none})"
+    inv "the model migration ${_k9} (the gen-1 plant did not take: ${K9_PLANT:-none})"
   done
 fi
 R_OUT="$(compose exec -T letta sh -c \
