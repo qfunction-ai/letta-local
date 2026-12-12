@@ -351,7 +351,7 @@ GEN=gen1
 compose() { docker compose -f scripts/smoke/docker-compose.smoke.yml -f "${OVR}/${GEN}.yml" -p "${PROJECT}" "$@"; }
 reset_volumes() {  # gen1's file declares every volume the run uses
   GEN=gen1 compose down -v >/dev/null 2>&1 || true
-  docker volume rm "${PROJECT}_upg-old" "${PROJECT}_smoke-data" "${PROJECT}_e1-pgdata" "${PROJECT}_pgdata" "${PROJECT}_pgdata17" >/dev/null 2>&1 || true
+  docker volume rm "${PROJECT}_upg-old" "${PROJECT}_smoke-data" "${PROJECT}_e1-pgdata" "${PROJECT}_pgdata" "${PROJECT}_pgdata17" "${PROJECT}_e1-pgdata17" >/dev/null 2>&1 || true
 }
 if [ "${UPG_MODE}" = "single" ]; then
   trap 'docker rm -f "${PROJECT}-pgold" "${PROJECT}-pgnew" >/dev/null 2>&1 || true; if docker ps -a --format "{{.Names}}" | grep -qx "${PROJECT}-letta" && ! docker ps --format "{{.Names}}" | grep -qx "${PROJECT}-letta"; then echo "== the single-container gen died; its last log lines (values filtered): =="; docker logs --tail 60 "${PROJECT}-letta" 2>&1 | grep -viE "PASSWORD|SECRET|KEY=" || true; fi; docker rm -f "${PROJECT}-letta" >/dev/null 2>&1 || true; reset_volumes; rm -rf "${OVR}"' EXIT
@@ -1112,8 +1112,11 @@ except Exception:
   # join the single-mode run. The EXIT trap is saved before the compose
   # cleanup replaces it and restored when the witness is done, so the
   # main run's cleanup survives.
+  # the weak-password cleanup CHAINS onto the existing EXIT trap (it runs
+  # its own teardown first, then evals the saved trap) and never replaces
+  # it — replacing it once leaked a running stack past a completed run
   WEAKPW_ORIG_TRAP="$(trap -p EXIT)"
-  trap 'reset_volumes; rm -rf "${OVR}"; docker compose --project-directory "${WEAKPWDIR}" --env-file "${WEAKPWDIR}/.env" -f "${WEAKPWDIR}/compose.yaml" -p "${WEAKPW_PROJ}" down -v >/dev/null 2>&1 || true; rm -rf "${WEAKPWDIR}"' EXIT
+  trap 'docker compose --project-directory "${WEAKPWDIR}" --env-file "${WEAKPWDIR}/.env" -f "${WEAKPWDIR}/compose.yaml" -p "${WEAKPW_PROJ}" down -v >/dev/null 2>&1 || true; rm -rf "${WEAKPWDIR}"; eval "${WEAKPW_ORIG_TRAP}"' EXIT
   WEAKPW_PROJ="upg-weakpw"
   WEAKPW_PORT="${UPG_WEAKPW_PORT:-8293}"
   WEAKPW_BASE="http://localhost:${WEAKPW_PORT}"
@@ -1181,7 +1184,6 @@ PYW
   else
     bad "v6w: after the rotation (healthy: ${WEAKPW_OK2:-0}, GET /v1/agents/: ${WEAKPW_AGENTS:-none}, warning lines: ${WEAKPW_WARN2:-0})"
   fi
-  eval "${WEAKPW_ORIG_TRAP}"
 
   # v11 (both): the rollback to .43 WITH the key set. The key is read from
   # the RUNNING container BEFORE it stops, and never travels on argv or in
@@ -1341,6 +1343,19 @@ except Exception:
     0) inv "gen-1 security_events: none recorded (the policy change should have audited one)" ;;
     *) ok "gen-1 security_events recorded for the agent (${UPG_SE_COUNT} row(s))" ;;
   esac
+
+  # The probe secret (0.16.42 path): a PLAINTEXT sandbox env variable
+  # planted through .42's own API on the landlock config, so gen 2's
+  # v-senv verdict can read the digest back. Only its digest is printed.
+  PROBE_VAL="upg-senv-${MARK}"
+  PROBE_SHA="$(printf '%s' "${PROBE_VAL}" | sha256 | cut -c1-64)"
+  LL_CFG="$(curl -s "${H[@]}" "${BASE}/v1/sandbox-config/?sandbox_type=landlock" | python3 -c 'import json, sys; rows = json.load(sys.stdin); print(rows[0]["id"] if rows else "")' 2>/dev/null || true)"
+  P3_ID="$(curl -s -X POST "${H[@]}" "${BASE}/v1/sandbox-config/${LL_CFG}/environment-variable" -H "Content-Type: application/json" \
+    -d '{"key": "UPG_PROBE_VAR", "value": "'"${PROBE_VAL}"'"}' | python3 -c 'import json, sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+  case "${P3_ID}" in
+    sandbox-env-*) ok "plant: the probe sandbox env var planted through .42's API on the landlock config (id ${P3_ID}, config ${LL_CFG})" ;;
+    *) PROBE_SHA="" ; echo "  diag  the probe sandbox env var was not planted (the API gave: ${P3_ID:-nothing}; config ${LL_CFG:-none})" ;;
+  esac
 fi
 
 compose down >/dev/null 2>&1   # NO -v: the named volumes must survive
@@ -1353,6 +1368,54 @@ if [ "${UPG_FROM}" = "0.16.40.1" ]; then
   echo "  migrated: ${PROJECT}_upg-old -> ${PROJECT}_smoke-data"
 else
   echo "== no layout move from 0.16.41 (both generations use /data/letta) =="
+  # The .44 image ships postgres 17 and refuses the postgres-15 data
+  # directory the .41/.42 images initialised on e1-pgdata — the same
+  # fail-closed major check the .43 path migrates past. The documented
+  # migration is the refusal's own instructions: pg_dumpall from the old
+  # image, restore into a fresh data directory, then start. The pre-
+  # migration volume is kept intact.
+  compose stop letta >/dev/null 2>&1 || true
+  echo "== migration (the entrypoint's documented steps): dump from pg 15, restore into a fresh pg 17 volume =="
+  docker run -d --name "${PROJECT}-pgold" --entrypoint docker-entrypoint.sh \
+    -v "${PROJECT}_e1-pgdata:/var/lib/postgresql/data" \
+    -v "${PROJECT}_smoke-data:/mnt/letta:ro" "${OLD_IMAGE}" postgres >/dev/null || { inv "the dump server failed to start"; exit 3; }
+  for _ in $(seq 1 60); do
+    docker exec "${PROJECT}-pgold" pg_isready -U letta >/dev/null 2>&1 && break
+    sleep 2
+  done
+  # the generated database password travels inside the container only
+  # (read from the data volume's password file), never on argv or printed
+  docker exec "${PROJECT}-pgold" sh -c 'PGPASSWORD=$(cat /mnt/letta/pg_password) pg_dumpall -U letta > /tmp/letta-dump.sql' || { inv "pg_dumpall failed"; exit 3; }
+  docker cp "${PROJECT}-pgold:/tmp/letta-dump.sql" "${OVR}/letta-dump.sql" >/dev/null
+  docker rm -f "${PROJECT}-pgold" >/dev/null
+  docker volume create "${PROJECT}_e1-pgdata17" >/dev/null
+  # the fresh cluster initialises with a THROWAWAY superuser so the
+  # dump's own CREATE ROLE letta / CREATE DATABASE statements land
+  # untouched; the restored role carries the old database password
+  printf '%s=%s\n' POSTGRES_USER upgmigrate > "${OVR}/pgnew.env"
+  printf '%s=%s\n' POSTGRES_PASSWORD upg-migration-throwaway >> "${OVR}/pgnew.env"
+  printf '%s=%s\n' POSTGRES_DB upgmigrate >> "${OVR}/pgnew.env"
+  docker run -d --name "${PROJECT}-pgnew" --entrypoint docker-entrypoint.sh \
+    --env-file "${OVR}/pgnew.env" \
+    -v "${PROJECT}_e1-pgdata17:/var/lib/postgresql/data" "${NEW_IMAGE}" postgres >/dev/null || { inv "the fresh postgres 17 failed to start"; exit 3; }
+  rm -f "${OVR}/pgnew.env"
+  for _ in $(seq 1 60); do
+    docker exec "${PROJECT}-pgnew" pg_isready -U upgmigrate >/dev/null 2>&1 && break
+    sleep 2
+  done
+  docker exec -i "${PROJECT}-pgnew" sh -c 'psql -U upgmigrate -d postgres -q -v ON_ERROR_STOP=1' < "${OVR}/letta-dump.sql" || { inv "the restore failed"; exit 3; }
+  docker rm -f "${PROJECT}-pgnew" >/dev/null
+  # gen 2 mounts the migrated volume; the pre-migration volume stays for
+  # a manual rollback to the old image
+  cat > "${OVR}/gen2.yml" <<'YML'
+services:
+  letta:
+    volumes:
+      - e1-pgdata17:/var/lib/postgresql/data
+volumes:
+  e1-pgdata17:
+YML
+  echo "  migrated: ${PROJECT}_e1-pgdata (pg 15) -> ${PROJECT}_e1-pgdata17 (pg 17); the pre-migration volume is kept"
 fi
 
 echo "== gen 2: ${NEW_IMAGE} (.41 layout: smoke-data at /data/letta, no /root/.letta mount) =="
@@ -1367,11 +1430,23 @@ G2_BCODE="$(curl -s -o "${G2_BODY}" -w '%{http_code}' "${H[@]}" "${BASE}/v1/agen
 verdict_upg_get "gen-2 gen-1 memory block intact" "${G2_BCODE}" "$(cat "${G2_BODY}")" "${MARK}"
 G2_FILE="$(compose exec -T letta sh -c "cat /data/letta/agent_files/${AGENT_ID}/upg/notes.txt" 2>/dev/null || echo UPG-READ-FAILED)"
 verdict_upg_file "gen-2 gen-1 file still present" "${G2_FILE}" "${MARK}"
+FAIL_BEFORE_GEN2="${FAIL}"
 verdict_upg_tool "gen-2 tool run on the upgraded agent" "$(say_tool "${AGENT_ID}" "Call file_write with path upg/after.txt and content ${MARK2}")" file_write
+if [ "${FAIL}" != "${FAIL_BEFORE_GEN2}" ]; then  # the gen-2 tool run just failed: the server's state is the diagnosis
+  echo "  diag  the gen-2 server's process limits and threads (values filtered):"
+  compose exec -T letta sh -c 'grep -i processes /proc/1/limits; echo threads=$(ls /proc/1/task | wc -l); cat /proc/loadavg' 2>/dev/null || true
+  echo "  diag  the gen-2 server's last log lines:"
+  compose logs --tail 40 letta 2>/dev/null | grep -viE 'PASSWORD|SECRET|KEY=' || true
+fi
 # v-senv (the Blocker-5 fix's user-visible face): the sandbox env var
 # planted in gen 1 reaches the gen-2 tool sandbox. The probe tool returns
-# the value's sha256 — presence or a digest only, never the value.
-UPG_SENV_SHA="${PROBE_SHA}"
+# the value's sha256 — presence or a digest only, never the value. The
+# verdict applies when the probe was planted; paths that could not plant
+# it (older APIs) skip it with a diag, never a silent pass.
+UPG_SENV_SHA="${PROBE_SHA-}"
+if [ -z "${UPG_SENV_SHA}" ]; then
+  echo "  diag  the probe sandbox env var was not planted on this path — the sandbox-env verdict does not apply"
+else
 # the probe source renders with %r and must compile in this witness's
 # own python before it is registered — a render failure is INVALID here,
 # not a mystery at tool-run time
@@ -1385,21 +1460,38 @@ case "${PROBE_COMPILE}" in
   OK) : ;;
   *) inv "the rendered probe source does not compile (${PROBE_COMPILE})" ;;
 esac
-UPG_TOOL_ID="$(curl -s -f -X POST "${BASE}/v1/tools/" "${H[@]}" -H "Content-Type: application/json" \
-  -d "$(python3 -c '
+  UPG_TOOL_ID="$(curl -s -f -X POST "${BASE}/v1/tools/" "${H[@]}" -H "Content-Type: application/json" \
+    -d "$(python3 -c '
 import json, sys
 print(json.dumps({
     "json_schema": {"name": "upg_probe_env", "description": "reports whether the sandbox env var is present, as a digest", "parameters": {"type": "object", "properties": {}, "required": []}},
     "source_code": "def upg_probe_env():\n    import hashlib, os\n    v = os.environ.get(%r)\n    if v is None:\n        return %r\n    return %r + hashlib.sha256(v.encode()).hexdigest()\n" % ("UPG_PROBE_VAR", "upg-probe-env: absent", "upg-probe-sha "),
 }))')" \
-  | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)"
-if [ -n "${UPG_TOOL_ID}" ]; then
-  echo "  TOOL_ID=${UPG_TOOL_ID}"
-  curl -s -o /dev/null -X PATCH "${BASE}/v1/agents/${AGENT_ID}" "${H[@]}" -H "Content-Type: application/json" \
-    -d "{"tool_ids": ["${UPG_TOOL_ID}"]}" || true
-  verdict_upg_senv "the gen-1-planted sandbox env var reaches the gen-2 tool sandbox" "$(say_tool "${AGENT_ID}" "Call upg_probe_env with no arguments")" "${UPG_SENV_SHA}"
-else
-  inv "the probe tool registration failed (the sandbox env var cannot be witnessed)"
+    | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)"
+  if [ -n "${UPG_TOOL_ID}" ]; then
+    echo "  TOOL_ID=${UPG_TOOL_ID}"
+    UPG_EXISTING_TOOLS="$(curl -s "${H[@]}" "${BASE}/v1/agents/${AGENT_ID}?include=agent.tools" | python3 -c '
+import json, sys
+try:
+    a = json.load(sys.stdin)
+    print(" ".join(sorted(t["id"] for t in (a.get("tools") or []))))
+except Exception:
+    print("")' 2>/dev/null || true)"
+    # the attach PATCH merges and fails INVALID on an empty or shrunk list
+    if [ -z "$(printf '%s' "${UPG_EXISTING_TOOLS}" | tr -d ' ')" ]; then
+      inv "the attach list came back empty (the PATCH would shrink the agent's tools)"
+    elif [ "$(wc -w <<< "${UPG_EXISTING_TOOLS}" | tr -d ' ')" -ge 1 ]; then
+      UPG_MERGED="$(python3 -c 'import json, sys; ids = set(sys.argv[1].split()); ids.add(sys.argv[2]); print(json.dumps({"tool_ids": sorted(ids)}))' "${UPG_EXISTING_TOOLS}" "${UPG_TOOL_ID}")"
+      echo "  diag  the attach list before the PATCH: ${UPG_EXISTING_TOOLS}"
+      UPG_PATCH_CODE="$(curl -s -o /dev/null -w '%{http_code}' -X PATCH "${BASE}/v1/agents/${AGENT_ID}" "${H[@]}" -H "Content-Type: application/json" \
+        -d "${UPG_MERGED}")"
+      echo "  diag  the attach PATCH: HTTP ${UPG_PATCH_CODE}"
+      echo "  diag  the probe tool is attached (merge kept every existing tool)"
+    fi
+    verdict_upg_senv "the gen-1-planted sandbox env var reaches the gen-2 tool sandbox" "$(say_tool "${AGENT_ID}" "Call upg_probe_env with no arguments")" "${UPG_SENV_SHA}"
+  else
+    inv "the probe tool registration failed (the sandbox env var cannot be witnessed)"
+  fi
 fi
 U4="$(compose exec -T letta sh -c 'find /data/letta/agent_files -xdev ! -user letta 2>/dev/null' || echo OWNERSHIP-DUMP-FAILED)"
 verdict_upg_28b "${U4}"

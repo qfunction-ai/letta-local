@@ -92,6 +92,23 @@ def test_from_0_16_41_there_is_no_layout_move():
     assert 'cat ${OLD_DIR}/agent_files/${AGENT_ID}/upg/notes.txt' in text
 
 
+def test_the_shared_path_migrates_the_pg_major_before_gen_2():
+    # The .44 image ships postgres 17 and refuses the pg-15 data directory
+    # the .41/.42 images initialised on e1-pgdata. Before gen 2 swaps the
+    # image, the shared path runs the documented dump-and-restore: dumpall
+    # from the old image against the kept volume, restore into a fresh
+    # e1-pgdata17, and gen 2's override mounts the migrated volume. The
+    # pre-migration volume stays for a manual rollback.
+    text = UPG.read_text()
+    shared = text[text.index('echo "== no layout move from 0.16.41'):text.index('echo "== gen 2: ${NEW_IMAGE}')]
+    for piece in ('compose stop letta', 'pg_dumpall -U letta', 'e1-pgdata17:/var/lib/postgresql/data',
+                  "psql -U upgmigrate -d postgres -q -v ON_ERROR_STOP=1", 'e1-pgdata17:/var/lib/postgresql/data'):
+        assert piece in shared, piece
+    gen2_yml = shared[shared.index('cat > "${OVR}/gen2.yml"'):]
+    assert 'e1-pgdata17:/var/lib/postgresql/data' in gen2_yml and 'e1-pgdata:' not in gen2_yml
+    assert 'the pre-migration volume is kept' in shared
+
+
 def test_gen1_plants_a_duplicate_and_checks_it_took():
     text = UPG.read_text()
     assert '-X PUT "${BASE}/v1/agents/${AGENT_ID}/policy"' in text
