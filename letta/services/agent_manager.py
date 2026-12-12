@@ -548,6 +548,7 @@ class AgentManager:
                     from letta.orm.tool import Tool as ToolModel
                     from letta.services.tool_manager import ToolManager, base_tool_names
                     from sqlalchemy import select as sa_select
+                    from sqlalchemy.exc import IntegrityError
 
                     tool_manager = ToolManager()
                     found_names = set(
@@ -564,7 +565,23 @@ class AgentManager:
                     if not missing_names or not missing_names <= base_tool_names():
                         raise
 
-                    await tool_manager.upsert_base_tools_async(actor=actor)
+                    try:
+                        await tool_manager.upsert_base_tools_async(actor=actor)
+                    except IntegrityError:
+                        # The upsert races another create's repair: the
+                        # loser is stopped by one of the tools table's
+                        # OTHER unique constraints (the on-conflict
+                        # arbiter names only (name, organization_id);
+                        # (organization_id, project_id, name) with nulls
+                        # not distinct is the one that fires). A unique
+                        # violation surfaces only once the competing
+                        # transaction has committed the same rows, so the
+                        # single resolution retry below — in this
+                        # session's READ COMMITTED snapshot — sees them.
+                        # The race itself predates this repair: the
+                        # startup seeding and list_tools_async's lazy
+                        # upsert share the same bulk path.
+                        pass
                     name_to_id, id_to_name, requires_approval = await self._resolve_tools_async(
                         session,
                         tool_names,
