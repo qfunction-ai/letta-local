@@ -85,6 +85,23 @@ def registry(monkeypatch):
     import letta.server.db
 
     monkeypatch.setattr(letta.server.db.db_registry, "async_session", fake.async_session)
+    # The sweep covers the reverse leak: another file's fixture that
+    # name-patched letta.server.db BEFORE importing a service module left
+    # that module holding ITS fake (monkeypatch's teardown then restores
+    # the fake as the original), and the stale binding answered routes in
+    # this file with the wrong engine. Re-point every imported service
+    # module at this fixture's fake; teardown puts back whatever was there.
+    import importlib
+    import pkgutil
+    import sys
+
+    import letta.services
+
+    for _info in pkgutil.iter_modules(letta.services.__path__):
+        _name = f"letta.services.{_info.name}"
+        _module = sys.modules.get(_name) or importlib.import_module(_name)
+        if hasattr(_module, "db_registry"):
+            monkeypatch.setattr(_module, "db_registry", fake)
     yield engine
     asyncio.run(engine.dispose())
 
@@ -296,6 +313,104 @@ def test_first_agent_creation_in_a_fresh_app_organization_succeeds_and_seeds_the
     run(body)
 
 
+def test_the_repair_never_materializes_a_non_base_tool(registry):
+    """The negative bound: the self-healing repair upserts the base tool
+    set and nothing else. An agent create naming a tool that exists
+    nowhere must still refuse, and the refusal must not have materialized
+    the unknown name into the organization."""
+
+    async def body(http):
+        from letta.orm.tool import Tool as ToolModel
+        from letta.server.db import db_registry
+        from sqlalchemy import select
+
+        app_id, app_key, pem, org_id = await _setup_app(http)
+        deployment_id = None
+        async with db_registry.async_session() as session:
+            from letta.orm.deployment_state import DeploymentState as DeploymentStateModel
+
+            deployment_id = (
+                await session.execute(select(DeploymentStateModel.value).where(DeploymentStateModel.key == "deployment_id"))
+            ).scalar_one()
+        assertion = _mint(pem, app_id, deployment_id)
+        headers = {"Authorization": f"Bearer {app_key}", "X-Letta-User-Assertion": assertion}
+
+        response = await http.post(
+            "/v1/agents/",
+            json={
+                "model": "ollama/nemotron-3-nano:4b",
+                "embedding": "ollama/nemotron-3-nano:4b",
+                "model_settings": {"provider_type": "ollama", "temperature": 0.0},
+                "name": "boot-agent-negative",
+                "memory_blocks": [{"label": "persona", "value": "w"}],
+                "tool_names": ["definitely_not_a_base_tool"],
+            },
+            headers=headers,
+        )
+        assert response.status_code != 200, f"an unknown tool name was accepted: {response.text}"
+
+        async with db_registry.async_session() as session:
+            tools = (await session.execute(select(ToolModel).where(ToolModel.organization_id == org_id))).scalars().all()
+        names = {tool.name for tool in tools}
+        assert "definitely_not_a_base_tool" not in names, f"the repair materialized an unknown tool: {sorted(names)}"
+        run_code = [tool for tool in tools if tool.name == "run_code_with_tools"]
+        assert len(run_code) <= 1, f"run_code_with_tools duplicated: {len(run_code)}"
+
+    run(body)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="the sqlite upsert path is check-then-create: the (name, organization_id) unique "
+    "constraint keeps the data idempotent (no duplicate rows) but the losing create raises "
+    "IntegrityError, so one of two racing creates errors; the Postgres path is a native "
+    "on_conflict_do_update on the same index elements and is safe (proven on Postgres by "
+    "test_deployment_preflight's two-concurrent-creates test)",
+)
+def test_two_concurrent_creates_stay_idempotent(registry):
+    """The concurrency bound: two agent creates racing in the same fresh
+    organization both run the repair, and the upsert's idempotency keeps
+    exactly one copy of each base tool."""
+
+    async def body(http):
+        from letta.orm.tool import Tool as ToolModel
+        from letta.server.db import db_registry
+        from sqlalchemy import select
+
+        app_id, app_key, pem, org_id = await _setup_app(http)
+        deployment_id = None
+        async with db_registry.async_session() as session:
+            from letta.orm.deployment_state import DeploymentState as DeploymentStateModel
+
+            deployment_id = (
+                await session.execute(select(DeploymentStateModel.value).where(DeploymentStateModel.key == "deployment_id"))
+            ).scalar_one()
+        assertion = _mint(pem, app_id, deployment_id)
+        headers = {"Authorization": f"Bearer {app_key}", "X-Letta-User-Assertion": assertion}
+
+        async def create(name):
+            return await http.post(
+                "/v1/agents/",
+                json={
+                    "model": "ollama/nemotron-3-nano:4b",
+                    "embedding": "ollama/nemotron-3-nano:4b",
+                    "model_settings": {"provider_type": "ollama", "temperature": 0.0},
+                    "name": name,
+                    "memory_blocks": [{"label": "persona", "value": "w"}],
+                },
+                headers=headers,
+            )
+
+        first, second = await asyncio.gather(create("boot-agent-a"), create("boot-agent-b"))
+        assert first.status_code == 200, first.text
+        assert second.status_code == 200, second.text
+
+        async with db_registry.async_session() as session:
+            tools = (await session.execute(select(ToolModel).where(ToolModel.organization_id == org_id))).scalars().all()
+        run_code = [tool for tool in tools if tool.name == "run_code_with_tools"]
+        assert len(run_code) == 1, f"run_code_with_tools duplicated under concurrency: {len(run_code)}"
+
+    run(body)
 
 async def _seed_org_with_actor(org_id):
     """A fresh organization, its requesting actor, and the org-scoped

@@ -82,9 +82,15 @@ def registry(monkeypatch):
     asyncio.run(create())
     fake = _FakeRegistry(engine)
     _FakeRegistry._current = fake
-    monkeypatch.setattr(dbmod, "db_registry", fake)
-
+    # every letta.services module must be imported BEFORE the registry name
+    # is patched: a module first imported under the patch binds this fake as
+    # its own db_registry, and monkeypatch's teardown then "restores" that
+    # fake as the original — leaking this fixture's engine into every later
+    # test in the process (an agent-creation route in another file read
+    # provider_models through it and found no such table).
     import letta.services
+
+    monkeypatch.setattr(dbmod, "db_registry", fake)
 
     for info in pkgutil.iter_modules(letta.services.__path__):
         name = f"letta.services.{info.name}"
@@ -129,6 +135,7 @@ def registry(monkeypatch):
 
     seeded = asyncio.run(seed())
     yield seeded
+    _FakeRegistry._current = None
     import asyncio as _aio
 
     _aio.run(engine.dispose())
@@ -236,6 +243,11 @@ def test_under_allow_admin_gets_200_and_the_warning_and_event_are_written_once(r
 
     from letta.server.rest_api import dependencies as deps_module
 
+    # the de-dup window lives at module level for the server's lifetime; the
+    # test must not assume a fresh process — any earlier admin request to the
+    # same route template in this process would have spent the hour
+    monkeypatch.setattr(deps_module, "_admin_data_plane_audit", {})
+
     records = []
 
     class _Capture(logging.Handler):
@@ -261,6 +273,9 @@ def test_under_allow_admin_gets_200_and_the_warning_and_event_are_written_once(r
     assert first == 200, first
     assert second == 200, second
     assert deprecation_count == 1, deprecation_count
+    # the second request sat inside the hour: the dict holds exactly the one
+    # route template, written once
+    assert set(deps_module._admin_data_plane_audit) == {"/v1/tags/"}, deps_module._admin_data_plane_audit
 
     # the audit event: exactly one, deployment scope, the route template
     from letta.server.db import db_registry

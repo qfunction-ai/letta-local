@@ -679,3 +679,98 @@ def test_the_sandbox_load_point_carries_every_orm_column(fresh_pg):
             f"the load point must carry {field}: the row has {expected!r}, the pydantic has {actual!r}"
         )
     assert stored.id == row.id
+
+
+def test_two_concurrent_agent_creates_in_a_fresh_pg_org_stay_idempotent(fresh_pg):
+    """The concurrency bound where it matters: two agent creates racing in
+    the same fresh organization on Postgres both succeed — each one runs
+    the self-healing repair — and the repair's Postgres upsert (a native
+    on_conflict_do_update keyed on name and organization) leaves exactly
+    one row per base tool."""
+    fresh_pg()
+
+    async def run():
+        import uuid
+
+        from letta.orm import Tool as ToolModel
+        from letta.orm.provider import Provider as ProviderOrm
+        from letta.orm.provider_model import ProviderModel as ProviderModelOrm
+        from letta.schemas.agent import CreateAgent
+        from letta.schemas.llm_config import LLMConfig
+        from letta.schemas.organization import Organization as PydanticOrganization
+        from letta.schemas.user import User as PydanticUser
+        from letta.server.db import db_registry
+        from letta.services.agent_manager import AgentManager
+        from letta.services.organization_manager import OrganizationManager
+        from letta.services.user_manager import UserManager
+        from sqlalchemy import func, select
+
+        org = await OrganizationManager().create_organization_async(
+            PydanticOrganization(name="pg-race-org", privileged_tools=False)
+        )
+        actor = await UserManager().create_actor_async(PydanticUser(name="pg race user", organization_id=org.id))
+
+        # the org-scoped byok provider model the creates resolve (the same
+        # shape the app-organization route test seeds)
+        provider_id = f"provider-{uuid.uuid4()}"
+        async with db_registry.async_session() as session:
+            session.add(
+                ProviderOrm(
+                    id=provider_id,
+                    name="ollama",
+                    provider_type="ollama",
+                    provider_category="byok",
+                    base_url="http://host.invalid/v1",
+                    organization_id=org.id,
+                )
+            )
+            session.add(
+                ProviderModelOrm(
+                    id=f"model-{uuid.uuid4()}",
+                    provider_id=provider_id,
+                    handle="ollama/nemotron-3-nano:4b",
+                    display_name="nemotron-3-nano:4b",
+                    name="nemotron-3-nano:4b",
+                    model_type="llm",
+                    model_endpoint_type="ollama",
+                    max_context_window=8192,
+                    supports_tool_calling=True,
+                    organization_id=org.id,
+                )
+            )
+            await session.flush()
+
+        manager = AgentManager()
+
+        async def create(name):
+            return await manager.create_agent_async(
+                agent_create=CreateAgent(
+                    name=name,
+                    llm_config=LLMConfig(
+                        model="nemotron-3-nano:4b",
+                        model_endpoint_type="ollama",
+                        model_endpoint="http://host.invalid/v1",
+                        provider_name="ollama",
+                        context_window=8192,
+                        handle="ollama/nemotron-3-nano:4b",
+                    ),
+                ),
+                actor=actor,
+            )
+
+        first, second = await asyncio.gather(create("pg-race-a"), create("pg-race-b"))
+
+        async with db_registry.async_session() as session:
+            counts = (
+                await session.execute(
+                    select(ToolModel.name, func.count()).where(ToolModel.organization_id == org.id).group_by(ToolModel.name)
+                )
+            ).all()
+        return first, second, counts
+
+    first, second, counts = asyncio.run(run())
+    assert first is not None
+    assert second is not None
+    assert counts, "the fresh organization carried no tools after two creates"
+    duplicated = {name: count for name, count in counts if count > 1}
+    assert duplicated == {}, f"base tools duplicated under concurrency: {duplicated}"
