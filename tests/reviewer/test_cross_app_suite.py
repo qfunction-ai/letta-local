@@ -97,9 +97,13 @@ from letta.llm_api.llm_client import LLMClient as LLMClient  # noqa: E402
 
 
 def _loopback_url():
-    """The loopback provider endpoint (a generic host, so the provider
-    posture treats it as local)."""
-    return f"http://127.0.0.1:{_LOOPBACK.port}" if _LOOPBACK else "http://127.0.0.1:9/v1"
+    """The suite's provider endpoint: the catalog server's private LAN
+    URL (the provider URL policy allows private ranges, refuses
+    loopback), so an app principal can write it and the sync still
+    reaches the real catalog on this host."""
+    if _LOOPBACK is not None:
+        return _LOOPBACK.base_url()
+    return "http://10.7.7.7:9/v1"
 
 
 @pytest.fixture(scope="module")
@@ -783,7 +787,7 @@ def _embedding_config(side="a"):
     # suite stubs the client). the handle names whichever provider
     # actually holds the model right now, so resolution never guesses
     name = _PROVIDER_NAMES.get(side, f"provider-{side}")
-    return {"embedding_model": "text-embedding-3-small", "embedding_endpoint_type": "openai", "embedding_endpoint": "http://127.0.0.1:9/v1", "embedding_dim": 1536, "handle": f"{name}/text-embedding-3-small"}
+    return {"embedding_model": "text-embedding-3-small", "embedding_endpoint_type": "openai", "embedding_endpoint": _loopback_url(), "embedding_dim": 1536, "handle": f"{name}/text-embedding-3-small"}
 
 
 @pytest.fixture(scope="module")
@@ -819,7 +823,7 @@ def factory(world, suite_app):
                 async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
                     r = await http.post(
                         "/v1/providers/",
-                        json={"name": f"provider-{side}-{uuid.uuid4().hex[:6]}", "provider_type": "vllm" if kind == "provider" else "openai", "api_key": f"sk-{side}-cross-app", "base_url": f"http://127.0.0.1:{_LOOPBACK.port}" if _LOOPBACK else "http://127.0.0.1:9/v1"},
+                        json={"name": f"provider-{side}-{uuid.uuid4().hex[:6]}", "provider_type": "vllm" if kind == "provider" else "openai", "api_key": f"sk-{side}-cross-app", "base_url": _loopback_url()},
                         headers=_headers(world, side),
                     )
                     assert r.status_code in (200, 201), r.text
@@ -862,7 +866,7 @@ def factory(world, suite_app):
                         async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
                             rr = await http.post(
                                 "/v1/providers/",
-                                json={"name": f"provider-{side}-{uuid.uuid4().hex[:6]}", "provider_type": "openai", "api_key": f"sk-{side}-cross-app", "base_url": f"http://127.0.0.1:{_LOOPBACK.port}" if _LOOPBACK else "http://127.0.0.1:9/v1"},
+                                json={"name": f"provider-{side}-{uuid.uuid4().hex[:6]}", "provider_type": "openai", "api_key": f"sk-{side}-cross-app", "base_url": _loopback_url()},
                                 headers=_headers(world, side),
                             )
                             assert rr.status_code in (200, 201), rr.text
@@ -1233,9 +1237,9 @@ case("/v1/jobs/active", "GET", S(mutation=False))
 case_family("/v1/jobs/{job_id}", {"GET": S("job", mutation=False, status=(200, 201)), "DELETE": S("job", fresh=True, status=(200, 201))})
 case("/v1/jobs/{job_id}/cancel", "PATCH", S("job", handler="job_cancel", escapes_ok=True, note="the cancel route's response fails its own response-model validation (server bug, disclosed as a follow-up)"))
 case("/v1/mcp-servers/", "GET", S())
-case("/v1/mcp-servers/", "POST", S(body=lambda ids: {"server_name": "x", "config": {"mcp_server_type": "stdio", "command": "/bin/echo", "args": []}}))
+case("/v1/mcp-servers/", "POST", S(body=lambda ids: {"server_name": "x", "config": {"mcp_server_type": "sse", "server_url": "https://mcp.example.internal/sse"}}))
 case("/v1/mcp-servers/connect/{mcp_server_id}", "GET", S("mcp_server", mutation=False))
-case_family("/v1/mcp-servers/{mcp_server_id}", {"GET": S("mcp_server", mutation=False), "PATCH": S("mcp_server", body=lambda ids: {"server_name": "patched-mcp", "config": {"mcp_server_type": "stdio", "command": "/bin/echo", "args": []}}), "DELETE": S("mcp_server", fresh=True, escapes_ok=True)})
+case_family("/v1/mcp-servers/{mcp_server_id}", {"GET": S("mcp_server", mutation=False), "PATCH": S("mcp_server", body=lambda ids: {"server_name": "patched-mcp", "config": {"mcp_server_type": "sse", "server_url": "https://mcp.example.internal/sse"}}), "DELETE": S("mcp_server", fresh=True, escapes_ok=True)})
 case("/v1/mcp-servers/{mcp_server_id}/refresh", "PATCH", S("mcp_server"))
 case("/v1/mcp-servers/{mcp_server_id}/tools", "GET", S("mcp_server", mutation=False))
 case_family("/v1/mcp-servers/{mcp_server_id}/tools/{tool_id}", {"GET": S("mcp_server", "tool", mutation=False, escapes_ok=True)})
@@ -1251,7 +1255,7 @@ case("/v1/models/", "GET", S(handler="no_user", mutation=False))
 case("/v1/models/embedding", "GET", S(handler="no_user", mutation=False))
 case("/v1/passages/search", "POST", S(handler="search_passages", mutation=False))
 case("/v1/providers/", "GET", S())
-case("/v1/providers/", "POST", S(body=lambda ids: {"name": "x", "provider_type": "openai", "api_key": "sk-x", "base_url": "http://127.0.0.1:9/v1"}, handler="provider_create"))
+case("/v1/providers/", "POST", S(body=lambda ids: {"name": "x", "provider_type": "openai", "api_key": "sk-x", "base_url": _loopback_url()}, handler="provider_create"))
 # the delete is not fresh: a deleted provider's model rows survive it,
 # so recreating would leave two openai-type catalogs in the org and make
 # embedding handles ambiguous for later cases
@@ -1336,9 +1340,26 @@ class _LoopbackModels(threading.Thread):
             def log_message(self, *args):
                 pass
 
-        self._server = HTTPServer(("127.0.0.1", 0), _H)
+        self._server = HTTPServer(("", 0), _H)
         self.port = self._server.server_port
         super().__init__(daemon=True)
+
+    def base_url(self):
+        """The URL an app principal may write: the host's own private
+        address (the provider URL policy refuses loopback for apps but
+        allows private ranges; the server binds all interfaces, so the
+        sync reaches the catalog on this host)."""
+        import socket as _socket
+
+        probe = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
+        try:
+            probe.connect(("10.255.255.255", 1))
+            ip = probe.getsockname()[0]
+        except OSError:
+            ip = "127.0.0.1"
+        finally:
+            probe.close()
+        return f"http://{ip}:{self.port}/v1"
 
     def run(self):
         self._server.serve_forever()

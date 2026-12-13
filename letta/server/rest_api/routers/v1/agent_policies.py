@@ -702,6 +702,119 @@ class RunBudgetIncreaseRequest(BaseModel):
     token_budget_run: int = Field(gt=0, description="The raised per-run token budget.")
 
 
+class ContentValidationOptOutRequest(BaseModel):
+    """The admin-scope content-validation opt-out body."""
+
+    enabled: bool = Field(..., description="true enables content validation; false disables it (admin only).")
+
+
+class LoopDetectionOptOutRequest(BaseModel):
+    """The admin-scope loop-detection opt-out body."""
+
+    enabled: bool = Field(..., description="true enables loop detection; false disables it (admin only).")
+
+
+@router.put(
+    "/{agent_id}/content_validation_opt_out",
+    operation_id="set_content_validation_opt_out",
+)
+async def set_content_validation_opt_out(
+    agent_id: str,
+    request: ContentValidationOptOutRequest,
+    http_request: Request,
+    server: SyncServer = Depends(get_letta_server),
+    headers: HeaderParams = Depends(get_headers),
+):
+    """Turn an agent's content validation off or on (admin only). The
+    override rows and audit events are the same ones today's metadata
+    path writes; the default data plane denies the admin password, so
+    this route is the opt-out path."""
+    principal = getattr(http_request.state, "principal", None)
+    if principal is None or getattr(principal, "kind", None) != "admin":
+        raise HTTPException(status_code=403, detail="security opt-outs need the admin credential")
+
+    actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    await _verify_agent_access(agent_id, server, actor)
+
+    from letta.orm.app_security_managers import AgentSecurityOverrideManager
+    from letta.security.audit import AuditLogger
+
+    manager = AgentSecurityOverrideManager()
+    if request.enabled:
+        await manager.revoke(agent_id=agent_id, kind="content_validation_off")
+        await AuditLogger().log(
+            agent_id=agent_id,
+            organization_id=getattr(actor, "organization_id", None),
+            event_type="validation_opt_out_revoked",
+            event_data={"set_by": "admin", "enabled": True},
+            actor_id=getattr(actor, "id", None),
+            principal_id="admin",
+            principal_scope="deployment",
+        )
+        return {"agent_id": agent_id, "enabled": True, "set_by": "admin"}
+    row = await manager.upsert(agent_id=agent_id, kind="content_validation_off", value={"enabled": False}, set_by="admin")
+    await AuditLogger().log(
+        agent_id=agent_id,
+        organization_id=getattr(actor, "organization_id", None),
+        event_type="validation_opt_out_recorded",
+        event_data={"set_by": "admin", "enabled": False},
+        actor_id=getattr(actor, "id", None),
+        principal_id="admin",
+        principal_scope="deployment",
+    )
+    return {"agent_id": agent_id, "enabled": False, "set_by": row.set_by}
+
+
+@router.put(
+    "/{agent_id}/loop_detection_opt_out",
+    operation_id="set_loop_detection_opt_out",
+)
+async def set_loop_detection_opt_out(
+    agent_id: str,
+    request: LoopDetectionOptOutRequest,
+    http_request: Request,
+    server: SyncServer = Depends(get_letta_server),
+    headers: HeaderParams = Depends(get_headers),
+):
+    """Disable or enable an agent's loop detection (admin only). The
+    override rows and audit events are the same ones today's stored
+    policy path writes."""
+    principal = getattr(http_request.state, "principal", None)
+    if principal is None or getattr(principal, "kind", None) != "admin":
+        raise HTTPException(status_code=403, detail="security opt-outs need the admin credential")
+
+    actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    await _verify_agent_access(agent_id, server, actor)
+
+    from letta.orm.app_security_managers import AgentSecurityOverrideManager
+    from letta.security.audit import AuditLogger
+
+    manager = AgentSecurityOverrideManager()
+    if request.enabled:
+        await manager.revoke(agent_id=agent_id, kind="loop_detection_off")
+        await AuditLogger().log(
+            agent_id=agent_id,
+            organization_id=getattr(actor, "organization_id", None),
+            event_type="loop_detection_opt_out_revoked",
+            event_data={"set_by": "admin", "enabled": True},
+            actor_id=getattr(actor, "id", None),
+            principal_id="admin",
+            principal_scope="deployment",
+        )
+        return {"agent_id": agent_id, "enabled": True, "set_by": "admin"}
+    row = await manager.upsert(agent_id=agent_id, kind="loop_detection_off", value={"enabled": False}, set_by="admin")
+    await AuditLogger().log(
+        agent_id=agent_id,
+        organization_id=getattr(actor, "organization_id", None),
+        event_type="loop_detection_opt_out_recorded",
+        event_data={"set_by": "admin", "enabled": False},
+        actor_id=getattr(actor, "id", None),
+        principal_id="admin",
+        principal_scope="deployment",
+    )
+    return {"agent_id": agent_id, "enabled": False, "set_by": row.set_by}
+
+
 @router.put(
     "/{agent_id}/run_budget_increase",
     operation_id="set_run_budget_increase",

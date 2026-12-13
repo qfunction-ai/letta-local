@@ -295,7 +295,13 @@ operator sets `LETTA_ALLOW_AGENT_BUDGET_INCREASE=true`.
 
 **What changes.** `PUT`/`PATCH` on an agent's policy with
 `loop_detection.enabled=false` returns 403 ("security opt-outs need the
-admin credential") unless the request carries the admin credential. An
+admin credential") unless the request carries the admin credential. The
+admin credential is the opt-out path in both forms: the policy write
+above, or the dedicated admin route
+`PUT /v1/agents/{agent_id}/loop_detection_opt_out` (and
+`PUT /v1/agents/{agent_id}/content_validation_opt_out` for content
+validation) — both write the same audited override rows as today's
+paths. An
 admin-approved disable records a `loop_detection_off` override (set by
 the admin, audited); re-enabling removes it. Earlier app-set disables
 stop counting: a stored disable without that admin override row falls
