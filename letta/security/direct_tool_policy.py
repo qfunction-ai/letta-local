@@ -28,6 +28,7 @@ loop's denial path).
 
 from __future__ import annotations
 
+import json
 from typing import Any, Optional, Tuple
 
 DENY_MESSAGE = "Tool '{name}' was denied by the security policy."
@@ -124,7 +125,7 @@ async def evaluate_direct_tool_call(
     # The canary check runs FIRST, before any approval or denial
     # handling (a canary-bearing call must never reach a human approval
     # request) — same order as the loop, with the same audit event.
-    if canary_checker.check(canonical_args):
+    if canary_checker.check(canonical_args) or canary_checker.check_text(json.dumps(dict(args or {}))):
         from letta.security.audit_helpers import log_canary_detected
 
         await log_canary_detected(shim.audit_logger, shim.agent_id, actor, tool_name, None, None, attribution=shim.attribution)

@@ -1986,17 +1986,11 @@ class LettaAgent(BaseAgent):
         # v0.16.42 R2A-7: check_policy is async; without the await this was a coroutine, and every
         # V1 tool call (group and sleeptime agents) failed on `.allowed`.
         policy_decision = await _sec.check_policy(self, tool_call_name, tool_args, step_id, _audit_run_id)
-        if not policy_decision.allowed:
-            tool_execution_result = ToolExecutionResult(
-                status="error",
-                func_return=f"Tool '{tool_call_name}' is denied by the security policy. {policy_decision.reason}",
-            )
-            # Audit log
-            await _ah.log_tool_denied(self.audit_logger, self.agent_id, self.actor,
-                            tool_call_name, policy_decision.reason,
-                            step_id, _audit_run_id, matched_rule=policy_decision.matched_rule,
-                            attribution=self.attribution)
-        elif self.canary_checker.check(tool_args):
+        # (v0.16.44): the canary check comes FIRST — before the policy
+        # deny — and also scans the RAW arguments string: a denied call
+        # carrying the canary must be blocked and audited as an exfiltration
+        # attempt, never returned or stored raw through the deny path.
+        if self.canary_checker.check(tool_args) or self.canary_checker.check_text(getattr(tool_call.function, "arguments", None)):
             # Security: canary detected in tool arguments — prompt exfiltration attempt
             tool_execution_result = ToolExecutionResult(
                 status="error",
@@ -2005,6 +1999,16 @@ class LettaAgent(BaseAgent):
             # Audit log
             await _ah.log_canary_detected(self.audit_logger, self.agent_id, self.actor,
                             tool_call_name, step_id, _audit_run_id,
+                            attribution=self.attribution)
+        elif not policy_decision.allowed:
+            tool_execution_result = ToolExecutionResult(
+                status="error",
+                func_return=f"Tool '{tool_call_name}' is denied by the security policy. {policy_decision.reason}",
+            )
+            # Audit log
+            await _ah.log_tool_denied(self.audit_logger, self.agent_id, self.actor,
+                            tool_call_name, policy_decision.reason,
+                            step_id, _audit_run_id, matched_rule=policy_decision.matched_rule,
                             attribution=self.attribution)
         elif policy_decision.action == "require_approval" and not is_approval:
             # Policy requires approval — same code path as RequiresApprovalToolRule

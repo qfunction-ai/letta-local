@@ -1345,8 +1345,9 @@ class LettaAgentV2(BaseAgentV2):
             self, tool_call_name, tool_args, step_id, run_id,
             waive_approval=bool(is_approval),
         )
-        if self.canary_checker.check(tool_args):
+        if self.canary_checker.check(tool_args) or self.canary_checker.check_text(getattr(tool_call.function, "arguments", None)):
             # Security: canary detected in tool arguments — prompt exfiltration attempt
+            # (v0.16.44: also the RAW string, before every early return)
             tool_execution_result = ToolExecutionResult(
                 status="error",
                 func_return="Tool call blocked: potential prompt exfiltration detected.",

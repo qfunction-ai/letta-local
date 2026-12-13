@@ -2248,6 +2248,10 @@ class LettaAgentV3(LettaAgentV2):
         # every argument-level rule. The canonical dict is now the ONLY
         # form that flows downstream.
         canonical_args: Dict[str, Dict[str, Any]] = {}
+        # (v0.16.44): ids whose canary audit already ran this step —
+        # the loop checks every call below; the approval gate and _run_one
+        # consult the blocked set and never double-log.
+        _canary_audited_ids: set = set()
         for tc in tool_calls:
             _raw_args = _safe_load_tool_call_str(tc.function.arguments, llm_config=active_llm_config)
             _tool_schema = None
@@ -2268,6 +2272,21 @@ class LettaAgentV3(LettaAgentV2):
                 self, tc.function.name, canonical_args[tc.id], step_id, run_id,
                 waive_approval=_tc_waive,
             )
+            # (v0.16.44): the canary check runs for EVERY call at canonicalization —
+            # before the approval gate, before the exec specs, before any
+            # rejection path. The hit test is the canonical dict OR the raw
+            # arguments string (a canary smuggled in malformed JSON has no
+            # parsed form to scan). A hit registers the id as blocked and
+            # audits once; every downstream rejection path returns the block
+            # message and storage writes the marker.
+            _canary_hit = self.canary_checker.check(canonical_args.get(tc.id, {})) or self.canary_checker.check_text(tc.function.arguments)
+            if _canary_hit:
+                self._security_blocked_tool_call_ids.add(tc.id)
+                _canary_audited_ids.add(tc.id)
+                await _ah_audit.log_canary_detected(
+                    self.audit_logger, self.agent_id, self.actor, tc.function.name, step_id, run_id,
+                    attribution=self.attribution
+                )
 
         # 2. Check whether tool call requires approval (includes client-side tools)
         if not is_approval_response:
@@ -2280,7 +2299,9 @@ class LettaAgentV3(LettaAgentV2):
             # smuggled as a stringified value would otherwise be invisible
             # to the check while still decoded at execution).
             def _canary_bearing(tc) -> bool:
-                return self.canary_checker.check(canonical_args.get(tc.id, {}))
+                # the loop already checked every call; consult the
+                # blocked set instead of re-checking (and re-auditing).
+                return tc.id in self._security_blocked_tool_call_ids
 
             # Tools requiring approval: requires_approval tools, client-side
             # tools, OR policy require_approval matches
@@ -2329,7 +2350,10 @@ class LettaAgentV3(LettaAgentV2):
                 and _canary_bearing(t)
             ]
             for _cb in _canary_blocked_approval_candidates:
+                if _cb.id in _canary_audited_ids:
+                    continue  # the loop already registered and audited it
                 self._security_blocked_tool_call_ids.add(_cb.id)
+                _canary_audited_ids.add(_cb.id)
                 await _ah_audit.log_canary_detected(
                     self.audit_logger, self.agent_id, self.actor, _cb.function.name, step_id, run_id,
                     attribution=self.attribution
@@ -2438,6 +2462,7 @@ class LettaAgentV3(LettaAgentV2):
                         "id": call_id,
                         "name": name,
                         "args": {},
+                        "raw_arguments": raw_args_str,
                         "violated": False,
                         "error": (
                             f"Internal security error: tool call {name} reached execution without "
@@ -2519,6 +2544,7 @@ class LettaAgentV3(LettaAgentV2):
                                 "id": call_id,
                                 "name": name,
                                 "args": args,
+                                "raw_arguments": raw_args_str,
                                 "violated": False,
                                 "error": err_msg,
                             }
@@ -2530,6 +2556,7 @@ class LettaAgentV3(LettaAgentV2):
                     "id": call_id,
                     "name": name,
                     "args": args,
+                    "raw_arguments": raw_args_str,
                     "violated": tool_rule_violated,
                     "error": None,
                     # v0.16.37 (A3): policy decision stashed from the pre-approval
@@ -2540,6 +2567,25 @@ class LettaAgentV3(LettaAgentV2):
 
         # 5c. Execute tools (sequentially for single, parallel for multiple)
         async def _run_one(spec: Dict[str, Any]):
+            # (v0.16.44): the canary block comes FIRST — before the malformed and
+            # rule-violation returns. A blocked id (registered at
+            # canonicalization on the raw string or the canonical args) never
+            # returns or persists raw args through any rejection path; the
+            # storage redaction keys off the same set and writes the marker.
+            if (
+                spec.get("id") in self._security_blocked_tool_call_ids
+                or self.canary_checker.check(spec.get("args") or {})
+                or self.canary_checker.check_text(spec.get("raw_arguments") or "")
+            ):
+                _bid = spec.get("id")
+                if _bid not in _canary_audited_ids:
+                    _canary_audited_ids.add(_bid)
+                    await _ah_audit.log_canary_detected(self.audit_logger, self.agent_id, self.actor, spec["name"], step_id, run_id, attribution=self.attribution)
+                self._security_blocked_tool_call_ids.add(_bid)
+                return ToolExecutionResult(
+                    status="error",
+                    func_return="Tool call blocked: potential prompt exfiltration detected.",
+                ), 0
             if spec.get("error"):
                 # Audit log: malformed tool call
                 await _ah_audit.log_tool_denied(self.audit_logger, self.agent_id, self.actor, spec["name"], "malformed_arguments", step_id, run_id, attribution=self.attribution)
@@ -2566,11 +2612,14 @@ class LettaAgentV3(LettaAgentV2):
             # approval or denial handling (P-13: a canary-bearing call must
             # never reach a human approval request; the step-2 gate already
             # excluded such calls, this is the enforcement point).
-            if self.canary_checker.check(spec["args"]):
-                # v0.16.37 (A8): record the blocked id — the streaming holdback
-                # and storage redaction key off this set.
-                self._security_blocked_tool_call_ids.add(spec["id"])
-                await _ah_audit.log_canary_detected(self.audit_logger, self.agent_id, self.actor, spec["name"], step_id, run_id, attribution=self.attribution)
+            if spec.get("id") in self._security_blocked_tool_call_ids or self.canary_checker.check(spec["args"]):
+                # v0.16.37 (A8): the defensive fallback for specs built outside the normal loop
+                # (the block above returns first for every audited call); kept so a
+                # spec assembled outside the loop still blocks, logs and redacts.
+                if spec.get("id") not in _canary_audited_ids:
+                    self._security_blocked_tool_call_ids.add(spec["id"])
+                    _canary_audited_ids.add(spec.get("id"))
+                    await _ah_audit.log_canary_detected(self.audit_logger, self.agent_id, self.actor, spec["name"], step_id, run_id, attribution=self.attribution)
                 return ToolExecutionResult(
                     status="error",
                     func_return="Tool call blocked: potential prompt exfiltration detected.",
