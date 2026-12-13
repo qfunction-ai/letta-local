@@ -158,24 +158,16 @@ class SandboxToolExecutor(ToolExecutor):
                     # binds, so a source change through ANY path voids the
                     # grant in effect. Fail closed: an unreadable grants
                     # store counts as no grant.
-                    if tool.metadata_ and tool.metadata_.get("requires_network"):
-                        from letta.orm.app_security_managers import ToolNetworkGrantManager
+                    sandbox_config, _granted = await self._resolve_sandbox_network(tool, sandbox_config)
+                    if tool.metadata_ and tool.metadata_.get("requires_network") and not _granted:
+                        # a downgrade: the call runs, but networking is
+                        # blocked because no valid grant is in effect —
+                        # recorded the same way a refusal is
+                        from letta.services.tool_executor.builtin_tool_executor import _audit_sandbox_tool_denied
 
-                        if await ToolNetworkGrantManager().has_valid_grant(tool):
-                            if sandbox_config is None:
-                                sandbox_config = SandboxConfig(type=SandboxType.LANDLOCK, config={})
-                            sandbox_config = sandbox_config.model_copy(update={
-                                "config": {**sandbox_config.config, "allow_tcp_connect": True}
-                            })
-                        else:
-                            # a downgrade: the call runs, but networking is
-                            # blocked because no valid grant is in effect —
-                            # recorded the same way a refusal is
-                            from letta.services.tool_executor.builtin_tool_executor import _audit_sandbox_tool_denied
-
-                            await _audit_sandbox_tool_denied(
-                                agent_state, actor, tool.name, NETWORK_GRANT_MISSING_MESSAGE, attribution=self.attribution
-                            )
+                        await _audit_sandbox_tool_denied(
+                            agent_state, actor, tool.name, NETWORK_GRANT_MISSING_MESSAGE, attribution=self.attribution
+                        )
                     sandbox = AsyncToolSandboxLandlock(
                         function_name,
                         function_args,
@@ -243,6 +235,25 @@ class SandboxToolExecutor(ToolExecutor):
 
         except Exception as e:
             return self._handle_execution_error(e, function_name, traceback.format_exc())
+
+    async def _resolve_sandbox_network(self, tool, sandbox_config):
+        """The grant is the ONLY source of network: for every Landlock
+        run the wrapper's allow_tcp_connect is exactly "this tool has a
+        valid grant whose hash still matches the tool's source,
+        requirements and type". A stored config's allow_tcp_connect or
+        the LETTA_LANDLOCK_ALLOW_TCP_CONNECT env var no longer gives a
+        non-granted tool network; ports and other config narrowing
+        still apply to granted tools. Fail closed via has_valid_grant.
+        Returns (sandbox_config, granted)."""
+        from letta.orm.app_security_managers import ToolNetworkGrantManager
+
+        granted = await ToolNetworkGrantManager().has_valid_grant(tool)
+        if sandbox_config is None:
+            sandbox_config = SandboxConfig(type=SandboxType.LANDLOCK, config={})
+        sandbox_config = sandbox_config.model_copy(update={
+            "config": {**sandbox_config.config, "allow_tcp_connect": granted}
+        })
+        return sandbox_config, granted
 
     @staticmethod
     def _prepare_function_args(function_args: JsonDict, tool: Tool, function_name: str) -> dict:

@@ -412,9 +412,12 @@ local sandbox types are untouched.
   organization id, the removed fields and values, the timestamp) to the
   `sandbox_config_upgrade_strips` table. The dry run prints per-org
   counts. The downgrade restores from that table. **An admin
-  re-enables** a config's network with `PATCH /v1/sandbox-config/{id}`
-  setting `allow_tcp_connect: true` (the admin credential), and
-  re-grants tools with the network-grant API.
+  re-grants** network for a tool with the network-grant API — network
+  egress comes only from a grant now: a stored config's
+  `allow_tcp_connect` or the `LETTA_LANDLOCK_ALLOW_TCP_CONNECT`
+  environment variable no longer gives a non-granted tool network (the
+  admin-scope config write and the ports narrowing still apply to
+  granted tools).
 
 **Who is affected.** Deployments whose network-enabled tools relied on
 port 80 by default (re-add it via the operator env var); apps that

@@ -212,6 +212,12 @@ async def lifespan(app_: FastAPI):
             "LETTA_ALLOW_APP_USER_HEADER is on: the trusted app user_id header is restored for apps without identity config — migrate to verified identity; it never applies to apps with identity config"
         )
 
+    # the env var no longer grants network: warn the operator once
+    if os.environ.get("LETTA_LANDLOCK_ALLOW_TCP_CONNECT", "").strip():
+        logging.getLogger(__name__).warning(
+            "LETTA_LANDLOCK_ALLOW_TCP_CONNECT no longer grants network: sandbox network egress comes only from a per-tool network grant"
+        )
+
     # v0.16.44: the number of network grants on the books at startup —
     # counts only, never tool ids
     try:

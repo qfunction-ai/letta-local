@@ -209,13 +209,12 @@ class LandlockSandboxConfig(BaseModel):
             return data
         # Sandbox dir (UPG-1: a stored legacy default resolves to the current one)
         data["sandbox_dir"] = _resolve_sandbox_dir(data.get("sandbox_dir"))
-        # Network access: deny-by-default, but allow opt-in via env var.
-        # This lets deployments (e.g. the orchestrator consumer) enable TCP for tools that call
-        # external APIs without changing the secure default for all users.
-        if "allow_tcp_connect" not in data:
-            env_val = os.environ.get("LETTA_LANDLOCK_ALLOW_TCP_CONNECT", "").lower()
-            if env_val in ("1", "true", "yes"):
-                data["allow_tcp_connect"] = True
+        # Network access: deny-by-default. The runtime grant is the only
+        # source of network egress now — a stored config's
+        # allow_tcp_connect or the LETTA_LANDLOCK_ALLOW_TCP_CONNECT env
+        # var no longer grants a non-granted tool network (the executor
+        # forces the flag to the grant result for every Landlock run).
+        # Ports and other config narrowing still apply to granted tools.
         # P3-0: the connect ports, from the env var when the config doesn't set them.
         if "allowed_tcp_connect_ports" not in data and os.environ.get(TCP_CONNECT_PORTS_ENV, "").strip():
             data["allowed_tcp_connect_ports"] = parse_ports(os.environ[TCP_CONNECT_PORTS_ENV])
