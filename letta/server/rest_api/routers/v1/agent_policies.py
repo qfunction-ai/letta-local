@@ -531,13 +531,12 @@ async def _set_stored_loop_detection(agent_id: str, agent_org_id: str, enabled: 
     from letta.server.db import db_registry
 
     async with db_registry.async_session() as session:
+        # agent_id is the unique key (uq_tool_call_policies_agent_id):
+        # selecting by agent and organization could miss a row stored
+        # under another organization, and the insert would hit the
+        # unique key and 500
         row = (
-            await session.execute(
-                select(ToolCallPolicyModel).where(
-                    ToolCallPolicyModel.agent_id == agent_id,
-                    ToolCallPolicyModel.organization_id == agent_org_id,
-                )
-            )
+            await session.execute(select(ToolCallPolicyModel).where(ToolCallPolicyModel.agent_id == agent_id))
         ).scalar_one_or_none()
         base = ToolCallPolicy(**row.policy) if row and row.policy else ToolCallPolicy()
         loop = base.loop_detection or LoopDetectionConfig()
@@ -546,6 +545,7 @@ async def _set_stored_loop_detection(agent_id: str, agent_org_id: str, enabled: 
         payload = base.model_dump()
         if row:
             row.policy = payload
+            row.organization_id = agent_org_id
         else:
             session.add(ToolCallPolicyModel(agent_id=agent_id, organization_id=agent_org_id, policy=payload))
         await session.flush()

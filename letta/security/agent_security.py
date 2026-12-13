@@ -235,7 +235,7 @@ async def load_tool_call_policy(agent) -> None:
     Works with both BaseAgent and BaseAgentV2 — reads agent_id
     and actor from the agent object.
     """
-    from letta.security.policy import ToolCallPolicy
+    from letta.security.policy import LoopDetectionConfig, ToolCallPolicy
     from letta.orm.tool_call_policy import ToolCallPolicyModel
     from letta.server.db import db_registry
     from sqlalchemy import select
@@ -288,7 +288,24 @@ def _apply_loop_detection_opt_out(policy: "ToolCallPolicy", override_row) -> tup
 
     if policy.loop_detection is not None and not policy.loop_detection.enabled:
         if override_row is None or getattr(override_row, "set_by", None) != "admin":
-            return ToolCallPolicy.with_deployment_default_loop_detection(None), True
+            # keep the stored policy's rules, denied tools and approvals;
+            # replace only loop_detection with the deployment default
+            # (marked default, as the merged configs are)
+            from letta.security.policy import LoopDetectionConfig
+            from letta.settings import settings
+
+            raw = settings.default_loop_detection
+            try:
+                policy.loop_detection = LoopDetectionConfig(
+                    enabled=bool(raw.get("enabled", False)),
+                    window=int(raw.get("window", 5)),
+                    threshold=int(raw.get("threshold", 3)),
+                )
+                policy.loop_detection_is_default = True
+            except (TypeError, ValueError):
+                policy.loop_detection = LoopDetectionConfig(enabled=True)
+                policy.loop_detection_is_default = True
+            return policy, True
     return policy, False
 
 
