@@ -99,7 +99,8 @@ async def _run(agent: LettaAgentV3, tool_calls, valid_tool_names, constraints=No
             initial_messages=[],
             is_final_step=False,
             run_id=None,
-            is_approval_response=False,
+            is_approval_response=is_approval_response,
+            approved_tool_call_ids=approved_tool_call_ids or set(),
             tool_calls=tool_calls,
             tool_call_denials=[],
             tool_returns=[],
@@ -231,18 +232,18 @@ class TestCanaryBeforeRejection:
             agent, [approved, passenger], valid_tool_names=["archival_memory_search"],
             is_approval_response=True, approved_tool_call_ids={approved.id},
         )
-        # drive the approval-response path: the passenger rides an
-        # approval-response step in production; here the step is a normal
-        # step, so assert the passenger is blocked by the canary, not by
-        # the approval machinery alone.
+        # this REALLY runs on an approval-response step now (the harness
+        # threads is_approval_response and approved_tool_call_ids through):
+        # the unapproved passenger is refused by the F-6 passenger rule,
+        # audited once as a canary, and never executed. The refusal path
+        # persists a denial tool-return only — the canary appears nowhere
+        # in the persisted messages.
         assert counts["canary"] == 1, "exactly one canary_detected — the per-step audited set exists to prevent a double audit"
         assert passenger.id in agent._security_blocked_tool_call_ids
         assert "nonexistent_tool" not in (executed or []), "the passenger never executed"
-        p_args = [a for cid, a in _persisted_args(messages) if cid == passenger.id]
-        assert p_args, f"the passenger is persisted (RED at d55913cd3)"
-        for a in p_args:
-            assert a is not None and CANARY not in a
-            assert BLOCKED_ARGS_REDACTION_MARKER in a
+        blob = json.dumps(_persisted_args(messages), default=str)
+        assert CANARY not in blob, blob
+        assert "nonexistent_tool" not in blob, blob
 
 
 class TestCheckText:

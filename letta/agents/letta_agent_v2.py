@@ -547,6 +547,13 @@ class LettaAgentV2(BaseAgentV2):
 
         Yields:
             LettaMessage or dict: Chunks for streaming mode, or request data for dry_run
+        Holdback note (v0.16.44, the canary completion): unlike the v3
+        loop, this generator has NO streaming holdback — the LLM's
+        tool_call chunks are yielded as they arrive, before the step's
+        canary check runs, so a canary-bearing call can be visible in the
+        raw stream even though execution is blocked and storage carries
+        the marker. The v3 loop redacts before yield; bringing the same
+        holdback to v2 is future work, stated here rather than claimed.
         """
         if enforce_run_id_set and run_id is None:
             raise AssertionError("run_id is required when enforce_run_id_set is True")
@@ -554,6 +561,9 @@ class LettaAgentV2(BaseAgentV2):
         step_progression = StepProgression.START
         caught_exception = None
         # TODO(@caren): clean this up
+        # (v0.16.44, the canary completion): ids whose arguments carried a
+        # canary — their stored function_arguments are the marker.
+        self._security_blocked_tool_call_ids = set()
         tool_call, reasoning_content, agent_step_span, first_chunk, step_id, logged_step, _step_start_ns, step_metrics = (
             None,
             None,
@@ -1347,13 +1357,50 @@ class LettaAgentV2(BaseAgentV2):
         )
         if self.canary_checker.check(tool_args) or self.canary_checker.check_text(getattr(tool_call.function, "arguments", None)):
             # Security: canary detected in tool arguments — prompt exfiltration attempt
-            # (v0.16.44: also the RAW string, before every early return)
+            # (v0.16.44: also the RAW string, before every early return).
+            # Record the call id and persist the call with the marker as
+            # its function_arguments — the canary never reaches a read
+            # path, and the tool never executes.
+            if not hasattr(self, "_security_blocked_tool_call_ids"):
+                self._security_blocked_tool_call_ids = set()
+            self._security_blocked_tool_call_ids.add(tool_call_id)
             tool_execution_result = ToolExecutionResult(
                 status="error",
                 func_return="Tool call blocked: potential prompt exfiltration detected.",
             )
             # Audit log: canary detected
             await _ah.log_canary_detected(self.audit_logger, self.agent_id, self.actor, tool_call_name, step_id, run_id, attribution=self.attribution)
+            tool_call_messages = create_letta_messages_from_llm_response(
+                agent_id=agent_state.id,
+                model=agent_state.llm_config.model,
+                function_name=tool_call_name,
+                function_arguments=json.loads(_sec.BLOCKED_ARGS_REDACTION_MARKER),
+                tool_execution_result=tool_execution_result,
+                tool_call_id=tool_call_id,
+                function_response=tool_execution_result.func_return,
+                timezone=agent_state.timezone,
+                continue_stepping=True,
+                heartbeat_reason=f"{NON_USER_MSG_PREFIX}Continuing: tool call blocked (potential prompt exfiltration).",
+                reasoning_content=reasoning_content,
+                pre_computed_assistant_message_id=pre_computed_assistant_message_id,
+                step_id=step_id,
+                run_id=run_id,
+                is_approval_response=False,
+            )
+            messages_to_persist = (initial_messages or []) + tool_call_messages
+            for message in messages_to_persist:
+                message.step_id = step_id
+                message.run_id = run_id
+            persisted_messages = await self.message_manager.create_many_messages_async(
+                messages_to_persist, actor=self.actor, run_id=run_id, project_id=agent_state.project_id, template_id=agent_state.template_id
+            )
+            # v3 parity: after a canary block the model sees the block
+            # message and the loop continues, stop reason None — v3's
+            # blocked call flows through _decide_continuation
+            # (letta_agent_v3.py ~2807-2814) and the aggregate return
+            # defaults the stop reason to None (letta_agent_v3.py
+            # ~2874-2889).
+            return persisted_messages, True, None
         elif policy_decision.action == "require_approval" and not is_approval:
             # Policy requires approval — same code path as RequiresApprovalToolRule
             # SKIP the ToolRulesSolver approval check to prevent double approval
@@ -1392,6 +1439,37 @@ class LettaAgentV2(BaseAgentV2):
                 matched_rule=policy_decision.matched_rule,
                 attribution=self.attribution,
             )
+            # (v0.16.44, the canary completion): persist the denial like
+            # the canary branch does — the arguments are not sensitive
+            # (the policy saw and allowed their shape), the denial result
+            # is what the model must see — and return without executing.
+            # Before, this branch never reached storage and the step
+            # crashed with an UnboundLocalError after the chain.
+            tool_call_messages = create_letta_messages_from_llm_response(
+                agent_id=agent_state.id,
+                model=agent_state.llm_config.model,
+                function_name=tool_call_name,
+                function_arguments=tool_args,
+                tool_execution_result=tool_execution_result,
+                tool_call_id=tool_call_id,
+                function_response=tool_execution_result.func_return,
+                timezone=agent_state.timezone,
+                continue_stepping=True,
+                heartbeat_reason=f"{NON_USER_MSG_PREFIX}Continuing: tool call denied by the security policy.",
+                reasoning_content=reasoning_content,
+                pre_computed_assistant_message_id=pre_computed_assistant_message_id,
+                step_id=step_id,
+                run_id=run_id,
+                is_approval_response=False,
+            )
+            messages_to_persist = (initial_messages or []) + tool_call_messages
+            for message in messages_to_persist:
+                message.step_id = step_id
+                message.run_id = run_id
+            persisted_messages = await self.message_manager.create_many_messages_async(
+                messages_to_persist, actor=self.actor, run_id=run_id, project_id=agent_state.project_id, template_id=agent_state.template_id
+            )
+            return persisted_messages, True, None
         elif not is_approval and tool_rules_solver.is_requires_approval_tool(tool_call_name):
             tool_args[REQUEST_HEARTBEAT_PARAM] = request_heartbeat
             approval_messages = create_approval_request_message_from_llm_response(
@@ -1409,9 +1487,13 @@ class LettaAgentV2(BaseAgentV2):
             continue_stepping = False
             stop_reason = LettaStopReason(stop_reason=StopReasonType.requires_approval.value)
         else:
-            # 2.  Execute the tool (or synthesize an error result if disallowed)
+            # 2.  Execute the tool (or synthesize an error result if disallowed).
+            # (v0.16.44, the canary completion): a security-blocked call
+            # keeps its error result — it is never executed here.
             tool_rule_violated = tool_call_name not in valid_tool_names and not is_approval
-            if tool_rule_violated:
+            if tool_call_id in getattr(self, "_security_blocked_tool_call_ids", set()):
+                pass  # the canary error result stands; never execute
+            elif tool_rule_violated:
                 tool_execution_result = _build_rule_violation_result(tool_call_name, valid_tool_names, tool_rules_solver)
                 # Audit log: tool denied by rule
                 await _ah.log_tool_denied(
@@ -1503,12 +1585,22 @@ class LettaAgentV2(BaseAgentV2):
                 is_final_step=is_final_step,
             )
 
-            # 5.  Create messages (step was already created at the beginning)
+            # 5.  Create messages (step was already created at the beginning).
+            # (v0.16.44, the canary completion): a security-blocked call's
+            # stored function_arguments are the redaction marker — no read
+            # path ever sees the canary.
+            from letta.security.agent_security import BLOCKED_ARGS_REDACTION_MARKER
+
+            _stored_args = (
+                json.loads(BLOCKED_ARGS_REDACTION_MARKER)
+                if tool_call_id in getattr(self, "_security_blocked_tool_call_ids", set())
+                else tool_args
+            )
             tool_call_messages = create_letta_messages_from_llm_response(
                 agent_id=agent_state.id,
                 model=agent_state.llm_config.model,
                 function_name=tool_call_name,
-                function_arguments=tool_args,
+                function_arguments=_stored_args,
                 tool_execution_result=tool_execution_result,
                 tool_call_id=tool_call_id,
                 function_response=function_response_string,

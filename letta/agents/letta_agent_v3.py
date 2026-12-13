@@ -2360,6 +2360,26 @@ class LettaAgentV3(LettaAgentV2):
                 )
 
             if requested_tool_calls:
+                # (v0.16.44, the canary completion): an allowed call whose
+                # id is already security-blocked (a canary hit registered
+                # at canonicalization) must not ride into the approval
+                # request with its raw arguments — the human would see the
+                # canary. Its stored arguments are the redaction marker.
+                # The id stays in _security_blocked_tool_call_ids, so even
+                # if the client approves it, the approval-response step's
+                # canary check re-registers the hit before execution and
+                # _run_one refuses it — it never runs on approval.
+                import copy as _copy
+
+                from letta.security.agent_security import BLOCKED_ARGS_REDACTION_MARKER
+
+                _marker_allowed = []
+                for _t in allowed_tool_calls:
+                    if _t.id in self._security_blocked_tool_call_ids:
+                        _t = _t.model_copy(deep=True)
+                        _t.function.arguments = BLOCKED_ARGS_REDACTION_MARKER
+                    _marker_allowed.append(_t)
+                allowed_tool_calls = _marker_allowed
                 approval_messages = create_approval_request_message_from_llm_response(
                     agent_id=self.agent_state.id,
                     model=self.agent_state.llm_config.model,

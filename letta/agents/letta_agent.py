@@ -1983,6 +1983,10 @@ class LettaAgent(BaseAgent):
         )
         # Security: check tool call policy FIRST
         _audit_run_id = run_id
+        # (v0.16.44, the canary completion): ids whose arguments carried a
+        # canary — their stored function_arguments are the marker.
+        if not hasattr(self, "_security_blocked_tool_call_ids"):
+            self._security_blocked_tool_call_ids = set()
         # v0.16.42 R2A-7: check_policy is async; without the await this was a coroutine, and every
         # V1 tool call (group and sleeptime agents) failed on `.allowed`.
         policy_decision = await _sec.check_policy(self, tool_call_name, tool_args, step_id, _audit_run_id)
@@ -1991,7 +1995,10 @@ class LettaAgent(BaseAgent):
         # carrying the canary must be blocked and audited as an exfiltration
         # attempt, never returned or stored raw through the deny path.
         if self.canary_checker.check(tool_args) or self.canary_checker.check_text(getattr(tool_call.function, "arguments", None)):
-            # Security: canary detected in tool arguments — prompt exfiltration attempt
+            # Security: canary detected in tool arguments — prompt exfiltration attempt.
+            # (v0.16.44, the canary completion): record the id — the
+            # storage below persists function_arguments as the marker.
+            self._security_blocked_tool_call_ids.add(tool_call_id)
             tool_execution_result = ToolExecutionResult(
                 status="error",
                 func_return="Tool call blocked: potential prompt exfiltration detected.",
@@ -2146,7 +2153,14 @@ class LettaAgent(BaseAgent):
                 agent_id=agent_state.id,
                 model=agent_state.llm_config.model,
                 function_name=tool_call_name,
-                function_arguments=tool_args,
+                function_arguments=(
+                    # (v0.16.44, the canary completion): a security-blocked
+                    # call's stored function_arguments are the marker — no
+                    # read path ever sees the canary.
+                    json.loads(_sec.BLOCKED_ARGS_REDACTION_MARKER)
+                    if tool_call_id in getattr(self, "_security_blocked_tool_call_ids", set())
+                    else tool_args
+                ),
                 tool_execution_result=tool_execution_result,
                 tool_call_id=tool_call_id,
                 function_response=function_response_string,

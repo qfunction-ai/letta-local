@@ -1,4 +1,4 @@
-"""Package C2: the attribution regressions, behaviorally.
+"""The attribution regressions, behaviorally.
 
 The cancel-during-approval checkpoint used to construct AgentLoop.load
 without an attribution, so the loader raised and the agent was stuck

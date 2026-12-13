@@ -1,4 +1,4 @@
-"""Package C2: the capture path's attribution regression, behaviorally.
+"""The capture path's attribution regression, behaviorally.
 
 /messages/capture on a sleeptime-group agent used to construct
 SleeptimeMultiAgentV4 without the request's attribution: the messages

@@ -1,4 +1,4 @@
-"""Package C2: every construction of the v2-family agents and
+"""Every construction of the v2-family agents and
 AgentLoop.load carries an explicit attribution."""
 
 import ast
