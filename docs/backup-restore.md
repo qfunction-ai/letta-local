@@ -41,12 +41,14 @@ docker run --rm --entrypoint sh -v <data-volume>:/v -v "$PWD":/b:ro <image> \
 Back up with the stack stopped, so the database files are consistent (the image's GNU tar, as the witness uses):
 
 ```bash
-docker compose stop letta
+# the compose service is named letta_server (letta_db for the database);
+# older forks named it letta — use the name your compose file defines
+docker compose stop letta_server
 for v in <data-volume> <pgdata-volume>; do
   docker run --rm --entrypoint sh -v "$v":/v:ro -v "$PWD":/b <image> -c "tar czf /b/$(basename "$v").tgz --exclude='./keys' -C /v ."
 done
 docker run --rm --entrypoint sh -v <data-volume>:/v:ro -v "$PWD":/b <image> -c "tar czf /b/keys.tgz -C /v ./keys"
-docker compose start letta
+docker compose start letta_server
 ```
 
 You now hold three archives: the data volume (without `keys/`), the Postgres volume, and `keys.tgz`. Also record the image you were running (`docker image inspect --format '{{.Id}}' <image>`).
@@ -55,7 +57,7 @@ To restore, create empty volumes, untar into them preserving ownership (`tar xzp
 
 ## External Postgres
 
-Use your database's normal backup (`pg_dump -Fc`, or your managed service's snapshots), plus the `/data/letta` volume (without `keys/`), plus `keys.tgz` if you run the image, or your copy of `LETTA_ENCRYPTION_KEY`. On restore, start LettaLocal against the restored database with the same key; migrations run at startup.
+Use your database's normal backup (`pg_dump -Fc`, or your managed service's snapshots), plus the `/data/letta` volume (without `keys/`), plus `keys.tgz` if you run the image, or your copy of `LETTA_ENCRYPTION_KEY`. On restore into a database that already holds rows (an upgrade in place, a failed migration), reset the schema first — drop and recreate the public schema — before `pg_restore`, so the dump's objects land cleanly; then start LettaLocal against the restored database with the same key; migrations run at startup.
 
 ## Losing the key
 

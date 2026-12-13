@@ -1,11 +1,17 @@
 # v0.16.44 consumer notice
 
 **From:** the LettaLocal maintainers
-**Date:** 2026-12-07 (draft; final at release)
+**Date:** 2026-12-13 (draft; final at release)
 
 This release makes the secure configuration the default. Each change below says what changes for consumers and how to opt out. Sections are added as each change lands.
 
 ## Required release-note lines
+
+- A tool call that is rejected before execution (an unknown or disallowed tool, malformed arguments) is now checked for the canary first; its arguments are stored redacted.
+- The image's Python is 3.12.
+- A `run_code` or `run_code_with_tools` call refused by the gate records a `tool_denied` audit event; the direct tool-run route answers 403 with the named reason.
+- The vLLM reference proxy's API keys are letters and digits only, and its auth-map key is case-sensitive.
+- App user assertions: `iss` is the app id, `aud` is the `deployment_id` from `GET /v1/admin/posture`, `sub` is the external user id; `exp` and `iat` are required (60-second leeway).
 
 ## What changes for consumers
 
@@ -31,6 +37,8 @@ From this release:
   is generated into `/data/letta/keys/encryption_key` on first boot and
   reused on every later boot.
 
+  On Kubernetes, put `/data` on a persistent volume or set `LETTA_ENCRYPTION_KEY` from a Secret. Key generation refuses a tmpfs or overlay `/data`, but it cannot tell a disk-backed `emptyDir` from a persistent volume: a key generated there is lost with the pod, and every stored secret with it.
+
 **The opt-out.** Setting `LETTA_ALLOW_PLAINTEXT_SECRETS=true` restores the
 old plaintext behavior for deployments that cannot set a key: secrets are
 stored unencrypted, with a warning. The opt-out is refused on a database
@@ -49,6 +57,172 @@ backup (both the data and the key). The full procedure — the separate
 `keys/` backup, losing the key, maintenance mode, and the rollback steps —
 is in [docs/backup-restore.md](docs/backup-restore.md).
 
+### Applications (apps) and their organizations
+
+**What changes.** The server can now register applications (apps) through
+the admin API (`/v1/admin`, gated on the server password). A new app is
+created together with its **own fresh organization**, named after the app:
+an app's users and, in a later round, its credentials and data live in that
+organization. An app can also be attached to a different organization; the
+deployment's shared **default organization requires an explicit
+acknowledgement** (a flag on the attach request, stored with the
+attachment) because everything in it is shared. The app's credentials
+(`llapp_…` bearer tokens) are shown once at creation, stored only as
+hashes, and can be revoked; at most two active credentials exist per app.
+An app credential is accepted on the data routes. An app request
+carrying the `user_id` header is refused (401). An app with identity
+configured names the acting user with a signed assertion (see the
+delegated identity section); an app without identity config can use
+only the user-less routes, or the README's
+`LETTA_ALLOW_APP_USER_HEADER` migration switch (attribution only, off
+by default).
+Every data route enforces organization isolation: a request resolves only
+rows inside the caller's organization, and an id naming a row in another
+organization is refused with 404 — the same answer as an id that does not
+exist.
+
+**Who is affected.** Only deployments that start using apps. Existing data
+stays exactly where it is: current users, agents and secrets remain in
+their present organizations and are reached as before, with the admin
+credential (the server password).
+
+**The opt-out.** None needed: nothing changes until an app is created. The
+default organization cannot be attached to an app without the
+acknowledgement flag, and there is no tool planned for moving existing
+data between organizations.
+
+### The server password is no longer accepted on data routes by default
+
+**What changes.** The data routes (everything except the admin,
+internal and documentation routes — in scope terms, the `app` and
+`app_no_user` scopes: agents, blocks, chat/completions, conversations,
+folders, groups, identities, jobs, MCP servers, messages, providers,
+runs, sources, steps, tags, tools, model listing) refuse the server
+password with 403. A request must carry an app credential, together
+with the acting user named by a signed assertion (see the delegated
+identity section).
+
+**Who is affected.** Anyone calling data routes with the server password,
+including the OpenAI-compatible endpoints (`/v1/chat/completions`,
+`/v1/messages`, `/v1/models`) and any
+script or integration that authenticates with the password. Existing
+single-user setups that pass a `user_id` header alongside the password
+are affected too: the header alone no longer carries authorization on
+data routes.
+
+**The two ways forward.**
+
+1. **Use an app credential (the intended path).** Create an app through
+   the admin API, attach it to an organization, mint an `llapp_…`
+   credential, and call data routes with that token plus a `user_id`
+   header for the acting user. An app without a `user_id` header may
+   only use the user-less data routes (model listing), which resolve to
+   the app's own organization.
+2. **Set `LETTA_ADMIN_DATA_PLANE=allow` as a stopgap.** This restores
+   the old behaviour (the server password with the `user_id` header, or
+   the default user when the header is absent). Every such request logs
+   a deprecation warning and writes an audit event (at most once per
+   hour per route) saying the same thing. For local single-user use
+   (one operator, the password in their own environment), this is a
+   reasonable way to keep scripts working until they move to app
+   credentials. Insecure loopback mode (`LETTA_SERVER_SECURE=false`,
+   no password) is unaffected: the data plane stays open there without
+   warnings.
+
+**Before delegated identity.** An app
+credential had to be accompanied by a `user_id` header naming a user in
+one of the app's organizations (404 otherwise — the same response as a
+user that does not exist). With delegated identity verified, that header
+is refused for apps (401): the acting user is named by the signed
+assertion, and an app without identity config can use only the
+user-less routes (or the README's `LETTA_ALLOW_APP_USER_HEADER`
+migration switch).
+`X-Letta-Organization` is accepted only on an app request without a
+user, naming one of the app's organizations.
+
+
+### Tool-argument and tool-output validators are on by default, in audit mode
+
+**What's scanned.** Every agent's tool arguments are checked before
+execution: arguments are matched against the tool's JSON schema and
+scanned for attack patterns (path traversal and SQL-injection markers).
+In the v3 loop, tool outputs are also scanned for prompt-injection
+patterns. This used to be off unless the teaching app explicitly
+enabled it in agent metadata.
+
+**What changes.** For an operator reading the audit event stream: new
+`arg_validation_flagged` events appear for tool calls whose arguments
+trip the validator. **v3 tool outputs change too**: output validation
+used to be off unless the teaching app enabled it — now a v3 output
+that trips the scanner gets the `[SECURITY WARNING]` appended where
+before it passed through silently (unless the app had opted in, in
+which case nothing changes). **Audit is the default**: a flagged call
+is recorded and proceeds. Deployments that want the stricter posture
+can set `LETTA_ARG_VALIDATION_MODE=deny`, in which case a flagged call
+is refused (`argument_validation_failed`), and a validator crash
+refuses too (fail closed). Under audit, a crash records the event and
+proceeds.
+
+**The opt-out.** Admin-only, with provenance, like the loop-detection
+opt-out: disabling validation for one agent is a `content_validation_off`
+row in the per-agent security overrides, written by the **admin**
+credential and audited; re-enabling revokes the row and audits that
+too. At upgrade, the landed overrides migration carried every agent
+whose stored metadata had an explicit
+`enable_content_validation: false` over as an **admin**
+`content_validation_off` row — those agents **stay off** until an
+admin re-enables one with `PATCH /v1/agents/{id}` and metadata
+`{"enable_content_validation": true}`. Going forward an application
+credential that sends `enable_content_validation: false` gets **403
+"security opt-outs need the admin credential"** (and the agent is not
+created or changed); `true` is still accepted. Metadata alone no
+longer decides anything at runtime; import, clone and template copies
+of the field are ignored and logged.
+
+**Scope.** Output validation runs in the v3 loop only; the v1, v2 and
+voice loops validate arguments but not outputs.
+
+**Who is affected.** Operators reading audit event streams see new
+events. Agents whose metadata had an explicit `false` stay off (see
+the upgrade note). v3-loop agents whose apps had not opted in now see
+the `[SECURITY WARNING]` appended to flagged tool output — that is a
+visible change. Integrating apps: sending
+`enable_content_validation: false` now gets 403; `true` is still
+accepted. Other runs behave exactly as before unless `deny` is chosen.
+
+**The deployment-level switch.** The `content_validation_default`
+setting (environment variable `LETTA_CONTENT_VALIDATION_DEFAULT`,
+`false` to disable) turns validation off for the whole deployment —
+the operator's kill switch, warned once at startup. Per-agent opt-outs
+remain admin-only regardless.
+### The single-container image moves to postgres 17
+
+The image base moves from the pg15 pgvector build to the pg17 build
+(pinned by digest). Single-container deployments that carry a data
+directory initialised by postgres 15 will not start: the image's
+entrypoint detects the foreign major before anything touches the
+directory, prints the dump-and-restore path, and exits. The data
+directory is never initialised over and never deleted — move the data
+with pg_dumpall from the old image, strip the old client's restriction
+markers (`sed -i.bak -E '/^\\\\(un)?restrict /d' letta-dump.sql`: the new
+client refuses a marker it did not mint and would otherwise restore the
+later sections into the wrong database), and restore into the new one.
+
+Postgres 16 data directories are refused the same way: postgres 17
+cannot read a 16 directory, so those volumes follow the same
+dump/restore path, with the same refusal and the same instructions. **Fresh installs
+are unaffected** — a new volume is initialised directly at 17, and
+compose deployments and external databases are unaffected because their
+data directories belong to images matched to their own majors.
+
+
+**One-way migration: no old-version replicas, and a compose rollback is a restore.** The
+migration changes the database schema; the previous release cannot run against it. Do not run an
+older-version replica against the migrated database next to the new server, and do not roll a compose
+deployment back by swapping the image — restore the pre-upgrade backup instead (see
+[docs/backup-restore.md](docs/backup-restore.md)). Before the first v0.16.44 server starts, stop
+every v0.16.43 replica. The startup preflight cannot see a v0.16.43 server (it writes no heartbeat),
+so this step is yours.
 ### Step counts are capped server-side
 
 **What changes.** Requests that ask an agent for more than 50 steps in one
@@ -119,97 +293,6 @@ comes from the deployment default.
 
 
 
-### Applications (apps) and their organizations
-
-**What changes.** The server can now register applications (apps) through
-the admin API (`/v1/admin`, gated on the server password). A new app is
-created together with its **own fresh organization**, named after the app:
-an app's users and, in a later round, its credentials and data live in that
-organization. An app can also be attached to a different organization; the
-deployment's shared **default organization requires an explicit
-acknowledgement** (a flag on the attach request, stored with the
-attachment) because everything in it is shared. The app's credentials
-(`llapp_…` bearer tokens) are shown once at creation, stored only as
-hashes, and can be revoked; at most two active credentials exist per app.
-An app credential with a `user_id` header is accepted on the data routes.
-Every data route enforces organization isolation: a request resolves only
-rows inside the caller's organization, and an id naming a row in another
-organization is refused with 404 — the same answer as an id that does not
-exist.
-
-**Who is affected.** Only deployments that start using apps. Existing data
-stays exactly where it is: current users, agents and secrets remain in
-their present organizations and are reached as before, with the admin
-credential (the server password).
-
-**The opt-out.** None needed: nothing changes until an app is created. The
-default organization cannot be attached to an app without the
-acknowledgement flag, and there is no tool planned for moving existing
-data between organizations.
-
-### The server password is no longer accepted on data routes by default
-
-**What changes.** The data routes (everything except the admin,
-internal and documentation routes — in scope terms, the `app` and
-`app_no_user` scopes: agents, blocks, chat/completions, conversations,
-folders, groups, identities, jobs, MCP servers, messages, providers,
-runs, sources, steps, tags, tools, model listing) refuse the server
-password with 403. A request must carry an app credential, together
-with a `user_id` header naming a user in one of the app's organizations
-(until app identity is fully verified).
-
-**Who is affected.** Anyone calling data routes with the server password,
-including the OpenAI-compatible endpoints (`/v1/chat/completions`,
-`/v1/messages`, `/v1/models`) and any
-script or integration that authenticates with the password. Existing
-single-user setups that pass a `user_id` header alongside the password
-are affected too: the header alone no longer carries authorization on
-data routes.
-
-**The two ways forward.**
-
-1. **Use an app credential (the intended path).** Create an app through
-   the admin API, attach it to an organization, mint an `llapp_…`
-   credential, and call data routes with that token plus a `user_id`
-   header for the acting user. An app without a `user_id` header may
-   only use the user-less data routes (model listing), which resolve to
-   the app's own organization.
-2. **Set `LETTA_ADMIN_DATA_PLANE=allow` as a stopgap.** This restores
-   the old behaviour (the server password with the `user_id` header, or
-   the default user when the header is absent). Every such request logs
-   a deprecation warning and writes an audit event (at most once per
-   hour per route) saying the same thing. For local single-user use
-   (one operator, the password in their own environment), this is a
-   reasonable way to keep scripts working until they move to app
-   credentials. Insecure loopback mode (`LETTA_SERVER_SECURE=false`,
-   no password) is unaffected: the data plane stays open there without
-   warnings.
-
-**The interim rule for apps.** Until app identity is verified end to end,
-an app credential must be accompanied by a `user_id` header naming a user
-in one of the app's organizations (404 otherwise — the same response as a
-user that does not exist). `X-Letta-Organization` is accepted only on an
-app request without a user, naming one of the app's organizations.
-
-### The single-container image moves to postgres 17
-
-The image base moves from the pg15 pgvector build to the pg17 build
-(pinned by digest). Single-container deployments that carry a data
-directory initialised by postgres 15 will not start: the image's
-entrypoint detects the foreign major before anything touches the
-directory, prints the dump-and-restore path, and exits. The data
-directory is never initialised over and never deleted — move the data
-with pg_dumpall from the old image, strip the old client's restriction
-markers (`sed -i.bak -E '/^\\\\(un)?restrict /d' letta-dump.sql`: the new
-client refuses a marker it did not mint and would otherwise restore the
-later sections into the wrong database), and restore into the new one.
-
-Postgres 16 data directories are refused the same way: postgres 17
-cannot read a 16 directory, so those volumes follow the same
-dump/restore path, with the same refusal and the same instructions. **Fresh installs
-are unaffected** — a new volume is initialised directly at 17, and
-compose deployments and external databases are unaffected because their
-data directories belong to images matched to their own majors.
 
 ### The image carries two deliberate, dated vulnerability suppressions
 
@@ -264,61 +347,6 @@ config-file MCP servers by name through the API must switch to the API.
 
 **The opt-out.** None: the by-name refusal fails closed on purpose. The
 502 change has no opt-out; it makes the status codes unambiguous.
-
-## Tool-argument and tool-output validators are on by default, in audit mode
-
-**What's scanned.** Every agent's tool arguments are checked before
-execution: arguments are matched against the tool's JSON schema and
-scanned for attack patterns (path traversal and SQL-injection markers).
-In the v3 loop, tool outputs are also scanned for prompt-injection
-patterns. This used to be off unless the teaching app explicitly
-enabled it in agent metadata.
-
-**What changes.** For an operator reading the audit event stream: new
-`arg_validation_flagged` events appear for tool calls whose arguments
-trip the validator. **v3 tool outputs change too**: output validation
-used to be off unless the teaching app enabled it — now a v3 output
-that trips the scanner gets the `[SECURITY WARNING]` appended where
-before it passed through silently (unless the app had opted in, in
-which case nothing changes). **Audit is the default**: a flagged call
-is recorded and proceeds. Deployments that want the stricter posture
-can set `LETTA_ARG_VALIDATION_MODE=deny`, in which case a flagged call
-is refused (`argument_validation_failed`), and a validator crash
-refuses too (fail closed). Under audit, a crash records the event and
-proceeds.
-
-**The opt-out.** Admin-only, with provenance, like the loop-detection
-opt-out: disabling validation for one agent is a `content_validation_off`
-row in the per-agent security overrides, written by the **admin**
-credential and audited; re-enabling revokes the row and audits that
-too. At upgrade, the landed overrides migration carried every agent
-whose stored metadata had an explicit
-`enable_content_validation: false` over as an **admin**
-`content_validation_off` row — those agents **stay off** until an
-admin re-enables one with `PATCH /v1/agents/{id}` and metadata
-`{"enable_content_validation": true}`. Going forward an application
-credential that sends `enable_content_validation: false` gets **403
-"security opt-outs need the admin credential"** (and the agent is not
-created or changed); `true` is still accepted. Metadata alone no
-longer decides anything at runtime; import, clone and template copies
-of the field are ignored and logged.
-
-**Scope.** Output validation runs in the v3 loop only; the v1, v2 and
-voice loops validate arguments but not outputs.
-
-**Who is affected.** Operators reading audit event streams see new
-events. Agents whose metadata had an explicit `false` stay off (see
-the upgrade note). v3-loop agents whose apps had not opted in now see
-the `[SECURITY WARNING]` appended to flagged tool output — that is a
-visible change. Integrating apps: sending
-`enable_content_validation: false` now gets 403; `true` is still
-accepted. Other runs behave exactly as before unless `deny` is chosen.
-
-**The deployment-level switch.** The `content_validation_default`
-setting (environment variable `LETTA_CONTENT_VALIDATION_DEFAULT`,
-`false` to disable) turns validation off for the whole deployment —
-the operator's kill switch, warned once at startup. Per-agent opt-outs
-remain admin-only regardless.
 
 ## Sandbox network: the default ports narrow, grants bind network egress to a tool's exact source, sandbox configs are admin-only
 
@@ -409,6 +437,14 @@ requests carry a signed assertion in the `X-Letta-User-Assertion`
 header; the server verifies it (inline public keys or OIDC via JWKS)
 and maps the subject to a user by (organization, issuer, subject).
 JIT provisioning is available per app but OFF by default.
+
+**Assertion claims.** `iss` = the app id; `aud` = the deployment's
+`deployment_id`, which an admin reads from `GET /v1/admin/posture`;
+`sub` = the user's external subject; `exp` and `iat` required, the
+lifetime at most the configured maximum (300 seconds or less),
+60-second leeway. Every replica shares the id and a backup restore
+keeps it; a deployment on a new database gets a new id, so re-configure
+your apps' audience.
 
 **The trusted client `user_id` header is ended for apps.** An app
 request carrying a `user_id` header is refused (401), whether or not
