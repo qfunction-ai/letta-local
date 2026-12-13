@@ -746,10 +746,24 @@ class RunManager:
                 # Combine approval response and tool messages
                 new_messages = [*approval_response_messages, tool_message]
 
-                # Checkpoint the new messages
+                # Checkpoint the new messages. The loader requires an
+                # explicit attribution (the AST gate forbids a silent
+                # no-principal default): the run's principal, derived
+                # from the run's user row, same as any resumed work.
                 from letta.agents.agent_loop import AgentLoop
+                from letta.orm.user import User as UserModel
+                from letta.security.principal_resume import attribution_for_resume
+                from letta.server.db import db_registry
 
-                agent_loop = AgentLoop.load(agent_state=agent_state, actor=actor)
+                _run_user_row = None
+                try:
+                    async with db_registry.async_session() as _session:
+                        _run_user_row = await _session.get(UserModel, actor.id)
+                except Exception:
+                    _run_user_row = None
+                _attribution = await attribution_for_resume(getattr(run, "principal_id", None), _run_user_row)
+
+                agent_loop = AgentLoop.load(agent_state=agent_state, actor=actor, attribution=_attribution)
                 new_in_context_messages = current_in_context_messages + new_messages
                 await agent_loop._checkpoint_messages(
                     run_id=run_id,

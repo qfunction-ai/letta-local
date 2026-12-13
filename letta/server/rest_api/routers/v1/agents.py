@@ -2813,7 +2813,7 @@ async def capture_messages(
     run_ids = []
     sleeptime_group = agent.multi_agent_group if agent.multi_agent_group and agent.multi_agent_group.manager_type == "sleeptime" else None
     if sleeptime_group:
-        sleeptime_agent_loop = SleeptimeMultiAgentV4(agent_state=agent, actor=actor, group=sleeptime_group)
+        sleeptime_agent_loop = SleeptimeMultiAgentV4(agent_state=agent, actor=actor, group=sleeptime_group, attribution=headers.attribution)
         sleeptime_agent_loop.response_messages = response_messages
         run_ids = await sleeptime_agent_loop.run_sleeptime_agents(billing_context=headers.billing_context)
 

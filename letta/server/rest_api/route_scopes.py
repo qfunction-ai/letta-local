@@ -29,7 +29,10 @@ SCOPE_APP_NO_USER = "app_no_user"
 
 
 ROUTE_SCOPES: Dict[str, str] = {
+    "/": "admin",
     "/docs": "admin",
+    "/v1/admin/orgs/": "admin",
+    "/v1/admin/users/": "admin",
     "/docs/oauth2-redirect": "admin",
     "/openapi.json": "admin",
     "/redoc": "admin",
@@ -182,7 +185,7 @@ ROUTE_SCOPES: Dict[str, str] = {
     "/v1/models/embedding": "app_no_user",
     "/v1/observability/overview": "admin",
     "/v1/observability/tool-calls": "admin",
-    "/v1/orgs/": "admin",
+
     "/v1/passages/search": "app",
     "/v1/providers/": "app",
     "/v1/providers/check": "admin",
@@ -247,7 +250,7 @@ ROUTE_SCOPES: Dict[str, str] = {
     "/v1/tools/run": "admin",
     "/v1/tools/search": "app",
     "/v1/tools/{tool_id}": "app",
-    "/v1/users/": "admin",
+
     "/v1/voice-beta/{agent_id}/chat/completions": "app",
     "/v1/zai/v1/messages": "admin",
     "/v1/zai/v1/{endpoint:path}": "admin",

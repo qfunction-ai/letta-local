@@ -18,3 +18,13 @@ class Health(BaseModel):
     secure_mode: bool = False
     encryption: bool = False
     sandbox_enforced: bool = False
+
+
+class Readiness(BaseModel):
+    """The /v1/ready/ body: status and version only — never the
+    security booleans, which /v1/health reports once the server knows
+    them. A readiness probe has no credential and must not see even
+    defaulted-false security signals."""
+
+    version: str
+    status: str

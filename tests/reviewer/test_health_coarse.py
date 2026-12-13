@@ -85,3 +85,18 @@ def test_ready_draining_returns_503_when_configured(monkeypatch):
     monkeypatch.setattr(readiness_settings, "drain_returns_503", False, raising=False)
     result = asyncio.run(check_readiness())
     assert result.status == "ok"
+
+
+def test_ready_carries_no_security_booleans():
+    """/v1/ready/ is probe-facing and credentialless: its body is
+    status and version only — never the security booleans, not even
+    defaulted to false."""
+    from letta.server.rest_api.routers.v1.health import check_readiness
+    from letta.schemas.health import Readiness
+
+    result = asyncio.run(check_readiness())
+    assert isinstance(result, Readiness)
+    data = result.model_dump()
+    assert set(data.keys()) == {"version", "status"}
+    for forbidden in ("secure_mode", "encryption", "sandbox_enforced"):
+        assert forbidden not in data

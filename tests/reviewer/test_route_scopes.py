@@ -107,25 +107,16 @@ def registry(monkeypatch):
 
 
 def _real_routes():
-    """(path, methods) for every API route the real app serves, from the
-    app's own router list plus the admin/users/organizations routers."""
-    from fastapi import FastAPI as _FastAPI
+    """(path, methods) for every API route the real app serves, built
+    from letta.server.rest_api.app.app.routes so the production mount
+    prefixes (users/organizations live under /v1/admin) are what the
+    completeness and no-dead-entry checks see."""
+    from letta.server.rest_api.app import app as production_app
 
-    from letta.server.rest_api.routers.v1 import ROUTERS as v1_routes
-    from letta.server.rest_api.routers.v1.admin import router as admin_router
-    from letta.server.rest_api.routers.v1.organizations import router as organizations_router
-    from letta.server.rest_api.routers.v1.users import router as users_router
-
-    probe = _FastAPI()
-    for router in v1_routes:
-        probe.include_router(router, prefix="/v1")
-    probe.include_router(users_router, prefix="/v1")
-    probe.include_router(organizations_router, prefix="/v1")
-    probe.include_router(admin_router, prefix="/v1")
-    for route in probe.routes:
+    for route in production_app.routes:
         path = getattr(route, "path", None)
         methods = getattr(route, "methods", None)
-        if path and methods:
+        if path and methods and not path.startswith("/latest"):
             yield path, set(methods)
 
 
@@ -136,6 +127,8 @@ def _real_app() -> FastAPI:
 
     from letta.server.rest_api.routers.v1 import ROUTERS as v1_routes
     from letta.server.rest_api.routers.v1.admin import router as admin_router
+    from letta.server.rest_api.routers.v1.organizations import router as organizations_router
+    from letta.server.rest_api.routers.v1.users import router as users_router
 
     app = _FastAPI(dependencies=[Depends(enforce_principal)])
     app.add_middleware(AuthMiddleware, password=PASSWORD, insecure=False)
@@ -143,6 +136,9 @@ def _real_app() -> FastAPI:
         for router in v1_routes:
             app.include_router(router, prefix=prefix)
         app.include_router(admin_router, prefix=prefix)
+    # the production mounts: users and organizations live under /v1/admin only
+    app.include_router(users_router, prefix="/v1/admin")
+    app.include_router(organizations_router, prefix="/v1/admin")
     return app
 
 
@@ -168,7 +164,7 @@ def _seed_app_credential():
 
         app_row = await AppPrincipalManager().create("scope app")
         async with db_registry.async_session() as session:
-            session.add(Organization(id="org-scope", name="scope org", privileged_tools=False))
+            session.add(Organization(id="org-1a2b3c4d-0000-4000-8000-000000000001", name="scope org", privileged_tools=False))
             await session.flush()
         await AppOrganizationManager().attach(app_row.id, "org-scope", acknowledged_shared_default=False)
         token = "llapp_" + uuid.uuid4().hex[:8] + "_" + uuid.uuid4().hex
@@ -312,3 +308,44 @@ def test_admin_reaches_app_and_admin_routes_and_public_needs_no_credential(regis
     # the route's own outcome, which needs a configured server here)
     assert codes["app_route"] not in (401, 403), codes
     assert codes["public_health"] == 200, codes
+
+
+# ---- the admin user/org routes live under /v1/admin and classify admin ----
+
+
+def test_the_admin_org_and_user_routes_serve_the_admin_and_refuse_an_app(registry, monkeypatch):
+    """The organizations and users routers are mounted under /v1/admin —
+    the scope table must key the production paths, not /v1/orgs and
+    /v1/users (which classify to nothing and 403 everyone, admin
+    included)."""
+    import unittest.mock
+
+    from letta.security import server_credentials
+    from letta.settings import settings
+
+    monkeypatch.setattr(settings, "admin_data_plane", "allow")
+    app = _real_app()
+
+    app_token = _seed_app_credential()
+
+    async def body(http):
+        admin = {"Authorization": f"Bearer {PASSWORD}"}
+        appcred = {"Authorization": f"Bearer {app_token}"}
+        return {
+            "admin_orgs": (await http.get("/v1/admin/orgs/", headers=admin)).status_code,
+            "admin_users": (await http.get("/v1/admin/users/", headers=admin)).status_code,
+            "root_docs_redirect": (await http.get("/", headers=admin)).status_code,
+            "app_orgs": (await http.get("/v1/admin/orgs/", headers=appcred)).status_code,
+            "app_users": (await http.get("/v1/admin/users/", headers=appcred)).status_code,
+        }
+
+    with unittest.mock.patch.object(server_credentials, "_server_password", PASSWORD):
+        codes = _run(_wrapped(app, body))
+    # the admin credential reaches both real routes
+    assert codes["admin_orgs"] == 200, codes
+    assert codes["admin_users"] == 200, codes
+    # GET / classifies like /docs: the admin passes (its own outcome)
+    assert codes["root_docs_redirect"] not in (401, 403), codes
+    # an app credential is refused on both
+    assert codes["app_orgs"] == 403, codes
+    assert codes["app_users"] == 403, codes

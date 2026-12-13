@@ -4,7 +4,7 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
 from letta import __version__
-from letta.schemas.health import Health
+from letta.schemas.health import Health, Readiness
 from letta.security.posture import derive_sandbox_enforced
 
 if TYPE_CHECKING:
@@ -41,13 +41,13 @@ async def check_health():
     )
 
 
-@router.get("/ready/", response_model=Health, operation_id="check_readiness")
+@router.get("/ready/", response_model=Readiness, operation_id="check_readiness")
 async def check_readiness():
     """Readiness endpoint gated by internal readiness state when enforcement is enabled."""
     from letta.settings import readiness_settings
 
     if not readiness_settings.enforcement_enabled:
-        return Health(version=__version__, status="ok")
+        return Readiness(version=__version__, status="ok")
 
     from letta.monitoring.readiness_state import get_readiness_state
 
@@ -57,7 +57,7 @@ async def check_readiness():
     if state == "draining":
         if readiness_settings.drain_returns_503:
             return JSONResponse(status_code=503, content={"version": __version__, "status": "draining"})
-        return Health(version=__version__, status="ok")
+        return Readiness(version=__version__, status="ok")
 
     if state in _UNREADY_STATES:
         return JSONResponse(status_code=503, content={"version": __version__, "status": state})
