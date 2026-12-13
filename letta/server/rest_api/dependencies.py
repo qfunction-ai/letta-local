@@ -507,3 +507,23 @@ async def enforce_provider_url_for_app(request: Request, url, field_label: str) 
         from fastapi import HTTPException
 
         raise HTTPException(status_code=400, detail=f"{field_label} refused: {e}")
+
+
+def refuse_app_stdio_mcp(request: Request, config) -> None:
+    """Stdio MCP runs a LOCAL subprocess — creating, updating, testing
+    or connecting one needs the admin principal. Apps get a named 403.
+    SSE and streamable-HTTP stay app-scoped."""
+    principal = getattr(request.state, "principal", None)
+    if principal is None or principal.kind != "app":
+        return
+    is_stdio = getattr(config, "mcp_server_type", None) == "stdio" or isinstance(config, _stdio_config_class())
+    if is_stdio:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=403, detail="stdio MCP servers need the admin credential: a stdio config runs a local subprocess")
+
+
+def _stdio_config_class():
+    from letta.services.mcp.types import StdioServerConfig
+
+    return StdioServerConfig

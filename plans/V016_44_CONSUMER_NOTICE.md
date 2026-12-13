@@ -346,6 +346,12 @@ dies on its date and the gate re-opens.
   path.
 ### MCP server routes: unavailable servers answer 502, and by-name routes resolve in your organization
 
+**Stdio MCP is admin-only.** Creating, updating, testing or connecting
+an MCP server whose config is stdio needs the admin credential — a
+stdio config runs a local subprocess, and its environment is tool code.
+Apps get 403 with that reason. SSE and streamable-HTTP servers stay
+app-scoped.
+
 **What changes.** Two related changes on the MCP server routes.
 
 1. When an MCP server's upstream connection cannot be established (for

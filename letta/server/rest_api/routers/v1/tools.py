@@ -567,10 +567,15 @@ async def add_mcp_server_to_config(
     request: Union[StdioServerConfig, SSEServerConfig, StreamableHTTPServerConfig] = Body(...),
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
+    http_request: Request = None,
 ):
     """
     Add a new MCP server to the Letta MCP server config
     """
+    if http_request is not None:
+        from letta.server.rest_api.dependencies import refuse_app_stdio_mcp
+
+        refuse_app_stdio_mcp(http_request, request)
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
 
     # v0.16.42 R2S-8: the stdio check comes first, for both storage modes. With
@@ -661,11 +666,16 @@ async def test_mcp_server(
     request: Union[StdioServerConfig, SSEServerConfig, StreamableHTTPServerConfig] = Body(...),
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
+    http_request: Request = None,
 ):
     """
     Test connection to an MCP server without adding it.
     Returns the list of available tools if successful.
     """
+    if http_request is not None:
+        from letta.server.rest_api.dependencies import refuse_app_stdio_mcp
+
+        refuse_app_stdio_mcp(http_request, request)
     # A stdio config spawns a LOCAL subprocess with its env: server
     # credentials and application tokens are refused in it
     stdio_env = getattr(request, "env", None)

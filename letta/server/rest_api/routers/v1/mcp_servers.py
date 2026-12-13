@@ -45,10 +45,15 @@ async def create_mcp_server(
     request: CreateMCPServerRequest = Body(...),
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
+    http_request: Request = None,
 ):
     """
     Add a new MCP server to the Letta MCP server config
     """
+    if http_request is not None:
+        from letta.server.rest_api.dependencies import refuse_app_stdio_mcp
+
+        refuse_app_stdio_mcp(http_request, request.config)
     # A stdio server runs a LOCAL subprocess: its env is tool code. Server
     # credentials and application tokens are refused in it (custom headers
     # go to a remote server the app chose, so they are left alone)
@@ -138,10 +143,15 @@ async def update_mcp_server(
     request: UpdateMCPServerRequest = Body(...),
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
+    http_request: Request = None,
 ):
     """
     Update an existing MCP server configuration
     """
+    if http_request is not None and getattr(request, "config", None) is not None:
+        from letta.server.rest_api.dependencies import refuse_app_stdio_mcp
+
+        refuse_app_stdio_mcp(http_request, request.config)
     # Same rule as create: a stdio server's env is tool code
     stdio_env = getattr(request.config, "env", None)
     if stdio_env:
