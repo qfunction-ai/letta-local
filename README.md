@@ -67,12 +67,26 @@ While a provider type is off, its environment configuration is ignored, a bring-
 > directory initialised by an older major — it prints the
 > dump-and-restore instructions and leaves the directory untouched.
 > Dump with `pg_dumpall` from the old image, strip the old client's
-> restriction markers (`sed -i.bak -E '/^\\\\(un)?restrict /d' letta-dump.sql`:
-> the new client refuses a marker it did not mint and would restore the
-> later sections into the wrong database), start the new image against
-> an empty data directory, and restore. Fresh installs are unaffected:
-> new volumes initialise directly on 17. Compose and external databases
-> are unaffected.
+> restriction markers with a filtered copy (the new client refuses a
+> marker it did not mint and would restore the later sections into the
+> wrong database):
+>
+> ```bash
+> grep -vE '^\\(un)?restrict ' letta-dump.sql > letta-dump.clean.sql
+> ```
+>
+> Then restore with the sequence the upgrade witness uses:
+>
+> 1. Start the new image on an **empty** data volume, with the postgres
+>    command overridden so no server, migrations or seed run:
+>    `docker run -d --name <tmp> -v <data-volume>:/var/lib/postgresql/data -e POSTGRES_USER=letta -e POSTGRES_PASSWORD=<pw> -e POSTGRES_DB=letta <new-image> postgres -c listen_addresses=''`
+> 2. Restore into it with the same user and database:
+>    `docker exec -i <tmp> psql -U letta -d postgres -q < letta-dump.clean.sql`
+> 3. Stop that container (`docker stop <tmp>`).
+> 4. Start the new image normally on the same volume.
+>
+> Fresh installs are unaffected: new volumes initialise directly on 17.
+> Compose and external databases are unaffected.
 
 ### 1. Install
 
@@ -127,7 +141,35 @@ python -c "from letta.server.rest_api.app import start_server; start_server(port
 
 The password is a single shared credential. There are no per-user accounts or scopes: everyone who has it has full access to the API, every agent and every stored secret. Give it only to people you'd give the server itself, never to tools, and rotate it by restarting with a new `LETTA_SERVER_PASSWORD`.
 
-Since v0.16.44 the server password is **not accepted on data routes** (agents, chat/completions, messages, providers, model listing — everything except the admin, internal and documentation routes). Data routes want an app credential (`llapp_…`, created through `/v1/admin`, with a `user_id` header naming a user in one of the app's organizations), or — for local single-user use — set `LETTA_ADMIN_DATA_PLANE=allow` to restore the password's data-route access with a deprecation warning and an audit event per route. Insecure loopback mode (`LETTA_SERVER_SECURE=false`) is unaffected. See the [consumer notice](plans/V016_44_CONSUMER_NOTICE.md) for the full explanation.
+Since v0.16.44 the server password is **not accepted on data routes** (agents, chat/completions, messages, providers, model listing — everything except the admin, internal and documentation routes). Data routes want an app credential (`llapp_…`, created through `/v1/admin`) naming the acting user — with a verified delegated identity (below) or, for an app without identity config, the `LETTA_ALLOW_APP_USER_HEADER` migration switch restoring the attribution-only `user_id` header — or, for local single-user use, `LETTA_ADMIN_DATA_PLANE=allow`, which restores the password's data-route access with a deprecation warning and an audit event per route. Insecure loopback mode (`LETTA_SERVER_SECURE=false`) is unaffected. See the [consumer notice](plans/V016_44_CONSUMER_NOTICE.md) for the full explanation.
+
+#### Delegated identity (apps acting as verified users)
+
+An app can verify its end users instead of naming them. Configure the
+app with an identity config (admin-written: inline public keys or an
+OIDC issuer URL for JWKS), and have the client send each request with a
+signed assertion in the `X-Letta-User-Assertion` header. The server
+verifies the assertion and maps the subject to a user by (organization,
+issuer, subject).
+
+- **Assertion claims.** `iss` is the app id; `aud` is the deployment's
+  `deployment_id`, which an admin reads from `GET /v1/admin/posture`;
+  `sub` is the user's external subject; `exp` and `iat` are required,
+  the lifetime at most the configured maximum (300 seconds or less)
+  with 60-second leeway.
+- **Identity limits.** An app assertion lives at most 300 s plus the
+  60 s leeway. An OIDC ID token is accepted until its own `exp` —
+  set `max_token_age_seconds` in the identity config to bound
+  long-lived issuer tokens. Users map on `sub`, never on mutable
+  claims like email.
+- **The migration switch.** `LETTA_ALLOW_APP_USER_HEADER` (both the
+  documented name and `LETTA_APP_ALLOW_USER_HEADER` are accepted)
+  restores the trusted `user_id` header for apps **without** identity
+  config — a migration aid, default off, warned once at startup; it
+  never applies to an app with identity config.
+
+The [consumer notice](plans/V016_44_CONSUMER_NOTICE.md) points here for
+the delegated-identity details.
 
 HTTPS: `LOCAL_HTTPS=true` serves TLS with the key and certificate named by `LETTA_SSL_KEYFILE` and `LETTA_SSL_CERTFILE` (default `certs/localhost-key.pem` and `certs/localhost.pem` in a checkout). The image doesn't include those files, and the repository's localhost key is public, so in a container mount your own pair. For anything beyond one machine, terminate TLS at a reverse proxy.
 
@@ -216,15 +258,14 @@ Ambiguous rows block `--apply` unless you re-enter those secrets through the API
 Compose requires both a database password and an encryption key — the
 stack refuses to start without them.
 
-Generate both into `.env` (never commit that file). The encryption key
-is generated **once** and kept — a key regenerated on every boot cannot
+Generate both into `.env` (never commit that file), appending only when
+absent so a re-run never replaces a key that already reads stored
+secrets. The encryption key is generated **once** and kept — a key regenerated on every boot cannot
 read the secrets stored before it:
 
 ```bash
-echo "LETTA_PG_PASSWORD=$(openssl rand -base64 24 | tr '+/' '-_')" >> .env
-KEY="$(openssl rand -hex 32)"
-echo "LETTA_ENCRYPTION_KEY=$KEY" >> .env
-unset KEY
+grep -q '^LETTA_PG_PASSWORD=' .env || echo "LETTA_PG_PASSWORD=$(openssl rand -base64 24 | tr '+/' '-_')" >> .env
+grep -q '^LETTA_ENCRYPTION_KEY=' .env || echo "LETTA_ENCRYPTION_KEY=$(openssl rand -hex 32)" >> .env
 ```
 
 The password uses base64url, so it holds no quote characters — safe to

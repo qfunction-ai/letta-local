@@ -195,7 +195,12 @@ def test_no_e2b_import_precedes_the_gate_in_either_function():
                 if isinstance(stmt, ast.ImportFrom) and stmt.module == "e2b_code_interpreter":
                     import_idx = i
                 if isinstance(stmt, ast.Call) and "policy_is_restrictive" in ast.unparse(stmt.func):
-                    gate_idx = i
+                    # the FIRST gate call decides: run_code now makes a
+                    # second restrictive check (the default-downgrade
+                    # distinction) between the gate and the import; both
+                    # precede the import, which is what this pin means
+                    if gate_idx is None:
+                        gate_idx = i
             if import_idx is None:
                 problems.append(f"{node.name}: no e2b import found")
             elif gate_idx is None:

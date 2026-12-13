@@ -43,9 +43,20 @@ To move the data to this major, from the old image:
 
   pg_dumpall -U <superuser> > letta-dump.sql
 
-then start this image against an EMPTY data directory and restore:
+strip the old client's restriction markers (the new client refuses a
+marker it did not mint and would restore the later sections into the
+wrong database):
 
-  psql -U <superuser> -f letta-dump.sql
+  grep -vE '^\\\\(un)?restrict ' letta-dump.sql > letta-dump.clean.sql
+
+then start this image against an EMPTY data directory with the command
+overridden so no server, migrations or seed run
+(docker run -d ... <image> postgres -c listen_addresses=''), restore
+into it:
+
+  psql -U <superuser> -d postgres -f letta-dump.clean.sql
+
+stop that container, and start the image normally on the same volume.
 
 The data directory was left untouched.
 

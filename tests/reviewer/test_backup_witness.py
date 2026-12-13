@@ -100,7 +100,11 @@ def test_the_readme_quick_start_makes_the_key_once_and_keeps_it():
 
     readme = README.read_text()
     for line in readme.splitlines():
-        assert not _re.search(r'LETTA_ENCRYPTION_KEY=.*\$\(', line), f"inline key generation loses secrets: {line}"
+        # the guarded .env append (grep -q ... || echo >> .env) is the
+        # review-approved pattern: the key lands in the kept file, never
+        # in the environment
+        if _re.search(r'LETTA_ENCRYPTION_KEY=.*\$\(', line) and 'grep -q' not in line:
+            raise AssertionError(f"inline key generation loses secrets: {line}")
     assert 'python -c "import secrets;print(secrets.token_urlsafe(48))" > ~/.letta-encryption-key && chmod 600 ~/.letta-encryption-key' in readme
     assert "LETTA_ENCRYPTION_KEY_FILE=~/.letta-encryption-key" in readme
     # the keep-and-back-up sentence is present

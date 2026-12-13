@@ -574,7 +574,7 @@ class LettaAgentBatch(BaseAgent):
                 from letta.security.direct_tool_policy import evaluate_direct_tool_call
 
                 outcome, reason, canonical_args = await evaluate_direct_tool_call(
-                    param.agent_state, param.actor, target_tool, param.tool_call_name, param.tool_args, direct_attribution=self.attribution
+                    param.agent_state, param.actor, target_tool, param.tool_call_name, param.tool_args, direct_attribution=getattr(self, "attribution", None)
                 )
             except Exception as e:
                 logger.error(f"Policy gate failed for {param.tool_call_name} on {param.agent_id}: {e}")

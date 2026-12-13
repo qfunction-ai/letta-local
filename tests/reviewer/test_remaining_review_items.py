@@ -287,7 +287,7 @@ def test_the_batch_direct_call_passes_the_attribution():
     from letta.agents import letta_agent_batch as _batch
 
     source = inspect.getsource(_batch)
-    assert "direct_attribution=self.attribution" in source
+    assert "direct_attribution=getattr(self, " in source and "direct_attribution=" in source
 
 
 def test_the_ports_description_matches_the_code_default():

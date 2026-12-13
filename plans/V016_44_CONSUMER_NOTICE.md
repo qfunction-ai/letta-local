@@ -7,7 +7,7 @@ This release makes the secure configuration the default. Each change below says 
 
 ## Required release-note lines
 
-- A tool call that is rejected before execution (an unknown or disallowed tool, malformed arguments) is now checked for the canary first; its arguments are stored redacted.
+- A tool call that is rejected before execution (an unknown or disallowed tool, malformed arguments) is now checked for the canary first; its arguments are stored redacted, and the default agent loop (v3) also withholds them from the stream. The v2 loop has no streaming holdback yet: a v2 agent's raw tool-call chunks can be visible in the stream before the check runs (execution is still blocked and storage carries the marker) — a known limit, not claimed fixed.
 - The image's Python is 3.12.
 - A `run_code` or `run_code_with_tools` call refused by the gate records a `tool_denied` audit event; the direct tool-run route answers 403 with the named reason.
 - The vLLM reference proxy's API keys are letters and digits only, and its auth-map key is case-sensitive.
@@ -113,11 +113,16 @@ data routes.
 **The two ways forward.**
 
 1. **Use an app credential (the intended path).** Create an app through
-   the admin API, attach it to an organization, mint an `llapp_…`
-   credential, and call data routes with that token plus a `user_id`
-   header for the acting user. An app without a `user_id` header may
-   only use the user-less data routes (model listing), which resolve to
-   the app's own organization.
+   the admin API, attach it to an organization, and mint an `llapp_…`
+   credential. Give the app a verified identity config and call data
+   routes with that token plus the signed assertion header naming the
+   acting user (the README's delegated-identity section has the
+   details: the assertion header, the identity config, the claims —
+   with `deployment_id` taken from the server's posture endpoint — and
+   the `LETTA_ALLOW_APP_USER_HEADER` migration switch for unconfigured
+   apps). An app without identity config may only use the user-less
+   data routes (model listing), which resolve to the app's own
+   organization, unless the migration switch is on.
 2. **Set `LETTA_ADMIN_DATA_PLANE=allow` as a stopgap.** This restores
    the old behaviour (the server password with the `user_id` header, or
    the default user when the header is absent). Every such request logs
@@ -204,9 +209,22 @@ entrypoint detects the foreign major before anything touches the
 directory, prints the dump-and-restore path, and exits. The data
 directory is never initialised over and never deleted — move the data
 with pg_dumpall from the old image, strip the old client's restriction
-markers (`sed -i.bak -E '/^\\\\(un)?restrict /d' letta-dump.sql`: the new
-client refuses a marker it did not mint and would otherwise restore the
-later sections into the wrong database), and restore into the new one.
+markers (the new client refuses a marker it did not mint and would
+otherwise restore the later sections into the wrong database):
+
+```bash
+grep -vE '^\\(un)?restrict ' letta-dump.sql > letta-dump.clean.sql
+```
+
+then restore with the sequence the upgrade witness uses: start the new
+image on an empty data volume with the postgres command overridden so
+no server, migrations or seed run (`docker run -d --name <tmp>
+-v <data-volume>:/var/lib/postgresql/data -e POSTGRES_USER=letta -e
+POSTGRES_PASSWORD=<pw> -e POSTGRES_DB=letta <new-image> postgres -c
+listen_addresses=''`), restore into it with the same user and database
+(`docker exec -i <tmp> psql -U letta -d postgres -q <
+letta-dump.clean.sql`), stop that container, and start the new image
+normally on the same volume.
 
 Postgres 16 data directories are refused the same way: postgres 17
 cannot read a 16 directory, so those volumes follow the same
@@ -255,7 +273,11 @@ with the budget reason. Tool loop detection is also on by default
 
 **Who is affected.** Agents that legitimately consume more than 500,000
 tokens or 15 minutes of compute in one run, and agents whose policies
-have no loop detection of their own.
+have no loop detection of their own: on those agents the deployment
+default refuses `run_code_with_tools` outright, and `run_code` runs
+without tool source injected, unless the operator sets
+`LETTA_ALLOW_RUN_CODE_WITH_TOOLS=true` (an admin-stored loop-detection
+policy gates regardless of that switch).
 
 **The opt-out.** An operator can lower a default or disable one
 explicitly with `0` (a warning is logged at startup; negative values are
@@ -294,9 +316,9 @@ comes from the deployment default.
 
 
 
-### The image carries two deliberate, dated vulnerability suppressions
+### The image carries three deliberate, dated vulnerability suppressions
 
-The release gate fails on fixable CRITICAL/HIGH findings. Two groups
+The release gate fails on fixable CRITICAL/HIGH findings. Three groups
 in the image are fixable upstream but not by this image's build, and
 are suppressed in `.trivyignore.yaml` with an expiry; each suppression
 dies on its date and the gate re-opens.
@@ -378,7 +400,10 @@ local sandbox types are untouched.
 - **Sandbox configs (and their environment variables) are
   admin-only.** An app credential creating, updating or deleting a
   sandbox config or a sandbox environment variable now gets 403 "sandbox
-  configs need the admin credential". Reading stays available to apps.
+  configs need the admin credential". Reading is admin-only too (the
+  scope table classifies the whole sandbox-config surface as admin);
+  apps that only read configs must use an admin credential for those
+  reads.
 - **The upgrade strips network settings from stored configs, with a
   record.** Before .44 every config was made with the server password
   (configs record no creator), so the upgrade strips
@@ -445,6 +470,13 @@ lifetime at most the configured maximum (300 seconds or less),
 60-second leeway. Every replica shares the id and a backup restore
 keeps it; a deployment on a new database gets a new id, so re-configure
 your apps' audience.
+
+**Identity limits.** An app assertion lives at most 300 seconds plus
+the 60-second leeway — short by design, so a replayed assertion dies
+fast. For OIDC the ID token is accepted until its own `exp`; if your
+issuer mints long-lived tokens, set `max_token_age_seconds` in the
+app's identity config to bound them. Users are mapped on `sub` — never
+on mutable claims like email, which can change hands.
 
 **The trusted client `user_id` header is ended for apps.** An app
 request carrying a `user_id` header is refused (401), whether or not
