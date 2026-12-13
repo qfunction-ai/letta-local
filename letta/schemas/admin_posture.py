@@ -34,3 +34,7 @@ class AdminPosture(BaseModel):
     tool_network_grants: int = Field(description="How many network grants are on the books (counts only, fail-open).")
     db_password_is_default: bool = Field(description="Whether the database password is the known compose default. The value and its length are never reported.")
     server_uid_matches_sandbox: bool | None = Field(None, description="The same-uid gate: the server uid equals the sandbox uid.")
+
+    # the app-assertion audience: an identifier, not a secret — the leak
+    # scan deliberately does not cover it
+    deployment_id: str = Field(description="The `aud` an app's user assertion must carry. Shared by every replica; kept across backup/restore; a new database gets a new id.")

@@ -64,6 +64,7 @@ async def build_posture() -> dict:
     count reads the database; fail-open: an unreadable grants store
     reports 0, never an error."""
     from letta.orm.app_security_managers import ToolNetworkGrantManager
+    from letta.security.app_identity import get_deployment_id_async
     from letta.security.audit import get_audit_write_failures
     from letta.security.server_credentials import db_password_is_legacy_default, get_registered_server_password
     from letta.services.tool_sandbox._landlock_detect import detect_sandbox_health
@@ -104,4 +105,5 @@ async def build_posture() -> dict:
         "tool_network_grants": grants,
         "db_password_is_default": db_password_is_legacy_default(),
         "server_uid_matches_sandbox": bool(sandbox["server_uid_matches_sandbox"]) if "server_uid_matches_sandbox" in sandbox else None,
+        "deployment_id": await get_deployment_id_async(),
     }
