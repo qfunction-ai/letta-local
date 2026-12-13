@@ -158,6 +158,29 @@ def test_check31_builds_the_uri_inside_the_container():
     assert "unset R31_OUT" in block
 
 
+def test_no_single_quoted_credential_headers_in_sh_c():
+    """The deny-sample requests run inside `sh -c "..."`; a header value
+    written as -H 'Authorization: Bearer \$VAR' is single-quoted by the
+    container shell, so \$VAR never expands and the request carries the
+    literal string as the token (the bug that made 36.4 vacuously 401).
+    Any sh -c line in the rig carrying such a header fails here."""
+    import re
+
+    rig = _rig()
+    sh_c_lines = [line for line in rig.splitlines() if 'sh -c "' in line]
+    bs = chr(92)
+    bad_header = re.compile(
+        re.escape("-H 'Authorization: Bearer " + bs + "$")
+        + "|"
+        + re.escape("-H 'X-Letta-User-Assertion: " + bs + "$")
+    )
+    offenders = [line.strip()[:160] for line in sh_c_lines if bad_header.search(line)]
+    assert offenders == [], (
+        "a sh -c line carries a single-quoted credential header; the "
+        "container shell will not expand it: " + repr(offenders)
+    )
+
+
 def test_expected_counts_check31():
     assert "\nEXPECTED=85\n" in _rig()  # Phase 4 added check 32; 36.4b adds one
 

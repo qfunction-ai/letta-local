@@ -156,7 +156,7 @@ def test_rig_probes_hostname_resolution():
     # rides the admin network-grant route; the refusal's audit event is the
     # negative's trace (the wording travels through the LLM relay, so the
     # rig asserts the event, not the sentence)
-    assert "tool_denied" in rig and "network-grant" in rig  # 72 + the http_guard.py integrity file
+    assert "tool_denied" in rig and "network-grant" in rig
     assert "letta/schemas/sandbox_config.py \\\n         letta/services/mcp/http_guard.py; do" in rig
     # the verdict function is covered by the rig self-test (both directions)
     assert '_probe "check 27 dns verdict fn' in rig and '_probe_clean "check 27 dns verdict fn' in rig

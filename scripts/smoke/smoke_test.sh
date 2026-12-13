@@ -3205,21 +3205,34 @@ except Exception: print("")' | tr -d '[:space:]')"
       esac
       # 36.4b: the same request with aud = a random uuid — refused 401
       # with an assertion_invalid event; proves the 200 depends on the
-      # header being checked, not just the app credential.
-      D_BADASSERT="$(docker exec "${DENY_C}" sh -c 'cd /app && exec python3 /tmp/smoke36id.py sign "$1" "$2" "$3"' _ "${D_APP}" "$(python3 -c 'import uuid; print(uuid.uuid4())')" "smoke" 2>&1 | sed -n '1p')"
+      # header being checked, not just the app credential. The verdict
+      # requires the 401, the decoded aud differing from the deployment
+      # id while iss/sub match, and the assertion_invalid event count
+      # going up by at least one (before/after counts).
+      D364B_AUD="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+      R36B_EVENTS_BEFORE="$(docker exec "${DENY_C}" sh -c 'PGPASSWORD=$(cat "${LETTA_DIR:-/data/letta}/pg_password") psql -h localhost -U letta -d letta -tA -c "SELECT count(*) FROM security_events WHERE event_data::text LIKE '"'"'%assertion_invalid%'"'"';"' 2>/dev/null | tr -d '[:space:]')"
+      D_BADSIGN="$(docker exec "${DENY_C}" sh -c 'cd /app && exec python3 /tmp/smoke36id.py sign "$1" "$2" "$3"' _ "${D_APP}" "${D364B_AUD}" "smoke" 2>&1 | tail -2)"
+      D_BADASSERT="$(printf '%s' "${D_BADSIGN}" | sed -n '1p')"
+      echo "  diag  the bad-audience assertion's decoded claims: $(printf '%s' "${D_BADSIGN}" | sed -n '2p')"
+      D_BADCLAIMS_OK="$(printf '%s' "${D_BADSIGN}" | sed -n '2p' | grep -c "aud=${D364B_AUD} iss=${D_APP} sub=smoke" || true)"
       R36B_CODE="$(docker exec -e D_KEY="${D_KEY}" -e D_BADASSERT="${D_BADASSERT}" "${DENY_C}" sh -c "curl -s -o /dev/null -w '%{http_code}' -H \"Authorization: Bearer \$D_KEY\" -H \"X-Letta-User-Assertion: \$D_BADASSERT\" -H 'User-Agent: letta-client/1.0' http://localhost:8283/v1/agents/" 2>/dev/null || echo 000)"
-      R36B_EVENT="$(docker exec "${DENY_C}" sh -c 'PGPASSWORD=$(cat "${LETTA_DIR:-/data/letta}/pg_password") psql -h localhost -U letta -d letta -tA -c "SELECT event_data::text FROM security_events WHERE event_data::text LIKE '"'"'%assertion_invalid%'"'"' AND created_at > now() - interval '"'"'30 seconds'"'"' LIMIT 1;"' 2>/dev/null | tr -d '[:space:]')"
-      if [ "${R36B_CODE}" = "401" ] && [ -n "${R36B_EVENT}" ]; then
-        ok "36.4b the same request with a random-uuid audience is refused (401) with an assertion_invalid event"
+      R36B_EVENTS_AFTER="$(docker exec "${DENY_C}" sh -c 'PGPASSWORD=$(cat "${LETTA_DIR:-/data/letta}/pg_password") psql -h localhost -U letta -d letta -tA -c "SELECT count(*) FROM security_events WHERE event_data::text LIKE '"'"'%assertion_invalid%'"'"';"' 2>/dev/null | tr -d '[:space:]')"
+      R36B_EVENT_ROSE="$(( ${R36B_EVENTS_AFTER:-0} - ${R36B_EVENTS_BEFORE:-0} ))"
+      if [ "${R36B_CODE}" = "401" ] && [ "${D_BADCLAIMS_OK}" = "1" ] && [ "${R36B_EVENT_ROSE}" -ge 1 ] 2>/dev/null; then
+        ok "36.4b the same request with a random-uuid audience is refused (401): the decoded aud differs from the deployment id while iss/sub match, and the assertion_invalid event count rose by ${R36B_EVENT_ROSE}"
       else
-        bad "36.4b the random-uuid audience answered ${R36B_CODE:-none} (the assertion_invalid event ${R36B_EVENT:+recorded}${R36B_EVENT:-absent})"
+        bad "36.4b the random-uuid audience answered ${R36B_CODE:-none} (the decoded-claims match ${D_BADCLAIMS_OK:-0}/1, the assertion_invalid event-count rise ${R36B_EVENT_ROSE:-unknown})"
       fi
       # 36.5: the user_id header on an app request is refused (inside the container).
-      R36_UID="$(docker exec -e D_KEY="${D_KEY}" -e D_ASSERT="${D_ASSERT}" "${DENY_C}" sh -c "curl -s -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer \$D_KEY' -H 'X-Letta-User-Assertion: \$D_ASSERT' -H 'X-Letta-User-Id: smoke-someone' -H 'User-Agent: letta-client/1.0' http://localhost:8283/v1/agents/" 2>/dev/null || echo 000)"
-      case "${R36_UID}" in
-        401) ok "36.5 an app request carrying the user_id header is refused (401)" ;;
-        *)   bad "36.5 the app request with the user_id header answered ${R36_UID}, not 401" ;;
-      esac
+      R36_UID_EVENTS_BEFORE="$(docker exec "${DENY_C}" sh -c 'PGPASSWORD=$(cat "${LETTA_DIR:-/data/letta}/pg_password") psql -h localhost -U letta -d letta -tA -c "SELECT count(*) FROM security_events WHERE event_data::text LIKE '"'"'%user_id_header_refused%'"'"';"' 2>/dev/null | tr -d '[:space:]')"
+      R36_UID="$(docker exec -e D_KEY="${D_KEY}" -e D_ASSERT="${D_ASSERT}" "${DENY_C}" sh -c "curl -s -o /dev/null -w '%{http_code}' -H \"Authorization: Bearer \$D_KEY\" -H \"X-Letta-User-Assertion: \$D_ASSERT\" -H 'user_id: user-11111111-1111-4111-8111-111111111111' -H 'User-Agent: letta-client/1.0' http://localhost:8283/v1/agents/" 2>/dev/null || echo 000)"
+      R36_UID_EVENTS_AFTER="$(docker exec "${DENY_C}" sh -c 'PGPASSWORD=$(cat "${LETTA_DIR:-/data/letta}/pg_password") psql -h localhost -U letta -d letta -tA -c "SELECT count(*) FROM security_events WHERE event_data::text LIKE '"'"'%user_id_header_refused%'"'"';"' 2>/dev/null | tr -d '[:space:]')"
+      R36_UID_EVENT_ROSE="$(( ${R36_UID_EVENTS_AFTER:-0} - ${R36_UID_EVENTS_BEFORE:-0} ))"
+      if [ "${R36_UID}" = "401" ] && [ "${R36_UID_EVENT_ROSE}" -ge 1 ] 2>/dev/null; then
+        ok "36.5 an app request carrying the user_id header is refused (401) and the user_id_header_refused event count rose by ${R36_UID_EVENT_ROSE}"
+      else
+        bad "36.5 the app request with the user_id header answered ${R36_UID:-none} (the user_id_header_refused event-count rise ${R36_UID_EVENT_ROSE:-unknown})"
+      fi
     fi
   fi
 else
