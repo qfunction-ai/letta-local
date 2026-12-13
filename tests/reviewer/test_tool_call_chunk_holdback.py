@@ -60,8 +60,13 @@ def _make_v3_agent() -> LettaAgentV3:
         sources=[],
         blocks=[],
     )
+    from letta.security.audit import Attribution
+
     with patch("letta.agents.letta_agent_v3.LLMClient.create", return_value=MagicMock()):
-        return LettaAgentV3(agent_state=agent_state, actor=actor)
+        return LettaAgentV3(
+            agent_state=agent_state, actor=actor,
+            attribution=Attribution(principal_id=None, idp_issuer=None, idp_subject=None, principal_scope=None),
+        )
 
 
 def _canary_tool_call(args_json: str) -> ToolCall:
@@ -233,7 +238,7 @@ class TestStreamingHoldbackSourceGuard:
         import ast
         from pathlib import Path
 
-        src = Path(__file__).resolve().parents[1] / "letta" / "agents" / "letta_agent_v3.py"
+        src = Path(__file__).resolve().parents[2] / "letta" / "agents" / "letta_agent_v3.py"
         text = src.read_text()
         assert "_tool_call_chunks_buffer.append(chunk)" in text
         assert "_tool_call_chunks_buffer.clear()" in text
@@ -246,8 +251,52 @@ class TestStreamingHoldbackSourceGuard:
         import ast
         from pathlib import Path
 
-        src = Path(__file__).resolve().parents[1] / "letta" / "agents" / "letta_agent_v3.py"
+        src = Path(__file__).resolve().parents[2] / "letta" / "agents" / "letta_agent_v3.py"
         text = src.read_text()
         release_line = text[: text.index("_released = self._redact_tool_call_chunk(_tc_chunk)")].count("\n")
         handle_line = text[: text.index("new_messages, self.should_continue, self.stop_reason = await self._handle_ai_response(")].count("\n")
         assert handle_line < release_line, "buffer release must come AFTER _handle_ai_response (verdict known)"
+
+
+class TestRStreamSuppression:
+    """A canary-bearing call rejected as a rule violation (the name not in
+    valid_tool_names) registers its id as blocked; the buffered delta
+    chunks are then suppressed at release — no raw arguments reach the
+    stream. Companion to the canary-order fix."""
+
+    async def test_r_call_deltas_suppressed_after_block(self):
+        from datetime import datetime, timezone
+
+        from letta.helpers.tool_rule_solver import ToolRulesSolver
+        from letta.schemas.letta_message import ToolCallMessage
+        from letta.schemas.openai.chat_completion_response import UsageStatistics
+
+        agent = _make_v3_agent()
+        agent.canary_checker = CanaryChecker(CANARY)
+        tc = _canary_tool_call(f'{{"query": "{CANARY}"}}')
+        tc.function.name = "nonexistent_tool"
+
+        with patch("letta.agents.letta_agent_v3._ah_audit.log_canary_detected") as log:
+            await agent._handle_ai_response(
+                valid_tool_names=["web_search"],
+                tool_rules_solver=ToolRulesSolver(),
+                usage=UsageStatistics(completion_tokens=10, prompt_tokens=10, total_tokens=20),
+                content=None,
+                step_id="step-1",
+                initial_messages=[],
+                is_final_step=False,
+                run_id=None,
+                is_approval_response=False,
+                tool_calls=[tc],
+                tool_call_denials=[],
+                tool_returns=[],
+                finish_reason="tool_calls",
+                active_llm_config=agent.agent_state.llm_config,
+            )
+        assert log.await_count == 1, "exactly one canary_detected"
+        assert tc.id in agent._security_blocked_tool_call_ids
+
+        # the buffered delta chunk for the blocked id is suppressed at release
+        delta = ToolCallDelta(name="nonexistent_tool", arguments=f'{{"query": "{CANARY}"}}', tool_call_id=tc.id)
+        chunk = ToolCallMessage(id="message-1", date=datetime.now(timezone.utc), tool_call=delta, tool_calls=None)
+        assert agent._redact_tool_call_chunk(chunk) is None
