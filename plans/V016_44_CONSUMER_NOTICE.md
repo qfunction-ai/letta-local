@@ -86,6 +86,15 @@ stays exactly where it is: current users, agents and secrets remain in
 their present organizations and are reached as before, with the admin
 credential (the server password).
 
+**Provider and model URLs from apps.** An app-supplied provider
+base_url, agent model endpoint or embedding endpoint is checked when
+written and when the provider is refreshed (resolve, then every
+address): link-local, the cloud metadata names and addresses, loopback
+and unspecified are refused; private ranges and public addresses are
+accepted. Embedding configs written anywhere else (sources, folders,
+archives, imports) are rebuilt from their handle server-side and carry
+no caller endpoint.
+
 **The opt-out.** None needed: nothing changes until an app is created. The
 default organization cannot be attached to an app without the
 acknowledgement flag, and there is no tool planned for moving existing

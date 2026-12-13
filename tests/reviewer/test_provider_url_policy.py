@@ -27,8 +27,14 @@ class _AppRequest:
         ("http://metadata.google.internal/v1", "metadata"),
         ("http://[fd00:ec2::254]/v1", "metadata"),
         ("http://127.0.0.1:8080/v1", "loopback"),
-        ("http://0.0.0.0/v1", "unspecified"),
+        
         ("http://169.254.10.20/v1", "link-local"),
+        ("http://[64:ff9b::a9fe:a9fe]/v1", "metadata"),
+        ("http://[64:ff9b::7f00:1]/v1", "loopback"),
+        ("http://[::a9fe:a9fe]/v1", "IPv4-compatible"),
+        ("http://[::ffff:169.254.169.254]/v1", "metadata"),
+        ("http://[::ffff:127.0.0.1]/v1", "loopback"),
+        ("http://0.0.0.5/v1", "0.0.0.0/8"),
     ],
 )
 async def test_each_refused_class_gives_a_named_400_for_an_app(url, reason_word):

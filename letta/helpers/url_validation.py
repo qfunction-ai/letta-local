@@ -169,10 +169,28 @@ _PROVIDER_REFUSED_HOSTNAMES = {"metadata.google.internal"}
 
 def provider_address_refuse_reason(ip_text: str):
     """A named reason string when this resolved address is refused for
-    an app-configured provider endpoint, else None."""
+    an app-configured provider endpoint, else None.
+
+    The embedded IPv4 forms (IPv4-mapped, NAT64 64:ff9b::/96,
+    IPv4-compatible ::/96) are decoded to their embedded IPv4 and judged
+    there, reusing is_public_for_egress's decode: the wrapper prefix's
+    flags do not describe the destination, and a refused class wrapped
+    in 64:ff9b:: or ::/96 passes the raw-flag check on every Python.
+    The IPv4-compatible ::/96 has no legitimate provider use — refused
+    outright. 0.0.0.0/8 reaches the local host on Linux, not just the
+    unspecified single address."""
     ip = ipaddress.ip_address(ip_text)
+    if ip.version == 6:
+        if ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        elif int(ip) >> 32 == int(ipaddress.IPv6Address("64:ff9b::")) >> 32:
+            ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        elif _is_ipv4_compatible(ip):
+            return "IPv4-compatible address is refused for app-configured endpoints"
     if ip == ipaddress.ip_address("169.254.169.254") or ip == ipaddress.ip_address("fd00:ec2::254"):
         return "cloud metadata address is refused for app-configured endpoints"
+    if ip.version == 4 and ip in ipaddress.ip_network("0.0.0.0/8"):
+        return "0.0.0.0/8 is refused for app-configured endpoints"
     if ip.is_link_local:
         return "link-local address is refused for app-configured endpoints"
     if ip.is_loopback:
