@@ -126,7 +126,10 @@ def test_gen2_runs_the_duplicate_policy_verdicts_and_expects_12():
                  'verdict_upg_get "policy API on the upgraded agent"', "verdict_upg_alembic"):
         assert call in gen2, call
     assert "id = 'sevt-p03-tcp-upg-planted'" in gen2 and "event_data->>'method' = 'migration_dedup'" in gen2
-    assert "(expected PASS: 16, or 21 from 0.16.42)" in text
+    assert "expected PASS: 16, or 21 from 0.16.42" in text
+    # the exit gate accepts the legacy .42 set (21) and the set with the
+    # probe plant and the v-senv verdict (23)
+    assert "[ \"${PASS}\" -eq 21 ] || [ \"${PASS}\" -eq 23 ]" in text
     assert '[ "${PASS}" -eq 16 ]' in text and '[ "${PASS}" -eq 21 ]' in text
     assert "unset R_OUT" in gen2
 
@@ -217,3 +220,29 @@ def test_an_unparsable_tool_run_prints_what_came_back():
     text = UPG.read_text()
     assert '(unparsable response — nothing observed)"' not in text
     assert "unparsable response — nothing observed; ${#2} bytes: $(tr -s '[:space:]' ' ' <<< \"$2\" | head -c 300)" in text
+
+
+def test_compose_mode_is_the_real_shipped_stack():
+    # UPG_MODE=compose is the approved shipped-stack witness: gen 1 runs the
+    # 0.16.43-era compose.yaml restored from the tag (git show, never a
+    # checkout) with the .43 server image and a password-only .env; gen 2
+    # pulls the checkout's compose.yaml (the key requirement) and swaps ONLY
+    # letta_server's image; the verdicts are the keyless refusal, the v2
+    # pair, the agent loads, and the rollback — whose compose failure mode
+    # (unknown alembic revisions) is recorded as a finding, not smoothed.
+    text = pathlib.Path("scripts/smoke/upg_witness.sh").read_text()
+    assert "run_compose_witness" in text
+    assert 'git show "v${UPG_FROM}:compose.yaml"' in text
+    assert 'cp compose.yaml "${SHIPDIR}/compose.gen2.yml"' in text
+    assert 'grep -qi "LETTA_ENCRYPTION_KEY"' in text
+    assert "the start is refused without LETTA_ENCRYPTION_KEY" in text
+    assert "only letta_server's image changed; letta_db untouched" in text
+    assert "the pre-upgrade backup taken before gen 2 (pg_dump -Fc" in text
+    assert "the plain image pull-back refuses as documented" in text
+    assert "DROP SCHEMA IF EXISTS letta CASCADE" in text
+    assert "pg_restore -U letta -d letta" in text
+    assert "the .43 rollback serves on the restored database with the key set" in text
+    # the shipped stack's SQL leg runs inside the db container (local socket)
+    assert "exec -T letta_db psql" in text
+    # the .43 single flow no longer carries the smoke-compose gen-2 branch
+    assert 'SMOKE_IMAGE="${NEW_IMAGE}" compose up -d letta' not in text

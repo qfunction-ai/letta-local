@@ -135,7 +135,19 @@ else:
     ABSENT)    bad "$1 (the tool ran cleanly but the sandbox env var was absent from the sandbox)" ;;
     WEIRD:*)   inv "$1 (a success return that is neither the digest nor the absent marker: ${__v#WEIRD:})" ;;
     ERROR:*)   inv "$1 (the tool execution errored — an error is never read as absent: ${__v#ERROR:})" ;;
-    *)         inv "$1 (no probe result in the response; the tool did not run cleanly)" ;;
+    *)         inv "$1 (no probe result in the response; the tool did not run cleanly)"
+               # the model never produced a tool call: dump what it DID say
+               python3 -c '
+import json, sys
+try:
+    msgs = json.load(sys.stdin).get("messages", [])
+except Exception:
+    raise SystemExit
+asst = [m for m in msgs if m.get("message_type") == "assistant_message"]
+for m in asst[-2:]:
+    c = m.get("content") or m.get("reasoning_content") or ""
+    print("  diag  the model said: " + str(c)[:200])
+' <<< "$2" ;;
   esac
 }
 
@@ -402,18 +414,252 @@ reset_volumes
 # deleted or the directory is not mounted, and roll back to .43 with the
 # key set. If .43 refuses to boot keyless, this witness STOPS and reports
 # it (no opt-out is invented here).
+#
+# UPG_MODE=compose is the REAL shipped-stack witness (the post-269
+# approval): gen 1 is the 0.16.43-era compose.yaml — restored from the tag
+# with git show, never a checkout — running the .43 server image with a
+# password-only .env, exactly the keyless compose deployment a .43
+# operator holds. Gen 2 pulls the new release: the checkout's compose.yaml
+# (whose key requirement the start must refuse without) and ONLY the
+# letta_server image swap to the new image — letta_db stays on its shipped
+# image and its bind, the path the upgrade note records as unaffected by
+# the postgres-major move. Verdicts: the keyless refusal, the v2
+# encryption pair, the agent loads, and the rollback with the key set.
 # ===========================================================================
+
+run_compose_witness() {
+  # Everything runs inside a throwaway project directory (a mktemp copy):
+  # the bind mounts resolve inside the copy, every published host port is
+  # overridden, and the cleanup is `down -v` plus removing the copy,
+  # chained onto the EXIT trap the way the weak-password witness chains.
+  SHIPDIR="$(mktemp -d)"
+  SHIP_PROJ="${PROJECT}-ship"
+  SHIP_PORT="${UPG_SHIP_PORT:-8286}"
+  BASE="http://localhost:${SHIP_PORT}"
+  git show "v${UPG_FROM}:compose.yaml" > "${SHIPDIR}/compose.gen1.yml"
+  cp compose.yaml init.sql nginx.conf "${SHIPDIR}/"
+  SHIP_SV_PW="upg44cs-$(openssl rand -hex 12)"
+  SHIP_ORIG_TRAP="$(trap -p EXIT)"
+  trap 'docker compose --project-directory "${SHIPDIR}" --env-file "${SHIPDIR}/.env" -f "${SHIPDIR}/compose.gen1.yml" -p "${SHIP_PROJ}" down -v >/dev/null 2>&1 || true; rm -rf "${SHIPDIR}"; eval "${SHIP_ORIG_TRAP}"' EXIT
+  printf '%s=%s\n' LETTA_PG_PASSWORD letta > "${SHIPDIR}/.env"
+  printf '%s=%s\n' LETTA_PG_USER letta >> "${SHIPDIR}/.env"
+  printf '%s=%s\n' LETTA_PG_DB letta >> "${SHIPDIR}/.env"
+  printf '%s=%s\n' LETTA_DB_HOST letta-db >> "${SHIPDIR}/.env"
+  printf '%s=%s\n' LETTA_SERVER_SECURE true >> "${SHIPDIR}/.env"
+  printf '%s=%s\n' LETTA_SERVER_PASSWORD "${SHIP_SV_PW}" >> "${SHIPDIR}/.env"
+  printf '%s=%s\n' LETTA_ADMIN_DATA_PLANE allow >> "${SHIPDIR}/.env"
+  printf '%s=%s\n' OLLAMA_BASE_URL http://host.docker.internal:11434/v1 >> "${SHIPDIR}/.env"
+  chmod 600 "${SHIPDIR}/.env"
+  printf 'services:\n  letta_server:\n    ports: !override ["127.0.0.1:%s:8283"]\n  letta_db:\n    ports: !override ["127.0.0.1:55433:5432"]\n  letta_nginx:\n    ports: !override ["127.0.0.1:8181:80"]\n' "${SHIP_PORT}" > "${SHIPDIR}/ovr-ports.yml"
+  write_ovr_img() { printf 'services:\n  letta_server:\n    image: %s\n' "$1" > "${SHIPDIR}/ovr-img.yml"; }
+  # $1 = the compose file for the phase (the .43-era file for gen 1; the
+  # checkout's .44 file once the operator pulls the new release), the rest
+  # is the docker compose command
+  SHIP() { local f="$1"; shift; docker compose --project-directory "${SHIPDIR}" --env-file "${SHIPDIR}/.env" -f "${SHIPDIR}/${f}" -f "${SHIPDIR}/ovr-ports.yml" -f "${SHIPDIR}/ovr-img.yml" -p "${SHIP_PROJ}" "$@"; }
+  lettac() { SHIP compose.gen1.yml exec -T letta_server "$@"; }
+  # the SQL leg runs inside the letta_db container over its local socket
+  # (no password involved); the API leg uses the server password
+  ship_psql() { SHIP compose.gen1.yml exec -T letta_db psql -U letta -d letta -tA -v ON_ERROR_STOP=1; }
+  H=(-H "Authorization: Bearer ${SHIP_SV_PW}" -H "User-Agent: letta-client/1.0")
+
+  echo "== 0.16.43 gen 1: ${OLD_IMAGE} on the shipped compose stack (keyless) =="
+  write_ovr_img "${OLD_IMAGE}"
+  SHIP compose.gen1.yml up -d >/dev/null || { inv "gen-1 shipped compose up failed"; exit 3; }
+  SHIP_HEALTH=0
+  for _ in $(seq 1 90); do
+    curl -sf "${BASE}/v1/health" >/dev/null 2>&1 && { SHIP_HEALTH=1; break; }
+    sleep 2
+  done
+  [ "${SHIP_HEALTH}" = "1" ] || { inv "gen-1 shipped compose stack never became healthy"; exit 3; }
+  ok "gen-1: the .43 shipped compose stack is up keyless (the operator's deployment)"
+
+  # The gen-1 plants: the agent through the compose API, the plaintext
+  # secret, the MCP legacy dual-write, and the probe sandbox env var.
+  AGENT_ID="$(curl -s -f -X POST "${BASE}/v1/agents/" "${H[@]}" -H "Content-Type: application/json" \
+    -d "{\"model\": \"ollama/nemotron-3-nano:4b\", \"embedding\": \"ollama/embeddinggemma:latest\", \"model_settings\": {\"provider_type\": \"ollama\", \"temperature\": 0.0}, \"metadata\": {\"token_budget_run\": 900000}, \"tools\": [\"file_write\"], \"memory_blocks\": [{\"label\": \"human\", \"value\": \"${MARK}\"}]}" \
+    | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)"
+  [ -n "${AGENT_ID}" ] || {
+    curl -s -X POST "${BASE}/v1/agents/" "${H[@]}" -H "Content-Type: application/json" \
+      -d "{\"model\": \"ollama/nemotron-3-nano:4b\"}" | head -c 400
+    echo
+    inv "gen-1 compose agent creation failed"
+    exit 3
+  }
+  echo "  AGENT_ID=${AGENT_ID}"
+  PLAIN_VAL="$(printf '%s' "plain-${MARK}" | sha256 | cut -c1-64)"
+  P1="$(ship_psql <<< "INSERT INTO agent_environment_variables (id, agent_id, organization_id, key, value, value_enc)
+    SELECT 'agent-env-a1b2c3d4-0000-0000-0000-000000000001', '${AGENT_ID}', (SELECT organization_id FROM agents WHERE id = '${AGENT_ID}'), 'UPG_PLAIN_SECRET', '${PLAIN_VAL}', ''
+    WHERE NOT EXISTS (SELECT 1 FROM agent_environment_variables WHERE id = 'agent-env-a1b2c3d4-0000-0000-0000-000000000001');
+    SELECT CASE WHEN value = '${PLAIN_VAL}' AND value_enc = '' THEN 'plaintext' ELSE 'unexpected' END
+    FROM agent_environment_variables WHERE id = 'agent-env-a1b2c3d4-0000-0000-0000-000000000001';" 2>/dev/null | tail -1 | tr -d '[:space:]')"
+  case "${P1}" in
+    plaintext) ok "plant: the plaintext secret sits unencrypted (agent env var, value_enc empty)" ;;
+    *)         inv "plant: the plaintext secret did not take (${P1:-none})"; exit 3 ;;
+  esac
+  SHIP_MCP_NAME="upg-mcp-${MARK}"
+  SHIP_MCP_PUT="$(curl -s -o /dev/null -w '%{http_code}' -X POST "${BASE}/v1/mcp-servers/" "${H[@]}" \
+    -H "Content-Type: application/json" \
+    -d "{\"server_name\": \"${SHIP_MCP_NAME}\", \"config\": {\"mcp_server_type\": \"sse\", \"server_url\": \"http://upg-mcp.invalid/sse\", \"auth_header\": \"Authorization\", \"auth_token\": \"Bearer upg-token-a-${MARK}\"}}" || true)"
+  SHIP_MCP_ID="$(curl -s "${H[@]}" "${BASE}/v1/mcp-servers/" 2>/dev/null | python3 -c '
+import json, sys
+try:
+    rows = json.load(sys.stdin)
+    print(next(r["id"] for r in rows if r.get("server_name") == sys.argv[1]))
+except Exception:
+    pass' "${SHIP_MCP_NAME}" 2>/dev/null)"
+  [ -n "${SHIP_MCP_ID}" ] && curl -s -o /dev/null -X PATCH "${BASE}/v1/mcp-servers/${SHIP_MCP_ID}" "${H[@]}" \
+    -H "Content-Type: application/json" \
+    -d "{\"config\": {\"mcp_server_type\": \"sse\", \"server_url\": \"http://upg-mcp.invalid/sse\", \"auth_header\": \"Authorization\", \"auth_token\": \"Bearer upg-token-b-${MARK}\"}}" >/dev/null
+  ship_psql <<< "UPDATE mcp_server SET token = 'Bearer upg-token-b-${MARK}' WHERE server_name = '${SHIP_MCP_NAME}';" >/dev/null 2>&1
+  SHIP_MCP_LEGACY="$(ship_psql <<< "SELECT CASE WHEN token IS NOT NULL THEN 'set' ELSE 'null' END || '|' || CASE WHEN token_enc IS NOT NULL THEN 'set' ELSE 'null' END FROM mcp_server WHERE server_name = '${SHIP_MCP_NAME}';" 2>/dev/null | tr -d '[:space:]')"
+  case "${SHIP_MCP_LEGACY}" in
+    "set|set") ok "plant: the MCP legacy plaintext copy sits beside the encrypted token" ;;
+    *)         inv "plant: the MCP legacy plaintext copy is missing (${SHIP_MCP_LEGACY:-none}; PUT HTTP ${SHIP_MCP_PUT})" ;;
+  esac
+
+  # The documented pre-upgrade backup (docs/backup-restore.md, the
+  # external-database paragraph: "pg_dump -Fc ... plus your copy of
+  # LETTA_ENCRYPTION_KEY"). The dump travels through stdin/stdout into the
+  # throwaway project directory — the db container's local socket needs no
+  # password, so none ever sits on a command line — and the key copy is
+  # the .env's own LETTA_ENCRYPTION_KEY line, which the rollback keeps.
+  SHIP_DMP="${SHIPDIR}/pre-upgrade.dump"
+  SHIP compose.gen1.yml exec -T letta_db pg_dump -U letta -Fc letta > "${SHIP_DMP}" || { inv "the pre-upgrade pg_dump failed"; exit 3; }
+  [ -s "${SHIP_DMP}" ] || { inv "the pre-upgrade backup is empty"; exit 3; }
+  ok "the pre-upgrade backup taken before gen 2 (pg_dump -Fc, per docs/backup-restore.md; the key copy is the .env's key line)"
+
+  # Gen 2, leg 1: the operator pulls the new release — the checkout's
+  # compose.yaml replaces the .43-era one, and ONLY letta_server's image
+  # changes. The start is REFUSED without LETTA_ENCRYPTION_KEY (the key
+  # requirement ships in the .44 compose.yaml itself).
+  SHIP compose.gen1.yml stop letta_server >/dev/null 2>&1
+  # the operator pulls the new release: the checkout's compose.yaml (with
+  # the key requirement) replaces the .43-era one in the release directory
+  cp compose.yaml "${SHIPDIR}/compose.gen2.yml"
+  write_ovr_img "${NEW_IMAGE}"
+  SHIP_REFUSAL="$(SHIP compose.gen2.yml up -d 2>&1)"
+  echo "  diag  the refusal command's output tail (values filtered):"
+  printf '%s\n' "${SHIP_REFUSAL}" | grep -viE 'level=warning|PASSWORD|SECRET|KEY=' | tail -4
+  echo "  diag  the compose ps of letta_server after it:"
+  SHIP compose.gen2.yml ps letta_server 2>&1 | grep -viE 'level=warning' | head -4
+  sleep 2
+  SHIP_RUNNING="$(SHIP compose.gen2.yml ps letta_server 2>/dev/null | grep -ci running || true)"
+  if printf '%s' "${SHIP_REFUSAL}" | grep -qi "LETTA_ENCRYPTION_KEY" && [ "${SHIP_RUNNING:-0}" = "0" ]; then
+    ok "v1b compose: the start is refused without LETTA_ENCRYPTION_KEY (the .44 compose.yaml's own requirement; the server is not running)"
+  else
+    bad "v1b compose: the keyless start did not refuse cleanly (running: ${SHIP_RUNNING:-?})"
+  fi
+  # Gen 2, leg 2: the operator sets the key (the README's compose
+  # contract) and starts. The value travels into the 0600 .env only.
+  SHIP_KEY="upg44cs-$(openssl rand -hex 24)"
+  printf '%s=%s\n' LETTA_ENCRYPTION_KEY "${SHIP_KEY}" >> "${SHIPDIR}/.env"
+  SHIP compose.gen2.yml up -d >/dev/null || { inv "gen-2 shipped compose up with the key failed"; exit 3; }
+  SHIP_HEALTH=0
+  for _ in $(seq 1 90); do
+    curl -sf "${BASE}/v1/health" >/dev/null 2>&1 && { SHIP_HEALTH=1; break; }
+    sleep 2
+  done
+  [ "${SHIP_HEALTH}" = "1" ] || { inv "gen-2 shipped compose stack never became healthy with the key"; exit 3; }
+  ok "gen-2: the .44 stack serves with the key set (only letta_server's image changed; letta_db untouched)"
+
+  # v2: the plaintext secret is encrypted; the legacy copy cleared; the
+  # report counts zero legacy plaintext rows; the MCP token still answers.
+  V2_PLAIN="$(ship_psql <<< "SELECT CASE WHEN value_enc <> '' THEN 'encrypted' ELSE 'plaintext' END FROM agent_environment_variables WHERE id = 'agent-env-a1b2c3d4-0000-0000-0000-000000000001';" 2>/dev/null | tr -d '[:space:]')"
+  case "${V2_PLAIN}" in
+    encrypted) ok "v2: the plaintext secret is encrypted (value_enc set)" ;;
+    *)         bad "v2: the plaintext secret is not encrypted (${V2_PLAIN:-none})" ;;
+  esac
+  V2_LEGACY="$(ship_psql <<< "SELECT CASE WHEN token IS NULL THEN 'null' ELSE 'set' END || '|' || CASE WHEN token_enc IS NOT NULL THEN 'set' ELSE 'null' END FROM mcp_server WHERE server_name = '${SHIP_MCP_NAME}';" 2>/dev/null | tr -d '[:space:]')"
+  case "${V2_LEGACY}" in
+    "null|set") ok "v2: the legacy copy is cleared (token NULL, token_enc set)" ;;
+    *)          bad "v2: the legacy copy is not cleared (${V2_LEGACY:-none})" ;;
+  esac
+  V2_REPORT="$(lettac sh -c 'cd /app && exec letta secrets reencrypt' 2>&1)"
+  V2_COUNTS="$(python3 -c '
+import re, sys
+m = re.search(r"legacy plaintext columns: (\d+) to encrypt and move \| (\d+) copies to clear", sys.stdin.read())
+print(f"{m.group(1)}|{m.group(2)}" if m else "")' <<< "${V2_REPORT}")"
+  case "${V2_COUNTS}" in
+    "0|0") ok "v2: the reencrypt report counts zero legacy plaintext rows" ;;
+    *)     inv "v2: the reencrypt report is not 0|0 (${V2_COUNTS:-unparsed})" ;;
+  esac
+  V2_MCP_API="$(curl -s "${H[@]}" "${BASE}/v1/mcp-servers/" 2>/dev/null | grep -cF "upg-token-b-${MARK}" || true)"
+  case "${V2_MCP_API}" in
+    [1-9]*) ok "v2: the MCP token still answers through the API" ;;
+    *)      bad "v2: the MCP token is not readable through the API" ;;
+  esac
+  G_CODE="$(curl -s -o /dev/null -w '%{http_code}' "${H[@]}" "${BASE}/v1/agents/${AGENT_ID}" || true)"
+  G_BLOCK="$(curl -s "${H[@]}" "${BASE}/v1/agents/${AGENT_ID}/core-memory/blocks/human" 2>/dev/null | grep -cF "${MARK}" || true)"
+  if [ "${G_CODE}" = "200" ] && [ "${G_BLOCK:-0}" != "0" ]; then
+    ok "the upgraded agent loads on the shipped compose stack (agent 200, the marker intact)"
+  else
+    bad "the upgraded agent did not load (agent HTTP ${G_CODE:-none}, marker ${G_BLOCK:-0})"
+  fi
+
+  # The rollback, exactly the documented path (docs/backup-restore.md,
+  # "Rolling back to v0.16.43": a plain image swap is not supported — the
+  # .44 migrations are unknown to .43 — so the operator restores the
+  # pre-upgrade backup and starts the .43 image against it with the same
+  # key).
+  # Leg 1: the unsupported plain image swap is still witnessed, as the
+  # documented refusal — the .43 server must refuse the migrated database
+  # with the unknown-revision error rather than serving garbage.
+  SHIP compose.gen2.yml stop letta_server >/dev/null 2>&1
+  write_ovr_img "${OLD_IMAGE}"
+  SHIP compose.gen2.yml up -d >/dev/null 2>&1 || true
+  SHIP_RB_REFUSED=0
+  for _ in $(seq 1 30); do
+    SHIP compose.gen2.yml logs letta_server 2>/dev/null | grep -q "Can't locate revision" && { SHIP_RB_REFUSED=1; break; }
+    sleep 2
+  done
+  if [ "${SHIP_RB_REFUSED}" = "1" ]; then
+    ok "v11 compose leg 1: the plain image pull-back refuses as documented (the unknown-revision error — docs/backup-restore.md: a plain image swap to v0.16.43 is not supported)"
+  else
+    bad "v11 compose leg 1: the plain pull-back did not produce the documented unknown-revision refusal (it must refuse, not serve)"
+  fi
+  # Leg 2: the documented rollback — restore the pre-upgrade backup into
+  # letta_db, then start the .43 server against it with the key still set.
+  SHIP compose.gen2.yml stop letta_server >/dev/null 2>&1
+  # the restore over a schema the .44 grew: drop the schema (the cascade
+  # takes the .44-only tables with it) and recreate it from the dump —
+  # pg_restore --clean alone cannot drop past the new tables' foreign keys
+  # the dump itself carries CREATE SCHEMA, so only the drop happens here
+  SHIP compose.gen2.yml exec -T letta_db psql -U letta -d letta -c 'DROP SCHEMA IF EXISTS letta CASCADE;' >/dev/null || { inv "v11 compose leg 2: the schema reset failed"; exit 3; }
+  cat "${SHIP_DMP}" | SHIP compose.gen2.yml exec -T letta_db pg_restore -U letta -d letta || { inv "v11 compose leg 2: the pg_restore failed"; exit 3; }
+  ok "v11 compose leg 2: the pre-upgrade backup restored into letta_db (schema reset + pg_restore)"
+  SHIP compose.gen2.yml up -d >/dev/null || { inv "v11 compose leg 2: the .43 rollback up failed"; exit 3; }
+  SHIP_HEALTH=0
+  for _ in $(seq 1 90); do
+    curl -sf "${BASE}/v1/health" >/dev/null 2>&1 && { SHIP_HEALTH=1; break; }
+    sleep 2
+  done
+  if [ "${SHIP_HEALTH}" != "1" ]; then
+    echo "  diag  the rollback server never became healthy; its last log lines:"
+    SHIP compose.gen2.yml logs --no-log-prefix letta_server 2>/dev/null | grep -viE "PASSWORD|SECRET|KEY=" | tail -12
+  fi
+  R_CODE="$(curl -s -o /dev/null -w '%{http_code}' "${H[@]}" "${BASE}/v1/agents/${AGENT_ID}" || true)"
+  R_BLOCK="$(curl -s "${H[@]}" "${BASE}/v1/agents/${AGENT_ID}/core-memory/blocks/human" 2>/dev/null | grep -cF "${MARK}" || true)"
+  if [ "${SHIP_HEALTH}" = "1" ] && [ "${R_CODE}" = "200" ] && [ "${R_BLOCK:-0}" != "0" ]; then
+    ok "v11 compose leg 2: the .43 rollback serves on the restored database with the key set (agent 200, the marker intact)"
+  else
+    bad "v11 compose leg 2: the documented rollback did not serve correctly (health ${SHIP_HEALTH:-0}, agent HTTP ${R_CODE:-none}, marker ${R_BLOCK:-0})"
+  fi
+
+  echo "== 0.16.43 compose witness: PASS=${PASS} FAIL=${FAIL} INVALID=${INVALID} =="
+  [ "${INVALID}" -gt 0 ] && exit 3
+  [ "${FAIL}" -eq 0 ] && exit 0
+  exit 1
+}
+
 if [ "${UPG_FROM}" = "0.16.43" ]; then
   unset LETTA_ENCRYPTION_KEY   # gen 1 is keyless by design
 
   LETTA_C="${PROJECT}-letta"   # the single-container name
   if [ "${UPG_MODE}" = "compose" ]; then
-    GEN="${GEN1}"
-    lettac() { compose exec -T letta "$@"; }
-    letta_up()   { SMOKE_IMAGE="$1" compose up -d letta >/dev/null; }
-    letta_stop() { compose stop letta >/dev/null 2>&1; }
-  else
-    lettac() { docker exec -i "${LETTA_C}" "$@"; }
+    # the shipped-stack witness: self-contained, exits through its own gate
+    run_compose_witness
+  fi
+  lettac() { docker exec -i "${LETTA_C}" "$@"; }
     letta_up() {  # $1 image; the rest are the container env assignments (already evaluated)
       local img="$1"; shift
       docker rm -f "${LETTA_C}" >/dev/null 2>&1 || true
@@ -434,7 +680,6 @@ if [ "${UPG_FROM}" = "0.16.43" ]; then
         --env-file "${OVR}/single.env" "$@" "${img}" >/dev/null
     }
     letta_stop() { docker stop "${LETTA_C}" >/dev/null 2>&1; }
-  fi
   lettac_psql() {  # SQL on stdin; the password is read inside the container, never argv
     lettac sh -c 'PGPASSWORD=$(cat "${LETTA_DIR:-/data/letta}/pg_password" 2>/dev/null || printf %s "${POSTGRES_PASSWORD:-letta}") exec psql -h localhost -U letta -d letta -tA -v ON_ERROR_STOP=1'
   }
@@ -617,22 +862,6 @@ YML
       600/700/) ok "v1a single: the key file is 0600 in a 0700 keys/" ;;
       *)        bad "v1a single: the key file/keys modes are not 600/700 (${K1_MODE})" ;;
     esac
-  else
-    # v1b compose: the start is refused until LETTA_ENCRYPTION_KEY is set.
-    unset LETTA_ENCRYPTION_KEY
-    SMOKE_IMAGE="${NEW_IMAGE}" compose up -d letta >/dev/null 2>&1
-    sleep 5
-    NOKEY_RUNNING="$(compose ps letta 2>/dev/null | grep -c "running" || true)"
-    NOKEY_LOG="$(compose logs letta 2>/dev/null | grep -ciE "encryption key" || true)"
-    if [ "${NOKEY_RUNNING:-0}" = "0" ] && [ "${NOKEY_LOG:-0}" != "0" ]; then
-      ok "v1b compose: the start is refused without LETTA_ENCRYPTION_KEY (no running server, the refusal logged)"
-    else
-      bad "v1b compose: the keyless start did not refuse cleanly (running: ${NOKEY_RUNNING:-?}, key log lines: ${NOKEY_LOG:-?})"
-    fi
-    compose down >/dev/null 2>&1
-    export LETTA_ENCRYPTION_KEY="${GEN2_KEY}"   # compose interpolates the override from this
-    SMOKE_IMAGE="${NEW_IMAGE}" compose up -d letta >/dev/null || { inv "gen-2 compose up with the key failed"; exit 3; }
-    sleep 3
   fi
 
   # The ambiguous row must park the server in maintenance mode (the
@@ -669,7 +898,7 @@ YML
   case "${REENC_APPLY}" in
     *"treat-ambiguous"*|*"ambiguous"*) : ;;   # wording varies; the restart proves it
   esac
-  if [ "${UPG_MODE}" = "single" ]; then docker restart "${LETTA_C}" >/dev/null; else compose restart letta >/dev/null 2>&1; fi
+  docker restart "${LETTA_C}" >/dev/null
   wait_health || { inv "v3: the server did not start after the documented recovery"; exit 3; }
   ok "v3: after the dry run + --apply --treat-ambiguous-as-plaintext --yes and a restart, the server starts"
 
@@ -1209,10 +1438,6 @@ PYW
       --add-host host.docker.internal:host-gateway \
       --env-file "${OVR}/rollback.env" "${OLD_IMAGE}" >/dev/null || { inv "v11: the .43 rollback up failed"; exit 3; }
     rm -f "${OVR}/rollback.env"
-  else
-    compose stop letta >/dev/null 2>&1
-    export LETTA_ENCRYPTION_KEY="${GEN2_KEY}"
-    SMOKE_IMAGE="${OLD_IMAGE}" compose up -d --force-recreate letta >/dev/null || { inv "v11: the .43 rollback up failed"; exit 3; }
   fi
   wait_health || { inv "v11: the .43 image did not become healthy on the upgraded volumes"; exit 3; }
   R_CODE="$(curl -s -o /dev/null -w '%{http_code}' "${H[@]}" "${BASE}/v1/agents/${AGENT_ID}" || true)"
@@ -1488,7 +1713,12 @@ except Exception:
       echo "  diag  the attach PATCH: HTTP ${UPG_PATCH_CODE}"
       echo "  diag  the probe tool is attached (merge kept every existing tool)"
     fi
-    verdict_upg_senv "the gen-1-planted sandbox env var reaches the gen-2 tool sandbox" "$(say_tool "${AGENT_ID}" "Call upg_probe_env with no arguments")" "${UPG_SENV_SHA}"
+    # the agent's init tool rule (the first tool call of a fresh turn must
+    # be file_write) binds EVERY turn: the probe call cannot be the turn's
+    # first call. Warm the turn with the permitted file_write, then ask for
+    # the probe in the same turn — the rule governs the first call, not the
+    # whole turn.
+    verdict_upg_senv "the gen-1-planted sandbox env var reaches the gen-2 tool sandbox" "$(say_tool "${AGENT_ID}" "First call file_write with path upg/warm.txt and content ${MARK2}, and then call upg_probe_env with no arguments")" "${UPG_SENV_SHA}"
   else
     inv "the probe tool registration failed (the sandbox env var cannot be witnessed)"
   fi
@@ -1610,10 +1840,13 @@ print(f"{m.group(1)}|{m.group(2)}" if m else "")' <<< "${UPG_REENC_LEGACY:-${UPG
   esac
 fi
 
-echo "== upg: PASS=${PASS} FAIL=${FAIL} INVALID=${INVALID} (expected PASS: 16, or 21 from 0.16.42) =="
+echo "== upg: PASS=${PASS} FAIL=${FAIL} INVALID=${INVALID} (expected PASS: 16, or 21 from 0.16.42 — 23 when the probe plant and the v-senv verdict run) =="
 [ "${INVALID}" -gt 0 ] && exit 3
 if [ "${UPG_FROM}" = "0.16.42" ]; then
-  [ "${FAIL}" -eq 0 ] && [ "${PASS}" -eq 21 ] && exit 0
+  # 21: the legacy .42 verdict set; 23: the set with the probe plant and
+  # the v-senv verdict (both are planted through the .42 API when it
+  # supports them)
+  [ "${FAIL}" -eq 0 ] && { [ "${PASS}" -eq 21 ] || [ "${PASS}" -eq 23 ]; } && exit 0
 else
   [ "${FAIL}" -eq 0 ] && [ "${PASS}" -eq 16 ] && exit 0
 fi
