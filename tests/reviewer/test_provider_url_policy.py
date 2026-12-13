@@ -27,7 +27,7 @@ class _AppRequest:
         ("http://metadata.google.internal/v1", "metadata"),
         ("http://[fd00:ec2::254]/v1", "metadata"),
         ("http://127.0.0.1:8080/v1", "loopback"),
-        
+        ("http://0.0.0.0/v1", "0.0.0.0/8"),
         ("http://169.254.10.20/v1", "link-local"),
         ("http://[64:ff9b::a9fe:a9fe]/v1", "metadata"),
         ("http://[64:ff9b::7f00:1]/v1", "loopback"),

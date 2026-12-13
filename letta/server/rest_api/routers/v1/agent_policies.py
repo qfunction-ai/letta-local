@@ -497,6 +497,60 @@ async def _verify_agent_access(agent_id: str, server: SyncServer, actor) -> None
         raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
 
 
+async def _resolve_agent_at_deployment_scope(agent_id: str) -> str:
+    """The admin-scope lookup for the opt-out routes: the agent by id
+    with NO organization predicate. The admin (the server password's
+    default user) lives in the default organization, and the agents
+    that matter in this release belong to app organizations — the
+    organization-scoped lookup would 404 every one of them. 404 only
+    when the agent is absent or deleted. Returns the agent's
+    organization_id so the audit event files under the agent's org, not
+    the actor's."""
+    from sqlalchemy import select
+
+    from letta.orm.agent import Agent as AgentModel
+    from letta.server.db import db_registry
+
+    async with db_registry.async_session() as session:
+        row = (await session.execute(select(AgentModel).where(AgentModel.id == agent_id))).scalar_one_or_none()
+    if row is None or getattr(row, "is_deleted", False):
+        raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
+    return row.organization_id
+
+
+async def _set_stored_loop_detection(agent_id: str, agent_org_id: str, enabled: bool) -> None:
+    """Make the toggle effective in the agent's stored policy: the
+    disable only holds when the stored policy says loop detection is
+    off AND the audited override row exists (the loader enforces both).
+    The policy row is written under the agent's organization, so the
+    agent's own runtime actor (the app's organization) reads it."""
+    from sqlalchemy import select
+
+    from letta.orm.tool_call_policy import ToolCallPolicyModel
+    from letta.security.policy import LoopDetectionConfig, ToolCallPolicy
+    from letta.server.db import db_registry
+
+    async with db_registry.async_session() as session:
+        row = (
+            await session.execute(
+                select(ToolCallPolicyModel).where(
+                    ToolCallPolicyModel.agent_id == agent_id,
+                    ToolCallPolicyModel.organization_id == agent_org_id,
+                )
+            )
+        ).scalar_one_or_none()
+        base = ToolCallPolicy(**row.policy) if row and row.policy else ToolCallPolicy()
+        loop = base.loop_detection or LoopDetectionConfig()
+        base.loop_detection = loop.model_copy(update={"enabled": enabled})
+        base.loop_detection_is_default = False
+        payload = base.model_dump()
+        if row:
+            row.policy = payload
+        else:
+            session.add(ToolCallPolicyModel(agent_id=agent_id, organization_id=agent_org_id, policy=payload))
+        await session.flush()
+
+
 # ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
@@ -734,7 +788,7 @@ async def set_content_validation_opt_out(
         raise HTTPException(status_code=403, detail="security opt-outs need the admin credential")
 
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
-    await _verify_agent_access(agent_id, server, actor)
+    agent_org_id = await _resolve_agent_at_deployment_scope(agent_id)
 
     from letta.orm.app_security_managers import AgentSecurityOverrideManager
     from letta.security.audit import AuditLogger
@@ -744,7 +798,7 @@ async def set_content_validation_opt_out(
         await manager.revoke(agent_id=agent_id, kind="content_validation_off")
         await AuditLogger().log(
             agent_id=agent_id,
-            organization_id=getattr(actor, "organization_id", None),
+            organization_id=agent_org_id,
             event_type="validation_opt_out_revoked",
             event_data={"set_by": "admin", "enabled": True},
             actor_id=getattr(actor, "id", None),
@@ -755,7 +809,7 @@ async def set_content_validation_opt_out(
     row = await manager.upsert(agent_id=agent_id, kind="content_validation_off", value={"enabled": False}, set_by="admin")
     await AuditLogger().log(
         agent_id=agent_id,
-        organization_id=getattr(actor, "organization_id", None),
+        organization_id=agent_org_id,
         event_type="validation_opt_out_recorded",
         event_data={"set_by": "admin", "enabled": False},
         actor_id=getattr(actor, "id", None),
@@ -784,7 +838,7 @@ async def set_loop_detection_opt_out(
         raise HTTPException(status_code=403, detail="security opt-outs need the admin credential")
 
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
-    await _verify_agent_access(agent_id, server, actor)
+    agent_org_id = await _resolve_agent_at_deployment_scope(agent_id)
 
     from letta.orm.app_security_managers import AgentSecurityOverrideManager
     from letta.security.audit import AuditLogger
@@ -792,9 +846,10 @@ async def set_loop_detection_opt_out(
     manager = AgentSecurityOverrideManager()
     if request.enabled:
         await manager.revoke(agent_id=agent_id, kind="loop_detection_off")
+        await _set_stored_loop_detection(agent_id, agent_org_id, enabled=True)
         await AuditLogger().log(
             agent_id=agent_id,
-            organization_id=getattr(actor, "organization_id", None),
+            organization_id=agent_org_id,
             event_type="loop_detection_opt_out_revoked",
             event_data={"set_by": "admin", "enabled": True},
             actor_id=getattr(actor, "id", None),
@@ -803,9 +858,10 @@ async def set_loop_detection_opt_out(
         )
         return {"agent_id": agent_id, "enabled": True, "set_by": "admin"}
     row = await manager.upsert(agent_id=agent_id, kind="loop_detection_off", value={"enabled": False}, set_by="admin")
+    await _set_stored_loop_detection(agent_id, agent_org_id, enabled=False)
     await AuditLogger().log(
         agent_id=agent_id,
-        organization_id=getattr(actor, "organization_id", None),
+        organization_id=agent_org_id,
         event_type="loop_detection_opt_out_recorded",
         event_data={"set_by": "admin", "enabled": False},
         actor_id=getattr(actor, "id", None),

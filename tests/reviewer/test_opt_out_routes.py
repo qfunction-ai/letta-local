@@ -44,7 +44,8 @@ def test_the_admin_sets_and_clears_content_validation_opt_out():
 
     rows = []
     with patch("letta.orm.app_security_managers.AgentSecurityOverrideManager") as _mgr, \
-            patch("letta.security.audit.AuditLogger") as _log:
+            patch("letta.security.audit.AuditLogger") as _log, \
+            patch.object(_ap, "_resolve_agent_at_deployment_scope", new=AsyncMock(return_value="org-x")):
         _mgr.return_value.upsert = AsyncMock(side_effect=lambda **kw: rows.append(("upsert", kw["kind"])) or SimpleNamespace(value=kw["value"], set_by=kw["set_by"]))
         _mgr.return_value.revoke = AsyncMock(side_effect=lambda **kw: rows.append(("revoke", kw["kind"])))
         _log.return_value.log = AsyncMock()
@@ -66,7 +67,9 @@ def test_the_admin_sets_and_clears_loop_detection_opt_out():
 
     rows = []
     with patch("letta.orm.app_security_managers.AgentSecurityOverrideManager") as _mgr, \
-            patch("letta.security.audit.AuditLogger") as _log:
+            patch("letta.security.audit.AuditLogger") as _log, \
+            patch.object(_ap, "_resolve_agent_at_deployment_scope", new=AsyncMock(return_value="org-x")), \
+            patch.object(_ap, "_set_stored_loop_detection", new=AsyncMock()):
         _mgr.return_value.upsert = AsyncMock(side_effect=lambda **kw: rows.append(("upsert", kw["kind"])) or SimpleNamespace(value=kw["value"], set_by=kw["set_by"]))
         _mgr.return_value.revoke = AsyncMock(side_effect=lambda **kw: rows.append(("revoke", kw["kind"])))
         _log.return_value.log = AsyncMock()
