@@ -112,6 +112,9 @@ async def void_tool_network_grant(tool_id: str, actor) -> None:
         logger.warning(f"network grant void skipped for {tool_id}: grants store unavailable ({type(e).__name__})")
         return
     try:
+        # the void is recorded under the CALLER's attribution (the
+        # request that changed the source), not a fixed admin identity
+        attribution = getattr(actor, "attribution", None)
         await AuditLogger().log(
             agent_id=None,
             organization_id=actor.organization_id,
@@ -119,8 +122,10 @@ async def void_tool_network_grant(tool_id: str, actor) -> None:
             event_data={"tool_id": tool_id},
             actor_id=actor.id,
             scope="deployment",
-            principal_id="admin",
-            principal_scope="deployment",
+            principal_id=getattr(attribution, "principal_id", "admin"),
+            principal_scope=getattr(attribution, "principal_scope", "deployment"),
+            idp_issuer=getattr(attribution, "idp_issuer", None),
+            idp_subject=getattr(attribution, "idp_subject", None),
         )
     except Exception as e:
         logger.warning(f"network grant void audit skipped for {tool_id}: {type(e).__name__}")

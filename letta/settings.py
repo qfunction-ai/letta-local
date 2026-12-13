@@ -426,7 +426,13 @@ class Settings(BaseSettings):
     #  trusted `user_id` header for app requests WITHOUT identity
     # config. Default OFF — an app with identity_config never falls back
     # to the header, and the startup warns when this is on.
-    app_allow_user_header: bool = False
+    # Both names are accepted (the docs and the startup warning say
+    # LETTA_ALLOW_APP_USER_HEADER; the field's env name is
+    # LETTA_APP_ALLOW_USER_HEADER); the documented name is canonical.
+    app_allow_user_header: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("letta_allow_app_user_header", "letta_app_allow_user_header", "app_allow_user_header"),
+    )
 
     # Run limits: the deployment defaults are ON. An operator can lower
     # them or disable one explicitly with 0 (warned once at startup);

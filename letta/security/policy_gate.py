@@ -22,6 +22,7 @@ RESTRICTIVE_MESSAGE = "run_code_with_tools is disabled for this agent because it
 def policy_is_restrictive(
     policy_or_checker: Optional[Any],
     tool_rules: Optional[list] = None,
+    ignore_default_loop_detection: bool = False,
 ) -> bool:
     """True when the policy would deny, gate, or rate-limit any tool call.
 
@@ -73,12 +74,16 @@ def policy_is_restrictive(
         # admin-stored policy) does not gate the sandbox when the
         # operator opted in via LETTA_ALLOW_RUN_CODE_WITH_TOOLS. An
         # admin-stored loop detection still gates.
-        if getattr(policy, "loop_detection_is_default", False):
-            from letta.settings import settings
+        default_only = getattr(policy, "loop_detection_is_default", False)
+        if default_only and ignore_default_loop_detection:
+            pass  # the deployment default does not count for this caller
+        else:
+            if default_only:
+                from letta.settings import settings
 
-            if settings.allow_run_code_with_tools:
-                return False
-        return True
+                if settings.allow_run_code_with_tools:
+                    return False
+            return True
 
     defaults = policy.defaults
     if defaults is not None:

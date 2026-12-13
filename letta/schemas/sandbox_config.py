@@ -154,7 +154,7 @@ class LandlockSandboxConfig(BaseModel):
         default_factory=lambda: list(DEFAULT_TCP_CONNECT_PORTS),
         description=(
             "TCP ports a network-enabled tool may connect to, on any address (v0.16.42 P3-0). The operator's list "
-            "applies: LETTA_LANDLOCK_TCP_CONNECT_PORTS (comma-separated), or the default 53, 80, 443 (53 because the "
+            "applies: LETTA_LANDLOCK_TCP_CONNECT_PORTS (comma-separated), or the default 53, 443 (53 because the "
             "sandbox resolves hostnames over TCP). A config may narrow that list, not add to it; a config that lists "
             "exactly the operator's ports is stored without them and follows later changes. The container's own "
             "services are refused: PostgreSQL (5432), Redis (6379), the server API (8283, and PORT when set) and the "

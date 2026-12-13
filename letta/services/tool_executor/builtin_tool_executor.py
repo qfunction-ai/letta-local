@@ -340,7 +340,16 @@ class LettaBuiltinToolExecutor(ToolExecutor):
             checker.deny_all = True
         if policy_is_restrictive(checker, getattr(agent_state, "tool_rules", None)):
             inject_tools = False
-            await _audit_sandbox_tool_denied(agent_state, getattr(self, "actor", None), "run_code", SANDBOX_NO_INJECTION_MESSAGE, attribution=self.attribution)
+            # The deployment-default loop detection alone is a posture,
+            # not a refusal: downgrading run_code for it records no
+            # denial event (the default-downgrade noise the notice
+            # promises not to make). Every other restrictive reason is a
+            # real refusal and still audits.
+            _real_refusal = policy_is_restrictive(
+                checker, getattr(agent_state, "tool_rules", None), ignore_default_loop_detection=True
+            )
+            if _real_refusal:
+                await _audit_sandbox_tool_denied(agent_state, getattr(self, "actor", None), "run_code", SANDBOX_NO_INJECTION_MESSAGE, attribution=self.attribution)
 
         try:
             from e2b_code_interpreter import AsyncSandbox

@@ -705,7 +705,7 @@ class LettaAgentV2(BaseAgentV2):
                     step_metrics, agent_step_span, llm_adapter.llm_request_finish_timestamp_ns
                 )
 
-                self._update_global_usage_stats(llm_adapter.usage)
+                await self._update_global_usage_stats(llm_adapter.usage)
 
                 # OTel: LLM response processed (after usage stats updated for per-step tokens)
                 _sri.record_llm_response(self, reasoning_content=reasoning_content or llm_adapter.reasoning_content, model_name=self.agent_state.llm_config.model)
@@ -1211,7 +1211,7 @@ class LettaAgentV2(BaseAgentV2):
             )
         return StepProgression.FINISHED, step_metrics
 
-    def _update_global_usage_stats(self, step_usage_stats: LettaUsageStatistics):
+    async def _update_global_usage_stats(self, step_usage_stats: LettaUsageStatistics):
         # Save per-step usage for Step token details (before accumulating)
         self.last_step_usage = step_usage_stats
 
@@ -1243,6 +1243,9 @@ class LettaAgentV2(BaseAgentV2):
             self.should_continue = False
             self._budget_exceeded = True
             self.logger.warning(f"Token budget exceeded: {budget_decision.reason}")
+            # the notice says a budget trip writes run_limit_tripped —
+            # this accumulation path is the one the per-step sites miss
+            await _sec.audit_run_limit_trip(self, budget_decision.reason)
         # Aggregate cache and reasoning token fields (handle None values)
         if step_usage_stats.cached_input_tokens is not None:
             self.usage.cached_input_tokens = (self.usage.cached_input_tokens or 0) + step_usage_stats.cached_input_tokens

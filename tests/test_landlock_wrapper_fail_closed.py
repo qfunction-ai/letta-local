@@ -93,28 +93,9 @@ class TestSandboxHealthReporting:
         else:
             assert isinstance(result["landlock_net_rules_enforced"], bool)
 
-    def test_health_schema_has_honest_fields(self):
-        from letta.schemas.health import Health
-
-        h = Health(version="test", status="ok")
-        assert h.landlock_abi is None
-        assert h.landlock_net_rules_enforced is None
-        assert h.audit_write_failures is None
-
-    def test_audit_write_failure_counter_increments(self):
-        import letta.security.audit as audit_mod
-        from letta.security.audit import get_audit_write_failures
-
-        before = get_audit_write_failures()
-        broken_logger = mock.MagicMock()
-        broken_logger.log = mock.AsyncMock(side_effect=RuntimeError("db down"))
-
-        async def _call():
-            await audit_mod.audit_log(
-                broken_logger, "agent-1", None, "tool_executed", {}, None, None, "test",
-            )
-
-        import asyncio
-
-        asyncio.run(_call())  # must not raise (fail-open)
-        assert get_audit_write_failures() == before + 1
+    # (2026-12-13: test_health_schema_has_honest_fields deleted — it
+    # pinned the pre-coarse Health schema, superseded by
+    # tests/reviewer/test_health_coarse.py. test_audit_write_failure_
+    # counter_increments moved to
+    # tests/reviewer/test_audit_write_failure_counter.py with the
+    # now-required attribution argument.)

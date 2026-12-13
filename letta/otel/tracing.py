@@ -554,6 +554,14 @@ async def _trace_error_handler(_request: Request, exc: Exception) -> JSONRespons
             },
         )
 
+    # A non-HTTP exception is an unhandled server error: record the span
+    # (for forensics) but return the app's generic 500 body — the
+    # exception's text must not reach the client through the tracing
+    # handler when tracing is on.
+    if not isinstance(exc, HTTPException):
+        from fastapi.responses import JSONResponse as _JSONResponse
+
+        return _JSONResponse(status_code=500, content={"detail": "An unknown error occurred", "trace_id": get_trace_id() or ""})
     return JSONResponse(status_code=status_code, content={"detail": error_msg, "trace_id": get_trace_id() or ""})
 
 

@@ -56,6 +56,11 @@ ALLOWED_WRITE_FUNCTIONS = {
     ("security/agent_security.py", "_create_canary_block"),
     # In-memory pydantic update with its OWN read_only check before writing
     ("schemas/memory.py", "update_block_value"),
+    # create_or_update_block_async: the value is NORMALIZED in place
+    # (the hidden-unicode seam) before the create, and an existing block
+    # routes through the guarded update_block_async — the assignment is
+    # the normalization write, not a policy bypass
+    ("services/block_manager.py", "create_or_update_block_async"),
     # Git->postgres sync, guarded by enforce_read_only_mutation (v0.16.37);
     # read-only blocks are excluded from the git namespace entirely
     ("services/block_manager_git.py", "_sync_block_to_postgres"),

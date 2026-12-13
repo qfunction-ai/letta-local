@@ -365,6 +365,12 @@ reset_volumes() {  # gen1's file declares every volume the run uses
   GEN=gen1 compose down -v >/dev/null 2>&1 || true
   docker volume rm "${PROJECT}_upg-old" "${PROJECT}_smoke-data" "${PROJECT}_e1-pgdata" "${PROJECT}_pgdata" "${PROJECT}_pgdata17" "${PROJECT}_e1-pgdata17" >/dev/null 2>&1 || true
 }
+# self-clean: a previous run's kept volumes carry its generated key, and
+# a stale key makes the gen-1 plaintext plant INVALID (the .43 server
+# refuses the plaintext write on a database that already has a key).
+# Remove this run's volumes, by name, before anything starts.
+docker volume rm -f "${PROJECT}_pgdata" "${PROJECT}_pgdata17" "${PROJECT}_smoke-data" "${PROJECT}_upg-old" "${PROJECT}_e1-pgdata" "${PROJECT}_e1-pgdata17" >/dev/null 2>&1 || true
+
 if [ "${UPG_MODE}" = "single" ]; then
   trap 'docker rm -f "${PROJECT}-pgold" "${PROJECT}-pgnew" >/dev/null 2>&1 || true; if docker ps -a --format "{{.Names}}" | grep -qx "${PROJECT}-letta" && ! docker ps --format "{{.Names}}" | grep -qx "${PROJECT}-letta"; then echo "== the single-container gen died; its last log lines (values filtered): =="; docker logs --tail 60 "${PROJECT}-letta" 2>&1 | grep -viE "PASSWORD|SECRET|KEY=" || true; fi; docker rm -f "${PROJECT}-letta" >/dev/null 2>&1 || true; reset_volumes; rm -rf "${OVR}"' EXIT
 else

@@ -408,6 +408,7 @@ class LettaAgent(BaseAgent):
                     if budget_decision.exceeded:
                         self.stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded.value)
                         self.logger.warning(f"Token budget exceeded: {budget_decision.reason}")
+                        await _sec.audit_run_limit_trip(self, budget_decision.reason)
                         break
 
                     if not response.choices[0].message.tool_calls:
@@ -788,6 +789,7 @@ class LettaAgent(BaseAgent):
                     if budget_decision.exceeded:
                         self.stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded.value)
                         self.logger.warning(f"Token budget exceeded: {budget_decision.reason}")
+                        await _sec.audit_run_limit_trip(self, budget_decision.reason)
                         break
 
                     if not response.choices[0].message.tool_calls:
@@ -1206,6 +1208,7 @@ class LettaAgent(BaseAgent):
                     if budget_decision.exceeded:
                         self.stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded.value)
                         self.logger.warning(f"Token budget exceeded: {budget_decision.reason}")
+                        await _sec.audit_run_limit_trip(self, budget_decision.reason)
                         break
                     # Aggregate cache and reasoning tokens if available from streaming interface (handle None defaults)
                     if hasattr(interface, "cached_tokens") and interface.cached_tokens is not None:
