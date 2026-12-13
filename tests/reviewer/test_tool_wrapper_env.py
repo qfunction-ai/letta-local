@@ -69,7 +69,7 @@ def _drive(monkeypatch, capsys, config, *, abi, stdin_bytes=None):
     ))
     if stdin_bytes is not None:
         monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(stdin_bytes)))
-    argv = ["letta_landlock_wrapper.py", "--config", json.dumps(config), "--", sys.executable, "-P", "/tmp/sf_tool.py"]
+    argv = ["letta_landlock_wrapper.py", "--config", json.dumps(config), "--", sys.executable, "-I", "/tmp/sf_tool.py"]
     monkeypatch.setattr(sys, "argv", argv)
     code = None
     try:
@@ -208,9 +208,9 @@ def test_sf1_wrapper_launched_isolated(monkeypatch):
     cfg = json.loads(args[args.index("--config") + 1])
     assert cfg["env_from_stdin"] is True
     assert str(cfg.get("allow_unsandboxed") or "").lower() != "true"
-    # the tool's own argv is unchanged: -- <python> -P <script>
+    # the tool's own argv: -- <python> -I <script> (v0.16.44 security fix)
     dd = args.index("--")
-    assert args[dd + 1:] == [sys.executable, "-P", "/tmp/exec-x/tool.py"]
+    assert args[dd + 1:] == [sys.executable, "-I", "/tmp/exec-x/tool.py"]
 
 
 def test_sf1_server_opt_in_reaches_config(monkeypatch):

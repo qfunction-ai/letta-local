@@ -659,7 +659,20 @@ class AsyncToolSandboxBase(ABC):
             param_list.append("agent_id=agent_id")
 
         params = ", ".join(param_list)
-        func_call_str = self.tool.name + "(" + params + ")"
+        # v0.16.44 security fix: the call line interpolates the tool name
+        # into sandbox source — refuse to generate it for a name that is
+        # not a Python identifier (the schema and manager layers already
+        # refuse at write time; this is the generation-time backstop, so
+        # a name stored before the rule or slipped past a path still
+        # cannot reach generated code).
+        import keyword
+
+        _name = self.tool.name
+        if not isinstance(_name, str) or not _name.isidentifier() or keyword.iskeyword(_name):
+            raise ValueError(
+                f"Refusing to generate the sandbox call line: tool name {_name!r} is not a Python identifier"
+            )
+        func_call_str = _name + "(" + params + ")"
         return func_call_str
 
     def _detect_async_function(self) -> bool:
@@ -730,6 +743,22 @@ class AsyncToolSandboxBase(ABC):
         # Override with additional runtime env vars (highest priority)
         if additional_env_vars:
             env.update(additional_env_vars)
+
+        # v0.16.44 security fix: drop the interpreter-influence families
+        # from the tool environment, after every layer. These keys change
+        # how a Python/Node process starts or which code it loads, and a
+        # stored row can carry them even though the write routes now
+        # refuse them — so the strip here is authoritative. The key list
+        # lives in letta.security.interpreter_env (one source for the
+        # write refusals and this strip). Key names are logged once per
+        # run; values never.
+        from letta.security.interpreter_env import interpreter_env_dropped_keys
+
+        dropped = interpreter_env_dropped_keys(env)
+        for k in dropped:
+            env.pop(k, None)
+        if dropped:
+            logger.info("tool sandbox env: dropped interpreter-influence keys: %s", ", ".join(dropped))
 
         # v0.16.41 (F-2): DNS-over-TCP by default. The seccomp socket-family
         # filter denies SOCK_DGRAM (UDP) for network-enabled tools, and

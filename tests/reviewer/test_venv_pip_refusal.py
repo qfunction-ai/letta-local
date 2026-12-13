@@ -75,12 +75,12 @@ def test_rr1_wrapper_starts_on_server_interpreter_in_venv_mode(monkeypatch):
     )
     assert args[1] == "-I" and args[2].endswith("letta_landlock_wrapper.py")
     dd = args.index("--")
-    assert args[dd + 1:] == [VENV_PY, "-P", SCRIPT], "the venv python is the TOOL interpreter, after the sandbox"
+    assert args[dd + 1:] == [VENV_PY, "-I", SCRIPT], "the venv python is the TOOL interpreter, after the sandbox"
 
 
 def test_rr1_non_venv_mode_unchanged(monkeypatch):
     args = _launch(monkeypatch, python_executable=sys.executable)
-    assert args[0] == sys.executable and args[args.index("--") + 1:] == [sys.executable, "-P", SCRIPT]
+    assert args[0] == sys.executable and args[args.index("--") + 1:] == [sys.executable, "-I", SCRIPT]
 
 
 # ---------------------------------------------------------------- F2

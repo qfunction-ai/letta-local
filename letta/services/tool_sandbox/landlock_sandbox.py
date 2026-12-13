@@ -41,7 +41,7 @@ from letta.utils import get_friendly_error_msg, parse_stderr_error_msg, safe_cre
 
 logger = get_logger(__name__)
 
-# v0.16.37 (review Low-3): the sandbox passes -P, which Python < 3.11
+# v0.16.37 (review Low-3): the sandbox passes an isolated-mode flag, which Python < 3.11
 # rejects (fail-closed). A base-image downgrade would otherwise surface as
 # opaque per-tool failures. Log the interpreter version once per distinct
 # interpreter path so the cause is visible in the first log lines.
@@ -794,7 +794,7 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                 # slot is exec'd as a path (v0.16.37 rig catch: every
                 # sandboxed tool died with FileNotFoundError).
                 python_executable,
-                "-P",
+                "-I",
                 temp_file_path,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,

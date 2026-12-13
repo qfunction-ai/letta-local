@@ -730,6 +730,12 @@ class AgentManager:
                 agent_secrets = agent_create.secrets or agent_create.tool_exec_environment_variables
 
                 if agent_secrets:
+                    # v0.16.44 security fix: refuse interpreter-influence
+                    # key names at write time.
+                    from letta.security.interpreter_env import refuse_interpreter_env_key
+
+                    for _k in agent_secrets:
+                        refuse_interpreter_env_key(_k)
                     # Encrypt environment variable values concurrently (async to avoid blocking event loop)
                     secrets_dict = await Secret.from_plaintexts_async(agent_secrets)
                     env_rows = [
@@ -1124,6 +1130,12 @@ class AgentManager:
 
             agent_secrets = agent_update.secrets if agent_update.secrets is not None else agent_update.tool_exec_environment_variables
             if agent_secrets is not None:
+                # v0.16.44 security fix: refuse interpreter-influence key
+                # names at write time.
+                from letta.security.interpreter_env import refuse_interpreter_env_key
+
+                for _k in agent_secrets:
+                    refuse_interpreter_env_key(_k)
                 # Fetch existing environment variables to check if values changed
                 result = await session.execute(select(AgentEnvironmentVariable).where(AgentEnvironmentVariable.agent_id == aid))
                 existing_env_vars = {env.key: env for env in result.scalars().all()}
