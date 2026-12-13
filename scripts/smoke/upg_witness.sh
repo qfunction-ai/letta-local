@@ -1237,8 +1237,13 @@ except Exception:
     compose cp "${OVR}/v7id.py" letta:/tmp/v7id.py >/dev/null
   fi
   V7_IDCFG="$(lettac sh -c 'cd /app && exec python3 /tmp/v7id.py config' 2>/dev/null | tail -1)"
-  lettac_psql <<< "INSERT INTO deployment_state (key, value) VALUES ('deployment_id', gen_random_uuid()::text) ON CONFLICT (key) DO NOTHING;" >/dev/null 2>&1 || true
-  V7_DEPLOY="$(lettac_psql <<< "SELECT value FROM deployment_state WHERE key = 'deployment_id';" 2>/dev/null | tr -d '[:space:]')"
+  # the audience comes from the product's own surface: GET
+  # /v1/admin/posture with the admin credential — the same rule as the
+  # smoke. The witness never writes deployment_state and never reads it
+  # from the database.
+  V7_DEPLOY="$(curl -s "${BASE}/v1/admin/posture" "${H[@]}" 2>/dev/null | python3 -c 'import json, sys
+try: print(json.load(sys.stdin).get("deployment_id",""))
+except Exception: print("")' | tr -d '[:space:]')"
   curl -s -o /dev/null -X PUT "${BASE}/v1/admin/apps/${V7_APP_ID}/identity" "${H[@]}" -H "Content-Type: application/json" -d "${V7_IDCFG}"
   V7_ASSERT="$(lettac sh -c 'cd /app && exec python3 /tmp/v7id.py sign "$1" "$2" "$3"' _ "${V7_APP_ID}" "${V7_DEPLOY}" "witness" 2>/dev/null | tail -1)"
   if [ -z "${V7_APP_ID}" ] || [ -z "${V7_USER_ID}" ] || [ -z "${V7_APP_KEY}" ] || [ -z "${V7_ASSERT}" ]; then
