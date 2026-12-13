@@ -4,16 +4,22 @@ from typing import List
 
 from fastapi import FastAPI, Request
 from opentelemetry import metrics
-from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter
 from opentelemetry.metrics import Meter, NoOpMeter
-from opentelemetry.sdk.metrics import Counter, Histogram, MeterProvider
-from opentelemetry.sdk.metrics.export import AggregationTemporality, PeriodicExportingMetricReader
 
 from letta.helpers.datetime_helpers import ns_to_ms
 from letta.log import get_logger
 from letta.otel.context import add_ctx_attribute, get_ctx_attributes
 from letta.otel.resource import get_resource, is_pytest_environment
 from letta.settings import settings
+
+# The SDK and exporter imports (OTLPMetricExporter, Counter, Histogram,
+# MeterProvider, AggregationTemporality, PeriodicExportingMetricReader)
+# are NOT module-level: opentelemetry 1.46's sdk.logs runs a resource-
+# detector thread pool at import time, and the sandboxed tool subprocess
+# imports this module through letta.utils under the seccomp fork block.
+# They load inside setup_metrics(), the only place they are used; server
+# behaviour with metrics configured is unchanged because setup imports
+# them on first use.
 
 logger = get_logger(__name__)
 
@@ -111,6 +117,12 @@ def setup_metrics(
     assert endpoint
 
     global _is_metrics_initialized, _meter
+    # the SDK and exporter imports load here, not at module level (see the
+    # module-header note)
+    from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter
+    from opentelemetry.sdk.metrics import Counter, Histogram, MeterProvider
+    from opentelemetry.sdk.metrics.export import AggregationTemporality, PeriodicExportingMetricReader
+
     preferred_temporality = AggregationTemporality(settings.otel_preferred_temporality)
     otlp_metric_exporter = OTLPMetricExporter(
         endpoint=endpoint,
