@@ -29,6 +29,39 @@ from letta.schemas.pip_requirement import PipRequirement
 logger = get_logger(__name__)
 
 
+# v0.16.44 security fix (the review round): a tool name is a Python
+# identifier and not a keyword. The name is interpolated into generated
+# call lines (`tool.name(...)`) inside the sandbox, so anything that is
+# not an identifier is either refused here or refused again at
+# generation time (tool_sandbox/base.py). Every path that sets a name —
+# create, update (explicit and json_schema-derived), upsert, import and
+# MCP — constructs one of these models, so the check lives here.
+def validate_tool_identifier_name(name) -> str:
+    import keyword
+
+    if name is None:
+        return name
+    if not isinstance(name, str) or not name.isidentifier() or keyword.iskeyword(name):
+        raise ValueError(
+            f"Tool name must be a Python identifier and not a keyword (got {name!r}): "
+            "the name is used to generate the sandbox call line."
+        )
+    return name
+
+
+def validate_tool_identifier_name_in_schemas(model):
+    """The json_schema (and args_json_schema) name of a SANDBOX tool
+    model must pass the same identifier check. MCP and Composio tools
+    never reach the sandbox call line, so their hyphenated names are
+    fine here; ToolManager calls this only for the sandbox tool types,
+    where tool_type is known."""
+    for key in ("json_schema", "args_json_schema"):
+        schema = getattr(model, key, None)
+        if isinstance(schema, dict) and schema.get("name") is not None:
+            validate_tool_identifier_name(schema.get("name"))
+    return model
+
+
 class BaseTool(LettaBase):
     __id_prefix__ = PrimitiveType.TOOL.value
 
@@ -41,6 +74,13 @@ class Tool(BaseTool):
     description: Optional[str] = Field(None, description="The description of the tool.")
     source_type: Optional[str] = Field(None, description="The type of the source code.")
     name: Optional[str] = Field(None, description="The name of the function.")
+
+
+    # NOTE: no identifier validator on the read model — rows stored
+    # before the rule (non-identifier names) must still convert. The rule
+    # is enforced on the write models (ToolCreate / ToolUpdate via
+    # ToolNameValidationMixin), again in ToolManager when a name is set,
+    # and at call-line generation in tool_sandbox/base.py.
     tags: List[str] = Field([], description="Metadata tags.")
 
     # code

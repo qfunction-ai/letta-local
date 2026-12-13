@@ -47,6 +47,14 @@ def generate_composio_tool_wrapper(action_name: str) -> tuple[str, str]:
     # Generate func name
     func_name = _generate_func_name_from_composio_action(action_name)
 
+    # v0.16.44 security fix: the name is interpolated into generated
+    # source that is never executed — sanitize to an identifier rather
+    # than refuse.
+    import re
+
+    func_name = re.sub(r"\W|^(?=\d)", "_", func_name)
+    if not func_name or func_name[0].isdigit():
+        func_name = "_" + func_name
     wrapper_function_str = f"""\
 def {func_name}(**kwargs):
     raise RuntimeError("Something went wrong - we should never be using the persisted source code for Composio. Please reach out to Letta team")

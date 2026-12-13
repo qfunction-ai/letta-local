@@ -298,8 +298,16 @@ class ToolNetworkGrantManager:
             "pip_requirements": _plain(tool.pip_requirements),
             "npm_requirements": _plain(tool.npm_requirements),
             "source_type": source_type,
+            # v0.16.44 security fix: the tool's identity is part of what a
+            # grant covers — renaming the tool or changing its schemas
+            # voids the grant with its audit event (grant_covered in
+            # tool_manager). Sorted-keys JSON keeps the ORM row and its
+            # to_pydantic() identical.
+            "name": getattr(tool, "name", None),
+            "json_schema": getattr(tool, "json_schema", None),
+            "args_json_schema": getattr(tool, "args_json_schema", None),
         }
-        encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":"))
+        encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":"), default=str)
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
     async def grant(self, tool_id: str, grant_hash: str, granted_by: str) -> ToolNetworkGrant:

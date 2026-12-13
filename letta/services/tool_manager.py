@@ -25,6 +25,7 @@ from letta.constants import (
     MODAL_SAFE_IMPORT_MODULES,
 )
 from letta.errors import LettaInvalidArgumentError, LettaToolNameConflictError, LettaToolNameSchemaMismatchError
+from letta.schemas.tool import validate_tool_identifier_name
 from letta.functions.functions import load_function_set
 from letta.helpers.tool_helpers import compute_tool_hash, generate_modal_function_name
 from letta.log import get_logger
@@ -399,8 +400,14 @@ class ToolManager:
                         )
 
         # make sure the name matches the json_schema
+        _sandbox_name_rule = pydantic_tool.tool_type in (ToolType.CUSTOM,)
         if not pydantic_tool.name:
             pydantic_tool.name = pydantic_tool.json_schema.get("name")
+            if _sandbox_name_rule:
+                # v0.16.44 security fix: the name is interpolated into the
+                # sandbox call line for custom tools. MCP and Composio
+                # tools never reach it, so their hyphenated names pass.
+                validate_tool_identifier_name(pydantic_tool.name)
         else:
             # if name is provided, make sure its less tahn the MAX_TOOL_NAME_LENGTH
             if len(pydantic_tool.name) > MAX_TOOL_NAME_LENGTH:
@@ -414,6 +421,8 @@ class ToolManager:
                     json_schema_name=pydantic_tool.json_schema.get("name"),
                     source_code=pydantic_tool.source_code,
                 )
+            if _sandbox_name_rule:
+                validate_tool_identifier_name(pydantic_tool.name)
 
         # Use atomic PostgreSQL upsert if available
         if settings.letta_pg_uri_no_default:
@@ -592,6 +601,14 @@ class ToolManager:
                 if pydantic_tool.metadata_ is None:
                     pydantic_tool.metadata_ = {}
                 pydantic_tool.metadata_["sandbox"] = "modal"
+
+            # v0.16.44 security fix: the name is interpolated into the
+            # sandbox call line for custom tools. MCP and Composio tools
+            # never reach it, so their hyphenated names pass.
+            if pydantic_tool.tool_type == ToolType.CUSTOM:
+                if not pydantic_tool.name:
+                    pydantic_tool.name = pydantic_tool.json_schema.get("name")
+                validate_tool_identifier_name(pydantic_tool.name)
 
             # Add tool hash to metadata for Modal deployment tracking
             tool_hash = compute_tool_hash(pydantic_tool)
@@ -1116,6 +1133,19 @@ class ToolManager:
         # Track if we need to check name uniqueness (check is done inside session with lock)
         needs_name_conflict_check = new_name != current_tool.name
 
+        # v0.16.44 security fix: the name is interpolated into the sandbox
+        # call line for custom tools — enforce the identifier rule when a
+        # path SETS a new name (defense in depth beside the manager's
+        # create check). MCP and Composio tools never reach the call
+        # line, so their hyphenated names pass. A name that is only
+        # carried over from an existing row is not re-set here: stored
+        # pre-rule names still fail the generation-time check in
+        # tool_sandbox/base.py, but an unrelated update must not refuse
+        # because of them.
+        _current_type = getattr(current_tool.tool_type, "value", current_tool.tool_type)
+        if needs_name_conflict_check and _current_type == ToolType.CUSTOM.value:
+            validate_tool_identifier_name(new_name)
+
         # Definitive checker for source code type
         if "source_code" in update_data:
             source_code = update_data.get("source_code", "")
@@ -1222,7 +1252,7 @@ class ToolManager:
             # overrides migration is Postgres-only) logs and proceeds —
             # the runtime hash check in the executor is what binds, so
             # network is blocked regardless.
-            grant_covered = ("source_code", "pip_requirements", "npm_requirements", "tool_type")
+            grant_covered = ("source_code", "pip_requirements", "npm_requirements", "tool_type", "name", "json_schema", "args_json_schema")
             if any(key in update_data for key in grant_covered) or updated_tool_type is not None:
                 await void_tool_network_grant(tool_id=tool.id, actor=actor)
 

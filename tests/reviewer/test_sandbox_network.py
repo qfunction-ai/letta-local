@@ -397,7 +397,7 @@ def _real_pydantic_tool(source="def f():\n    pass\n", pip_version="1.2.3", tool
 
     return PydanticTool(
         id="tool-1a2b3c4d",
-        name="net-tool",
+        name="net_tool",
         tool_type=ToolType.CUSTOM,
         source_code=source,
         pip_requirements=[PipRequirement(name="requests", version=pip_version)],
@@ -419,7 +419,7 @@ def test_the_orm_row_and_its_pydantic_hash_identically():
 
     row_data = dict(
         id="tool-1a2b3c4d",
-        name="net-tool",
+        name="net_tool",
         tool_type=ToolType.CUSTOM,
         source_code="def f():\n    pass\n",
         pip_requirements=[{"name": "requests", "version": "1.2.3"}],
@@ -530,7 +530,7 @@ def test_a_versionless_requirement_hashes_the_same_on_both_sides():
 
     row_data = dict(
         id="tool-2b3c4d5e",
-        name="net-tool-no-version",
+        name="net_tool_no_version",
         tool_type=ToolType.CUSTOM,
         source_code="def f():\n    pass\n",
         pip_requirements=[{"name": "requests"}],
