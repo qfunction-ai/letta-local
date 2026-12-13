@@ -215,7 +215,9 @@ class SyncServer(object):
             # A resusable httpx client
             timeout = httpx.Timeout(connect=10.0, read=20.0, write=10.0, pool=10.0)
             limits = httpx.Limits(max_connections=100, max_keepalive_connections=80, keepalive_expiry=300)
-            self.httpx_client = httpx.AsyncClient(timeout=timeout, follow_redirects=True, limits=limits)
+            # NO redirects on provider/model traffic: a 3xx must not carry an
+            # app-configured endpoint to another host (the provider URL policy)
+            self.httpx_client = httpx.AsyncClient(timeout=timeout, follow_redirects=False, limits=limits)
 
             # TODO: Replace this with the Anthropic client we have in house
             # Reuse the shared httpx client to prevent duplicate SSL contexts and connection pools

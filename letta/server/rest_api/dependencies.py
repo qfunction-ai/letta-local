@@ -489,3 +489,21 @@ async def get_letta_server() -> "SyncServer":
 
         # assert isinstance(server, SyncServer)
         return server
+
+
+async def enforce_provider_url_for_app(request: Request, url, field_label: str) -> None:
+    """The provider URL policy: for APP principals, provider base_url,
+    llm_config.model_endpoint and the embedding endpoint are judged at
+    write time — the sync policy plus a resolve of every address. The
+    admin principal is unchanged. A violation is a named 400."""
+    principal = getattr(request.state, "principal", None)
+    if principal is None or principal.kind != "app" or not url:
+        return
+    from letta.helpers.url_validation import resolve_provider_url_and_check
+
+    try:
+        await resolve_provider_url_and_check(url)
+    except ValueError as e:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=400, detail=f"{field_label} refused: {e}")

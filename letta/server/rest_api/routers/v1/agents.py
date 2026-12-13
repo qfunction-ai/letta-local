@@ -671,6 +671,13 @@ async def create_agent(
         from letta.server.rest_api.routers.v1.agent_policies import refuse_app_validation_opt_out
 
         refuse_app_validation_opt_out(http_request, agent.metadata)
+    if http_request is not None:
+        from letta.server.rest_api.dependencies import enforce_provider_url_for_app
+
+        if getattr(agent, "llm_config", None) is not None and getattr(agent.llm_config, "model_endpoint", None):
+            await enforce_provider_url_for_app(http_request, agent.llm_config.model_endpoint, "llm_config.model_endpoint")
+        if getattr(agent, "embedding_config", None) is not None and getattr(agent.embedding_config, "embedding_endpoint", None):
+            await enforce_provider_url_for_app(http_request, agent.embedding_config.embedding_endpoint, "embedding_config.embedding_endpoint")
     created = await server.create_agent_async(agent, actor=actor)
     if http_request is not None and agent.metadata and "enable_content_validation" in agent.metadata:
         from letta.server.rest_api.principal import principal_storage_id
@@ -707,6 +714,13 @@ async def modify_agent(
     # before any write; an admin disable upserts the audited
     # content_validation_off row, and an explicit re-enable revokes it.
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    if http_request is not None:
+        from letta.server.rest_api.dependencies import enforce_provider_url_for_app
+
+        if getattr(update_agent, "llm_config", None) is not None and getattr(update_agent.llm_config, "model_endpoint", None):
+            await enforce_provider_url_for_app(http_request, update_agent.llm_config.model_endpoint, "llm_config.model_endpoint")
+        if getattr(update_agent, "embedding_config", None) is not None and getattr(update_agent.embedding_config, "embedding_endpoint", None):
+            await enforce_provider_url_for_app(http_request, update_agent.embedding_config.embedding_endpoint, "embedding_config.embedding_endpoint")
     if http_request is not None:
         from letta.server.rest_api.routers.v1.agent_policies import refuse_app_validation_opt_out
 
