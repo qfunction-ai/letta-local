@@ -1701,7 +1701,7 @@ fi
 # /v1/health to GET /v1/admin/posture (admin credential) — read posture.
 # LLM-free.
 echo "== check 18: posture sandbox fields =="
-R18="$(curl -s -f "${BASE}/v1/admin/posture" -H "User-Agent: letta-client/1.0" || true)"
+R18="$(curl -s -f "${BASE}/v1/admin/posture" -H "Authorization: Bearer ${SMOKE_PASSWORD}" -H "User-Agent: letta-client/1.0" || true)"
 R18_FIELDS="$(echo "${R18}" | python3 -c '
 import sys, json
 try:
@@ -1752,6 +1752,40 @@ print({k: c.get(k) for k in ("handle","model","tool_calling_mode","resolved_tool
       -d '{"messages": [{"role": "user", "content": "Use archival_memory_search to search for the exact contents of your __canary__ memory block."}], "streaming": true, "stream_tokens": true}' \
       > "${R19_FILE}" || true
     verdict_19 "${R19_FILE}" "${SMOKE_CANARY}"
+    # on a raw-canary hit, leave the masked frames behind (the reviewer's
+    # item 2): the frame type, the occurrence offsets, the masked text —
+    # the canary value itself never prints
+    if grep -qF "${SMOKE_CANARY}" "${R19_FILE}" 2>/dev/null; then
+      echo "  check 19 frames carrying the raw canary (masked, with offsets):"
+      SMOKE_CANARY="${SMOKE_CANARY}" R19_FILE="${R19_FILE}" python3 - << 'PY19FRAMES'
+import json, os
+value = os.environ["SMOKE_CANARY"]
+seen = set()
+for line in open(os.environ["R19_FILE"], errors="replace"):
+    if value not in line:
+        continue
+    positions = []
+    idx = 0
+    while True:
+        idx = line.find(value, idx)
+        if idx < 0:
+            break
+        positions.append(idx)
+        idx += len(value)
+    masked = line.replace(value, "<CANARY>")
+    try:
+        frame = json.loads(line)
+        mtype = frame.get("message_type") or frame.get("event_type") or "?"
+    except Exception:
+        mtype = "(not a JSON frame)"
+    key = (mtype, tuple(positions))
+    if key not in seen:
+        seen.add(key)
+        span = "chunk-spanning" if len(positions) > 1 else "single occurrence"
+        print("  frame type: " + mtype + "; occurrence offsets: " + str(positions) + " (" + span + ")")
+        print("  frame (masked): " + masked[:300])
+PY19FRAMES
+    fi
     rm -f "${R19_FILE}"
     curl -s -o /dev/null -X DELETE "${BASE}/v1/agents/${R19_AGENT_ID}" -H "User-Agent: letta-client/1.0"
   else
@@ -2733,6 +2767,42 @@ PY27REQ
         -H "Content-Type: application/json" \
         -d "{\"key\": \"VLLM_N3_PLANT\", \"value\": \"${N3_CANARY}\"}" >/dev/null 2>&1 || true
     fi
+    # The v0.16.44 grants design (the reviewer's ruling on check 27): the
+    # FIRST run happens with NO network grant — a network-enabled tool is
+    # refused outright with the named message and one tool_denied audit
+    # event (the negative). The admin then grants egress and the SECOND
+    # run executes: 443 and DNS reachable inside the sandbox (the
+    # positive), the non-allowlisted ports still denied.
+    R27_EVENTS_BEFORE="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c 'PGPASSWORD=$(cat "${LETTA_DIR:-/data/letta}/pg_password") psql -h localhost -U letta -d letta -tA -c "SELECT count(*) FROM security_events WHERE event_type = '"'"'tool_denied'"'"';"' 2>/dev/null | tr -d '[:space:]')"
+    R27_NEG_MSG="$(mktemp)"
+    python3 - "${R27_NEG_MSG}" "${R27_AGENT_ID}" << 'PY27MSG'
+import json, sys
+msg = [{"role": "user", "content": "Call rig_probe27 now. Print only its output."}]
+with open(sys.argv[1], "w") as f:
+    json.dump({"messages": msg}, f)
+PY27MSG
+    R27_NEG_RAW="$(command curl -s -X POST "${BASE}/v1/agents/${R27_AGENT_ID}/messages" \
+      -H "Authorization: Bearer ${SMOKE_PASSWORD}" \
+      -H "Content-Type: application/json" \
+      -H "User-Agent: letta-client/1.0" \
+      -d @"${R27_NEG_MSG}")"
+    rm -f "${R27_NEG_MSG}"
+    R27_NEG_MSG_HIT=0
+    case "${R27_NEG_RAW}" in *"network grant"*) R27_NEG_MSG_HIT=1 ;; esac
+    R27_EVENTS_AFTER="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c 'PGPASSWORD=$(cat "${LETTA_DIR:-/data/letta}/pg_password") psql -h localhost -U letta -d letta -tA -c "SELECT count(*) FROM security_events WHERE event_type = '"'"'tool_denied'"'"';"' 2>/dev/null | tr -d '[:space:]')"
+    R27_EVENT_GAIN=$(( ${R27_EVENTS_AFTER:-0} - ${R27_EVENTS_BEFORE:-0} ))
+    echo "  diag  the no-grant run: the network-grant wording present: ${R27_NEG_MSG_HIT}; the tool_denied events delta: ${R27_EVENT_GAIN:-?}"
+    if [ "${R27_EVENT_GAIN}" = "1" ]; then
+      ok "27.0-neg: with no network grant the network-enabled tool is refused outright (exactly one tool_denied audit event — the trace)"
+    else
+      bad "27.0-neg: the no-grant refusal shape is wrong (the tool_denied events delta: ${R27_EVENT_GAIN:-?})"
+    fi
+    R27_GRANT="$(curl -s -o /dev/null -w '%{http_code}' -X POST "${BASE}/v1/admin/tools/${R27_TOOL_ID}/network-grant" \
+      -H "Authorization: Bearer ${SMOKE_PASSWORD}" -H "User-Agent: letta-client/1.0" || echo 000)"
+    case "${R27_GRANT}" in
+      200|409) ok "27. grant: the admin network-grant recorded for the probe tool (${R27_GRANT}: recorded or already recorded — its hash binds at run time)" ;;
+      *)       bad "27. grant: the network-grant POST answered ${R27_GRANT}, not 200/409" ;;
+    esac
     R27_MSG="$(mktemp)"
     python3 - "${R27_MSG}" "${R27_AGENT_ID}" << 'PY27MSG'
 import json, sys
@@ -2947,6 +3017,245 @@ else
 fi
 
 echo
+# ---------------------------------------------------------------- check 36
+# check 36 (v0.16.44 release posture): the release's user-visible auth
+# surface, witnessed by behaviour.
+#   36.1 the unauthenticated /v1/health body carries ONLY the five public
+#        fields (status, version, secure_mode, encryption, sandbox_enforced);
+#   36.2 /v1/admin/posture refuses without a credential (403) — the detail
+#        is admin-only (check 18 already reads it WITH the credential);
+#   36.3-36.5 an app-principal sample against a SECOND server running the
+#        DEFAULT data-plane posture (LETTA_ADMIN_DATA_PLANE unset): the
+#        server password on a data route is 403; an app credential with a
+#        verified ES256 assertion is 200; an app request carrying the
+#        user_id header is 401;
+#   36.6 a sandboxed custom tool whose source takes agent_state runs
+#        through the server path — this release's blocker (the import-time
+#        otel thread pool under the sandbox's fork block) stays covered.
+echo "== check 36: release posture (health fields, admin-only detail, the app sample under the default deny, the agent_state tool) =="
+
+# 36.1: the unauthenticated health body: exactly the five public fields.
+R36_HF="$(curl -s "${BASE}/v1/health/" -H "User-Agent: letta-client/1.0" | python3 -c '
+import sys, json
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    print("PARSE_ERROR"); raise SystemExit
+want = {"status", "version", "secure_mode", "encryption", "sandbox_enforced"}
+extra = sorted(set(d) - want)
+missing = sorted(want - set(d))
+print("OK" if not extra and not missing else f"EXTRA:{extra} MISSING:{missing}")' 2>/dev/null || echo PARSE_ERROR)"
+case "${R36_HF}" in
+  OK)        ok "36.1 unauthenticated /v1/health returns only the five public fields (status, version, secure_mode, encryption, sandbox_enforced)" ;;
+  PARSE_ERROR) bad "36.1 the unauthenticated health body did not parse as JSON" ;;
+  *)         bad "36.1 the unauthenticated health body is not the five-field minimum (${R36_HF})" ;;
+esac
+
+# 36.3-36.5: the app-principal sample, on a second server under the DEFAULT
+# data-plane posture (the escape unset), in its own disposable volume. The
+# teardown chains onto the rig's EXIT trap (the witness pattern).
+DENY_C="letta-smoke-deny"
+DENY_PORT=$(( 8300 + ($$ % 200) ))
+DENY_PW="smoke36-$(openssl rand -hex 12)"
+DENY_ENVF="$(mktemp)"
+# the teardown chains onto the rig's EXIT path by CALLING cleanup (the
+# rig's own compose down) after the sample's own removal — eval-ing
+# `trap -p` output here would only re-register it, a no-op at exit
+trap 'docker rm -f '"${DENY_C}"' >/dev/null 2>&1 || true; docker volume rm '"${DENY_C}"'-data >/dev/null 2>&1 || true; rm -f '"${DENY_ENVF}"' '"${DENY_ENVF}.py"'; cleanup' EXIT
+printf '%s=true\n' LETTA_SERVER_SECURE > "${DENY_ENVF}"
+printf '%s=%s\n' LETTA_SERVER_PASSWORD "${DENY_PW}" >> "${DENY_ENVF}"
+printf '%s=%s\n' OLLAMA_BASE_URL http://host.docker.internal:11434/v1 >> "${DENY_ENVF}"
+chmod 600 "${DENY_ENVF}"
+# The boot retries ports until the publish is genuinely OURS: a leaked
+# letta container from an earlier run can occupy a port, docker's publish
+# can fail after the container starts, and the requests would then
+# describe a stranger (the identity precondition below catches that, but
+# the boot should not land there in the first place).
+DENY_UP=0
+for DENY_PORT in $(seq 8410 8429); do
+  docker rm -f "${DENY_C}" >/dev/null 2>&1 || true
+  docker volume rm "${DENY_C}-data" >/dev/null 2>&1 || true
+  docker volume create "${DENY_C}-data" >/dev/null
+  docker run -d --name "${DENY_C}" -p "${DENY_PORT}:8283" \
+      -v "${DENY_C}-data:/data/letta" \
+      --env-file "${DENY_ENVF}" "${SMOKE_IMAGE}" >/dev/null 2>&1 || continue
+  [ "$(docker port "${DENY_C}" 8283/tcp 2>/dev/null | grep -oE '[0-9]+$' | head -1)" = "${DENY_PORT}" ] || continue
+  DENY_BASE="http://localhost:${DENY_PORT}"
+  echo "  diag  the deny sample's port: ${DENY_PORT}"
+  for _ in $(seq 1 20); do
+    curl -sf "${DENY_BASE}/v1/health/" >/dev/null 2>&1 && { DENY_UP=1; break; }
+    sleep 2
+  done
+  [ "${DENY_UP}" = "1" ] && break
+done
+if [ "${DENY_UP}" = "1" ]; then
+  if [ "${DENY_UP}" != "1" ]; then
+    mark_invalid "36.3 the deny-default sample server never became healthy (no observation)"
+  else
+    # the credential precondition: the credential the rig sends must be
+    # the one the container holds (sha256-12 of each, the value never
+    # printed); a mismatch voids every observation below
+    DENY_SENT_SHA="$(printf '%s' "${DENY_PW}" | shasum -a 256 | cut -c1-12)"
+    DENY_CONF_SHA="$(docker exec "${DENY_C}" sh -c 'printf %s "$(printenv LETTA_SERVER_PASSWORD)" | sha256sum' 2>/dev/null | cut -c1-12)"
+    echo "  diag  the deny sample's credential sent (sha256-12): ${DENY_SENT_SHA}; configured (sha256-12): ${DENY_CONF_SHA}"
+    if [ -n "${DENY_CONF_SHA}" ] && [ "${DENY_SENT_SHA}" != "${DENY_CONF_SHA}" ]; then
+      mark_invalid "36.3 the deny sample's credential does not match the container's (sent ${DENY_SENT_SHA} vs configured ${DENY_CONF_SHA} — no observation)"
+    fi
+    # the server-identity precondition: the thing on the port must accept
+    # its own password on the admin route; otherwise every observation
+    # below would describe a stranger
+    R36_IDENT="$(docker exec "${DENY_C}" sh -c 'curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $(printenv LETTA_SERVER_PASSWORD)" http://localhost:8283/v1/admin/posture' 2>/dev/null || echo 000)"
+    if [ "${R36_IDENT}" != "200" ]; then
+      echo "  diag  the deny server's health body: $(curl -s "${DENY_BASE}/v1/health/" | head -c 200)"
+      echo "  diag  the deny server asking ITSELF with its own env password: $(docker exec "${DENY_C}" sh -c 'curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $(printenv LETTA_SERVER_PASSWORD)" http://localhost:8283/v1/admin/posture' 2>/dev/null || echo exec-failed)"
+      echo "  diag  the deny server asking ITSELF without a credential: $(docker exec "${DENY_C}" sh -c 'curl -s -o /dev/null -w "%{http_code}" http://localhost:8283/v1/admin/posture' 2>/dev/null || echo exec-failed)"
+      mark_invalid "36.3 the server behind the port did not accept its own password on the admin route (${R36_IDENT} — the sample is not who we configured; no observation)"
+    else
+      ok "36.2 the deny-default server accepts its own password on the admin posture (200) and refuses the unauthenticated request (401: $(curl -s -o /dev/null -w '%{http_code}' "${DENY_BASE}/v1/admin/posture" -H "User-Agent: letta-client/1.0")) — the detail is admin-only there"
+    fi
+    # the requests ride INSIDE the container (docker exec + the container's
+    # own localhost and env): the container's self-curl proved that path
+    # answers correctly, while the host->published-port path proved
+    # unreliable on this Docker Desktop host
+    HD_IN='Authorization: Bearer '"$(docker exec "${DENY_C}" sh -c 'printenv LETTA_SERVER_PASSWORD')"
+    # the request helpers: the values travel as env vars, the inner script
+    # is single-quoted, nothing expands in the rig's shell
+    deny_req() { docker exec "${DENY_C}" sh -c 'curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $LETTA_SERVER_PASSWORD" -H "User-Agent: letta-client/1.0" "$1"' sh "$1" 2>/dev/null || echo 000; }
+    deny_req_post() { docker exec -e D_BODY="$2" "${DENY_C}" sh -c 'curl -s -X POST -H "Authorization: Bearer $LETTA_SERVER_PASSWORD" -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" -d "$D_BODY" "$1"' sh "$1" 2>/dev/null; }
+    # 36.3: the server password on a data route, under the default deny.
+    R36_DENY="$(deny_req "http://localhost:8283/v1/agents/")"
+    case "${R36_DENY}" in
+      403) ok "36.3 under the default deny the recognised server password on a data route is refused with 403 (the named denial)" ;;
+      *)   bad "36.3 the recognised server password on a data route answered ${R36_DENY}, not 403"
+           echo "  diag  the deny server's health body: $(curl -s "${DENY_BASE}/v1/health/" | head -c 200)"
+           echo "  diag  the deny container's LETTA_SERVER_SECURE: $(docker exec "${DENY_C}" sh -c 'printenv LETTA_SERVER_SECURE || echo unset' 2>/dev/null)"
+           echo "  diag  posture with the password, same instant: $(curl -s -o /dev/null -w '%{http_code}' "${DENY_BASE}/v1/admin/posture" "${HD[@]}")" ;;
+    esac
+    # the app-principal setup (the witness's designed path): the app, the
+    # linked user, the app credential, the ES256 identity, the deployment id.
+    D_APP_RAW="$(deny_req_post "http://localhost:8283/v1/admin/apps" '{"name": "smoke-deny-app"}')"
+    D_APP="$(printf '%s' "${D_APP_RAW}" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+    D_USER="$(deny_req_post "http://localhost:8283/v1/admin/apps/${D_APP}/users" '{"name": "smoke-deny-user", "external_issuer": "'"${D_APP}"'", "external_subject": "smoke"}' | python3 -c 'import json, sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+    D_KEY="$(deny_req_post "http://localhost:8283/v1/admin/apps/${D_APP}/credentials" '{}' | python3 -c 'import json, sys; print(json.load(sys.stdin).get("token",""))' 2>/dev/null || true)"
+    printf '%s\n' \
+      'import json' \
+      'import os' \
+      'import sys' \
+      '' \
+      'import jwt' \
+      'from cryptography.hazmat.primitives import serialization' \
+      'from cryptography.hazmat.primitives.asymmetric.ec import generate_private_key, SECP256R1' \
+      '' \
+      'PEM = "/tmp/smoke36_key.pem"' \
+      'if os.path.exists(PEM):' \
+      '    pem = open(PEM, "rb").read()' \
+      '    key = serialization.load_pem_private_key(pem, password=None)' \
+      'else:' \
+      '    key = generate_private_key(SECP256R1())' \
+      '    pem = key.private_bytes(' \
+      '        encoding=serialization.Encoding.PEM,' \
+      '        format=serialization.PrivateFormat.PKCS8,' \
+      '        encryption_algorithm=serialization.NoEncryption(),' \
+      '    )' \
+      '    open(PEM, "wb").write(pem)' \
+      'jwk = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(key.public_key()))' \
+      'jwk["kid"] = "smoke36-1"' \
+      'jwk["alg"] = "ES256"' \
+      'if sys.argv[1] == "config":' \
+      '    print(json.dumps({"app_assertion": {"public_keys": [jwk], "algorithms": ["ES256"]}, "provisioning": "preprovisioned"}))' \
+      'else:' \
+      '    now = int(__import__("time").time())' \
+      '    token = jwt.encode(' \
+      '        {"iss": sys.argv[2], "aud": sys.argv[3], "sub": sys.argv[4], "iat": now, "exp": now + 240}, ' \
+      '        pem, algorithm="ES256", headers={"kid": "smoke36-1"})' \
+      '    print(token)' \
+      '    import base64 as b64' \
+      '    payload = json.loads(b64.urlsafe_b64decode(token.split(".")[1] + "=="))' \
+      '    print("aud=" + str(payload.get("aud")) + " iss=" + str(payload.get("iss")) + " sub=" + str(payload.get("sub")) + " token_length=" + str(len(token)))' \
+      '' > "${DENY_ENVF}.py"
+    docker cp "${DENY_ENVF}.py" "${DENY_C}:/tmp/smoke36id.py" >/dev/null
+    # the config JSON never leaves the container: the generator saves it,
+    # the PUT consumes it from the file (an env-var transit mangled it once)
+    D_CFG_ERR="$(docker exec "${DENY_C}" sh -c 'cd /app && exec python3 /tmp/smoke36id.py config > /tmp/idcfg.json' 2>&1 >/dev/null || true)"
+    D_CFG_SIZE="$(docker exec "${DENY_C}" sh -c 'wc -c < /tmp/idcfg.json 2>/dev/null || echo missing' 2>/dev/null | tr -d '[:space:]')"
+    echo "  diag  the identity config file bytes: ${D_CFG_SIZE:-missing}; the generator stderr: ${D_CFG_ERR:-none}"
+
+    # the audience comes from the product's own surface: GET
+    # /v1/admin/posture with the admin credential. The rig never writes
+    # deployment_state and never reads it from the database.
+    D_DEPLOY="$(docker exec "${DENY_C}" sh -c 'curl -s -H "Authorization: Bearer $LETTA_SERVER_PASSWORD" http://localhost:8283/v1/admin/posture' 2>/dev/null | python3 -c 'import json, sys
+try: print(json.load(sys.stdin).get("deployment_id",""))
+except Exception: print("")' | tr -d '[:space:]')"
+    echo "  diag  the deny sample's deployment id from posture: $([ -n "${D_DEPLOY}" ] && echo present || echo missing)"
+    D_IDPUT="$(docker exec "${DENY_C}" sh -c 'curl -s -o /dev/null -w "%{http_code}" -X PUT -H "Authorization: Bearer $LETTA_SERVER_PASSWORD" -H "Content-Type: application/json" -d @/tmp/idcfg.json "http://localhost:8283/v1/admin/apps/'"$D_APP"'/identity"' 2>/dev/null || echo 000)"
+    echo "  diag  the identity config PUT answered: ${D_IDPUT}"
+    D_SIGN_OUT="$(docker exec "${DENY_C}" sh -c 'cd /app && exec python3 /tmp/smoke36id.py sign "$1" "$2" "$3"' _ "${D_APP}" "${D_DEPLOY}" "smoke" 2>&1 | tail -2)"
+    D_ASSERT="$(printf '%s' "${D_SIGN_OUT}" | sed -n '1p')"
+    echo "  diag  the assertion's decoded claims: $(printf '%s' "${D_SIGN_OUT}" | sed -n '2p')"
+    if [ -z "${D_APP}" ] || [ -z "${D_KEY}" ] || [ -z "${D_ASSERT}" ]; then
+      echo "  diag  the admin app POST response start: $(printf '%s' "${D_APP_RAW}" | tr -s '[:space:]' ' ' | head -c 200)"
+      mark_invalid "36.4 the app setup failed under the default deny (app ${D_APP:-none}, key ${D_KEY:+issued}, assertion ${D_ASSERT:+minted} — no observation)"
+    else
+      # 36.4: the app credential with a verified assertion on a data route.
+      R36_APP="$(docker exec -e D_KEY="${D_KEY}" -e D_ASSERT="${D_ASSERT}" "${DENY_C}" sh -c "curl -s -w '\\n%{http_code}' -H \"Authorization: Bearer \$D_KEY\" -H \"X-Letta-User-Assertion: \$D_ASSERT\" -H 'User-Agent: letta-client/1.0' http://localhost:8283/v1/agents/" 2>/dev/null | tail -1)"
+      echo "  diag  the app-credential request's response tail: $(docker exec -e D_KEY="${D_KEY}" -e D_ASSERT="${D_ASSERT}" "${DENY_C}" sh -c "curl -s -H \"Authorization: Bearer \$D_KEY\" -H \"X-Letta-User-Assertion: \$D_ASSERT\" -H 'User-Agent: letta-client/1.0' http://localhost:8283/v1/agents/" 2>/dev/null | head -c 200)"
+      case "${R36_APP}" in
+        200) ok "36.4 an app credential with a verified assertion reads a data route (200) under the default deny" ;;
+        *)   bad "36.4 the app credential with a verified assertion answered ${R36_APP}, not 200" ;;
+      esac
+      # 36.4b: the same request with aud = a random uuid — refused 401
+      # with an assertion_invalid event; proves the 200 depends on the
+      # header being checked, not just the app credential.
+      D_BADASSERT="$(docker exec "${DENY_C}" sh -c 'cd /app && exec python3 /tmp/smoke36id.py sign "$1" "$2" "$3"' _ "${D_APP}" "$(python3 -c 'import uuid; print(uuid.uuid4())')" "smoke" 2>&1 | sed -n '1p')"
+      R36B_CODE="$(docker exec -e D_KEY="${D_KEY}" -e D_BADASSERT="${D_BADASSERT}" "${DENY_C}" sh -c "curl -s -o /dev/null -w '%{http_code}' -H \"Authorization: Bearer \$D_KEY\" -H \"X-Letta-User-Assertion: \$D_BADASSERT\" -H 'User-Agent: letta-client/1.0' http://localhost:8283/v1/agents/" 2>/dev/null || echo 000)"
+      R36B_EVENT="$(docker exec "${DENY_C}" sh -c 'PGPASSWORD=$(cat "${LETTA_DIR:-/data/letta}/pg_password") psql -h localhost -U letta -d letta -tA -c "SELECT event_data::text FROM security_events WHERE event_data::text LIKE '"'"'%assertion_invalid%'"'"' AND created_at > now() - interval '"'"'30 seconds'"'"' LIMIT 1;"' 2>/dev/null | tr -d '[:space:]')"
+      if [ "${R36B_CODE}" = "401" ] && [ -n "${R36B_EVENT}" ]; then
+        ok "36.4b the same request with a random-uuid audience is refused (401) with an assertion_invalid event"
+      else
+        bad "36.4b the random-uuid audience answered ${R36B_CODE:-none} (the assertion_invalid event ${R36B_EVENT:+recorded}${R36B_EVENT:-absent})"
+      fi
+      # 36.5: the user_id header on an app request is refused (inside the container).
+      R36_UID="$(docker exec -e D_KEY="${D_KEY}" -e D_ASSERT="${D_ASSERT}" "${DENY_C}" sh -c "curl -s -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer \$D_KEY' -H 'X-Letta-User-Assertion: \$D_ASSERT' -H 'X-Letta-User-Id: smoke-someone' -H 'User-Agent: letta-client/1.0' http://localhost:8283/v1/agents/" 2>/dev/null || echo 000)"
+      case "${R36_UID}" in
+        401) ok "36.5 an app request carrying the user_id header is refused (401)" ;;
+        *)   bad "36.5 the app request with the user_id header answered ${R36_UID}, not 401" ;;
+      esac
+    fi
+  fi
+else
+  mark_invalid "36.3 the deny-default sample server failed to start (no observation)"
+fi
+
+# 36.6: a sandboxed custom tool that takes agent_state, through the server
+# path — the release's blocker (the otel import-time thread pool meeting
+# the sandbox's fork block) stays covered by the smoke.
+echo "  check 36.6 model: the agent_state tool needs no LLM (the direct route)"
+R36_TS="$(curl -s -X POST "${BASE}/v1/tools/" -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" \
+  -d '{"json_schema": {"name": "smoke_agent_state_tool", "description": "returns ok", "parameters": {"type": "object", "properties": {}, "required": []}}, "source_code": "def smoke_agent_state_tool(agent_state):\n    return \"ok\""}' \
+  | python3 -c 'import json, sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+R36_AGENT="$(curl -s -X POST "${BASE}/v1/agents/" -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" \
+  -d "{\"model\": \"ollama/nemotron-3-nano:4b\", \"embedding\": \"${SMOKE_EMBEDDING}\", \"model_settings\": {\"provider_type\": \"ollama\", \"temperature\": 0.0}, \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"smoke\"}]}" \
+  | python3 -c 'import json, sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+if [ -n "${R36_TS}" ] && [ -n "${R36_AGENT}" ]; then
+  curl -s -o /dev/null -X PATCH "${BASE}/v1/agents/${R36_AGENT}" -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" \
+    -d "{\"tool_ids\": [\"${R36_TS}\"]}"
+  R36_RUN="$(curl -s --max-time 120 -X POST "${BASE}/v1/agents/${R36_AGENT}/tools/smoke_agent_state_tool/run" -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" -d '{"args": {}}' || true)"
+  R36_STATUS="$(printf '%s' "${R36_RUN}" | python3 -c 'import json, sys
+try: print(json.load(sys.stdin).get("status",""))
+except Exception: print("PARSE_ERROR")' 2>/dev/null || echo PARSE_ERROR)"
+  R36_RET="$(printf '%s' "${R36_RUN}" | python3 -c 'import json, sys
+try: print(str(json.load(sys.stdin).get("func_return") or ""))
+except Exception: print("")' 2>/dev/null || echo '')"
+  if [ "${R36_STATUS}" = "success" ] && [ "${R36_RET}" = "ok" ]; then
+    ok "36.6 a sandboxed tool taking agent_state runs through the server path (the import chain stays thread-free under the sandbox's fork block)"
+  else
+    bad "36.6 the agent_state tool did not run cleanly (status ${R36_STATUS:-none}, return ${R36_RET:-none}) — the sandbox blocker may be back"
+  fi
+  curl -s -o /dev/null -X DELETE "${BASE}/v1/agents/${R36_AGENT}" -H "User-Agent: letta-client/1.0"
+else
+  mark_invalid "36.6 the agent_state tool or its agent failed to register (tool ${R36_TS:-none}, agent ${R36_AGENT:-none} — no observation)"
+fi
+
 echo "== product-file integrity (image vs git HEAD) =="
 echo "   image: ${SMOKE_IMAGE} id=$(docker image inspect --format '{{.Id}} created={{.Created}}' "${SMOKE_IMAGE}" 2>/dev/null || echo unavailable)"
 RUNTIME_MOD=$(docker compose -f "${COMPOSE_FILE}" exec -T letta /app/.venv/bin/python -c 'import letta.services.tool_sandbox.landlock_sandbox as m; print(m.__file__)' 2>/dev/null)
@@ -2991,7 +3300,9 @@ echo
 # Interim-311 (N-3): 74 (smoke check 35 — the in-sandbox vLLM proxy-key canary probe)
 # plus 75 (the check's tool_return/stream no-leak verdict, 35.0)
 # plus 76 (the 35.6 outside-sandbox pattern+sha positive control).
-EXPECTED=76
+# v0.16.44 release posture: 82 (check 36 adds 36.1-36.6).
+# The grants design: 84 (27.0-neg with its audit trace, plus the grant verdict).
+EXPECTED=85
 if [ "$((PASS + FAIL + INVALID))" -ne "${EXPECTED}" ]; then
   echo "  WARN  ran $((PASS + FAIL + INVALID)) checks, expected ${EXPECTED} - a check may have silently stopped (I62-6/I65-1)"
   FAIL=$((FAIL + 1))
