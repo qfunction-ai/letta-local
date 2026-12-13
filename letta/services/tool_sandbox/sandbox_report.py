@@ -26,7 +26,7 @@ def _ports_text(env):
     except ValueError as e:
         return None, f"refused: {e}"
     source = PORTS_ENV if str(env.get(PORTS_ENV, "")).strip() else "the default"
-    return ports, f"run sandboxed, TCP connect to ports {', '.join(str(p) for p in ports)} only ({source}; a sandbox config can narrow it)"
+    return ports, f"run sandboxed, TCP connect to ports {', '.join(str(p) for p in ports)} only for tools with an admin network grant ({source}; a sandbox config can narrow the list)"
 
 
 def decide(executor, abi, net_rules_ok, env):

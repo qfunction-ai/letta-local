@@ -134,7 +134,7 @@ def test_the_server_port_is_reserved_when_not_8283(monkeypatch):
 def test_the_report_says_configs_can_narrow():
     from letta.services.tool_sandbox.sandbox_report import decide
 
-    assert decide("landlock", 8, True, {})[1].endswith("(the default; a sandbox config can narrow it)")
+    assert decide("landlock", 8, True, {})[1].endswith("(the default; a sandbox config can narrow the list)")
 
 
 @pytest.mark.parametrize("value", ["443,5432", "abc", "443,4317"])
