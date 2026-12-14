@@ -151,7 +151,7 @@ def test_rig_probes_hostname_resolution():
     assert 'socket.getaddrinfo("letta", 8283, type=socket.SOCK_STREAM)' in rig
     assert 'results["27.5-dns"] = "RESOLVED"' in rig and 'out["dns"] = "RESOLVED"' in rig
     assert 'verdict_check27_dns "${R27_REPORT}" "${PC_RAW}"' in rig
-    assert "\nEXPECTED=85\n" in rig  # 82 + 27.0-neg and the grant (the no-grant refusal with its audit trace)
+    assert "\nEXPECTED=86\n" in rig  # 82 + 27.0-neg and the grant (the no-grant refusal with its audit trace)
     # the grants design: the negative run precedes the grant, and the grant
     # rides the admin network-grant route; the refusal's audit event is the
     # negative's trace (the wording travels through the LLM relay, so the

@@ -6,6 +6,7 @@ call. The Alibaba metadata address joins the refused list."""
 import ast
 import asyncio
 import pathlib
+import re
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -83,6 +84,21 @@ def _gate_violations() -> list[str]:
                 # requests: the module-prefixed calls
                 if receiver_name == "requests" and "allow_redirects" not in keywords:
                     violations.append(f"{line} requests.{name}(...) without allow_redirects=False")
+            # the pairing rule: an ASYNC SDK constructor must receive an
+            # ASYNC http client (the defect: a sync preparer fed
+            # AsyncOpenAI and the SDK raised TypeError at call time)
+            if name in {"AsyncOpenAI", "AsyncAzureOpenAI", "AsyncAnthropic", "AsyncAnthropicBedrock"}:
+                keywords = {k.arg for k in node.keywords}
+                if "http_client" in keywords:
+                    src_lines = path.read_text().splitlines()
+                    window = "\n".join(src_lines[max(0, node.lineno - 14) : node.lineno + 4])
+                    if re.search(r"provider_sync_http_client\(|\bsync_http_client\b|httpx\.Client\(", window):
+                        violations.append(f"{line} {name}(...) fed a SYNC http client")
+                else:
+                    src_lines = path.read_text().splitlines()
+                    window = "\n".join(src_lines[max(0, node.lineno - 16) : node.lineno + 4])
+                    if "provider_sync_http_client" in window:
+                        violations.append(f"{line} {name}(...) built from a sync-client kwargs preparer")
             if name in {"AsyncClient", "Client"}:
                 src_lines = path.read_text().splitlines()
                 window = "\n".join(src_lines[max(0, node.lineno - 3) : node.lineno + 6])
@@ -306,3 +322,55 @@ def test_an_app_refresh_on_a_refused_stored_url_is_refused_with_no_outbound_call
 
     assert status == 400, (status, text)
     assert stub_server.provider_manager._sync_default_models_for_provider.await_count == 0
+
+
+def test_the_real_embedding_request_builds_an_async_client_and_answers(monkeypatch):
+    """End to end: the kwargs returned for a server-configured
+    ollama embedding config must build a REAL AsyncOpenAI (a sync client
+    raises TypeError at construction), and request_embeddings must
+    return vectors through a MockTransport — no network."""
+    import asyncio
+
+    import httpx
+    from openai import AsyncOpenAI
+
+    from letta.schemas.embedding_config import EmbeddingConfig
+
+    client = _client_for_endpoint(monkeypatch)
+    emb = EmbeddingConfig(
+        embedding_model="embeddinggemma",
+        embedding_endpoint_type="openai",
+        embedding_endpoint=OLLAMA_BASE + "/v1",
+        embedding_dim=768,
+        batch_size=1,
+    )
+
+    async def run():
+        kwargs = await client._prepare_client_kwargs_embedding_async(emb)
+        return kwargs
+
+    kwargs = asyncio.run(run())
+    # construction itself is the assertion: a sync http_client raises TypeError here
+    real = AsyncOpenAI(**kwargs)
+    assert isinstance(real._client, httpx.AsyncClient)
+    assert real._client.follow_redirects is False
+
+    # request_embeddings builds its own client from the preparer: patch
+    # the CLIENT FACTORY so the internal construction rides the
+    # MockTransport too (proving the pairing end to end)
+    captured = {}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        return httpx.Response(200, json={"object": "list", "data": [{"object": "embedding", "index": 0, "embedding": [0.1, 0.2, 0.3]}], "model": "embeddinggemma", "usage": {"prompt_tokens": 1, "total_tokens": 1}})
+
+    # openai_client binds the factory name at import time — patch THERE
+    import letta.llm_api.openai_client as _oc
+
+    def _mock_client(**kwargs):
+        return httpx.AsyncClient(follow_redirects=False, transport=httpx.MockTransport(_handler))
+
+    monkeypatch.setattr(_oc, "provider_async_http_client", _mock_client)
+    vectors = asyncio.run(client.request_embeddings(["hello"], emb))
+    assert vectors and vectors[0] == [0.1, 0.2, 0.3]
+    assert captured["url"].startswith(OLLAMA_BASE)

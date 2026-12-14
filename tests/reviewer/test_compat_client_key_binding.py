@@ -76,11 +76,23 @@ class _Recorder:
 
         class _Sync:
             def __init__(self, **kwargs):
+                import httpx as _httpx
+
+                hc = kwargs.get("http_client")
+                if hc is not None and isinstance(hc, _httpx.AsyncClient):
+                    raise TypeError("Invalid http_client argument; the SYNC client needs httpx.Client")
                 rec.calls.append(kwargs)
                 self.chat = SimpleNamespace(completions=SimpleNamespace(create=lambda **kw: _resp()))
 
         class _Async:
             def __init__(self, **kwargs):
+                import httpx as _httpx
+
+                hc = kwargs.get("http_client")
+                if hc is not None and not isinstance(hc, _httpx.AsyncClient):
+                    raise TypeError(
+                        f"Invalid http_client argument; Expected an instance of httpx.AsyncClient, got {type(hc).__name__}"
+                    )
                 rec.calls.append(kwargs)
 
                 async def _create(**kw):

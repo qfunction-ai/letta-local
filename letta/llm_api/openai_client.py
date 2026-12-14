@@ -247,7 +247,10 @@ class OpenAIClient(LLMClientBase):
                 "(e.g. Ollama embeddinggemma) or provide a key. Refusing to send document "
                 "content to api.openai.com unauthenticated (v0.16.40 R-7)."
             )
-        return {"api_key": api_key, "base_url": endpoint, "http_client": provider_sync_http_client()}
+        # no http_client here: the only caller is the ASYNC embedding
+        # entry, which binds the async no-redirect client itself — a sync
+        # client here makes AsyncOpenAI(**kwargs) raise TypeError
+        return {"api_key": api_key, "base_url": endpoint}
 
     async def _prepare_client_kwargs_async(self, llm_config: LLMConfig) -> dict:
         byok_key, _, _ = await self.get_byok_overrides_async(llm_config)
@@ -1274,7 +1277,9 @@ class OpenAIClient(LLMClientBase):
         if byok_kwargs is not None:
             byok_kwargs.setdefault("http_client", provider_async_http_client())
             return byok_kwargs
-        return self._prepare_client_kwargs_embedding(embedding_config)
+        kwargs = self._prepare_client_kwargs_embedding(embedding_config)
+        kwargs.setdefault("http_client", provider_async_http_client())
+        return kwargs
 
     @trace_method
     async def request_embeddings(self, inputs: List[str], embedding_config: EmbeddingConfig) -> List[List[float]]:

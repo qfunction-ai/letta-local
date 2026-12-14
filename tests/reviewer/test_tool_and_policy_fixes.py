@@ -406,3 +406,26 @@ def test_a_tuned_put_loop_detection_round_trips():
     assert policy.loop_detection.enabled is True
     assert policy.loop_detection.window == 10
     assert policy.loop_detection.threshold == 5
+
+
+def test_the_smoke_counts_the_embedding_round_trip():
+    """The smoke's check 37 (the archival insert-then-search) is counted:
+    EXPECTED carries it and the rig file contains the check body."""
+    import pathlib
+
+    rig = (pathlib.Path(__file__).resolve().parents[2] / "scripts" / "smoke" / "smoke_test.sh").read_text()
+    assert rig.count("EXPECTED=86") == 1
+    assert 'ZEBRA-HARBOR-37' in rig
+    # the hyphenated route shapes: POST /v1/agents/{id}/archival-memory
+    # inserts; GET /v1/agents/{id}/archival-memory/search takes query
+    # parameters (an underscore path or a POST search would 404/405)
+    assert "/archival-memory" in rig
+    # the check-37 calls use the hyphenated route (the underscore name
+    # appears elsewhere in the rig for a different check's marker names)
+    for line in [ln for ln in rig.splitlines() if "archival_memory" in ln]:
+        assert "R37" not in line or "archival-memory" in line
+    assert "-G \"${BASE}/v1/agents/${R37_AGENT}/archival-memory/search\"" in rig
+    assert "--data-urlencode \"query=ZEBRA-HARBOR-37\"" in rig
+    assert "--data-urlencode \"top_k=5\"" in rig
+    # the insert asserts its HTTP status and parses the body once
+    assert "R37_INSERT_HTTP" in rig and "R37_INSERT_ID" in rig

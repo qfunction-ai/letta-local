@@ -3260,6 +3260,37 @@ else
   mark_invalid "36.3 the deny-default sample server failed to start (no observation)"
 fi
 
+# 37 (the embedding round trip): an archival insert then a search on the
+# live stack — a sync HTTP client passed to AsyncOpenAI broke exactly
+# this path on the default ollama embedding setup.
+echo "  check 37 model: the archival insert runs server-side (the real embedding call)"
+R37_AGENT="$(curl -s -X POST "${BASE}/v1/agents/" -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" \
+  -d "{\"model\": \"ollama/nemotron-3-nano:4b\", \"embedding\": \"${SMOKE_EMBEDDING}\", \"model_settings\": {\"provider_type\": \"ollama\", \"temperature\": 0.0}, \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"smoke\"}]}" \
+  | python3 -c 'import json, sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+if [ -n "${R37_AGENT}" ]; then
+  R37_INSERT_HTTP="$(curl -s -o /tmp/rc37_insert.json -w '%{http_code}' --max-time 300 -X POST "${BASE}/v1/agents/${R37_AGENT}/archival-memory" -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" \
+    -d '{"text": "The rig canary word for check 37 is ZEBRA-HARBOR-37."}' || true)"
+  R37_INSERT_ID="$(python3 -c '
+import json
+try:
+    body = json.load(open("/tmp/rc37_insert.json"))
+    rows = body if isinstance(body, list) else [body]
+    print(str(rows[0].get("id") or ""))
+except Exception:
+    print("")' 2>/dev/null || true)"
+  sleep 2
+  R37_SEARCH="$(curl -s --max-time 300 -G "${BASE}/v1/agents/${R37_AGENT}/archival-memory/search" -H "User-Agent: letta-client/1.0" \
+    --data-urlencode "query=ZEBRA-HARBOR-37" --data-urlencode "top_k=5" || true)"
+  if [ "${R37_INSERT_HTTP}" = "200" ] && [ -n "${R37_INSERT_ID}" ] && printf '%s' "${R37_SEARCH}" | grep -q "ZEBRA-HARBOR-37"; then
+    ok "37 an archival insert then a search on the live stack returns the inserted text (the real embedding call works end to end)"
+  else
+    bad "37 the archival insert or search lost the text (insert http ${R37_INSERT_HTTP:-none} id ${R37_INSERT_ID:-none}, search ${R37_SEARCH:-none}) — the embedding path is broken (a sync HTTP client passed to AsyncOpenAI)"
+  fi
+  curl -s -o /dev/null -X DELETE "${BASE}/v1/agents/${R37_AGENT}" -H "User-Agent: letta-client/1.0"
+else
+  mark_invalid "37.0 the archival agent failed to register (no observation)"
+fi
+
 # 36.6: a sandboxed custom tool that takes agent_state, through the server
 # path — the release's blocker (the otel import-time thread pool meeting
 # the sandbox's fork block) stays covered by the smoke.
@@ -3336,7 +3367,7 @@ echo
 # plus 76 (the 35.6 outside-sandbox pattern+sha positive control).
 # v0.16.44 release posture: 82 (check 36 adds 36.1-36.6).
 # The grants design: 84 (27.0-neg with its audit trace, plus the grant verdict).
-EXPECTED=85
+EXPECTED=86
 if [ "$((PASS + FAIL + INVALID))" -ne "${EXPECTED}" ]; then
   echo "  WARN  ran $((PASS + FAIL + INVALID)) checks, expected ${EXPECTED} - a check may have silently stopped (I62-6/I65-1)"
   FAIL=$((FAIL + 1))
