@@ -210,7 +210,9 @@ def test_sf1_wrapper_launched_isolated(monkeypatch):
     assert str(cfg.get("allow_unsandboxed") or "").lower() != "true"
     # the tool's own argv: -- <python> -I <script> (v0.16.44 security fix)
     dd = args.index("--")
-    assert args[dd + 1:] == [sys.executable, "-I", "/tmp/exec-x/tool.py"]
+    # the tool interpreter now runs -u -W ignore alongside -I (the
+    # PYTHONUNBUFFERED/PYTHONWARNINGS env vars left with the env rule)
+    assert args[dd + 1:] == [sys.executable, "-I", "-u", "-W", "ignore", "/tmp/exec-x/tool.py"]
 
 
 def test_sf1_server_opt_in_reaches_config(monkeypatch):

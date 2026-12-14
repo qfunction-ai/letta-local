@@ -199,11 +199,13 @@ class SandboxConfigManager:
         self, env_var_create: SandboxEnvironmentVariableCreate, sandbox_config_id: str, actor: PydanticUser
     ) -> PydanticEnvVar:
         """Create a new sandbox environment variable."""
-        # v0.16.44 security fix: refuse interpreter-influence key names at
-        # write time (the spawn-time strip is the authoritative backstop).
-        from letta.security.interpreter_env import refuse_interpreter_env_key
+        # v0.16.44: refuse the code-loading key names at write time. The
+        # sandbox-config env is admin-only, so egress keys (a corporate
+        # proxy, a TLS-inspecting CA) are accepted here — an app can never
+        # reach this manager. The spawn-time strip is the backstop.
+        from letta.security.interpreter_env import refuse_code_loading_env_key
 
-        refuse_interpreter_env_key(env_var_create.key)
+        refuse_code_loading_env_key(env_var_create.key)
         env_var = PydanticEnvVar(**env_var_create.model_dump(), sandbox_config_id=sandbox_config_id, organization_id=actor.organization_id)
 
         db_env_var = await self.get_sandbox_env_var_by_key_and_sandbox_config_id_async(env_var.key, env_var.sandbox_config_id, actor=actor)
@@ -240,9 +242,9 @@ class SandboxConfigManager:
     ) -> PydanticEnvVar:
         """Update an existing sandbox environment variable."""
         if getattr(env_var_update, "key", None) is not None:
-            from letta.security.interpreter_env import refuse_interpreter_env_key
+            from letta.security.interpreter_env import refuse_code_loading_env_key
 
-            refuse_interpreter_env_key(env_var_update.key)
+            refuse_code_loading_env_key(env_var_update.key)
         async with db_registry.async_session() as session:
             env_var = await SandboxEnvVarModel.read_async(db_session=session, identifier=env_var_id, actor=actor)
             update_data = env_var_update.model_dump(to_orm=True, exclude_unset=True, exclude_none=True)

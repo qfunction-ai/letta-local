@@ -48,6 +48,43 @@ logger = get_logger(__name__)
 _LOGGED_INTERPRETERS: set = set()
 
 
+def with_server_pythonpath(code: str) -> str:
+    """Prepend the SERVER process's own PYTHONPATH entries to the tool
+    script's sys.path — isolated mode (-I) ignores the environment
+    variable, so sidecar packages in /extra-packages would otherwise be
+    unimportable. The entries come from this process's os.environ only,
+    never from a stored or app-supplied value. The prologue goes AFTER
+    any leading `from __future__` lines: a future import must be the
+    first statement in the file."""
+    import json as _jsonmod
+
+    server_pp = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p]
+    if not server_pp:
+        return code
+    prologue = (
+        "import sys as _letta_sys\n"
+        f"for _p in {_jsonmod.dumps(server_pp)}:\n"
+        "    if _p not in _letta_sys.path:\n"
+        "        _letta_sys.path.insert(0, _p)\n"
+        "del _letta_sys\n"
+    )
+    lines = code.splitlines(keepends=True)
+    cut = 0
+    for line in lines:
+        stripped = line.strip()
+        if stripped == "" or stripped.startswith("#") or (cut == 0 and stripped.startswith('"""')):
+            # a docstring START at position 0: the future-import scan stops there
+            if stripped.startswith('"""'):
+                break
+            cut += 1
+            continue
+        if stripped.startswith("from __future__ import "):
+            cut += 1
+            continue
+        break
+    return "".join(lines[:cut]) + prologue + "".join(lines[cut:])
+
+
 def _log_interpreter_version_once(python_executable: str) -> None:
     key = os.path.realpath(python_executable)
     if key in _LOGGED_INTERPRETERS:
@@ -330,6 +367,14 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
 
             return await asyncio.to_thread(_write)
 
+        # Sidecar packages (the /extra-packages read grant) are found
+        # through the SERVER process's own PYTHONPATH: under -I the
+        # interpreter ignores the env var, so the generated script
+        # prepends those entries to sys.path explicitly. The values come
+        # from this process's os.environ only — never from a stored or
+        # app-supplied value.
+        code = with_server_pythonpath(code)
+
         temp_file_path = await write_temp_file(exec_dir, code)
 
         # I33-4 step 2: fchown exec_dir to letta AFTER the script is written
@@ -368,16 +413,18 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
             else:
                 python_executable = sys.executable
                 _log_interpreter_version_once(python_executable)
-                if "PYTHONPATH" in os.environ:
-                    exec_env["PYTHONPATH"] = os.environ["PYTHONPATH"]
+                # PYTHONPATH is NOT copied into exec_env: -I would ignore
+                # it anyway, and a stored/app value must never ride the
+                # interpreter's search path. Sidecar packages are found
+                # through the SERVER process's own PYTHONPATH, baked into
+                # the tool script below (see the sys.path prologue).
 
-            # Handle unwanted terminal behavior
+            # Handle unwanted terminal behavior (the -u/-W work moved to
+            # interpreter flags at exec; NO_COLOR/TERM stay env)
             exec_env.update(
                 {
-                    "PYTHONWARNINGS": "ignore",
                     "NO_COLOR": "1",
                     "TERM": "dumb",
-                    "PYTHONUNBUFFERED": "1",
                     # v0.16.39 (B-7, RC-8): numpy/pandas imports wedge under
                     # the seccomp clone restriction because OpenBLAS starts
                     # thread pools at import time. Single-threaded BLAS
@@ -795,6 +842,9 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                 # sandboxed tool died with FileNotFoundError).
                 python_executable,
                 "-I",
+                "-u",
+                "-W",
+                "ignore",
                 temp_file_path,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
