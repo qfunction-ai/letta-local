@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from letta.agents.letta_agent_batch import ToolExecutionParams, execute_tool_wrapper
+from letta.schemas.sandbox_config import SandboxConfig, SandboxType
 from letta.schemas.user import User
 from letta.security.policy import PolicyChecker, ToolCallPolicy
 
@@ -477,7 +478,7 @@ def test_the_landlock_uid_refusal_records_tool_denied(monkeypatch, denial_spy):
             {},
             _sandbox_tool(monkeypatch),
             User.model_construct(id="user-00000000", organization_id="org-b"),
-            None,
+            sandbox_config=SandboxConfig(type=SandboxType.LANDLOCK, config={}),
         )
     )
     assert result.status == "error"
@@ -604,7 +605,7 @@ def test_the_missing_network_grant_downgrade_records_tool_denied(monkeypatch, de
             {},
             _sandbox_tool(monkeypatch, metadata={"requires_network": True}),
             User.model_construct(id="user-00000000", organization_id="org-b"),
-            None,
+            sandbox_config=SandboxConfig(type=SandboxType.LANDLOCK, config={}),
         )
     )
     assert result.status == "success", "the downgrade lets the call run"

@@ -158,7 +158,7 @@ class SandboxToolExecutor(ToolExecutor):
                     # binds, so a source change through ANY path voids the
                     # grant in effect. Fail closed: an unreadable grants
                     # store counts as no grant.
-                    sandbox_config, _granted = await self._resolve_sandbox_network(tool, sandbox_config)
+                    sandbox_config, _granted = await self._resolve_sandbox_network(tool, sandbox_config, actor)
                     if tool.metadata_ and tool.metadata_.get("requires_network") and not _granted:
                         # a downgrade: the call runs, but networking is
                         # blocked because no valid grant is in effect —
@@ -236,7 +236,7 @@ class SandboxToolExecutor(ToolExecutor):
         except Exception as e:
             return self._handle_execution_error(e, function_name, traceback.format_exc())
 
-    async def _resolve_sandbox_network(self, tool, sandbox_config):
+    async def _resolve_sandbox_network(self, tool, sandbox_config, actor):
         """The grant is the ONLY source of network: for every Landlock
         run the wrapper's allow_tcp_connect is exactly "this tool has a
         valid grant whose hash still matches the tool's source,
@@ -244,12 +244,27 @@ class SandboxToolExecutor(ToolExecutor):
         the LETTA_LANDLOCK_ALLOW_TCP_CONNECT env var no longer gives a
         non-granted tool network; ports and other config narrowing
         still apply to granted tools. Fail closed via has_valid_grant.
+        When no config was passed, the run happens on the ORGANIZATION'S
+        STORED landlock config — its env vars, ports, sandbox_dir and
+        timeouts survive the grant rule; only allow_tcp_connect is
+        overridden, on a copy that keeps the stored id (a fresh id would
+        make the env-var lookup miss every stored variable).
         Returns (sandbox_config, granted)."""
         from letta.orm.app_security_managers import ToolNetworkGrantManager
 
         granted = await ToolNetworkGrantManager().has_valid_grant(tool)
         if sandbox_config is None:
-            sandbox_config = SandboxConfig(type=SandboxType.LANDLOCK, config={})
+            from letta.services.sandbox_config_manager import SandboxConfigManager
+
+            stored = await SandboxConfigManager().get_or_create_default_sandbox_config_async(
+                sandbox_type=SandboxType.LANDLOCK, actor=actor
+            )
+            sandbox_config = SandboxConfig(
+                id=stored.id,
+                type=stored.type,
+                organization_id=stored.organization_id,
+                config=stored.config,
+            )
         sandbox_config = sandbox_config.model_copy(update={
             "config": {**sandbox_config.config, "allow_tcp_connect": granted}
         })

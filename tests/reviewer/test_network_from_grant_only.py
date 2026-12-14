@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from letta.schemas.sandbox_config import SandboxConfig, SandboxType
+from letta.schemas.user import User
 from letta.services.tool_executor.sandbox_tool_executor import SandboxToolExecutor
 from letta.security.audit import Attribution
 
@@ -65,7 +66,7 @@ def test_the_config_flag_alone_gives_a_non_granted_tool_no_network():
     stored = SandboxConfig(type=SandboxType.LANDLOCK, config={"allow_tcp_connect": True})
     mgr = _ungranted_manager()  # built before the patch: the lambda returns this instance
     with patch("letta.orm.app_security_managers.ToolNetworkGrantManager", lambda: mgr):
-        resolved, granted = asyncio.run(executor._resolve_sandbox_network(tool, stored))
+        resolved, granted = asyncio.run(executor._resolve_sandbox_network(tool, stored, User.model_construct(id="user-1", organization_id="org-1")))
     assert granted is False
     assert resolved.config["allow_tcp_connect"] is False, "the stored flag does not grant"
 
@@ -78,7 +79,7 @@ def test_a_granted_tool_gets_network_with_the_config_applied():
     stored = SandboxConfig(type=SandboxType.LANDLOCK, config={"allowed_tcp_connect_ports": [53, 443]})
     mgr = _granted_manager(tool)
     with patch("letta.orm.app_security_managers.ToolNetworkGrantManager", lambda: mgr):
-        resolved, granted = asyncio.run(executor._resolve_sandbox_network(tool, stored))
+        resolved, granted = asyncio.run(executor._resolve_sandbox_network(tool, stored, User.model_construct(id="user-1", organization_id="org-1")))
     assert granted is True
     assert resolved.config["allow_tcp_connect"] is True
     assert resolved.config["allowed_tcp_connect_ports"] == [53, 443], "the narrowing survives"
