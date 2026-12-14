@@ -25,6 +25,9 @@ from letta.groups.sleeptime_multi_agent_v4 import SleeptimeMultiAgentV4
 from letta.helpers.datetime_helpers import get_utc_time, get_utc_timestamp_ns
 from letta.log import get_logger
 from letta.orm.errors import NoResultFound
+from letta.orm.message import Message as MessageModel
+from letta.orm.source import Source as SourceModel
+from letta.orm.tool import Tool as ToolModel
 from letta.otel.context import get_ctx_attributes
 from letta.otel.metric_registry import MetricRegistry
 from letta.schemas.agent import AgentRelationships, AgentState, CreateAgent, UpdateAgent
@@ -58,12 +61,9 @@ from letta.schemas.usage import LettaUsageStatistics
 from letta.schemas.user import User
 from letta.serialize_schemas.pydantic_agent_schema import AgentSchema
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
-from letta.orm.message import Message as MessageModel
-from letta.orm.source import Source as SourceModel
-from letta.orm.tool import Tool as ToolModel
-from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
 from letta.server.rest_api.principal import principal_storage_id
 from letta.server.server import SyncServer
+from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
 from letta.services.lettuce import LettuceClient
 from letta.services.run_manager import RunManager
 from letta.services.streaming_service import StreamingService
@@ -671,13 +671,11 @@ async def create_agent(
         from letta.server.rest_api.routers.v1.agent_policies import refuse_app_validation_opt_out
 
         refuse_app_validation_opt_out(http_request, agent.metadata)
-    if http_request is not None:
-        from letta.server.rest_api.dependencies import enforce_provider_url_for_app
-
-        if getattr(agent, "llm_config", None) is not None and getattr(agent.llm_config, "model_endpoint", None):
-            await enforce_provider_url_for_app(http_request, agent.llm_config.model_endpoint, "llm_config.model_endpoint")
-        if getattr(agent, "embedding_config", None) is not None and getattr(agent.embedding_config, "embedding_endpoint", None):
-            await enforce_provider_url_for_app(http_request, agent.embedding_config.embedding_endpoint, "embedding_config.embedding_endpoint")
+    # the llm_config and embedding_config endpoints are NOT checked
+    # here: create_agent_async rebuilds both from their handles via
+    # validate_llm_config_routing (agent_manager), so a caller-supplied
+    # endpoint never survives to an outbound call. The provider
+    # base_url routes keep their checks — that value IS contacted.
     created = await server.create_agent_async(agent, actor=actor)
     if http_request is not None and agent.metadata and "enable_content_validation" in agent.metadata:
         from letta.server.rest_api.principal import principal_storage_id
@@ -714,13 +712,8 @@ async def modify_agent(
     # before any write; an admin disable upserts the audited
     # content_validation_off row, and an explicit re-enable revokes it.
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
-    if http_request is not None:
-        from letta.server.rest_api.dependencies import enforce_provider_url_for_app
-
-        if getattr(update_agent, "llm_config", None) is not None and getattr(update_agent.llm_config, "model_endpoint", None):
-            await enforce_provider_url_for_app(http_request, update_agent.llm_config.model_endpoint, "llm_config.model_endpoint")
-        if getattr(update_agent, "embedding_config", None) is not None and getattr(update_agent.embedding_config, "embedding_endpoint", None):
-            await enforce_provider_url_for_app(http_request, update_agent.embedding_config.embedding_endpoint, "embedding_config.embedding_endpoint")
+    # the llm_config and embedding_config endpoints are rebuilt
+    # server-side from their handles on modify (validate_llm_config_routing)
     if http_request is not None:
         from letta.server.rest_api.routers.v1.agent_policies import refuse_app_validation_opt_out
 
@@ -2551,7 +2544,6 @@ async def send_message_async(
                 runs_manager = RunManager()
                 from letta.schemas.enums import RunStatus
                 from letta.schemas.letta_stop_reason import StopReasonType
-
                 from letta.services.streaming_service import _merge_security_flags as _msf_bg
 
                 _md = {"error": error_str}
