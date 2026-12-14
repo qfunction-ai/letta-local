@@ -136,8 +136,14 @@ async def void_grants_for_bulk_result(session, tool_data_list, pre_write_hashes,
     recorded (row id, grant hash) per name BEFORE the batch write; here
     each affected row is re-read by that id and the shared helper voids
     where a grant exists and the hash differs, under the caller's
-    attribution."""
+    attribution. Pass session=None to re-read in a fresh session (the
+    caller runs this after the bulk commit, so the committed rows are
+    what the pass sees)."""
     from letta.orm.app_security_managers import ToolNetworkGrantManager
+
+    if session is None:
+        async with db_registry.async_session() as fresh:
+            return await void_grants_for_bulk_result(fresh, tool_data_list, pre_write_hashes, actor, attribution=attribution)
 
     for tool in tool_data_list:
         recorded = pre_write_hashes.get(tool.name)
@@ -161,9 +167,12 @@ async def void_grant_if_changed(tool_id: str, pre_write_hash: Optional[str], pos
     """v0.16.44: void a tool's network grant only when a grant EXISTS
     and the grant hash actually changed. The caller hashes the tool AS
     STORED BEFORE the write and the upserted tool AFTER it (the grant
-    hash covers source, pip, npm and source type/language, canonical —
-    never raw model dumps, whose mapping types differ between an ORM
-    row and a request). An identical re-upsert keeps its grant and
+    hash covers source code, pip/npm requirements, source type, tool
+    type, name, json_schema and args_json_schema — canonical, never
+    raw model dumps, whose mapping types differ between an ORM row and
+    a request; so a rename or a schema change voids too). The void
+    event is deployment-scoped: it shows in the admin's security-events
+    listing, not to apps. An identical re-upsert keeps its grant and
     writes no event; a real change voids under the caller's
     attribution. Fail-open like void_tool_network_grant."""
     from letta.orm.app_security_managers import ToolNetworkGrantManager
@@ -204,9 +213,25 @@ def modal_tool_wrapper(tool: PydanticTool, actor: PydanticUser, sandbox_env_vars
     modal_app = modal.App(function_name)
     logger.info(f"Creating Modal app {tool.id} with name {function_name}")
 
-    # Create secrets dict with sandbox env vars
+    # Create secrets dict with sandbox env vars — with the SAME strip
+    # the per-call env_vars get: the Secret is the container's
+    # environment at interpreter start, so a code-loading key in an
+    # admin sandbox-config row would smuggle itself into tool runs
+    # here, and a sensitive row must not be re-exposed.
     secrets_dict = {"LETTA_API_KEY": None}
     if sandbox_env_vars:
+        from letta.security.interpreter_env import code_loading_env_dropped_keys
+        from letta.security.server_credentials import scrub_sensitive_env
+
+        dropped = code_loading_env_dropped_keys(sandbox_env_vars)
+        for k in dropped:
+            sandbox_env_vars.pop(k, None)
+        if dropped:
+            logger.info("modal secrets: dropped code-loading keys: %s", ", ".join(dropped))
+        # a row's VALUE may carry a server credential or an app token
+        # (values stored before the write-time refusal): the same
+        # scrub the runtime env applies, then the rest rides the Secret
+        sandbox_env_vars = scrub_sensitive_env(sandbox_env_vars)
         secrets_dict.update(sandbox_env_vars)
 
     @modal_app.function(
@@ -801,10 +826,15 @@ class ToolManager:
         if settings.letta_pg_uri_no_default:
             # use optimized postgresql bulk upsert
             async with db_registry.async_session() as session:
-                return await self._bulk_upsert_postgresql(session, pydantic_tools, actor, override_existing_tools, attribution=attribution)
+                upserted, pre_write_hashes = await self._bulk_upsert_postgresql(session, pydantic_tools, actor, override_existing_tools, attribution=attribution)
+            # the grant void runs AFTER the bulk commit, re-reading each
+            # affected row by id in a fresh session (the import-overwrite
+            # path voids under the caller's attribution)
+            await void_grants_for_bulk_result(None, upserted, pre_write_hashes, actor, attribution=attribution)
+            return upserted
         else:
             # fallback to individual upserts for sqlite
-            return await self._upsert_tools_individually(pydantic_tools, actor, override_existing_tools)
+            return await self._upsert_tools_individually(pydantic_tools, actor, override_existing_tools, attribution=attribution)
 
     @enforce_types
     @raise_on_invalid_id(param_name="tool_id", expected_prefix=PrimitiveType.TOOL)
@@ -1491,9 +1521,10 @@ class ToolManager:
 
         if settings.letta_pg_uri_no_default:
             async with db_registry.async_session() as session:
-                # boot seeding is not a caller-attributed request: the
-                # void passes attribution=None (the audit records admin)
-                return await self._bulk_upsert_postgresql(session, tool_data_list, actor, attribution=None)
+                # boot seeding is not a caller-attributed request: it
+                # creates fresh rows and runs no grant pass
+                upserted, _pre = await self._bulk_upsert_postgresql(session, tool_data_list, actor, attribution=None)
+                return upserted
         else:
             return await self._upsert_tools_individually(tool_data_list, actor)
 
@@ -1569,27 +1600,26 @@ class ToolManager:
         # context manager now handles commits
         # await session.commit()
 
-        # void where a grant exists and the hash changed (the bulk
-        # import-overwrite path: an agent-file import that overrode a
-        # granted tool voids its grant under the caller's attribution)
-        await void_grants_for_bulk_result(session, sorted_tool_data_list, pre_write_hashes, actor, attribution)
-
         # fetch results (includes both inserted and skipped tools)
         tool_names = [tool.name for tool in tool_data_list]
         result_query = select(ToolModel).where(ToolModel.name.in_(tool_names), ToolModel.organization_id == actor.organization_id)
         result = await session.execute(result_query)
-        return [tool.to_pydantic() for tool in result.scalars()]
+        # the pre-pass map travels OUT: the caller runs the void after
+        # this session exits, re-reading the committed rows in a fresh
+        # session (void_grants_for_bulk_result with session=None)
+        return [tool.to_pydantic() for tool in result.scalars()], pre_write_hashes
 
     @trace_method
     async def _upsert_tools_individually(
-        self, tool_data_list: List[PydanticTool], actor: PydanticUser, override_existing_tools: bool = True
+        self, tool_data_list: List[PydanticTool], actor: PydanticUser, override_existing_tools: bool = True, attribution=None
     ) -> List[PydanticTool]:
         """fallback to individual upserts for sqlite (original approach)."""
         tools = []
         for tool in tool_data_list:
             if override_existing_tools:
-                # update existing tools if they exist
-                upserted_tool = await self.create_or_update_tool_async(tool, actor)
+                # update existing tools if they exist (the attribution
+                # rides along, matching the PG bulk branch)
+                upserted_tool = await self.create_or_update_tool_async(tool, actor, attribution=attribution)
                 tools.append(upserted_tool)
             else:
                 # skip existing tools, only create new ones

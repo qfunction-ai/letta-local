@@ -297,6 +297,15 @@ class ToolNetworkGrantManager:
                     out.append(str(item))
             return out
 
+        def _schema_plain(value):
+            # the single upsert stores {} and the bulk import stores None
+            # for an absent schema (and [] for an empty list) — all three
+            # must hash as one value, or switching paths voids an
+            # unchanged tool's grant
+            if value is None or value == {} or value == []:
+                return None
+            return value
+
         source_type = getattr(tool, "source_type", "") or ""
         source_type = source_type.value if hasattr(source_type, "value") else str(source_type)
         tool_type = getattr(tool, "tool_type", "") or ""
@@ -315,8 +324,8 @@ class ToolNetworkGrantManager:
             # tool_manager). Sorted-keys JSON keeps the ORM row and its
             # to_pydantic() identical.
             "name": getattr(tool, "name", None),
-            "json_schema": getattr(tool, "json_schema", None),
-            "args_json_schema": getattr(tool, "args_json_schema", None),
+            "json_schema": _schema_plain(getattr(tool, "json_schema", None)),
+            "args_json_schema": _schema_plain(getattr(tool, "args_json_schema", None)),
         }
         encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":"), default=str)
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()

@@ -539,13 +539,18 @@ def refuse_app_stdio_management(request: Request, server, actor, kind_hint=None)
 def refuse_app_stdio_mcp(request: Request, config) -> None:
     """Stdio MCP runs a LOCAL subprocess — creating, updating, testing
     or connecting one needs the admin principal. Apps get a named 403.
-    SSE and streamable-HTTP stay app-scoped."""
+    SSE and streamable-HTTP stay app-scoped. Fails closed like
+    refuse_app_stdio_management: only the exact admin principal passes
+    a stdio config (an unknown principal is not the admin)."""
     principal = getattr(request.state, "principal", None)
-    if principal is None or principal.kind != "app":
+    if principal is not None and principal.kind == "admin":
         return
     if _is_stdio_config(config):
         from fastapi import HTTPException
 
+        if principal is None or principal.kind != "app":
+            # fail closed: a principal we cannot identify is not the admin
+            raise HTTPException(status_code=403, detail="stdio MCP servers need the admin credential: the caller could not be identified as the admin")
         raise HTTPException(status_code=403, detail="stdio MCP servers need the admin credential: a stdio config runs a local subprocess")
 
 

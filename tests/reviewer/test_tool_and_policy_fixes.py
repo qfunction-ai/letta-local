@@ -689,7 +689,10 @@ def test_the_bulk_upsert_carries_the_same_rule_structurally():
     # the pre-read happens BEFORE the upsert executes
     assert text.index("pre_write_hashes") < text.index("session.execute")
     # the post-write pass runs the shared helper (module function, real rows)
-    assert "void_grants_for_bulk_result" in text
+    # the bulk method does NOT void in-session: it returns the pre-pass
+    # map, and the caller runs the pass after the commit in a fresh session
+    assert "void_grants_for_bulk_result" not in text
+    assert "return" in text and "pre_write_hashes" in text
     module_src = src
     assert "async def void_grants_for_bulk_result" in module_src
     fn = None
@@ -697,14 +700,23 @@ def test_the_bulk_upsert_carries_the_same_rule_structurally():
         if isinstance(node, _ast.AsyncFunctionDef) and node.name == "void_grants_for_bulk_result":
             fn = node
     assert fn is not None and "void_grant_if_changed" in _ast.unparse(fn)
+    # the fresh-session branch exists (session=None re-reads committed rows)
+    assert "db_registry.async_session" in _ast.unparse(fn)
+    # and the caller (bulk_upsert_tools_async) runs it post-commit
+    bulk_caller = None
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.AsyncFunctionDef) and node.name == "bulk_upsert_tools_async":
+            bulk_caller = _ast.unparse(node)
+    assert bulk_caller is not None and "void_grants_for_bulk_result(None" in bulk_caller
 
 
 def test_the_upsert_void_covers_the_schema_none_case(gate_registry):
     """The second cause from the live-PG run: a stored row's
     args_json_schema is {} where the incoming tool carries None — the
-    grant hash (canonical, dict-vs-None safe) is the comparison, so an
-    identical re-upsert with no requirements and args_json_schema=None
-    keeps its grant."""
+    grant hash normalises None, {} and [] to one value for the schemas
+    (dict-vs-None safe is now TRUE by construction), so an identical
+    re-upsert with no requirements and args_json_schema=None keeps its
+    grant."""
     import asyncio
     import uuid
 
@@ -1004,3 +1016,213 @@ def test_the_check38_parser_reads_the_code_after_the_body():
     rig = (pathlib.Path(__file__).resolve().parents[2] / "scripts" / "smoke" / "smoke_test.sh").read_text()
     assert "code, _, body = raw.rpartition" not in rig, "the swapped unpack is in the rig"
     assert rig.count("body, _, code = raw.rpartition") == 2
+
+
+def test_the_grant_hash_treats_none_empty_dict_and_empty_list_alike():
+    """The single upsert stores {} and the bulk import stores NULL for
+    an absent schema: all three forms (None, {}, []) hash identically
+    for json_schema and args_json_schema, so switching paths cannot
+    void an unchanged tool's grant."""
+    from letta.orm.app_security_managers import ToolNetworkGrantManager
+
+    def make(args, js):
+        from letta.schemas.tool import Tool as PydanticTool
+        import uuid
+
+        t = PydanticTool(
+            name=f"the_hash_probe_{uuid.uuid4().hex[:8]}",
+            tool_type="custom",
+            source_code="def x():\n    \"\"\"probe.\"\"\"\n    return 1\n",
+            json_schema=js,
+            args_json_schema=args,
+            description="probe",
+            pip_requirements=None,
+            npm_requirements=None,
+        )
+        return t
+
+    from types import SimpleNamespace as _NS
+
+    base = make(None, {"name": "x"})
+
+    def probe(args, js):
+        return _NS(source_code=base.source_code, pip_requirements=None, npm_requirements=None,
+                   source_type=base.source_type, tool_type=base.tool_type, name=base.name, json_schema=js, args_json_schema=args)
+
+    h_none = ToolNetworkGrantManager.compute_grant_hash(probe(None, {"name": "x"}))
+    h_empty = ToolNetworkGrantManager.compute_grant_hash(probe({}, {"name": "x"}))
+    h_list = ToolNetworkGrantManager.compute_grant_hash(probe([], {"name": "x"}))
+    assert h_none == h_empty == h_list
+
+    js_none = ToolNetworkGrantManager.compute_grant_hash(probe(None, None))
+    js_empty = ToolNetworkGrantManager.compute_grant_hash(probe(None, {}))
+    assert js_none == js_empty
+
+    # a REAL difference still changes the hash
+    h_diff = ToolNetworkGrantManager.compute_grant_hash(make({"type": "object", "properties": {}}, {"name": "x"}))
+    assert h_diff != h_none
+
+
+def test_the_orm_row_and_its_pydantic_hash_identically_with_null_schemas(gate_registry):
+    """A stored row with NULL schema columns and its to_pydantic() (which
+    materialises {}) must hash the same — the {}/None normalisation
+    holds across the ORM boundary."""
+    import asyncio
+    import uuid
+
+    from letta.orm.app_security_managers import ToolNetworkGrantManager
+    from letta.orm.tool import Tool as ToolRow
+    from letta.orm.organization import Organization
+    from letta.orm.user import User as UserRow
+    from letta.schemas.user import User as PydanticUser
+    from letta.server.db import db_registry
+    from letta.services.tool_manager import ToolManager
+    from letta.services.user_manager import UserManager
+
+    async def seed():
+        org_id = f"org-{uuid.uuid4()}"
+        async with db_registry.async_session() as session:
+            session.add(Organization(id=org_id, name="the null-schema org", privileged_tools=False))
+            session.add(UserRow(id=f"user-{uuid.uuid4()}", name="a row user", organization_id=org_id))
+            await session.commit()
+        return await UserManager().create_actor_async(PydanticUser(name="the null-schema admin", organization_id=org_id))
+
+    actor = asyncio.run(seed())
+    from letta.schemas.tool import Tool as PydanticTool
+
+    tool = asyncio.run(ToolManager().create_or_update_tool_async(
+        PydanticTool(name="y", tool_type="custom",
+                     source_code='def y():\n    """probe."""\n    return 2\n', json_schema=None, args_json_schema=None,
+                     description="probe"),
+        actor,
+    ))
+
+    async def row():
+        async with db_registry.async_session() as session:
+            r = await session.get(ToolRow, tool.id)
+            return r
+
+    stored = asyncio.run(row())
+    assert stored is not None
+    assert ToolNetworkGrantManager.compute_grant_hash(stored) == ToolNetworkGrantManager.compute_grant_hash(stored.to_pydantic())
+
+
+def test_the_lone_cr_sources_compile_and_run(gate_registry, tmp_path):
+    """A docstring ending in CR and an all-CR file: the source is
+    normalised before the parse, so the future-import cut cannot eat the
+    code after it (and an all-CR file cannot IndexError). Both shapes go
+    through the product script builder; the generated script compiles
+    and the tool call runs."""
+    import asyncio
+    import subprocess
+    import sys
+    import uuid
+
+    from letta.schemas.tool import Tool
+    from letta.services.tool_sandbox.local_sandbox import AsyncToolSandboxLocal
+    from letta.services.user_manager import UserManager
+    from letta.schemas.user import User as PydanticUser
+    from letta.orm.organization import Organization
+    from letta.orm.user import User as UserRow
+    from letta.server.db import db_registry
+
+    async def seed():
+        org_id = f"org-{uuid.uuid4()}"
+        async with db_registry.async_session() as session:
+            session.add(Organization(id=org_id, name="the cr org", privileged_tools=False))
+            session.add(UserRow(id=f"user-{uuid.uuid4()}", name="a row user", organization_id=org_id))
+            await session.commit()
+        return await UserManager().create_actor_async(PydanticUser(name="the cr admin", organization_id=org_id))
+
+    actor = asyncio.run(seed())
+
+    def _script(body, tool_name):
+        tool = Tool(
+            id=f"tool-{uuid.uuid4()}",
+            name=tool_name,
+            args_json_schema=None,
+            source_code=body,
+            tool_type="custom",
+            return_char_limit=4096,
+        )
+        tool.json_schema = None
+        sbx = AsyncToolSandboxLocal(tool_name=tool_name, args={}, user=actor, tool_id=tool.id, agent_id=None, project_id=None, tool_object=tool, sandbox_env_vars=None)
+        return asyncio.run(sbx.generate_execution_script(None))
+
+    def _run_script(script, tool_name):
+        path = tmp_path / f"{tool_name}.py"
+        path.write_text(script + "\n\nprint(f\"CALLED:\", " + tool_name + "())\n")
+        r = subprocess.run([sys.executable, "-I", str(path)], capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0, (r.returncode, r.stdout[-200:], r.stderr[-400:])
+        assert "CALLED:" in r.stdout
+
+    # the docstring ends in CRLF: the pre-fix code cut everything after
+    # the docstring (GUARD was dropped)
+    crlf_body = '"""d"""\r\nfrom __future__ import annotations\nGUARD = 1\n\n\ndef the_crlf_tool():\n    return GUARD\n'
+    _run_script(_script(crlf_body, "the_crlf_tool"), "the_crlf_tool")
+
+    # all-CR line endings: pre-fix this raised IndexError in the cut
+    cr_body = '"""d"""\rfrom __future__ import annotations\rGUARD = 1\r\r\rdef the_allcr_tool():\r    return GUARD\r'
+    _run_script(_script(cr_body, "the_allcr_tool"), "the_allcr_tool")
+
+
+def test_the_security_event_id_route_scopes_like_the_list_route():
+    """The {id} route mirrors the list route's visibility: the admin
+    credential reaches the deployment-scope rows (organization_id NULL),
+    an app is filtered to its organizations, a user to its own org. The
+    scoping code paths are pinned structurally (the route mirrors the
+    list route's principal branch and applies the same deployment-scope
+    exclusion)."""
+    import ast as _ast
+    import pathlib
+
+    src = pathlib.Path("letta/server/rest_api/routers/v1/security.py").read_text()
+    tree = _ast.parse(src)
+    fn = None
+    lst = None
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.AsyncFunctionDef) and node.name == "get_security_event":
+            fn = _ast.unparse(node)
+        if isinstance(node, _ast.AsyncFunctionDef) and node.name == "list_security_events":
+            lst = _ast.unparse(node)
+    assert fn is not None and lst is not None
+    # the {id} route scopes by the caller's principal, like the list
+    assert "principal.kind == 'admin'" in fn and "org_scope" in fn
+    # the deployment-scope exclusion rides on non-admin scopes
+    assert "scope != 'deployment'" in fn
+    # and the same branch shape exists in both (the list route's rule)
+    assert "scope != 'deployment'" in lst
+
+
+def test_the_modal_secrets_get_the_code_loading_strip():
+    """The Modal deploy-time Secret is the container's environment at
+    interpreter start: a code-loading key in an admin sandbox-config row
+    (PYTHONSTARTUP, LD_PRELOAD) never reaches the secrets dict, and a
+    plain proxy key does. Pinned behaviorally (the drop list) and
+    structurally (the Modal function strips before the update)."""
+    import ast as _ast
+    import pathlib
+
+    from letta.security.interpreter_env import code_loading_env_dropped_keys
+
+    from letta.security.server_credentials import scrub_sensitive_env
+
+    env = {"PYTHONSTARTUP": "x.py", "LD_PRELOAD": "/tmp/evil.so", "HTTPS_PROXY": "http://proxy:8080", "LETTA_API_KEY": "k"}
+    dropped = code_loading_env_dropped_keys(env)
+    assert "PYTHONSTARTUP" in dropped and "LD_PRELOAD" in dropped
+    assert "HTTPS_PROXY" not in dropped and "LETTA_API_KEY" not in dropped
+    kept = dict(env)
+    for k in dropped:
+        kept.pop(k, None)
+    assert set(kept) == {"HTTPS_PROXY", "LETTA_API_KEY"}
+    # the value scrub: a value carrying an app token is absent from the
+    # Secret; an ordinary key stays
+    scrubbed = scrub_sensitive_env({"NOTES": "see https://docs", "TICKET": "bearer llapp_a1b2c3d4_e5f6 token"})
+    assert "TICKET" not in scrubbed
+    assert scrubbed.get("NOTES") == "see https://docs"
+
+    src = pathlib.Path("letta/services/tool_manager.py").read_text()
+    # the strip AND the value scrub happen BEFORE the secrets update,
+    # inside the Modal deploy helper
+    assert src.index("code_loading_env_dropped_keys") < src.index("secrets_dict.update")
+    assert src.index("scrub_sensitive_env(sandbox_env_vars)") < src.index("secrets_dict.update")

@@ -145,6 +145,7 @@ async def get_security_event(
     event_id: str,
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
+    request: Request = None,
 ):
     """Get a single security event by ID."""
     from letta.orm.security_event import SecurityEvent
@@ -153,11 +154,29 @@ async def get_security_event(
 
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
 
+    # the same visibility rule as the list route: the caller's principal
+    # decides — the admin credential sees everything (including the
+    # deployment-scope rows whose organization_id is NULL), an app sees
+    # its organizations' events, a user is org-filtered
+    from letta.orm.app_security_managers import AppOrganizationManager
+
+    principal = getattr(request.state, "principal", None) if request is not None else None
+
+    org_scope = None
+    if principal is not None and principal.kind == "admin":
+        org_scope = None  # the admin sees everything
+    elif principal is not None and principal.kind == "app":
+        org_scope = [a.organization_id for a in await AppOrganizationManager().list_for_app(principal.app_id)]
+    else:
+        org_scope = [actor.organization_id]
+
     async with db_registry.async_session() as session:
-        stmt = select(SecurityEvent).where(
-            SecurityEvent.id == event_id,
-            SecurityEvent.organization_id == actor.organization_id,
-        )
+        stmt = select(SecurityEvent).where(SecurityEvent.id == event_id)
+        if org_scope is None:
+            pass  # the admin credential: no organization restriction
+        else:
+            stmt = stmt.where(SecurityEvent.organization_id.in_(org_scope))
+            stmt = stmt.where(SecurityEvent.scope != "deployment")
         result = await session.execute(stmt)
         event = result.scalar_one_or_none()
 

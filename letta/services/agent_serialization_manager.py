@@ -576,15 +576,15 @@ class AgentSerializationManager:
                 # only NEW names would be stored: an existing name
                 # takes the skip-and-map path (its id maps through, so an
                 # app's export-then-import of an agent that uses an
-                # admin-created stdio server works again)
+                # admin-created stdio server works again). This pre-pass
+                # exists to name ALL offenders in one message; the
+                # DECISION is re-made in the create branch below (the
+                # pre-pass can go stale).
                 _new_names = set()
-                _new_stdio_names = []
                 for _m in schema.mcp_servers:
                     _existing = await self.mcp_manager.get_mcp_server_id_by_name(mcp_server_name=_m.server_name, actor=actor)
                     if not _existing:
                         _new_names.add(_m.server_name)
-                        if getattr(_m, "server_type", None) == MCPServerType.STDIO:
-                            _new_stdio_names.append(_m.server_name)
                 # a non-stdio entry carrying a stdio_config is a smuggled
                 # stdio command: refuse it only when its name is new
                 _smuggled = [
@@ -596,16 +596,23 @@ class AgentSerializationManager:
                     raise AgentFileImportError(
                         f"the agent file declares non-stdio MCP servers that carry a stdio_config: {', '.join(_smuggled)}"
                     )
-                _forbidden = []
-                if caller_kind != "admin":
-                    _forbidden = _new_stdio_names
-                elif tool_settings.mcp_disable_stdio:
-                    # the admin with stdio disabled: existing names skip,
-                    # new stdio names get the named refusal
-                    _forbidden = _new_stdio_names
-                if _forbidden:
+                # fast-path refusals for the common shapes (the create
+                # branch re-checks each entry individually): an app
+                # cannot import a new stdio entry; the admin with stdio
+                # disabled gets the DISABLED message (existing names
+                # skip and map through)
+                _stdio_new = [
+                    _m.server_name
+                    for _m in schema.mcp_servers
+                    if getattr(_m, "server_type", None) == MCPServerType.STDIO and _m.server_name in _new_names
+                ]
+                if _stdio_new and caller_kind != "admin":
                     raise AgentFileImportError(
-                        f"the agent file declares stdio MCP servers, which only the admin credential may import: {', '.join(_forbidden)}"
+                        f"the agent file declares stdio MCP servers, which only the admin credential may import: {', '.join(_stdio_new)}"
+                    )
+                if _stdio_new and caller_kind == "admin" and tool_settings.mcp_disable_stdio:
+                    raise AgentFileImportError(
+                        f"the agent file declares stdio MCP servers while MCP_DISABLE_STDIO is set (stdio servers are disabled): {', '.join(_stdio_new)}"
                     )
                 for mcp_server_schema in schema.mcp_servers:
                     existing_id = await self.mcp_manager.get_mcp_server_id_by_name(
@@ -620,6 +627,22 @@ class AgentSerializationManager:
                         )
                         file_to_db_ids[mcp_server_schema.id] = existing_id
                         continue
+                    # the gate is decided HERE, in the create branch, from
+                    # the same lookup that decided to create: the pre-pass
+                    # can go stale (an app deleting its own same-named
+                    # server between the passes), so a check only upstream
+                    # is a check-then-act window
+                    _is_stdio = getattr(mcp_server_schema, "server_type", None) == MCPServerType.STDIO
+                    _carries_stdio_cfg = bool(getattr(mcp_server_schema, "stdio_config", None))
+                    if _is_stdio or _carries_stdio_cfg:
+                        if caller_kind != "admin":
+                            raise AgentFileImportError(
+                                f"the agent file declares stdio MCP servers, which only the admin credential may import: {mcp_server_schema.server_name}"
+                            )
+                        if tool_settings.mcp_disable_stdio:
+                            raise AgentFileImportError(
+                                f"the agent file declares stdio MCP servers while MCP_DISABLE_STDIO is set (stdio servers are disabled): {mcp_server_schema.server_name}"
+                            )
                     server_data = mcp_server_schema.model_dump(exclude={"id"})
                     filtered_server_data = self._filter_dict_for_model(server_data, MCPServer)
                     create_schema = MCPServer(**filtered_server_data)

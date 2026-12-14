@@ -560,3 +560,85 @@ def test_the_management_helper_fails_closed(gate_registry):
         raise AssertionError("an unknown principal passed a stored stdio gate")
     except HTTPException as e:
         assert e.status_code == 403
+
+
+def test_refuse_app_stdio_mcp_fails_closed():
+    """The route-level stdio gate: only the exact admin principal
+    passes a stdio config; an unknown principal gets 403 like an app
+    does (fail closed, matching the management helper)."""
+    import pytest
+    from fastapi import HTTPException
+
+    from letta.server.rest_api.dependencies import refuse_app_stdio_mcp
+    from types import SimpleNamespace
+
+    from letta.functions.mcp_client.types import StdioServerConfig
+
+    cfg = StdioServerConfig(server_name="probe", command="sh", args=["-c", "true"], env={})
+    req = SimpleNamespace(state=SimpleNamespace(principal=SimpleNamespace(kind="admin")))
+    refuse_app_stdio_mcp(req, cfg)  # the admin passes
+
+    req_app = SimpleNamespace(state=SimpleNamespace(principal=SimpleNamespace(kind="app")))
+    with pytest.raises(HTTPException) as ei:
+        refuse_app_stdio_mcp(req_app, cfg)
+    assert ei.value.status_code == 403
+
+    req_none = SimpleNamespace(state=SimpleNamespace(principal=None))
+    with pytest.raises(HTTPException) as ei:
+        refuse_app_stdio_mcp(req_none, cfg)
+    assert ei.value.status_code == 403
+    assert "could not be identified" in ei.value.detail
+
+    # an app with a plain SSE config passes (the gate is stdio-only)
+    refuse_app_stdio_mcp(req_app, {"url": "https://x/sse"})
+
+
+def test_the_by_name_resync_answers_400_on_disabled_and_502_on_connection_failure(gate_registry):
+    """The legacy by-name resync through the REAL route: a stored stdio
+    row with stdio disabled answers the named 400 (the manager re-raises
+    its exact refusal instead of the 502 wrap); an ordinary connection
+    failure keeps the 502 path."""
+    from unittest.mock import patch as _patch
+
+    from letta.settings import tool_settings
+
+    admin, _token = _seed_org_user_and_app()
+    admin_headers = {"Authorization": f"Bearer {PASSWORD}", "user_id": admin.id}
+
+    async def run(path):
+        import httpx
+
+        http = httpx.AsyncClient(transport=httpx.ASGITransport(app=_make_app()), base_url="http://t")
+        r = await http.post(path, headers=admin_headers)
+        await http.aclose()
+        return r
+
+    from letta import settings as _settings
+
+    async def run_create(body):
+        async with _http() as http:
+            return await http.put("/v1/tools/mcp/servers", json=body, headers=admin_headers)
+
+    stored_name = f"local-{uuid.uuid4().hex[:6]}"
+    with patch.object(_settings, "admin_data_plane", "allow"), patch.object(tool_settings, "mcp_disable_stdio", False):
+        r = asyncio.run(run_create({"server_name": stored_name, "type": "stdio", "command": "sh", "args": ["-c", "true"]}))
+        assert r.status_code == 200, (r.status_code, r.text[:300])
+
+    # the stdio-disabled refusal: the named 400 (NOT the manager's 502 wrap)
+    with patch.object(tool_settings, "mcp_disable_stdio", True), patch.object(_settings, "admin_data_plane", "allow"):
+        r = asyncio.run(run(f"/v1/tools/mcp/servers/{stored_name}/resync"))
+        assert r.status_code == 400, (r.status_code, r.text[:300])
+        assert "MCP stdio servers are disabled" in r.text
+
+    # an ordinary connection failure: the 502 path stays (a stored SSE row)
+    sse_name = f"remote-{uuid.uuid4().hex[:6]}"
+    with patch.object(_settings, "admin_data_plane", "allow"), patch.object(tool_settings, "mcp_disable_stdio", False):
+        r = asyncio.run(run_create({"server_name": sse_name, "type": "sse", "server_url": "https://sse.example.invalid/sse"}))
+        assert r.status_code == 200, (r.status_code, r.text[:300])
+    with patch.object(tool_settings, "mcp_disable_stdio", False), patch.object(_settings, "admin_data_plane", "allow"), _patch(
+        "letta.services.mcp_manager.MCPManager.list_mcp_server_tools",
+        side_effect=ConnectionError("the server is down"),
+    ):
+        r = asyncio.run(run(f"/v1/tools/mcp/servers/{sse_name}/resync"))
+        assert r.status_code == 502, (r.status_code, r.text[:300])
+        assert "MCPServerUnavailable" in r.text

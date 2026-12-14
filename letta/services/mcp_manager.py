@@ -210,6 +210,22 @@ class MCPManager:
         # Fetch current tools from MCP server
         try:
             current_mcp_tools = await self.list_mcp_server_tools(mcp_server_name, actor=actor, agent_id=agent_id)
+        except ValueError as e:
+            # the manager's own stdio-disabled refusal (raised when a
+            # stdio row's tools are listed with MCP_DISABLE_STDIO=true)
+            # is a policy answer, not a connection failure: re-raise it
+            # for the route's named 400 instead of the 502 wrap
+            if "MCP stdio servers are disabled" in str(e):
+                raise
+            logger.error(f"Failed to fetch tools from MCP server {mcp_server_name}: {e}")
+            raise HTTPException(
+                status_code=502,
+                detail={
+                    "code": "MCPServerUnavailable",
+                    "message": f"Could not connect to MCP server {mcp_server_name} to resync tools",
+                    "error": str(e),
+                },
+            )
         except Exception as e:
             logger.error(f"Failed to fetch tools from MCP server {mcp_server_name}: {e}")
             # a connection failure is an upstream problem, not a missing

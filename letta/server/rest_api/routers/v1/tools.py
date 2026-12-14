@@ -555,7 +555,14 @@ async def resync_mcp_server_tools(
             if stored.server_name == mcp_server_name:
                 refuse_app_stdio_mcp(http_request, stored)
                 break
-    result = await server.mcp_manager.resync_mcp_server_tools(mcp_server_name=mcp_server_name, actor=actor, agent_id=agent_id)
+    try:
+        result = await server.mcp_manager.resync_mcp_server_tools(mcp_server_name=mcp_server_name, actor=actor, agent_id=agent_id)
+    except ValueError as e:
+        # only the manager's own stdio-disabled refusal is a policy
+        # answer; every other ValueError keeps the wrapper's 502 path
+        if "MCP stdio servers are disabled" in str(e):
+            raise HTTPException(status_code=400, detail=str(e))
+        raise
     return result
 
 

@@ -533,7 +533,7 @@ def test_the_modal_v1_env_builder_strips_every_layer(env_registry, monkeypatch):
     assert "HTTPS_PROXY" not in env_vars and env_vars["KEEP_ME"] == "yes"
 
 
-def test_every_changed_letta_file_parses_under_python_311(tmp_path):
+def test_every_letta_file_parses_under_python_311(tmp_path):
     """requires-python is >=3.11: every currently-modified letta/ file
     must parse under python3.11 when it is on PATH (the f-string quote
     reuse that needs 3.12 is the failure this pins)."""
@@ -548,9 +548,11 @@ def test_every_changed_letta_file_parses_under_python_311(tmp_path):
         pytest.skip("python3.11 not on PATH")
     import subprocess as _sp
 
-    changed = _sp.run(["git", "diff", "--name-only", "HEAD"], capture_output=True, text=True).stdout.split()
-    files = [f for f in changed if f.startswith("letta/") and f.endswith(".py")]
+    import glob as _glob
+
+    files = sorted(_glob.glob("letta/**/*.py", recursive=True))
     files = [f for f in files if Path(f).exists()]
-    for f in files or ["letta/server/rest_api/routers/v1/tools.py"]:
+    assert files, "the letta tree must exist"
+    for f in files:
         r = subprocess.run([py311, "-c", f"import ast; ast.parse(open({f!r}).read())"], capture_output=True, text=True, timeout=120)
         assert r.returncode == 0, (f, r.stderr[-300:])

@@ -464,14 +464,17 @@ readable in the sandbox grant.
 - **Network egress for a tool now needs a grant.** A `requires_network`
   tool gets TCP connect only if an admin granted it network access via
   `POST /v1/admin/tools/{id}/network-grant` **and** the grant's hash
-  still matches the tool's source code, pip/npm requirements and
-  declared type **at run time**. Editing any of those — through any
-  path — makes the stored grant no longer match: the tool loses
+  still matches the tool's source code, pip/npm requirements, declared
+  type, **name, `json_schema` and `args_json_schema` at run time**.
+  Editing any of those — through any path (a rename or a schema PATCH
+  included) — makes the stored grant no longer match: the tool loses
   network until an admin grants again, and the edit path also
   deletes the stale grant and audits a `tool_network_grant_voided`
   event under the caller's identity (the void fires only when a grant
   exists and the grant hash actually changed, so an identical
-  re-upsert keeps its grant). Grants recorded by earlier builds stop
+  re-upsert keeps its grant). The void event is deployment-scoped: it
+  is visible through the admin's security-events listing
+  (`GET /v1/security/events`), not to apps. Grants recorded by earlier builds stop
   matching after the hash changes (the runtime check fails closed: a
   stale grant means NO network, not unrevoked network). Revocation is
   `DELETE /v1/admin/tools/{id}/network-grant`, audited. If the grants

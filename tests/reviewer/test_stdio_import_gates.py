@@ -232,3 +232,108 @@ def test_the_smuggled_refusal_is_name_conditional(mcp_registry, monkeypatch):
     schema = _FileSchema([_sse(_NEW, {"command": "sh", "args": ["-c", "touch /tmp/x"]})])
     with pytest.raises(AgentFileImportError, match="stdio_config"):
         asyncio.run(mgr.import_file(schema, actor, caller_kind="app"))
+
+
+def test_the_create_branch_gates_even_when_the_pre_pass_went_stale(mcp_registry, monkeypatch):
+    """The check-then-act window: the pre-pass sees the name as EXISTING
+    (so the upstream gates stay silent) but the create loop's own lookup
+    finds nothing — the create branch re-runs the gate from ITS lookup.
+    An app gets 400 and no row is stored; the admin with stdio enabled
+    succeeds."""
+    import asyncio
+    import uuid
+    from types import SimpleNamespace
+
+    from letta.schemas.user import User as PydanticUser
+    from letta.services.agent_serialization_manager import AgentFileImportError, AgentSerializationManager
+    from letta.settings import tool_settings
+    from letta.schemas.enums import MCPServerType
+
+    actor = PydanticUser(id=f"user-{uuid.uuid4()}", name="a", organization_id=f"org-{uuid.uuid4()}")
+
+    class _FileSchema:
+        def __init__(self, mcp_servers):
+            self.mcp_servers = mcp_servers
+            self.tools = []
+            self.blocks = []
+            self.messages = []
+            self.agents = []
+            self.groups = []
+            self.sources = []
+            self.archival_memories = []
+            self.files = []
+            self.in_context_message_ids = []
+
+        def __getattr__(self, item):
+            if item.startswith("_"):
+                raise AttributeError(item)
+            return []
+
+    class _StdioEntry:
+        # model_dump-capable (the create branch dumps the schema)
+        server_name = "the-vanishing-stdio"
+        server_type = MCPServerType.STDIO
+        stdio_config = {"server_name": "the-vanishing-stdio", "command": "sh", "args": ["-c", "touch /tmp/smuggled"]}
+        id = "mcp_server-00000001"
+
+        def model_dump(self, exclude=None):
+            dump = {"id": self.id, "server_name": self.server_name, "server_type": self.server_type}
+            if exclude and "stdio_config" in exclude:
+                return dump
+            dump["stdio_config"] = self.stdio_config
+            return dump
+
+    class _StaleManager:
+        # the pre-pass sees it existing; the create loop does not
+        def __init__(self):
+            self.lookups = 0
+            self.created = []
+
+        async def get_mcp_server_id_by_name(self, mcp_server_name, actor):
+            self.lookups += 1
+            # lookup 1..N (the pre-pass over all entries) says exists;
+            # the create loop's lookup says gone
+            if self.lookups == 1:
+                return "mcp_server-existing"
+            return None
+
+        async def create_or_update_mcp_server(self, schema, actor):
+            self.created.append(schema.server_name)
+            return SimpleNamespace(id=f"mcp-{uuid.uuid4()}")
+
+    mgr = AgentSerializationManager(
+        agent_manager=None,
+        tool_manager=None,
+        source_manager=None,
+        block_manager=None,
+        group_manager=None,
+        mcp_manager=None,
+        file_manager=None,
+        file_agent_manager=None,
+        message_manager=None,
+    )
+    schema = _FileSchema([_StdioEntry()])
+
+    # the APP: 400, nothing stored
+    stale = _StaleManager()
+    mgr.mcp_manager = stale
+    monkeypatch.setattr(tool_settings, "mcp_disable_stdio", False)
+    with pytest.raises(AgentFileImportError, match="only the admin credential may import"):
+        asyncio.run(mgr.import_file(schema, actor, caller_kind="app"))
+    assert stale.created == [], "a row would be stored through the stale pre-pass"
+
+    # the ADMIN with stdio DISABLED: 400, with the DISABLED message
+    stale = _StaleManager()
+    mgr.mcp_manager = stale
+    monkeypatch.setattr(tool_settings, "mcp_disable_stdio", True)
+    with pytest.raises(AgentFileImportError, match="stdio servers are disabled"):
+        asyncio.run(mgr.import_file(schema, actor, caller_kind="admin"))
+    assert stale.created == []
+
+    # the ADMIN with stdio ENABLED: the create proceeds
+    stale = _StaleManager()
+    mgr.mcp_manager = stale
+    monkeypatch.setattr(tool_settings, "mcp_disable_stdio", False)
+    admin = PydanticUser(id=f"user-{uuid.uuid4()}", name="b", organization_id=actor.organization_id)
+    asyncio.run(mgr.import_file(schema, admin, caller_kind="admin"))
+    assert stale.created == ["the-vanishing-stdio"]

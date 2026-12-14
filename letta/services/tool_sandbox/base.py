@@ -374,6 +374,11 @@ class AsyncToolSandboxBase(ABC):
         if clean_source:
             import ast as _pyast
 
+            # ast line numbers count \n separators only; a lone-CR
+            # source (old Mac line endings, or a docstring ending in
+            # \r\n where the parser sees one line) would desync the
+            # cut — normalise CR and CRLF to LF before the parse.
+            clean_source = clean_source.replace("\r\n", "\n").replace("\r", "\n")
             _cut = (0, 0)  # (line, col) of the first UNconsumed character
             try:
                 _tree = _pyast.parse(clean_source)
