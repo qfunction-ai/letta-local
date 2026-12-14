@@ -4,7 +4,7 @@ import anthropic
 from aioboto3.session import Session
 
 from letta.llm_api.anthropic_client import AnthropicClient
-from letta.llm_api.http_clients import provider_async_httpx_client
+from letta.llm_api.http_clients import provider_async_anthropic_client, provider_sync_anthropic_client
 from letta.log import get_logger
 from letta.otel.tracing import trace_method
 from letta.schemas.enums import AgentType, ProviderCategory
@@ -66,7 +66,7 @@ class BedrockClient(AnthropicClient):
 
         if async_client:
             return anthropic.AsyncAnthropicBedrock(
-                http_client=provider_async_httpx_client(),
+                http_client=provider_async_anthropic_client(),
                 aws_access_key=credentials["AccessKeyId"],
                 aws_secret_key=credentials["SecretAccessKey"],
                 aws_session_token=credentials["SessionToken"],
@@ -75,6 +75,7 @@ class BedrockClient(AnthropicClient):
             )
         else:
             return anthropic.AnthropicBedrock(
+                http_client=provider_sync_anthropic_client(),
                 aws_access_key=credentials["AccessKeyId"],
                 aws_secret_key=credentials["SecretAccessKey"],
                 aws_session_token=credentials["SessionToken"],

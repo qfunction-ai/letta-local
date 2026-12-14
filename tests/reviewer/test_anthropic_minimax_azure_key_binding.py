@@ -380,3 +380,65 @@ def test_placeholder_never_used_for_byok(fake_anthropic):
     client = _with_byok(_minimax(), (BYOK_KEY, None, None))
     _getter(client, "sync", _cfg(ATTACKER, "minimax", byok=True), False)
     assert fake_anthropic.calls[0]["api_key"] not in (PLACEHOLDER_KEY, _canary("minimax"))
+
+
+def test_the_anthropic_family_uses_sdk_default_clients(monkeypatch):
+    """Each anthropic-family constructor receives the SDK's own
+    DefaultHttpxClient / DefaultAsyncHttpxClient instance with
+    follow_redirects False, matching its sync/async constructor."""
+    import anthropic
+
+    from letta.llm_api.anthropic_client import AnthropicClient
+    from letta.schemas.llm_config import LLMConfig
+
+    cfg = LLMConfig(
+        model="claude-3-5-sonnet-latest",
+        model_endpoint_type="anthropic",
+        model_endpoint="https://api.anthropic.com",
+        context_window=200000,
+    )
+    client = AnthropicClient()
+
+    async_client = client._get_anthropic_client(cfg, async_client=True)
+    assert isinstance(async_client, anthropic.AsyncAnthropic)
+    assert isinstance(async_client._client, anthropic.DefaultAsyncHttpxClient)
+    assert async_client._client.follow_redirects is False
+
+    sync_client = client._get_anthropic_client(cfg, async_client=False)
+    assert isinstance(sync_client, anthropic.Anthropic)
+    assert isinstance(sync_client._client, anthropic.DefaultHttpxClient)
+    assert sync_client._client.follow_redirects is False
+
+
+def test_the_bedrock_sync_client_gets_the_helper(monkeypatch):
+    """The sync AnthropicBedrock construction passes the SDK default
+    sync client (structurally pinned: the constructor call site binds
+    the helper, and the helper wraps DefaultHttpxClient)."""
+    import ast as _ast
+    import pathlib
+
+    from anthropic import DefaultHttpxClient
+
+    src = pathlib.Path("letta/llm_api/bedrock_client.py").read_text()
+    tree = _ast.parse(src)
+    found = []
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.Call) and getattr(node.func, "attr", "") == "AnthropicBedrock":
+            names = {k.arg for k in node.keywords}
+            found.append(names)
+    assert any("http_client" in names for names in found), found
+
+    helper = pathlib.Path("letta/llm_api/http_clients.py").read_text()
+    assert "DefaultHttpxClient" in helper and "DefaultAsyncHttpxClient" in helper
+    client = __import__("letta.llm_api.http_clients", fromlist=["provider_sync_anthropic_client"]).provider_sync_anthropic_client()
+    assert isinstance(client, DefaultHttpxClient) and client.follow_redirects is False
+
+
+def test_minimax_binds_the_sdk_default_client(monkeypatch):
+    """The MiniMax client's anthropic constructors carry the SDK
+    default helpers (structural pin at the binding site)."""
+    import pathlib
+
+    src = pathlib.Path("letta/llm_api/minimax_client.py").read_text()
+    assert "provider_async_anthropic_client" in src and "provider_sync_anthropic_client" in src
+    assert "provider_async_httpx_client" not in src

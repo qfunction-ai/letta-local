@@ -31,3 +31,19 @@ def provider_async_httpx_client(**kwargs):
     import httpx
 
     return httpx.AsyncClient(follow_redirects=False, **kwargs)
+
+
+def provider_sync_anthropic_client():
+    """The sync client for the Anthropic SDK family: the SDK's own
+    DefaultHttpxClient subclass keeps the SDK's keepalive and limit
+    defaults while turning redirects off."""
+    from anthropic import DefaultHttpxClient
+
+    return DefaultHttpxClient(follow_redirects=False)
+
+
+def provider_async_anthropic_client():
+    """The async client for the Anthropic SDK family (same reasoning)."""
+    from anthropic import DefaultAsyncHttpxClient
+
+    return DefaultAsyncHttpxClient(follow_redirects=False)
