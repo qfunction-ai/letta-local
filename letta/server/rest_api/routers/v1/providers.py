@@ -145,11 +145,11 @@ async def check_existing_provider(
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     provider = await server.provider_manager.get_provider_async(provider_id=provider_id, actor=actor)
     # the request-time half of the provider URL policy: a stored base_url
-    # is re-checked (resolve, then every address) when an app asks. This
-    # route is admin-only in practice for the check path (the refresh
-    # route carries its own check), but the gate here is kept because
-    # the route is app-scoped by the route table and the stored URL is
-    # contacted through check_provider_api_key.
+    # is re-checked (resolve, then every address) before contacting the
+    # provider. The route table scopes this route ADMIN
+    # (route_scopes.py: /v1/providers/{provider_id}/check), so for apps
+    # this is defense in depth; the refresh route carries its own check
+    # because it IS app-reachable.
     if http_request is not None and getattr(provider, "base_url", None):
         from letta.server.rest_api.dependencies import enforce_provider_url_for_app
 

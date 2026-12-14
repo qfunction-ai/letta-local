@@ -450,7 +450,7 @@ class AsyncToolSandboxBase(ABC):
         lines: list[str] = []
         if future_import:
             lines.append("from __future__ import annotations")
-        for extra in extra_future_imports:
+        for extra in extra_future_imports or ():
             if extra != "from __future__ import annotations":
                 lines.append(extra)
         lines.extend(

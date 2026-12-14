@@ -31,6 +31,7 @@ _EXCEPTION_CALLS: set[str] = set()
 _GATE_TARGETS = sorted(
     list((_ROOT / "letta" / "llm_api").glob("*.py"))
     + list((_ROOT / "letta" / "schemas" / "providers").glob("*.py"))
+    + list((_ROOT / "letta" / "local_llm").glob("*.py"))
 )
 
 
