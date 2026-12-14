@@ -206,7 +206,7 @@ class ChatGPTOAuthProvider(Provider):
             LLMAuthenticationError: If refresh fails due to invalid credentials.
             LLMError: If refresh fails due to network or server error.
         """
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(follow_redirects=False) as client:
             try:
                 response = await client.post(
                     CHATGPT_TOKEN_REFRESH_URL,

@@ -83,7 +83,7 @@ def _sync_probe_payload(monkeypatch, llm_config):
 
     captured = {}
 
-    def fake_post(url, json=None, headers=None, timeout=None):
+    def fake_post(url, json=None, headers=None, timeout=None, **kwargs):
         captured["body"] = json
         return _CapturingResponse()
 

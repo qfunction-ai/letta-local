@@ -1,6 +1,6 @@
 from typing import TYPE_CHECKING, List, Literal, Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 
 from letta.schemas.enums import ProviderCategory, ProviderType
@@ -145,7 +145,11 @@ async def check_existing_provider(
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     provider = await server.provider_manager.get_provider_async(provider_id=provider_id, actor=actor)
     # the request-time half of the provider URL policy: a stored base_url
-    # is re-checked (resolve, then every address) when an app asks
+    # is re-checked (resolve, then every address) when an app asks. This
+    # route is admin-only in practice for the check path (the refresh
+    # route carries its own check), but the gate here is kept because
+    # the route is app-scoped by the route table and the stored URL is
+    # contacted through check_provider_api_key.
     if http_request is not None and getattr(provider, "base_url", None):
         from letta.server.rest_api.dependencies import enforce_provider_url_for_app
 
@@ -172,6 +176,7 @@ async def refresh_provider_models(
     provider_id: ProviderId,
     headers: HeaderParams = Depends(get_headers),
     server: "SyncServer" = Depends(get_letta_server),
+    http_request: Request = None,
 ):
     """
     Refresh models for a BYOK provider by querying the provider's API.
@@ -179,6 +184,14 @@ async def refresh_provider_models(
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     provider = await server.provider_manager.get_provider_async(provider_id=provider_id, actor=actor)
+
+    # the request-time half of the provider URL policy: refresh contacts
+    # the provider, so a stored base_url is re-checked (resolve, then
+    # every address) for an app principal before any outbound call
+    if http_request is not None and getattr(provider, "base_url", None):
+        from letta.server.rest_api.dependencies import enforce_provider_url_for_app
+
+        await enforce_provider_url_for_app(http_request, provider.base_url, "provider base_url")
 
     # Only allow refresh for BYOK providers
     if provider.provider_category != ProviderCategory.byok:

@@ -36,6 +36,7 @@ from letta.helpers.json_helpers import sanitize_unicode_surrogates
 from letta.llm_api.anthropic_constants import ANTHROPIC_MAX_STRICT_TOOLS, ANTHROPIC_STRICT_MODE_ALLOWLIST
 from letta.llm_api.error_utils import is_insufficient_credits_message
 from letta.llm_api.helpers import add_inner_thoughts_to_functions, unpack_all_inner_thoughts_from_kwargs
+from letta.llm_api.http_clients import provider_async_httpx_client, provider_sync_httpx_client
 from letta.llm_api.key_binding import KeyBindingRefused
 from letta.llm_api.llm_client_base import LLMClientBase
 from letta.local_llm.constants import INNER_THOUGHTS_KWARG, INNER_THOUGHTS_KWARG_DESCRIPTION
@@ -451,9 +452,10 @@ class AnthropicClient(LLMClientBase):
                             "anthropic-version": "2023-06-01",
                             "anthropic-beta": "oauth-2025-04-20",
                         },
+                        http_client=provider_async_httpx_client(),
                     )
-                return anthropic.AsyncAnthropic(api_key=api_key, max_retries=model_settings.anthropic_max_retries)
-            return anthropic.AsyncAnthropic(max_retries=model_settings.anthropic_max_retries)
+                return anthropic.AsyncAnthropic(api_key=api_key, max_retries=model_settings.anthropic_max_retries, http_client=provider_async_httpx_client())
+            return anthropic.AsyncAnthropic(max_retries=model_settings.anthropic_max_retries, http_client=provider_async_httpx_client())
 
         if api_key:
             if is_oauth_provider:
@@ -464,9 +466,10 @@ class AnthropicClient(LLMClientBase):
                         "anthropic-version": "2023-06-01",
                         "anthropic-beta": "oauth-2025-04-20",
                     },
+                    http_client=provider_sync_httpx_client(),
                 )
-            return anthropic.Anthropic(api_key=api_key, max_retries=model_settings.anthropic_max_retries)
-        return anthropic.Anthropic(max_retries=model_settings.anthropic_max_retries)
+            return anthropic.Anthropic(api_key=api_key, max_retries=model_settings.anthropic_max_retries, http_client=provider_sync_httpx_client())
+        return anthropic.Anthropic(max_retries=model_settings.anthropic_max_retries, http_client=provider_sync_httpx_client())
 
     @trace_method
     async def _get_anthropic_client_async(
@@ -491,9 +494,10 @@ class AnthropicClient(LLMClientBase):
                             "anthropic-version": "2023-06-01",
                             "anthropic-beta": "oauth-2025-04-20",
                         },
+                        http_client=provider_async_httpx_client(),
                     )
-                return anthropic.AsyncAnthropic(api_key=api_key, max_retries=model_settings.anthropic_max_retries)
-            return anthropic.AsyncAnthropic(max_retries=model_settings.anthropic_max_retries)
+                return anthropic.AsyncAnthropic(api_key=api_key, max_retries=model_settings.anthropic_max_retries, http_client=provider_async_httpx_client())
+            return anthropic.AsyncAnthropic(max_retries=model_settings.anthropic_max_retries, http_client=provider_async_httpx_client())
 
         if api_key:
             if is_oauth_provider:
@@ -504,9 +508,10 @@ class AnthropicClient(LLMClientBase):
                         "anthropic-version": "2023-06-01",
                         "anthropic-beta": "oauth-2025-04-20",
                     },
+                    http_client=provider_sync_httpx_client(),
                 )
-            return anthropic.Anthropic(api_key=api_key, max_retries=model_settings.anthropic_max_retries)
-        return anthropic.Anthropic(max_retries=model_settings.anthropic_max_retries)
+            return anthropic.Anthropic(api_key=api_key, max_retries=model_settings.anthropic_max_retries, http_client=provider_sync_httpx_client())
+        return anthropic.Anthropic(max_retries=model_settings.anthropic_max_retries, http_client=provider_sync_httpx_client())
 
     @trace_method
     def build_request_data(
@@ -826,7 +831,7 @@ class AnthropicClient(LLMClientBase):
             check_allowed(type(self)._posture_provider)
         logging.getLogger("httpx").setLevel(logging.WARNING)
         # Use the default client; token counting is lightweight and does not require BYOK overrides
-        client = anthropic.AsyncAnthropic()
+        client = anthropic.AsyncAnthropic(http_client=provider_async_httpx_client())
         if messages and len(messages) == 0:
             messages = None
         if tools and len(tools) > 0:

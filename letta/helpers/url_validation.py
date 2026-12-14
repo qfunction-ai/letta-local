@@ -160,7 +160,8 @@ def is_public_for_egress(ip_text: str) -> bool:
 # Provider URL policy (app principals): provider base_url, llm_config
 # model endpoints and embedding endpoints. Refused: link-local
 # (169.254/16, fe80::/10), the cloud metadata names and addresses
-# (169.254.169.254, metadata.google.internal, fd00:ec2::254), loopback
+# (169.254.169.254, metadata.google.internal, fd00:ec2::254, and the
+# Alibaba cloud metadata address 100.100.100.200), loopback
 # and unspecified. Allowed: private ranges (LAN model servers) and
 # public addresses. The admin principal is not subject to this policy.
 
@@ -187,7 +188,7 @@ def provider_address_refuse_reason(ip_text: str):
             ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
         elif _is_ipv4_compatible(ip):
             return "IPv4-compatible address is refused for app-configured endpoints"
-    if ip == ipaddress.ip_address("169.254.169.254") or ip == ipaddress.ip_address("fd00:ec2::254"):
+    if ip in (ipaddress.ip_address("169.254.169.254"), ipaddress.ip_address("fd00:ec2::254"), ipaddress.ip_address("100.100.100.200")):
         return "cloud metadata address is refused for app-configured endpoints"
     if ip.version == 4 and ip in ipaddress.ip_network("0.0.0.0/8"):
         return "0.0.0.0/8 is refused for app-configured endpoints"

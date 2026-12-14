@@ -52,7 +52,7 @@ def _clock(monkeypatch, now_holder):
 
 
 def _stub_401(monkeypatch, counter):
-    def post(url, json=None, headers=None, timeout=None):
+    def post(url, json=None, headers=None, timeout=None, **kwargs):
         counter["requests"] += 1
         return _FakeResponse(401, text="unauthorized")
 
@@ -149,7 +149,7 @@ def test_success_after_window_caches_true(fresh_cache, monkeypatch):
     _clock(monkeypatch, now)
     responses = []
 
-    def post(url, json=None, headers=None, timeout=None):
+    def post(url, json=None, headers=None, timeout=None, **kwargs):
         counter["requests"] += 1
         return responses.pop(0)
 
@@ -203,7 +203,7 @@ def test_keyless_401_does_not_suppress_the_keyed_probe(fresh_cache, monkeypatch)
     counter = {"requests": 0}
     seen_auth = []
 
-    def post(url, json=None, headers=None, timeout=None):
+    def post(url, json=None, headers=None, timeout=None, **kwargs):
         counter["requests"] += 1
         seen_auth.append(dict(headers or {}).get("Authorization"))
         return _FakeResponse(401, text="unauthorized")
@@ -240,7 +240,7 @@ def test_same_key_twice_makes_one_request(fresh_cache, monkeypatch):
     _clock(monkeypatch, now)
     counter = {"requests": 0}
 
-    def post(url, json=None, headers=None, timeout=None):
+    def post(url, json=None, headers=None, timeout=None, **kwargs):
         counter["requests"] += 1
         return _FakeResponse(401, text="unauthorized")
 
@@ -272,7 +272,7 @@ def test_fingerprint_never_logs_the_raw_key(fresh_cache, monkeypatch, caplog):
     _clock(monkeypatch, now)
     counter = {"requests": 0}
 
-    def post(url, json=None, headers=None, timeout=None):
+    def post(url, json=None, headers=None, timeout=None, **kwargs):
         counter["requests"] += 1
         return _FakeResponse(401, text="unauthorized")
 

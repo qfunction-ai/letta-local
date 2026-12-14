@@ -37,6 +37,7 @@ from letta.llm_api.helpers import (
     convert_response_format_to_responses_api,
     unpack_all_inner_thoughts_from_kwargs,
 )
+from letta.llm_api.http_clients import provider_async_http_client, provider_sync_http_client
 from letta.llm_api.key_binding import PLACEHOLDER_KEY, resolve_api_key, server_base_url, url_matches_base
 from letta.llm_api.llm_client_base import LLMClientBase
 from letta.llm_api.openai_ws_session import AsyncStreamCompat, OpenAIWSSessionManager
@@ -214,7 +215,11 @@ class OpenAIClient(LLMClientBase):
 
     def _prepare_client_kwargs(self, llm_config: LLMConfig) -> dict:
         byok_key, _, _ = self.get_byok_overrides(llm_config)
-        return self._bound_client_kwargs(llm_config, byok_key)
+        kwargs = self._bound_client_kwargs(llm_config, byok_key)
+        # provider/model traffic never follows redirects: a 3xx must not
+        # carry an app-configured or BYOK endpoint to another host
+        kwargs["http_client"] = provider_sync_http_client()
+        return kwargs
 
     def _prepare_client_kwargs_embedding(self, embedding_config: EmbeddingConfig) -> dict:
         # v0.16.42 K-1: an embedding config carries no provider category, so it never gets a BYOK key.
@@ -242,11 +247,13 @@ class OpenAIClient(LLMClientBase):
                 "(e.g. Ollama embeddinggemma) or provide a key. Refusing to send document "
                 "content to api.openai.com unauthenticated (v0.16.40 R-7)."
             )
-        return {"api_key": api_key, "base_url": endpoint}
+        return {"api_key": api_key, "base_url": endpoint, "http_client": provider_sync_http_client()}
 
     async def _prepare_client_kwargs_async(self, llm_config: LLMConfig) -> dict:
         byok_key, _, _ = await self.get_byok_overrides_async(llm_config)
-        return self._bound_client_kwargs(llm_config, byok_key)
+        kwargs = self._bound_client_kwargs(llm_config, byok_key)
+        kwargs["http_client"] = provider_async_http_client()
+        return kwargs
 
     def requires_auto_tool_choice(self, llm_config: LLMConfig) -> bool:
         return requires_auto_tool_choice(llm_config)
@@ -1265,6 +1272,7 @@ class OpenAIClient(LLMClientBase):
         ENT-1 refusals), then binds the server key/URL for everything else."""
         byok_kwargs = await self._resolve_byok_embed_kwargs_async(embedding_config)
         if byok_kwargs is not None:
+            byok_kwargs.setdefault("http_client", provider_async_http_client())
             return byok_kwargs
         return self._prepare_client_kwargs_embedding(embedding_config)
 

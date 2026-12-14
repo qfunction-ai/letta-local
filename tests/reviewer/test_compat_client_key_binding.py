@@ -166,7 +166,8 @@ def _assert_refused(excinfo):
 def test_configured_base_gets_own_server_key(rec, provider, path):
     base = SERVER_PROVIDERS[provider][2]
     _call(_client(provider), path, _cfg(base, provider))
-    assert rec.calls == [{"api_key": _canary(provider), "base_url": base}]
+    assert [dict(c, http_client=None) for c in rec.calls] == [{"api_key": _canary(provider), "base_url": base, "http_client": None}]
+    assert all(c["http_client"].follow_redirects is False for c in rec.calls)
 
 
 @pytest.mark.parametrize("provider,path", CASES, ids=IDS)
@@ -247,7 +248,8 @@ def _emb(endpoint, provider):
 def test_embeddings_bound_to_own_base(rec, provider):
     base = SERVER_PROVIDERS[provider][2]
     asyncio.run(_client(provider).request_embeddings(["x"], _emb(base, provider)))
-    assert rec.calls == [{"api_key": _canary(provider), "base_url": base}]
+    assert [dict(c, http_client=None) for c in rec.calls] == [{"api_key": _canary(provider), "base_url": base, "http_client": None}]
+    assert all(c["http_client"].follow_redirects is False for c in rec.calls)
 
 
 @pytest.mark.parametrize("provider", ["xai", "together"])
@@ -275,7 +277,8 @@ BASETEN_BASE = "https://inference.baseten.co/v1"
 @pytest.mark.parametrize("path", ["request", "request_async", "stream_async"])
 def test_baseten_serverless_bearer_key_at_base(rec, path):
     _call_b(_client("baseten"), path, _cfg(BASETEN_BASE, "baseten"))
-    assert rec.calls == [{"api_key": _canary("baseten"), "base_url": BASETEN_BASE}]
+    assert [dict(c, http_client=None) for c in rec.calls] == [{"api_key": _canary("baseten"), "base_url": BASETEN_BASE, "http_client": None}]
+    assert all(c["http_client"].follow_redirects is False for c in rec.calls)
 
 
 @pytest.mark.parametrize("path", ["request", "request_async", "stream_async"])

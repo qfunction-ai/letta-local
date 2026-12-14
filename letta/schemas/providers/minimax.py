@@ -4,6 +4,7 @@ import anthropic
 from pydantic import Field
 
 from letta.errors import ErrorCode, LLMAuthenticationError, LLMError
+from letta.llm_api.http_clients import provider_async_httpx_client
 from letta.log import get_logger
 from letta.schemas.enums import ProviderCategory, ProviderType
 from letta.schemas.llm_config import LLMConfig
@@ -70,7 +71,7 @@ class MiniMaxProvider(Provider):
 
         try:
             # Use async Anthropic client pointed at MiniMax's Anthropic-compatible endpoint
-            client = anthropic.AsyncAnthropic(api_key=api_key, base_url=self.base_url)
+            client = anthropic.AsyncAnthropic(api_key=api_key, base_url=self.base_url, http_client=provider_async_httpx_client())
             # Use count_tokens as a lightweight check - similar to Anthropic provider
             await client.messages.count_tokens(model=MODEL_LIST[-1]["name"], messages=[{"role": "user", "content": "a"}])
         except anthropic.AuthenticationError as e:

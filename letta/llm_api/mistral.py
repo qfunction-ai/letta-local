@@ -17,6 +17,6 @@ async def mistral_get_model_list_async(url: str, api_key: str) -> dict:
 
     async with aiohttp.ClientSession() as session:
         # TODO add query param "tool" to be true
-        async with session.get(url, headers=headers) as response:
+        async with session.get(url, headers=headers, allow_redirects=False) as response:
             response.raise_for_status()
             return await response.json()

@@ -110,7 +110,7 @@ async def google_ai_get_model_list_async(
     close_client = False
     if client is None:
         # Use explicit timeout to prevent httpx.ReadTimeout errors
-        client = httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0))
+        client = httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0), follow_redirects=False)
         close_client = True
 
     try:
@@ -158,7 +158,7 @@ async def google_ai_get_model_details_async(
     close_client = False
     if client is None:
         # Use explicit timeout to prevent httpx.ReadTimeout errors
-        client = httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0))
+        client = httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0), follow_redirects=False)
         close_client = True
 
     try:

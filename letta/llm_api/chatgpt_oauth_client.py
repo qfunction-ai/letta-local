@@ -396,7 +396,7 @@ class ChatGPTOAuthClient(LLMClientBase):
         # Retry on transient network errors with exponential backoff
         for attempt in range(self.MAX_RETRIES):
             try:
-                async with httpx.AsyncClient() as client:
+                async with httpx.AsyncClient(follow_redirects=False) as client:
                     async with client.stream(
                         "POST",
                         endpoint,
@@ -628,7 +628,7 @@ class ChatGPTOAuthClient(LLMClientBase):
 
             for attempt in range(self.MAX_RETRIES):
                 try:
-                    async with httpx.AsyncClient() as client:
+                    async with httpx.AsyncClient(follow_redirects=False) as client:
                         async with client.stream(
                             "POST",
                             endpoint,

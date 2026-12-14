@@ -44,7 +44,7 @@ class BasetenProvider(OpenAIProvider):
         if api_key:
             headers["Authorization"] = f"Api-Key {api_key}"
 
-        async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0)) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0), follow_redirects=False) as client:
             response = await client.get(url, headers=headers)
             response.raise_for_status()
             data = response.json()

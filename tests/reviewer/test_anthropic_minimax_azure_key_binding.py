@@ -312,7 +312,10 @@ def test_azure_v1_endpoint_uses_openai_client_without_version(azure_rec, monkeyp
     _az_call(_azure((None, None, None)), "request", _cfg("https://unused.example", "azure"))
     ((kind, kwargs),) = azure_rec.calls
     assert kind == "openai"
-    assert kwargs == {"api_key": _canary("azure"), "base_url": v1}
+    # the no-redirect http client rides along since the provider-egress rule
+    assert kwargs["api_key"] == _canary("azure")
+    assert kwargs["base_url"] == v1
+    assert kwargs["http_client"].follow_redirects is False
 
 
 def test_azure_embeddings_use_server_credentials(azure_rec):

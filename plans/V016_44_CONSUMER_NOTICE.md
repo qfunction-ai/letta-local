@@ -91,9 +91,14 @@ base_url, agent model endpoint or embedding endpoint is checked when
 written and when the provider is refreshed (resolve, then every
 address): link-local, the cloud metadata names and addresses, loopback
 and unspecified are refused; private ranges and public addresses are
-accepted. Embedding configs written anywhere else (sources, folders,
-archives, imports) are rebuilt from their handle server-side and carry
-no caller endpoint.
+accepted. Model-provider HTTP clients (the OpenAI-family SDKs, the
+Anthropic SDK, the shared httpx client, the provider listing probes)
+do not follow redirects: a 3xx is an error, never a hop to another
+host — that guarantee holds only as of this version, so an endpoint
+behind an open redirect cannot move traffic off-host. Embedding
+configs written anywhere else (sources, folders, archives, imports)
+are rebuilt from their handle server-side and carry no caller
+endpoint.
 
 **The opt-out.** None needed: nothing changes until an app is created. The
 default organization cannot be attached to an app without the

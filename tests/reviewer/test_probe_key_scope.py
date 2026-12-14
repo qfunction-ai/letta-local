@@ -69,7 +69,7 @@ def test_vllm_endpoint_gets_the_auth_header(probe, server_key, monkeypatch):
     probe sends Authorization: Bearer <server key>."""
     seen = {}
 
-    def fake_post(url, json=None, headers=None, timeout=None):
+    def fake_post(url, json=None, headers=None, timeout=None, **kwargs):
         seen["url"] = url
         seen["headers"] = headers
         return _Resp(200, _native_payload())
@@ -93,7 +93,7 @@ def test_openai_typed_config_gets_no_header(probe, server_key, monkeypatch):
     monkeypatch.setattr(model_settings, "openai_api_base", "https://api.openai.com/v1")
     seen = {}
 
-    def fake_post(url, json=None, headers=None, timeout=None):
+    def fake_post(url, json=None, headers=None, timeout=None, **kwargs):
         seen["headers"] = headers
         return _Resp(200, {"choices": [{"message": {"role": "assistant"}}]})
 
@@ -115,7 +115,7 @@ def test_non_matching_endpoint_gets_no_header(probe, server_key, monkeypatch):
     (and a 200 with no tool calls → prompt mode)."""
     seen = {}
 
-    def fake_post(url, json=None, headers=None, timeout=None):
+    def fake_post(url, json=None, headers=None, timeout=None, **kwargs):
         seen["headers"] = headers
         return _Resp(200, {"choices": [{"message": {"role": "assistant"}}]})
 
@@ -138,7 +138,7 @@ def test_401_is_not_cached_and_the_next_probe_retries(probe, server_key, monkeyp
     calls = []
     state = {"code": 401}
 
-    def fake_post(url, json=None, headers=None, timeout=None):
+    def fake_post(url, json=None, headers=None, timeout=None, **kwargs):
         calls.append(headers)
         if state["code"] == 401:
             return _Resp(401, text="unauthorized")
@@ -163,7 +163,7 @@ def test_401_is_not_cached_and_the_next_probe_retries(probe, server_key, monkeyp
 def test_200_with_tool_call_is_cached_as_native(probe, server_key, monkeypatch):
     calls = []
 
-    def fake_post(url, json=None, headers=None, timeout=None):
+    def fake_post(url, json=None, headers=None, timeout=None, **kwargs):
         calls.append(1)
         return _Resp(200, _native_payload())
 
@@ -267,7 +267,7 @@ def test_async_401_is_not_cached_and_is_retried(probe, server_key, monkeypatch):
 # --- the key never reaches a log record ---
 
 def test_the_key_string_appears_in_no_log_record(probe, server_key, monkeypatch, caplog):
-    def fake_post(url, json=None, headers=None, timeout=None):
+    def fake_post(url, json=None, headers=None, timeout=None, **kwargs):
         return _Resp(401, text="unauthorized")
 
     monkeypatch.setattr(requests, "post", fake_post)

@@ -8,6 +8,7 @@ import anthropic
 from pydantic import Field
 
 from letta.errors import ErrorCode, LLMAuthenticationError, LLMError
+from letta.llm_api.http_clients import provider_async_httpx_client
 from letta.schemas.enums import ProviderCategory, ProviderType
 from letta.schemas.llm_config import LLMConfig
 from letta.schemas.providers.base import Provider
@@ -134,7 +135,7 @@ class AnthropicProvider(Provider):
 
         try:
             # Use async Anthropic client
-            anthropic_client = anthropic.AsyncAnthropic(api_key=api_key)
+            anthropic_client = anthropic.AsyncAnthropic(api_key=api_key, http_client=provider_async_httpx_client())
             # just use a cheap model to count some tokens - as of 5/7/2025 this is faster than fetching the list of models
             await anthropic_client.messages.count_tokens(model=MODEL_LIST[-1]["name"], messages=[{"role": "user", "content": "a"}])
         except anthropic.AuthenticationError as e:
@@ -173,11 +174,12 @@ class AnthropicProvider(Provider):
                         "anthropic-version": "2023-06-01",
                         "anthropic-beta": "oauth-2025-04-20",
                     },
+                    http_client=provider_async_httpx_client(),
                 )
             else:
-                anthropic_client = anthropic.AsyncAnthropic(api_key=api_key)
+                anthropic_client = anthropic.AsyncAnthropic(api_key=api_key, http_client=provider_async_httpx_client())
         elif model_settings.anthropic_api_key:
-            anthropic_client = anthropic.AsyncAnthropic()
+            anthropic_client = anthropic.AsyncAnthropic(http_client=provider_async_httpx_client())
         else:
             raise ValueError("No API key provided")
 
