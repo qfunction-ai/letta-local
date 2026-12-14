@@ -6,7 +6,7 @@ from pydantic import BaseModel
 
 from letta.errors import LettaInvalidArgumentError
 from letta.otel.tracing import tracer
-from letta.schemas.enums import PrimitiveType
+from letta.schemas.enums import MCPServerType, PrimitiveType
 from letta.schemas.provider_trace import BillingContext
 from letta.security.audit import Attribution
 from letta.validators import PRIMITIVE_ID_PATTERNS
@@ -104,6 +104,10 @@ class HeaderParams(BaseModel):
     """
 
     actor_id: Optional[str] = None
+    # the principal's kind for this request ("admin"/"app"/"public"),
+    # resolved ONCE by get_headers; routes that gate on the caller kind
+    # read this instead of reaching back into the request
+    principal_kind: Optional[str] = None
     # the resolved actor (a User in production; typed loosely so tests can
     # supply a stand-in) — resolved ONCE by get_headers
     actor: Optional[Any] = None
@@ -393,6 +397,7 @@ async def get_headers(
         return HeaderParams(
             actor_id=actor.id if actor is not None else actor_id,
             actor=actor,
+            principal_kind=(principal.kind if principal is not None else None),
             attribution=attribution,
             user_agent=user_agent,
             project_id=project_id,
@@ -506,6 +511,23 @@ async def enforce_provider_url_for_app(request: Request, url, field_label: str) 
         from fastapi import HTTPException
 
         raise HTTPException(status_code=400, detail=f"{field_label} refused: {e}")
+
+
+def refuse_app_stdio_management(request: Request, server, actor, kind_hint=None) -> None:
+    """Managing or spawning a STORED stdio server outside an agent run
+    needs the admin credential: the refresh, list-tools and add-tool
+    management routes all start or read from the local subprocess. An
+    app agent RUNNING a tool from an admin-created stdio server stays
+    allowed (the admin chose the command — the consumer notice says
+    so). `server` is the stored MCPServer row."""
+    principal = getattr(request.state, "principal", None)
+    if principal is None or principal.kind != "app":
+        return
+    is_stdio = kind_hint if kind_hint is not None else (getattr(server, "server_type", None) == MCPServerType.STDIO)
+    if is_stdio:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=403, detail="stdio MCP servers need the admin credential: managing one runs or reads a local subprocess")
 
 
 def refuse_app_stdio_mcp(request: Request, config) -> None:

@@ -317,6 +317,8 @@ class MCPManager:
     @enforce_types
     async def create_or_update_mcp_server(self, pydantic_mcp_server: MCPServer, actor: PydanticUser) -> MCPServer:
         """Create a new tool based on the ToolCreate schema."""
+        if pydantic_mcp_server.server_type == MCPServerType.STDIO and tool_settings.mcp_disable_stdio:
+            raise ValueError("MCP stdio servers are disabled. Set MCP_DISABLE_STDIO=false to enable them.")
         mcp_server_id = await self.get_mcp_server_id_by_name(mcp_server_name=pydantic_mcp_server.server_name, actor=actor)
         if mcp_server_id:
             # Put to dict and remove fields that should not be reset
@@ -349,6 +351,10 @@ class MCPManager:
     @enforce_types
     async def create_mcp_server(self, pydantic_mcp_server: MCPServer, actor: PydanticUser) -> MCPServer:
         """Create a new MCP server."""
+        # the manager-level stdio gate: while disabled, no path (route,
+        # import, template, clone) may persist a stdio command
+        if pydantic_mcp_server.server_type == MCPServerType.STDIO and tool_settings.mcp_disable_stdio:
+            raise ValueError("MCP stdio servers are disabled. Set MCP_DISABLE_STDIO=false to enable them.")
         async with db_registry.async_session() as session:
             try:
                 # Set the organization id at the ORM layer

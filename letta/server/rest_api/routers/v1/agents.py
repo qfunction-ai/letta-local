@@ -71,6 +71,7 @@ from letta.services.summarizer.summarizer_config import CompactionSettings
 from letta.settings import settings
 from letta.utils import is_1_0_sdk_version, safe_create_shielded_task, safe_create_task, truncate_file_visible_content
 from letta.validators import AgentId, BlockId, FileId, MessageId, SourceId, ToolId
+from letta.errors import AgentFileImportError
 
 # These can be forward refs, but because Fastapi needs them at runtime the must be imported normally
 
@@ -429,6 +430,7 @@ async def _import_agent(
     agent_file_json: dict,
     server: "SyncServer",
     actor: User,
+    caller_kind: str,
     # TODO: Support these fields for new agent file
     append_copy_suffix: bool = True,
     override_name: Optional[str] = None,
@@ -466,6 +468,7 @@ async def _import_agent(
     import_result = await server.agent_serialization_manager.import_file(
         schema=agent_schema,
         actor=actor,
+        caller_kind=caller_kind,
         append_copy_suffix=append_copy_suffix,
         override_name=override_name,
         override_existing_tools=override_existing_tools,
@@ -589,20 +592,26 @@ async def import_agent(
     # TODO: This is kind of hacky, but should work as long as dont' change the schema
     if "agents" in agent_json and isinstance(agent_json.get("agents"), list):
         # This is an AgentFileSchema
-        agent_ids = await _import_agent(
-            agent_file_json=agent_json,
-            server=server,
-            actor=actor,
-            append_copy_suffix=append_copy_suffix,
-            override_name=final_name,
-            override_existing_tools=override_existing_tools,
-            project_id=final_project_id,
-            strip_messages=strip_messages,
-            env_vars=env_vars,
-            override_embedding_handle=final_embedding_handle,
-            override_model_handle=final_model_handle,
-            attribution=getattr(headers, "attribution", None),
-        )
+        try:
+            agent_ids = await _import_agent(
+                caller_kind=headers.principal_kind,
+                agent_file_json=agent_json,
+                server=server,
+                actor=actor,
+                append_copy_suffix=append_copy_suffix,
+                override_name=final_name,
+                override_existing_tools=override_existing_tools,
+                project_id=final_project_id,
+                strip_messages=strip_messages,
+                env_vars=env_vars,
+                override_embedding_handle=final_embedding_handle,
+                override_model_handle=final_model_handle,
+                attribution=getattr(headers, "attribution", None),
+            )
+        except AgentFileImportError as e:
+            # the named refusals (a stdio entry for a non-admin caller)
+            # surface as the client error they are, with the names
+            raise HTTPException(status_code=400, detail=str(e))
     else:
         # This is a legacy AgentSchema
         raise HTTPException(

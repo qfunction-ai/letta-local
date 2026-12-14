@@ -35,7 +35,7 @@ from letta.schemas.enums import FileProcessingStatus
 from letta.schemas.file import FileMetadata
 from letta.schemas.group import Group, GroupCreate
 from letta.schemas.llm_config import LLMConfig
-from letta.schemas.mcp import MCPServer
+from letta.schemas.mcp import MCPServer, MCPServerType
 from letta.schemas.message import Message
 from letta.schemas.source import Source
 from letta.schemas.tool import Tool, ToolType
@@ -53,7 +53,6 @@ from letta.services.mcp_manager import MCPManager
 from letta.services.message_manager import MessageManager
 from letta.services.source_manager import SourceManager
 from letta.services.tool_manager import ToolManager
-from letta.settings import settings
 from letta.utils import get_latest_alembic_revision, safe_create_task
 
 logger = get_logger(__name__)
@@ -505,6 +504,7 @@ class AgentSerializationManager:
         self,
         schema: AgentFileSchema,
         actor: User,
+        caller_kind: str,  # required: every call site states who the caller is; only the exact value "admin" passes the stdio gate
         append_copy_suffix: bool = False,
         override_name: Optional[str] = None,
         override_existing_tools: bool = False,  # v0.16.42 S-12
@@ -528,6 +528,7 @@ class AgentSerializationManager:
         Raises:
             AgentFileImportError: If import fails
         """
+        self._import_caller_kind = caller_kind
         try:
             self._reset_state()
 
@@ -562,6 +563,19 @@ class AgentSerializationManager:
             # the operator's real server); only NEW names are created, and
             # never with credentials (export strips auth).
             if schema.mcp_servers:
+                # an agent-file import must not become a stdio-command
+                # store: the importing caller is the only gate between the
+                # file's contents and a local process spawn. Non-admin
+                # callers are refused with the named entries listed.
+                _stdio_names = [
+                    m.server_name
+                    for m in schema.mcp_servers
+                    if getattr(m, "server_type", None) == MCPServerType.STDIO
+                ]
+                if _stdio_names and self._import_caller_kind != "admin":
+                    raise AgentFileImportError(
+                        f"the agent file declares stdio MCP servers, which only the admin credential may import: {', '.join(_stdio_names)}"
+                    )
                 for mcp_server_schema in schema.mcp_servers:
                     existing_id = await self.mcp_manager.get_mcp_server_id_by_name(
                         mcp_server_name=mcp_server_schema.server_name, actor=actor

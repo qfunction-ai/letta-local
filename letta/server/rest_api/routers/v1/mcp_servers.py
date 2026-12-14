@@ -257,6 +257,7 @@ async def run_mcp_tool(
 @router.patch("/{mcp_server_id}/refresh", operation_id="mcp_refresh_mcp_server_tools")
 async def refresh_mcp_server_tools(
     mcp_server_id: str,
+    request: Request,
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
     agent_id: Optional[str] = None,
@@ -274,7 +275,16 @@ async def refresh_mcp_server_tools(
 
     # the MCP server must belong to the caller's organization
     await assert_id_in_organization_async(MCPServerModel, mcp_server_id, actor.organization_id, "MCP server")
-    result = await server.mcp_server_manager.resync_mcp_server_tools(mcp_server_id, actor=actor, agent_id=agent_id)
+    stored_server = await server.mcp_server_manager.get_mcp_server_by_id_async(mcp_server_id=mcp_server_id, actor=actor)
+    from letta.server.rest_api.dependencies import refuse_app_stdio_management
+
+    refuse_app_stdio_management(request, stored_server, actor)
+    try:
+        result = await server.mcp_server_manager.resync_mcp_server_tools(mcp_server_id, actor=actor, agent_id=agent_id)
+    except ValueError as e:
+        # the manager's own stdio-disabled refusal (an admin storing the
+        # row before the setting flipped) surfaces as the client error
+        raise HTTPException(status_code=400, detail=str(e))
     return result
 
 

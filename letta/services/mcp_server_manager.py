@@ -348,6 +348,10 @@ class MCPServerManager:
         # Fetch current tools from MCP server
         try:
             current_mcp_tools = await self.list_mcp_server_tools(mcp_server_id, actor=actor, agent_id=agent_id)
+        except ValueError:
+            # the named stdio-disabled refusal is a policy answer, not a
+            # connection failure: let it surface as the caller's 400
+            raise
         except Exception as e:
             logger.error(f"Failed to fetch tools from MCP server {mcp_server_name}: {e}")
             # a connection failure is an upstream problem, not a missing
@@ -491,6 +495,11 @@ class MCPServerManager:
     @enforce_types
     async def create_mcp_server(self, pydantic_mcp_server: MCPServer, actor: PydanticUser) -> MCPServer:
         """Create a new MCP server."""
+        # every manager path that persists an MCP server config goes
+        # through here: refuse stdio while disabled so no route, import,
+        # template or clone path can store a stdio command
+        if pydantic_mcp_server.server_type == MCPServerType.STDIO and tool_settings.mcp_disable_stdio:
+            raise ValueError("MCP stdio servers are disabled. Set MCP_DISABLE_STDIO=false to enable them.")
         async with db_registry.async_session() as session:
             try:
                 # Set the organization id at the ORM layer

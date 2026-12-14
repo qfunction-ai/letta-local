@@ -450,6 +450,23 @@ async def list_mcp_servers(
 
 # NOTE: async because the MCP client/session calls are async
 # TODO: should we make the return type MCPTool, not Tool (since we don't have ID)?
+async def _mcp_server_is_stdio(server, actor, mcp_server_name: str) -> bool:
+    """Whether the stored MCP server row runs stdio (a local
+    subprocess). Reads only the server_type column."""
+    from sqlalchemy import select
+
+    from letta.orm.mcp_server import MCPServer as MCPServerModel
+    from letta.server.db import db_registry
+
+    async with db_registry.async_session() as session:
+        row = (
+            await session.execute(
+                select(MCPServerModel.server_type).where(MCPServerModel.server_name == mcp_server_name, MCPServerModel.organization_id == actor.organization_id)
+            )
+        ).first()
+    return bool(row) and row[0] == "stdio"
+
+
 async def _mcp_server_in_org(server, actor, mcp_server_name: str) -> None:
     """The MCP server name must resolve inside the caller's organization
     before any connection to it is attempted."""
@@ -471,6 +488,7 @@ async def _mcp_server_in_org(server, actor, mcp_server_name: str) -> None:
 @router.get("/mcp/servers/{mcp_server_name}/tools", response_model=List[MCPTool], operation_id="list_mcp_tools_by_server")
 async def list_mcp_tools_by_server(
     mcp_server_name: str,
+    request: Request,
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
 ):
@@ -479,9 +497,15 @@ async def list_mcp_tools_by_server(
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     await _mcp_server_in_org(server, actor, mcp_server_name)
+    from letta.server.rest_api.dependencies import refuse_app_stdio_management
+
+    refuse_app_stdio_management(request, None, actor, kind_hint=await _mcp_server_is_stdio(server, actor, mcp_server_name))
     try:
         mcp_tools = await server.mcp_manager.list_mcp_server_tools(mcp_server_name=mcp_server_name, actor=actor)
         return mcp_tools
+    except ValueError as e:
+        # the manager's own stdio-disabled refusal surfaces as the named 400
+        raise HTTPException(status_code=400, detail=str(e))
     except (ConnectError, ConnectionError) as e:
         raise LettaMCPConnectionError(str(e), server_name=mcp_server_name)
     except HTTPStatusError as e:
@@ -526,6 +550,7 @@ async def resync_mcp_server_tools(
 async def add_mcp_tool(
     mcp_server_name: str,
     mcp_tool_name: str,
+    request: Request,
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
 ):
@@ -534,10 +559,16 @@ async def add_mcp_tool(
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     await _mcp_server_in_org(server, actor, mcp_server_name)
+    from letta.server.rest_api.dependencies import refuse_app_stdio_management
+
+    refuse_app_stdio_management(request, None, actor, kind_hint=await _mcp_server_is_stdio(server, actor, mcp_server_name))
 
     if tool_settings.mcp_read_from_config:
         try:
             available_tools = await server.get_tools_from_mcp_server(mcp_server_name=mcp_server_name)
+        except ValueError as e:
+            # the manager's own stdio-disabled refusal surfaces as the named 400
+            raise HTTPException(status_code=400, detail=str(e))
         except MCPTimeoutError as e:
             raise LettaMCPTimeoutError(str(e), server_name=mcp_server_name)
 
