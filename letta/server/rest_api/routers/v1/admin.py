@@ -523,7 +523,7 @@ async def grant_tool_network(tool_id: str):
         scope="deployment",
         principal_id="admin",
         principal_scope="deployment",
-        organization_id=organization_id,
+        organization_id=None,
     )
 
 
@@ -546,5 +546,5 @@ async def revoke_tool_network(tool_id: str):
         scope="deployment",
         principal_id="admin",
         principal_scope="deployment",
-        organization_id=organization_id,
+        organization_id=None,
     )

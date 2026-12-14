@@ -116,9 +116,9 @@ async def void_tool_network_grant(tool_id: str, actor, attribution=None) -> None
         attribution = attribution or getattr(actor, "attribution", None)
         await AuditLogger().log(
             agent_id=None,
-            organization_id=actor.organization_id,
+            organization_id=None,
             event_type="tool_network_grant_voided",
-            event_data={"tool_id": tool_id},
+            event_data={"tool_id": tool_id, "organization_id": getattr(actor, "organization_id", None)},
             actor_id=actor.id,
             scope="deployment",
             principal_id=getattr(attribution, "principal_id", "admin"),
@@ -129,6 +129,55 @@ async def void_tool_network_grant(tool_id: str, actor, attribution=None) -> None
     except Exception as e:
         logger.warning(f"network grant void audit skipped for {tool_id}: {type(e).__name__}")
 
+
+
+async def void_grants_for_bulk_result(session, tool_data_list, pre_write_hashes, actor, attribution=None) -> None:
+    """v0.16.44: the bulk upsert's post-write grant pass. The pre-pass
+    recorded (row id, grant hash) per name BEFORE the batch write; here
+    each affected row is re-read by that id and the shared helper voids
+    where a grant exists and the hash differs, under the caller's
+    attribution."""
+    from letta.orm.app_security_managers import ToolNetworkGrantManager
+
+    for tool in tool_data_list:
+        recorded = pre_write_hashes.get(tool.name)
+        if recorded is None:
+            continue
+        row_id, pre = recorded
+        try:
+            existing_row = await ToolModel.read_async(db_session=session, identifier=row_id, actor=actor)
+        except Exception:
+            continue
+        await void_grant_if_changed(
+            tool_id=existing_row.id,
+            pre_write_hash=pre,
+            post_write_hash=ToolNetworkGrantManager.compute_grant_hash(existing_row.to_pydantic()),
+            actor=actor,
+            attribution=attribution,
+        )
+
+
+async def void_grant_if_changed(tool_id: str, pre_write_hash: Optional[str], post_write_hash: str, actor, attribution=None) -> None:
+    """v0.16.44: void a tool's network grant only when a grant EXISTS
+    and the grant hash actually changed. The caller hashes the tool AS
+    STORED BEFORE the write and the upserted tool AFTER it (the grant
+    hash covers source, pip, npm and source type/language, canonical —
+    never raw model dumps, whose mapping types differ between an ORM
+    row and a request). An identical re-upsert keeps its grant and
+    writes no event; a real change voids under the caller's
+    attribution. Fail-open like void_tool_network_grant."""
+    from letta.orm.app_security_managers import ToolNetworkGrantManager
+
+    if pre_write_hash is None or pre_write_hash == post_write_hash:
+        return
+    try:
+        grant = await ToolNetworkGrantManager().get(tool_id)
+    except Exception as e:
+        logger.warning(f"grant lookup skipped for {tool_id}: grants store unavailable ({type(e).__name__})")
+        return
+    if grant is None:
+        return
+    await void_tool_network_grant(tool_id=tool_id, actor=actor, attribution=attribution)
 
 
 # NOTE: function name and nested modal function decorator name must stay in sync with MODAL_DEFAULT_TOOL_NAME
@@ -433,9 +482,22 @@ class ToolManager:
             if _sandbox_name_rule:
                 validate_tool_identifier_name(pydantic_tool.name)
 
+        # the pre-write grant hash: hashed from the row AS STORED, read
+        # by (name, organization) before either branch writes
+        from letta.orm.app_security_managers import ToolNetworkGrantManager
+
+        pre_write_hash = None
+        existing_row_for_hash = None
+        try:
+            existing_row_for_hash = await self.get_tool_by_name_async(tool_name=pydantic_tool.name, actor=actor)
+        except Exception:
+            existing_row_for_hash = None
+        if existing_row_for_hash is not None:
+            pre_write_hash = ToolNetworkGrantManager.compute_grant_hash(existing_row_for_hash)
+
         # Use atomic PostgreSQL upsert if available
         if settings.letta_pg_uri_no_default:
-            return await self._atomic_upsert_tool_postgresql(pydantic_tool, actor, modal_sandbox_enabled, attribution=attribution)
+            return await self._atomic_upsert_tool_postgresql(pydantic_tool, actor, modal_sandbox_enabled, attribution=attribution, pre_write_hash=pre_write_hash)
 
         # Fallback for SQLite: use non-atomic check-then-act pattern
         current_tool = await self.get_tool_by_name_async(tool_name=pydantic_tool.name, actor=actor)
@@ -462,6 +524,7 @@ class ToolManager:
                     actor,
                     updated_tool_type=updated_tool_type,
                     modal_sandbox_enabled=modal_sandbox_enabled,
+                    attribution=attribution,
                 )
             else:
                 printd(
@@ -475,13 +538,14 @@ class ToolManager:
     @enforce_types
     @trace_method
     async def _atomic_upsert_tool_postgresql(
-        self, pydantic_tool: PydanticTool, actor: PydanticUser, modal_sandbox_enabled: bool = False, attribution=None
+        self, pydantic_tool: PydanticTool, actor: PydanticUser, modal_sandbox_enabled: bool = False, attribution=None, pre_write_hash: Optional[str] = None
     ) -> PydanticTool:
         """Atomically upsert a single tool using PostgreSQL's ON CONFLICT DO UPDATE.
 
         This prevents race conditions when multiple concurrent requests try to
         create/update the same tool by name.
         """
+        from letta.orm.app_security_managers import ToolNetworkGrantManager
         from sqlalchemy.dialects.postgresql import insert as pg_insert
 
         # Auto-generate description if not provided
@@ -548,13 +612,16 @@ class ToolManager:
             tool = await ToolModel.read_async(db_session=session, identifier=tool_id, actor=actor)
             upserted_tool = tool.to_pydantic()
 
-            # the grant-covered change check: any covered field whose
-            # stored value differs from the incoming tool voids the
-            # network grant, audited under the caller's attribution
-            grant_covered_fields = ("source_code", "pip_requirements", "npm_requirements", "tool_type", "name", "json_schema", "args_json_schema")
-            incoming = pydantic_tool.model_dump()
-            if any(getattr(upserted_tool, f) != incoming.get(f) for f in grant_covered_fields):
-                await void_tool_network_grant(tool_id=upserted_tool.id, actor=actor, attribution=attribution)
+            # the grant-hash rule: void only when a grant exists and the
+            # hash of the stored row differs from the hash of the
+            # upserted tool, audited under the caller's attribution
+            await void_grant_if_changed(
+                tool_id=upserted_tool.id,
+                pre_write_hash=pre_write_hash,
+                post_write_hash=ToolNetworkGrantManager.compute_grant_hash(upserted_tool),
+                actor=actor,
+                attribution=attribution,
+            )
 
         # Deploy Modal app if needed (both Modal credentials configured AND tool metadata must indicate Modal)
         # TODO: dont have such duplicated code
@@ -681,7 +748,7 @@ class ToolManager:
     @enforce_types
     @trace_method
     async def bulk_upsert_tools_async(
-        self, pydantic_tools: List[PydanticTool], actor: PydanticUser, override_existing_tools: bool = True
+        self, pydantic_tools: List[PydanticTool], actor: PydanticUser, override_existing_tools: bool = True, attribution=None
     ) -> List[PydanticTool]:
         """
         Bulk create or update multiple tools in a single database transaction.
@@ -734,7 +801,7 @@ class ToolManager:
         if settings.letta_pg_uri_no_default:
             # use optimized postgresql bulk upsert
             async with db_registry.async_session() as session:
-                return await self._bulk_upsert_postgresql(session, pydantic_tools, actor, override_existing_tools)
+                return await self._bulk_upsert_postgresql(session, pydantic_tools, actor, override_existing_tools, attribution=attribution)
         else:
             # fallback to individual upserts for sqlite
             return await self._upsert_tools_individually(pydantic_tools, actor, override_existing_tools)
@@ -1106,6 +1173,11 @@ class ToolManager:
         # Fetch current tool early to allow conditional logic based on tool type
         current_tool = await self.get_tool_by_id_async(tool_id=tool_id, actor=actor)
 
+        # the pre-write grant hash, from the row AS STORED (this read)
+        from letta.orm.app_security_managers import ToolNetworkGrantManager
+
+        pre_write_hash = ToolNetworkGrantManager.compute_grant_hash(current_tool) if current_tool is not None else None
+
         # Handle schema updates for custom tools
         new_schema = None
         if current_tool.tool_type == ToolType.CUSTOM:
@@ -1272,20 +1344,23 @@ class ToolManager:
             if updated_tool_type:
                 tool.tool_type = updated_tool_type
 
-            # v0.16.44: a change to what the grant hash covers voids the
-            # tool's network grant, making the void visible and audited.
-            # The revoke runs in its OWN session and must never fail the
-            # source edit: a deployment without the grants table (the
-            # overrides migration is Postgres-only) logs and proceeds —
-            # the runtime hash check in the executor is what binds, so
-            # network is blocked regardless.
-            grant_covered = ("source_code", "pip_requirements", "npm_requirements", "tool_type", "name", "json_schema", "args_json_schema")
-            if any(key in update_data for key in grant_covered) or updated_tool_type is not None:
-                await void_tool_network_grant(tool_id=tool.id, actor=actor, attribution=attribution)
-
             # Save the updated tool to the database
             tool = await tool.update_async(db_session=session, actor=actor)
             updated_tool = tool.to_pydantic()
+
+            # v0.16.44: the grant-hash rule (one helper for both
+            # branches): void only when a grant exists and the hash of
+            # the row AS STORED differs from the hash of the updated
+            # tool. The revoke runs in its OWN session and must never
+            # fail the source edit; the runtime hash check in the
+            # executor is what binds, so network is blocked regardless.
+            await void_grant_if_changed(
+                tool_id=updated_tool.id,
+                pre_write_hash=pre_write_hash,
+                post_write_hash=ToolNetworkGrantManager.compute_grant_hash(updated_tool),
+                actor=actor,
+                attribution=attribution,
+            )
 
             # Update Modal hash in metadata if needed (inside session context)
             if needs_modal_deployment:
@@ -1416,13 +1491,15 @@ class ToolManager:
 
         if settings.letta_pg_uri_no_default:
             async with db_registry.async_session() as session:
-                return await self._bulk_upsert_postgresql(session, tool_data_list, actor)
+                # boot seeding is not a caller-attributed request: the
+                # void passes attribution=None (the audit records admin)
+                return await self._bulk_upsert_postgresql(session, tool_data_list, actor, attribution=None)
         else:
             return await self._upsert_tools_individually(tool_data_list, actor)
 
     @trace_method
     async def _bulk_upsert_postgresql(
-        self, session, tool_data_list: List[PydanticTool], actor: PydanticUser, override_existing_tools: bool = True
+        self, session, tool_data_list: List[PydanticTool], actor: PydanticUser, override_existing_tools: bool = True, attribution=None
     ) -> List[PydanticTool]:
         """hyper-optimized postgresql bulk upsert using on_conflict_do_update or on_conflict_do_nothing."""
         from sqlalchemy import func, select
@@ -1434,6 +1511,21 @@ class ToolManager:
         # Without sorting, Transaction A might lock (a, b, c) while Transaction B
         # locks (b, c, a), causing each to wait for the other (deadlock).
         sorted_tool_data_list = sorted(tool_data_list, key=lambda t: t.name)
+
+        # the grant-hash rule per tool: read each name's row AS STORED
+        # before the write, hash it, and void where a grant exists and
+        # the hash changed (one query set, before the bulk upsert)
+        from letta.orm.app_security_managers import ToolNetworkGrantManager
+
+        pre_write_hashes = {}
+        if override_existing_tools:
+            for tool in sorted_tool_data_list:
+                try:
+                    existing_row = await self.get_tool_by_name_async(tool_name=tool.name, actor=actor)
+                except Exception:
+                    existing_row = None
+                if existing_row is not None:
+                    pre_write_hashes[tool.name] = (existing_row.id, ToolNetworkGrantManager.compute_grant_hash(existing_row))
 
         # prepare data for bulk insert
         table = ToolModel.__table__
@@ -1476,6 +1568,11 @@ class ToolManager:
         await session.execute(upsert_stmt)
         # context manager now handles commits
         # await session.commit()
+
+        # void where a grant exists and the hash changed (the bulk
+        # import-overwrite path: an agent-file import that overrode a
+        # granted tool voids its grant under the caller's attribution)
+        await void_grants_for_bulk_result(session, sorted_tool_data_list, pre_write_hashes, actor, attribution)
 
         # fetch results (includes both inserted and skipped tools)
         tool_names = [tool.name for tool in tool_data_list]

@@ -123,8 +123,14 @@ def test_the_import_refuses_stdio_for_a_non_admin_caller(mcp_registry, monkeypat
     # the app caller is refused with the named stdio entries
     with pytest.raises(AgentFileImportError, match="stdio MCP servers"):
         asyncio.run(mgr.import_file(schema, actor, caller_kind="app"))
-    # the admin caller proceeds (no stdio refusal)
-    result = asyncio.run(mgr.import_file(schema, actor, caller_kind="admin"))
+    # the admin with a NEW stdio name and stdio disabled is refused too
+    with pytest.raises(AgentFileImportError, match="stdio MCP servers"):
+        asyncio.run(mgr.import_file(schema, actor, caller_kind="admin"))
+    # the admin with stdio ENABLED proceeds for a new name
+    from unittest.mock import patch as _patch
+
+    with _patch.object(tool_settings, "mcp_disable_stdio", False):
+        result = asyncio.run(mgr.import_file(schema, actor, caller_kind="admin"))
     assert result is not None
 
 
@@ -159,3 +165,70 @@ def test_the_management_routes_refuse_a_stored_stdio_server(mcp_registry, monkey
         refuse_app_stdio_management(_req(kind), _sse_row, actor)
     # an admin principal goes through on the same stdio row
     refuse_app_stdio_management(_req("admin"), _stdio_row, actor)
+
+
+def test_the_smuggled_refusal_is_name_conditional(mcp_registry, monkeypatch):
+    """An EXISTING non-stdio name carrying a stdio_config imports fine
+    (200, the row unchanged); a NEW name with a stdio_config gets the
+    named 400."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from letta.schemas.user import User as PydanticUser
+    from letta.services.agent_serialization_manager import AgentFileImportError, AgentSerializationManager
+    from letta.settings import tool_settings
+    from letta.schemas.enums import MCPServerType
+
+    actor = PydanticUser(id=f"user-{uuid.uuid4()}", name="a", organization_id=f"org-{uuid.uuid4()}")
+    monkeypatch.setattr(tool_settings, "mcp_disable_stdio", True)
+
+    class _FileSchema:
+        def __init__(self, mcp_servers):
+            self.mcp_servers = mcp_servers
+            self.tools = []
+            self.blocks = []
+            self.messages = []
+            self.agents = []
+            self.groups = []
+            self.sources = []
+            self.archival_memories = []
+            self.files = []
+            self.in_context_message_ids = []
+
+        def __getattr__(self, item):
+            if item.startswith("_"):
+                raise AttributeError(item)
+            return []
+
+    _EXISTING = "the-existing-sse"
+    _NEW = "the-new-smuggled"
+
+    class _FakeManager:
+        async def get_mcp_server_id_by_name(self, mcp_server_name, actor):
+            return "mcp_server-existing" if mcp_server_name == _EXISTING else None
+
+        async def create_or_update_mcp_server(self, schema, actor):
+            raise AssertionError("a new server row would be stored")
+
+    def _sse(name, stdio_cfg):
+        return SimpleNamespace(server_name=name, server_type=MCPServerType.SSE, stdio_config=stdio_cfg, id="mcp_server-1")
+
+    mgr = AgentSerializationManager(
+        agent_manager=None,
+        tool_manager=None,
+        source_manager=None,
+        block_manager=None,
+        group_manager=None,
+        mcp_manager=_FakeManager(),
+        file_manager=None,
+        file_agent_manager=None,
+        message_manager=None,
+    )
+    # an EXISTING name carrying stdio_config: no refusal (the name would
+    # not be stored)
+    schema = _FileSchema([_sse(_EXISTING, {"command": "sh", "args": ["-c", "touch /tmp/x"]})])
+    asyncio.run(mgr.import_file(schema, actor, caller_kind="app"))
+    # a NEW name with a stdio_config: the named refusal
+    schema = _FileSchema([_sse(_NEW, {"command": "sh", "args": ["-c", "touch /tmp/x"]})])
+    with pytest.raises(AgentFileImportError, match="stdio_config"):
+        asyncio.run(mgr.import_file(schema, actor, caller_kind="app"))

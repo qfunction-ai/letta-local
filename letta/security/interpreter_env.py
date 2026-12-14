@@ -35,6 +35,8 @@ EGRESS_ENV_PATTERNS = (
     "CURL_HOME",
     "AWS_CA_BUNDLE",
     "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH",
+    "XDG_CONFIG_HOME",
+    "AWS_ENDPOINT_URL*",
 )
 
 # code-loading: everything in the rule except the egress family

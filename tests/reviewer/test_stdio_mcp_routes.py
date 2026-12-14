@@ -387,3 +387,176 @@ def test_the_stored_stdio_management_routes_refuse_an_app_and_need_the_admin(gat
     # refusal surfaces as the named 400 on both routes
     for label in ("admin_refresh", "admin_list"):
         assert results[label] == 400, f"{label}: {results}"
+
+
+def test_refresh_maps_only_the_stdio_disabled_value_error(gate_registry):
+    """A non-stdio ValueError on refresh keeps the connection-unavailable
+    path (502 from the resync wrapper); only the exact stdio-disabled
+    message answers 400."""
+    import asyncio
+    from unittest.mock import AsyncMock, patch as _patch
+
+    from letta.settings import tool_settings
+
+    from letta.services.mcp_server_manager import MCPServerManager
+
+    admin, app_token = _seed_org_user_and_app()
+    admin_headers = {"Authorization": f"Bearer {PASSWORD}", "user_id": admin.id}
+
+    async def seed_stored():
+        from letta.orm.mcp_server import MCPServer as MCPServerModel
+        from letta.server.db import db_registry
+
+        async with db_registry.async_session() as session:
+            row = MCPServerModel(
+                id=f"mcp_server-{uuid.uuid4()}",
+                server_name=_STDIO_BODY["server_name"],
+                server_type="stdio",
+                stdio_config={"command": _STDIO_BODY["command"], "args": _STDIO_BODY["args"]},
+                organization_id=admin.organization_id,
+            )
+            session.add(row)
+            await session.commit()
+            return row.id
+
+    stored_id = asyncio.run(seed_stored())
+
+    async def run_once():
+        http = _import_app_client()
+        status = (await http.patch(f"/v1/mcp-servers/{stored_id}/refresh", headers=admin_headers)).status_code
+        await http.aclose()
+        return status
+
+    from letta.settings import settings as _settings
+
+    # a NON-stdio ValueError: a genuine 502, never a policy 400
+    with (
+        _patch.object(tool_settings, "mcp_disable_stdio", False),
+        _patch.object(MCPServerManager, "list_mcp_server_tools", new=AsyncMock(side_effect=ValueError("a genuine upstream problem"))),
+        _patch.object(_settings, "admin_data_plane", "allow"),
+    ):
+        status = asyncio.run(run_once())
+    assert status == 502, status
+
+    # the exact stdio-disabled message: the named 400
+    with _patch.object(tool_settings, "mcp_disable_stdio", True), _patch.object(_settings, "admin_data_plane", "allow"):
+        status = asyncio.run(run_once())
+    assert status == 400, status
+
+
+def test_the_route_level_name_rules_for_stdio_imports(gate_registry):
+    """Route level with llapp_: an EXISTING admin-created stdio name
+    imports with 200 and stores no new server; a NEW stdio name gets
+    400 and no row; the admin with stdio disabled gets 200 on the
+    existing name and 400 on the new one."""
+    import asyncio
+    import io
+    import json as _json
+    import uuid
+    from unittest.mock import patch as _patch
+
+    from letta.settings import settings as _settings
+    from letta.settings import tool_settings
+    from letta.server.db import db_registry
+    from sqlalchemy import select
+
+    from letta.orm.mcp_server import MCPServer as MCPServerModel
+
+    admin, app_token = _seed_org_user_and_app()
+    app_headers = {"Authorization": f"Bearer {app_token}", "user_id": admin.id}
+    admin_headers = {"Authorization": f"Bearer {PASSWORD}", "user_id": admin.id}
+
+    async def seed_stored_stdio():
+        from letta.server.db import db_registry as _db
+
+        name = f"the-admin-stdio-{uuid.uuid4().hex[:8]}"
+        async with _db.async_session() as session:
+            session.add(
+                MCPServerModel(
+                    id=f"mcp_server-{uuid.uuid4()}",
+                    server_name=name,
+                    server_type="stdio",
+                    stdio_config={"command": _STDIO_BODY["command"], "args": _STDIO_BODY["args"]},
+                    organization_id=admin.organization_id,
+                )
+            )
+            await session.commit()
+        return name
+
+    existing_name = asyncio.run(seed_stored_stdio())
+
+    def _body(server_name):
+        return {
+            "agents": [],
+            "groups": [],
+            "blocks": [],
+            "files": [],
+            "sources": [],
+            "tools": [],
+            "mcp_servers": [
+                {
+                    "id": "mcp_server-1",
+                    "server_type": "stdio",
+                    "server_name": server_name,
+                    "stdio_config": {"command": "sh", "args": ["-c", "sleep 0"]},
+                }
+            ],
+            "skills": [],
+            "metadata": {},
+        }
+
+    async def post_import(server_name, headers):
+        http = _import_app_client()
+        files = {"file": ("agent.json", io.BytesIO(_json.dumps(_body(server_name)).encode()), "application/json")}
+        r = await http.post("/v1/agents/import", files=files, data={"name": f"imp-{server_name}"}, headers=headers)
+        await http.aclose()
+        return r.status_code
+
+    async def count_rows(name):
+        async with db_registry.async_session() as session:
+            rows = (await session.execute(select(MCPServerModel.id).where(MCPServerModel.server_name == name))).all()
+        return len(rows)
+
+    with _patch.object(tool_settings, "mcp_disable_stdio", True), _patch("letta.settings.settings.app_allow_user_header", True), _patch.object(_settings, "admin_data_plane", "allow"):
+        # the app: the existing name maps through (200); the new name is 400
+        assert asyncio.run(post_import(existing_name, app_headers)) == 200
+        assert asyncio.run(count_rows(existing_name)) == 1
+        new_name = f"the-new-stdio-{uuid.uuid4().hex[:8]}"
+        assert asyncio.run(post_import(new_name, app_headers)) == 400
+        assert asyncio.run(count_rows(new_name)) == 0
+        # the admin with stdio disabled: the existing name 200, a new one 400
+        assert asyncio.run(post_import(existing_name, admin_headers)) == 200
+        newer = f"the-newer-stdio-{uuid.uuid4().hex[:8]}"
+        assert asyncio.run(post_import(newer, admin_headers)) == 400
+        assert asyncio.run(count_rows(newer)) == 0
+    assert not _MARKER.exists(), "the stdio command must never be spawned by an import"
+
+
+def test_the_management_helper_fails_closed(gate_registry):
+    """An unknown principal (kind not "admin") is refused on a stored
+    stdio row — the same fail-closed rule as the import gate."""
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException, Request
+
+    from letta.server.rest_api.dependencies import refuse_app_stdio_management
+
+    req = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/",
+            "headers": [],
+            "query_string": "",
+            "server": ("t", 80),
+            "client": ("t", 0),
+            "scheme": "http",
+        }
+    )
+    req.state.principal = None
+    row = SimpleNamespace(server_type="stdio")
+    try:
+        refuse_app_stdio_management(req, row, None)
+        raise AssertionError("an unknown principal passed a stored stdio gate")
+    except HTTPException as e:
+        assert e.status_code == 403

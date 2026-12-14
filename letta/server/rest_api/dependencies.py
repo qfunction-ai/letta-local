@@ -521,13 +521,19 @@ def refuse_app_stdio_management(request: Request, server, actor, kind_hint=None)
     allowed (the admin chose the command — the consumer notice says
     so). `server` is the stored MCPServer row."""
     principal = getattr(request.state, "principal", None)
-    if principal is None or principal.kind != "app":
-        return
-    is_stdio = kind_hint if kind_hint is not None else (getattr(server, "server_type", None) == MCPServerType.STDIO)
-    if is_stdio:
-        from fastapi import HTTPException
+    if principal is None or principal.kind != "admin":
+        # fail closed: only the exact admin principal passes a stored
+        # stdio gate (an unknown principal is not the admin)
+        if kind_hint is not None:
+            is_stdio = kind_hint
+        else:
+            _raw = getattr(server, "server_type", None)
+            is_stdio = getattr(_raw, "value", _raw) == "stdio"
+        if is_stdio:
+            from fastapi import HTTPException
 
-        raise HTTPException(status_code=403, detail="stdio MCP servers need the admin credential: managing one runs or reads a local subprocess")
+            raise HTTPException(status_code=403, detail="stdio MCP servers need the admin credential: managing one runs or reads a local subprocess")
+    return
 
 
 def refuse_app_stdio_mcp(request: Request, config) -> None:

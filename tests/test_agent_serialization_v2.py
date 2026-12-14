@@ -1143,7 +1143,7 @@ class TestAgentFileImport:
         """Test basic agent import functionality."""
         agent_file = await agent_serialization_manager.export([test_agent.id], default_user)
 
-        result = await agent_serialization_manager.import_file(agent_file, other_user)
+        result = await agent_serialization_manager.import_file(agent_file, other_user, caller_kind="admin")
 
         assert result.success
         assert result.imported_count > 0
@@ -1160,7 +1160,7 @@ class TestAgentFileImport:
         agent_file = await agent_serialization_manager.export([test_agent.id], default_user)
 
         embedding_config_override = await server.get_embedding_config_from_handle_async(actor=other_user, handle=embedding_handle_override)
-        result = await agent_serialization_manager.import_file(agent_file, other_user, override_embedding_config=embedding_config_override)
+        result = await agent_serialization_manager.import_file(agent_file, other_user, override_embedding_config=embedding_config_override, caller_kind="admin")
 
         assert result.success
         assert result.imported_count > 0
@@ -1185,7 +1185,7 @@ class TestAgentFileImport:
         agent_file = await agent_serialization_manager.export([test_agent.id], default_user)
 
         llm_config_override = await server.get_llm_config_from_handle_async(actor=other_user, handle=model_handle_override)
-        result = await agent_serialization_manager.import_file(agent_file, other_user, override_llm_config=llm_config_override)
+        result = await agent_serialization_manager.import_file(agent_file, other_user, override_llm_config=llm_config_override, caller_kind="admin")
 
         assert result.success
         assert result.imported_count > 0
@@ -1209,7 +1209,10 @@ class TestAgentFileImport:
         embedding_config_override = await server.get_embedding_config_from_handle_async(actor=other_user, handle=embedding_handle_override)
         llm_config_override = await server.get_llm_config_from_handle_async(actor=other_user, handle=model_handle_override)
         result = await agent_serialization_manager.import_file(
-            agent_file, other_user, override_embedding_config=embedding_config_override, override_llm_config=llm_config_override
+            agent_file,
+            other_user,
+            caller_kind="admin",
+            override_embedding_config=embedding_config_override, override_llm_config=llm_config_override
         )
 
         assert result.success
@@ -1225,7 +1228,7 @@ class TestAgentFileImport:
         """Test that import preserves all important data."""
         agent_file = await agent_serialization_manager.export([test_agent.id], default_user)
 
-        result = await agent_serialization_manager.import_file(agent_file, other_user)
+        result = await agent_serialization_manager.import_file(agent_file, other_user, caller_kind="admin")
 
         imported_agent_id = next(db_id for file_id, db_id in result.id_mappings.items() if file_id == "agent-0")
         imported_agent = await server.agent_manager.get_agent_by_id_async(imported_agent_id, other_user)
@@ -1253,7 +1256,7 @@ class TestAgentFileImport:
         """Test that in-context message references are preserved during import."""
         agent_file = await agent_serialization_manager.export([test_agent.id], default_user)
 
-        result = await agent_serialization_manager.import_file(agent_file, other_user)
+        result = await agent_serialization_manager.import_file(agent_file, other_user, caller_kind="admin")
 
         imported_agent_id = next(db_id for file_id, db_id in result.id_mappings.items() if file_id == "agent-0")
         imported_agent = await server.agent_manager.get_agent_by_id_async(imported_agent_id, other_user)
@@ -1270,7 +1273,7 @@ class TestAgentFileImport:
         """Test dry run import validation."""
         agent_file = await agent_serialization_manager.export([test_agent.id], default_user)
 
-        result = await agent_serialization_manager.import_file(agent_file, other_user, dry_run=True)
+        result = await agent_serialization_manager.import_file(agent_file, other_user, dry_run=True, caller_kind="admin")
 
         assert result.success
         assert result.imported_count == 0  # No actual imports in dry run
@@ -1298,7 +1301,7 @@ class TestAgentFileImport:
         )
 
         with pytest.raises(AgentFileImportError):
-            await agent_serialization_manager.import_file(invalid_agent_file, other_user)
+            await agent_serialization_manager.import_file(invalid_agent_file, other_user, caller_kind="admin")
 
     async def test_import_sleeptime_enabled_agent(self, server, agent_serialization_manager, default_user, other_user, weather_tool):
         """Test basic agent import functionality."""
@@ -1324,7 +1327,7 @@ class TestAgentFileImport:
 
         agent_file = await agent_serialization_manager.export([sleeptime_enabled_agent.id], default_user)
 
-        result = await agent_serialization_manager.import_file(agent_file, other_user)
+        result = await agent_serialization_manager.import_file(agent_file, other_user, caller_kind="admin")
         assert result.success
         assert result.imported_count > 0
         assert len(result.id_mappings) > 0
@@ -1376,7 +1379,7 @@ class TestAgentFileImport:
             "SECRET_TOKEN": "new-secret-token-for-import",
         }
 
-        result = await agent_serialization_manager.import_file(agent_file, other_user, env_vars=new_env_vars)
+        result = await agent_serialization_manager.import_file(agent_file, other_user, env_vars=new_env_vars, caller_kind="admin")
 
         assert result.success
         assert len(result.imported_agent_ids) == 1
@@ -1411,7 +1414,7 @@ class TestAgentFileImportWithProcessing:
 
         exported = await agent_serialization_manager.export([agent.id], default_user)
 
-        result = await agent_serialization_manager.import_file(exported, other_user)
+        result = await agent_serialization_manager.import_file(exported, other_user, caller_kind="admin")
 
         assert result.success
         assert result.imported_count > 0
@@ -1432,7 +1435,7 @@ class TestAgentFileImportWithProcessing:
 
         exported = await agent_serialization_manager.export([agent.id], default_user)
 
-        result = await agent_serialization_manager.import_file(exported, other_user)
+        result = await agent_serialization_manager.import_file(exported, other_user, caller_kind="admin")
 
         imported_file_id = next(db_id for file_id, db_id in result.id_mappings.items() if file_id.startswith("file-"))
 
@@ -1447,7 +1450,7 @@ class TestAgentFileImportWithProcessing:
 
         exported = await agent_serialization_manager.export([agent.id], default_user)
 
-        result = await agent_serialization_manager.import_file(exported, other_user)
+        result = await agent_serialization_manager.import_file(exported, other_user, caller_kind="admin")
 
         imported_file_id = next(db_id for file_id, db_id in result.id_mappings.items() if file_id.startswith("file-"))
         imported_file = await server.file_manager.get_file_by_id(imported_file_id, other_user)
@@ -1465,7 +1468,7 @@ class TestAgentFileImportWithProcessing:
 
         exported = await agent_serialization_manager.export([agent.id], default_user)
 
-        result = await agent_serialization_manager.import_file(exported, other_user)
+        result = await agent_serialization_manager.import_file(exported, other_user, caller_kind="admin")
 
         imported_file_ids = [db_id for file_id, db_id in result.id_mappings.items() if file_id.startswith("file-")]
         assert len(imported_file_ids) == 2
@@ -1482,7 +1485,7 @@ class TestAgentFileRoundTrip:
     async def test_roundtrip_consistency(self, server, agent_serialization_manager, test_agent, default_user, other_user):
         """Test that export -> import -> export produces consistent results."""
         original_export = await agent_serialization_manager.export([test_agent.id], default_user)
-        result = await agent_serialization_manager.import_file(original_export, other_user)
+        result = await agent_serialization_manager.import_file(original_export, other_user, caller_kind="admin")
         imported_agent_id = next(db_id for file_id, db_id in result.id_mappings.items() if file_id == "agent-0")
         second_export = await agent_serialization_manager.export([imported_agent_id], other_user)
         print(original_export.agents[0].tool_rules)
@@ -1498,7 +1501,7 @@ class TestAgentFileRoundTrip:
             agent_file = await agent_serialization_manager.export([current_agent_id], current_user)
 
             target_user = other_user if current_user == default_user else default_user
-            result = await agent_serialization_manager.import_file(agent_file, target_user)
+            result = await agent_serialization_manager.import_file(agent_file, target_user, caller_kind="admin")
 
             current_agent_id = next(db_id for file_id, db_id in result.id_mappings.items() if file_id == "agent-0")
             current_user = target_user
@@ -1531,7 +1534,7 @@ class TestAgentFileEdgeCases:
         agent_file = await agent_serialization_manager.export([agent_state.id], default_user)
 
         # Import
-        result = await agent_serialization_manager.import_file(agent_file, other_user)
+        result = await agent_serialization_manager.import_file(agent_file, other_user, caller_kind="admin")
 
         # Verify
         assert result.success
@@ -1586,7 +1589,7 @@ class TestAgentFileEdgeCases:
         agent_file = await agent_serialization_manager.export([agent_state.id], default_user)
         exported_agent = agent_file.agents[0]
         assert len(exported_agent.messages) >= num_messages
-        result = await agent_serialization_manager.import_file(agent_file, other_user)
+        result = await agent_serialization_manager.import_file(agent_file, other_user, caller_kind="admin")
 
         # Verify all messages imported correctly
         assert result.success
@@ -1814,7 +1817,7 @@ class TestMCPServerSerialization:
         agent_file = await agent_serialization_manager.export([agent_with_mcp_tools.id], default_user)
 
         # Import to other user
-        result = await agent_serialization_manager.import_file(agent_file, other_user)
+        result = await agent_serialization_manager.import_file(agent_file, other_user, caller_kind="admin")
 
         assert result.success
 

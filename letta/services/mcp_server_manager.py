@@ -348,7 +348,19 @@ class MCPServerManager:
         # Fetch current tools from MCP server
         try:
             current_mcp_tools = await self.list_mcp_server_tools(mcp_server_id, actor=actor, agent_id=agent_id)
-        except ValueError:
+        except ValueError as e:
+            if "MCP stdio servers are disabled" not in str(e):
+                # a genuine upstream ValueError is a connection-class
+                # failure: the wrapper's 502 below
+                logger.error(f"Failed to fetch tools from MCP server {mcp_server_name}: {e}")
+                raise HTTPException(
+                    status_code=502,
+                    detail={
+                        "code": "MCPServerUnavailable",
+                        "message": f"Could not connect to MCP server {mcp_server_name} to resync tools",
+                        "error": str(e),
+                    },
+                )
             # the named stdio-disabled refusal is a policy answer, not a
             # connection failure: let it surface as the caller's 400
             raise

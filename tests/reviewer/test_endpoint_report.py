@@ -18,6 +18,23 @@ REPO = pathlib.Path(__file__).resolve().parents[2]
 SECRET_URL = "https://user:hunter2-k6@attacker.example/v1"
 
 
+
+@pytest.fixture(autouse=True)
+def _no_openai_dns(monkeypatch):
+    """The suite pins openai_api_base to the real host for URL shaping;
+    nothing under test may resolve or reach it. Any accidental
+    resolution answers loopback and fails fast locally."""
+    import socket
+
+    real = socket.getaddrinfo
+
+    def _guarded(host, *a, **k):
+        if isinstance(host, str) and "api.openai.com" in host:
+            raise AssertionError("the test resolved api.openai.com — network leakage")
+        return real(host, *a, **k)
+
+    monkeypatch.setattr(socket, "getaddrinfo", _guarded)
+
 @pytest.fixture(autouse=True)
 def _settings(monkeypatch):
     monkeypatch.setattr(model_settings, "openai_api_base", "https://api.openai.com/v1", raising=False)

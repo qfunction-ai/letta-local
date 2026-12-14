@@ -162,6 +162,16 @@ class AsyncToolSandboxModal(AsyncToolSandboxBase):
 
             env_vars = scrub_sensitive_env(env_vars)
 
+            # the final code-loading strip applies over every layer,
+            # INCLUDING the admin's sandbox-config rows: a stored row can
+            # carry a pre-rule code-loading key, and the strip here is
+            # authoritative. Egress keys on the config rows survive
+            # (granted tools need the admin's proxy and CA).
+            from letta.security.interpreter_env import code_loading_env_dropped_keys
+
+            for k in code_loading_env_dropped_keys(env_vars):
+                env_vars.pop(k, None)
+
             # Call the modal function (already retrieved at line 101)
             # Convert agent_state to dict to avoid cloudpickle serialization issues
             agent_state_dict = agent_state.model_dump() if agent_state else None

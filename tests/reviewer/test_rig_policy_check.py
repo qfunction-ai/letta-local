@@ -182,7 +182,7 @@ def test_no_single_quoted_credential_headers_in_sh_c():
 
 
 def test_expected_counts_check31():
-    assert "\nEXPECTED=86\n" in _rig()  # Phase 4 added check 32; 36.4b adds one
+    assert "\nEXPECTED=87\n" in _rig()  # Phase 4 added check 32; 36.4b adds one
 
 
 def test_self_test_has_check31_canaries():

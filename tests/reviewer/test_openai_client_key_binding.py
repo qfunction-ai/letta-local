@@ -27,6 +27,23 @@ BYOK_KEY = "byok-canary-k1b1"
 ENV_KEY = "env-canary-k1b1"
 
 
+
+@pytest.fixture(autouse=True)
+def _no_openai_dns(monkeypatch):
+    """The suite pins openai_api_base to the real host for URL shaping;
+    nothing under test may resolve or reach it. Any accidental
+    resolution answers loopback and fails fast locally."""
+    import socket
+
+    real = socket.getaddrinfo
+
+    def _guarded(host, *a, **k):
+        if isinstance(host, str) and "api.openai.com" in host:
+            raise AssertionError("the test resolved api.openai.com — network leakage")
+        return real(host, *a, **k)
+
+    monkeypatch.setattr(socket, "getaddrinfo", _guarded)
+
 def _canary(provider):
     return f"srv-canary-{provider}-k1b1"
 

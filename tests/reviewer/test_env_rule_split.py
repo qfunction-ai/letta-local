@@ -370,6 +370,32 @@ def test_a_tool_source_future_import_survives_the_splice(env_registry, tmp_path,
     assert result.returncode == 0, result.stderr[-2000:]
 
 
+def test_the_notice_env_lists_match_the_code_patterns():
+    """Structural drift pin: every pattern in CODE_LOADING_ENV_PATTERNS
+    appears in the notice's code-loading sentence (and not the egress
+    one), and every EGRESS_ENV_PATTERNS entry the egress sentence (and
+    not the code-loading one). The two paragraphs split at
+    "Egress keys —".""" 
+    import re
+    import pathlib
+
+    notice = (pathlib.Path(__file__).resolve().parents[2] / "plans" / "V016_44_CONSUMER_NOTICE.md").read_text()
+    idx = notice.index("Egress keys")
+    code_loading_sentence = notice[notice.index("Which environment keys are refused where"):idx]
+    egress_sentence = notice[idx:notice.index("refused on agent environment variables (apps cannot set them)", idx)]
+
+    from letta.security.interpreter_env import CODE_LOADING_ENV_PATTERNS, EGRESS_ENV_PATTERNS
+
+    for pat in CODE_LOADING_ENV_PATTERNS:
+        literal = re.escape(pat).replace(r"\*", "*")
+        assert pat in code_loading_sentence, f"the code-loading pattern {pat} is missing from the notice's code-loading sentence"
+        assert pat not in egress_sentence, f"the code-loading pattern {pat} drifted into the egress sentence"
+        assert literal in code_loading_sentence or pat in code_loading_sentence, pat
+    for pat in EGRESS_ENV_PATTERNS:
+        assert pat in egress_sentence, f"the egress pattern {pat} is missing from the notice's egress sentence"
+        assert pat not in code_loading_sentence, f"the egress pattern {pat} drifted into the code-loading sentence"
+
+
 def test_the_notice_and_the_readme_carry_the_new_lines():
     from pathlib import Path
 
@@ -395,6 +421,26 @@ def test_the_notice_and_the_readme_carry_the_new_lines():
     assert "compaction starts at 90%" in notice
     assert "below 70% of the window" in notice
     assert "planned for the next release" in notice
+    # the stdio paragraph names the import answer and the management
+    # routes, and the import/reuse sentence
+    assert "answers **400 naming it**" in notice
+    assert "**403 before any connection is" in notice and "attempted** (so never a 502)" in notice
+    assert "so never a 502" in notice
+    assert "reused" in notice
+    # the new egress keys appear in the refused-keys list
+    assert "XDG_CONFIG_HOME" in notice and "AWS_ENDPOINT_URL" in notice
+    assert "NODE_TLS_REJECT_UNAUTHORIZED" in notice and "SSLKEYLOGFILE" in notice
+    assert "BASH_FUNC" in notice
+    # the import rule is new-names only: no self-contradicting
+    # REFERENCES sentence, the 400 and the smuggled refusal both say new
+    assert "only REFERENCES an admin-created stdio server" not in notice
+    assert "a NEW stdio `mcp_servers` server" in notice
+    assert "under a NEW name is refused the same way" in notice
+    assert "new stdio names" in notice and "get the named 400, existing ones are reused" in notice
+    # the run route env disclosure
+    assert "POST /v1/tools/run" in notice and "INFO log" in notice
+    # the plain loses-network wording (no warningly hedge)
+    assert "warningly" not in notice
 
 
 def _gather_with_layers(provided_env, agent_env, additional_env, config_env=None):
@@ -466,6 +512,8 @@ def test_the_new_family_members_are_detected():
 
     for k in ("CURL_HOME", "AWS_CA_BUNDLE", "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH"):
         assert k in egress_env_dropped_keys({k: "x"}), k
+    assert "XDG_CONFIG_HOME" in egress_env_dropped_keys({"XDG_CONFIG_HOME": "x"})
+    assert "AWS_ENDPOINT_URL_S3" in egress_env_dropped_keys({"AWS_ENDPOINT_URL_S3": "http://x"})
     assert "BASH_FUNC_thing%%" in interpreter_env_dropped_keys({"BASH_FUNC_thing%%": "x"})
 
 
@@ -483,3 +531,26 @@ def test_the_modal_v1_env_builder_strips_every_layer(env_registry, monkeypatch):
         provided.pop(k, None)
     env_vars.update(provided)
     assert "HTTPS_PROXY" not in env_vars and env_vars["KEEP_ME"] == "yes"
+
+
+def test_every_changed_letta_file_parses_under_python_311(tmp_path):
+    """requires-python is >=3.11: every currently-modified letta/ file
+    must parse under python3.11 when it is on PATH (the f-string quote
+    reuse that needs 3.12 is the failure this pins)."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    py311 = shutil.which("python3.11")
+    if py311 is None:
+        import pytest
+
+        pytest.skip("python3.11 not on PATH")
+    import subprocess as _sp
+
+    changed = _sp.run(["git", "diff", "--name-only", "HEAD"], capture_output=True, text=True).stdout.split()
+    files = [f for f in changed if f.startswith("letta/") and f.endswith(".py")]
+    files = [f for f in files if Path(f).exists()]
+    for f in files or ["letta/server/rest_api/routers/v1/tools.py"]:
+        r = subprocess.run([py311, "-c", f"import ast; ast.parse(open({f!r}).read())"], capture_output=True, text=True, timeout=120)
+        assert r.returncode == 0, (f, r.stderr[-300:])

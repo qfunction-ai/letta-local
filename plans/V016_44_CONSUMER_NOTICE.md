@@ -373,7 +373,21 @@ dies on its date and the gate re-opens.
 an MCP server whose config is stdio needs the admin credential — a
 stdio config runs a local subprocess, and its environment is tool code.
 Apps get 403 with that reason. SSE and streamable-HTTP servers stay
-app-scoped.
+app-scoped. The same rule now covers the agent-file import: importing
+a file that declares a NEW stdio `mcp_servers` server with an app
+credential answers **400 naming it**, no row is stored (the rule is
+new names only — an existing server already stored in your
+organization is simply reused and its id maps through, so an
+export-then-import round trip of an agent that uses an admin-created
+stdio server works), and a non-stdio entry that smuggles a
+`stdio_config` under a NEW name is refused the same way. For the admin
+with `MCP_DISABLE_STDIO=true` the same split holds: new stdio names
+get the named 400, existing ones are reused. Managing a STORED stdio
+server outside an agent run — the refresh, list-tools and add-tool
+routes — also refuses an app with **403 before any connection is
+attempted** (so never a 502); an app agent running a tool from an
+admin-created stdio server stays allowed, because the admin chose the
+command.
 
 **What changes.** Two related changes on the MCP server routes.
 
@@ -407,20 +421,27 @@ local alike.
 
 **Which environment keys are refused where.** Keys that change how an
 interpreter starts or which code it loads — `PYTHON*`, `LD_*`, `DYLD_*`,
-`NODE_OPTIONS`/`NODE_PATH`, the native-code loaders (`OPENSSL_*`,
+`NODE_OPTIONS`/`NODE_PATH`/`NODE_TLS_REJECT_UNAUTHORIZED`,
+`SSLKEYLOGFILE`, the native-code loaders (`OPENSSL_*`,
 `GCONV_PATH`, `GLIBC_TUNABLES`, `LOCPATH`, `NLSPATH`), the resolver and
 locale tunables (`HOSTALIASES`, `LOCALDOMAIN`, `RES_OPTIONS`), and the
-shell start files (`BASH_ENV`, `ENV`, `SHELLOPTS`, `BASHOPTS`) — are
+shell start files (`BASH_ENV`, `ENV`, `SHELLOPTS`, `BASHOPTS`,
+`BASH_FUNC_*`) — are
 refused on agent environment variables and on sandbox-config
 environment variables, and dropped at spawn from any stored row that
 carries them. Egress keys — `*_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR`,
-`REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS` — are
+`REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`,
+`CURL_HOME`, `AWS_CA_BUNDLE`, `GRPC_DEFAULT_SSL_ROOTS_FILE_PATH`,
+`XDG_CONFIG_HOME`, `AWS_ENDPOINT_URL*` — are
 refused on agent environment variables (apps cannot set them), but an
 admin can put them on the sandbox-config environment so granted tools
 get working egress behind a corporate proxy or a TLS-inspecting CA;
 the server's own `SSL_CERT_FILE`/`SSL_CERT_DIR` reach tools the same
-way. Proxy and CA settings for tools therefore go on the sandbox
-config env (admin), never on agent env.
+way. Every spawn applies the final code-loading strip over the
+layered result, including the Modal path; egress keys survive there
+only from the admin's sandbox-config rows and the server allowlist.
+Proxy and CA settings for tools therefore go on the sandbox config
+env (admin), never on agent env.
 
 **Sidecar packages.** Extra Python packages are found through the
 server process's own `PYTHONPATH`: the sandboxed tool script prepends
@@ -445,17 +466,23 @@ readable in the sandbox grant.
   `POST /v1/admin/tools/{id}/network-grant` **and** the grant's hash
   still matches the tool's source code, pip/npm requirements and
   declared type **at run time**. Editing any of those — through any
-  path — makes the stored grant no longer match, and the tool silently
-  (well: warningly — the grants store logs once) loses network until an
-  admin grants again; the update path also deletes the stale grant and
-  grants recorded by earlier builds stop matching after the hash changes
-  (the runtime check fails closed: a stale grant means NO network, not
-  unrevoked network),
-  audits a `tool_network_grant_voided` event. Revocation is
+  path — makes the stored grant no longer match: the tool loses
+  network until an admin grants again, and the edit path also
+  deletes the stale grant and audits a `tool_network_grant_voided`
+  event under the caller's identity (the void fires only when a grant
+  exists and the grant hash actually changed, so an identical
+  re-upsert keeps its grant). Grants recorded by earlier builds stop
+  matching after the hash changes (the runtime check fails closed: a
+  stale grant means NO network, not unrevoked network). Revocation is
   `DELETE /v1/admin/tools/{id}/network-grant`, audited. If the grants
   store is unavailable (SQLite, or a lookup error), no tool gets
   network — fail closed, with a warning logged once at the first
   refusal. Startup logs the number of grants on the books.
+- **The direct code-execution route (`POST /v1/tools/run`) no longer
+  carries proxy or CA keys.** The `env_vars` an admin passes there are
+  stripped of egress keys at submit time with an INFO log line naming
+  what was dropped; set proxy and CA settings on the sandbox config
+  (admin) instead, where granted tools pick them up.
 - **Sandbox configs (and their environment variables) are
   admin-only.** An app credential creating, updating or deleting a
   sandbox config or a sandbox environment variable now gets 403 "sandbox

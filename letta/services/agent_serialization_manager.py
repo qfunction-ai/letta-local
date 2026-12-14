@@ -528,7 +528,6 @@ class AgentSerializationManager:
         Raises:
             AgentFileImportError: If import fails
         """
-        self._import_caller_kind = caller_kind
         try:
             self._reset_state()
 
@@ -572,9 +571,41 @@ class AgentSerializationManager:
                     for m in schema.mcp_servers
                     if getattr(m, "server_type", None) == MCPServerType.STDIO
                 ]
-                if _stdio_names and self._import_caller_kind != "admin":
+                from letta.settings import tool_settings
+
+                # only NEW names would be stored: an existing name
+                # takes the skip-and-map path (its id maps through, so an
+                # app's export-then-import of an agent that uses an
+                # admin-created stdio server works again)
+                _new_names = set()
+                _new_stdio_names = []
+                for _m in schema.mcp_servers:
+                    _existing = await self.mcp_manager.get_mcp_server_id_by_name(mcp_server_name=_m.server_name, actor=actor)
+                    if not _existing:
+                        _new_names.add(_m.server_name)
+                        if getattr(_m, "server_type", None) == MCPServerType.STDIO:
+                            _new_stdio_names.append(_m.server_name)
+                # a non-stdio entry carrying a stdio_config is a smuggled
+                # stdio command: refuse it only when its name is new
+                _smuggled = [
+                    _m.server_name
+                    for _m in schema.mcp_servers
+                    if getattr(_m, "server_type", None) != MCPServerType.STDIO and getattr(_m, "stdio_config", None) and _m.server_name in _new_names
+                ]
+                if _smuggled:
                     raise AgentFileImportError(
-                        f"the agent file declares stdio MCP servers, which only the admin credential may import: {', '.join(_stdio_names)}"
+                        f"the agent file declares non-stdio MCP servers that carry a stdio_config: {', '.join(_smuggled)}"
+                    )
+                _forbidden = []
+                if caller_kind != "admin":
+                    _forbidden = _new_stdio_names
+                elif tool_settings.mcp_disable_stdio:
+                    # the admin with stdio disabled: existing names skip,
+                    # new stdio names get the named refusal
+                    _forbidden = _new_stdio_names
+                if _forbidden:
+                    raise AgentFileImportError(
+                        f"the agent file declares stdio MCP servers, which only the admin credential may import: {', '.join(_forbidden)}"
                     )
                 for mcp_server_schema in schema.mcp_servers:
                     existing_id = await self.mcp_manager.get_mcp_server_id_by_name(
@@ -634,7 +665,7 @@ class AgentSerializationManager:
 
                 # bulk upsert all tools at once
                 created_tools = await self.tool_manager.bulk_upsert_tools_async(
-                    pydantic_tools, actor, override_existing_tools=override_existing_tools
+                    pydantic_tools, actor, override_existing_tools=override_existing_tools, attribution=attribution
                 )
 
                 # map file ids to database ids

@@ -375,11 +375,11 @@ def test_an_admin_grant_reaches_a_tool_in_any_organization(monkeypatch):
     monkeypatch.setattr("letta.security.audit.AuditLogger.log", _Audit.log)
 
     _run(admin_router.grant_tool_network("tool-org-b"))
-    assert events and events[-1]["organization_id"] == "org-b", "the grant event names the tool's org"
+    assert events and events[-1]["organization_id"] is None and (events[-1]["event_data"] or {}).get("organization_id") == "org-b", "the grant event carries the org in event_data (the column is NULL under the deployment scope shape)"
     assert events[-1]["event_data"]["organization_id"] == "org-b"
 
     _run(admin_router.revoke_tool_network("tool-org-b"))
-    assert events[-1]["organization_id"] == "org-b", "the revoke event names the tool's org"
+    assert events[-1]["organization_id"] is None and (events[-1]["event_data"] or {}).get("organization_id") == "org-b", "the revoke event carries the org in event_data (the column is NULL under the deployment scope shape)"
 
     monkeypatch.setattr(admin_router, "_tool_any_org", _none)
     with pytest.raises(HTTPException) as exc:

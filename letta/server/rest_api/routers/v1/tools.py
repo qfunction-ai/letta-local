@@ -332,7 +332,7 @@ async def create_tool(
         tool.project_id = headers.project_id
     modal_sandbox_enabled = bool(headers.experimental_params.modal_sandbox) if headers.experimental_params else False
     return await server.tool_manager.create_or_update_tool_async(
-        pydantic_tool=tool, actor=actor, modal_sandbox_enabled=modal_sandbox_enabled
+        pydantic_tool=tool, actor=actor, modal_sandbox_enabled=modal_sandbox_enabled, attribution=getattr(headers, "attribution", None)
     )
 
 
@@ -352,7 +352,7 @@ async def upsert_tool(
     if headers.project_id:
         tool.project_id = headers.project_id
     tool = await server.tool_manager.create_or_update_tool_async(
-        pydantic_tool=tool, actor=actor, modal_sandbox_enabled=modal_sandbox_enabled
+        pydantic_tool=tool, actor=actor, modal_sandbox_enabled=modal_sandbox_enabled, attribution=getattr(headers, "attribution", None)
     )
     return tool
 
@@ -409,6 +409,16 @@ async def run_tool_from_source(
         reject_sensitive_env_vars(request.env_vars)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+    # v0.16.44: the direct execution route no longer carries proxy or CA
+    # keys — egress settings belong on the admin sandbox config
+    from letta.security.interpreter_env import egress_env_dropped_keys
+
+    _dropped = sorted(egress_env_dropped_keys(request.env_vars or {}))
+    for _k in _dropped:
+        (request.env_vars or {}).pop(_k, None)
+    if _dropped:
+        logger.info(f"tool run env_vars dropped egress keys: {', '.join(_dropped)}")
 
     return await server.run_tool_from_source(
         attribution=getattr(headers, "attribution", None),

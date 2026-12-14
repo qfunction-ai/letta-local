@@ -374,13 +374,17 @@ class AsyncToolSandboxBase(ABC):
         if clean_source:
             import ast as _pyast
 
-            _consumed_end = 0
+            _cut = (0, 0)  # (line, col) of the first UNconsumed character
             try:
                 _tree = _pyast.parse(clean_source)
                 _body = list(_tree.body)
                 _idx = 0
+                # the docstring is dropped ONLY when a future import
+                # follows it; a statement sharing the docstring's last
+                # line survives (the cut is by end position, not lines)
                 if _body and isinstance(_body[0], _pyast.Expr) and isinstance(_body[0].value, _pyast.Constant) and isinstance(_body[0].value.value, str):
-                    _consumed_end = _body[0].end_lineno or _body[0].lineno
+                    if len(_body) > 1 and isinstance(_body[1], _pyast.ImportFrom) and _body[1].module == "__future__":
+                        _cut = (_body[0].end_lineno, _body[0].end_col_offset)
                     _idx = 1
                 for _node in _body[_idx:]:
                     if isinstance(_node, _pyast.ImportFrom) and _node.module == "__future__":
@@ -390,13 +394,24 @@ class AsyncToolSandboxBase(ABC):
                             future_import = True
                         else:
                             extra_future_imports.append(_stmt)
-                        _consumed_end = _node.end_lineno or _node.lineno
+                        _cut = (_node.end_lineno, _node.end_col_offset)
                         continue
                     break
             except SyntaxError:
-                _consumed_end = 0
-            if _consumed_end:
-                clean_source = "\n".join(clean_source.splitlines()[_consumed_end:]).lstrip("\n")
+                _cut = (0, 0)
+            if _cut[0]:
+                # ast line numbers count \n separators only; splitlines()
+                # also splits on \x0c / \x1c / U+2028 inside a docstring
+                # and desyncs the cut. end_col_offset is a UTF-8 BYTE
+                # offset, so the cut line is sliced by bytes.
+                _lines = clean_source.split(chr(10))
+                _cut_line = _lines[_cut[0] - 1]
+                _tail_bytes = _cut_line.encode("utf-8")[_cut[1]:]
+                _tail = _tail_bytes.decode("utf-8").lstrip()
+                if _tail.startswith(";"):
+                    _tail = _tail[1:].lstrip()
+                _rest = "\n".join(_lines[_cut[0]:])
+                clean_source = (_tail + "\n" + _rest).lstrip("\n")
 
         if self.tool.args_json_schema:
             # Add schema code if available
@@ -841,12 +856,13 @@ class AsyncToolSandboxBase(ABC):
 
         # v0.16.41 (F-2): DNS-over-TCP by default. The seccomp socket-family
         # filter denies SOCK_DGRAM (UDP) for network-enabled tools, and
-        # glibc's resolver uses UDP by default — without this, every
-        # hostname-using network tool breaks. RES_OPTIONS=use-vc forces the
-        # TCP resolver path. RES_OPTIONS is also in the code-loading strip
-        # (it reconfigures the resolver), so a consumer cannot override it
-        # through an app-reachable env layer — only an admin sandbox-config
-        # row can set it before this default is applied.
+        # glibc resolver uses UDP by default — without this, every
+        # hostname-using network tool breaks. RES_OPTIONS=use-vc forces
+        # the TCP resolver path. RES_OPTIONS is also in the final
+        # code-loading strip (it reconfigures the resolver), so NO env
+        # layer — agent, provided, additional, or an admin sandbox-config
+        # row — can set it before this default is applied; the strip
+        # removes it and this default is what ships.
         if "RES_OPTIONS" not in env:
             env["RES_OPTIONS"] = "use-vc"
 

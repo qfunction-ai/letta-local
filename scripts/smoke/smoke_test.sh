@@ -2821,8 +2821,8 @@ PY27MSG
     R27_GRANT="$(curl -s -o /dev/null -w '%{http_code}' -X POST "${BASE}/v1/admin/tools/${R27_TOOL_ID}/network-grant" \
       -H "Authorization: Bearer ${SMOKE_PASSWORD}" -H "User-Agent: letta-client/1.0" || echo 000)"
     case "${R27_GRANT}" in
-      200|409) ok "27. grant: the admin network-grant recorded for the probe tool (${R27_GRANT}: recorded or already recorded — its hash binds at run time)" ;;
-      *)       bad "27. grant: the network-grant POST answered ${R27_GRANT}, not 200/409" ;;
+      200) ok "27. grant: the admin network-grant recorded for the probe tool (200 — its hash binds at run time)" ;;
+      *)   bad "27. grant: the network-grant POST answered ${R27_GRANT}, not 200 (a 409 here means the grant audit tripped the events scope CHECK and was silently lost)" ;;
     esac
     R27_MSG="$(mktemp)"
     python3 - "${R27_MSG}" "${R27_AGENT_ID}" << 'PY27MSG'
@@ -3291,6 +3291,90 @@ else
   mark_invalid "37.0 the archival agent failed to register (no observation)"
 fi
 
+# 38 (the grant-hash rule on the tool upsert): the admin grants network
+# to a tool; the app re-upserts it UNCHANGED through PUT /v1/tools — the
+# grant survives; the app then changes the source — the grant is gone
+# and the void event principal is the app (the pre/post hash rule).
+echo "  check 38 model: the deny stack through docker exec (the app credential is minted there)"
+if [ -z "${D_KEY:-}" ] || [ -z "${D_ASSERT:-}" ] || [ -z "${D_APP:-}" ]; then
+  mark_invalid "38.0 the app setup on the deny stack is missing (app ${D_APP:-none}, key ${D_KEY:+issued}, assertion ${D_ASSERT:+minted}) — the grant-hash rule unobserved"
+else
+  # the whole check runs on the DENY stack: the app credential and the
+  # user assertion are minted there (check 36.4's designed path), so
+  # every app-side call goes through docker exec D_KEY+D_ASSERT.
+  R38_JSON_KEEP='{"json_schema": {"name": "smoke_grant_tool", "description": "the grant-hash probe", "parameters": {"type": "object", "properties": {}, "required": []}}, "source_code": "def smoke_grant_tool():\n    return 1"}'
+  R38_JSON_CHANGE=$(printf '%s' "${R38_JSON_KEEP}" | sed 's/return 1/return 2/')
+  # the admin events call runs INSIDE the deny container (the host ->
+  # deny-stack path is unreliable on this Docker Desktop host, and the
+  # deny stack's admin password is its own LETTA_SERVER_PASSWORD).
+  # Only a 200 whose body carries an "events" list counts; anything
+  # else (401/403/405 with a detail body) is -1 and goes INVALID.
+  R38_EVENTS_COUNT() {
+    docker exec -e R38_TID="$1" "${DENY_C}" sh -c 'curl -s -w "\n%{http_code}" "http://localhost:8283/v1/security/events?event_type=tool_network_grant_voided&limit=1000" -H "Authorization: Bearer $LETTA_SERVER_PASSWORD" -H "User-Agent: letta-client/1.0"' 2>/dev/null \
+      | python3 -c 'import json, sys
+raw = sys.stdin.read()
+body, _, code = raw.rpartition(chr(10))
+if code.strip() != "200":
+    print(-1); raise SystemExit
+d = json.loads(body)
+items = d.get("events") if isinstance(d, dict) else None
+if not isinstance(items, list):
+    print(-1); raise SystemExit
+tid = sys.argv[1]
+print(sum(1 for e in items if (e.get("event_data") or {}).get("tool_id") == tid))' "$1" 2>/dev/null || echo -1
+  }
+  R38_APP_REQ() {
+    docker exec -e D_KEY="${D_KEY}" -e D_ASSERT="${D_ASSERT}" -e D_BODY="$2" "${DENY_C}" sh -c 'curl -s -w "\n%{http_code}" -X $1 -H "Authorization: Bearer $D_KEY" -H "X-Letta-User-Assertion: $D_ASSERT" -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" -d "$D_BODY" "http://localhost:8283/v1/tools/"' sh "$1" "$2" 2>/dev/null
+  }
+  R38_CREATE_OUT="$(R38_APP_REQ POST "${R38_JSON_KEEP}")"
+  R38_CREATE_CODE="$(printf '%s' "${R38_CREATE_OUT}" | sed -n '$p')"
+  R38_CREATE="$(printf '%s' "${R38_CREATE_OUT}" | sed '$d' | python3 -c 'import json, sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+  if [ "${R38_CREATE_CODE}" = "200" ] && [ -n "${R38_CREATE}" ] && [ "${R38_CREATE}" != "null" ]; then
+    R38_BEFORE="$(R38_EVENTS_COUNT "${R38_CREATE}")"
+    R38_GRANT_CODE="$(docker exec "${DENY_C}" sh -c 'curl -s -o /dev/null -w "%{http_code}" -X POST "http://localhost:8283/v1/admin/tools/'"$R38_CREATE"'/network-grant" -H "Authorization: Bearer $LETTA_SERVER_PASSWORD" -H "User-Agent: letta-client/1.0"' 2>/dev/null || echo 000)"
+    R38_GRANT_OK=1
+    if [ "${R38_GRANT_CODE}" != "200" ]; then
+      R38_GRANT_OK=0
+      mark_invalid "38.2 the admin network-grant POST answered ${R38_GRANT_CODE:-none}, not 200 (a 409 here is the grant audit tripping the events scope CHECK) — the grant-hash rule unobserved"
+      docker exec "${DENY_C}" sh -c 'curl -s -o /dev/null -X DELETE "http://localhost:8283/v1/tools/'"$R38_CREATE"'" -H "Authorization: Bearer $LETTA_SERVER_PASSWORD" -H "User-Agent: letta-client/1.0"' 2>/dev/null || true
+    fi
+    if [ "${R38_GRANT_OK}" = "1" ]; then
+    # the app re-upserts UNCHANGED: the grant survives and NO void event appears
+    R38_KEEP_OUT="$(R38_APP_REQ PUT "${R38_JSON_KEEP}")"
+    R38_KEEP_CODE="$(printf '%s' "${R38_KEEP_OUT}" | sed -n '$p')"
+    R38_AFTER_KEEP="$(R38_EVENTS_COUNT "${R38_CREATE}")"
+    # the app changes the source: the grant voids, ONE event, principal = the app
+    R38_CHANGE_OUT="$(R38_APP_REQ PUT "${R38_JSON_CHANGE}")"
+    R38_CHANGE_CODE="$(printf '%s' "${R38_CHANGE_OUT}" | sed -n '$p')"
+    R38_AFTER_CHANGE="$(R38_EVENTS_COUNT "${R38_CREATE}")"
+      R38_VOID_PRINCIPAL="$(docker exec "${DENY_C}" sh -c 'curl -s -w "\n%{http_code}" "http://localhost:8283/v1/security/events?event_type=tool_network_grant_voided&limit=1000" -H "Authorization: Bearer $LETTA_SERVER_PASSWORD" -H "User-Agent: letta-client/1.0"' 2>/dev/null \
+        | python3 -c 'import json, sys
+raw = sys.stdin.read()
+body, _, code = raw.rpartition(chr(10))
+if code.strip() != "200":
+    print("none"); raise SystemExit
+d = json.loads(body)
+items = d.get("events") if isinstance(d, dict) else None
+if not isinstance(items, list):
+    print("none"); raise SystemExit
+tid = sys.argv[1]
+m = [e for e in items if (e.get("event_data") or {}).get("tool_id") == tid]
+print(m[-1].get("principal_id", "") if m else "none")' "${R38_CREATE}" 2>/dev/null || echo none)"
+      if [ -z "${R38_BEFORE}" ] || [ "${R38_BEFORE}" = "-1" ] || [ -z "${R38_AFTER_KEEP}" ] || [ "${R38_AFTER_KEEP}" = "-1" ] || [ -z "${R38_AFTER_CHANGE}" ] || [ "${R38_AFTER_CHANGE}" = "-1" ]; then
+        mark_invalid "38.1 the security-events observation failed (before ${R38_BEFORE:-none}, after-keep ${R38_AFTER_KEEP:-none}, after-change ${R38_AFTER_CHANGE:-none})"
+      elif [ "${R38_KEEP_CODE}" = "200" ] && [ "${R38_AFTER_KEEP}" = "${R38_BEFORE}" ] && [ "$((R38_AFTER_CHANGE - R38_AFTER_KEEP))" = "1" ] && [ "${R38_VOID_PRINCIPAL}" = "${D_APP}" ]; then
+        ok "38 the grant-hash rule: the unchanged re-upsert answers 200 and adds no void event; the source change adds exactly one, principal ${R38_VOID_PRINCIPAL} = the app"
+      else
+        bad "38 the grant-hash rule broke (keep http ${R38_KEEP_CODE:-none}, events before/keep/change ${R38_BEFORE:-none}/${R38_AFTER_KEEP:-none}/${R38_AFTER_CHANGE:-none}, void principal ${R38_VOID_PRINCIPAL:-none} vs app ${D_APP})"
+      fi
+    fi
+    docker exec "${DENY_C}" sh -c 'curl -s -o /dev/null -X DELETE "http://localhost:8283/v1/admin/tools/'"$R38_CREATE"'/network-grant" -H "Authorization: Bearer $LETTA_SERVER_PASSWORD" -H "User-Agent: letta-client/1.0"' 2>/dev/null || true
+    docker exec "${DENY_C}" sh -c 'curl -s -o /dev/null -X DELETE "http://localhost:8283/v1/tools/'"$R38_CREATE"'" -H "Authorization: Bearer $LETTA_SERVER_PASSWORD" -H "User-Agent: letta-client/1.0"' 2>/dev/null || true
+  else
+    mark_invalid "38.0 the probe tool create on the deny stack failed (http ${R38_CREATE_CODE:-none}) — the grant-hash rule unobserved"
+  fi
+fi
+
 # 36.6: a sandboxed custom tool that takes agent_state, through the server
 # path — the release's blocker (the otel import-time thread pool meeting
 # the sandbox's fork block) stays covered by the smoke.
@@ -3367,7 +3451,8 @@ echo
 # plus 76 (the 35.6 outside-sandbox pattern+sha positive control).
 # v0.16.44 release posture: 82 (check 36 adds 36.1-36.6).
 # The grants design: 84 (27.0-neg with its audit trace, plus the grant verdict).
-EXPECTED=86
+# The grant-hash rule on the upsert: 87 (check 38 — keep on an identical re-upsert, void + voided-principal audit on a source change).
+EXPECTED=87
 if [ "$((PASS + FAIL + INVALID))" -ne "${EXPECTED}" ]; then
   echo "  WARN  ran $((PASS + FAIL + INVALID)) checks, expected ${EXPECTED} - a check may have silently stopped (I62-6/I65-1)"
   FAIL=$((FAIL + 1))

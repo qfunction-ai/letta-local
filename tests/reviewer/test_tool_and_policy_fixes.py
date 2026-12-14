@@ -414,8 +414,16 @@ def test_the_smoke_counts_the_embedding_round_trip():
     import pathlib
 
     rig = (pathlib.Path(__file__).resolve().parents[2] / "scripts" / "smoke" / "smoke_test.sh").read_text()
-    assert rig.count("EXPECTED=86") == 1
+    assert rig.count("EXPECTED=87") == 1, "the smoke count: 86 + check 38"
+    assert rig.count("EXPECTED=86") == 0
     assert 'ZEBRA-HARBOR-37' in rig
+    # check 38 runs on the deny stack (docker exec D_KEY+D_ASSERT),
+    # observes through GET /v1/security/events, and asserts the void
+    # event principal equals the app id; a missing observation is INVALID
+    assert "tool_network_grant_voided" in rig
+    assert "/v1/security/events" in rig
+    assert 'R38_VOID_PRINCIPAL}" = "${D_APP}"' in rig
+    assert 'mark_invalid "38.0' in rig
     # the hyphenated route shapes: POST /v1/agents/{id}/archival-memory
     # inserts; GET /v1/agents/{id}/archival-memory/search takes query
     # parameters (an underscore path or a POST search would 404/405)
@@ -554,59 +562,445 @@ def t():
         assert "from __future__" not in remaining
 
 
-def test_the_upsert_voids_the_grant_under_the_callers_attribution(monkeypatch):
-    """The sqlite edit path voids and audits under the attribution
-    passed through create_or_update_tool_async; the Postgres upsert
-    carries the same attribution into _atomic_upsert_tool_postgresql
-    and voids on a covered-field change (structural pin at the
-    signature + call site, since the PG branch needs a live PG)."""
-    import ast as _ast
-    import pathlib
+def test_an_identical_re_upsert_keeps_the_grant_and_writes_no_event(gate_registry):
+    """Real manager on SQLite through the shared helper: an identical
+    re-upsert of a granted tool WITH requirements keeps the grant and
+    writes no void event; a source change voids it and audits under
+    the caller's attribution."""
+    import asyncio
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, patch
+    import uuid
 
+    from letta.orm.app_security_managers import ToolNetworkGrantManager
     from letta.schemas.tool import Tool as PydanticTool
+    from letta.schemas.user import User as PydanticUser
     from letta.services.tool_manager import ToolManager
 
-    updated_tool = PydanticTool(
-        name="the-upsert-tool",
-        tool_type="custom",
-        source_code="def the_upsert_tool():\n    return 1",
-        json_schema={"name": "the-upsert-tool"},
-        description="changed body voids the grant",
-    )
+    async def seed():
+        from letta.orm.organization import Organization
+        from letta.orm.user import User as UserRow
+        from letta.server.db import db_registry
+
+        org_id = f"org-{uuid.uuid4()}"
+        async with db_registry.async_session() as session:
+            session.add(Organization(id=org_id, name="the grant org", privileged_tools=False))
+            session.add(UserRow(id=f"user-{uuid.uuid4()}", name="a row user", organization_id=org_id))
+            await session.commit()
+        return await __import__("letta.services.user_manager", fromlist=["UserManager"]).UserManager().create_actor_async(
+            PydanticUser(name="the grant admin", organization_id=org_id)
+        )
+
+    actor = asyncio.run(seed())
+
+    def make_tool(src):
+        return PydanticTool(
+            name="the_granted_tool",
+            tool_type="custom",
+            source_code=src,
+            json_schema={"name": "the_granted_tool"},
+            description="the grant probe",
+            pip_requirements=[{"name": "requests", "version": "2.31.0"}],
+            npm_requirements=None,
+        )
+
+    mgr = ToolManager()
+    tool = asyncio.run(mgr.create_or_update_tool_async(make_tool("def the_granted_tool():\n    return 'v1'\n"), actor, attribution=None))
+    grant_hash = ToolNetworkGrantManager.compute_grant_hash(tool)
+    asyncio.run(ToolNetworkGrantManager().grant(tool_id=tool.id, grant_hash=grant_hash, granted_by="admin"))
 
     void_calls = []
 
     async def fake_void(tool_id, actor, attribution=None):
         void_calls.append({"tool_id": tool_id, "attribution": attribution})
 
-    actor = SimpleNamespace(
-        id=f"user-{uuid.uuid4()}",
-        organization_id=f"org-{uuid.uuid4()}",
-        attribution=SimpleNamespace(principal_id="admin", principal_scope="deployment", idp_issuer=None, idp_subject=None),
-    )
-    attribution = SimpleNamespace(principal_id="admin", principal_scope="deployment", idp_issuer=None, idp_subject=None)
     with patch("letta.services.tool_manager.void_tool_network_grant", new=fake_void):
-        try:
-            import asyncio
+        # the identical re-upsert: same source, requirements present on
+        # both sides (the old field-diff check always "differed" here)
+        asyncio.run(mgr.create_or_update_tool_async(make_tool("def the_granted_tool():\n    return 'v1'\n"), actor, attribution=None))
+        assert void_calls == [], void_calls
+        still = asyncio.run(ToolNetworkGrantManager().get(tool.id))
+        assert still is not None
 
-            asyncio.run(ToolManager().create_or_update_tool_async(updated_tool, actor, attribution=attribution))
-        except Exception:
-            pass  # a sqlite registry without the tools table still exercises the call path
-    # the void runs with the attribution handed in (or is skipped only
-    # because the row never landed — the call-site pin below covers it)
-    for v in void_calls:
-        assert v["attribution"] is attribution
+    # a REAL app principal: the audited void must carry ITS id, not admin
+    import uuid as _uuid
+
+    attribution = SimpleNamespace(principal_id="app:" + _uuid.uuid4().hex[:8], principal_scope="app", idp_issuer=None, idp_subject=None)
+    # the source change voids FOR REAL (the revoke runs) — the helper
+    # carries the caller's attribution into the audit
+    asyncio.run(mgr.create_or_update_tool_async(make_tool("def the_granted_tool():\n    return 'v2'\n"), actor, attribution=attribution))
+
+    gone = asyncio.run(ToolNetworkGrantManager().get(tool.id))
+    assert gone is None
+
+    # the void event names the app, never a fixed admin identity
+    from sqlalchemy import select, desc as _desc
+
+    from letta.orm.security_event import SecurityEvent as _SecurityEvent
+    from letta.server.db import db_registry as _db
+
+    async def _void_rows():
+        async with _db.async_session() as session:
+            rows = (await session.execute(select(_SecurityEvent).where(_SecurityEvent.event_type == "tool_network_grant_voided").order_by(_desc(_SecurityEvent.created_at)).limit(50))).scalars().all()
+            return [(r.principal_id, (r.event_data or {}).get("tool_id")) for r in rows]
+
+    void_rows = asyncio.run(_void_rows())
+    mine = [pid for pid, tid in void_rows if tid == tool.id]
+    assert mine, "no void event recorded for this tool"
+    assert mine[-1] == attribution.principal_id, mine[-1]
+
+
+def test_the_upsert_helper_takes_the_pre_write_hash(monkeypatch):
+    """Structural pin (the PG branch needs a live PG): both branches
+    call the shared helper with a pre-write hash taken from the row as
+    stored — read by name BEFORE the write — and the helper voids only
+    when a grant exists and the hashes differ."""
+    import ast as _ast
+    import pathlib
 
     src = pathlib.Path("letta/services/tool_manager.py").read_text()
     tree = _ast.parse(src)
-    sigs = []
+    names = set()
     for node in _ast.walk(tree):
-        if isinstance(node, _ast.AsyncFunctionDef) and node.name == "create_or_update_tool_async":
-            sigs.append([a.arg for a in node.args.args])
-        if isinstance(node, _ast.Call) and isinstance(node.func, _ast.Name) and node.func.id == "void_tool_network_grant":
-            assert "attribution" in {k.arg for k in node.keywords}
-        if isinstance(node, _ast.AsyncFunctionDef) and node.name == "_atomic_upsert_tool_postgresql":
-            assert "attribution" in [a.arg for a in node.args.args]
-    assert any("attribution" in sig for sig in sigs), sigs
+        if isinstance(node, _ast.AsyncFunctionDef) and node.name in ("create_or_update_tool_async", "_atomic_upsert_tool_postgresql", "void_grant_if_changed"):
+            names.add(node.name)
+    assert {"create_or_update_tool_async", "_atomic_upsert_tool_postgresql", "void_grant_if_changed"} <= names
+    assert "pre_write_hash" in src and "compute_grant_hash" in src
+    # the sqlite edit path voids through the helper (the old covered-field check is gone)
+    assert "grant_covered" not in src
+
+
+def test_the_bulk_upsert_carries_the_same_rule_structurally():
+    """Structural pin (the bulk branch needs a live PG): the bulk
+    upsert reads each name's pre-write hash before the write and voids
+    through the shared helper after it, per tool."""
+    import ast as _ast
+    import pathlib
+
+    src = pathlib.Path("letta/services/tool_manager.py").read_text()
+    tree = _ast.parse(src)
+    bulk = None
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.AsyncFunctionDef) and node.name == "_bulk_upsert_postgresql":
+            bulk = node
+    assert bulk is not None
+    text = _ast.unparse(bulk)
+    assert "pre_write_hashes" in text
+    # the pre-read happens BEFORE the upsert executes
+    assert text.index("pre_write_hashes") < text.index("session.execute")
+    # the post-write pass runs the shared helper (module function, real rows)
+    assert "void_grants_for_bulk_result" in text
+    module_src = src
+    assert "async def void_grants_for_bulk_result" in module_src
+    fn = None
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.AsyncFunctionDef) and node.name == "void_grants_for_bulk_result":
+            fn = node
+    assert fn is not None and "void_grant_if_changed" in _ast.unparse(fn)
+
+
+def test_the_upsert_void_covers_the_schema_none_case(gate_registry):
+    """The second cause from the live-PG run: a stored row's
+    args_json_schema is {} where the incoming tool carries None — the
+    grant hash (canonical, dict-vs-None safe) is the comparison, so an
+    identical re-upsert with no requirements and args_json_schema=None
+    keeps its grant."""
+    import asyncio
+    import uuid
+
+    from letta.orm.app_security_managers import ToolNetworkGrantManager
+    from letta.schemas.tool import Tool as PydanticTool
+    from letta.schemas.user import User as PydanticUser
+    from letta.services.tool_manager import ToolManager
+    from letta.services.user_manager import UserManager
+    from letta.orm.organization import Organization
+    from letta.orm.user import User as UserRow
+    from letta.server.db import db_registry
+
+    async def seed():
+        org_id = f"org-{uuid.uuid4()}"
+        async with db_registry.async_session() as session:
+            session.add(Organization(id=org_id, name="the schema org", privileged_tools=False))
+            session.add(UserRow(id=f"user-{uuid.uuid4()}", name="a row user", organization_id=org_id))
+            await session.commit()
+        return await UserManager().create_actor_async(PydanticUser(name="the schema admin", organization_id=org_id))
+
+    actor = asyncio.run(seed())
+
+    def make_tool():
+        return PydanticTool(
+            name="the_plain_tool",
+            tool_type="custom",
+            source_code="def the_plain_tool():\n    return 'same'\n",
+            json_schema={"name": "the_plain_tool"},
+            description="the schema-none probe",
+            pip_requirements=None,
+            npm_requirements=None,
+            args_json_schema=None,
+        )
+
+    mgr = ToolManager()
+    tool = asyncio.run(mgr.create_or_update_tool_async(make_tool(), actor))
+    asyncio.run(ToolNetworkGrantManager().grant(tool_id=tool.id, grant_hash=ToolNetworkGrantManager.compute_grant_hash(tool), granted_by="admin"))
+    again = asyncio.run(mgr.create_or_update_tool_async(make_tool(), actor))
+    still = asyncio.run(ToolNetworkGrantManager().get(tool.id))
+    assert still is not None, "the identical re-upsert voided its grant (the schema-none mismatch)"
+    assert ToolNetworkGrantManager.compute_grant_hash(again) == ToolNetworkGrantManager.compute_grant_hash(tool)
+
+
+def test_the_future_shapes_compile_and_run(gate_registry, tmp_path, monkeypatch):
+    """Every shape runs through the product script builder and the
+    generated script COMPILES and the tool CALL runs: two future
+    lines; docstring + future; the compound line using colorsys;
+    non-ASCII earlier on the cut line; the form-feed docstring."""
+    import asyncio
+    import subprocess
+    import sys
+    import uuid
+
+    from letta.schemas.tool import Tool
+    from letta.services.tool_sandbox.local_sandbox import AsyncToolSandboxLocal
+    from letta.services.user_manager import UserManager
+    from letta.schemas.user import User as PydanticUser
+    from letta.orm.organization import Organization
+    from letta.orm.user import User as UserRow
+    from letta.server.db import db_registry
+
+    async def seed():
+        org_id = f"org-{uuid.uuid4()}"
+        async with db_registry.async_session() as session:
+            session.add(Organization(id=org_id, name="the shapes org", privileged_tools=False))
+            session.add(UserRow(id=f"user-{uuid.uuid4()}", name="a row user", organization_id=org_id))
+            await session.commit()
+        return await UserManager().create_actor_async(PydanticUser(name="the shapes admin", organization_id=org_id))
+
+    actor = asyncio.run(seed())
+
+    def _script(body, tool_name):
+        tool = Tool(
+            id=f"tool-{uuid.uuid4()}",
+            name=tool_name,
+            args_json_schema={"title": "T", "type": "object", "properties": {}, "required": []},
+            source_code=body,
+            tool_type="custom",
+            return_char_limit=4096,
+        )
+        tool.json_schema = {"name": tool_name, "description": "probe", "parameters": {"type": "object", "properties": {}, "required": []}}
+        sbx = AsyncToolSandboxLocal(tool_name=tool_name, args={}, user=actor, tool_id=tool.id, agent_id=None, project_id=None, tool_object=tool, sandbox_env_vars=None)
+        return asyncio.run(sbx.generate_execution_script(None))
+
+    def _run_script(script, tool_name):
+        path = tmp_path / f"{tool_name}.py"
+        path.write_text(script + "\n\nprint(f\"CALLED:\", " + tool_name + "())\n")
+        r = subprocess.run([sys.executable, "-I", str(path)], capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0, (r.returncode, r.stdout[-300:], r.stderr[-400:])
+        assert "CALLED:" in r.stdout, r.stdout[-200:]
+
+    cases = {
+        "the_two_future_tool": (
+            "from __future__ import annotations\nfrom __future__ import generator_stop\n\n"
+            "def the_two_future_tool():\n    return 1\n"
+        ),
+        "the_doc_future_tool": (
+            "\x27\x27\x27the module doc\x27\x27\x27\nfrom __future__ import annotations\n\n"
+            "def the_doc_future_tool():\n    return 2\n"
+        ),
+        "the_compound_tool": (
+            "from __future__ import annotations; import colorsys\n\n"
+            "def the_compound_tool():\n    c = colorsys.rgb_to_hsv(1.0, 0.0, 0.0)\n    return int(c[0] * 360)\n"
+        ),
+        "the_nonascii_tool": (
+            "# na\u00efve \u2014 comment\nfrom __future__ import annotations\n\n"
+            "def the_nonascii_tool():\n    return 3\n"
+        ),
+        "the_formfeed_tool": (
+            "\x27\x27\x27a\x0cdoc\x27\x27\x27\nfrom __future__ import annotations\n\n"
+            "def the_formfeed_tool():\n    return 4\n"
+        ),
+    }
+    for tool_name, body in cases.items():
+        _run_script(_script(body, tool_name), tool_name)
+
+
+def test_the_bulk_grant_pass_voids_on_sqlite_rows(gate_registry):
+    """The extracted post-write pass runs on SQLite with real rows and
+    a real grant: a changed tool voids under the caller's attribution;
+    an unchanged one keeps its grant."""
+    import asyncio
+    import uuid
+
+    from letta.orm.app_security_managers import ToolNetworkGrantManager
+    from letta.schemas.tool import Tool as PydanticTool
+    from letta.schemas.user import User as PydanticUser
+    from letta.services.tool_manager import ToolManager, void_grants_for_bulk_result
+    from letta.services.user_manager import UserManager
+    from letta.orm.organization import Organization
+    from letta.orm.user import User as UserRow
+    from letta.server.db import db_registry
+
+    async def seed():
+        org_id = f"org-{uuid.uuid4()}"
+        async with db_registry.async_session() as session:
+            session.add(Organization(id=org_id, name="the bulk org", privileged_tools=False))
+            session.add(UserRow(id=f"user-{uuid.uuid4()}", name="a row user", organization_id=org_id))
+            await session.commit()
+        return await UserManager().create_actor_async(PydanticUser(name="the bulk admin", organization_id=org_id))
+
+    actor = asyncio.run(seed())
+
+    def make_tool(src):
+        return PydanticTool(
+            name="the_bulk_tool",
+            tool_type="custom",
+            source_code=src,
+            json_schema={"name": "the_bulk_tool"},
+            description="the bulk probe",
+            pip_requirements=None,
+            npm_requirements=None,
+            args_json_schema=None,
+        )
+
+    mgr = ToolManager()
+    tool = asyncio.run(mgr.create_or_update_tool_async(make_tool("def the_bulk_tool():\n    return 'same'\n"), actor))
+    asyncio.run(ToolNetworkGrantManager().grant(tool_id=tool.id, grant_hash=ToolNetworkGrantManager.compute_grant_hash(tool), granted_by="admin"))
+
+    async def apply_bulk(new_src):
+        async with db_registry.async_session() as session:
+            pre = {tool.name: (tool.id, ToolNetworkGrantManager.compute_grant_hash(tool))}
+            incoming = [make_tool(new_src)]
+            from letta.orm.tool import Tool as _TM
+
+            row = await session.get(_TM, tool.id)
+            row.source_code = new_src
+            await session.commit()
+            await void_grants_for_bulk_result(session, incoming, pre, actor, attribution=None)
+
+    asyncio.run(apply_bulk("def the_bulk_tool():\n    return 'same'\n"))
+    still = asyncio.run(ToolNetworkGrantManager().get(tool.id))
+    assert still is not None, "the unchanged bulk pass voided its grant"
+
+    asyncio.run(apply_bulk("def the_bulk_tool():\n    return 'changed'\n"))
+    gone = asyncio.run(ToolNetworkGrantManager().get(tool.id))
+    assert gone is None, "the changed bulk pass did not void"
+
+
+def test_the_admin_grant_and_revoke_routes_answer_200_and_audit(gate_registry):
+    """The real admin routes: a FIRST grant answers 200 and writes
+    exactly one tool_network_grant_recorded row; the revoke answers 200
+    and writes exactly one tool_network_grant_revoked row (the scope
+    CHECK must not reject the audits — a 409 here means the event was
+    silently lost)."""
+    import asyncio
+    import uuid
+
+    from fastapi import HTTPException
+    from sqlalchemy import select
+
+    from letta.orm.app_security_managers import ToolNetworkGrantManager
+    from letta.orm.security_event import SecurityEvent as _SecurityEvent
+    from letta.schemas.tool import Tool as PydanticTool
+    from letta.schemas.user import User as PydanticUser
+    from letta.server.rest_api.routers.v1.admin import grant_tool_network, revoke_tool_network
+    from letta.server.db import db_registry
+    from letta.services.tool_manager import ToolManager
+    from letta.services.user_manager import UserManager
+    from letta.orm.organization import Organization
+    from letta.orm.user import User as UserRow
+
+    async def seed():
+        org_id = f"org-{uuid.uuid4()}"
+        async with db_registry.async_session() as session:
+            session.add(Organization(id=org_id, name="the admin-audit org", privileged_tools=False))
+            session.add(UserRow(id=f"user-{uuid.uuid4()}", name="a row user", organization_id=org_id))
+            await session.commit()
+        return await UserManager().create_actor_async(PydanticUser(name="the admin-audit admin", organization_id=org_id))
+
+    actor = asyncio.run(seed())
+    tool = asyncio.run(ToolManager().create_or_update_tool_async(
+        PydanticTool(name="the_admin_audit_tool", tool_type="custom", source_code="def the_admin_audit_tool():\n    return 1\n",
+                     json_schema={"name": "the_admin_audit_tool"}, description="probe"),
+        actor,
+    ))
+
+    async def event_rows(event_type):
+        async with db_registry.async_session() as session:
+            rows = (await session.execute(select(_SecurityEvent).where(_SecurityEvent.event_type == event_type))).scalars().all()
+            return [r for r in rows if (r.event_data or {}).get("tool_id") == tool.id]
+
+    # a FIRST grant answers without error (a broken audit raises ->
+    # 409) and writes one row
+    asyncio.run(grant_tool_network(tool.id))
+    recorded = asyncio.run(event_rows("tool_network_grant_recorded"))
+    assert len(recorded) == 1, len(recorded)
+    assert (recorded[0].event_data or {}).get("organization_id") == actor.organization_id
+
+    # the revoke answers 200 and writes one row
+    asyncio.run(revoke_tool_network(tool.id))
+    revoked = asyncio.run(event_rows("tool_network_grant_revoked"))
+    assert len(revoked) == 1, len(revoked)
+    still = asyncio.run(ToolNetworkGrantManager().get(tool.id))
+    assert still is None
+
+
+def test_the_rig_has_no_bare_return_and_no_shell_expansion_in_python():
+    """Rig-text pins from the check-38 shell review: no `return`
+    outside a function (a bare return in the script body would end the
+    smoke with exit 0 and silently skip the rest), and no `${R38_…}`
+    host-shell expansions inside a python3 -c source string (they break
+    under set -u when the variable is container-only)."""
+    import re
+    import pathlib
+
+    rig = (pathlib.Path(__file__).resolve().parents[2] / "scripts" / "smoke" / "smoke_test.sh").read_text()
+    lines = rig.split("\n")
+    # the function-depth walk: a `return` at depth 0 is a bare return
+    depth = 0
+    heredoc = None
+    for i, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if heredoc:
+            if stripped == heredoc:
+                heredoc = None
+            continue
+        m = re.match(r".*<<-?\s*['\"]?(\w+)['\"]?\s*$", line)
+        if m:
+            heredoc = m.group(1)
+            continue
+        if re.match(r"(function\s+\w+|\w+\s*\(\))\s*\{", stripped) or (stripped.endswith("{") and "{" in stripped):
+            depth += 1
+        if stripped.startswith("}"):
+            depth = max(0, depth - 1)
+        if depth == 0 and re.match(r"return\b", stripped):
+            raise AssertionError(f"smoke_test.sh:{i}: a bare `return` outside any function would exit the whole smoke: {stripped[:80]}")
+    # no R38_ shell expansion INSIDE a python3 -c source string (the
+    # single-quoted program text; expansions outside it are fine)
+    for i, line in enumerate(lines, 1):
+        for m in re.finditer(r"python3 -c '((?:[^'\\n]|\\.)*)'", line):
+            if re.search(r"\$\{R38_", m.group(1)):
+                raise AssertionError(f"smoke_test.sh:{i}: an R38_ shell expansion inside a python3 -c source breaks under set -u: {line[:100]}")
+
+
+def test_the_check38_parser_reads_the_code_after_the_body():
+    """curl -w "\\n%{http_code}" writes BODY then newline then the code;
+    rpartition must put the CODE on the right (a swapped unpack reads
+    the body as the code and every count goes -1 — the live-run bug)."""
+    import pathlib
+    import subprocess
+    import sys
+
+    probe = (
+        "import json, sys\n"
+        "raw = sys.stdin.read()\n"
+        "body, _, code = raw.rpartition(chr(10))\n"
+        'assert code.strip() == "200", code\n'
+        "d = json.loads(body)\n"
+        "items = d.get('events') if isinstance(d, dict) else None\n"
+        "assert isinstance(items, list)\n"
+        "tid = sys.argv[1]\n"
+        "print(sum(1 for e in items if (e.get('event_data') or {}).get('tool_id') == tid))\n"
+    )
+    r = subprocess.run([sys.executable, "-c", probe, "t9"], input='{"events": [{"event_data": {"tool_id": "t9"}}]}\n200', capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0 and r.stdout.strip() == "1", (r.returncode, r.stdout, r.stderr[-200:])
+    rig = (pathlib.Path(__file__).resolve().parents[2] / "scripts" / "smoke" / "smoke_test.sh").read_text()
+    assert "code, _, body = raw.rpartition" not in rig, "the swapped unpack is in the rig"
+    assert rig.count("body, _, code = raw.rpartition") == 2
