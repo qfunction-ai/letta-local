@@ -29,6 +29,33 @@ def test_chatgpt_oauth_model_allowlist_includes_gpt_5_3_codex():
     assert "gpt-5.3-codex" in model_names
 
 
+@pytest.fixture(autouse=True)
+def _stub_provider_network(monkeypatch):
+    """These tests exercise provider LISTING logic, not the network: the
+    SDK clients ride the no-redirect helpers, so a MockTransport at that
+    boundary answers every call locally. Without this, a test with a
+    default base_url would reach api.openai.com live (the posture gate
+    already blocks the gated paths; this keeps the ungated ones local)."""
+    import httpx as _httpx
+
+    def _handler(request: _httpx.Request) -> _httpx.Response:
+        path = request.url.path
+        if path.endswith("/models"):
+            return _httpx.Response(200, json={"object": "list", "data": [{"id": "gpt-4o", "object": "model", "created": 1700000000, "owned_by": "openai"}]})
+        return _httpx.Response(200, json={"object": "model", "id": "gpt-4o", "created": 1700000000, "owned_by": "openai"})
+
+    def _sync_client(**kwargs):
+        return _httpx.Client(follow_redirects=False, transport=_httpx.MockTransport(_handler))
+
+    def _async_client(**kwargs):
+        return _httpx.AsyncClient(follow_redirects=False, transport=_httpx.MockTransport(_handler))
+
+    import letta.llm_api.http_clients as _hc
+
+    monkeypatch.setattr(_hc, "provider_sync_http_client", _sync_client)
+    monkeypatch.setattr(_hc, "provider_async_http_client", _async_client)
+
+
 def test_openai():
     provider = OpenAIProvider(
         name="openai",

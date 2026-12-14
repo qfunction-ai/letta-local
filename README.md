@@ -372,12 +372,14 @@ Kernel-level isolation for tool execution subprocesses. No Docker socket, no ext
 
 **Sandbox type selection hierarchy:** E2B → Modal → Landlock → Local. Landlock is auto-detected at runtime via `tool_settings.landlock_available` (queries the kernel ABI version). If Landlock is not available, LOCAL sandbox execution is **refused (fail-closed, S-3)** unless the operator sets `LETTA_ALLOW_UNSANDBOXED=true` in the server environment — which emits a loud startup warning, because tools then run without isolation.
 
-**Network access for tools:**
-```python
-# Tools that need network access can declare it via metadata:
-tool.metadata_["requires_network"] = True
-# The executor auto-promotes this to allow_tcp_connect=True on the Landlock config
-```
+**Network access for tools (grant-only):** a tool gets network egress
+only through an explicit ToolNetworkGrant written by the admin
+(`grant-only` — nothing in tool metadata auto-promotes a grant, and
+the grant hash covers the tool's source, requirements, schemas, name
+and type, so any change voids it with an audited event). At runtime
+the executor checks the grant and applies the Landlock TCP
+allow/deny to exactly the granted tool's calls; a tool without a
+grant runs with TCP connect denied.
 
 DNS over TCP is forced via `options use-vc` in `/etc/resolv.conf` (added in the Dockerfile) because Landlock blocks UDP.
 
@@ -389,7 +391,6 @@ config = LandlockSandboxConfig(
     allowed_read_paths=["/usr", "/lib", "/lib64", "/etc"],
     allowed_write_paths=["/path/to/tool_exec_dir"],
     allowed_execute_paths=["/usr/bin", "/usr/local/bin"],
-    allow_tcp_connect=False,  # opt-in
     allow_tcp_bind=False,     # opt-in
     block_fork=True,          # prevent fork bombs
     timeout=180,

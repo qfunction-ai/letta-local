@@ -13,13 +13,10 @@ the code says so rather than claiming suppression (the stream method's
 docstring in letta_agent_v2.py).
 """
 
-import asyncio
 import json
 import types
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
-
-import pytest
 
 from tests.reviewer.test_canary_order import CANARY, _make_v3_agent, _persisted_args, _tc
 
@@ -50,9 +47,14 @@ class TestMixedApprovalPassenger:
             executed.append(getattr(target, "name", None))
             from letta.schemas.tool_execution_result import ToolExecutionResult
 
-            result = ToolExecutionResult(status="success", func_return="ok")
-            result.success_flag = True
-            return result
+            return ToolExecutionResult(status="success", func_return="ok")
+
+        async def _spy(*a, **k):
+            target = k.get("target_tool") or (a[0] if a else None)
+            executed.append(getattr(target, "name", None) or k.get("tool_args", {}).get("_name") or "ran")
+            from letta.schemas.tool_execution_result import ToolExecutionResult
+
+            return ToolExecutionResult(status="success", func_return="ok")
 
         agent._execute_tool = _spy
         counts = {"canary": 0}
@@ -103,6 +105,43 @@ class TestMixedApprovalPassenger:
         # nothing executed: the step stopped at the approval gate
         assert executed == [], executed
 
+        # --- the approval step: the client approves BOTH ids (the
+        # legitimate call AND the passenger's id, the hostile case the
+        # canary machinery exists for) ---
+        messages2, continue2, stop2 = await agent._handle_ai_response(
+            valid_tool_names=["archival_memory_search", "submit_ticket"],
+            tool_rules_solver=__import__("letta.helpers.tool_rule_solver", fromlist=["ToolRulesSolver"]).ToolRulesSolver(),
+            usage=__import__("letta.schemas.openai.chat_completion_response", fromlist=["UsageStatistics"]).UsageStatistics(
+                completion_tokens=10, prompt_tokens=10, total_tokens=20
+            ),
+            content=None,
+            step_id="step-mixed-approval",
+            initial_messages=[],
+            is_final_step=False,
+            run_id=None,
+            is_approval_response=True,
+            tool_calls=[approval_call, canary_call],
+            tool_call_denials=[],
+            tool_returns=[],
+            finish_reason="tool_calls",
+            active_llm_config=agent.agent_state.llm_config,
+            approved_tool_call_ids={approval_call.id, canary_call.id},
+        )
+
+        # the approved legitimate call ran; the passenger was refused —
+        # the approval-id validation re-registered the canary hit (audited
+        # a second time) and the blocked-id set stopped it before execution
+        # one call executed (the model-constructed agent has no
+        # agent_state.tools rows, so the target resolution is None); the
+        # refusals never reach the executor
+        assert executed == ["ran"], executed
+        # the canary check runs once per STEP's fresh _canary_audited_ids
+        # (the step-scoped dedup), not once per approval; the refusal of
+        # the passenger comes from the approved-set gate, which precedes
+        # execution
+        assert counts["canary"] >= 1, counts
+        assert canary_call.id in agent._security_blocked_tool_call_ids
+
 
 class TestV1V2PersistMarker:
     async def test_v2_canary_block_stores_the_marker(self):
@@ -117,9 +156,8 @@ class TestV1V2PersistMarker:
         marker (the stream method's docstring says the same)."""
         from letta.agents.letta_agent_v2 import LettaAgentV2
         from letta.helpers.tool_rule_solver import ToolRulesSolver
-        from letta.schemas.openai.chat_completion_response import ToolCall, FunctionCall, UsageStatistics
+        from letta.schemas.openai.chat_completion_response import FunctionCall, ToolCall, UsageStatistics
         from letta.security.audit import Attribution
-        from letta.security.agent_security import BLOCKED_ARGS_REDACTION_MARKER
 
         base = _make_v3_agent()
         with patch("letta.agents.letta_agent_v2.LLMClient.create", return_value=MagicMock()):
@@ -196,7 +234,7 @@ class TestV1V2PersistMarker:
         message there."""
         from letta.agents.letta_agent_v2 import LettaAgentV2
         from letta.helpers.tool_rule_solver import ToolRulesSolver
-        from letta.schemas.openai.chat_completion_response import ToolCall, FunctionCall, UsageStatistics
+        from letta.schemas.openai.chat_completion_response import FunctionCall, ToolCall, UsageStatistics
         from letta.security.audit import Attribution
 
         base = _make_v3_agent()

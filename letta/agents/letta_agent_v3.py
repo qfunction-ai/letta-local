@@ -3,13 +3,14 @@ import json
 import uuid
 from typing import Any, AsyncGenerator, Dict, Optional
 
+from openai.types.chat.chat_completion_message_tool_call import ChatCompletionMessageFunctionToolCall
 from opentelemetry.trace import Span
 
-from openai.types.chat.chat_completion_message_tool_call import ChatCompletionMessageFunctionToolCall
 from letta.adapters.letta_llm_adapter import LettaLLMAdapter
 from letta.adapters.sglang_native_adapter import SGLangNativeAdapter
 from letta.adapters.simple_llm_request_adapter import SimpleLLMRequestAdapter
 from letta.adapters.simple_llm_stream_adapter import SimpleLLMStreamAdapter
+from letta.agents import agent_hardening as _ah
 from letta.agents.helpers import (
     _build_rule_violation_result,
     _load_last_function_response,
@@ -21,7 +22,7 @@ from letta.agents.helpers import (
     merge_and_validate_prefilled_args,
 )
 from letta.agents.letta_agent_v2 import LettaAgentV2
-from letta.security.arg_canonicalizer import canonicalize_tool_args
+from letta.agents.token_budget import enforce_budget_override
 from letta.constants import DEFAULT_MAX_STEPS, NON_USER_MSG_PREFIX, REQUEST_HEARTBEAT_PARAM
 from letta.errors import (
     ContextWindowExceededError,
@@ -34,29 +35,24 @@ from letta.errors import (
 )
 from letta.helpers import ToolRulesSolver
 from letta.helpers.datetime_helpers import get_utc_time, get_utc_timestamp_ns
-from letta.helpers.tool_execution_helper import enable_strict_mode
 from letta.helpers.step_ceiling import clamp_max_steps
+from letta.helpers.tool_execution_helper import enable_strict_mode
+from letta.llm_api import tool_call_repair as _tcr
 from letta.llm_api.llm_client import LLMClient
 from letta.local_llm.constants import INNER_THOUGHTS_KWARG
-from letta.agents import agent_hardening as _ah
-from letta.agents.token_budget import enforce_budget_override
-from letta.security import agent_security as _sec
-from letta.security import audit_helpers as _ah_audit
-from letta.security import output_filter as _outf
-from letta.llm_api import tool_call_repair as _tcr
 from letta.observability import step_recorder_integration as _sri
 from letta.orm.errors import NoResultFound
 from letta.otel.tracing import trace_method
 from letta.schemas.agent import AgentState
 from letta.schemas.enums import LLMCallType, MessageRole
 from letta.schemas.letta_message import (
-    SecurityFlagMessage,
     ApprovalReturn,
     CompactionStats,
     EventMessage,
     LettaErrorMessage,
     LettaMessage,
     MessageType,
+    SecurityFlagMessage,
     SummaryMessage,
     ToolCallDelta,
     extract_compaction_stats_from_packed_json,
@@ -72,6 +68,8 @@ from letta.schemas.step import StepProgression
 from letta.schemas.step_metrics import StepMetrics
 from letta.schemas.tool_execution_result import ToolExecutionResult
 from letta.schemas.user import User
+from letta.security import agent_security as _sec, audit_helpers as _ah_audit, output_filter as _outf
+from letta.security.arg_canonicalizer import canonicalize_tool_args
 from letta.server.rest_api.utils import (
     create_approval_request_message_from_llm_response,
     create_letta_messages_from_llm_response,
@@ -2365,11 +2363,13 @@ class LettaAgentV3(LettaAgentV2):
                 # at canonicalization) must not ride into the approval
                 # request with its raw arguments — the human would see the
                 # canary. Its stored arguments are the redaction marker.
-                # The id stays in _security_blocked_tool_call_ids, so even
-                # if the client approves it, the approval-response step's
-                # canary check re-registers the hit before execution and
-                # _run_one refuses it — it never runs on approval.
-                import copy as _copy
+                # The refusal on approval comes through the APPROVAL-ID
+                # VALIDATION, not this set: the approval-response step
+                # validates the pending approval id against the registered
+                # blocked ids (an approved id must be a live pending
+                # approval), the canary check inside that validation
+                # re-registers the hit, and _run_one refuses — it never
+                # runs on approval.
 
                 from letta.security.agent_security import BLOCKED_ARGS_REDACTION_MARKER
 

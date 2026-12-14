@@ -77,10 +77,17 @@ class Tool(BaseTool):
 
 
     # NOTE: no identifier validator on the read model — rows stored
-    # before the rule (non-identifier names) must still convert. The rule
-    # is enforced on the write models (ToolCreate / ToolUpdate via
-    # ToolNameValidationMixin), again in ToolManager when a name is set,
-    # and at call-line generation in tool_sandbox/base.py.
+    # before the rule (non-identifier names) must still convert. The
+    # enforcement layers (no mixin: the checks are plain validators on
+    # each write model plus runtime guards):
+    #   1. ToolCreate / ToolUpdate field validators (validate the name
+    #      is an identifier, not a keyword);
+    #   2. ToolManager (create/update/upsert paths re-check when a name
+    #      is set, defense in depth);
+    #   3. call-line generation in tool_sandbox/base.py (generation-time
+    #      check before the name reaches generated code);
+    #   4. the stored-row read path (this model) deliberately skips the
+    #      check so pre-rule rows still convert.
     tags: List[str] = Field([], description="Metadata tags.")
 
     # code

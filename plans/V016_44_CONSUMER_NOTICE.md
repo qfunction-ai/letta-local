@@ -190,8 +190,10 @@ too. At upgrade, the landed overrides migration carried every agent
 whose stored metadata had an explicit
 `enable_content_validation: false` over as an **admin**
 `content_validation_off` row — those agents **stay off** until an
-admin re-enables one with `PATCH /v1/agents/{id}` and metadata
-`{"enable_content_validation": true}`. Going forward an application
+admin re-enables one with
+`PUT /v1/agents/{agent_id}/content_validation_opt_out` (the deny
+flips off; the metadata route alone no longer re-enables). Going
+forward an application
 credential that sends `enable_content_validation: false` gets **403
 "security opt-outs need the admin credential"** (and the agent is not
 created or changed); `true` is still accepted. Metadata alone no

@@ -84,7 +84,7 @@ def test_resync_update_of_an_mcp_tool_with_a_hyphen_name_succeeds(gate_registry)
 
 
 def test_the_agent_endpoints_carry_no_url_check():
-    """Item 2: the agent create and modify routes no longer reference
+    """The agent create and modify routes no longer reference
     enforce_provider_url_for_app at all — llm_config and
     embedding_config are rebuilt from their handles server-side
     (validate_llm_config_routing), and the app-driven agent creations in
@@ -322,60 +322,70 @@ class _Request:
     state = SimpleNamespace(principal=SimpleNamespace(kind="admin"))
 
 
-def test_disable_then_enable_leaves_the_deployment_default_loop_detection():
-    """Item 5, through the real opt-out route plumbing: a disable stores
-    a tuned off-config; the subsequent ENABLE stores loop_detection=None,
-    so the loader merges the deployment default fresh and marks it
-    loop_detection_is_default=True (run_code_with_tools is then not
-    refused because of it)."""
-    import asyncio
+async def _drive_opt_out_flow(agent_id, admin_actor):
+    """The real opt-out route against the sqlite registry: a disable
+    then an enable, with only the override manager and the audit mocked
+    (the stored-policy write goes through the real code path)."""
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, MagicMock, patch
 
-    from letta.security.policy import ToolCallPolicy
+    from letta.server.db import db_registry
     from letta.server.rest_api.routers.v1 import agent_policies as _ap
 
-    agent_id = f"agent-{uuid.uuid4()}"
-    stored = {}
-
-    async def fake_set(agent_id_, org_id_, enabled):
-        # the real _set_stored_loop_detection body, minus the session
-        row_policy = stored.get("policy")
-        base = ToolCallPolicy(**row_policy) if row_policy else ToolCallPolicy()
-        from letta.security.policy import LoopDetectionConfig
-
-        if enabled:
-            base.loop_detection = None
-        else:
-            loop = base.loop_detection or LoopDetectionConfig()
-            base.loop_detection = loop.model_copy(update={"enabled": False})
-        base.loop_detection_is_default = False
-        stored["policy"] = base.model_dump()
-        return True
-
     server = MagicMock()
-    server.user_manager.get_actor_or_default_async = AsyncMock(return_value=SimpleNamespace(id="user-admin", organization_id="org-x"))
-
+    server.user_manager.get_actor_or_default_async = AsyncMock(return_value=admin_actor)
     with (
         patch("letta.orm.app_security_managers.AgentSecurityOverrideManager") as _mgr,
         patch("letta.security.audit.AuditLogger") as _log,
-        patch.object(_ap, "_resolve_agent_at_deployment_scope", new=AsyncMock(return_value="org-x")),
-        patch.object(_ap, "_set_stored_loop_detection", new=AsyncMock(side_effect=fake_set)),
+        patch.object(_ap, "_resolve_agent_at_deployment_scope", new=AsyncMock(return_value=admin_actor.organization_id)),
     ):
         _mgr.return_value.upsert = AsyncMock(return_value=SimpleNamespace(value={"enabled": False}, set_by="admin"))
         _mgr.return_value.revoke = AsyncMock()
         _log.return_value.log = AsyncMock()
+        await _ap.set_loop_detection_opt_out(agent_id, _ap.LoopDetectionOptOutRequest(enabled=False), _Request(), server, SimpleNamespace(actor_id=admin_actor.id))
+        await _ap.set_loop_detection_opt_out(agent_id, _ap.LoopDetectionOptOutRequest(enabled=True), _Request(), server, SimpleNamespace(actor_id=admin_actor.id))
+    async with db_registry.async_session() as session:
+        from sqlalchemy import select
 
-        asyncio.run(_ap.set_loop_detection_opt_out(agent_id, _ap.LoopDetectionOptOutRequest(enabled=False), _Request(), server, SimpleNamespace(actor_id="user-admin")))
-        # the disable stored a tuned off-config
-        assert stored["policy"]["loop_detection"] is not None and stored["policy"]["loop_detection"]["enabled"] is False
+        from letta.orm.tool_call_policy import ToolCallPolicyModel
 
-        asyncio.run(_ap.set_loop_detection_opt_out(agent_id, _ap.LoopDetectionOptOutRequest(enabled=True), _Request(), server, SimpleNamespace(actor_id="user-admin")))
-        # the enable cleared it
-        assert stored["policy"]["loop_detection"] is None
+        row = (await session.execute(select(ToolCallPolicyModel).where(ToolCallPolicyModel.agent_id == agent_id))).scalar_one_or_none()
+        return row.policy if row else None
 
-    # the loader merges the deployment default, marked default
-    merged = ToolCallPolicy.with_deployment_default_loop_detection(stored["policy"])
+
+def test_disable_then_enable_leaves_the_deployment_default_loop_detection(gate_registry):
+    """Through the real opt-out route on the sqlite registry: a
+    disable then an enable leaves the stored policy WITHOUT a tuned
+    loop_detection, so the loader merges the deployment default fresh
+    and marks it loop_detection_is_default=True (the run-code gate's
+    default-only path then honours the operator's allow flag)."""
+    import asyncio
+
+    from letta.schemas.user import User as PydanticUser
+    from letta.security.policy import ToolCallPolicy
+    from letta.services.user_manager import UserManager
+
+    async def seed():
+        from letta.orm.organization import Organization
+        from letta.orm.user import User as UserRow
+        from letta.server.db import db_registry
+
+        org_id = f"org-{uuid.uuid4()}"
+        async with db_registry.async_session() as session:
+            session.add(Organization(id=org_id, name="the opt-out org", privileged_tools=False))
+            session.add(UserRow(id=f"user-{uuid.uuid4()}", name="a row user", organization_id=org_id))
+            await session.commit()
+        return await UserManager().create_actor_async(PydanticUser(name="the admin", organization_id=org_id))
+
+    admin = asyncio.run(seed())
+    agent_id = f"agent-{uuid.uuid4()}"
+    stored_policy = asyncio.run(_drive_opt_out_flow(agent_id, admin))
+
+    assert stored_policy is not None
+    # the enable stored NO tuned loop_detection
+    assert stored_policy.get("loop_detection") is None, stored_policy
+
+    merged = ToolCallPolicy.with_deployment_default_loop_detection(stored_policy)
     assert merged.loop_detection is not None
     assert merged.loop_detection_is_default is True
 
