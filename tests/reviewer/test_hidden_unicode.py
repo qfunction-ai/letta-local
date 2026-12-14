@@ -612,7 +612,7 @@ def test_the_agent_file_import_seam_normalizes(monkeypatch):
 
     # drive import_file with only the blocks (no tools/sources/messages)
     try:
-        asyncio.run(manager.import_file(schema, actor))
+        asyncio.run(manager.import_file(schema, actor, caller_kind="admin"))
     except Exception:
         pass  # the later stages may fail on mocks — the block seam ran before them
 

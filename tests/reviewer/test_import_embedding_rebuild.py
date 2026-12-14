@@ -103,7 +103,7 @@ def _run_import(monkeypatch, *, file_emb="none", file_emb_str=None, override_emb
     schema = af.AgentFileSchema(agents=[agent], groups=[], blocks=[], files=[], sources=[],
                                 tools=[], mcp_servers=[])
     try:
-        res = asyncio.run(mgr.import_file(schema, User(name="c4-test"),
+        res = asyncio.run(mgr.import_file(schema, User(name="c4-test"), caller_kind="admin",
                                           override_embedding_config=override_emb))
     except Exception as e:  # noqa: BLE001 — the tests assert on the type and message
         res = e

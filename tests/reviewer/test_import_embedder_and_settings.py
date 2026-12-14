@@ -120,7 +120,7 @@ def _run(monkeypatch, *, with_files=True, llm_over=None):
     schema = af.AgentFileSchema(agents=[agent], groups=[], blocks=[], files=files, sources=sources,
                                 tools=[], mcp_servers=[])
     try:
-        res = asyncio.run(mgr.import_file(schema, User(name="rr2-test")))
+        res = asyncio.run(mgr.import_file(schema, User(name="rr2-test"), caller_kind="admin"))
     except Exception as e:
         res = e
     return res, created, embedders

@@ -504,8 +504,11 @@ async def list_mcp_tools_by_server(
         mcp_tools = await server.mcp_manager.list_mcp_server_tools(mcp_server_name=mcp_server_name, actor=actor)
         return mcp_tools
     except ValueError as e:
-        # the manager's own stdio-disabled refusal surfaces as the named 400
-        raise HTTPException(status_code=400, detail=str(e))
+        # only the manager's own stdio-disabled refusal is a policy
+        # answer; every other ValueError keeps its original handling
+        if "MCP stdio servers are disabled" in str(e):
+            raise HTTPException(status_code=400, detail=str(e))
+        raise
     except (ConnectError, ConnectionError) as e:
         raise LettaMCPConnectionError(str(e), server_name=mcp_server_name)
     except HTTPStatusError as e:
@@ -567,8 +570,9 @@ async def add_mcp_tool(
         try:
             available_tools = await server.get_tools_from_mcp_server(mcp_server_name=mcp_server_name)
         except ValueError as e:
-            # the manager's own stdio-disabled refusal surfaces as the named 400
-            raise HTTPException(status_code=400, detail=str(e))
+            if "MCP stdio servers are disabled" in str(e):
+                raise HTTPException(status_code=400, detail=str(e))
+            raise
         except MCPTimeoutError as e:
             raise LettaMCPTimeoutError(str(e), server_name=mcp_server_name)
 

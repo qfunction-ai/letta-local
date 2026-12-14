@@ -90,7 +90,7 @@ def _import(monkeypatch, *, source_handle=EMB_HANDLE, source_cfg=True):
     schema = af.AgentFileSchema(agents=[agent], groups=[], blocks=[], files=[], sources=[source],
                                 tools=[], mcp_servers=[])
     try:
-        res = asyncio.run(mgr.import_file(schema, User(name="rr3-test")))
+        res = asyncio.run(mgr.import_file(schema, User(name="rr3-test"), caller_kind="admin"))
     except Exception as e:  # noqa: BLE001 — asserted below
         res = e
     return res, stored
