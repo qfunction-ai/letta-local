@@ -363,31 +363,40 @@ class AsyncToolSandboxBase(ABC):
         schema_code = None
 
         # The tool source's own leading future imports: spliced mid-file
-        # they are a SyntaxError, so they are collected here, their
-        # semantics re-emitted at the top (annotations flips the
-        # future_import flag; any other feature is emitted alongside it),
-        # and the embedded source carries them no more.
+        # they are a SyntaxError, so they are collected here (via ast, so
+        # a docstring, multi-line parentheses, backslash continuations
+        # and odd indentation all parse), their semantics re-emitted at
+        # the top (annotations flips the future_import flag; any other
+        # feature is emitted alongside it), and the embedded source
+        # carries them no more.
         extra_future_imports: list[str] = []
         clean_source = self.tool.source_code
         if clean_source:
-            src_lines = clean_source.splitlines()
-            consumed = 0
-            for line in src_lines:
-                stripped = line.strip()
-                if stripped.startswith("from __future__ import "):
-                    feature = stripped[len("from __future__ import ") :].strip()
-                    if feature == "annotations":
-                        future_import = True
-                    else:
-                        extra_future_imports.append(stripped)
-                    consumed += 1
-                    continue
-                if stripped == "" or stripped.startswith("#"):
-                    consumed += 1
-                    continue
-                break
-            if consumed:
-                clean_source = "\n".join(src_lines[consumed:]).lstrip("\n")
+            import ast as _pyast
+
+            _consumed_end = 0
+            try:
+                _tree = _pyast.parse(clean_source)
+                _body = list(_tree.body)
+                _idx = 0
+                if _body and isinstance(_body[0], _pyast.Expr) and isinstance(_body[0].value, _pyast.Constant) and isinstance(_body[0].value.value, str):
+                    _consumed_end = _body[0].end_lineno or _body[0].lineno
+                    _idx = 1
+                for _node in _body[_idx:]:
+                    if isinstance(_node, _pyast.ImportFrom) and _node.module == "__future__":
+                        _features = ", ".join(a.name for a in _node.names)
+                        _stmt = f"from __future__ import {_features}"
+                        if _features == "annotations":
+                            future_import = True
+                        else:
+                            extra_future_imports.append(_stmt)
+                        _consumed_end = _node.end_lineno or _node.lineno
+                        continue
+                    break
+            except SyntaxError:
+                _consumed_end = 0
+            if _consumed_end:
+                clean_source = "\n".join(clean_source.splitlines()[_consumed_end:]).lstrip("\n")
 
         if self.tool.args_json_schema:
             # Add schema code if available
@@ -760,24 +769,37 @@ class AsyncToolSandboxBase(ABC):
         local_allowlist = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR")
         env = {k: os.environ[k] for k in local_allowlist if k in os.environ} if is_local else {}
 
+        # the egress rule: a corporate proxy / TLS-inspecting CA reaches
+        # tools ONLY through the admin's sandbox-config rows and this
+        # server allowlist. Every app-reachable layer — agent env vars,
+        # provided sandbox env vars (agent secrets), additional runtime
+        # env vars (Modal) — gets both families stripped, because those
+        # layers are writable by app or agent code and would otherwise
+        # override the admin's egress posture.
+        from letta.security.interpreter_env import egress_env_dropped_keys, interpreter_env_dropped_keys
+
         # Always fetch and include global sandbox env vars from DB
         global_env_vars = await self.sandbox_config_manager.get_sandbox_env_vars_as_dict_async(
             sandbox_config_id=sbx_id, actor=self.user, limit=None
         )
         env.update(global_env_vars)
 
-        # Override with provided sandbox env vars
+        # Override with provided sandbox env vars (agent secrets arrive
+        # here too) — stripped like the agent layer
         if self.provided_sandbox_env_vars:
-            env.update(self.provided_sandbox_env_vars)
+            provided = dict(self.provided_sandbox_env_vars)
+            provided_dropped = set(egress_env_dropped_keys(provided)) | set(interpreter_env_dropped_keys(provided))
+            for k in provided_dropped:
+                provided.pop(k, None)
+            if provided_dropped:
+                logger.info("tool sandbox env: dropped refused keys from the provided env layer: %s", ", ".join(sorted(provided_dropped)))
+            env.update(provided)
 
-        # TOOD: may be duplicative with provided sandbox env vars above
         # Override with agent state env vars. An app's own env layer is
         # refused egress and code-loading keys at write time; the strip
         # here is the backstop (rows written before the rule).
         if agent_state:
             agent_env = agent_state.get_agent_env_vars_as_dict()
-            from letta.security.interpreter_env import egress_env_dropped_keys, interpreter_env_dropped_keys
-
             agent_dropped = set(egress_env_dropped_keys(agent_env)) | set(interpreter_env_dropped_keys(agent_env))
             for k in agent_dropped:
                 agent_env.pop(k, None)
@@ -785,9 +807,16 @@ class AsyncToolSandboxBase(ABC):
                 logger.info("tool sandbox env: dropped refused keys from the agent env layer: %s", ", ".join(sorted(agent_dropped)))
             env.update(agent_env)
 
-        # Override with additional runtime env vars (highest priority)
+        # Override with additional runtime env vars (Modal) — stripped
+        # the same way
         if additional_env_vars:
-            env.update(additional_env_vars)
+            additional = dict(additional_env_vars)
+            additional_dropped = set(egress_env_dropped_keys(additional)) | set(interpreter_env_dropped_keys(additional))
+            for k in additional_dropped:
+                additional.pop(k, None)
+            if additional_dropped:
+                logger.info("tool sandbox env: dropped refused keys from the runtime env layer: %s", ", ".join(sorted(additional_dropped)))
+            env.update(additional)
 
         # v0.16.44 security fix: drop the interpreter-influence families
         # from the tool environment, after every layer. These keys change
@@ -814,8 +843,10 @@ class AsyncToolSandboxBase(ABC):
         # filter denies SOCK_DGRAM (UDP) for network-enabled tools, and
         # glibc's resolver uses UDP by default — without this, every
         # hostname-using network tool breaks. RES_OPTIONS=use-vc forces the
-        # TCP resolver path. A consumer who needs UDP DNS can override the
-        # env var explicitly.
+        # TCP resolver path. RES_OPTIONS is also in the code-loading strip
+        # (it reconfigures the resolver), so a consumer cannot override it
+        # through an app-reachable env layer — only an admin sandbox-config
+        # row can set it before this default is applied.
         if "RES_OPTIONS" not in env:
             env["RES_OPTIONS"] = "use-vc"
 

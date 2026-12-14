@@ -429,7 +429,10 @@ readable in the sandbox grant.
 
 - **The default TCP connect list becomes DNS + https (53, 443).**
   Plain-HTTP 80 left the default. A deployment that needs 80 re-adds it
-  with `LETTA_LANDLOCK_TCP_CONNECT_PORTS` (the operator's list).
+  with `LETTA_LANDLOCK_TCP_CONNECT_PORTS` (the operator's list). If your
+  egress runs through the proxy, the proxy's port must be in
+  `LETTA_LANDLOCK_TCP_CONNECT_PORTS` too (the default allows 53 and 443
+  only).
 - **Stored configs intersect with the operator's list at load.** A
   stored config that named a port the operator later removed no longer
   fails its every load: it runs narrowed to the ports still on the
@@ -444,6 +447,9 @@ readable in the sandbox grant.
   path — makes the stored grant no longer match, and the tool silently
   (well: warningly — the grants store logs once) loses network until an
   admin grants again; the update path also deletes the stale grant and
+  grants recorded by earlier builds stop matching after the hash changes
+  (the runtime check fails closed: a stale grant means NO network, not
+  unrevoked network),
   audits a `tool_network_grant_voided` event. Revocation is
   `DELETE /v1/admin/tools/{id}/network-grant`, audited. If the grants
   store is unavailable (SQLite, or a lookup error), no tool gets

@@ -5,7 +5,7 @@ from openai import OpenAI
 
 from letta.helpers.datetime_helpers import timestamp_to_datetime
 from letta.llm_api.helpers import add_inner_thoughts_to_functions, convert_to_structured_output
-from letta.llm_api.http_clients import provider_sync_http_client
+from letta.llm_api.http_clients import provider_async_http_client, provider_sync_http_client
 from letta.llm_api.openai_client import (
     accepts_developer_role,
     requires_auto_tool_choice,
@@ -72,8 +72,10 @@ async def openai_get_model_list_async(
     # Use provided client or create a new one
     close_client = False
     if client is None:
+        # the listing call rides the same no-redirect helper the rest of
+        # the provider surface uses (and the same stub boundary in tests)
         # Use explicit timeout to prevent httpx.ReadTimeout errors
-        client = httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0), follow_redirects=False)
+        client = provider_async_http_client(timeout=httpx.Timeout(30.0, connect=10.0))
         close_client = True
 
     try:
