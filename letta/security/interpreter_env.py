@@ -19,11 +19,29 @@ INTERPRETER_ENV_PATTERNS = (
     "DYLD_*",
     "NODE_OPTIONS",
     "NODE_PATH",
+    "NODE_EXTRA_CA_CERTS",
+    "NODE_TLS_REJECT_UNAUTHORIZED",
     "*_PROXY",
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
+    "SSLKEYLOGFILE",
     "REQUESTS_CA_BUNDLE",
     "CURL_CA_BUNDLE",
+    # native-code loaders: a planted module loads into the first TLS,
+    # locale or resolver use, under -I just like the interpreter keys
+    "OPENSSL_*",
+    "GCONV_PATH",
+    "GLIBC_TUNABLES",
+    "LOCPATH",
+    "NLSPATH",
+    "HOSTALIASES",
+    "LOCALDOMAIN",
+    "RES_OPTIONS",
+    # shell start files: executed when a shell initializes
+    "BASH_ENV",
+    "ENV",
+    "SHELLOPTS",
+    "BASHOPTS",
 )
 
 

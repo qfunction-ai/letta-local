@@ -50,7 +50,10 @@ def test_every_family_is_detected():
     assert is_interpreter_env_key("SSL_CERT_DIR")
     assert is_interpreter_env_key("REQUESTS_CA_BUNDLE")
     assert is_interpreter_env_key("CURL_CA_BUNDLE")
-    assert not is_interpreter_env_key("RES_OPTIONS")
+    assert is_interpreter_env_key("RES_OPTIONS")
+    assert is_interpreter_env_key("OPENSSL_CONF")
+    assert is_interpreter_env_key("GCONV_PATH")
+    assert is_interpreter_env_key("BASH_ENV")
     assert not is_interpreter_env_key("LETTA_AGENT_ID")
     assert not is_interpreter_env_key("MY_PROXYLESS_VALUE")
 
@@ -69,7 +72,7 @@ def test_spawn_strip_drops_every_family():
         "NO_PROXY": "*",
         "SSL_CERT_FILE": "/planted/cert",
         "REQUESTS_CA_BUNDLE": "/planted/ca",
-        "RES_OPTIONS": "use-vc",
+        "RES_OPTIONS": "planted",
     }
     dropped = interpreter_env_dropped_keys(env)
     assert dropped == sorted(
@@ -85,10 +88,10 @@ def test_spawn_strip_drops_every_family():
         "PYTHONPATH",
         "PYTHONSTARTUP",
         "REQUESTS_CA_BUNDLE",
+        "RES_OPTIONS",
         "SSL_CERT_FILE",
     ]
     assert "PATH" not in dropped
-    assert "RES_OPTIONS" not in dropped
     assert INTERPRETER_ENV_PATTERNS  # the rule is non-empty
 
 
@@ -104,15 +107,14 @@ def test_write_refusal_names_the_key_and_maps_to_400():
     refuse_interpreter_env_key("ALLOWED_KEY")
 
 
-import unittest.mock
 
 
 @pytest.fixture()
 def registry():
-    from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
     from sqlalchemy.orm import sessionmaker
+
     from letta.orm.base import Base
-    from letta.server import db as dbmod
 
     engine = create_async_engine("sqlite+aiosqlite://", connect_args={"check_same_thread": False})
 
@@ -148,8 +150,8 @@ def test_the_sandbox_env_var_route_answers_400_with_the_named_message(registry):
     engine, fake = registry
 
     async def _seed():
-        from letta.orm.user import User as UserModel
         from letta.orm.organization import Organization as OrganizationModel
+        from letta.orm.user import User as UserModel
 
         async_engine = engine
 
@@ -172,10 +174,8 @@ def test_the_sandbox_env_var_route_answers_400_with_the_named_message(registry):
     """The real sandbox-config router, driven through ASGI: an env var
     named PYTHONPATH gets a 400 whose detail names the key."""
     import httpx
-    from fastapi import Depends, FastAPI
+    from fastapi import FastAPI
 
-    from letta.schemas.environment_variables import SandboxEnvironmentVariableCreate
-    from letta.schemas.user import User as PydanticUser
     from letta.server.rest_api.routers.v1.sandbox_configs import router as sandbox_router
 
     app = FastAPI()
@@ -183,6 +183,7 @@ def test_the_sandbox_env_var_route_answers_400_with_the_named_message(registry):
     # the real app's mapping: LettaInvalidArgumentError answers 400
     from fastapi import Request
     from fastapi.responses import JSONResponse
+
     from letta.errors import LettaInvalidArgumentError
 
     async def _error_handler_400(request: Request, exc: Exception):
@@ -206,6 +207,7 @@ def test_the_sandbox_env_var_route_answers_400_with_the_named_message(registry):
     # review item); neutralize it so the request reaches the refusal,
     # scoped to this test so the patch cannot leak into other files
     import unittest.mock as _mock
+
     import letta.server.rest_api.routers.v1.sandbox_configs as _sc
     import letta.services.sandbox_config_manager as _scm
     import letta.services.user_manager as _um

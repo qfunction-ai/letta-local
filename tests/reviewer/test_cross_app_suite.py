@@ -1902,13 +1902,16 @@ async def _seed_mcp_server_row(world, side):
     tag = f"mcp-{side}-{_u.uuid4().hex[:8]}"
     entity_id = f"mcp_server-{_u.uuid4()}"
 
+    # an SSE row: stdio is admin-only now (the gate refuses an app's
+    # stdio touch — create, update, connect, execute — because it spawns
+    # a local subprocess), so the app-owned rows in this suite are SSE
     async with _db.async_session() as session:
         session.add(
             MCPServer(
                 id=entity_id,
                 server_name=tag,
-                server_type="stdio",
-                stdio_config={"command": "/bin/echo", "args": []},
+                server_type="sse",
+                server_url="https://mcp.example.internal/sse",
                 organization_id=f"org-{side}",
             )
         )

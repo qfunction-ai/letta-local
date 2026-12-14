@@ -1510,8 +1510,11 @@ def test_the_mcp_test_route_refuses_a_token_env_in_a_stdio_config(registry):
         )
         return response.status_code, response.text[:400]
 
+    # the stdio gate fires before the env check now: an app gets the
+    # named 403 (a stdio config runs a local subprocess); the token
+    # never appears in any response either way
     code, text = _run(_wrapped(app, body))
-    assert code == 400, (code, text)
+    assert code == 403, (code, text)
     assert TOKEN_MARKER not in text, text
 
 
