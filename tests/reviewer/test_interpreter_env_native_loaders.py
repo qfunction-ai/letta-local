@@ -18,7 +18,7 @@ from letta.security.interpreter_env import (
 )
 
 # every key the security review added to the rule
-_ROUND2_KEYS = (
+_NEW_ENV_KEYS = (
     "OPENSSL_CONF",
     "OPENSSL_ENGINES",
     "openssl_conf",
@@ -39,8 +39,8 @@ _ROUND2_KEYS = (
 )
 
 
-def test_every_round2_family_is_detected():
-    for key in _ROUND2_KEYS:
+def test_every_native_loader_family_is_detected():
+    for key in _NEW_ENV_KEYS:
         assert is_interpreter_env_key(key), key
     # the server's own spawn-time value is a VALUE, not a key: the rule
     # refuses the key name from writes, the server sets use-vc itself
@@ -49,19 +49,19 @@ def test_every_round2_family_is_detected():
     assert not is_interpreter_env_key("LETTA_AGENT_ID")
 
 
-def test_every_round2_key_is_refused_at_the_write_route():
-    for key in _ROUND2_KEYS:
+def test_every_native_loader_family_is_refused_at_the_write_route():
+    for key in _NEW_ENV_KEYS:
         with pytest.raises(Exception) as excinfo:
             refuse_interpreter_env_key(key)
         assert key.lower() in str(excinfo.value).lower(), key
 
 
-def test_every_round2_key_is_stripped_at_spawn():
-    env = {key: "/planted" for key in _ROUND2_KEYS}
+def test_every_native_loader_family_is_stripped_at_spawn():
+    env = {key: "/planted" for key in _NEW_ENV_KEYS}
     env["PATH"] = "/usr/bin"
     dropped = interpreter_env_dropped_keys(env)
     assert "PATH" not in dropped
-    for key in _ROUND2_KEYS:
+    for key in _NEW_ENV_KEYS:
         assert key in dropped, key
 
 
