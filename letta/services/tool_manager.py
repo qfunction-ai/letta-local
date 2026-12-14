@@ -351,7 +351,12 @@ class ToolManager:
     @enforce_types
     @trace_method
     async def create_or_update_tool_async(
-        self, pydantic_tool: PydanticTool, actor: PydanticUser, bypass_name_check: bool = False, modal_sandbox_enabled: bool = False
+        self,
+        pydantic_tool: PydanticTool,
+        actor: PydanticUser,
+        bypass_name_check: bool = False,
+        modal_sandbox_enabled: bool = False,
+        attribution=None,
     ) -> PydanticTool:
         """Create a new tool based on the ToolCreate schema.
 
@@ -430,7 +435,7 @@ class ToolManager:
 
         # Use atomic PostgreSQL upsert if available
         if settings.letta_pg_uri_no_default:
-            return await self._atomic_upsert_tool_postgresql(pydantic_tool, actor, modal_sandbox_enabled)
+            return await self._atomic_upsert_tool_postgresql(pydantic_tool, actor, modal_sandbox_enabled, attribution=attribution)
 
         # Fallback for SQLite: use non-atomic check-then-act pattern
         current_tool = await self.get_tool_by_name_async(tool_name=pydantic_tool.name, actor=actor)
@@ -470,7 +475,7 @@ class ToolManager:
     @enforce_types
     @trace_method
     async def _atomic_upsert_tool_postgresql(
-        self, pydantic_tool: PydanticTool, actor: PydanticUser, modal_sandbox_enabled: bool = False
+        self, pydantic_tool: PydanticTool, actor: PydanticUser, modal_sandbox_enabled: bool = False, attribution=None
     ) -> PydanticTool:
         """Atomically upsert a single tool using PostgreSQL's ON CONFLICT DO UPDATE.
 
@@ -528,6 +533,12 @@ class ToolManager:
                         update_dict[col.name] = excluded[col.name]
 
             upsert_stmt = stmt.on_conflict_do_update(index_elements=["name", "organization_id"], set_=update_dict).returning(table.c.id)
+            # v0.16.44: a change to what the grant hash covers voids the
+            # tool's network grant (same rule as the sqlite edit path).
+            # The upsert's update_dict carries only changed-column writes
+            # for grant-covered keys when the incoming tool differs; the
+            # safe check is comparing the RETURNING row's fields against
+            # the incoming tool, done after the execute below.
 
             result = await session.execute(upsert_stmt)
             tool_id = result.scalar_one()
@@ -536,6 +547,14 @@ class ToolManager:
             # Fetch the upserted tool
             tool = await ToolModel.read_async(db_session=session, identifier=tool_id, actor=actor)
             upserted_tool = tool.to_pydantic()
+
+            # the grant-covered change check: any covered field whose
+            # stored value differs from the incoming tool voids the
+            # network grant, audited under the caller's attribution
+            grant_covered_fields = ("source_code", "pip_requirements", "npm_requirements", "tool_type", "name", "json_schema", "args_json_schema")
+            incoming = pydantic_tool.model_dump()
+            if any(getattr(upserted_tool, f) != incoming.get(f) for f in grant_covered_fields):
+                await void_tool_network_grant(tool_id=upserted_tool.id, actor=actor, attribution=attribution)
 
         # Deploy Modal app if needed (both Modal credentials configured AND tool metadata must indicate Modal)
         # TODO: dont have such duplicated code

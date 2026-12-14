@@ -518,7 +518,7 @@ async def _resolve_agent_at_deployment_scope(agent_id: str) -> str:
     return row.organization_id
 
 
-async def _set_stored_loop_detection(agent_id: str, agent_org_id: str, enabled: bool) -> None:
+async def _set_stored_loop_detection(agent_id: str, agent_org_id: str, enabled: bool) -> Optional[dict]:
     """Make the toggle effective in the agent's stored policy: the
     disable only holds when the stored policy says loop detection is
     off AND the audited override row exists (the loader enforces both).
@@ -540,13 +540,18 @@ async def _set_stored_loop_detection(agent_id: str, agent_org_id: str, enabled: 
         ).scalar_one_or_none()
         base = ToolCallPolicy(**row.policy) if row and row.policy else ToolCallPolicy()
         if enabled:
-            # an ENABLE stores no tuned config: loop_detection=None makes
-            # the loader merge the deployment default fresh with
-            # loop_detection_is_default=True — the run-code gate's
-            # default-only path then honours the operator's allow flag.
-            # A stored {enabled: true} would pin is_default=False and
-            # gate run_code_with_tools regardless of it.
-            base.loop_detection = None
+            stored = base.loop_detection
+            _defaults = LoopDetectionConfig()
+            if stored is not None and (stored.window != _defaults.window or stored.threshold != _defaults.threshold):
+                # the operator tuned the config: restore it enabled, so
+                # enable keeps 10/6 — the tuning is not lost
+                base.loop_detection = stored.model_copy(update={"enabled": True})
+            else:
+                # untuned: store None so the loader merges the deployment
+                # default fresh with loop_detection_is_default=True (the
+                # run-code gate's default-only path then honours the
+                # operator's allow flag)
+                base.loop_detection = None
         else:
             loop = base.loop_detection or LoopDetectionConfig()
             base.loop_detection = loop.model_copy(update={"enabled": False})
@@ -558,6 +563,18 @@ async def _set_stored_loop_detection(agent_id: str, agent_org_id: str, enabled: 
         else:
             session.add(ToolCallPolicyModel(agent_id=agent_id, organization_id=agent_org_id, policy=payload))
         await session.flush()
+        return payload.get("loop_detection")
+
+
+def _deployment_default_enabled() -> bool:
+    """Whether the deployment's default loop-detection config says
+    enabled: when the stored policy is untuned (loop_detection=None),
+    the loader merges this default and the run-code gate refuses with
+    it — so the enable route's effective state reports off."""
+    from letta.security.policy import ToolCallPolicy
+
+    _default = ToolCallPolicy.with_deployment_default_loop_detection({})
+    return bool(_default.loop_detection is not None and _default.loop_detection.enabled)
 
 
 # ---------------------------------------------------------------------------
@@ -865,7 +882,10 @@ async def set_loop_detection_opt_out(
             principal_id="admin",
             principal_scope="deployment",
         )
-        return {"agent_id": agent_id, "enabled": True, "set_by": "admin"}
+        _stored_loop = await _set_stored_loop_detection(agent_id, agent_org_id, enabled=True)
+        _untuned_now = _stored_loop is None
+        _effective = _deployment_default_enabled() if _untuned_now else True
+        return {"agent_id": agent_id, "enabled": _effective, "set_by": "admin"}
     row = await manager.upsert(agent_id=agent_id, kind="loop_detection_off", value={"enabled": False}, set_by="admin")
     await _set_stored_loop_detection(agent_id, agent_org_id, enabled=False)
     await AuditLogger().log(
