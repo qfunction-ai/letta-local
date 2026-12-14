@@ -1,0 +1,239 @@
+"""Stdio MCP is admin-only on every surface an app can reach, at the
+route level: the gate is type-agnostic (the client config's `type`
+discriminator, the mcp-server API's `mcp_server_type`, the stored
+row's `server_type`/`stdio_config`, and the update wrappers), and it
+runs on create, update, test, connect — with the stored-server check
+on both update routes. An app's stdio create attempt must spawn
+nothing (the marker command must not run); the admin gets past the
+gate. This replaces the old gate-only unit test."""
+
+import asyncio
+import uuid
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from fastapi import Depends, FastAPI
+
+from letta.server.rest_api.middleware.auth import AuthMiddleware
+from letta.server.rest_api.principal import enforce_principal
+
+PASSWORD = "gate-test-password"
+
+_MARKER = Path("/tmp") / f"stdio-mcp-marker-{uuid.uuid4().hex[:8]}"
+
+# the stdio command writes the marker if it is ever spawned
+_STDIO_BODY = {
+    "server_name": f"local-{uuid.uuid4().hex[:6]}",
+    "type": "stdio",
+    "command": "sh",
+    "args": ["-c", f"touch {_MARKER}"],
+}
+
+
+@pytest.fixture()
+def gate_registry():
+    """The sqlite registry, bound where the routers and managers read
+    it at call time."""
+    import unittest.mock
+
+    from tests.reviewer.test_opt_out_routes_real_registry import _FakeRegistry, _make_engine
+
+    engine = asyncio.run(_make_engine())
+    fake = _FakeRegistry(engine)
+    _FakeRegistry._current = fake
+    patches = [
+        unittest.mock.patch("letta.server.db.db_registry", fake),
+        unittest.mock.patch("letta.services.agent_manager.db_registry", fake),
+        unittest.mock.patch("letta.services.user_manager.db_registry", fake),
+        unittest.mock.patch("letta.security.agent_security.db_registry", fake, create=True),
+        unittest.mock.patch("letta.services.sandbox_config_manager.db_registry", fake),
+        unittest.mock.patch("letta.services.organization_manager.db_registry", fake),
+        unittest.mock.patch("letta.services.mcp_manager.db_registry", fake),
+        unittest.mock.patch("letta.services.mcp_server_manager.db_registry", fake),
+        unittest.mock.patch("letta.services.tool_manager.db_registry", fake),
+    ]
+    for p in patches:
+        p.start()
+    yield engine
+    for p in patches:
+        p.stop()
+    _FakeRegistry._current = None
+    asyncio.run(engine.dispose())
+    if _MARKER.exists():
+        _MARKER.unlink()
+
+
+def _make_app():
+    from letta.server.rest_api.routers.v1.mcp_servers import router as mcp_servers_router
+    from letta.server.rest_api.routers.v1.tools import router as tools_router
+
+    app = FastAPI(dependencies=[Depends(enforce_principal)])
+    app.add_middleware(AuthMiddleware, password=PASSWORD, insecure=False)
+    app.include_router(tools_router, prefix="/v1")
+    app.include_router(mcp_servers_router, prefix="/v1")
+    return app
+
+
+def _seed_org_user_and_app():
+    """An organization, its admin user, and an app principal with a
+    live llapp_ credential attached to the org."""
+
+
+    from letta.orm.organization import Organization
+    from letta.orm.user import User
+    from letta.schemas.user import User as UserSchema
+    from letta.server.db import db_registry
+    from letta.services.user_manager import UserManager
+
+    async def seed():
+        org_id = f"org-{uuid.uuid4()}"
+        async with db_registry.async_session() as session:
+            session.add(Organization(id=org_id, name="the gate org", privileged_tools=False))
+            session.add(User(id=f"user-{uuid.uuid4()}", name="a row user", organization_id=org_id))
+            await session.commit()
+        admin = await UserManager().create_actor_async(UserSchema(name="the admin", organization_id=org_id))
+
+        from letta.orm.app_security_managers import AppCredentialManager, AppOrganizationManager, AppPrincipalManager
+
+        principals = AppPrincipalManager()
+        app = await principals.create("the gate app")
+        await AppOrganizationManager().attach(app.id, org_id, acknowledged_shared_default=False)
+        token = "llapp_" + uuid.uuid4().hex[:8] + "_" + uuid.uuid4().hex
+        await AppCredentialManager().create(app.id, token)
+        return admin, token
+
+    return asyncio.run(seed())
+
+
+def _http():
+    import httpx
+
+    transport = httpx.ASGITransport(app=_make_app())
+    return httpx.AsyncClient(transport=transport, base_url="http://t")
+
+
+def test_an_app_cannot_create_test_connect_or_update_a_stdio_server(gate_registry):
+    from letta.settings import tool_settings
+
+    admin, app_token = _seed_org_user_and_app()
+    app_headers = {"Authorization": f"Bearer {app_token}", "user_id": admin.id}
+    import asyncio
+
+
+
+    async def run():
+        async with _http() as http:
+            results = {}
+            # create (tools router, the client config: `type` discriminator)
+            results["create"] = (await http.put("/v1/tools/mcp/servers", json=_STDIO_BODY, headers=app_headers)).status_code
+            results["test"] = (await http.post("/v1/tools/mcp/servers/test", json=_STDIO_BODY, headers=app_headers)).status_code
+            results["connect"] = (await http.post("/v1/tools/mcp/servers/connect", json=_STDIO_BODY, headers=app_headers)).status_code
+            results["update"] = (
+                await http.patch(
+                    f"/v1/tools/mcp/servers/{_STDIO_BODY['server_name']}",
+                    json={"stdio_config": _STDIO_BODY},
+                    headers=app_headers,
+                )
+            ).status_code
+            return results
+
+    with patch.object(tool_settings, "mcp_disable_stdio", False), patch("letta.settings.settings.app_allow_user_header", True):
+        results = asyncio.run(run())
+
+    for label in ("create", "test", "connect", "update"):
+        assert results[label] == 403, f"{label}: {results}"
+    assert not _MARKER.exists(), "the stdio command must never be spawned by an app request"
+
+
+def test_the_mcp_server_api_refuses_the_app_stdio_config(gate_registry):
+    from letta.settings import tool_settings
+
+    admin, app_token = _seed_org_user_and_app()
+    app_headers = {"Authorization": f"Bearer {app_token}", "user_id": admin.id}
+
+    body = {"server_name": _STDIO_BODY["server_name"], "config": {"mcp_server_type": "stdio", "command": "sh", "args": ["-c", "true"]}}
+
+    async def run():
+        async with _http() as http:
+            return (
+                (await http.post("/v1/mcp-servers/", json=body, headers=app_headers)).status_code,
+                (await http.patch("/v1/mcp-servers/mcp-00000000-0000-0000-0000-000000000000", json=body, headers=app_headers)).status_code,
+            )
+
+    with patch.object(tool_settings, "mcp_disable_stdio", False), patch("letta.settings.settings.app_allow_user_header", True):
+        (create_status, _update_status) = asyncio.run(run())
+    assert create_status == 403, create_status
+    assert not _MARKER.exists()
+
+
+def test_an_app_cannot_update_a_stored_stdio_server_even_with_an_sse_body(gate_registry):
+    from letta.settings import tool_settings
+
+    admin, app_token = _seed_org_user_and_app()
+    app_headers = {"Authorization": f"Bearer {app_token}", "user_id": admin.id}
+
+    # seed the stored stdio row directly: the manager's config-file mode
+    # bypasses the DB and the lookup would 404 before the stored gate
+    from letta.orm.mcp_server import MCPServer as MCPServerModel
+    from letta.server.db import db_registry
+
+    async def seed_stored():
+        async with db_registry.async_session() as session:
+            session.add(
+                MCPServerModel(
+                    id=f"mcp_server-{uuid.uuid4()}",
+                    server_name=_STDIO_BODY["server_name"],
+                    server_type="stdio",
+                    stdio_config={"command": "sh", "args": ["-c", "sleep 1"]},
+                    organization_id=admin.organization_id,
+                )
+            )
+            await session.commit()
+
+    asyncio.run(seed_stored())
+
+    async def run():
+        async with _http() as http:
+            return (
+                # the name-based update with a plain SSE body: the stored
+                # server is stdio, so the gate must still fire
+                await http.patch(
+                    f"/v1/tools/mcp/servers/{_STDIO_BODY['server_name']}",
+                    json={"server_name": "renamed"},
+                    headers=app_headers,
+                )
+            ).status_code
+
+    with patch.object(tool_settings, "mcp_disable_stdio", False), patch("letta.settings.settings.app_allow_user_header", True):
+        status = asyncio.run(run())
+    assert status == 403, status
+    assert not _MARKER.exists()
+
+
+def test_the_admin_gets_past_the_gate_on_create(gate_registry):
+    from letta.settings import tool_settings
+
+    admin, _token = _seed_org_user_and_app()
+    admin_headers = {"Authorization": f"Bearer {PASSWORD}", "user_id": admin.id}
+
+    async def run():
+        async with _http() as http:
+            response = await http.put("/v1/tools/mcp/servers", json=_STDIO_BODY, headers=admin_headers)
+            return response.status_code
+
+    from letta.settings import settings as _settings
+
+    with patch.object(tool_settings, "mcp_disable_stdio", True), patch.object(_settings, "admin_data_plane", "allow"):
+        # stdio itself is disabled in this environment: the admin passes
+        # the principal gate and hits the named 400 instead
+        status = asyncio.run(run())
+    assert status == 400, status
+    assert not _MARKER.exists()
+
+
+def test_the_notice_says_stdio_is_admin_only():
+    from pathlib import Path
+
+    notice = (Path(__file__).resolve().parents[2] / "plans" / "V016_44_CONSUMER_NOTICE.md").read_text()
+    assert "stdio MCP" in notice and "admin" in notice

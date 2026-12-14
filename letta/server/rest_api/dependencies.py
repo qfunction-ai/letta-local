@@ -1,6 +1,5 @@
-from typing import TYPE_CHECKING, Any, Optional
-
 import logging
+from typing import TYPE_CHECKING, Any, Optional
 
 from fastapi import Header, HTTPException, Request
 from pydantic import BaseModel
@@ -516,14 +515,32 @@ def refuse_app_stdio_mcp(request: Request, config) -> None:
     principal = getattr(request.state, "principal", None)
     if principal is None or principal.kind != "app":
         return
-    is_stdio = getattr(config, "mcp_server_type", None) == "stdio" or isinstance(config, _stdio_config_class())
-    if is_stdio:
+    if _is_stdio_config(config):
         from fastapi import HTTPException
 
         raise HTTPException(status_code=403, detail="stdio MCP servers need the admin credential: a stdio config runs a local subprocess")
 
 
-def _stdio_config_class():
-    from letta.services.mcp.types import StdioServerConfig
+def _is_stdio_config(config) -> bool:
+    """Type-agnostic stdio detection. The routers carry three shapes:
+    the client config discriminates on `type`, the mcp-server API on
+    `mcp_server_type`, and the stored row adds `server_type` plus a
+    non-null `stdio_config`. Update wrappers wrap a stdio config in
+    `stdio_config`. All of them must trip the gate."""
+    for attr in ("mcp_server_type", "type", "server_type"):
+        value = getattr(config, attr, None)
+        if getattr(value, "value", value) == "stdio":
+            return True
+    if getattr(config, "stdio_config", None) is not None:
+        return True
+    return isinstance(config, _stdio_config_classes())
 
-    return StdioServerConfig
+
+def _stdio_config_classes():
+    # the update wrappers are NOT listed here: they are all-optional, so
+    # the class alone proves nothing — a wrapper trips the gate only by
+    # carrying a non-null stdio_config (checked above)
+    from letta.functions.mcp_client.types import StdioServerConfig as _ClientStdio
+    from letta.services.mcp.types import StdioServerConfig as _InternalStdio
+
+    return (_ClientStdio, _InternalStdio)

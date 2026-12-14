@@ -8,6 +8,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from httpx import ConnectError, HTTPStatusError
 from mcp.shared.exceptions import McpError
 from pydantic import BaseModel, Field
+from starlette import status
 from starlette.responses import StreamingResponse
 
 from letta.constants import DEFAULT_GENERATE_TOOL_MODEL_HANDLE
@@ -24,6 +25,7 @@ from letta.helpers.decorators import deprecated
 from letta.llm_api.llm_client import LLMClient
 from letta.log import get_logger
 from letta.orm.mcp_oauth import OAuthSessionStatus
+from letta.orm.tool import Tool as ToolModel
 from letta.prompts.gpt_system import get_system_text
 from letta.schemas.enums import AgentType, LLMCallType, MessageRole, ToolType
 from letta.schemas.letta_message import ToolReturnMessage
@@ -35,14 +37,12 @@ from letta.schemas.tool import Tool, ToolCreate, ToolRunFromSource, ToolSearchRe
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
 from letta.server.rest_api.streaming_response import StreamingResponseWithStatusCode
 from letta.server.server import SyncServer
+from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
 from letta.services.mcp.oauth_utils import MCPOAuthSession, drill_down_exception, oauth_stream_event
 from letta.services.mcp.stdio_client import AsyncStdioMCPClient
 from letta.services.mcp.types import OauthStreamEvent
 from letta.settings import tool_settings
 from letta.validators import ToolId
-from letta.orm.tool import Tool as ToolModel
-from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
-from starlette import status
 
 router = APIRouter(prefix="/tools", tags=["tools"])
 
@@ -494,6 +494,7 @@ async def resync_mcp_server_tools(
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
     agent_id: Optional[str] = None,
+    http_request: Request = None,
 ):
     """
     Resync tools for an MCP server by:
@@ -506,6 +507,13 @@ async def resync_mcp_server_tools(
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     await _mcp_server_in_org(server, actor, mcp_server_name)
+    if http_request is not None:
+        from letta.server.rest_api.dependencies import refuse_app_stdio_mcp
+
+        for stored in await server.mcp_manager.list_mcp_servers(actor=actor):
+            if stored.server_name == mcp_server_name:
+                refuse_app_stdio_mcp(http_request, stored)
+                break
     result = await server.mcp_manager.resync_mcp_server_tools(mcp_server_name=mcp_server_name, actor=actor, agent_id=agent_id)
     return result
 
@@ -613,10 +621,21 @@ async def update_mcp_server(
     request: Union[UpdateStdioMCPServer, UpdateSSEMCPServer, UpdateStreamableHTTPMCPServer] = Body(...),
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
+    http_request: Request = None,
 ):
     """
     Update an existing MCP server configuration
     """
+    if http_request is not None:
+        from letta.server.rest_api.dependencies import refuse_app_stdio_mcp
+
+        refuse_app_stdio_mcp(http_request, request)
+        # the stored server being updated may itself be stdio: an app
+        # must not write to a stdio server it did not create
+        for stored in await server.mcp_manager.list_mcp_servers(actor=await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)):
+            if stored.server_name == mcp_server_name:
+                refuse_app_stdio_mcp(http_request, stored)
+                break
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     await _mcp_server_in_org(server, actor, mcp_server_name)
 
@@ -734,6 +753,10 @@ async def connect_mcp_server(
     Connect to an MCP server with support for OAuth via SSE.
     Returns a stream of events handling authorization state and exchange if OAuth is required.
     """
+    if http_request is not None:
+        from letta.server.rest_api.dependencies import refuse_app_stdio_mcp
+
+        refuse_app_stdio_mcp(http_request, request)
 
     async def oauth_stream_generator(
         request: Union[StdioServerConfig, SSEServerConfig, StreamableHTTPServerConfig],

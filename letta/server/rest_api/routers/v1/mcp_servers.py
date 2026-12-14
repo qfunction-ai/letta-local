@@ -7,6 +7,8 @@ from starlette.responses import StreamingResponse
 from letta.errors import LettaMCPConnectionError
 from letta.functions.mcp_client.types import SSEServerConfig, StdioServerConfig, StreamableHTTPServerConfig
 from letta.log import get_logger
+from letta.orm.mcp_server import MCPServer as MCPServerModel
+from letta.orm.tool import Tool as ToolModel
 from letta.schemas.mcp_server import (
     CreateMCPServerRequest,
     MCPServerUnion,
@@ -24,12 +26,10 @@ from letta.server.rest_api.dependencies import (
 )
 from letta.server.rest_api.streaming_response import StreamingResponseWithStatusCode
 from letta.server.server import SyncServer
+from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
 from letta.services.mcp.oauth_utils import drill_down_exception, oauth_stream_event
 from letta.services.mcp.stdio_client import AsyncStdioMCPClient
 from letta.services.mcp.types import OauthStreamEvent
-from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
-from letta.orm.mcp_server import MCPServer as MCPServerModel
-from letta.orm.tool import Tool as ToolModel
 
 router = APIRouter(prefix="/mcp-servers", tags=["mcp-servers"])
 
@@ -166,6 +166,13 @@ async def update_mcp_server(
 
     # the MCP server must belong to the caller's organization
     await assert_id_in_organization_async(MCPServerModel, mcp_server_id, actor.organization_id, "MCP server")
+    # the stored server being updated may itself be stdio: an app must
+    # not write to a stdio server it did not create
+    if http_request is not None:
+        from letta.server.rest_api.dependencies import refuse_app_stdio_mcp
+
+        stored = await server.mcp_server_manager.get_mcp_server_by_id_async(mcp_server_id, actor=actor)
+        refuse_app_stdio_mcp(http_request, stored)
     # Convert external update payload to internal manager union
     internal_update = convert_update_to_internal(request)
     updated_server = await server.mcp_server_manager.update_mcp_server_by_id(
@@ -300,6 +307,11 @@ async def connect_mcp_server(
     # the MCP server must belong to the caller's organization
     await assert_id_in_organization_async(MCPServerModel, mcp_server_id, actor.organization_id, "MCP server")
     mcp_server = await server.mcp_server_manager.get_mcp_server_by_id_async(mcp_server_id=mcp_server_id, actor=actor)
+    # a stored stdio server runs a local subprocess: connecting to one
+    # spawns it, so an app is refused here too
+    from letta.server.rest_api.dependencies import refuse_app_stdio_mcp
+
+    refuse_app_stdio_mcp(request, mcp_server)
 
     # Convert the MCP server to the appropriate config type
     config = await mcp_server.to_config_async(resolve_variables=False)
