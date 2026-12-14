@@ -282,9 +282,11 @@ async def refresh_mcp_server_tools(
     try:
         result = await server.mcp_server_manager.resync_mcp_server_tools(mcp_server_id, actor=actor, agent_id=agent_id)
     except ValueError as e:
-        # the manager's own stdio-disabled refusal (an admin storing the
-        # row before the setting flipped) surfaces as the client error
-        raise HTTPException(status_code=400, detail=str(e))
+        # only the manager's own stdio-disabled refusal is a policy
+        # answer; every other ValueError keeps the wrapper's 502 path
+        if "MCP stdio servers are disabled" in str(e):
+            raise HTTPException(status_code=400, detail=str(e))
+        raise
     return result
 
 

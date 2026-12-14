@@ -387,6 +387,14 @@ def test_the_notice_and_the_readme_carry_the_new_lines():
     assert "do not follow redirects" in readme
     assert "100.100.100.200" in readme
     assert "PYTHONPATH" in readme
+    # the context-ratio known limit is disclosed with its threshold,
+    # its interaction with v3 compaction, and the workaround
+    assert "Context-ratio known limit" in notice
+    assert "`max_tokens_exceeded`" in notice
+    assert "clamped to at most 0.7" in notice
+    assert "compaction starts at 90%" in notice
+    assert "below 70% of the window" in notice
+    assert "planned for the next release" in notice
 
 
 def _gather_with_layers(provided_env, agent_env, additional_env, config_env=None):

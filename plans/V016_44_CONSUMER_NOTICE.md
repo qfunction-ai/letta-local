@@ -8,6 +8,7 @@ This release makes the secure configuration the default. Each change below says 
 ## Required release-note lines
 
 - A tool call that is rejected before execution (an unknown or disallowed tool, malformed arguments) is now checked for the canary first; its arguments are stored redacted, and the default agent loop (v3) also withholds them from the stream. The v2 loop has no streaming holdback yet: a v2 agent's raw tool-call chunks can be visible in the stream before the check runs (execution is still blocked and storage carries the marker) — a known limit, not claimed fixed.
+- Context-ratio known limit: a run stops with `max_tokens_exceeded` when the prompt reaches 70% of the model's context window (the per-agent `token_budget_context_ratio`, clamped to at most 0.7). v3 compaction starts at 90%, so an agent whose context sits between 70% and 90% stops after its first step instead of compacting. Until this is fixed (planned for the next release), keep core memory and system prompts below 70% of the window, or use a larger-window model.
 - The image's Python is 3.12.
 - A `run_code` or `run_code_with_tools` call refused by the gate records a `tool_denied` audit event; the direct tool-run route answers 403 with the named reason.
 - The vLLM reference proxy's API keys are letters and digits only, and its auth-map key is case-sensitive.
