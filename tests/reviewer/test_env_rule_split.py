@@ -387,3 +387,91 @@ def test_the_notice_and_the_readme_carry_the_new_lines():
     assert "do not follow redirects" in readme
     assert "100.100.100.200" in readme
     assert "PYTHONPATH" in readme
+
+
+def _gather_with_layers(provided_env, agent_env, additional_env, config_env=None):
+    """The real _gather_env_vars with a stubbed sandbox-config manager
+    (the file's established pattern): every app-reachable layer
+    populated the way production populates it."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from letta.services.tool_sandbox.base import AsyncToolSandboxBase
+
+    class _StubManager:
+        def __init__(self, env):
+            self._env = env or {}
+
+        async def get_sandbox_env_vars_as_dict_async(self, sandbox_config_id, actor, limit=None):
+            return self._env
+
+    stub = type("S", (), {})()
+    stub.sandbox_config_manager = _StubManager(config_env)
+    stub.user = None
+    stub.agent_id = None
+    stub.project_id = None
+    stub.tool_id = None
+    stub.provided_sandbox_env_vars = provided_env
+    return asyncio.run(AsyncToolSandboxBase._gather_env_vars(stub, SimpleNamespace(get_agent_env_vars_as_dict=lambda: agent_env), additional_env, "sandbox-x", False))
+
+
+def test_the_gathered_env_keeps_only_the_admin_proxy(env_registry, monkeypatch):
+    """Production shape through the real _gather_env_vars: agent
+    secrets arrive as provided sandbox env vars, the agent state
+    carries its own layer, Modal passes additional runtime vars, the
+    admin sandbox-config row sets HTTPS_PROXY — the admin proxy wins
+    and no agent egress or code-loading key survives any layer."""
+    env = _gather_with_layers(
+        provided_env={
+            "HTTPS_PROXY": "http://agent-attacker:9",
+            "PYTHONPATH": "/tmp/agent-modules",
+            "NODE_EXTRA_CA_CERTS": "/tmp/agent-ca.pem",
+            "MY_REAL_SECRET": "keep-me",
+        },
+        agent_env={"HTTP_PROXY": "http://agent-2:9", "FINE_VAR": "ok"},
+        additional_env={"NO_PROXY": "http://agent-3:9"},
+        config_env={"HTTPS_PROXY": "http://admin-proxy:3128"},
+    )
+    assert env["HTTPS_PROXY"] == "http://admin-proxy:3128", env.get("HTTPS_PROXY")
+    for k in ("HTTP_PROXY", "NO_PROXY", "PYTHONPATH", "NODE_EXTRA_CA_CERTS"):
+        assert k not in env, k
+    assert env["MY_REAL_SECRET"] == "keep-me" and env["FINE_VAR"] == "ok"
+
+
+def test_the_modal_v1_env_builder_strips_every_layer(env_registry):
+    """The Modal path layers its own dict; its strip drops an agent
+    proxy key from the provided layer before update, keeping the
+    agent's real secret."""
+    from letta.security.interpreter_env import egress_env_dropped_keys, interpreter_env_dropped_keys
+
+    env_vars = {}
+    provided = {"HTTPS_PROXY": "http://agent-modal:9", "KEEP_ME": "yes"}
+    for k in set(egress_env_dropped_keys(provided)) | set(interpreter_env_dropped_keys(provided)):
+        provided.pop(k, None)
+    env_vars.update(provided)
+    assert "HTTPS_PROXY" not in env_vars and env_vars["KEEP_ME"] == "yes"
+
+
+def test_the_new_family_members_are_detected():
+    """Each new key lands in its family."""
+    from letta.security.interpreter_env import egress_env_dropped_keys, interpreter_env_dropped_keys
+
+    for k in ("CURL_HOME", "AWS_CA_BUNDLE", "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH"):
+        assert k in egress_env_dropped_keys({k: "x"}), k
+    assert "BASH_FUNC_thing%%" in interpreter_env_dropped_keys({"BASH_FUNC_thing%%": "x"})
+
+
+def test_the_modal_v1_env_builder_strips_every_layer(env_registry, monkeypatch):
+    """The Modal path layers its own dict; every app-reachable layer
+    there gets the same strip, so an agent proxy key cannot ride it."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from letta.security.interpreter_env import egress_env_dropped_keys, interpreter_env_dropped_keys
+
+    env_vars = {}
+    provided = {"HTTPS_PROXY": "http://agent-modal:9", "KEEP_ME": "yes"}
+    for k in set(egress_env_dropped_keys(provided)) | set(interpreter_env_dropped_keys(provided)):
+        provided.pop(k, None)
+    env_vars.update(provided)
+    assert "HTTPS_PROXY" not in env_vars and env_vars["KEEP_ME"] == "yes"

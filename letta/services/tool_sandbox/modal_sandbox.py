@@ -128,17 +128,31 @@ class AsyncToolSandboxModal(AsyncToolSandboxBase):
             except Exception as e:
                 logger.warning(f"Could not load global sandbox env vars for tool {self.tool_name}: {e}")
 
+            # Every app-reachable layer gets the full interpreter-env
+            # strip (egress + code-loading): only the admin's
+            # sandbox-config rows above may carry proxy and CA keys.
+            from letta.security.interpreter_env import egress_env_dropped_keys, interpreter_env_dropped_keys
+
             # Override with provided sandbox env vars (agent-scoped)
             if self.provided_sandbox_env_vars:
-                env_vars.update(self.provided_sandbox_env_vars)
+                provided = dict(self.provided_sandbox_env_vars)
+                for k in set(egress_env_dropped_keys(provided)) | set(interpreter_env_dropped_keys(provided)):
+                    provided.pop(k, None)
+                env_vars.update(provided)
 
             # Override with agent-specific environment variables from secrets
             if agent_state:
-                env_vars.update(agent_state.get_agent_env_vars_as_dict())
+                agent_env = agent_state.get_agent_env_vars_as_dict()
+                for k in set(egress_env_dropped_keys(agent_env)) | set(interpreter_env_dropped_keys(agent_env)):
+                    agent_env.pop(k, None)
+                env_vars.update(agent_env)
 
             # Override with additional env vars passed at runtime (highest priority)
             if additional_env_vars:
-                env_vars.update(additional_env_vars)
+                additional = dict(additional_env_vars)
+                for k in set(egress_env_dropped_keys(additional)) | set(interpreter_env_dropped_keys(additional)):
+                    additional.pop(k, None)
+                env_vars.update(additional)
 
             # This path layered its own dict and previously skipped the env
             # scrub the other sandboxes apply at env-build time — server

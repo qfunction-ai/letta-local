@@ -32,6 +32,9 @@ EGRESS_ENV_PATTERNS = (
     "REQUESTS_CA_BUNDLE",
     "CURL_CA_BUNDLE",
     "NODE_EXTRA_CA_CERTS",
+    "CURL_HOME",
+    "AWS_CA_BUNDLE",
+    "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH",
 )
 
 # code-loading: everything in the rule except the egress family
@@ -58,6 +61,7 @@ CODE_LOADING_ENV_PATTERNS = (
     "ENV",
     "SHELLOPTS",
     "BASHOPTS",
+    "BASH_FUNC_*",
 )
 
 # the full rule = both families (the name the earlier code imports)
