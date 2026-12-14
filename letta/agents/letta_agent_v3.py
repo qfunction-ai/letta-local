@@ -1675,7 +1675,7 @@ class LettaAgentV3(LettaAgentV2):
                     step_metrics, agent_step_span, llm_adapter.llm_request_finish_timestamp_ns
                 )
                 # update metrics
-                self._update_global_usage_stats(llm_adapter.usage)
+                await self._update_global_usage_stats(llm_adapter.usage)
 
                 # OTel: LLM response processed (after usage stats updated for per-step tokens)
                 _sri.record_llm_response(self, reasoning_content=content, model_name=active_llm_config.model)
