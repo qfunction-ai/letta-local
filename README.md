@@ -525,6 +525,7 @@ pytest tests/integration_test_local_model_agent.py -v
 ### Closed in v0.16.40: L-10
 
 - **L-10 — SSRF in the server-side image fetch.** Any authenticated caller could put an arbitrary URL in an image message and the server would fetch it — loopback, RFC 1918, link-local, the cloud metadata address (169.254.169.254) — and feed the response to the model. Closed in v0.16.40: destination addresses are resolved and validated before connecting (the connection is pinned to the validated IP, closing DNS-rebinding), redirects are followed manually with re-validation at each hop (max 3), the content type must be `image/*`, and the body is capped at 10 MB with a streamed abort. Lab setups serving images internally can set `LETTA_IMAGE_FETCH_ALLOW_PRIVATE=true` (logs a startup note; defaults off).
+- **Provider and model egress.** Provider and model HTTP clients do not follow redirects: a 3xx is an error, never a hop to another host. Provider/model URLs from apps are refused for link-local, cloud metadata (including Alibaba's 100.100.100.200), loopback and unspecified addresses at write time and re-checked at refresh. Environment keys that change how an interpreter starts or which code it loads are refused on agent and sandbox-config env and dropped at spawn; proxy/CA keys (`*_PROXY`, the CA bundles) are admin-only via the sandbox-config env, so granted tools work behind a corporate proxy or a TLS-inspecting CA; sidecar packages are found through the server process's own `PYTHONPATH`.
 
 ### Open holes
 

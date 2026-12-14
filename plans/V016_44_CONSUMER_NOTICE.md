@@ -398,8 +398,32 @@ config-file MCP servers by name through the API must switch to the API.
 
 ## Sandbox network: the default ports narrow, grants bind network egress to a tool's exact source, sandbox configs are admin-only
 
-**What changes.** The Landlock sandbox is affected; e2b, modal and
-local sandbox types are untouched.
+**What changes.** All sandbox types are affected: the environment-key
+refusals and the spawn-time strip apply to Landlock, e2b, modal and
+local alike.
+
+**Which environment keys are refused where.** Keys that change how an
+interpreter starts or which code it loads — `PYTHON*`, `LD_*`, `DYLD_*`,
+`NODE_OPTIONS`/`NODE_PATH`, the native-code loaders (`OPENSSL_*`,
+`GCONV_PATH`, `GLIBC_TUNABLES`, `LOCPATH`, `NLSPATH`), the resolver and
+locale tunables (`HOSTALIASES`, `LOCALDOMAIN`, `RES_OPTIONS`), and the
+shell start files (`BASH_ENV`, `ENV`, `SHELLOPTS`, `BASHOPTS`) — are
+refused on agent environment variables and on sandbox-config
+environment variables, and dropped at spawn from any stored row that
+carries them. Egress keys — `*_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR`,
+`REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS` — are
+refused on agent environment variables (apps cannot set them), but an
+admin can put them on the sandbox-config environment so granted tools
+get working egress behind a corporate proxy or a TLS-inspecting CA;
+the server's own `SSL_CERT_FILE`/`SSL_CERT_DIR` reach tools the same
+way. Proxy and CA settings for tools therefore go on the sandbox
+config env (admin), never on agent env.
+
+**Sidecar packages.** Extra Python packages are found through the
+server process's own `PYTHONPATH`: the sandboxed tool script prepends
+those entries to `sys.path` at startup (isolated mode ignores the
+environment variable itself). Packages in `/extra-packages` stay
+readable in the sandbox grant.
 
 - **The default TCP connect list becomes DNS + https (53, 443).**
   Plain-HTTP 80 left the default. A deployment that needs 80 re-adds it
