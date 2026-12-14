@@ -554,6 +554,18 @@ async def _trace_error_handler(_request: Request, exc: Exception) -> JSONRespons
             },
         )
 
+    # A request VALIDATION error is a 422: the client's payload was
+    # malformed, not the server. Return the app's 422 shape (the
+    # stringified errors + the trace id) instead of falling through to
+    # the generic 500 below.
+    if isinstance(exc, RequestValidationError):
+        from fastapi.responses import JSONResponse as _JSONResponse
+
+        return _JSONResponse(
+            status_code=422,
+            content={"detail": repr(exc.errors()), "trace_id": get_trace_id() or ""},
+        )
+
     # A non-HTTP exception is an unhandled server error: record the span
     # (for forensics) but return the app's generic 500 body — the
     # exception's text must not reach the client through the tracing

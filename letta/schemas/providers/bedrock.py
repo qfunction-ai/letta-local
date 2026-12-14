@@ -5,7 +5,7 @@ TODO (cliandy): determine what other providers are supported and what is needed 
 
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from letta.log import get_logger
 from letta.schemas.enums import ProviderCategory, ProviderType
@@ -22,6 +22,19 @@ class BedrockProvider(Provider):
     access_key: str | None = Field(None, description="AWS access key ID for Bedrock")
     api_key: str | None = Field(None, description="AWS secret access key for Bedrock")
     region: str = Field(..., description="AWS region for Bedrock")
+
+    @field_validator("region")
+    @classmethod
+    def _region_is_a_plain_aws_region(cls, v: str) -> str:
+        # the region feeds boto client construction and shell-adjacent
+        # paths; a plain AWS region is lower-case letters, digits and
+        # hyphens — anything else (/ @ #, shell metachars) is refused at
+        # provider write
+        import re as _re
+
+        if not _re.fullmatch(r"[a-z0-9-]+", v or ""):
+            raise ValueError("region must match ^[a-z0-9-]+$ (a plain AWS region name)")
+        return v
 
     @staticmethod
     def extract_anthropic_model_name(inference_profile_id: str) -> str:

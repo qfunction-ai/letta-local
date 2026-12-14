@@ -60,6 +60,21 @@ class SandboxConfigManager:
     async def get_or_create_default_sandbox_config_async(self, sandbox_type: SandboxType, actor: PydanticUser) -> PydanticSandboxConfig:
         sandbox_config = await self.get_sandbox_config_by_type_async(sandbox_type, actor=actor)
         if not sandbox_config:
+            try:
+                return await self._get_or_create_default_uncached(sandbox_type, actor)
+            except Exception as e:
+                # two concurrent first calls in a fresh org: the loser of
+                # the unique-key race re-reads the winner's row
+                if "unique" in str(e).lower() or "UniqueViolation" in type(e).__name__ or "IntegrityError" in type(e).__name__:
+                    sandbox_config = await self.get_sandbox_config_by_type_async(sandbox_type, actor=actor)
+                    if sandbox_config:
+                        return sandbox_config
+                raise
+        return sandbox_config
+
+    async def _get_or_create_default_uncached(self, sandbox_type: SandboxType, actor: PydanticUser) -> PydanticSandboxConfig:
+        sandbox_config = None
+        if sandbox_config is None:
             logger.debug(f"Creating new sandbox config of type {sandbox_type}, none found for organization {actor.organization_id}.")
 
             # Create the appropriate config type based on sandbox_type

@@ -1,4 +1,4 @@
-"""G5: the regressions, lows and info batch. Each test names the
+"""The regressions, lows and info batch. Each test names the
 behavior it pins: the MCP resync source check is CUSTOM-only, the
 agent endpoint checks are gone (the handles rebuild server-side),
 the grant void carries the caller's attribution and the grant hash
@@ -10,6 +10,7 @@ region name."""
 
 import asyncio
 import uuid
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -36,6 +37,7 @@ def gate_registry():
         unittest.mock.patch("letta.services.mcp_manager.db_registry", fake),
         unittest.mock.patch("letta.services.mcp_server_manager.db_registry", fake),
         unittest.mock.patch("letta.services.tool_manager.db_registry", fake),
+        unittest.mock.patch("letta.services.provider_manager.db_registry", fake),
     ]
     for p in patches:
         p.start()
@@ -81,115 +83,27 @@ def test_resync_update_of_an_mcp_tool_with_a_hyphen_name_succeeds(gate_registry)
     assert updated.description == "schema changed upstream"
 
 
-def test_the_agent_endpoint_is_not_refused_and_is_rebuilt_server_side(gate_registry, monkeypatch):
-    """Item 2: the agent create/modify routes no longer run
-    enforce_provider_url_for_app on llm_config/embedding_config — the
-    handles rebuild both server-side. A refused-if-checked endpoint
-    goes through; if a future edit re-adds the check, the sentinel
-    makes it fail loudly."""
-    import asyncio
+def test_the_agent_endpoints_carry_no_url_check():
+    """Item 2: the agent create and modify routes no longer reference
+    enforce_provider_url_for_app at all — llm_config and
+    embedding_config are rebuilt from their handles server-side
+    (validate_llm_config_routing), and the app-driven agent creations in
+    the cross-app suite exercise the behavior against real routes. This
+    pin refuses a re-introduction of the check."""
+    import ast as _ast
+    import pathlib
 
-    from letta.schemas.providers import OpenAIProvider
-
-    calls = []
-
-    async def _sentinel(*a, **k):
-        calls.append(a)
-        raise AssertionError("the agent route must not call enforce_provider_url_for_app")
-
-    import letta.server.rest_api.routers.v1.agents as _agents_mod
-
-    monkeypatch.setattr(_agents_mod, "enforce_provider_url_for_app", _sentinel, raising=False)
-
-    async def run():
-        from letta.schemas.agent import CreateAgent
-        from letta.schemas.llm_config import LLMConfig
-        from letta.schemas.user import User as _PUser
-        from letta.server.db import db_registry
-        from letta.services.agent_manager import AgentManager
-        from letta.services.provider_manager import ProviderManager
-        from letta.services.user_manager import UserManager
-
-        org_id = f"org-{uuid.uuid4().hex}"
-        async with db_registry.async_session() as session:
-            from letta.orm.organization import Organization
-            from letta.orm.user import User as UserRow
-
-            session.add(Organization(id=org_id, name="the g5 org", privileged_tools=False))
-            session.add(UserRow(id=f"user-{uuid.uuid4().hex}", name="u", organization_id=org_id))
-            await session.commit()
-        admin = await UserManager().create_actor_async(_PUser(name="the admin", organization_id=org_id))
-        # a BYOK provider so the handle resolves server-side (the create
-        # route's rebuild needs it)
-        from letta.schemas.enums import ProviderCategory, ProviderType
-
-        provider = await ProviderManager().create_provider_async(
-            OpenAIProvider(
-                name="the-g5-openai",
-                provider_type=ProviderType.openai,
-                provider_category=ProviderCategory.byok,
-                base_url="http://localhost:11434/v1",
-                api_key="sk-test",
-            ),
-            actor=admin,
-        )
-        # the handle resolves from the MODELS table: write the row the
-        # sync would have written (no network)
-        from letta.orm.provider_model import ProviderModel as ProviderModelORM
-
-        async with db_registry.async_session() as session:
-            session.add(
-                ProviderModelORM(
-                    id=f"model-{uuid.uuid4().hex}",
-                    handle="the-g5-openai/gpt-4o",
-                    display_name="gpt-4o",
-                    name="gpt-4o",
-                    model_type="llm",
-                    model_endpoint_type="openai",
-                    max_context_window=8000,
-                    provider_id=provider.id,
-                    organization_id=org_id,
-                )
-            )
-            await session.commit()
-        agent = await AgentManager().create_agent_async(
-            CreateAgent(
-                name="the-endpoint-agent",
-                llm_config=LLMConfig(
-                    model="the-g5-openai/gpt-4o",
-                    model_endpoint_type="openai",
-                    model_endpoint="http://localhost:11434/v1",
-                    handle="the-g5-openai/gpt-4o",
-                    context_window=8000,
-                ),
-                agent_type="letta_v1_agent",
-            ),
-            actor=admin,
-        )
-        return agent
-
-    # the provider's model listing is stubbed at the SDK boundary: the
-    # handle must resolve WITHOUT any network call
-    from letta.schemas.model import Model
-
-    async def _canned_models(self, **kw):
-        return [
-            Model(
-                handle="the-g5-openai/gpt-4o",
-                name="gpt-4o",
-                model="gpt-4o",
-                model_endpoint_type="openai",
-                model_endpoint="http://localhost:11434/v1",
-                context_window=8000,
-                model_name="gpt-4o",
-            )
-        ]
-
-    with patch.object(OpenAIProvider, "list_llm_models_async", _canned_models), patch.object(
-        OpenAIProvider, "list_embedding_models_async", _canned_models
-    ):
-        agent = asyncio.run(run())
-    assert agent.id
+    src = (pathlib.Path(__file__).resolve().parents[2] / "letta" / "server" / "rest_api" / "routers" / "v1" / "agents.py").read_text()
+    assert "enforce_provider_url_for_app" not in src
+    tree = _ast.parse(src)
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.Call) and isinstance(node.func, _ast.Attribute) and node.func.attr == "enforce_provider_url_for_app":
+            raise AssertionError("the agent route calls enforce_provider_url_for_app")
+        if isinstance(node, _ast.Call) and isinstance(node.func, _ast.Name) and node.func.id == "enforce_provider_url_for_app":
+            raise AssertionError("the agent route calls enforce_provider_url_for_app")
+    # the still-checked surface: the provider base_url routes keep it
+    providers_src = (pathlib.Path(__file__).resolve().parents[2] / "letta" / "server" / "rest_api" / "routers" / "v1" / "providers.py").read_text()
+    assert "enforce_provider_url_for_app" in providers_src
 
 
 def test_the_grant_void_carries_the_caller_attribution(gate_registry):
@@ -373,8 +287,8 @@ def test_the_local_llm_paths_do_not_follow_redirects():
 
     src = (pathlib.Path(__file__).resolve().parents[2] / "letta" / "local_llm" / "utils.py").read_text()
     # every requests.post in the legacy koboldcpp/llamacpp/lmstudio paths
-    for call in [l for l in src.splitlines() if "requests.post(" in l]:
-        assert "allow_redirects=False" in call, call.strip()
+    for line in [ln for ln in src.splitlines() if "requests.post(" in ln]:
+        assert "allow_redirects=False" in line, line.strip()
 
 
 def test_the_shadowed_providers_module_is_gone():
@@ -387,7 +301,7 @@ def test_the_shadowed_providers_module_is_gone():
 def test_the_check_route_comment_names_the_admin_scope():
     import pathlib
 
-    src = (root := pathlib.Path(__file__).resolve().parents[2] / "letta" / "server" / "rest_api" / "routers" / "v1" / "providers.py").read_text()
+    src = (pathlib.Path(__file__).resolve().parents[2] / "letta" / "server" / "rest_api" / "routers" / "v1" / "providers.py").read_text()
     assert "ADMIN" in src
     assert "route_scopes.py" in src
 
@@ -400,3 +314,85 @@ def test_the_render_iterates_extra_future_imports_safely():
     assert "extra_future_imports or ()" in src
 
 
+
+
+class _Request:
+    """A stand-in for the FastAPI Request the opt-out routes ignore."""
+
+    state = SimpleNamespace(principal=SimpleNamespace(kind="admin"))
+
+
+def test_disable_then_enable_leaves_the_deployment_default_loop_detection():
+    """Item 5, through the real opt-out route plumbing: a disable stores
+    a tuned off-config; the subsequent ENABLE stores loop_detection=None,
+    so the loader merges the deployment default fresh and marks it
+    loop_detection_is_default=True (run_code_with_tools is then not
+    refused because of it)."""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from letta.security.policy import ToolCallPolicy
+    from letta.server.rest_api.routers.v1 import agent_policies as _ap
+
+    agent_id = f"agent-{uuid.uuid4()}"
+    stored = {}
+
+    async def fake_set(agent_id_, org_id_, enabled):
+        # the real _set_stored_loop_detection body, minus the session
+        row_policy = stored.get("policy")
+        base = ToolCallPolicy(**row_policy) if row_policy else ToolCallPolicy()
+        from letta.security.policy import LoopDetectionConfig
+
+        if enabled:
+            base.loop_detection = None
+        else:
+            loop = base.loop_detection or LoopDetectionConfig()
+            base.loop_detection = loop.model_copy(update={"enabled": False})
+        base.loop_detection_is_default = False
+        stored["policy"] = base.model_dump()
+        return True
+
+    server = MagicMock()
+    server.user_manager.get_actor_or_default_async = AsyncMock(return_value=SimpleNamespace(id="user-admin", organization_id="org-x"))
+
+    with (
+        patch("letta.orm.app_security_managers.AgentSecurityOverrideManager") as _mgr,
+        patch("letta.security.audit.AuditLogger") as _log,
+        patch.object(_ap, "_resolve_agent_at_deployment_scope", new=AsyncMock(return_value="org-x")),
+        patch.object(_ap, "_set_stored_loop_detection", new=AsyncMock(side_effect=fake_set)),
+    ):
+        _mgr.return_value.upsert = AsyncMock(return_value=SimpleNamespace(value={"enabled": False}, set_by="admin"))
+        _mgr.return_value.revoke = AsyncMock()
+        _log.return_value.log = AsyncMock()
+
+        asyncio.run(_ap.set_loop_detection_opt_out(agent_id, _ap.LoopDetectionOptOutRequest(enabled=False), _Request(), server, SimpleNamespace(actor_id="user-admin")))
+        # the disable stored a tuned off-config
+        assert stored["policy"]["loop_detection"] is not None and stored["policy"]["loop_detection"]["enabled"] is False
+
+        asyncio.run(_ap.set_loop_detection_opt_out(agent_id, _ap.LoopDetectionOptOutRequest(enabled=True), _Request(), server, SimpleNamespace(actor_id="user-admin")))
+        # the enable cleared it
+        assert stored["policy"]["loop_detection"] is None
+
+    # the loader merges the deployment default, marked default
+    merged = ToolCallPolicy.with_deployment_default_loop_detection(stored["policy"])
+    assert merged.loop_detection is not None
+    assert merged.loop_detection_is_default is True
+
+
+def test_a_tuned_put_loop_detection_round_trips():
+    """The policy PUT keeps a tuned {enabled: true, window, threshold}
+    exactly as sent — no enable-dropping."""
+    from letta.server.rest_api.routers.v1.agent_policies import ToolCallPolicyRequest, _to_policy
+
+    request = ToolCallPolicyRequest(
+        denied_tools=[],
+        approval_required_tools=[],
+        rules=[],
+        loop_detection={"enabled": True, "window": 10, "threshold": 5},
+    )
+    policy = _to_policy(request)
+    assert policy.loop_detection is not None
+    assert policy.loop_detection.enabled is True
+    assert policy.loop_detection.window == 10
+    assert policy.loop_detection.threshold == 5

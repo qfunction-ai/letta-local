@@ -539,8 +539,17 @@ async def _set_stored_loop_detection(agent_id: str, agent_org_id: str, enabled: 
             await session.execute(select(ToolCallPolicyModel).where(ToolCallPolicyModel.agent_id == agent_id))
         ).scalar_one_or_none()
         base = ToolCallPolicy(**row.policy) if row and row.policy else ToolCallPolicy()
-        loop = base.loop_detection or LoopDetectionConfig()
-        base.loop_detection = loop.model_copy(update={"enabled": enabled})
+        if enabled:
+            # an ENABLE stores no tuned config: loop_detection=None makes
+            # the loader merge the deployment default fresh with
+            # loop_detection_is_default=True — the run-code gate's
+            # default-only path then honours the operator's allow flag.
+            # A stored {enabled: true} would pin is_default=False and
+            # gate run_code_with_tools regardless of it.
+            base.loop_detection = None
+        else:
+            loop = base.loop_detection or LoopDetectionConfig()
+            base.loop_detection = loop.model_copy(update={"enabled": False})
         base.loop_detection_is_default = False
         payload = base.model_dump()
         if row:
