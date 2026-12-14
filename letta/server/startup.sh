@@ -30,7 +30,21 @@ startup_dir="$(cd "$(dirname "$0")" && pwd)"
 if [ -n "${LETTA_DIR:-}" ]; then
     echo "LETTA_DIR override detected: ${LETTA_DIR}"
 else
-    if [ -d /root/.letta ] && [ -n "$(ls -A /root/.letta 2>/dev/null | head -1)" ]; then
+    # a pre-.41 volume is detected only when /root/.letta is a mount
+    # point (looked up in /proc/mounts) or carries the old agent_files/
+    # layout. A directory that a `docker exec`-run CLI created (the
+    # documented `letta secrets reencrypt` runs without the server's
+    # LETTA_DIR, so letta's import creates /root/.letta/logs) must not
+    # trip the banner: that directory is not a volume, and treating it
+    # as one kept tool execution off after a documented exec + restart.
+    _ROOT_LETTA_IS_VOLUME=0
+    if grep -q ' /root/.letta ' /proc/mounts 2>/dev/null; then
+        _ROOT_LETTA_IS_VOLUME=1
+    fi
+    if [ -d /root/.letta/agent_files ]; then
+        _ROOT_LETTA_IS_VOLUME=1
+    fi
+    if [ "${_ROOT_LETTA_IS_VOLUME}" = "1" ]; then
         echo "WARNING: a populated /root/.letta was found (a pre-v0.16.41 volume mount)."
         echo "v0.16.41 moved LETTA_DIR to /data/letta (the sandbox uid cannot traverse /root)."
         echo "ACTION REQUIRED: change your volume mount from ':/root/.letta' to ':/data/letta'"
