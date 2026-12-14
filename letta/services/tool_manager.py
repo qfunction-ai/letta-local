@@ -25,7 +25,6 @@ from letta.constants import (
     MODAL_SAFE_IMPORT_MODULES,
 )
 from letta.errors import LettaInvalidArgumentError, LettaToolNameConflictError, LettaToolNameSchemaMismatchError
-from letta.schemas.tool import validate_tool_identifier_name
 from letta.functions.functions import load_function_set
 from letta.helpers.tool_helpers import compute_tool_hash, generate_modal_function_name
 from letta.log import get_logger
@@ -35,7 +34,7 @@ from letta.orm.errors import NoResultFound
 from letta.orm.tool import Tool as ToolModel
 from letta.otel.tracing import trace_method, tracer
 from letta.schemas.enums import PrimitiveType, SandboxType, ToolType
-from letta.schemas.tool import Tool as PydanticTool, ToolCreate, ToolUpdate
+from letta.schemas.tool import Tool as PydanticTool, ToolCreate, ToolUpdate, validate_tool_identifier_name
 from letta.schemas.user import User as PydanticUser
 from letta.server.db import db_registry
 from letta.services.helpers.agent_manager_helper import calculate_multi_agent_tools
@@ -97,12 +96,14 @@ def base_tool_names() -> Set[str]:
     return set(_base_tool_types())
 
 
-async def void_tool_network_grant(tool_id: str, actor) -> None:
+async def void_tool_network_grant(tool_id: str, actor, attribution=None) -> None:
     """v0.16.44: delete a tool's network grant and audit the void.
     Fail-open: a deployment without the grants table (the overrides
     migration is Postgres-only) logs a warning and returns — a source
     edit must never fail on grant bookkeeping. The runtime hash check
-    in the executor still blocks network either way."""
+    in the executor still blocks network either way. The void is
+    audited under the CALLER's attribution (the request that changed
+    the source), not a fixed admin identity."""
     from letta.orm.app_security_managers import ToolNetworkGrantManager
     from letta.security.audit import AuditLogger
 
@@ -112,9 +113,7 @@ async def void_tool_network_grant(tool_id: str, actor) -> None:
         logger.warning(f"network grant void skipped for {tool_id}: grants store unavailable ({type(e).__name__})")
         return
     try:
-        # the void is recorded under the CALLER's attribution (the
-        # request that changed the source), not a fixed admin identity
-        attribution = getattr(actor, "attribution", None)
+        attribution = attribution or getattr(actor, "attribution", None)
         await AuditLogger().log(
             agent_id=None,
             organization_id=actor.organization_id,
@@ -1082,6 +1081,7 @@ class ToolManager:
         updated_tool_type: Optional[ToolType] = None,
         bypass_name_check: bool = False,
         modal_sandbox_enabled: bool = False,
+        attribution=None,
     ) -> PydanticTool:
         """Update a tool by its ID with the given ToolUpdate object."""
         # Fetch current tool early to allow conditional logic based on tool type
@@ -1151,8 +1151,11 @@ class ToolManager:
         if needs_name_conflict_check and _current_type == ToolType.CUSTOM.value:
             validate_tool_identifier_name(new_name)
 
-        # Definitive checker for source code type
-        if "source_code" in update_data:
+        # Definitive checker for source code type — CUSTOM tools only:
+        # MCP and Composio sources carry their own wrapper shape (an
+        # MCP tool named `read-file` has no `def read-file` in it), and
+        # a resync of such a tool must not refuse on this check
+        if "source_code" in update_data and _current_type == ToolType.CUSTOM.value:
             source_code = update_data.get("source_code", "")
             source_type = update_data.get("source_type", current_tool.source_type)
 
@@ -1259,7 +1262,7 @@ class ToolManager:
             # network is blocked regardless.
             grant_covered = ("source_code", "pip_requirements", "npm_requirements", "tool_type", "name", "json_schema", "args_json_schema")
             if any(key in update_data for key in grant_covered) or updated_tool_type is not None:
-                await void_tool_network_grant(tool_id=tool.id, actor=actor)
+                await void_tool_network_grant(tool_id=tool.id, actor=actor, attribution=attribution)
 
             # Save the updated tool to the database
             tool = await tool.update_async(db_session=session, actor=actor)

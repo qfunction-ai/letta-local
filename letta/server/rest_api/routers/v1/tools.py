@@ -370,7 +370,11 @@ async def modify_tool(
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     modal_sandbox_enabled = bool(headers.experimental_params.modal_sandbox) if headers.experimental_params else False
     tool = await server.tool_manager.update_tool_by_id_async(
-        tool_id=tool_id, tool_update=request, actor=actor, modal_sandbox_enabled=modal_sandbox_enabled
+        tool_id=tool_id,
+        tool_update=request,
+        actor=actor,
+        modal_sandbox_enabled=modal_sandbox_enabled,
+        attribution=getattr(headers, "attribution", None),
     )
     return tool
 

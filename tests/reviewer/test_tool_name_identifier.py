@@ -1,6 +1,4 @@
 import asyncio
-import copy
-import types
 import unittest.mock
 
 import pytest
@@ -15,7 +13,6 @@ refuses to build the line. Renaming a tool or changing its schemas
 voids its network grant, with the audit event.
 """
 
-import pytest
 
 from letta.schemas.tool import ToolCreate, ToolUpdate
 
@@ -33,10 +30,10 @@ def test_mcp_style_names_accepted_on_create_models():
 
 @pytest.fixture()
 def registry():
-    from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
     from sqlalchemy.orm import sessionmaker
+
     from letta.orm.base import Base
-    from letta.server import db as dbmod
 
     engine = create_async_engine("sqlite+aiosqlite://", connect_args={"check_same_thread": False})
 
@@ -60,8 +57,24 @@ def registry():
 
     fake = _FakeRegistry(engine)
     _FakeRegistry._current = fake
-    with unittest.mock.patch("letta.server.db.db_registry", fake):
+    # bind EVERY module-level name the managers read at call time: a
+    # combined-session run order otherwise routes some paths to the
+    # real (Postgres) registry depending on which test ran first
+    patches = [
+        unittest.mock.patch("letta.server.db.db_registry", fake),
+        unittest.mock.patch("letta.services.tool_manager.db_registry", fake),
+        unittest.mock.patch("letta.services.user_manager.db_registry", fake),
+        unittest.mock.patch("letta.security.agent_security.db_registry", fake, create=True),
+        unittest.mock.patch("letta.services.organization_manager.db_registry", fake),
+        unittest.mock.patch("letta.services.sandbox_config_manager.db_registry", fake),
+    ]
+    for _p in patches:
+        _p.start()
+    try:
         yield engine
+    finally:
+        for _p in patches:
+            _p.stop()
     _FakeRegistry._current = None
     asyncio.run(engine.dispose())
 
@@ -109,12 +122,15 @@ def test_manager_enforces_the_rule_for_custom_and_not_for_mcp(registry):
     wrapper source is sanitized, never executed)."""
     import asyncio
 
-    from letta.schemas.tool import ToolCreate, Tool as PydanticTool
+    # unique ids: a fixed id collides with rows another test in the
+    # same session may have seeded (order dependence)
+    import uuid as _uuid
+
+    from letta.schemas.tool import Tool as PydanticTool, ToolCreate, ToolType
     from letta.schemas.user import User as PydanticUser
     from letta.services.tool_manager import ToolManager
-    from letta.schemas.tool import ToolType
 
-    actor = PydanticUser(id="user-00000000-0000-0000-0000-000000000000", organization_id="org-00000000-0000-0000-0000-000000000000", name="t")
+    actor = PydanticUser(id=f"user-{_uuid.uuid4().hex}", organization_id=f"org-{_uuid.uuid4().hex}", name="t")
     manager = ToolManager()
 
     async def body():
@@ -177,8 +193,8 @@ def test_base_refuses_non_identifier_name_at_generation():
 def test_grant_hash_covers_identity():
     """The ORM row and its to_pydantic() hash identically, and a rename
     or a schema change changes the hash."""
-    from letta.orm.tool import Tool as ORMLTool
     from letta.orm.app_security_managers import ToolNetworkGrantManager
+    from letta.orm.tool import Tool as ORMLTool
 
     def _orm(**over):
         row = ORMLTool(

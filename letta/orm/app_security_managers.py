@@ -8,8 +8,8 @@ token: only its SHA-256 hash and a display prefix.
 """
 
 import hashlib
-import logging
 import hmac
+import logging
 import uuid
 from datetime import datetime, timezone
 from typing import List, Optional, Tuple
@@ -61,8 +61,9 @@ class AppPrincipalManager:
             return principal
 
     async def list(self) -> List[AppPrincipal]:
-        from letta.server.db import db_registry
         from sqlalchemy import select
+
+        from letta.server.db import db_registry
 
         async with db_registry.async_session() as session:
             result = await session.execute(select(AppPrincipal).order_by(AppPrincipal.created_at))
@@ -98,8 +99,9 @@ class AppOrganizationManager:
             return await session.get(AppOrganization, (principal_id, organization_id))
 
     async def list_for_app(self, principal_id: str) -> List[AppOrganization]:
-        from letta.server.db import db_registry
         from sqlalchemy import select
+
+        from letta.server.db import db_registry
 
         async with db_registry.async_session() as session:
             stmt = select(AppOrganization).where(AppOrganization.app_id == principal_id).order_by(AppOrganization.created_at)
@@ -160,8 +162,9 @@ class AppCredentialManager:
         refuse revoked credentials and credentials of revoked apps. Returns
         the row when the token is valid and its app is active, None
         otherwise."""
-        from letta.server.db import db_registry
         from sqlalchemy import select
+
+        from letta.server.db import db_registry
 
         token_hash = self.hash_token(token)
         async with db_registry.async_session() as session:
@@ -203,8 +206,9 @@ class AppCredentialManager:
             return await session.get(AppCredential, credential_id)
 
     async def list_for_app(self, principal_id: str) -> List[AppCredential]:
-        from letta.server.db import db_registry
         from sqlalchemy import select
+
+        from letta.server.db import db_registry
 
         async with db_registry.async_session() as session:
             stmt = select(AppCredential).where(AppCredential.app_id == principal_id).order_by(AppCredential.created_at)
@@ -239,16 +243,18 @@ class AgentSecurityOverrideManager:
 
     async def revoke(self, agent_id: str, kind: str) -> None:
         """Remove the (agent_id, kind) row if it exists."""
-        from letta.server.db import db_registry
         from sqlalchemy import delete
+
+        from letta.server.db import db_registry
 
         async with db_registry.async_session() as session:
             await session.execute(delete(AgentSecurityOverride).where(AgentSecurityOverride.agent_id == agent_id, AgentSecurityOverride.kind == kind))
             await session.commit()
 
     async def list_for_agent(self, agent_id: str) -> List[AgentSecurityOverride]:
-        from letta.server.db import db_registry
         from sqlalchemy import select
+
+        from letta.server.db import db_registry
 
         async with db_registry.async_session() as session:
             stmt = select(AgentSecurityOverride).where(AgentSecurityOverride.agent_id == agent_id).order_by(AgentSecurityOverride.kind)
@@ -293,11 +299,16 @@ class ToolNetworkGrantManager:
 
         source_type = getattr(tool, "source_type", "") or ""
         source_type = source_type.value if hasattr(source_type, "value") else str(source_type)
+        tool_type = getattr(tool, "tool_type", "") or ""
+        tool_type = tool_type.value if hasattr(tool_type, "value") else str(tool_type)
         canonical = {
             "source_code": tool.source_code,
             "pip_requirements": _plain(tool.pip_requirements),
             "npm_requirements": _plain(tool.npm_requirements),
             "source_type": source_type,
+            # the tool's TYPE is part of what a grant covers (the
+            # docstrings say so): switching custom→mcp voids the grant
+            "tool_type": tool_type,
             # v0.16.44 security fix: the tool's identity is part of what a
             # grant covers — renaming the tool or changing its schemas
             # voids the grant with its audit event (grant_covered in
@@ -336,8 +347,9 @@ class ToolNetworkGrantManager:
             return await session.get(ToolNetworkGrant, tool_id)
 
     async def list(self) -> List[ToolNetworkGrant]:
-        from letta.server.db import db_registry
         from sqlalchemy import select
+
+        from letta.server.db import db_registry
 
         async with db_registry.async_session() as session:
             result = await session.execute(select(ToolNetworkGrant).order_by(ToolNetworkGrant.created_at))
