@@ -37,7 +37,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4 (pinned 2026-12-01)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v4 (pinned 2026-12-01)
         with:
           fetch-depth: 0
 
@@ -104,7 +104,7 @@ jobs:
       id-token: write
     steps:
       - name: Checkout the Trivy ignore file
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4 (pinned 2026-12-01)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v4 (pinned 2026-12-01)
         with:
           sparse-checkout: .trivyignore.yaml
           sparse-checkout-cone-mode: false
@@ -395,7 +395,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4 (pinned 2026-12-01)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v4 (pinned 2026-12-01)
 
       - name: Trivy scan (repository code and IaC)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0 (pinned 2026-12-08)
