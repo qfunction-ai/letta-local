@@ -72,3 +72,24 @@ def test_otel_tarball_is_checksum_verified():
     assert 0 < curl_at < check_at < tar_at, "the checksum check is not between the download and the untar"
     # F3: the download must fail on HTTP errors (no checksum mismatch over an error page)
     assert "curl -L " not in block, "the OTel download still lacks -f"
+
+
+def test_the_trivyignore_venv_paths_match_the_dockerfile_python():
+    """A future Python bump in the Dockerfile must fail CI, not the tag
+    gate: every app venv path in .trivyignore.yaml names the interpreter
+    version the Dockerfile pins (uv python install), and at least one
+    such path exists (the image gate suppressions are path-scoped)."""
+    import re
+
+    m = re.search(r"uv python install\s+(\d+\.\d+)", DOCKERFILE)
+    assert m, "the Dockerfile must pin the interpreter with uv python install"
+    version = m.group(1)
+
+    text = (REPO / ".trivyignore.yaml").read_text()
+    venv_paths = re.findall(r"app/\.venv/lib/python(\d+\.\d+)/", text)
+    assert venv_paths, ".trivyignore.yaml must carry at least one app venv path"
+    wrong = sorted({v for v in venv_paths if v != version})
+    assert not wrong, (
+        f".trivyignore.yaml names venv paths for python {wrong} but the "
+        f"Dockerfile pins {version} — the gate suppressions would never match"
+    )

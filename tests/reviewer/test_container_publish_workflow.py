@@ -247,7 +247,7 @@ def test_the_real_trivyignore_file_ships_empty():
         ),
     ]
     fastmcp_ids = ["CVE-2026-32871", "CVE-2026-27124"]
-    fastmcp_paths = ["app/.venv/lib/python3.11/site-packages/fastmcp-2.14.7.dist-info/METADATA"]
+    fastmcp_paths = ["app/.venv/lib/python3.12/site-packages/fastmcp-2.14.7.dist-info/METADATA"]
     shipped = {e.get("id"): e for e in (doc.get("vulnerabilities") or [])}
     assert set(shipped) == set(gosu_ids) | set(tar_ids) | set(fastmcp_ids), (
         f"the shipped vulnerability suppressions must be exactly the gosu set, the tar set, and the fastmcp pair; got {sorted(shipped)}"

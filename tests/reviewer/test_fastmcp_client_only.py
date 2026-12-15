@@ -159,7 +159,7 @@ def test_the_trivyignore_pins_exactly_the_two_fastmcp_entries():
     ]
     assert other_fastmcp_entries == [], "no other fastmcp entries belong in the file"
     for entry in entries:
-        assert entry["paths"] == ["app/.venv/lib/python3.11/site-packages/fastmcp-2.14.7.dist-info/METADATA"], entry
+        assert entry["paths"] == ["app/.venv/lib/python3.12/site-packages/fastmcp-2.14.7.dist-info/METADATA"], entry
         assert entry["expired_at"] == "2027-02-07T00:00:00Z", entry["expired_at"]
         assert "client" in entry["statement"], entry["statement"]
         assert "runs no fastmcp server" in entry["statement"], entry["statement"]
