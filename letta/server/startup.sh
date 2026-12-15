@@ -9,6 +9,13 @@ HOST="${HOST:-0.0.0.0}"
 export HOST  # v0.16.40.1 (A-1): without the export, app.py reads os.getenv("HOST") -> None -> "localhost" -> the U-7 guard treats a 0.0.0.0 bind as loopback and 403s every service-name request
 PORT="${PORT:-8283}"
 
+# This script's own directory — assigned ONCE, at the top, before ANY use
+# (the internal-Postgres branch sources encryption_key.sh from here; the
+# maintenance branch execs maintenance.py from here). Resolving it later,
+# after a branch that uses it, would source an empty-prefix path and die
+# under set -e.
+startup_dir="$(cd "$(dirname "$0")" && pwd)"
+
 # v0.16.41 (S-2/F-5): LETTA_DIR lives under /data (volume-backed, mode
 # 755 — traversable by the sandbox uid). The old /root/.letta layout made
 # /root (mode 700) a hard traversal wall: uid 1000 could not reach the
@@ -23,7 +30,21 @@ PORT="${PORT:-8283}"
 if [ -n "${LETTA_DIR:-}" ]; then
     echo "LETTA_DIR override detected: ${LETTA_DIR}"
 else
-    if [ -d /root/.letta ] && [ -n "$(ls -A /root/.letta 2>/dev/null | head -1)" ]; then
+    # a pre-.41 volume is detected only when /root/.letta is a mount
+    # point (looked up in /proc/mounts) or carries the old agent_files/
+    # layout. A directory that a `docker exec`-run CLI created (the
+    # documented `letta secrets reencrypt` runs without the server's
+    # LETTA_DIR, so letta's import creates /root/.letta/logs) must not
+    # trip the banner: that directory is not a volume, and treating it
+    # as one kept tool execution off after a documented exec + restart.
+    _ROOT_LETTA_IS_VOLUME=0
+    if grep -q ' /root/.letta ' /proc/mounts 2>/dev/null; then
+        _ROOT_LETTA_IS_VOLUME=1
+    fi
+    if [ -d /root/.letta/agent_files ]; then
+        _ROOT_LETTA_IS_VOLUME=1
+    fi
+    if [ "${_ROOT_LETTA_IS_VOLUME}" = "1" ]; then
         echo "WARNING: a populated /root/.letta was found (a pre-v0.16.41 volume mount)."
         echo "v0.16.41 moved LETTA_DIR to /data/letta (the sandbox uid cannot traverse /root)."
         echo "ACTION REQUIRED: change your volume mount from ':/root/.letta' to ':/data/letta'"
@@ -351,6 +372,17 @@ PSQLRECOVER
     # Set default connection URI for internal postgres
     export LETTA_PG_URI="postgresql://${POSTGRES_USER:-letta}:${POSTGRES_PASSWORD}@localhost:5432/${POSTGRES_DB:-letta}"
     echo "Using internal PostgreSQL at: localhost:5432 (scram-sha-256, generated password)"
+
+    # v0.16.44: generate the encryption key file on first boot (only in
+    # this internal-Postgres branch, after Postgres is ready and before the
+    # migration). The helper exports nothing and never prints the key or
+    # its length: the server reads the key from the file itself
+    # (letta/settings.py). keys/ stays root:root 0700 — the ownership
+    # handling earlier in this file deliberately leaves it alone.
+    # shellcheck disable=SC1091
+    # (the helper sits next to this script at runtime)
+    . "${startup_dir}/encryption_key.sh"
+    letta_ensure_key_file "${LETTA_DIR:-/data/letta}"
 fi
 
 # Attempt database migration
@@ -362,6 +394,42 @@ if ! alembic upgrade head; then
     exit 1
 fi
 echo "Database migration completed successfully."
+
+# v0.16.44: deployment preflight — converge stored secrets to the current
+# encryption key and record the key check (Postgres only; skips elsewhere
+# or without a key). Runs after the migration and before the collector and
+# the server. Exit 2 (key mismatch) or 3 (ambiguous secrets) do NOT stop
+# the container: Postgres stays up, the collector and the server do not
+# start, and a maintenance responder serves 503 on $HOST:$PORT in the
+# foreground so `docker exec … letta …` works for recovery. A restart
+# re-runs the preflight; the key file is reused, never replaced.
+# Exits 1 and 4 still stop the container with the same code.
+echo "Running deployment preflight..."
+if letta deployment preflight; then
+    echo "Deployment preflight completed successfully."
+else
+    preflight_rc=$?
+    case "$preflight_rc" in
+        2|3)
+            if [ "$preflight_rc" = "2" ]; then
+                maintenance_reason="key_mismatch"
+                echo "ERROR: deployment preflight: the configured encryption key is not the key the database was encrypted with (exit 2)."
+            else
+                maintenance_reason="ambiguous_secrets"
+                echo "ERROR: deployment preflight: ambiguous stored secrets need a manual decision — see the preflight log (exit 3)."
+            fi
+            echo "Entering maintenance mode: Postgres stays up; the collector and the server do not start; a maintenance responder serves 503 on $HOST:$PORT."
+            echo "Recovery: (1) run 'letta secrets reencrypt --apply --yes' with the current key (rows that decrypt are marked); (2) only rows that still fail: 'letta secrets reencrypt --apply --treat-ambiguous-as-plaintext --yes'; (3) restart, so the preflight writes the key check. Or 'letta deployment key-reset --discard-secrets --yes' to discard stored secrets."
+            # exec the stdlib responder DIRECTLY (python3 + the file next to
+            # this script): loading the letta CLI would import settings and
+            # the DB module — exactly what maintenance mode must survive
+            exec python3 "${startup_dir}/maintenance.py" --reason "$maintenance_reason" --host "$HOST" --port "$PORT"
+            ;;
+        4) echo "ERROR: deployment preflight: timed out waiting for the deployment advisory lock (exit 4)." ;;
+        *) echo "ERROR: deployment preflight failed (exit $preflight_rc)." ;;
+    esac
+    exit "$preflight_rc"
+fi
 
 # Set permissions for tool execution directory if configured
 if [ -n "$LETTA_SANDBOX_MOUNT_PATH" ]; then

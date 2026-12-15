@@ -28,6 +28,7 @@ loop's denial path).
 
 from __future__ import annotations
 
+import json
 from typing import Any, Optional, Tuple
 
 DENY_MESSAGE = "Tool '{name}' was denied by the security policy."
@@ -37,18 +38,13 @@ SANDBOX_NO_INJECTION_MESSAGE = (
 )
 
 
-def _arg_validation_enabled(agent_state) -> bool:
-    """Read the opt-in flag from agent metadata, exactly as init_security does."""
-    metadata = getattr(agent_state, "metadata", {}) or {}
-    return bool(metadata.get("enable_content_validation", False))
-
-
 async def evaluate_direct_tool_call(
     agent_state,
     actor,
     tool,
     tool_name: str,
     args: Optional[dict],
+    direct_attribution=None,
 ) -> Tuple[str, Optional[str], dict]:
     """Check one direct tool call against the agent's tool-call policy.
 
@@ -85,14 +81,21 @@ async def evaluate_direct_tool_call(
 
         def __init__(self):
             from letta.security.canary import CanaryChecker
+            from letta.settings import settings as _settings
 
             self.agent_id = agent_state.id
             self.actor = actor
             self.policy_checker = PolicyChecker()
             self.audit_logger = AuditLogger()
+            self.attribution = direct_attribution
             self.logger = get_logger(__name__)
             self.agent_state = agent_state
-            self.tool_arg_validation_enabled = _arg_validation_enabled(agent_state)
+            # v0.16.44: the constructor carries the deployment default; the
+            # async resolution below refines it with the
+            # admin-provenance validation_off override
+            self.tool_arg_validation_enabled = _settings.content_validation_default
+            self.tool_output_validation_enabled = _settings.content_validation_default
+            self.arg_validation_mode = _settings.arg_validation_mode
             self.canary_checker = CanaryChecker()
 
     shim = _PolicyAgentShim()
@@ -100,6 +103,10 @@ async def evaluate_direct_tool_call(
         await _sec.load_tool_call_policy(shim)
     except Exception:
         shim.policy_checker.deny_all = True
+    # v0.16.44: the same resolution the loop uses — deployment default
+    # plus the admin-provenance validation_off override
+    shim.tool_arg_validation_enabled = await _sec.content_validation_enabled(agent_state)
+    shim.tool_output_validation_enabled = shim.tool_arg_validation_enabled
 
     # Load the canary the way the loop does (fail-closed on error: a
     # fresh armed value still catches exfiltration).
@@ -118,10 +125,10 @@ async def evaluate_direct_tool_call(
     # The canary check runs FIRST, before any approval or denial
     # handling (a canary-bearing call must never reach a human approval
     # request) — same order as the loop, with the same audit event.
-    if canary_checker.check(canonical_args):
+    if canary_checker.check(canonical_args) or canary_checker.check_text(json.dumps(dict(args or {}))):
         from letta.security.audit_helpers import log_canary_detected
 
-        await log_canary_detected(shim.audit_logger, shim.agent_id, actor, tool_name, None, None)
+        await log_canary_detected(shim.audit_logger, shim.agent_id, actor, tool_name, None, None, attribution=shim.attribution)
         reason = f"Tool '{tool_name}' was denied by the security policy."
         return "deny", reason, canonical_args
 
@@ -134,7 +141,7 @@ async def evaluate_direct_tool_call(
             reason = APPROVAL_MESSAGE.format(name=tool_name)
             from letta.security.audit_helpers import log_tool_denied
 
-            await log_tool_denied(shim.audit_logger, shim.agent_id, actor, tool_name, reason, None, None, matched_rule="requires_approval_tool_rule")
+            await log_tool_denied(shim.audit_logger, shim.agent_id, actor, tool_name, reason, None, None, matched_rule="requires_approval_tool_rule", attribution=shim.attribution)
             return "approval", reason, canonical_args
 
     decision = await _sec.check_policy(shim, tool_name, canonical_args, None, None)
@@ -143,11 +150,12 @@ async def evaluate_direct_tool_call(
 
         if decision.action == "require_approval":
             reason = APPROVAL_MESSAGE.format(name=tool_name)
-            await log_tool_denied(shim.audit_logger, shim.agent_id, actor, tool_name, reason, None, None, matched_rule=decision.matched_rule)
+            await log_tool_denied(shim.audit_logger, shim.agent_id, actor, tool_name, reason, None, None, matched_rule=decision.matched_rule, attribution=shim.attribution)
         else:
             reason = DENY_MESSAGE.format(name=tool_name)
             await log_tool_denied(
-                shim.audit_logger, shim.agent_id, actor, tool_name, decision.reason, None, None, matched_rule=decision.matched_rule
+                shim.audit_logger, shim.agent_id, actor, tool_name, decision.reason, None, None, matched_rule=decision.matched_rule,
+                attribution=shim.attribution,
             )
         return "deny" if decision.action != "require_approval" else "approval", reason, canonical_args
 

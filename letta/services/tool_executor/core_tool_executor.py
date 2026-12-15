@@ -18,6 +18,11 @@ from letta.schemas.sandbox_config import SandboxConfig
 from letta.schemas.tool import Tool
 from letta.schemas.tool_execution_result import ToolExecutionResult
 from letta.schemas.user import User
+from letta.services.agent_manager import AgentManager
+from letta.services.block_manager import BlockManager
+from letta.services.message_manager import MessageManager
+from letta.services.passage_manager import PassageManager
+from letta.services.run_manager import RunManager
 from letta.services.tool_executor.tool_executor_base import ToolExecutor
 from letta.utils import get_friendly_error_msg
 
@@ -26,6 +31,19 @@ logger = get_logger(__name__)
 
 class LettaCoreToolExecutor(ToolExecutor):
     """Executor for LETTA core tools with direct implementation of functions."""
+
+    def __init__(
+        self,
+        message_manager: MessageManager,
+        agent_manager: AgentManager,
+        block_manager: BlockManager,
+        run_manager: RunManager,
+        passage_manager: PassageManager,
+        actor: User,
+        attribution=None,
+    ):
+        super().__init__(message_manager, agent_manager, block_manager, run_manager, passage_manager, actor)
+        self.attribution = attribution
 
     async def execute(
         self,
@@ -313,6 +331,7 @@ class LettaCoreToolExecutor(ToolExecutor):
             text=content,
             actor=actor,
             tags=tags,
+            attribution=self.attribution,
         )
         await self.agent_manager.rebuild_system_prompt_async(agent_id=agent_state.id, actor=actor, force=True)
         return None
@@ -323,7 +342,7 @@ class LettaCoreToolExecutor(ToolExecutor):
         current_value = str(agent_state.memory.get_block(label).value)
         new_value = current_value + "\n" + str(content)
         agent_state.memory.update_block_value(label=label, value=new_value)
-        await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor)
+        await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution)
         return new_value
 
     async def core_memory_replace(
@@ -341,7 +360,7 @@ class LettaCoreToolExecutor(ToolExecutor):
             raise ValueError(f"Old content '{old_content}' not found in memory block '{label}'")
         new_value = current_value.replace(str(old_content), str(new_content))
         agent_state.memory.update_block_value(label=label, value=new_value)
-        await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor)
+        await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution)
         return new_value
 
     async def memory_replace(
@@ -397,7 +416,7 @@ class LettaCoreToolExecutor(ToolExecutor):
         # Write the new content to the block
         agent_state.memory.update_block_value(label=label, value=new_value)
 
-        await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor)
+        await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution)
 
         return new_value
 
@@ -533,7 +552,7 @@ class LettaCoreToolExecutor(ToolExecutor):
 
             new_value = apply_unified_patch_to_value(str(memory_block.value), patch)
             agent_state.memory.update_block_value(label=label, value=new_value)
-            await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor)
+            await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution)
 
             return new_value
 
@@ -669,7 +688,7 @@ class LettaCoreToolExecutor(ToolExecutor):
                 patch_text = "\n".join(action["patch_lines"])
                 new_value = apply_unified_patch_to_value(str(memory_block.value), patch_text)
                 agent_state.memory.update_block_value(label=action["label"], value=new_value)
-                await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor)
+                await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution)
                 results.append(f"Updated memory block '{action['label']}'")
 
             else:
@@ -737,7 +756,7 @@ class LettaCoreToolExecutor(ToolExecutor):
         # Write into the block
         agent_state.memory.update_block_value(label=label, value=new_value)
 
-        await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor)
+        await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution)
 
         return new_value
 
@@ -769,7 +788,7 @@ class LettaCoreToolExecutor(ToolExecutor):
 
         agent_state.memory.update_block_value(label=label, value=new_memory)
 
-        await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor)
+        await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution)
 
         return new_memory
 
@@ -889,7 +908,7 @@ class LettaCoreToolExecutor(ToolExecutor):
         # Add the persisted block to memory
         agent_state.memory.set_block(persisted_block)
 
-        await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor)
+        await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution)
         return (
             f"Successfully created memory block '{label}'. "
             f"Your system prompt has been recompiled with the new memory block and is now active in your context."

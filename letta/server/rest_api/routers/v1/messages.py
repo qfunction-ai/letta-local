@@ -12,6 +12,7 @@ from letta.schemas.letta_message import LettaMessageSearchResult, LettaMessageUn
 from letta.schemas.letta_request import CreateBatch
 from letta.schemas.letta_response import LettaBatchMessages
 from letta.schemas.message import Message, SearchAllMessagesRequest
+from letta.server.rest_api.principal import principal_storage_id
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
 from letta.server.server import SyncServer
 from letta.settings import settings
@@ -121,13 +122,31 @@ async def create_batch(
         logger.warning("Batch job polling is disabled. Enable batch processing by setting LETTA_ENABLE_BATCH_JOB_POLLING to True.")
 
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+
+    # every agent_id in the batch must live in the actor's organization
+    # (get_agents_by_ids_async is org-scoped but silently returns a
+    # subset); one foreign or missing id refuses the whole request with
+    # 404 BEFORE the job row exists — nothing is written
+    from letta.orm import Agent as AgentModel
+    from letta.server.db import db_registry
+    from letta.services.helpers.id_scope_helper import assert_ids_in_organization_async
+
+    async with db_registry.async_session() as session:
+        await assert_ids_in_organization_async(session, AgentModel, [r.agent_id for r in payload.requests], actor.organization_id, "agent")
+
     batch_job = BatchJob(
         user_id=actor.id,
         status=JobStatus.running,
         metadata={
             "job_type": "batch_messages",
         },
-        callback_url=str(payload.callback_url),
+        # None stays None: str(None) would be the literal "None", which the
+        # save-time callback validation rightly refuses.
+        callback_url=str(payload.callback_url) if payload.callback_url else None,
+        # the scheduler resumes this batch outside the request; it carries
+        # the principal explicitly so a revoked or detached app stops the
+        # work at resume time
+        principal_id=principal_storage_id(request),
     )
 
     try:
@@ -143,6 +162,8 @@ async def create_batch(
             sandbox_config_manager=server.sandbox_config_manager,
             job_manager=server.job_manager,
             actor=actor,
+            principal_id=principal_storage_id(request),
+            attribution=getattr(headers, "attribution", None),
         )
         await batch_runner.step_until_request(batch_requests=payload.requests, letta_batch_job_id=batch_job.id)
 

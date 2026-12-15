@@ -5,7 +5,7 @@ if TYPE_CHECKING:
     from letta.orm.agent import Agent
     from letta.orm.archive import Archive
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from letta.orm.base import Base
@@ -24,7 +24,10 @@ class ArchivesAgents(Base):
     archive_id: Mapped[str] = mapped_column(String, ForeignKey("archives.id", ondelete="CASCADE"), primary_key=True)
 
     # track when the relationship was created and if agent is owner
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default="now()")
+    # func.now() renders CURRENT_TIMESTAMP on sqlite and now() on
+    # postgres; the raw string "now()" stores the literal into sqlite and
+    # breaks the datetime parser when the row is read back
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     is_owner: Mapped[bool] = mapped_column(Boolean, default=False, doc="Whether this agent created/owns the archive")
 
     # relationships

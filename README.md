@@ -21,7 +21,7 @@ Upstream assumes models support native OpenAI-style tool calling. Most local mod
 - **Landlock + seccomp-BPF sandbox.** Kernel-level filesystem and network isolation for tool execution subprocesses. Works inside Docker Desktop containers with zero extra flags, on bare Linux, no external dependencies. Replaces the Docker sandbox backend (which required root-equivalent Docker socket access).
 - **Agent OS-compatible policy engine.** Argument-level rules, rate limiting, regex matching, YAML loading. Schema matches Microsoft's Agent Governance Toolkit so policy files are interchangeable. No AGT dependency.
 - **Unified audit logging.** Every security event (tool execution, denial, approval request, canary detection, secret detection, message sent) is logged with agent ID, actor, step/run IDs, and matched rule. Fork-only module — no upstream equivalent.
-- **Canary exfiltration detection.** A random canary value is injected into the agent's memory. Before every tool call, the arguments are checked for the canary. If found, the tool call is blocked — that's a prompt exfiltration attack. Post-LLM output filtering also redacts canary tokens from assistant messages before they reach the user.
+- **Canary exfiltration detection.** A random canary value is injected into the agent's memory. Before every tool call, the arguments are checked for the canary — the parsed arguments and the raw string, before any approval or rejection path. If found, the tool call is blocked — that's a prompt exfiltration attack — and a call rejected for any other reason (an unknown or disallowed tool, malformed arguments) is checked first too, its arguments stored redacted. Post-LLM output filtering also redacts canary tokens from assistant messages before they reach the user.
 - **Secret scanning.** Entropy + regex detection in tool arguments. Shannon entropy ≥4.5 bits/char in strings of 20+ chars is the primary signal. Regex patterns (AWS keys, GitHub tokens, PEM keys, Slack tokens, Stripe keys) are confirmatory. Routed through the policy engine via `CONTAINS_SECRET` operator. Default: audit (log + warn in tool result, don't block). Configurable to deny or require approval.
 - **Tool calling mode override.** `tool_calling_mode: "native" | "prompt"` on LLMConfig overrides auto-detection entirely. For models unreliable at native tool calling under the real system prompt (e.g., reasoning models on Ollama), set `tool_calling_mode="prompt"` and skip the probe.
 - **Ollama reasoning model auto-detection.** The Ollama provider detects the `thinking` capability via `/api/show` and sets `enable_reasoner=True`. The V1 agent path now honors provider-detected reasoning capability instead of overriding it to `False`. Thinking mode (`chat_template_args: {enable_thinking: true}`) is sent in the LLM request for all `enable_reasoner` models.
@@ -59,8 +59,34 @@ While a provider type is off, its environment configuration is ignored, a bring-
 ### Prerequisites
 
 - Python 3.11+
-- PostgreSQL 16 with pgvector extension
+- PostgreSQL 16 or 17 with pgvector extension
 - At least one local inference server (Ollama, vLLM, etc.)
+
+> **Upgrading the single-container image from a postgres 15 volume:**
+> the .44 image base is postgres 17 and refuses to start on a data
+> directory initialised by an older major — it prints the
+> dump-and-restore instructions and leaves the directory untouched.
+> Dump with `pg_dumpall` from the old image, strip the old client's
+> restriction markers with a filtered copy (the new client refuses a
+> marker it did not mint and would restore the later sections into the
+> wrong database):
+>
+> ```bash
+> grep -vE '^\\(un)?restrict ' letta-dump.sql > letta-dump.clean.sql
+> ```
+>
+> Then restore with the sequence the upgrade witness uses:
+>
+> 1. Start the new image on an **empty** data volume, with the postgres
+>    command overridden so no server, migrations or seed run:
+>    `docker run -d --name <tmp> -v <data-volume>:/var/lib/postgresql/data -e POSTGRES_USER=letta -e POSTGRES_PASSWORD=<pw> -e POSTGRES_DB=letta <new-image> postgres -c listen_addresses=''`
+> 2. Restore into it with the same user and database:
+>    `docker exec -i <tmp> psql -U letta -d postgres -q < letta-dump.clean.sql`
+> 3. Stop that container (`docker stop <tmp>`).
+> 4. Start the new image normally on the same volume.
+>
+> Fresh installs are unaffected: new volumes initialise directly on 17.
+> Compose and external databases are unaffected.
 
 ### 1. Install
 
@@ -101,15 +127,49 @@ vllm serve Qwen/Qwen2.5-1.5B-Instruct --port 9000 \
 
 ### 4. Start the Letta server
 
-Secure mode is on by default (v0.16.38+): the server requires a password. Set one and pass it to every client:
+Secure mode is on by default (v0.16.38+): the server requires a password. Set one and pass it to every client. Since v0.16.44 an encryption key is also required — without one the server refuses to start and secrets are refused at the API (see [Keys](#keys)).
+
+Make the key **once** and keep it: a restart with a different key cannot read the secrets stored before it, and a key generated inline would change on every start. Back the file up with your credentials.
 
 ```bash
+python -c "import secrets;print(secrets.token_urlsafe(48))" > ~/.letta-encryption-key && chmod 600 ~/.letta-encryption-key
 LETTA_SERVER_PASSWORD="my-local-password" \
+LETTA_ENCRYPTION_KEY_FILE=~/.letta-encryption-key \
 LETTA_PG_URI="postgresql+asyncpg://letta:letta@localhost:5433/letta" \
 python -c "from letta.server.rest_api.app import start_server; start_server(port=8383)"
 ```
 
 The password is a single shared credential. There are no per-user accounts or scopes: everyone who has it has full access to the API, every agent and every stored secret. Give it only to people you'd give the server itself, never to tools, and rotate it by restarting with a new `LETTA_SERVER_PASSWORD`.
+
+Since v0.16.44 the server password is **not accepted on data routes** (agents, chat/completions, messages, providers, model listing — everything except the admin, internal and documentation routes). Data routes want an app credential (`llapp_…`, created through `/v1/admin`) naming the acting user — with a verified delegated identity (below) or, for an app without identity config, the `LETTA_ALLOW_APP_USER_HEADER` migration switch restoring the attribution-only `user_id` header — or, for local single-user use, `LETTA_ADMIN_DATA_PLANE=allow`, which restores the password's data-route access with a deprecation warning and an audit event per route. Insecure loopback mode (`LETTA_SERVER_SECURE=false`) is unaffected. See the [consumer notice](plans/V016_44_CONSUMER_NOTICE.md) for the full explanation.
+
+#### Delegated identity (apps acting as verified users)
+
+An app can verify its end users instead of naming them. Configure the
+app with an identity config (admin-written: inline public keys or an
+OIDC issuer URL for JWKS), and have the client send each request with a
+signed assertion in the `X-Letta-User-Assertion` header. The server
+verifies the assertion and maps the subject to a user by (organization,
+issuer, subject).
+
+- **Assertion claims.** `iss` is the app id; `aud` is the deployment's
+  `deployment_id`, which an admin reads from `GET /v1/admin/posture`;
+  `sub` is the user's external subject; `exp` and `iat` are required,
+  the lifetime at most the configured maximum (300 seconds or less)
+  with 60-second leeway.
+- **Identity limits.** An app assertion lives at most 300 s plus the
+  60 s leeway. An OIDC ID token is accepted until its own `exp` —
+  set `max_token_age_seconds` in the identity config to bound
+  long-lived issuer tokens. Users map on `sub`, never on mutable
+  claims like email.
+- **The migration switch.** `LETTA_ALLOW_APP_USER_HEADER` (both the
+  documented name and `LETTA_APP_ALLOW_USER_HEADER` are accepted)
+  restores the trusted `user_id` header for apps **without** identity
+  config — a migration aid, default off, warned once at startup; it
+  never applies to an app with identity config.
+
+The [consumer notice](plans/V016_44_CONSUMER_NOTICE.md) points here for
+the delegated-identity details.
 
 HTTPS: `LOCAL_HTTPS=true` serves TLS with the key and certificate named by `LETTA_SSL_KEYFILE` and `LETTA_SSL_CERTFILE` (default `certs/localhost-key.pem` and `certs/localhost.pem` in a checkout). The image doesn't include those files, and the repository's localhost key is public, so in a container mount your own pair. For anything beyond one machine, terminate TLS at a reverse proxy.
 
@@ -159,37 +219,78 @@ Results are cached in-memory. The probe only runs once per model per process.
 
 ## Backup and restore
 
-Back up the database, the `/data/letta` volume and `LETTA_ENCRYPTION_KEY` (which is in neither volume). The procedure, and the witness that tests it, are in [docs/backup-restore.md](docs/backup-restore.md).
+Back up the database, the `/data/letta` volume, and the encryption key — in the single-container image the key file is `/data/letta/keys/encryption_key`, and it is backed up as a **separate `keys/` archive** so one stolen data archive never holds both the data and the key. The procedure, and the witness that tests it, are in [docs/backup-restore.md](docs/backup-restore.md).
 
 ## Turning on encryption on an existing install
 
-If the server ran without `LETTA_ENCRYPTION_KEY`, secrets (agent API keys, provider keys, MCP tokens) are stored as plaintext in the database. Setting a key later does **not** re-encrypt them. Fix:
+If the server ran without an encryption key, secrets (agent API keys, provider keys, MCP tokens) were stored as plaintext. Since v0.16.44 setting a key is enough to converge them — but how depends on the install:
 
-1. Set `LETTA_ENCRYPTION_KEY` (32+ random characters).
-2. Dry run — see what would change (in the container). With an external database (`LETTA_PG_URI` points at it):
+- **Single-container image**: just restart. The startup script runs the deployment preflight, which **re-encrypts the plaintext rows with the current key automatically**, then records a key check.
+- **Other installs** (pip, `python -c`): there is no startup preflight — after setting the key, run it once yourself:
+  ```bash
+  letta deployment preflight
+  ```
+  It performs the same convergence and records the key check.
+
+Manual run (optional — the same convergence the startup preflight performs, useful when you want to see the counts first or converge a running server without waiting for a restart):
+
+```bash
+docker exec <container> letta secrets reencrypt            # dry run: counts, never values
+docker exec <container> letta secrets reencrypt --apply --yes
+```
+
+Ambiguous rows block `--apply` unless you re-enter those secrets through the API (the write path now encrypts them) or pass `--treat-ambiguous-as-plaintext --yes`, declaring no other key has ever been used on this database. A second `--apply` changes nothing (idempotent). The command also encrypts and moves plaintext left in the legacy columns beside the encrypted ones (old MCP tokens, OAuth tokens, provider keys, environment variables), and clears those copies. It is safe to run against a live server: each row is rewritten only if it still holds the value the scan read, and rows changed mid-run are listed as "changed while this ran" — run it again for them. Run it as documented, then restart: tool execution stays on (an exec-run CLI no longer trips the old-layout volume detection at startup).
+
+**Do not downgrade below v0.16.40 after secrets have been written (or after `--apply`) without restoring a database backup taken before the upgrade** — older versions read the marked ciphertext (`enc:v1:...`) as plaintext, silently handing garbage credentials to tools. The same rule covers the whole v0.16.44 upgrade: its database migrations are one-way, so in a compose deployment a plain image swap back to an older release fails against the migrated schema — the rollback is restoring the pre-upgrade backup (see [docs/backup-restore.md](docs/backup-restore.md)), and an older-version replica must not run against the migrated database alongside the new one.
+
+### Keys
+
+- **Where the key comes from**, in resolution order: `LETTA_ENCRYPTION_KEY` in the environment, then the file named by `LETTA_ENCRYPTION_KEY_FILE`, then — in the single-container image only — the generated file `/data/letta/keys/encryption_key` (created on first boot, mode 0600 in a 0700 directory, reused on every later boot, never replaced).
+- **Compose and external-database users must set `LETTA_ENCRYPTION_KEY`** before starting: there is no managed volume to generate into, and without a key the server refuses to start. The single-container image with a `/data` volume needs no change.
+- **Make a key** with, for example:
+  ```bash
+  python -c "import secrets;print(secrets.token_urlsafe(48))"
+  ```
+- **The plaintext opt-out**: `LETTA_ALLOW_PLAINTEXT_SECRETS=true` restores the old plaintext behaviour for deployments that cannot set a key. It is **refused on a database that is already encrypted** — once the key check row exists, the server and the preflight stop with "this database is encrypted; the plaintext opt-out cannot be used on it".
+
+#### Keys and passwords (docker compose)
+
+Compose requires both a database password and an encryption key — the
+stack refuses to start without them.
+
+Generate both into `.env` (never commit that file), appending only when
+absent so a re-run never replaces a key that already reads stored
+secrets. The encryption key is generated **once** and kept — a key regenerated on every boot cannot
+read the secrets stored before it:
+
+```bash
+grep -q '^LETTA_PG_PASSWORD=' .env || echo "LETTA_PG_PASSWORD=$(openssl rand -base64 24 | tr '+/' '-_')" >> .env
+grep -q '^LETTA_ENCRYPTION_KEY=' .env || echo "LETTA_ENCRYPTION_KEY=$(openssl rand -hex 32)" >> .env
+```
+
+The password uses base64url, so it holds no quote characters — safe to
+embed in the `ALTER USER` statement below.
+
+**Existing volume?** If your database was created with the old default
+password, rotate it without losing data:
+
+1. Put the old default into `.env` as the database password (the value `letta`) and start the stack.
+2. Generate the new password into a shell variable, then pipe the `ALTER USER` statement into psql — the password never appears on a command line. Update `.env` to the new value before dropping the variable:
    ```bash
-   docker exec <container> letta secrets reencrypt
+   NEWPW="$(openssl rand -base64 24 | tr '+/' '-_')"
+   printf "ALTER USER letta PASSWORD '%s';\n" "$NEWPW" | docker compose exec -T letta-db psql -U letta -d letta
+   grep -v '^LETTA_PG_PASSWORD=' .env > .env.new
+   printf 'LETTA_PG_PASSWORD=%s\n' "$NEWPW" >> .env.new
+   mv .env.new .env && chmod 600 .env
+   unset NEWPW
    ```
-   With the single-container install (internal PostgreSQL, generated password), the command needs the database URI — the server's own `LETTA_PG_URI` lives only inside `startup.sh`'s process tree, and without it the CLI falls back to `letta:letta@localhost` and fails authentication:
-   ```bash
-   docker exec <container> sh -c 'LETTA_PG_URI="postgresql://letta:$(cat /var/lib/postgresql/data/.letta_pg_password 2>/dev/null || cat /data/letta/pg_password)@localhost:5432/letta" letta secrets reencrypt'
-   ```
-   Reports counts per class: unmarked-encrypted (to be marked), plaintext (to be encrypted), ambiguous (needs a decision). Ambiguous rows are listed by table/column/ID — never values.
-3. Apply — the same two forms with `--apply --yes`:
-   ```bash
-   docker exec <container> letta secrets reencrypt --apply --yes
-   docker exec <container> sh -c 'LETTA_PG_URI="postgresql://letta:$(cat /var/lib/postgresql/data/.letta_pg_password 2>/dev/null || cat /data/letta/pg_password)@localhost:5432/letta" letta secrets reencrypt --apply --yes'
-   ```
-   Ambiguous rows block `--apply` unless you re-enter those secrets through the API (the write path now encrypts them) or pass `--treat-ambiguous-as-plaintext --yes`, declaring no other key has ever been used on this database.
-4. Only then set `LETTA_REQUIRE_ENCRYPTION=true` (refuses future plaintext stores).
+3. If you set `LETTA_PG_URI`, update its password part too, then restart the stack.
 
-A second `--apply` changes nothing (idempotent). After a successful run, the startup unmarked-rows warning goes quiet.
-
-The command also encrypts and moves plaintext left in the legacy columns beside the encrypted ones (old MCP tokens, OAuth tokens, provider keys, environment variables), and clears those copies.
-
-It is safe to run against a live server. Each row is rewritten only if it still holds the value the scan read, so a secret changed through the API while the command runs keeps its new value. Such rows are listed as "changed while this ran"; run the command again for them.
-
-**Do not downgrade below v0.16.40 after secrets have been written (or after `--apply`) without restoring a database backup taken before the upgrade** — older versions read the marked ciphertext (`enc:v1:...`) as plaintext, silently handing garbage credentials to tools.
+While the server connects with the known default it logs a warning at
+startup (the value itself is never logged). `GET /v1/admin/posture`
+(admin credential) carries the sandbox/audit detail that used to be on
+`/v1/health`.
+- **There is no key rotation in this release**: changing the key on a database that holds encrypted rows trips the mismatch check (maintenance mode, `key_mismatch`). Losing the key costs only the stored secrets: agents, memory and messages are unaffected, and the recovery is `docker exec <container> letta deployment key-reset --discard-secrets --yes` followed by re-entering the secrets — see [docs/backup-restore.md](docs/backup-restore.md).
 
 ## Configuration
 
@@ -271,12 +372,14 @@ Kernel-level isolation for tool execution subprocesses. No Docker socket, no ext
 
 **Sandbox type selection hierarchy:** E2B → Modal → Landlock → Local. Landlock is auto-detected at runtime via `tool_settings.landlock_available` (queries the kernel ABI version). If Landlock is not available, LOCAL sandbox execution is **refused (fail-closed, S-3)** unless the operator sets `LETTA_ALLOW_UNSANDBOXED=true` in the server environment — which emits a loud startup warning, because tools then run without isolation.
 
-**Network access for tools:**
-```python
-# Tools that need network access can declare it via metadata:
-tool.metadata_["requires_network"] = True
-# The executor auto-promotes this to allow_tcp_connect=True on the Landlock config
-```
+**Network access for tools (grant-only):** a tool gets network egress
+only through an explicit ToolNetworkGrant written by the admin
+(`grant-only` — nothing in tool metadata auto-promotes a grant, and
+the grant hash covers the tool's source, requirements, schemas, name
+and type, so any change voids it with an audited event). At runtime
+the executor checks the grant and applies the Landlock TCP
+allow/deny to exactly the granted tool's calls; a tool without a
+grant runs with TCP connect denied.
 
 DNS over TCP is forced via `options use-vc` in `/etc/resolv.conf` (added in the Dockerfile) because Landlock blocks UDP.
 
@@ -288,7 +391,6 @@ config = LandlockSandboxConfig(
     allowed_read_paths=["/usr", "/lib", "/lib64", "/etc"],
     allowed_write_paths=["/path/to/tool_exec_dir"],
     allowed_execute_paths=["/usr/bin", "/usr/local/bin"],
-    allow_tcp_connect=False,  # opt-in
     allow_tcp_bind=False,     # opt-in
     block_fork=True,          # prevent fork bombs
     timeout=180,
@@ -296,6 +398,8 @@ config = LandlockSandboxConfig(
 ```
 
 **Docker sandbox removed.** The Docker sandbox backend (which required Docker socket access — a root-equivalent privilege) has been removed from this fork. Landlock replaces it with kernel-level isolation that doesn't require any special host access. Existing agents with `sandbox_type='docker'` are migrated to `sandbox_type='local'` via Alembic; runtime auto-detection routes to Landlock when the kernel supports it.
+
+- **Provider and model egress.** Provider and model HTTP clients do not follow redirects: a 3xx is an error, never a hop to another host. Provider/model URLs from apps are refused for link-local, cloud metadata (including Alibaba's 100.100.100.200), loopback and unspecified addresses at write time and re-checked at refresh. Environment keys that change how an interpreter starts or which code it loads are refused on agent and sandbox-config env and dropped at spawn; proxy/CA keys (`*_PROXY`, the CA bundles) are admin-only via the sandbox-config env, so granted tools work behind a corporate proxy or a TLS-inspecting CA; sidecar packages are found through the server process's own `PYTHONPATH`.
 
 ## Policy engine
 
@@ -424,11 +528,10 @@ pytest tests/integration_test_local_model_agent.py -v
 ### Closed in v0.16.40: L-10
 
 - **L-10 — SSRF in the server-side image fetch.** Any authenticated caller could put an arbitrary URL in an image message and the server would fetch it — loopback, RFC 1918, link-local, the cloud metadata address (169.254.169.254) — and feed the response to the model. Closed in v0.16.40: destination addresses are resolved and validated before connecting (the connection is pinned to the validated IP, closing DNS-rebinding), redirects are followed manually with re-validation at each hop (max 3), the content type must be `image/*`, and the body is capped at 10 MB with a streamed abort. Lab setups serving images internally can set `LETTA_IMAGE_FETCH_ALLOW_PRIVATE=true` (logs a startup note; defaults off).
-
 ### Open holes
 
 - **L-7 — encryption key handling.**
-- **L-8 — Landlock network rules depend on the kernel.** Where the kernel accepts them (Docker Desktop with kernel 7.0.14 / ABI 8 in our tests; Linux 6.7+), sandboxed tools can connect only to the allowed ports (default 53, 80, 443); the database, Redis and server ports are always refused, and the release rig checks this on every run. Where the kernel rejects them (seen on older Docker Desktop kernels; the health endpoint reports `landlock_net_rules_enforced: false`), network-enabled tools are refused, and other tools' connections are not port-restricted by Landlock, so authentication is what protects the local API.
+- **Landlock network rules depend on the kernel.** Where the kernel accepts them (Docker Desktop with kernel 7.0.14 / ABI 8 in our tests; Linux 6.7+), sandboxed tools can connect only to the allowed ports (default 53, 443); the database, Redis and server ports are always refused, and the release rig checks this on every run. Where the kernel rejects them (seen on older Docker Desktop kernels; `GET /v1/admin/posture` reports `landlock_net_rules_enforced: false`), network-enabled tools are refused, and other tools' connections are not port-restricted by Landlock, so authentication is what protects the local API.
 - **L-9 — seccomp filter coverage.**
 - **Approval run-scoping (RC-7).** Approval binding matches `tool_call_id` only, with no run_id check; the last-two-messages gate is the only temporal scope.
 - **numpy/OpenBLAS sandbox hang (RC-8) — mitigated in v0.16.39.** Sandboxed tools now run with single-threaded BLAS; confirmed live (numpy 2.3.2 import + compute under Landlock). See [Known issues](#known-issues).
@@ -462,6 +565,19 @@ Letta archived the V1 server in August 2026 and now develops Letta Code, a separ
 ## Lineage
 
 This code comes from the Letta V1 server (archived upstream; last upstream version 0.16.8). LettaLocal's history was re-rooted, so it shares no git history with upstream. Versions 0.16.9 and later are QFunction's own — upstream 0.16.x tags do not correspond to LettaLocal releases.
+
+## Verifying published images
+
+Release images are published to `ghcr.io/qfunction-ai/letta-local` and signed with Sigstore keyless signing (cosign v3.1.5, the installer's default). Verify with cosign v3 or later:
+
+```
+cosign verify \
+  --certificate-identity "https://github.com/qfunction-ai/letta-local/.github/workflows/container-publish.yml@refs/tags/v0.16.44" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  ghcr.io/qfunction-ai/letta-local:0.16.44
+```
+
+Replace `v0.16.44` with the release tag you pulled (the image tag drops the leading `v`). A signature whose certificate identity does not match this workflow at that tag reference refuses to verify.
 
 ## Contributing
 

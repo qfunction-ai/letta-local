@@ -81,15 +81,26 @@ def legacy_present_sql(table: str, legacy: str, kind: str) -> str:
 
 
 def legacy_action(kind: str, legacy_value, enc_value):
-    """What reencrypt does with a legacy value: "clear" (the encrypted column has it), "move" (encrypt it into
-    the encrypted column, then clear), or None (nothing stored)."""
+    """What reencrypt does with a legacy value: "clear" (the encrypted column has it AND it decrypts
+    under the current key), "move" (encrypt it into the encrypted column, then clear), "kept" (an
+    encrypted copy exists but does not verify — the legacy plaintext is the only readable copy, so
+    both stay and the row is counted as kept), or None (nothing stored)."""
     if legacy_value is None or legacy_value == "":
         return None
     # K: a JSON null decodes to "no headers" — the same as SQL NULL, and
     # the SQL predicate already excludes such rows (belt and braces).
     if kind == "json" and legacy_value == "null":
         return None
-    return "clear" if enc_value is not None else "move"
+    if enc_value is None:
+        return "move"
+    enc_text = enc_value if isinstance(enc_value, str) else legacy_plaintext(kind, enc_value)
+    try:
+        CryptoUtils.decrypt(enc_text)
+    except Exception:
+        # a corrupt value or one written under another key: destroying
+        # the legacy copy would destroy the only readable one
+        return "kept"
+    return "clear"
 
 
 def legacy_plaintext(kind: str, legacy_value) -> str:
@@ -121,13 +132,13 @@ async def _legacy_rows():
 
 
 async def _legacy_counts() -> dict:
-    counts = {"clear": 0, "move": 0}
+    counts = {"clear": 0, "move": 0, "kept": 0}
     async for *_rest, action in _legacy_rows():
         counts[action] += 1
     return counts
 
 
-async def _apply_legacy(skipped: list | None = None) -> bool:
+async def _apply_legacy(skipped: list | None = None, progress=None) -> bool:
     """Move legacy-only plaintext into the encrypted column (encrypted, marked, round-trip checked) and clear
     every legacy copy. Batches of APPLY_BATCH per transaction; every touched row is re-read after the commit.
     Never prints values.
@@ -140,6 +151,10 @@ async def _apply_legacy(skipped: list | None = None) -> bool:
     skipped = skipped if skipped is not None else []
     work: dict[str, list] = {}
     async for table, legacy, enc, kind, row_id, legacy_value, enc_value, action in _legacy_rows():
+        if action == "kept":
+            # the encrypted copy does not verify: both values stay
+            # untouched, and the row is reported as kept
+            continue
         work.setdefault(table, []).append((legacy, enc, kind, row_id, legacy_value, action))
     changed = False
     # K: clear JSON-null residue without moving it — the JSON value
@@ -188,6 +203,8 @@ async def _apply_legacy(skipped: list | None = None) -> bool:
                             )
                         if result.rowcount == 1:
                             done.append((legacy, enc, kind, row_id, legacy_value, action))
+                            if progress is not None:
+                                progress()
                         else:
                             skipped.append(f"{table}.{legacy} id={row_id}")
         async with db_registry.async_session() as session:
@@ -273,7 +290,7 @@ def _batches(rows, size=None):
         yield rows[i : i + size]
 
 
-async def _apply(treat_ambiguous: bool, skipped: list | None = None) -> bool:
+async def _apply(treat_ambiguous: bool, skipped: list | None = None, progress=None) -> bool:
     """Re-encrypt plaintext + unmarked-encrypted rows. Round-trip confirmation runs per row, INSIDE the
     transaction (a failure rolls that batch back), and every rewritten row is re-read post-commit and compared
     to its OWN expected plaintext (v0.16.40 review V-1).
@@ -324,6 +341,8 @@ async def _apply(treat_ambiguous: bool, skipped: list | None = None) -> bool:
                         )
                         if result.rowcount == 1:
                             written.append((col, row_id, expected_plain))
+                            if progress is not None:
+                                progress()
                         else:
                             skipped.append(f"{table}.{col} id={row_id}")
         # Phase 2: post-commit re-read of EVERY rewritten row, compared to its own expected plaintext.
@@ -342,7 +361,7 @@ async def _apply(treat_ambiguous: bool, skipped: list | None = None) -> bool:
         if written:
             changed_any = True
     # DS-1: legacy plaintext copies, after the encrypted columns are done
-    if await _apply_legacy(skipped):
+    if await _apply_legacy(skipped, progress=progress):
         changed_any = True
     return changed_any
 
@@ -363,14 +382,25 @@ def reencrypt(
     Dry run by default: reports per-class counts and the row IDs (never
     values) of ambiguous rows. --apply re-encrypts; ambiguous rows block
     unless --treat-ambiguous-as-plaintext + --yes.
+
+    This is step 1 and 2 of the recovery order when the deployment preflight
+    refuses (maintenance mode, reason key_mismatch or ambiguous_secrets):
+    (1) run reencrypt with the current key — rows that decrypt are marked;
+    (2) only rows that still fail are treated as plaintext, with
+    --treat-ambiguous-as-plaintext --yes; (3) restart, so the deployment
+    preflight writes the key check row. reencrypt itself NEVER writes the
+    key check row.
     """
-    # requires a key
+    # requires a key — the same resolver the server and the deployment
+    # preflight use: the environment, then LETTA_ENCRYPTION_KEY_FILE, then
+    # the managed keys/encryption_key file startup.sh writes
     from letta.settings import settings
 
-    if not getattr(settings, "encryption_key", None):
+    if not settings.resolved_encryption_key()[0]:
         raise typer.BadParameter(
-            "No encryption key configured (LETTA_ENCRYPTION_KEY). The command requires one — "
-            "re-encrypting requires knowing the destination key."
+            "No encryption key configured (LETTA_ENCRYPTION_KEY, LETTA_ENCRYPTION_KEY_FILE, or the managed "
+            "keys/encryption_key file). The command requires one — re-encrypting requires knowing the "
+            "destination key."
         )
 
     if apply and not yes:
@@ -441,28 +471,51 @@ def report_unmarked_secret_rows() -> None:
     """
     from letta.settings import settings
 
-    if not getattr(settings, "encryption_key", None):
+    if not settings.resolved_encryption_key()[0]:
         return
     import asyncio as _aio
 
-    async def _count() -> int:
+    async def _count() -> tuple[int, int]:
+        """(not yet re-encrypted, kept: the encrypted value does not
+        verify). A legacy copy is kept when its row's encrypted copy
+        exists but does not decrypt under the current key — the same
+        judgment reencrypt applies before clearing. A kept row's
+        encrypted value belongs to "kept" whichever form it takes, so
+        the backlog scan excludes those rows by id (no arithmetic)."""
         from sqlalchemy import text
 
         total = 0
+        kept = 0
         async with db_registry.async_session() as session:
-            for table, cols in SECRET_TABLES.items():
-                for _attr, col in cols:
-                    r = await session.execute(
-                        text(f"SELECT COUNT(*) FROM {table} WHERE {col} IS NOT NULL AND {col} NOT LIKE :m"),
-                        {"m": ENCRYPTION_MARKER + "%"},
-                    )
-                    total += r.scalar_one()
+            kept_ids: dict[tuple[str, str], set] = {}
             # DS-1: plaintext left in the legacy columns (K: JSON null is not plaintext)
             for table, legacy, enc, kind in LEGACY_COLUMNS:
                 cond = f"{legacy} <> ''" if kind == "notnull_text" else legacy_present_sql(table, legacy, kind)
-                r = await session.execute(text(f"SELECT COUNT(*) FROM {table} WHERE {cond}"))
-                total += r.scalar_one()
-        return total
+                r = await session.execute(text(f"SELECT id, {legacy}, {enc} FROM {table} WHERE {cond}"))
+                for row_id, legacy_value, enc_value in r.all():
+                    if legacy_action(kind, legacy_value, enc_value) == "kept":
+                        kept += 1
+                        kept_ids.setdefault((table, enc), set()).add(row_id)
+                    else:
+                        total += 1
+            for table, cols in SECRET_TABLES.items():
+                for _attr, col in cols:
+                    # kept-ness is per (row, encrypted column): the other
+                    # columns of a kept row still count towards the backlog
+                    skip = kept_ids.get((table, col)) or set()
+                    if skip:
+                        rows = await session.execute(
+                            text(f"SELECT id, {col} FROM {table} WHERE {col} IS NOT NULL AND {col} NOT LIKE :m"),
+                            {"m": ENCRYPTION_MARKER + "%"},
+                        )
+                        total += sum(1 for row_id, _v in rows.all() if row_id not in skip)
+                    else:
+                        r = await session.execute(
+                            text(f"SELECT COUNT(*) FROM {table} WHERE {col} IS NOT NULL AND {col} NOT LIKE :m"),
+                            {"m": ENCRYPTION_MARKER + "%"},
+                        )
+                        total += r.scalar_one()
+        return total, kept
 
     try:
         try:
@@ -474,12 +527,19 @@ def report_unmarked_secret_rows() -> None:
             import concurrent.futures
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
-                total = ex.submit(_aio.run, _count()).result()
+                total, kept = ex.submit(_aio.run, _count()).result()
         else:
-            total = _aio.run(_count())
+            total, kept = _aio.run(_count())
     except Exception:
         # Report-only: any failure (no DB yet, migration pending) is silent.
         return
+    if kept > 0:
+        logger.warning(
+            "%d stored secret value(s) are kept: the encrypted value does not verify under the "
+            "current key, so the legacy plaintext copy stays. Run `letta secrets reencrypt` "
+            "(dry run) to inspect those rows.",
+            kept,
+        )
     if total > 0:
         logger.warning(
             "%d stored secret value(s) are not yet marked-ciphertext (legacy plaintext or "

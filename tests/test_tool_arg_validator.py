@@ -54,10 +54,10 @@ class TestToolArgValidator:
         assert err is not None
         assert "SQL injection" in err
 
-    def test_fail_open_on_crash(self):
-        """Validator crash -> fail-open, returns None (no crash)."""
-        # Patch _check_type to raise — the try/except in validate_tool_args
-        # catches it and returns None
+    def test_crash_propagates_to_caller(self):
+        """v0.16.44: a validator crash propagates — the CALLER decides by
+        deployment mode (deny refuses fail-closed, audit records and
+        proceeds). The old fail-open contract is gone."""
         import unittest.mock
         with unittest.mock.patch(
             "letta.security.tool_arg_validator._check_type",
@@ -68,8 +68,8 @@ class TestToolArgValidator:
                 "properties": {"query": {"type": "string"}},
                 "required": ["query"],
             }
-            result = validate_tool_args("test", {"query": "test"}, schema)
-            assert result is None
+            with pytest.raises(RuntimeError):
+                validate_tool_args("test", {"query": "test"}, schema)
 
     def test_empty_args_pass(self):
         """Empty args dict -> None (no schema) or error (with required fields)."""

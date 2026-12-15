@@ -27,8 +27,11 @@ class SleeptimeMultiAgentV4(LettaAgentV3):
         agent_state: AgentState,
         actor: User,
         group: Group,
+        principal_id: str | None = None,
+        attribution=None,
     ):
-        super().__init__(agent_state, actor)
+        super().__init__(agent_state, actor, attribution=attribution)
+        self.principal_id = principal_id
         assert group.manager_type == ManagerType.sleeptime, f"Expected group type to be 'sleeptime', got {group.manager_type}"
         self.group = group
         self.run_ids = []
@@ -182,6 +185,9 @@ class SleeptimeMultiAgentV4(LettaAgentV3):
                 "run_type": "sleeptime_agent_send_message_async",  # is this right?
                 "agent_id": sleeptime_agent_id,
             },
+            # the background task continues this run outside the request; it
+            # carries the parent request's principal explicitly
+            principal_id=self.principal_id,
         )
         run = await self.run_manager.create_run(pydantic_run=run, actor=self.actor)
 
@@ -208,6 +214,16 @@ class SleeptimeMultiAgentV4(LettaAgentV3):
         run_id: str,
         billing_context: BillingContext | None,
     ) -> LettaResponse:
+        # the resume check: a revoked or detached app stops the sleeptime
+        # task here; the run is failed with a neutral stop reason and the
+        # organization-scoped event names the app
+        from letta.security.principal_resume import fail_run_for_refused_principal, principal_allowed
+
+        if not await principal_allowed(self.principal_id):
+            await fail_run_for_refused_principal(
+                run_manager=self.run_manager, run_id=run_id, principal_id=self.principal_id, organization_id=self.actor.organization_id, actor=self.actor
+            )
+            return
         try:
             # Update run status
             run_update = RunUpdate(status=RunStatus.running)
@@ -257,6 +273,7 @@ class SleeptimeMultiAgentV4(LettaAgentV3):
             sleeptime_agent = LettaAgentV3(
                 agent_state=sleeptime_agent_state,
                 actor=self.actor,
+                attribution=self.attribution,
             )
 
             # Perform sleeptime agent step

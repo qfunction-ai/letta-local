@@ -83,30 +83,12 @@ def get_circuit_breaker_counts(agent: "BaseAgentV2") -> dict[str, int]:
 
 
 def create_token_budget(agent_state) -> "TokenBudget":
-    """Create a TokenBudget from agent metadata.
+    """Deprecated alias for the one resolver in
+    ``letta.security.agent_security``; kept so older imports keep
+    working. New code imports from agent_security directly."""
+    from letta.security.agent_security import create_token_budget as _resolve
 
-    Pure function — reads from agent_state.metadata and
-    agent_state.llm_config.context_window. No self needed.
-
-    Budget settings are stored in agent.metadata, not in LLMConfig
-    (which is HIGH-activity upstream). Budgets are resource management,
-    not security — they stay separate from the policy engine.
-
-    Metadata keys:
-    - token_budget_run: int | None — max cumulative tokens per run
-    - token_budget_step: int | None — max tokens per single step
-    - token_budget_context_ratio: float — fraction of context_window
-      to allow (default 0.7, matching common vLLM --gpu-memory-utilization)
-    """
-    from letta.agents.token_budget import TokenBudget
-
-    metadata = getattr(agent_state, "metadata", None) or {}
-    return TokenBudget(
-        max_run_tokens=metadata.get("token_budget_run"),
-        max_step_tokens=metadata.get("token_budget_step"),
-        context_window_limit=agent_state.llm_config.context_window,
-        context_window_ratio=metadata.get("token_budget_context_ratio", 0.7),
-    )
+    return _resolve(agent_state)
 
 
 # ---------------------------------------------------------------------------
@@ -124,5 +106,7 @@ def init_run_hardening(agent: "BaseAgentV2") -> None:
     with one:
         _ah.init_run_hardening(self)
     """
-    agent.token_budget = create_token_budget(agent.agent_state)
+    from letta.security.agent_security import create_token_budget as _resolve
+
+    agent.token_budget = _resolve(agent.agent_state)
     reset_circuit_breaker(agent)

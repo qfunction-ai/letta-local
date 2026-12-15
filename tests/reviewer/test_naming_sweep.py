@@ -1,4 +1,4 @@
-"""v0.16.42 naming sweep: no personal or internal project names in the public tree (reviewer-authored).
+"""No personal or internal project names in the public tree.
 
 The repository is public. Plans, evidence docs, code comments, tests and rig scripts named the maintainer and
 three internal consumer projects. The maintainer's decision (2026-12-01): sweep the whole tree, in file

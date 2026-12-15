@@ -51,16 +51,14 @@ from letta.schemas.tool_rule import (
     TerminalToolRule,
     ToolRule,
 )
-from letta.settings import DatabaseChoice, settings
-
-# Only import sqlite_vec if we're actually using SQLite database
-# This is a runtime dependency only needed for SQLite vector operations
-try:
-    if settings.database_engine == DatabaseChoice.SQLITE:
-        import sqlite_vec
-except ImportError:
-    # If sqlite_vec is not installed, it's fine for client usage
-    pass
+# Vector serialization under SQLite uses the sqlite-vec "raw bytes"
+# format, which is float32 in native byte order — struct.pack("%sf") in
+# the sqlite-vec package, byte-for-byte identical to a float32 numpy
+# tobytes(). The helper is inlined below instead of imported: the old
+# module-level conditional import bound the name only when the database
+# setting read as SQLite at import time, so any later engine flip or a
+# different import order left the name unbound and a vector insert died
+# with a bare NameError.
 # --------------------------
 # LLMConfig Serialization
 # --------------------------
@@ -433,7 +431,7 @@ def serialize_vector(vector: Optional[Union[List[float], np.ndarray]]) -> Option
     else:
         vector = vector.astype(np.float32)
 
-    return sqlite_vec.serialize_float32(vector.tolist())
+    return np.asarray(vector, dtype=np.float32).tobytes()
 
 
 def deserialize_vector(data: Optional[bytes], dialect: Dialect) -> Optional[np.ndarray]:

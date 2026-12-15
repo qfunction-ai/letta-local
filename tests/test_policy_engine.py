@@ -463,7 +463,7 @@ class TestPolicyCheckerRules:
 
 
 class TestAuditLogAndContinue:
-    """v0.16.37 (review L-5): AUDIT never terminates evaluation.
+    """v0.16.37: AUDIT never terminates evaluation.
 
     Previously the first matching rule won outright, so a priority-90 AUDIT
     rule (the default secret rule) shadowed every deny rule below it — a
@@ -1015,7 +1015,7 @@ class TestCheckPolicyHelper:
 
 
 class TestApprovalWaiver:
-    """v0.16.37 (review P-3): an approval waives ONLY the approval rule.
+    """v0.16.37: an approval waives ONLY the approval rule.
 
     On an approved call, REQUIRE_APPROVAL matches are skipped and evaluation
     continues, so deny rules BELOW the approval rule in priority still fire.

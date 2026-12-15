@@ -39,6 +39,7 @@ from letta.orm import (
     Group as GroupModel,
     GroupsAgents,
     IdentitiesAgents,
+    Identity as IdentityModel,
     Source as SourceModel,
     SourcePassage,
     SourcesAgents,
@@ -106,6 +107,7 @@ from letta.services.passage_manager import PassageManager
 from letta.services.source_manager import SourceManager
 from letta.services.tool_manager import ToolManager
 from letta.settings import DatabaseChoice, settings
+from letta.schemas.message import stored_system_text
 from letta.utils import (
     bounded_gather,
     calculate_file_defaults_based_on_context_window,
@@ -341,6 +343,17 @@ class AgentManager:
         if not agent_create.llm_config:
             raise ValueError("llm_config is required")
 
+        # v0.16.44: import, clone, template and REST creations never carry
+        # the validation opt-out in metadata — the resolved flags come
+        # from the deployment default plus the admin-provenance
+        # validation_off row (the REST routes enforce the admin rule on
+        # the request itself; this strip covers every other origin)
+        from letta.security.agent_security import ignore_carried_validation_metadata
+
+        stripped_metadata = ignore_carried_validation_metadata(agent_create.metadata, origin=f"agent create ({agent_create.name})")
+        if stripped_metadata is not agent_create.metadata:
+            agent_create.metadata = stripped_metadata
+
         # R2S-1 (F-4/I38-3): create with a full config — the routing fields
         # (model_endpoint/provider) are rebuilt server-side from the handle.
         # NO handle = refuse (fail-closed, same rule as import): a client-
@@ -511,13 +524,71 @@ class AgentManager:
         async with db_registry.async_session() as session:
             async with session.begin():
                 # Note: This will need to be modified if _resolve_tools needs an async version
-                name_to_id, id_to_name, requires_approval = await self._resolve_tools_async(
-                    session,
-                    tool_names,
-                    supplied_ids,
-                    actor.organization_id,
-                    ignore_invalid_tools=ignore_invalid_tools,
-                )
+                try:
+                    name_to_id, id_to_name, requires_approval = await self._resolve_tools_async(
+                        session,
+                        tool_names,
+                        supplied_ids,
+                        actor.organization_id,
+                        ignore_invalid_tools=ignore_invalid_tools,
+                    )
+                except ValueError:
+                    # Self-healing: an organization created without the
+                    # base tools (a fresh app's organization, any org
+                    # created outside the startup seeding) upserts them
+                    # for its requesting actor and the resolution retries
+                    # once — but ONLY when the resolution failed because
+                    # base tools are missing from this organization:
+                    # every missing name must be one the upsert itself
+                    # would write (the gate reads the same function-set
+                    # source the upsert iterates). Any other failure —
+                    # an unknown custom name, a typo — re-raises with no
+                    # write: a bad request can never rewrite the base
+                    # rows or churn their updated-at attribution.
+                    from letta.orm.tool import Tool as ToolModel
+                    from letta.services.tool_manager import ToolManager, base_tool_names
+                    from sqlalchemy import select as sa_select
+                    from sqlalchemy.exc import IntegrityError
+
+                    tool_manager = ToolManager()
+                    found_names = set(
+                        (
+                            await session.execute(
+                                sa_select(ToolModel.name).where(
+                                    ToolModel.name.in_(tool_names),
+                                    ToolModel.organization_id == actor.organization_id,
+                                )
+                            )
+                        ).scalars()
+                    )
+                    missing_names = set(tool_names) - found_names
+                    if not missing_names or not missing_names <= base_tool_names():
+                        raise
+
+                    try:
+                        await tool_manager.upsert_base_tools_async(actor=actor)
+                    except IntegrityError:
+                        # The upsert races another create's repair: the
+                        # loser is stopped by one of the tools table's
+                        # OTHER unique constraints (the on-conflict
+                        # arbiter names only (name, organization_id);
+                        # (organization_id, project_id, name) with nulls
+                        # not distinct is the one that fires). A unique
+                        # violation surfaces only once the competing
+                        # transaction has committed the same rows, so the
+                        # single resolution retry below — in this
+                        # session's READ COMMITTED snapshot — sees them.
+                        # The race itself predates this repair: the
+                        # startup seeding and list_tools_async's lazy
+                        # upsert share the same bulk path.
+                        pass
+                    name_to_id, id_to_name, requires_approval = await self._resolve_tools_async(
+                        session,
+                        tool_names,
+                        supplied_ids,
+                        actor.organization_id,
+                        ignore_invalid_tools=ignore_invalid_tools,
+                    )
 
                 tool_ids = set(name_to_id.values()) | set(id_to_name.keys())
                 tool_names = set(name_to_id.keys())  # now canonical
@@ -610,6 +681,19 @@ class AgentManager:
                 if _test_only_force_id:
                     new_agent.id = _test_only_force_id
 
+                # every body-supplied id must live in the actor's
+                # organization; one foreign or missing id refuses the whole
+                # create with 404 and nothing is written (the checks run
+                # before the insert, inside the transaction)
+                from letta.services.helpers.id_scope_helper import assert_ids_in_organization_async
+
+                if block_ids:
+                    await assert_ids_in_organization_async(session, BlockModel, list(block_ids), actor.organization_id, "block")
+                if source_ids:
+                    await assert_ids_in_organization_async(session, SourceModel, list(source_ids), actor.organization_id, "source")
+                if identity_ids:
+                    await assert_ids_in_organization_async(session, IdentityModel, list(identity_ids), actor.organization_id, "identity")
+
                 session.add(new_agent)
                 await session.flush()
                 aid = new_agent.id
@@ -646,6 +730,12 @@ class AgentManager:
                 agent_secrets = agent_create.secrets or agent_create.tool_exec_environment_variables
 
                 if agent_secrets:
+                    # v0.16.44 security fix: refuse interpreter-influence
+                    # key names at write time.
+                    from letta.security.interpreter_env import refuse_interpreter_env_key
+
+                    for _k in agent_secrets:
+                        refuse_interpreter_env_key(_k)
                     # Encrypt environment variable values concurrently (async to avoid blocking event loop)
                     secrets_dict = await Secret.from_plaintexts_async(agent_secrets)
                     env_rows = [
@@ -832,6 +922,24 @@ class AgentManager:
 
         async with db_registry.async_session() as session, session.begin():
             agent: AgentModel = await AgentModel.read_async(db_session=session, identifier=agent_id, actor=actor)
+
+            # every body-supplied id must live in the actor's organization;
+            # one foreign or missing id refuses the whole update with 404
+            # and nothing is written (the checks run before any write and
+            # the surrounding transaction rolls back on refusal). Only the
+            # families the request actually carries are checked: an empty
+            # list means "clear all", which needs no lookup.
+            from letta.services.helpers.id_scope_helper import assert_ids_in_organization_async
+
+            if agent_update.tool_ids is not None and new_tools:
+                await assert_ids_in_organization_async(session, ToolModel, list(new_tools), actor.organization_id, "tool")
+            if (agent_update.folder_ids is not None or agent_update.source_ids is not None) and new_sources:
+                await assert_ids_in_organization_async(session, SourceModel, list(new_sources), actor.organization_id, "source")
+            if agent_update.block_ids is not None and new_blocks:
+                await assert_ids_in_organization_async(session, BlockModel, list(new_blocks), actor.organization_id, "block")
+            if agent_update.identity_ids is not None and new_idents:
+                await assert_ids_in_organization_async(session, IdentityModel, list(new_idents), actor.organization_id, "identity")
+
             agent.updated_at = datetime.now(timezone.utc)
             agent.last_updated_by_id = actor.id
 
@@ -1022,6 +1130,12 @@ class AgentManager:
 
             agent_secrets = agent_update.secrets if agent_update.secrets is not None else agent_update.tool_exec_environment_variables
             if agent_secrets is not None:
+                # v0.16.44 security fix: refuse interpreter-influence key
+                # names at write time.
+                from letta.security.interpreter_env import refuse_interpreter_env_key
+
+                for _k in agent_secrets:
+                    refuse_interpreter_env_key(_k)
                 # Fetch existing environment variables to check if values changed
                 result = await session.execute(select(AgentEnvironmentVariable).where(AgentEnvironmentVariable.agent_id == aid))
                 existing_env_vars = {env.key: env for env in result.scalars().all()}
@@ -1614,7 +1728,7 @@ class AgentManager:
             logger.warning(f"No system message found for agent {agent_state.id} and user {actor}")
             return agent_state
 
-        curr_system_message_openai = curr_system_message.to_openai_dict()
+        curr_system_message_openai = {"content": stored_system_text(curr_system_message)}
 
         # note: we only update the system prompt if the core memory is changed
         # this means that the archival/recall memory statistics may be someout out of date
@@ -1704,7 +1818,7 @@ class AgentManager:
             logger.warning(f"No system message found for agent {agent_state.id} and user {actor}")
             return agent_state, curr_system_message, num_messages, num_archival_memories
 
-        curr_system_message_openai = curr_system_message.to_openai_dict()
+        curr_system_message_openai = {"content": stored_system_text(curr_system_message)}
 
         # note: we only update the system prompt if the core memory is changed
         # this means that the archival/recall memory statistics may be someout out of date
@@ -1918,7 +2032,9 @@ class AgentManager:
     @enforce_types
     @raise_on_invalid_id(param_name="agent_id", expected_prefix=PrimitiveType.AGENT)
     @trace_method
-    async def update_memory_if_changed_async(self, agent_id: str, new_memory: Memory, actor: PydanticUser) -> PydanticAgentState:
+    async def update_memory_if_changed_async(
+        self, agent_id: str, new_memory: Memory, actor: PydanticUser, attribution=None
+    ) -> PydanticAgentState:
         """
         Update internal memory object and system prompt if there have been modifications.
 
@@ -1951,7 +2067,7 @@ class AgentManager:
                         # may contain conversation-isolated blocks with different IDs
                         block_id = new_memory.get_block(label).id
                         await self.block_manager.update_block_async(
-                            block_id=block_id, block_update=BlockUpdate(value=updated_value), actor=actor
+                            block_id=block_id, block_update=BlockUpdate(value=updated_value), actor=actor, attribution=attribution
                         )
 
                 # Note: New blocks are already persisted in the creation methods,
@@ -2274,6 +2390,7 @@ class AgentManager:
         block_label: str,
         block_update: BlockUpdate,
         actor: PydanticUser,
+        attribution=None,
     ) -> PydanticBlock:
         """Modifies a block attached to an agent by its label."""
 
@@ -2310,6 +2427,18 @@ class AgentManager:
                 # Extract tags from update data (it's not a column on the block table)
                 new_tags = update_data.pop("tags", None)
 
+                # normalize the value before the raw setattr write (the
+                # most common client path — the core-memory PATCH route)
+                from letta.security.hidden_unicode import normalize_and_audit
+
+                if update_data.get("value"):
+                    update_data["value"] = await normalize_and_audit(
+                        update_data["value"],
+                        attribution,
+                        seam='block_value',
+                        organization_id=actor.organization_id,
+                    )
+
                 for key, value in update_data.items():
                     setattr(matched_block, key, value)
 
@@ -2338,6 +2467,7 @@ class AgentManager:
             block_id=block_id_for_custom_manager,
             block_update=block_update,
             actor=actor,
+            attribution=attribution,
         )
 
     @enforce_types
@@ -3675,7 +3805,7 @@ class AgentManager:
             row = result.one_or_none()
 
             if row is None:
-                raise ValueError(f"Agent {agent_id} not found")
+                raise NoResultFound(f"Agent {agent_id} not found")
 
             per_file_limit, max_files = row[0], row[1]
 
@@ -3732,7 +3862,7 @@ class AgentManager:
             row = result.scalar_one_or_none()
 
             if row is None:
-                raise ValueError(f"Agent {agent_id} not found")
+                raise NoResultFound(f"Agent {agent_id} not found")
 
             return row
 
@@ -3761,7 +3891,7 @@ class AgentManager:
             row = result.scalar_one_or_none()
 
             if row is None:
-                raise ValueError(f"Agent {agent_id} not found")
+                raise NoResultFound(f"Agent {agent_id} not found")
 
             return row
 

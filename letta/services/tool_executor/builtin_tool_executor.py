@@ -10,6 +10,11 @@ from letta.schemas.tool import Tool
 from letta.schemas.tool_execution_result import ToolExecutionResult
 from letta.schemas.user import User
 from letta.services.tool_executor.tool_executor_base import ToolExecutor
+from letta.services.agent_manager import AgentManager
+from letta.services.block_manager import BlockManager
+from letta.services.message_manager import MessageManager
+from letta.services.passage_manager import PassageManager
+from letta.services.run_manager import RunManager
 from letta.settings import tool_settings
 
 logger = get_logger(__name__)
@@ -28,17 +33,20 @@ async def _load_policy_for_state(agent_state: "AgentState", actor=None):
     return await load_policy_for_state(agent_state, actor)
 
 
-async def _audit_sandbox_policy_event(agent_state, actor, tool_name: str, detail: str) -> None:
-    """Record a policy audit event for a sandbox-path refusal or
-    downgrade (the loop's policy audit channel, applied to the sandbox
-    tools)."""
+async def _audit_sandbox_tool_denied(agent_state, actor, tool_name: str, detail: str, attribution=None) -> None:
+    """Record a tool_denied audit event for a sandbox-path refusal or
+    downgrade — the same denial type the interactive loop's policy
+    checkpoints record, applied to the sandbox tools."""
     try:
         from letta.security.audit import AuditLogger
-        from letta.security.audit_helpers import log_policy_audit_matched
+        from letta.security.audit_helpers import log_tool_denied
 
-        await log_policy_audit_matched(AuditLogger(), agent_state.id, actor, tool_name, detail, None, None)
+        await log_tool_denied(
+            AuditLogger(), getattr(agent_state, "id", None), actor, tool_name, detail, None, None,
+            attribution=attribution,
+        )
     except Exception:
-        logger.warning("Failed to record the sandbox policy audit event", exc_info=True)
+        logger.warning("Failed to record the sandbox tool denial", exc_info=True)
 
 
 def _resolve_pinned(target_url: str) -> str:
@@ -76,7 +84,6 @@ def _make_pinned_adapter(pinned_ip, orig_host, scheme, http_adapter_cls):
     The HTTPS pool dials pinned_ip (via _dns_host) but keeps orig_host for
     SNI + certificate hostname checking (server_hostname). The HTTP pool
     dials pinned_ip too. Per-request — no global state."""
-    from requests.adapters import HTTPAdapter
     from urllib3.connection import HTTPSConnection, HTTPConnection
 
     class _HTTPSConn(HTTPSConnection):
@@ -122,6 +129,23 @@ def _make_pinned_adapter(pinned_ip, orig_host, scheme, http_adapter_cls):
 class LettaBuiltinToolExecutor(ToolExecutor):
     """Executor for built in Letta tools."""
 
+    def __init__(
+        self,
+        message_manager: MessageManager,
+        agent_manager: AgentManager,
+        block_manager: BlockManager,
+        run_manager: RunManager,
+        passage_manager: PassageManager,
+        actor: User,
+        attribution=None,
+    ):
+        # the request's audit attribution — REQUIRED: the sandbox policy
+        # audit events carry it
+        if attribution is None:
+            raise ValueError("attribution is required: the sandbox audit events carry it")
+        super().__init__(message_manager, agent_manager, block_manager, run_manager, passage_manager, actor)
+        self.attribution = attribution
+
     @trace_method
     async def execute(
         self,
@@ -160,8 +184,10 @@ class LettaBuiltinToolExecutor(ToolExecutor):
         )
 
     async def run_code_with_tools(self, agent_state: "AgentState", code: str) -> ToolExecutionResult:
-        from e2b_code_interpreter import AsyncSandbox
-
+        # The gate runs FIRST — before anything touches the E2B dependency —
+        # so a restrictive-policy agent gets the named refusal and its
+        # tool_denied audit event on every deployment, including ones
+        # without the cloud-tool-sandbox extra installed.
         from letta.security.policy_gate import RESTRICTIVE_MESSAGE, policy_is_restrictive
         from letta.utils import get_friendly_error_msg
 
@@ -179,15 +205,31 @@ class LettaBuiltinToolExecutor(ToolExecutor):
             checker.deny_all = True
 
         if policy_is_restrictive(checker, getattr(agent_state, "tool_rules", None)):
-            await _audit_sandbox_policy_event(agent_state, getattr(self, "actor", None), "run_code_with_tools", RESTRICTIVE_MESSAGE)
-            return ToolExecutionResult(
+            await _audit_sandbox_tool_denied(agent_state, getattr(self, "actor", None), "run_code_with_tools", RESTRICTIVE_MESSAGE, attribution=self.attribution)
+            refusal = ToolExecutionResult(
                 status="error",
                 func_return=RESTRICTIVE_MESSAGE,
                 agent_state=agent_state,
             )
+            refusal._refusal_reason = RESTRICTIVE_MESSAGE
+            return refusal
+
+        try:
+            from e2b_code_interpreter import AsyncSandbox
+        except ImportError as e:
+            logger.warning("e2b_code_interpreter unavailable: %s", type(e).__name__)
+            return ToolExecutionResult(
+                status="error",
+                func_return="run_code_with_tools needs the E2B sandbox, which is not available in this deployment (the `cloud-tool-sandbox` extra is not installed)",
+                agent_state=agent_state,
+            )
 
         if tool_settings.e2b_api_key is None:
-            raise ValueError("E2B_API_KEY is not set")
+            return ToolExecutionResult(
+                status="error",
+                func_return="run_code_with_tools needs the E2B sandbox, which is not available in this deployment (E2B_API_KEY is not set)",
+                agent_state=agent_state,
+            )
 
         env = {"LETTA_AGENT_ID": agent_state.id}
         env.update(agent_state.get_agent_env_vars_as_dict())
@@ -278,8 +320,9 @@ class LettaBuiltinToolExecutor(ToolExecutor):
         )
 
     async def run_code(self, agent_state: "AgentState", code: str, language: Literal["python", "js", "ts", "r", "java"]) -> str:
-        from e2b_code_interpreter import AsyncSandbox
-
+        # The no-injection decision runs FIRST — before anything touches the
+        # E2B dependency — so the downgrade and its audit are decided on
+        # every deployment, including ones without the extra installed.
         from letta.security.direct_tool_policy import SANDBOX_NO_INJECTION_MESSAGE
         from letta.security.policy_gate import policy_is_restrictive
 
@@ -297,10 +340,41 @@ class LettaBuiltinToolExecutor(ToolExecutor):
             checker.deny_all = True
         if policy_is_restrictive(checker, getattr(agent_state, "tool_rules", None)):
             inject_tools = False
-            await _audit_sandbox_policy_event(agent_state, getattr(self, "actor", None), "run_code", SANDBOX_NO_INJECTION_MESSAGE)
+            # The deployment-default loop detection alone is a posture,
+            # not a refusal: downgrading run_code for it records no
+            # denial event (the default-downgrade noise the notice
+            # promises not to make). Every other restrictive reason is a
+            # real refusal and still audits.
+            _real_refusal = policy_is_restrictive(
+                checker, getattr(agent_state, "tool_rules", None), ignore_default_loop_detection=True
+            )
+            if _real_refusal:
+                await _audit_sandbox_tool_denied(agent_state, getattr(self, "actor", None), "run_code", SANDBOX_NO_INJECTION_MESSAGE, attribution=self.attribution)
+
+        try:
+            from e2b_code_interpreter import AsyncSandbox
+        except ImportError as e:
+            logger.warning("e2b_code_interpreter unavailable: %s", type(e).__name__)
+            return json.dumps(
+                {
+                    "status": "error",
+                    "func_return": "run_code needs the E2B sandbox, which is not available in this deployment (the `cloud-tool-sandbox` extra is not installed)",
+                    "stdout": [],
+                    "stderr": [],
+                },
+                ensure_ascii=False,
+            )
 
         if tool_settings.e2b_api_key is None:
-            raise ValueError("E2B_API_KEY is not set")
+            return json.dumps(
+                {
+                    "status": "error",
+                    "func_return": "run_code needs the E2B sandbox, which is not available in this deployment (E2B_API_KEY is not set)",
+                    "stdout": [],
+                    "stderr": [],
+                },
+                ensure_ascii=False,
+            )
 
         # Create the sandbox, using template if configured (similar to tool_execution_sandbox.py)
         if tool_settings.e2b_sandbox_template_id:
@@ -480,7 +554,7 @@ class LettaBuiltinToolExecutor(ToolExecutor):
         import html2text
         import requests
         from readability import Document
-        from trafilatura import extract, fetch_url
+        from trafilatura import extract
 
         # Validate URL scheme - only HTTP and HTTPS are supported
         parsed_url = urlparse(url)

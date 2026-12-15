@@ -13,6 +13,7 @@ from letta.agents.exceptions import IncompatibleAgentType
 from letta.agents.voice_sleeptime_agent import VoiceSleeptimeAgent
 from letta.constants import DEFAULT_MAX_STEPS, NON_USER_MSG_PREFIX, PRE_EXECUTION_MESSAGE_ARG, REQUEST_HEARTBEAT_PARAM
 from letta.helpers.datetime_helpers import get_utc_time
+from letta.helpers.step_ceiling import clamp_max_steps
 from letta.helpers.tool_execution_helper import add_pre_execution_message, enable_strict_mode, remove_request_heartbeat
 from letta.interfaces.openai_chat_completions_streaming_interface import OpenAIChatCompletionsStreamingInterface
 from letta.log import get_logger
@@ -131,6 +132,12 @@ class VoiceAgent(BaseAgent):
             actor=self.actor,
         )
 
+        # run limits (budget + wall clock) for the voice loop
+        from letta.security import agent_security as _sec
+
+        self.run_limits = await _sec.load_run_limits(self)
+        self.token_budget = self.run_limits.budget
+
         # TODO: Refactor this so it uses our in-house clients
         # TODO: For now, piggyback off of OpenAI client for ease
         if agent_state.llm_config.model_endpoint_type == "anthropic":
@@ -166,7 +173,13 @@ class VoiceAgent(BaseAgent):
         in_memory_message_history = self.pre_process_input_message(input_messages)
 
         # TODO: Define max steps here
+        max_steps = clamp_max_steps(max_steps)
         for _ in range(max_steps):
+            _trip = _sec.check_run_limits(getattr(self, "run_limits", None))
+            if _trip is not None:
+                self.logger.warning(f"Run limit exceeded: {_trip}")
+                await _sec.audit_run_limit_trip(self, _trip)
+                return
             # Rebuild memory each loop
             in_context_messages = await self._rebuild_memory_async(in_context_messages, agent_state)
             openai_messages = convert_in_context_letta_messages_to_openai(in_context_messages, exclude_system_messages=True)
@@ -458,6 +471,7 @@ class VoiceAgent(BaseAgent):
             passage_manager=self.passage_manager,
             sandbox_env_vars=sandbox_env_vars,
             actor=self.actor,
+            attribution=self.attribution,
         )
 
         # Remove request heartbeat / pre_exec_message

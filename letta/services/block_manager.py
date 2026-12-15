@@ -131,8 +131,22 @@ class BlockManager:
 
     @enforce_types
     @trace_method
-    async def create_or_update_block_async(self, block: PydanticBlock, actor: PydanticUser) -> PydanticBlock:
+    async def create_or_update_block_async(
+        self, block: PydanticBlock, actor: PydanticUser, attribution=None
+    ) -> PydanticBlock:
         """Create a new block based on the Block schema."""
+        # the block VALUE is normalized at the manager — both the
+        # /v1/blocks routes and the agents' core-memory block routes
+        # write through here
+        from letta.security.hidden_unicode import normalize_and_audit
+
+        if block.value:
+            block.value = await normalize_and_audit(
+                block.value,
+                attribution,
+                seam='block_value',
+                organization_id=actor.organization_id,
+            )
         db_block = await self.get_block_by_id_async(block.id, actor)
         if db_block:
             update_data = BlockUpdate(**block.model_dump(to_orm=True, exclude_none=True))
@@ -222,8 +236,19 @@ class BlockManager:
     @enforce_types
     @raise_on_invalid_id(param_name="block_id", expected_prefix=PrimitiveType.BLOCK)
     @trace_method
-    async def update_block_async(self, block_id: str, block_update: BlockUpdate, actor: PydanticUser) -> PydanticBlock:
+    async def update_block_async(
+        self, block_id: str, block_update: BlockUpdate, actor: PydanticUser, attribution=None
+    ) -> PydanticBlock:
         """Update a block by its ID with the given BlockUpdate object."""
+        from letta.security.hidden_unicode import normalize_and_audit
+
+        if block_update.value:
+            block_update.value = await normalize_and_audit(
+                block_update.value,
+                attribution,
+                seam='block_value',
+                organization_id=actor.organization_id,
+            )
         async with db_registry.async_session() as session:
             block = await BlockModel.read_async(db_session=session, identifier=block_id, actor=actor)
             update_data = block_update.model_dump(to_orm=True, exclude_unset=True, exclude_none=True)

@@ -1,4 +1,4 @@
-"""v0.16.40 U-5 (L-10): SSRF guard for the server-side image fetch.
+"""v0.16.40: SSRF guard for the server-side image fetch.
 
 Witnesses from the plan (V016_40_PLAN.md, U-5): loopback rejected,
 metadata address rejected, ::1 rejected, redirect hops re-validated,

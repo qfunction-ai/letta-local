@@ -1,4 +1,4 @@
-"""v0.16.40 review V-1 witness: _apply round-trip per row, in-transaction.
+"""v0.16.40: the _apply round-trip per row, in-transaction.
 
 The original defect: the confirmation loop covered only the LAST row per
 table (loop-leftover variables), compared decrypted plaintext against the

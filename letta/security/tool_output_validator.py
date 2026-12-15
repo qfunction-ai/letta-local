@@ -88,6 +88,7 @@ async def validate_tool_output(
                 label,
                 step_id,
                 run_id,
+                attribution=agent.attribution,
             )
             return f"\n\n[SECURITY WARNING: Potential prompt injection detected in tool output ({label})]", label
 

@@ -65,6 +65,23 @@ class CanaryChecker:
         args_str = json.dumps(tool_args)
         return self.canary_value in args_str
 
+    def check_text(self, raw_text: Optional[str]) -> bool:
+        """Check the RAW arguments string (pre-parse) for the canary.
+
+        A canary smuggled in malformed or doubly-encoded JSON never
+        yields a parsed dict containing the value; the raw string still
+        carries it. Called in addition to check(), never instead of it.
+
+        Args:
+            raw_text: The raw, unparsed arguments string (may be None).
+
+        Returns:
+            True if the canary string appears in the raw text.
+        """
+        if not self.canary_value or not raw_text:
+            return False
+        return self.canary_value in raw_text
+
     def update_canary(self, canary_value: str) -> None:
         """Update the canary value (e.g., after loading from DB)."""
         self.canary_value = canary_value

@@ -22,16 +22,20 @@ def _import_helper():
 
 class TestB4EncryptionStartup:
     def test_secure_mode_no_key_warns(self, monkeypatch, caplog):
-        """(a) secure mode ON + no encryption key -> startup WARNING."""
+        """(a) secure mode ON + no encryption key -> startup WARNING.
+
+        v0.16.44: the WARNING without a key is now the plaintext opt-out path
+        (without the opt-out the check refuses to start), so this test sets
+        LETTA_ALLOW_PLAINTEXT_SECRETS explicitly — it needs the warn-only path."""
         check = _import_helper()
         monkeypatch.setattr(settings, "encryption_key", None)
-        monkeypatch.setattr(settings, "require_encryption", False)
+        monkeypatch.setattr(settings, "allow_plaintext_secrets", True)
         with caplog.at_level(logging.WARNING, logger="letta.security.server_credentials"):
             check(secure=True)
         assert any(
-            "encryption key" in rec.message.lower() and "secure mode" in rec.message.lower()
+            "plaintext" in rec.message.lower() and "letta_allow_plaintext_secrets" in rec.message.lower()
             for rec in caplog.records
-        ), f"expected startup WARNING about missing encryption key under secure mode, got: {[r.message for r in caplog.records]}"
+        ), f"expected startup WARNING about plaintext storage under the opt-out, got: {[r.message for r in caplog.records]}"
 
     def test_no_warning_with_key(self, monkeypatch, caplog):
         check = _import_helper()

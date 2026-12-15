@@ -13,7 +13,7 @@ every argument-level rule. These tests pin the fix:
    makes DENY/APPROVAL match.
 3. ast_parsers: str-typed annotations are never decoded.
 4. The end-to-end invariant: check_policy and the executor see the SAME
-   dict (canonical) — the reviewer's exact bypass payloads denied.
+   dict (canonical) — the exact bypass payloads denied.
 """
 
 import json
@@ -41,7 +41,7 @@ SCHEMA = {
 
 class TestCanonicalizer:
     def test_json_escaped_string_stays_raw_for_str_typed(self):
-        """The reviewer's primary bypass: '"\\u0044ROP TABLE users"' must stay
+        """The primary bypass: '"\\u0044ROP TABLE users"' must stay
         the ESCAPED string (str-typed params are never decoded) — the policy
         sees exactly what the tool receives."""
         out = canonicalize_tool_args({"query": '"\\u0044ROP TABLE users"'}, SCHEMA)
@@ -162,7 +162,7 @@ class TestAstParsersStrDecode:
 
 
 class TestEndToEndInvariant:
-    """The reviewer's exact payloads through the canonicalization +
+    """The exact payloads through the canonicalization +
     policy-check path: each must be DENIED, and the plain form denied too."""
 
     def _deny_rule_checker(self):

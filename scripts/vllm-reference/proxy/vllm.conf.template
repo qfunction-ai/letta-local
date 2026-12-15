@@ -19,7 +19,11 @@ map_hash_bucket_size 128;
 
 map $http_authorization $vllm_client_ok {
     default                    0;
-    "Bearer __PROXY_KEY__"     1;
+    # ~^ = an anchored, CASE-SENSITIVE match. A plain string map key already
+    # matches the whole value (it is anchored), but nginx compares plain
+    # strings without regard to case; the regex form requires the scheme and
+    # the key to match exactly.
+    "~^Bearer __PROXY_KEY__$"     1;
 }
 
 upstream vllm_backend {

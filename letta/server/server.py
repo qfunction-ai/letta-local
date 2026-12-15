@@ -215,7 +215,9 @@ class SyncServer(object):
             # A resusable httpx client
             timeout = httpx.Timeout(connect=10.0, read=20.0, write=10.0, pool=10.0)
             limits = httpx.Limits(max_connections=100, max_keepalive_connections=80, keepalive_expiry=300)
-            self.httpx_client = httpx.AsyncClient(timeout=timeout, follow_redirects=True, limits=limits)
+            # NO redirects on provider/model traffic: a 3xx must not carry an
+            # app-configured endpoint to another host (the provider URL policy)
+            self.httpx_client = httpx.AsyncClient(timeout=timeout, follow_redirects=False, limits=limits)
 
             # TODO: Replace this with the Anthropic client we have in house
             # Reuse the shared httpx client to prevent duplicate SSL contexts and connection pools
@@ -687,6 +689,16 @@ class SyncServer(object):
                 log_event(name="start get_embedding_config_from_handle", attributes=embedding_config_params)
                 request.embedding_config = await self.get_embedding_config_from_handle_async(actor=actor, **embedding_config_params)
                 log_event(name="end get_embedding_config_from_handle", attributes=embedding_config_params)
+        # v0.16.44: a resolved embedding config obeys the provider
+        # posture — a handle resolving to a disabled cloud provider is
+        # refused at create.
+        if request.embedding_config is not None:
+            from letta.llm_api.provider_posture import ProviderDisabled, check_config
+
+            try:
+                check_config(request.embedding_config)
+            except ProviderDisabled as e:
+                raise LettaInvalidArgumentError(str(e), argument_name="embedding")
 
         # If git-backed memory is requested on create, we enable it *after* agent creation.
         # We strip the tag during creation so `enable_git_memory_for_agent` can be the
@@ -813,6 +825,15 @@ class SyncServer(object):
 
         if request.embedding is not None:
             request.embedding_config = await self.get_embedding_config_from_handle_async(handle=request.embedding, actor=actor)
+        # v0.16.44: the same posture gate at update — a handle
+        # resolving to a disabled cloud provider is refused.
+        if request.embedding_config is not None:
+            from letta.llm_api.provider_posture import ProviderDisabled, check_config
+
+            try:
+                check_config(request.embedding_config)
+            except ProviderDisabled as e:
+                raise LettaInvalidArgumentError(str(e), argument_name="embedding")
 
         if request.enable_sleeptime:
             agent = await self.agent_manager.get_agent_by_id_async(agent_id=agent_id, actor=actor)
@@ -1203,8 +1224,10 @@ class SyncServer(object):
         pass
 
     async def sleeptime_document_ingest_async(
-        self, main_agent: AgentState, source: Source, actor: User, clear_history: bool = False
+        self, main_agent: AgentState, source: Source, actor: User, clear_history: bool = False, principal_id: str | None = None
     ) -> None:
+        # principal_id is the enqueueing request's principal in storage
+        # form; subclasses perform the actual ingest
         pass
 
     async def _remove_file_from_agent(self, agent_id: str, file_id: str, actor: User) -> None:
@@ -1711,6 +1734,7 @@ class SyncServer(object):
         tool_args_json_schema: Optional[Dict[str, Any]] = None,
         tool_json_schema: Optional[Dict[str, Any]] = None,
         pip_requirements: Optional[List[PipRequirement]] = None,
+        attribution=None,
     ) -> ToolReturnMessage:
         """Run a tool from source code"""
 
@@ -1761,6 +1785,7 @@ class SyncServer(object):
                 passage_manager=self.passage_manager,
                 actor=actor,
                 sandbox_env_vars=tool_env_vars,
+                attribution=attribution,
             )
 
             # TODO: Integrate sandbox result

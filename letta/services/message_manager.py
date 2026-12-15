@@ -942,6 +942,10 @@ class MessageManager:
             # Build a query that directly filters the Message table by agent_id.
             query = select(MessageModel)
             query = query.where(MessageModel.is_deleted == False)
+            # the base query is organization-scoped, so every filter below
+            # (run_id, conversation_id, group_id) narrows the actor's own
+            # organization's rows and can never read another org's messages
+            query = query.where(MessageModel.organization_id == actor.organization_id)
 
             if agent_id:
                 await validate_agent_exists_async(session, agent_id, actor)

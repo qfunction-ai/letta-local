@@ -39,6 +39,28 @@ from letta.server.db import db_registry
 from letta.services.organization_manager import OrganizationManager
 from letta.services.user_manager import UserManager
 
+# A fixed key for the whole suite: ≥32 characters from [A-Za-z0-9_-], the
+# same charset the real key validation enforces. Tests that exercise the
+# no-key or plaintext paths must set their own state explicitly
+# (monkeypatch settings.encryption_key to None); see the individual tests.
+TEST_ENCRYPTION_KEY = "letta-test-suite-encryption-key-0123456789abcdef"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _suite_encryption_key():
+    """Every test runs with a fixed encryption key, set through both the
+    environment and the settings object so either read path sees it. This
+    makes the suite deterministic when code paths start encrypting by
+    default, and mirrors what a real deployment sets."""
+    os.environ["LETTA_ENCRYPTION_KEY"] = TEST_ENCRYPTION_KEY
+    from letta.settings import settings
+
+    original = settings.encryption_key
+    settings.encryption_key = TEST_ENCRYPTION_KEY
+    yield
+    settings.encryption_key = original
+    os.environ.pop("LETTA_ENCRYPTION_KEY", None)
+
 
 def pytest_configure(config):
     logging.basicConfig(level=logging.DEBUG)

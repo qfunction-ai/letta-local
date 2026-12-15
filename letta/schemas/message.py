@@ -62,7 +62,20 @@ from letta.schemas.letta_message_content import (
     get_letta_message_content_union_str_json_schema,
 )
 from letta.system import unpack_message
+from letta.security.message_labelling import (
+    apply_data_notice,
+    label_tool_result,
+    labels_enabled,
+)
 from letta.utils import parse_json, parse_json_or_wrap_raw, sanitize_tool_call_id, validate_function_response
+
+
+def stored_system_text(message: "Message") -> str:
+    """The STORED text of a system message (no request-render labels)."""
+    if isinstance(message.content, str):
+        return message.content
+    parts = [c.text for c in (message.content or []) if isinstance(c, TextContent)]
+    return "\n\n".join(parts)
 
 
 def truncate_tool_return(content: Optional[str], limit: Optional[int]) -> Optional[str]:
@@ -1381,6 +1394,10 @@ class Message(BaseMessage):
         # since the only "parts" we have are for supporting various COT
 
         if self.role == "system":
+            # NOTE: the data notice is applied by the LIST builders on the
+            # request's first system message only — this single-message
+            # converter is also used outside requests (the system-prompt
+            # endpoints read the stored text through it)
             openai_message = {
                 "content": text_content,
                 "role": "developer" if use_developer_message else self.role,
@@ -1459,9 +1476,13 @@ class Message(BaseMessage):
                 tool_return = self.tool_returns[0]
                 if not tool_return.tool_call_id:
                     raise TypeError("OpenAI API requires tool_call_id to be set.")
-                # Convert to text first (replaces images with placeholders), then truncate
+                # Convert to text first (replaces images with placeholders), then truncate,
+                # then label as data (the label wraps the truncated body, so the closing
+                # tag always survives)
                 func_response_text = tool_return_to_text(tool_return.func_response)
                 func_response = truncate_tool_return(func_response_text, tool_return_truncation_chars)
+                if labels_enabled():
+                    func_response = label_tool_result(self.name or tool_return.tool_call_id, func_response)
                 openai_message = {
                     "content": func_response,
                     "role": self.role,
@@ -1471,6 +1492,8 @@ class Message(BaseMessage):
                 # Legacy fallback for old message format
                 assert self.tool_call_id is not None, vars(self)
                 legacy_content = truncate_tool_return(text_content, tool_return_truncation_chars)
+                if labels_enabled():
+                    legacy_content = label_tool_result(self.name or self.tool_call_id, legacy_content)
                 openai_message = {
                     "content": legacy_content,
                     "role": self.role,
@@ -1508,6 +1531,7 @@ class Message(BaseMessage):
     ) -> List[dict]:
         messages = Message.filter_messages_for_llm_api(messages)
         result: List[dict] = []
+        notice_applied = False
 
         for m in messages:
             # Special case: OpenAI Chat Completions requires a separate tool message per tool_call_id
@@ -1516,9 +1540,11 @@ class Message(BaseMessage):
                 for tr in m.tool_returns:
                     if not tr.tool_call_id:
                         raise TypeError("ToolReturn came back without a tool_call_id.")
-                    # Convert multi-modal to text (images → placeholders), then truncate
+                    # Convert multi-modal to text (images → placeholders), then truncate, then label
                     func_response_text = tool_return_to_text(tr.func_response)
                     func_response = truncate_tool_return(func_response_text, tool_return_truncation_chars)
+                    if labels_enabled():
+                        func_response = label_tool_result(m.name or tr.tool_call_id, func_response)
                     result.append(
                         {
                             "content": func_response,
@@ -1534,7 +1560,12 @@ class Message(BaseMessage):
                 use_developer_message=use_developer_message,
                 tool_return_truncation_chars=tool_return_truncation_chars,
             )
+            # the data notice rides ONLY the request's first system message
             if d is not None:
+                if not notice_applied and d.get("role") in ("system", "developer"):
+                    if labels_enabled():
+                        d["content"] = apply_data_notice(d["content"])
+                    notice_applied = True
                 result.append(d)
 
         return result
@@ -1641,7 +1672,9 @@ class Message(BaseMessage):
                 for tool_return in self.tool_returns:
                     if not tool_return.tool_call_id:
                         raise TypeError("OpenAI Responses API requires tool_call_id to be set.")
-                    output = self._tool_return_to_responses_output(tool_return.func_response, tool_return_truncation_chars)
+                    output = self._tool_return_to_responses_output(
+                        tool_return.func_response, tool_return_truncation_chars, name=self.name or tool_return.tool_call_id
+                    )
                     message_dicts.append(
                         {
                             "type": "function_call_output",
@@ -1654,6 +1687,8 @@ class Message(BaseMessage):
                 assert self.tool_call_id is not None, vars(self)
                 assert len(self.content) == 1 and isinstance(self.content[0], TextContent), vars(self)
                 legacy_output = truncate_tool_return(self.content[0].text, tool_return_truncation_chars)
+                if labels_enabled():
+                    legacy_output = label_tool_result(self.name or self.tool_call_id, legacy_output)
                 message_dicts.append(
                     {
                         "type": "function_call_output",
@@ -1729,17 +1764,23 @@ class Message(BaseMessage):
     def _tool_return_to_responses_output(
         func_response: Optional[Union[str, List]],
         tool_return_truncation_chars: Optional[int] = None,
+        name: str = "tool",
     ) -> Union[str, List[dict]]:
         """Convert tool return to OpenAI Responses API format."""
         if func_response is None:
             return ""
         if isinstance(func_response, str):
-            return truncate_tool_return(func_response, tool_return_truncation_chars) or ""
+            truncated = truncate_tool_return(func_response, tool_return_truncation_chars) or ""
+            if labels_enabled():
+                return label_tool_result(name, truncated)
+            return truncated
 
         output_parts: List[dict] = []
         for part in func_response:
             if isinstance(part, TextContent):
                 text = truncate_tool_return(part.text, tool_return_truncation_chars) or ""
+                if labels_enabled():
+                    text = label_tool_result(name, text)
                 output_parts.append({"type": "input_text", "text": text})
             elif isinstance(part, ImageContent):
                 image_url = Message._image_source_to_data_url(part)
@@ -1766,12 +1807,19 @@ class Message(BaseMessage):
     ) -> List[dict]:
         messages = Message.filter_messages_for_llm_api(messages)
         result = []
+        notice_applied = False
         for message in messages:
-            result.extend(
-                message.to_openai_responses_dicts(
-                    max_tool_id_length=max_tool_id_length, tool_return_truncation_chars=tool_return_truncation_chars
-                )
+            dicts = message.to_openai_responses_dicts(
+                max_tool_id_length=max_tool_id_length, tool_return_truncation_chars=tool_return_truncation_chars
             )
+            # the data notice rides ONLY the request's first system message
+            # (the chatgpt-oauth client promotes that dict to instructions)
+            for d in dicts:
+                if not notice_applied and d.get("role") == "developer":
+                    if labels_enabled():
+                        d["content"] = apply_data_notice(d["content"])
+                    notice_applied = True
+            result.extend(dicts)
         return result
 
     @staticmethod
@@ -1793,10 +1841,14 @@ class Message(BaseMessage):
     def _tool_return_to_google_parts(
         func_response: Optional[Union[str, List]],
         tool_return_truncation_chars: Optional[int] = None,
+        name: str = "tool",
     ) -> tuple[str, List[dict]]:
         """Extract text and image parts for Google API format."""
         if isinstance(func_response, str):
-            return truncate_tool_return(func_response, tool_return_truncation_chars) or "", []
+            truncated = truncate_tool_return(func_response, tool_return_truncation_chars) or ""
+            if labels_enabled():
+                truncated = label_tool_result(name, truncated)
+            return truncated, []
 
         text_parts = []
         image_parts = []
@@ -1808,6 +1860,8 @@ class Message(BaseMessage):
                 image_parts.append({"inlineData": {"data": data, "mimeType": media_type}})
 
         text = truncate_tool_return("\n".join(text_parts), tool_return_truncation_chars) or ""
+        if labels_enabled():
+            text = label_tool_result(name, text)
         if image_parts:
             suffix = f"[{len(image_parts)} image(s) attached]"
             text = f"{text}\n{suffix}" if text else suffix
@@ -1818,17 +1872,23 @@ class Message(BaseMessage):
     def _tool_return_to_anthropic_content(
         func_response: Optional[Union[str, List]],
         tool_return_truncation_chars: Optional[int] = None,
+        name: str = "tool",
     ) -> Union[str, List[dict]]:
         """Convert tool return to Anthropic tool_result content format."""
         if func_response is None:
             return ""
         if isinstance(func_response, str):
-            return truncate_tool_return(func_response, tool_return_truncation_chars) or ""
+            truncated = truncate_tool_return(func_response, tool_return_truncation_chars) or ""
+            if labels_enabled():
+                return label_tool_result(name, truncated)
+            return truncated
 
         content: List[dict] = []
         for part in func_response:
             if text := _get_text_from_part(part):
                 text = truncate_tool_return(text, tool_return_truncation_chars) or ""
+                if labels_enabled():
+                    text = label_tool_result(name, text)
                 content.append({"type": "text", "text": text})
             elif image_data := Message._get_base64_image_data(part):
                 data, media_type = image_data
@@ -1884,6 +1944,9 @@ class Message(BaseMessage):
                     )
                     return None
                 system_text = "\n\n".join(text_parts)
+            # NOTE: mid-run system alerts must NOT carry the data notice —
+            # it belongs on the request's first system message only
+            # (anthropic's top-level system gets it in the builder)
             # Two options here, we would use system.package_system_message,
             # or use a more Anthropic-specific packaging ie xml tags
             user_system_event = add_xml_tag(string=f"SYSTEM ALERT: {system_text}", xml_tag="event")
@@ -2078,7 +2141,9 @@ class Message(BaseMessage):
                             f"Tool return index: {idx}/{len(self.tool_returns)}"
                         )
                     # Convert to Anthropic format (supports images)
-                    tool_result_content = self._tool_return_to_anthropic_content(tool_return.func_response, tool_return_truncation_chars)
+                    tool_result_content = self._tool_return_to_anthropic_content(
+                        tool_return.func_response, tool_return_truncation_chars, name=self.name or tool_return.tool_call_id
+                    )
                     content.append(
                         {
                             "type": "tool_result",
@@ -2097,6 +2162,8 @@ class Message(BaseMessage):
 
                 # This is for legacy reasons
                 legacy_content = truncate_tool_return(text_content, tool_return_truncation_chars)
+                if labels_enabled():
+                    legacy_content = label_tool_result(self.name or self.tool_call_id, legacy_content)
                 anthropic_message = {
                     "role": "user",  # NOTE: diff
                     "content": [
@@ -2173,6 +2240,8 @@ class Message(BaseMessage):
         if self.role == "system":
             # NOTE: Gemini API doesn't have a 'system' role, use 'user' instead
             # https://www.reddit.com/r/Bard/comments/1b90i8o/does_gemini_have_a_system_prompt_option_while/
+            # NOTE: the notice is applied by to_google_dicts_from_list on
+            # the request's first system message only
             google_ai_message = {
                 "role": "user",  # NOTE: no 'system'
                 "parts": [{"text": text_content}],
@@ -2357,7 +2426,7 @@ class Message(BaseMessage):
                     function_name = self.name if self.name else tool_return.tool_call_id
 
                     text_content, image_parts = Message._tool_return_to_google_parts(
-                        tool_return.func_response, tool_return_truncation_chars
+                        tool_return.func_response, tool_return_truncation_chars, name=function_name
                     )
 
                     try:
@@ -2391,6 +2460,8 @@ class Message(BaseMessage):
 
                 # Truncate the legacy content if needed
                 legacy_content = truncate_tool_return(text_content, tool_return_truncation_chars)
+                if labels_enabled():
+                    legacy_content = label_tool_result(function_name, legacy_content)
 
                 # NOTE: Google AI API wants the function response as JSON only, no string
                 try:
@@ -2435,16 +2506,26 @@ class Message(BaseMessage):
         tool_return_truncation_chars: Optional[int] = None,
     ):
         messages = Message.filter_messages_for_llm_api(messages)
-        result = [
-            m.to_google_dict(
+        result = []
+        notice_applied = False
+        for index, m in enumerate(messages):
+            converted = m.to_google_dict(
                 current_model=current_model,
                 put_inner_thoughts_in_kwargs=put_inner_thoughts_in_kwargs,
                 native_content=native_content,
                 tool_return_truncation_chars=tool_return_truncation_chars,
             )
-            for m in messages
-        ]
-        result = [m for m in result if m is not None]
+            if converted is None:
+                continue
+            # the data notice rides ONLY the request's first system message
+            # (google renders system as role user)
+            if not notice_applied and index == 0 and messages[0].role == "system":
+                if labels_enabled() and converted.get("parts"):
+                    first_part = converted["parts"][0]
+                    if isinstance(first_part, dict) and "text" in first_part:
+                        first_part["text"] = apply_data_notice(first_part["text"])
+                notice_applied = True
+            result.append(converted)
         return result
 
     def is_approval_request(self) -> bool:

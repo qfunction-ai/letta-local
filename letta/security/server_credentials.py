@@ -28,6 +28,11 @@ logger = logging.getLogger(__name__)
 _server_password: str | None = None
 
 
+def get_registered_server_password() -> str:
+    """The password resolve_server_password registered, or "" before that."""
+    return _server_password or ""
+
+
 def resolve_server_password() -> str:
     """LETTA_SERVER_PASSWORD if set, else the persisted password file, else a
     fresh generation (persisted best-effort so it survives restarts — v0.16.39 B-8).
@@ -48,6 +53,31 @@ def resolve_server_password() -> str:
     _server_password = _secrets.token_urlsafe(16)
     _write_password_file(_server_password)
     return _server_password
+
+
+def db_password_is_legacy_default() -> bool:
+    """v0.16.44: whether the database password the server resolves
+    is the known compose default ('letta'). Used only for the startup
+    warning and the posture boolean — the value and its length are never
+    logged or reported. A constant-time compare, like every password
+    comparison here."""
+    import hmac as _hmac
+
+    from letta.settings import settings
+
+    resolved = getattr(settings, 'pg_password', None)
+    if not resolved:
+        try:
+            from urllib.parse import urlparse, uses_netloc
+
+            uri = settings.letta_pg_uri
+            parsed = urlparse(str(uri))
+            resolved = parsed.password or ''
+        except Exception:
+            resolved = ''
+    if not resolved:
+        return False
+    return _hmac.compare_digest(resolved.encode('utf-8'), b'letta') and resolved == 'letta'
 
 
 def _password_file_path() -> Path | None:
@@ -119,39 +149,119 @@ def get_server_password() -> str | None:
     return _server_password
 
 
-def check_encryption_at_startup(secure: bool) -> None:
-    """v0.16.39 (B-4): fail loudly when secrets would be stored in plaintext.
+def _check_row_exists_sync() -> bool:
+    """Whether the deployment_state row `encryption_key_check` exists — the
+    database is encrypted and preflight-verified. Reads the CURRENT
+    settings URI through a short-lived engine (the global db_registry's
+    engine is created once and would answer for a stale database).
+    Returns False (with one WARNING) when the row cannot be read: the
+    check never crashes a startup on its own; preflight enforces the same
+    refusal."""
+    import asyncio
 
-    - LETTA_REQUIRE_ENCRYPTION=true with no LETTA_ENCRYPTION_KEY: refuse to
-      start (RuntimeError), regardless of secure mode — an explicit operator
-      demand is honored even in insecure mode.
-    - Secure mode with no key: one startup WARNING (per-write fallback still
-      happens in Secret.from_plaintext with its own warning).
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from letta.cli.deployment_cli import KEY_CHECK_STATE_KEY
+    from letta.database_utils import get_database_uri_for_context
+    from letta.settings import settings as _settings
+
+    async def _read() -> bool:
+        uri = get_database_uri_for_context(_settings.letta_pg_uri, "async")
+        engine = create_async_engine(uri)
+        try:
+            session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+            async with session_factory() as session:
+                row = (await session.execute(text("SELECT key FROM deployment_state WHERE key = :k"), {"k": KEY_CHECK_STATE_KEY})).first()
+                return row is not None
+        finally:
+            await engine.dispose()
+
+    try:
+        return asyncio.run(_read())
+    except Exception as e:
+        logger.warning(f"Could not read the encryption key check row ({type(e).__name__}); the plaintext opt-out is not refused on its basis")
+        return False
+
+
+def check_encryption_at_startup(secure: bool) -> None:
+    """v0.16.44: encryption is REQUIRED by default.
+
+    - No key (LETTA_ENCRYPTION_KEY, LETTA_ENCRYPTION_KEY_FILE, or the managed
+      keys/encryption_key file) and no opt-out: refuse to start
+      (RuntimeError), secure or not. The message names the key settings and
+      the opt-out. This part needs no database and runs at import.
+    - A key-source resolution error (differing env/file keys, a bad key
+      file) refuses to start too, naming the exception class — never a
+      value.
+    - An explicit LETTA_REQUIRE_ENCRYPTION=false without the opt-out no
+      longer disables the requirement: one WARNING says so, then the refusal
+      still happens.
+    - LETTA_ALLOW_PLAINTEXT_SECRETS=true with no key: the database check
+      (the preflight's encryption_key_check row) runs here when no event
+      loop is active; under a running loop the check is deferred to the
+      server lifespan (verify_key_check_async), which refuses the same way
+      — the check must not fail open just because asyncio.run is not
+      available. With no row (or outside Postgres), plaintext storage is
+      accepted with one WARNING.
     - With a key configured: quiet.
     """
     try:
         from letta.settings import settings
-
-        key = getattr(settings, "encryption_key", None)
-        require = getattr(settings, "require_encryption", False)
     except Exception:
         # Settings unavailable (exotic import context): skip the startup check.
         return
+    try:
+        key, _source = settings.resolved_encryption_key()
+        opt_out = settings.allow_plaintext_secrets
+    except Exception as e:
+        # A broken key source must never fall through to "no key": refuse,
+        # naming the exception class — never any value.
+        raise RuntimeError(
+            f"Encryption key resolution failed ({type(e).__name__}): the server refuses to start "
+            "rather than guess. Fix LETTA_ENCRYPTION_KEY / LETTA_ENCRYPTION_KEY_FILE."
+        )
     if key:
         return
-    if require:
-        raise RuntimeError(
-            "LETTA_REQUIRE_ENCRYPTION is set but no LETTA_ENCRYPTION_KEY is configured. "
-            "The server refuses to start: secrets would be stored in plaintext. "
-            "Set LETTA_ENCRYPTION_KEY (recommended: a 32+ character random string)."
-        )
-    if secure:
+    legacy_false = os.environ.get("LETTA_REQUIRE_ENCRYPTION", "").strip().lower() in ("false", "0", "no")
+    if opt_out:
+        import asyncio
+
+        under_loop = False
+        try:
+            asyncio.get_running_loop()
+            under_loop = True
+        except RuntimeError:
+            pass
+        if under_loop:
+            logger.warning(
+                "check_encryption_at_startup is running inside an event loop: the plaintext opt-out "
+                "database check is deferred to the server lifespan (verify_key_check_async), which "
+                "refuses the same way."
+            )
+        elif _check_row_exists_sync():
+            raise RuntimeError(
+                "This database is encrypted; the plaintext opt-out cannot be used on it. "
+                "Remove LETTA_ALLOW_PLAINTEXT_SECRETS and set LETTA_ENCRYPTION_KEY."
+            )
         logger.warning(
-            "Secure mode is ON but no encryption key is configured — secrets "
+            "LETTA_ALLOW_PLAINTEXT_SECRETS is set and no encryption key is configured — secrets "
             "(API keys, credentials) will be stored in PLAINTEXT in the database. "
-            "Set LETTA_ENCRYPTION_KEY, or set LETTA_REQUIRE_ENCRYPTION=true to "
-            "make the server refuse to start without it."
+            "Set LETTA_ENCRYPTION_KEY to enable encryption."
         )
+        return
+    if legacy_false:
+        logger.warning(
+            "LETTA_REQUIRE_ENCRYPTION=false no longer disables the encryption requirement "
+            "(encryption is required by default). Set LETTA_ENCRYPTION_KEY, or set "
+            "LETTA_ALLOW_PLAINTEXT_SECRETS=true to accept plaintext storage."
+        )
+    raise RuntimeError(
+        "No encryption key is configured (LETTA_ENCRYPTION_KEY, LETTA_ENCRYPTION_KEY_FILE, or the "
+        "managed keys/encryption_key file). Encryption is required by default: the server refuses to "
+        "start because secrets would be stored in plaintext. Set LETTA_ENCRYPTION_KEY, or set "
+        "LETTA_ALLOW_PLAINTEXT_SECRETS=true to accept plaintext storage."
+    )
 
 
 # v0.16.40 (R-5): containment (contains) matching only for secrets at least
@@ -188,8 +298,19 @@ def get_sensitive_env_values() -> set[str]:
                     values.add(unquote(pw))
             except Exception:
                 pass
-        if getattr(settings, "encryption_key", None):
-            values.add(str(settings.encryption_key))
+        try:
+            resolved_key = settings.resolved_encryption_key()[0]
+            if resolved_key:
+                values.add(str(resolved_key))
+        except Exception as e:
+            # Key resolution failed — differing sources, or a bad or unreadable
+            # key file. The scrub must not shrink because of it: fall back to
+            # the raw settings field (the env-configured key), log one WARNING
+            # naming only the failure class, and keep adding later entries.
+            logger.warning(f"Encryption key resolution failed ({type(e).__name__}); the sensitive-env scrub falls back to the settings field")
+            fallback_key = getattr(settings, "encryption_key", None)
+            if fallback_key:
+                values.add(str(fallback_key))
         # Interim-311 (N-3): the vLLM proxy key is a live server-held credential.
         # This scrub removes sandbox env vars whose VALUE carries it from the
         # tool's environment. (Keeping /proc and process memory out of reach is
@@ -233,21 +354,48 @@ def warn_on_short_secrets() -> None:
 
 def scrub_sensitive_env(env: dict[str, str | None]) -> dict[str, str | None]:
     """Drop variables whose VALUE carries a server credential (contains it, raw
-    or URL-encoded — v0.16.39 B-10). Logs key names, never values."""
+    or URL-encoded — v0.16.39 B-10) or an application token anywhere in the
+    value (values stored before the write-time refusal never reach
+    tool code). Logs key names, never values."""
     sensitive = get_sensitive_env_values()
     if not sensitive:
-        return env
+        # the token shape check needs no configured secret: keep scrubbing
+        scrubbed = {}
+        for key, value in env.items():
+            if value is not None and _value_carries_app_token(str(value)):
+                logger.warning(
+                    f"Environment variable '{key}' carries an application token — scrubbed from tool environment. "
+                    "Tokens are stored only as hashes and must never reach tool code."
+                )
+                continue
+            scrubbed[key] = value
+        return scrubbed
     scrubbed = {}
     for key, value in env.items():
-        if value is not None and _value_carries_secret(str(value), sensitive):
+        if value is not None and (_value_carries_secret(str(value), sensitive) or _value_carries_app_token(str(value))):
             logger.warning(
-                f"Environment variable '{key}' matched a server credential — scrubbed from tool environment. "
+                f"Environment variable '{key}' matched a server credential or an application token — "
+                "scrubbed from tool environment. "
                 "The server password must never be given to tools (v0.16.38 L-1/R-1; "
                 "containment matching v0.16.39 B-10)."
             )
             continue
         scrubbed[key] = value
     return scrubbed
+
+
+# Application tokens are stored ONLY as hashes, so the runtime
+# scrub and the startup scan (which match values against live server
+# secrets) cannot recognise a live `llapp_` token. The token SHAPE is
+# matched instead, anywhere in a value: writes are refused, runtime env
+# entries are dropped, and the startup scan flags stored values — the
+# token value itself is never logged or echoed.
+APP_TOKEN_MARKER = "llapp_"
+
+
+def _value_carries_app_token(value: str) -> bool:
+    """True if the value contains the app-token marker anywhere in it."""
+    return APP_TOKEN_MARKER in value
 
 
 def _value_carries_secret(value: str, sensitive: set[str]) -> bool:
@@ -274,16 +422,27 @@ def _value_carries_secret(value: str, sensitive: set[str]) -> bool:
 def validate_env_var_value(key: str, value) -> None:
     """Raise ValueError if an env-var write carries a server credential — the
     password, the Postgres URI, or the encryption key, contained raw or
-    URL-encoded (v0.16.39 B-10; parity with scrub_sensitive_env). API layer
-    wraps as 400."""
+    URL-encoded (v0.16.39 B-10; parity with scrub_sensitive_env) — or an
+    application token anywhere in the value (tokens are stored only
+    as hashes, so value scrubbing cannot recognise a live token; the token
+    SHAPE is refused instead). API layer wraps as 400. Never echoes the
+    value."""
     if value is None:
         return
+    value_str = str(value)
     sensitive = get_sensitive_env_values()
-    if sensitive and _value_carries_secret(str(value), sensitive):
+    if sensitive and _value_carries_secret(value_str, sensitive):
         raise ValueError(
             f"Environment variable '{key}' may not carry a server credential "
             "(server password, database URI, encryption key, or the vLLM proxy key). "
             "Tools that need API access need their own scoped credential (v0.16.39 design item)."
+        )
+    if _value_carries_app_token(value_str):
+        raise ValueError(
+            f"Environment variable '{key}' may not carry an application token. "
+            "Application tokens are stored only as hashes, so a live token in tool "
+            "configuration cannot be recognised or scrubbed by value — values "
+            "containing the app-token marker are refused anywhere in the value."
         )
 
 
@@ -341,17 +500,16 @@ async def scan_stored_values_for_secrets(seen_ids: list[str] | None = None) -> N
     (the latter covers both agents' tool_exec_environment_variables and the
     agents' "secrets" view — they are the same rows). Matching uses the
     runtime strip's own rule: get_sensitive_env_values() +
-    _value_carries_secret(). Encrypted values (value_enc) are decrypted in
-    memory only for the comparison and never logged.
+    _value_carries_secret(), plus the app-token shape check.
+    Encrypted values (value_enc) are decrypted in memory only for the
+    comparison and never logged.
     """
     started = time.monotonic()
 
-    # The strip rule is the single source of truth. Empty set -> nothing can
-    # match; skip the database entirely.
+    # The strip rule is the single source of truth for server secrets.
+    # The app-token shape check runs regardless of configured
+    # secrets — tokens are matched by shape, not by value.
     sensitive = get_sensitive_env_values()
-    if not sensitive:
-        logger.debug("Stored-secret scan skipped: no server secrets configured.")
-        return None
 
     from letta.settings import settings
 
@@ -440,12 +598,12 @@ async def scan_stored_values_for_secrets(seen_ids: list[str] | None = None) -> N
                     continue
                 if plaintext is None:
                     continue
-                if _value_carries_secret(plaintext, sensitive):
+                if _value_carries_secret(plaintext, sensitive) or _value_carries_app_token(plaintext):
                     flagged += 1
                     logger.warning(
-                        "A stored %s %r (owner: %s '%s', organization '%s') carries a server secret "
-                        "— it is scrubbed from tool environments at runtime, but it should not be "
-                        "stored in tool-facing configuration.",
+                        "A stored %s %r (owner: %s '%s', organization '%s') carries a server secret or an "
+                        "application token — it is scrubbed from tool environments at runtime, but it should "
+                        "not be stored in tool-facing configuration.",
                         "sandbox environment variable" if is_sandbox else "agent environment variable (also exposed as agent secrets)",
                         key,
                         "sandbox config" if is_sandbox else "agent",

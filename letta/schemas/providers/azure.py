@@ -10,6 +10,7 @@ from letta.errors import ErrorCode, LLMAuthenticationError, LLMPermissionDeniedE
 from letta.log import get_logger
 
 logger = get_logger(__name__)
+from letta.llm_api.http_clients import provider_async_http_client
 from letta.schemas.embedding_config import EmbeddingConfig
 from letta.schemas.enums import ProviderCategory, ProviderType
 from letta.schemas.llm_config import LLMConfig
@@ -88,7 +89,7 @@ class AzureProvider(Provider):
 
         try:
             timeout = httpx.Timeout(15.0, connect=10.0)
-            async with httpx.AsyncClient(timeout=timeout) as http_client:
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as http_client:
                 response = await http_client.get(url, headers=headers)
                 response.raise_for_status()
         except httpx.TimeoutException as e:
@@ -110,7 +111,7 @@ class AzureProvider(Provider):
             return await self._get_deployments(api_key)
 
         # Legacy path: use Azure SDK + deployments endpoint
-        client = AsyncAzureOpenAI(api_key=api_key, api_version=self.api_version, azure_endpoint=self.base_url)
+        client = AsyncAzureOpenAI(api_key=api_key, api_version=self.api_version, azure_endpoint=self.base_url, http_client=provider_async_http_client())
 
         try:
             models_list = await client.models.list()
@@ -136,7 +137,7 @@ class AzureProvider(Provider):
         try:
             # Azure API can be slow (8+ seconds), use a generous timeout
             timeout = httpx.Timeout(15.0, connect=10.0)
-            async with httpx.AsyncClient(timeout=timeout) as http_client:
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as http_client:
                 response = await http_client.get(url, headers=headers)
                 response.raise_for_status()
         except httpx.TimeoutException as e:

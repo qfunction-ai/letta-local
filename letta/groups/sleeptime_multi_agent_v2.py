@@ -97,6 +97,13 @@ class SleeptimeMultiAgentV2(BaseAgent):
             telemetry_manager=self.telemetry_manager,
             current_run_id=self.current_run_id,
         )
+        # the group run shares one run context across the
+        # foreground and sleeptime agents
+        from letta.security.agent_security import RunLimits, create_token_budget
+
+        _group_limits = RunLimits.for_run(budget=create_token_budget(self.agent_state), group=True)
+        foreground_agent.run_limits = _group_limits
+        self.run_limits = _group_limits
         # Perform foreground agent step
         response = await foreground_agent.step(
             input_messages=new_messages,

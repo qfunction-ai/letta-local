@@ -1,5 +1,5 @@
 import importlib
-from typing import List, Optional, Set, Union
+from typing import Dict, List, Optional, Set, Union
 
 from pydantic import ValidationError
 from sqlalchemy import and_, func, or_, select
@@ -34,7 +34,7 @@ from letta.orm.errors import NoResultFound
 from letta.orm.tool import Tool as ToolModel
 from letta.otel.tracing import trace_method, tracer
 from letta.schemas.enums import PrimitiveType, SandboxType, ToolType
-from letta.schemas.tool import Tool as PydanticTool, ToolCreate, ToolUpdate
+from letta.schemas.tool import Tool as PydanticTool, ToolCreate, ToolUpdate, validate_tool_identifier_name
 from letta.schemas.user import User as PydanticUser
 from letta.server.db import db_registry
 from letta.services.helpers.agent_manager_helper import calculate_multi_agent_tools
@@ -45,6 +45,148 @@ from letta.utils import enforce_types, fire_and_forget, printd
 from letta.validators import raise_on_invalid_id
 
 logger = get_logger(__name__)
+
+
+def _base_tool_types() -> Dict[str, ToolType]:
+    """The exact tool_type mapping upsert_base_tools_async writes: every
+    name LETTA's function-set modules provide that falls into a known
+    base tool set. The agent-creation repair gates on the same mapping
+    (ToolManager.base_tool_names), so the repair can only ever heal names
+    the upsert itself writes — never anything a request names."""
+    functions_to_schema = {}
+    for module_name in LETTA_TOOL_MODULE_NAMES:
+        try:
+            module = importlib.import_module(module_name)
+            functions_to_schema.update(load_function_set(module))
+        except ValueError as e:
+            logger.warning(f"Error loading function set '{module_name}': {e}")
+        except Exception as e:
+            raise e
+
+    tool_types: Dict[str, ToolType] = {}
+    for name in functions_to_schema:
+        if name not in LETTA_TOOL_SET:
+            continue
+        if name in BASE_TOOLS:
+            tool_types[name] = ToolType.LETTA_CORE
+        elif name in BASE_MEMORY_TOOLS:
+            tool_types[name] = ToolType.LETTA_MEMORY_CORE
+        elif name in BASE_SLEEPTIME_TOOLS:
+            tool_types[name] = ToolType.LETTA_SLEEPTIME_CORE
+        elif name in calculate_multi_agent_tools():
+            tool_types[name] = ToolType.LETTA_MULTI_AGENT_CORE
+        elif name in BASE_VOICE_SLEEPTIME_TOOLS or name in BASE_VOICE_SLEEPTIME_CHAT_TOOLS:
+            tool_types[name] = ToolType.LETTA_VOICE_SLEEPTIME_CORE
+        elif name in BUILTIN_TOOLS:
+            tool_types[name] = ToolType.LETTA_BUILTIN
+        elif name in FILES_TOOLS:
+            tool_types[name] = ToolType.LETTA_FILES_CORE
+        elif name in FILE_PERSISTENCE_TOOLS:
+            tool_types[name] = ToolType.LETTA_FILE_PERSISTENCE_CORE
+        else:
+            logger.warning(f"Tool name {name} is not in any known base tool set, skipping")
+    return tool_types
+
+
+def base_tool_names() -> Set[str]:
+    """The exact set of names upsert_base_tools_async can write (see
+    _base_tool_types). The agent-creation repair gates on this so it
+    heals only organizations whose missing names are all base tools —
+    a request naming anything else never triggers a write."""
+    return set(_base_tool_types())
+
+
+async def void_tool_network_grant(tool_id: str, actor, attribution=None) -> None:
+    """v0.16.44: delete a tool's network grant and audit the void.
+    Fail-open: a deployment without the grants table (the overrides
+    migration is Postgres-only) logs a warning and returns — a source
+    edit must never fail on grant bookkeeping. The runtime hash check
+    in the executor still blocks network either way. The void is
+    audited under the CALLER's attribution (the request that changed
+    the source), not a fixed admin identity."""
+    from letta.orm.app_security_managers import ToolNetworkGrantManager
+    from letta.security.audit import AuditLogger
+
+    try:
+        await ToolNetworkGrantManager().revoke(tool_id=tool_id)
+    except Exception as e:
+        logger.warning(f"network grant void skipped for {tool_id}: grants store unavailable ({type(e).__name__})")
+        return
+    try:
+        attribution = attribution or getattr(actor, "attribution", None)
+        await AuditLogger().log(
+            agent_id=None,
+            organization_id=None,
+            event_type="tool_network_grant_voided",
+            event_data={"tool_id": tool_id, "organization_id": getattr(actor, "organization_id", None)},
+            actor_id=actor.id,
+            scope="deployment",
+            principal_id=getattr(attribution, "principal_id", "admin"),
+            principal_scope=getattr(attribution, "principal_scope", "deployment"),
+            idp_issuer=getattr(attribution, "idp_issuer", None),
+            idp_subject=getattr(attribution, "idp_subject", None),
+        )
+    except Exception as e:
+        logger.warning(f"network grant void audit skipped for {tool_id}: {type(e).__name__}")
+
+
+
+async def void_grants_for_bulk_result(session, tool_data_list, pre_write_hashes, actor, attribution=None) -> None:
+    """v0.16.44: the bulk upsert's post-write grant pass. The pre-pass
+    recorded (row id, grant hash) per name BEFORE the batch write; here
+    each affected row is re-read by that id and the shared helper voids
+    where a grant exists and the hash differs, under the caller's
+    attribution. Pass session=None to re-read in a fresh session (the
+    caller runs this after the bulk commit, so the committed rows are
+    what the pass sees)."""
+    from letta.orm.app_security_managers import ToolNetworkGrantManager
+
+    if session is None:
+        async with db_registry.async_session() as fresh:
+            return await void_grants_for_bulk_result(fresh, tool_data_list, pre_write_hashes, actor, attribution=attribution)
+
+    for tool in tool_data_list:
+        recorded = pre_write_hashes.get(tool.name)
+        if recorded is None:
+            continue
+        row_id, pre = recorded
+        try:
+            existing_row = await ToolModel.read_async(db_session=session, identifier=row_id, actor=actor)
+        except Exception:
+            continue
+        await void_grant_if_changed(
+            tool_id=existing_row.id,
+            pre_write_hash=pre,
+            post_write_hash=ToolNetworkGrantManager.compute_grant_hash(existing_row.to_pydantic()),
+            actor=actor,
+            attribution=attribution,
+        )
+
+
+async def void_grant_if_changed(tool_id: str, pre_write_hash: Optional[str], post_write_hash: str, actor, attribution=None) -> None:
+    """v0.16.44: void a tool's network grant only when a grant EXISTS
+    and the grant hash actually changed. The caller hashes the tool AS
+    STORED BEFORE the write and the upserted tool AFTER it (the grant
+    hash covers source code, pip/npm requirements, source type, tool
+    type, name, json_schema and args_json_schema — canonical, never
+    raw model dumps, whose mapping types differ between an ORM row and
+    a request; so a rename or a schema change voids too). The void
+    event is deployment-scoped: it shows in the admin's security-events
+    listing, not to apps. An identical re-upsert keeps its grant and
+    writes no event; a real change voids under the caller's
+    attribution. Fail-open like void_tool_network_grant."""
+    from letta.orm.app_security_managers import ToolNetworkGrantManager
+
+    if pre_write_hash is None or pre_write_hash == post_write_hash:
+        return
+    try:
+        grant = await ToolNetworkGrantManager().get(tool_id)
+    except Exception as e:
+        logger.warning(f"grant lookup skipped for {tool_id}: grants store unavailable ({type(e).__name__})")
+        return
+    if grant is None:
+        return
+    await void_tool_network_grant(tool_id=tool_id, actor=actor, attribution=attribution)
 
 
 # NOTE: function name and nested modal function decorator name must stay in sync with MODAL_DEFAULT_TOOL_NAME
@@ -71,9 +213,25 @@ def modal_tool_wrapper(tool: PydanticTool, actor: PydanticUser, sandbox_env_vars
     modal_app = modal.App(function_name)
     logger.info(f"Creating Modal app {tool.id} with name {function_name}")
 
-    # Create secrets dict with sandbox env vars
+    # Create secrets dict with sandbox env vars — with the SAME strip
+    # the per-call env_vars get: the Secret is the container's
+    # environment at interpreter start, so a code-loading key in an
+    # admin sandbox-config row would smuggle itself into tool runs
+    # here, and a sensitive row must not be re-exposed.
     secrets_dict = {"LETTA_API_KEY": None}
     if sandbox_env_vars:
+        from letta.security.interpreter_env import code_loading_env_dropped_keys
+        from letta.security.server_credentials import scrub_sensitive_env
+
+        dropped = code_loading_env_dropped_keys(sandbox_env_vars)
+        for k in dropped:
+            sandbox_env_vars.pop(k, None)
+        if dropped:
+            logger.info("modal secrets: dropped code-loading keys: %s", ", ".join(dropped))
+        # a row's VALUE may carry a server credential or an app token
+        # (values stored before the write-time refusal): the same
+        # scrub the runtime env applies, then the rest rides the Secret
+        sandbox_env_vars = scrub_sensitive_env(sandbox_env_vars)
         secrets_dict.update(sandbox_env_vars)
 
     @modal_app.function(
@@ -267,7 +425,12 @@ class ToolManager:
     @enforce_types
     @trace_method
     async def create_or_update_tool_async(
-        self, pydantic_tool: PydanticTool, actor: PydanticUser, bypass_name_check: bool = False, modal_sandbox_enabled: bool = False
+        self,
+        pydantic_tool: PydanticTool,
+        actor: PydanticUser,
+        bypass_name_check: bool = False,
+        modal_sandbox_enabled: bool = False,
+        attribution=None,
     ) -> PydanticTool:
         """Create a new tool based on the ToolCreate schema.
 
@@ -320,8 +483,14 @@ class ToolManager:
                         )
 
         # make sure the name matches the json_schema
+        _sandbox_name_rule = pydantic_tool.tool_type in (ToolType.CUSTOM,)
         if not pydantic_tool.name:
             pydantic_tool.name = pydantic_tool.json_schema.get("name")
+            if _sandbox_name_rule:
+                # v0.16.44 security fix: the name is interpolated into the
+                # sandbox call line for custom tools. MCP and Composio
+                # tools never reach it, so their hyphenated names pass.
+                validate_tool_identifier_name(pydantic_tool.name)
         else:
             # if name is provided, make sure its less tahn the MAX_TOOL_NAME_LENGTH
             if len(pydantic_tool.name) > MAX_TOOL_NAME_LENGTH:
@@ -335,10 +504,25 @@ class ToolManager:
                     json_schema_name=pydantic_tool.json_schema.get("name"),
                     source_code=pydantic_tool.source_code,
                 )
+            if _sandbox_name_rule:
+                validate_tool_identifier_name(pydantic_tool.name)
+
+        # the pre-write grant hash: hashed from the row AS STORED, read
+        # by (name, organization) before either branch writes
+        from letta.orm.app_security_managers import ToolNetworkGrantManager
+
+        pre_write_hash = None
+        existing_row_for_hash = None
+        try:
+            existing_row_for_hash = await self.get_tool_by_name_async(tool_name=pydantic_tool.name, actor=actor)
+        except Exception:
+            existing_row_for_hash = None
+        if existing_row_for_hash is not None:
+            pre_write_hash = ToolNetworkGrantManager.compute_grant_hash(existing_row_for_hash)
 
         # Use atomic PostgreSQL upsert if available
         if settings.letta_pg_uri_no_default:
-            return await self._atomic_upsert_tool_postgresql(pydantic_tool, actor, modal_sandbox_enabled)
+            return await self._atomic_upsert_tool_postgresql(pydantic_tool, actor, modal_sandbox_enabled, attribution=attribution, pre_write_hash=pre_write_hash)
 
         # Fallback for SQLite: use non-atomic check-then-act pattern
         current_tool = await self.get_tool_by_name_async(tool_name=pydantic_tool.name, actor=actor)
@@ -365,6 +549,7 @@ class ToolManager:
                     actor,
                     updated_tool_type=updated_tool_type,
                     modal_sandbox_enabled=modal_sandbox_enabled,
+                    attribution=attribution,
                 )
             else:
                 printd(
@@ -378,13 +563,14 @@ class ToolManager:
     @enforce_types
     @trace_method
     async def _atomic_upsert_tool_postgresql(
-        self, pydantic_tool: PydanticTool, actor: PydanticUser, modal_sandbox_enabled: bool = False
+        self, pydantic_tool: PydanticTool, actor: PydanticUser, modal_sandbox_enabled: bool = False, attribution=None, pre_write_hash: Optional[str] = None
     ) -> PydanticTool:
         """Atomically upsert a single tool using PostgreSQL's ON CONFLICT DO UPDATE.
 
         This prevents race conditions when multiple concurrent requests try to
         create/update the same tool by name.
         """
+        from letta.orm.app_security_managers import ToolNetworkGrantManager
         from sqlalchemy.dialects.postgresql import insert as pg_insert
 
         # Auto-generate description if not provided
@@ -436,6 +622,12 @@ class ToolManager:
                         update_dict[col.name] = excluded[col.name]
 
             upsert_stmt = stmt.on_conflict_do_update(index_elements=["name", "organization_id"], set_=update_dict).returning(table.c.id)
+            # v0.16.44: a change to what the grant hash covers voids the
+            # tool's network grant (same rule as the sqlite edit path).
+            # The upsert's update_dict carries only changed-column writes
+            # for grant-covered keys when the incoming tool differs; the
+            # safe check is comparing the RETURNING row's fields against
+            # the incoming tool, done after the execute below.
 
             result = await session.execute(upsert_stmt)
             tool_id = result.scalar_one()
@@ -444,6 +636,17 @@ class ToolManager:
             # Fetch the upserted tool
             tool = await ToolModel.read_async(db_session=session, identifier=tool_id, actor=actor)
             upserted_tool = tool.to_pydantic()
+
+            # the grant-hash rule: void only when a grant exists and the
+            # hash of the stored row differs from the hash of the
+            # upserted tool, audited under the caller's attribution
+            await void_grant_if_changed(
+                tool_id=upserted_tool.id,
+                pre_write_hash=pre_write_hash,
+                post_write_hash=ToolNetworkGrantManager.compute_grant_hash(upserted_tool),
+                actor=actor,
+                attribution=attribution,
+            )
 
         # Deploy Modal app if needed (both Modal credentials configured AND tool metadata must indicate Modal)
         # TODO: dont have such duplicated code
@@ -514,6 +717,14 @@ class ToolManager:
                     pydantic_tool.metadata_ = {}
                 pydantic_tool.metadata_["sandbox"] = "modal"
 
+            # v0.16.44 security fix: the name is interpolated into the
+            # sandbox call line for custom tools. MCP and Composio tools
+            # never reach it, so their hyphenated names pass.
+            if pydantic_tool.tool_type == ToolType.CUSTOM:
+                if not pydantic_tool.name:
+                    pydantic_tool.name = pydantic_tool.json_schema.get("name")
+                validate_tool_identifier_name(pydantic_tool.name)
+
             # Add tool hash to metadata for Modal deployment tracking
             tool_hash = compute_tool_hash(pydantic_tool)
             if pydantic_tool.metadata_ is None:
@@ -562,7 +773,7 @@ class ToolManager:
     @enforce_types
     @trace_method
     async def bulk_upsert_tools_async(
-        self, pydantic_tools: List[PydanticTool], actor: PydanticUser, override_existing_tools: bool = True
+        self, pydantic_tools: List[PydanticTool], actor: PydanticUser, override_existing_tools: bool = True, attribution=None
     ) -> List[PydanticTool]:
         """
         Bulk create or update multiple tools in a single database transaction.
@@ -615,10 +826,15 @@ class ToolManager:
         if settings.letta_pg_uri_no_default:
             # use optimized postgresql bulk upsert
             async with db_registry.async_session() as session:
-                return await self._bulk_upsert_postgresql(session, pydantic_tools, actor, override_existing_tools)
+                upserted, pre_write_hashes = await self._bulk_upsert_postgresql(session, pydantic_tools, actor, override_existing_tools, attribution=attribution)
+            # the grant void runs AFTER the bulk commit, re-reading each
+            # affected row by id in a fresh session (the import-overwrite
+            # path voids under the caller's attribution)
+            await void_grants_for_bulk_result(None, upserted, pre_write_hashes, actor, attribution=attribution)
+            return upserted
         else:
             # fallback to individual upserts for sqlite
-            return await self._upsert_tools_individually(pydantic_tools, actor, override_existing_tools)
+            return await self._upsert_tools_individually(pydantic_tools, actor, override_existing_tools, attribution=attribution)
 
     @enforce_types
     @raise_on_invalid_id(param_name="tool_id", expected_prefix=PrimitiveType.TOOL)
@@ -981,10 +1197,16 @@ class ToolManager:
         updated_tool_type: Optional[ToolType] = None,
         bypass_name_check: bool = False,
         modal_sandbox_enabled: bool = False,
+        attribution=None,
     ) -> PydanticTool:
         """Update a tool by its ID with the given ToolUpdate object."""
         # Fetch current tool early to allow conditional logic based on tool type
         current_tool = await self.get_tool_by_id_async(tool_id=tool_id, actor=actor)
+
+        # the pre-write grant hash, from the row AS STORED (this read)
+        from letta.orm.app_security_managers import ToolNetworkGrantManager
+
+        pre_write_hash = ToolNetworkGrantManager.compute_grant_hash(current_tool) if current_tool is not None else None
 
         # Handle schema updates for custom tools
         new_schema = None
@@ -1037,8 +1259,24 @@ class ToolManager:
         # Track if we need to check name uniqueness (check is done inside session with lock)
         needs_name_conflict_check = new_name != current_tool.name
 
-        # Definitive checker for source code type
-        if "source_code" in update_data:
+        # v0.16.44 security fix: the name is interpolated into the sandbox
+        # call line for custom tools — enforce the identifier rule when a
+        # path SETS a new name (defense in depth beside the manager's
+        # create check). MCP and Composio tools never reach the call
+        # line, so their hyphenated names pass. A name that is only
+        # carried over from an existing row is not re-set here: stored
+        # pre-rule names still fail the generation-time check in
+        # tool_sandbox/base.py, but an unrelated update must not refuse
+        # because of them.
+        _current_type = getattr(current_tool.tool_type, "value", current_tool.tool_type)
+        if needs_name_conflict_check and _current_type == ToolType.CUSTOM.value:
+            validate_tool_identifier_name(new_name)
+
+        # Definitive checker for source code type — CUSTOM tools only:
+        # MCP and Composio sources carry their own wrapper shape (an
+        # MCP tool named `read-file` has no `def read-file` in it), and
+        # a resync of such a tool must not refuse on this check
+        if "source_code" in update_data and _current_type == ToolType.CUSTOM.value:
             source_code = update_data.get("source_code", "")
             source_type = update_data.get("source_type", current_tool.source_type)
 
@@ -1140,6 +1378,20 @@ class ToolManager:
             tool = await tool.update_async(db_session=session, actor=actor)
             updated_tool = tool.to_pydantic()
 
+            # v0.16.44: the grant-hash rule (one helper for both
+            # branches): void only when a grant exists and the hash of
+            # the row AS STORED differs from the hash of the updated
+            # tool. The revoke runs in its OWN session and must never
+            # fail the source edit; the runtime hash check in the
+            # executor is what binds, so network is blocked regardless.
+            await void_grant_if_changed(
+                tool_id=updated_tool.id,
+                pre_write_hash=pre_write_hash,
+                post_write_hash=ToolNetworkGrantManager.compute_grant_hash(updated_tool),
+                actor=actor,
+                attribution=attribution,
+            )
+
             # Update Modal hash in metadata if needed (inside session context)
             if needs_modal_deployment:
                 if updated_tool.metadata_ is None:
@@ -1239,45 +1491,14 @@ class ToolManager:
         Optimized bulk implementation using single database session and batch operations.
         """
 
-        functions_to_schema = {}
-        for module_name in LETTA_TOOL_MODULE_NAMES:
-            try:
-                module = importlib.import_module(module_name)
-                functions_to_schema.update(load_function_set(module))
-            except ValueError as e:
-                logger.warning(f"Error loading function set '{module_name}': {e}")
-            except Exception as e:
-                raise e
+        tool_types = _base_tool_types()
+        if allowed_types is not None:
+            tool_types = {name: tool_type for name, tool_type in tool_types.items() if tool_type in allowed_types}
 
-        # prepare tool data for bulk operations
+        # prepare tool data for bulk operations (name-sorted: the same
+        # stable order the Postgres upsert locks rows in)
         tool_data_list = []
-        for name, schema in functions_to_schema.items():
-            if name not in LETTA_TOOL_SET:
-                continue
-
-            if name in BASE_TOOLS:
-                tool_type = ToolType.LETTA_CORE
-            elif name in BASE_MEMORY_TOOLS:
-                tool_type = ToolType.LETTA_MEMORY_CORE
-            elif name in BASE_SLEEPTIME_TOOLS:
-                tool_type = ToolType.LETTA_SLEEPTIME_CORE
-            elif name in calculate_multi_agent_tools():
-                tool_type = ToolType.LETTA_MULTI_AGENT_CORE
-            elif name in BASE_VOICE_SLEEPTIME_TOOLS or name in BASE_VOICE_SLEEPTIME_CHAT_TOOLS:
-                tool_type = ToolType.LETTA_VOICE_SLEEPTIME_CORE
-            elif name in BUILTIN_TOOLS:
-                tool_type = ToolType.LETTA_BUILTIN
-            elif name in FILES_TOOLS:
-                tool_type = ToolType.LETTA_FILES_CORE
-            elif name in FILE_PERSISTENCE_TOOLS:
-                tool_type = ToolType.LETTA_FILE_PERSISTENCE_CORE
-            else:
-                logger.warning(f"Tool name {name} is not in any known base tool set, skipping")
-                continue
-
-            if allowed_types is not None and tool_type not in allowed_types:
-                continue
-
+        for name, tool_type in sorted(tool_types.items()):
             # create pydantic tool for validation and conversion
             parallel_safe = name in LETTA_PARALLEL_SAFE_TOOLS
             pydantic_tool = PydanticTool(
@@ -1300,13 +1521,16 @@ class ToolManager:
 
         if settings.letta_pg_uri_no_default:
             async with db_registry.async_session() as session:
-                return await self._bulk_upsert_postgresql(session, tool_data_list, actor)
+                # boot seeding is not a caller-attributed request: it
+                # creates fresh rows and runs no grant pass
+                upserted, _pre = await self._bulk_upsert_postgresql(session, tool_data_list, actor, attribution=None)
+                return upserted
         else:
             return await self._upsert_tools_individually(tool_data_list, actor)
 
     @trace_method
     async def _bulk_upsert_postgresql(
-        self, session, tool_data_list: List[PydanticTool], actor: PydanticUser, override_existing_tools: bool = True
+        self, session, tool_data_list: List[PydanticTool], actor: PydanticUser, override_existing_tools: bool = True, attribution=None
     ) -> List[PydanticTool]:
         """hyper-optimized postgresql bulk upsert using on_conflict_do_update or on_conflict_do_nothing."""
         from sqlalchemy import func, select
@@ -1318,6 +1542,21 @@ class ToolManager:
         # Without sorting, Transaction A might lock (a, b, c) while Transaction B
         # locks (b, c, a), causing each to wait for the other (deadlock).
         sorted_tool_data_list = sorted(tool_data_list, key=lambda t: t.name)
+
+        # the grant-hash rule per tool: read each name's row AS STORED
+        # before the write, hash it, and void where a grant exists and
+        # the hash changed (one query set, before the bulk upsert)
+        from letta.orm.app_security_managers import ToolNetworkGrantManager
+
+        pre_write_hashes = {}
+        if override_existing_tools:
+            for tool in sorted_tool_data_list:
+                try:
+                    existing_row = await self.get_tool_by_name_async(tool_name=tool.name, actor=actor)
+                except Exception:
+                    existing_row = None
+                if existing_row is not None:
+                    pre_write_hashes[tool.name] = (existing_row.id, ToolNetworkGrantManager.compute_grant_hash(existing_row))
 
         # prepare data for bulk insert
         table = ToolModel.__table__
@@ -1365,18 +1604,22 @@ class ToolManager:
         tool_names = [tool.name for tool in tool_data_list]
         result_query = select(ToolModel).where(ToolModel.name.in_(tool_names), ToolModel.organization_id == actor.organization_id)
         result = await session.execute(result_query)
-        return [tool.to_pydantic() for tool in result.scalars()]
+        # the pre-pass map travels OUT: the caller runs the void after
+        # this session exits, re-reading the committed rows in a fresh
+        # session (void_grants_for_bulk_result with session=None)
+        return [tool.to_pydantic() for tool in result.scalars()], pre_write_hashes
 
     @trace_method
     async def _upsert_tools_individually(
-        self, tool_data_list: List[PydanticTool], actor: PydanticUser, override_existing_tools: bool = True
+        self, tool_data_list: List[PydanticTool], actor: PydanticUser, override_existing_tools: bool = True, attribution=None
     ) -> List[PydanticTool]:
         """fallback to individual upserts for sqlite (original approach)."""
         tools = []
         for tool in tool_data_list:
             if override_existing_tools:
-                # update existing tools if they exist
-                upserted_tool = await self.create_or_update_tool_async(tool, actor)
+                # update existing tools if they exist (the attribution
+                # rides along, matching the PG bulk branch)
+                upserted_tool = await self.create_or_update_tool_async(tool, actor, attribution=attribution)
                 tools.append(upserted_tool)
             else:
                 # skip existing tools, only create new ones

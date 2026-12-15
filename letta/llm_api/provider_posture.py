@@ -12,6 +12,7 @@ integrations. It is not an egress control: a generic endpoint can point anywhere
 Kept free of heavy imports: llm_client_base and the provider schemas import it.
 """
 
+import ipaddress
 import os
 from urllib.parse import urlsplit
 
@@ -41,6 +42,61 @@ LOCAL_TYPES = frozenset(
 
 # Hosts that make provider type `openai` the OpenAI cloud rather than a generic endpoint.
 OPENAI_HOSTS = frozenset({"api.openai.com"})
+
+
+def normalize_cloud_host(value: str) -> str:
+    """The ONE host normalizer for provider host comparisons and provider
+    base URLs: UTS-46 via the idna package (already in the lock), a single
+    trailing dot stripped, lowercase ASCII out. Userinfo (user:pass@host)
+    is refused — a URL with credentials is not a host comparison input.
+
+    Raises ValueError on an empty value, userinfo, or a malformed
+    (non-IDNA) host. Imported by letta.schemas.providers for its base_url
+    validation, so keep this module free of heavy imports.
+    """
+    if not value:
+        raise ValueError("empty provider host")
+    if "://" in value:
+        parts = urlsplit(value)
+        if parts.username or parts.password:
+            raise ValueError("userinfo is not allowed in provider URLs")
+        host = parts.hostname or ""
+    elif "/" in value or ":" in value:
+        # schemeless input ("my_vllm:8000/v1", "gw.example:8080"): parse the
+        # head as a netloc so a port is never mistaken for the host
+        if "@" in value.split("/", 1)[0]:
+            raise ValueError("userinfo is not allowed in provider hosts")
+        parts = urlsplit("//" + value.split("/", 1)[0])
+        host = parts.hostname or ""
+    else:
+        if "@" in value:
+            raise ValueError("userinfo is not allowed in provider hosts")
+        host = value
+    if host.endswith("."):
+        host = host[:-1]
+    if not host:
+        raise ValueError("empty provider host")
+    # IP literals (v4, or v6 unbracketed by urlsplit) never go near IDNA
+    try:
+        return str(ipaddress.ip_address(host)).lower()
+    except ValueError:
+        pass
+    try:
+        host.encode("ascii")
+    except UnicodeEncodeError:
+        # only a non-ASCII host needs UTS-46; a failure there is refused
+        import idna
+
+        try:
+            host = idna.encode(host, uts46=True, transitional=False).decode("ascii")
+        except idna.IDNAError as e:
+            raise ValueError(f"invalid provider host: {e}") from e
+    return host.lower()
+
+
+# The comparison set in its normalized form, so the lookup and the input
+# always run through the same UTS-46 / trailing-dot rules.
+_OPENAI_HOSTS_NORMALIZED = frozenset(normalize_cloud_host(host) for host in OPENAI_HOSTS)
 
 # Names LETTA_CLOUD_PROVIDERS accepts.
 KNOWN_CLOUD = frozenset(
@@ -105,8 +161,8 @@ def cloud_name(provider_type, base_url=None):
     if t in LOCAL_TYPES:
         return None
     if t == "openai":
-        host = (urlsplit(_openai_url(base_url)).hostname or "").lower()
-        return "openai" if host in OPENAI_HOSTS else None
+        host = normalize_cloud_host(_openai_url(base_url))
+        return "openai" if host in _OPENAI_HOSTS_NORMALIZED else None
     return t or "unknown"
 
 

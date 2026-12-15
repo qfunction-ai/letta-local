@@ -11,6 +11,7 @@ from letta.agents.helpers import _prepare_in_context_messages_async
 from letta.constants import DEFAULT_MAX_STEPS
 from letta.helpers import ToolRulesSolver
 from letta.helpers.datetime_helpers import get_utc_time
+from letta.helpers.step_ceiling import clamp_max_steps
 from letta.helpers.tool_execution_helper import enable_strict_mode
 from letta.jobs.types import RequestStatusUpdateInfo, StepStatusUpdateInfo
 from letta.llm_api.llm_client import LLMClient
@@ -53,6 +54,7 @@ class ToolExecutionParams:
     actor: User
     sbx_config: SandboxConfig
     sbx_env_vars: Dict[str, Any]
+    attribution: Any = None
 
 
 @dataclass
@@ -81,7 +83,8 @@ async def _policy_gate_for(params: ToolExecutionParams, target_tool) -> tuple[Op
     from letta.security.direct_tool_policy import evaluate_direct_tool_call
 
     outcome, reason, canonical_args = await evaluate_direct_tool_call(
-        params.agent_state, params.actor, target_tool, params.tool_call_name, params.tool_args
+        params.agent_state, params.actor, target_tool, params.tool_call_name, params.tool_args,
+        direct_attribution=getattr(params, "attribution", None),
     )
     return (reason if outcome != "allow" else None), canonical_args
 
@@ -120,6 +123,7 @@ async def execute_tool_wrapper(params: ToolExecutionParams) -> tuple[str, ToolEx
             actor=params.actor,
             sandbox_config=params.sbx_config,
             sandbox_env_vars=params.sbx_env_vars,
+            attribution=getattr(params, "attribution", None),
         )
         tool_execution_result = await mgr.execute_tool_async(
             function_name=params.tool_call_name,
@@ -132,6 +136,21 @@ async def execute_tool_wrapper(params: ToolExecutionParams) -> tuple[str, ToolEx
         # logged server-side, never returned.
         logger.error(f"Tool execution failed for {params.tool_call_name} on {params.agent_id}: {e}")
         return params.agent_id, ToolExecutionResult(func_return=f"Tool '{params.tool_call_name}' failed to execute.", status="error")
+
+
+def batch_wall_clock_decision(job_metadata: Optional[dict], limit: Optional[int]) -> Optional[str]:
+    """The wall-clock decision for one batch resume, made at its START
+    from the accumulated compute seconds on the job's metadata (this
+    resume's own time is added at its end). Returns the tripped reason
+    string, or None when the run may continue. Provider queue time never
+    enters the total, so it cannot trip the limit."""
+    if limit is None or limit <= 0:
+        return None
+    metadata = job_metadata or {}
+    spent = float(metadata.get("run_compute_seconds", 0.0))
+    if spent > limit:
+        return f"wall_clock:run_wall_clock_seconds={limit} compute_seconds={spent:.1f}s"
+    return None
 
 
 # TODO: Limitations ->
@@ -148,6 +167,8 @@ class LettaAgentBatch(BaseAgent):
         job_manager: JobManager,
         actor: User,
         max_steps: int = DEFAULT_MAX_STEPS,
+        principal_id: Optional[str] = None,
+        attribution=None,
     ):
         self.message_manager = message_manager
         self.agent_manager = agent_manager
@@ -157,8 +178,16 @@ class LettaAgentBatch(BaseAgent):
         self.sandbox_config_manager = sandbox_config_manager
         self.job_manager = job_manager
         self.actor = actor
-        self.max_steps = max_steps
+        self.attribution = attribution
+        self.max_steps = clamp_max_steps(max_steps)
         self.client_skills: list = []
+        # fork-local observability/security attributes: the base class init
+        # is not called on this path, so initialize them here as well
+        from letta.security import agent_security as _sec
+        _sec.init_agent_attributes(self)
+        # the principal that enqueued this batch; the scheduler resume reads
+        # it to stop the work when the app is revoked or detached
+        self.principal_id = principal_id
 
     @trace_method
     async def step_until_request(
@@ -221,6 +250,11 @@ class LettaAgentBatch(BaseAgent):
 
             agent_tools_mapping[agent_id] = self._prepare_tools_per_agent(agent_state, agent_step_state_mapping[agent_id].tool_rules_solver)
 
+            # Resolve each participant's budget at preparation time
+            # (typed, clamped, defaults-on). A None budget means the
+            # OPERATOR disabled it — agents still enqueue; None never
+            # comes from agent metadata, so no per-agent disable exists.
+
         log_event(name="init_llm_client")
         llm_client = LLMClient.create(
             provider_type=agent_states[0].llm_config.model_endpoint_type,
@@ -244,6 +278,7 @@ class LettaAgentBatch(BaseAgent):
             actor=self.actor,
             status=JobStatus.running,
             letta_batch_job_id=letta_batch_job_id,
+            principal_id=self.principal_id,
         )
 
         log_event(name="prepare_batch_items")
@@ -272,6 +307,58 @@ class LettaAgentBatch(BaseAgent):
     async def resume_step_after_request(self, letta_batch_id: str, llm_batch_id: str) -> LettaBatchResponse:
         log_event(name="load_context")
         llm_batch_job = await self.batch_manager.get_llm_batch_job_by_id_async(llm_batch_id=llm_batch_id, actor=self.actor)
+
+        # The batch run is wall-clock bounded on OUR compute only: the
+        # accumulated total lives on the letta job's metadata and is
+        # checked at the START of each resume; this resume's own compute
+        # is added at the END (in a finally, so a failed resume still
+        # pays for its time). Provider queue time (which can legitimately
+        # take hours) never counts. A tripped limit fails the job with
+        # the budget reason instead of marking it completed.
+        import time as _time
+
+        from letta.security import agent_security as _sec
+        from letta.settings import settings
+
+        _resume_started = _time.monotonic()
+        _letta_job = await self.job_manager.get_job_by_id_async(job_id=letta_batch_id, actor=self.actor)
+        _job_metadata = dict(getattr(_letta_job, "metadata", None) or {})
+        _spent_before = float(_job_metadata.get("run_compute_seconds", 0.0))
+        _limit = settings.run_wall_clock_seconds if settings.run_wall_clock_seconds and settings.run_wall_clock_seconds > 0 else None
+
+        _tripped = batch_wall_clock_decision(_job_metadata, _limit)
+        if _tripped is not None:
+            reason = _tripped
+            self.logger.warning(f"Run wall clock budget exceeded for batch {letta_batch_id}: {reason}")
+            await _sec.audit_run_limit_trip(self, f"batch={letta_batch_id} {reason}")
+            _job_metadata["run_limit_tripped"] = reason
+            await self.job_manager.update_job_by_id_async(
+                job_id=letta_batch_id, job_update=JobUpdate(status=JobStatus.failed, metadata=_job_metadata), actor=self.actor
+            )
+            return LettaBatchResponse(
+                letta_batch_id=llm_batch_job.letta_batch_job_id,
+                last_llm_batch_id=llm_batch_job.id,
+                status=llm_batch_job.status,
+                agent_count=0,
+                last_polled_at=get_utc_time(),
+                created_at=llm_batch_job.created_at,
+            )
+
+        try:
+            return await self._resume_step_after_request_checked(
+                letta_batch_id, llm_batch_id, llm_batch_job, _resume_started, _job_metadata, _limit
+            )
+        finally:
+            if _limit is not None:
+                _job_metadata["run_compute_seconds"] = _spent_before + (_time.monotonic() - _resume_started)
+                try:
+                    await self.job_manager.update_job_by_id_async(job_id=letta_batch_id, job_update=JobUpdate(metadata=_job_metadata), actor=self.actor)
+                except Exception:
+                    self.logger.warning("failed to persist the batch compute clock")
+
+    async def _resume_step_after_request_checked(
+        self, letta_batch_id: str, llm_batch_id: str, llm_batch_job, _resume_started, _job_metadata, _limit
+    ) -> LettaBatchResponse:
         ctx = await self._collect_resume_context(llm_batch_id)
 
         log_event(name="update_statuses")
@@ -448,6 +535,7 @@ class LettaAgentBatch(BaseAgent):
                 actor=self.actor,
                 sbx_config=sbx_cfg,
                 sbx_env_vars=sbx_env,
+                attribution=self.attribution,
             )
 
             if ctx.tool_call_name_map[aid] == rethink_memory_tool_name:
@@ -486,7 +574,7 @@ class LettaAgentBatch(BaseAgent):
                 from letta.security.direct_tool_policy import evaluate_direct_tool_call
 
                 outcome, reason, canonical_args = await evaluate_direct_tool_call(
-                    param.agent_state, param.actor, target_tool, param.tool_call_name, param.tool_args
+                    param.agent_state, param.actor, target_tool, param.tool_call_name, param.tool_args, direct_attribution=getattr(self, "attribution", None)
                 )
             except Exception as e:
                 logger.error(f"Policy gate failed for {param.tool_call_name} on {param.agent_id}: {e}")
@@ -550,9 +638,24 @@ class LettaAgentBatch(BaseAgent):
                 continue
 
             block_id = target_block.id
-            queued_positions[block_id] = len(result)
 
-            # This is sensitive to multiple agents overwriting the same memory block
+            # The last call to a block in this resume wins. An earlier
+            # queued call for the same block is refused, naming the call
+            # that superseded it, in either arrival order.
+            if block_id in queued_positions:
+                earlier_agent_id, _earlier = result[queued_positions[block_id]]
+                result[queued_positions[block_id]] = (
+                    earlier_agent_id,
+                    ToolExecutionResult(
+                        func_return=(
+                            f"This memory update was superseded by a later call to the same block "
+                            f"from agent {param.agent_id}."
+                        ),
+                        status="error",
+                    ),
+                )
+
+            queued_positions[block_id] = len(result)
             updates[block_id] = new_value
 
             # TODO: This is quite ugly and confusing - this is mostly to align with the returns of other tools

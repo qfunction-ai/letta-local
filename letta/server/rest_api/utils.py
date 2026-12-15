@@ -173,7 +173,7 @@ async def create_input_messages(
 
 
 async def create_approval_response_message_from_input(
-    agent_state: AgentState, input_message: ApprovalCreate, run_id: Optional[str] = None
+    agent_state: AgentState, input_message: ApprovalCreate, run_id: Optional[str] = None, attribution=None
 ) -> List[Message]:
     async def maybe_convert_tool_return_message(maybe_tool_return: LettaToolReturn):
         if isinstance(maybe_tool_return, LettaToolReturn):
@@ -181,6 +181,16 @@ async def create_approval_response_message_from_input(
 
             # Handle tool_return content - can be string or list of content parts (text/image)
             if isinstance(tool_return_content, str):
+                # a CLIENT-SUPPLIED tool return enters the model
+                # context without the tool manager — normalize it here
+                from letta.security.hidden_unicode import normalize_and_audit
+
+                tool_return_content = await normalize_and_audit(
+                    tool_return_content,
+                    attribution,
+                    seam='client_tool_return',
+                    organization_id=getattr(agent_state, 'organization_id', None),
+                )
                 # String content - wrap with package_function_response as before
                 func_response = package_function_response(maybe_tool_return.status == "success", tool_return_content, agent_state.timezone)
             else:
@@ -803,6 +813,7 @@ async def capture_and_persist_messages(
     assistant_message: str,
     model: Optional[str] = None,
     billing_context: BillingContext | None = None,
+    attribution=None,
 ) -> Dict[str, Any]:
     """
     Capture user and assistant messages and persist them to the database.
@@ -862,7 +873,7 @@ async def capture_and_persist_messages(
         if sleeptime_group:
             from letta.groups.sleeptime_multi_agent_v4 import SleeptimeMultiAgentV4
 
-            sleeptime_agent_loop = SleeptimeMultiAgentV4(agent_state=agent, actor=actor, group=sleeptime_group)
+            sleeptime_agent_loop = SleeptimeMultiAgentV4(agent_state=agent, actor=actor, group=sleeptime_group, attribution=attribution)
             sleeptime_agent_loop.response_messages = response_messages
             run_ids = await sleeptime_agent_loop.run_sleeptime_agents(billing_context=billing_context)
             logger.info(f"Triggered sleeptime agents, run_ids: {run_ids}")

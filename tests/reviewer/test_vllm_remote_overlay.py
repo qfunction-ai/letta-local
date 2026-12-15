@@ -159,6 +159,17 @@ def test_local_render_is_byte_identical_to_the_pre_change_template():
     new_stripped = re.sub(
         r"# map_hash_bucket_size 128[^\n]*\n(?:#[^\n]*\n)*map_hash_bucket_size 128;\n\n",
         "", new_rendered)
+    # strip the deliberately-anchored map key (the comment lines + the quoted
+    # regex form) back to the plain string the pre-change template had, so
+    # byte-identity covers everything else
+    new_stripped = re.sub(
+        r'    # ~\^ = an anchored, CASE-SENSITIVE match\. A plain string map key already\n'
+        r"    # matches the whole value \(it is anchored\), but nginx compares plain\n"
+        r"    # strings without regard to case; the regex form requires the scheme and\n"
+        r"    # the key to match exactly\.\n"
+        r'    "~\^Bearer __PROXY_KEY__\$"     1;',
+        '    "Bearer __PROXY_KEY__"     1;',
+        new_stripped)
     assert new_stripped == orig_rendered
 
 

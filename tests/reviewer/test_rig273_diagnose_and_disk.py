@@ -1,9 +1,9 @@
-"""Interim-273: the rig dumps the first 60 log lines on a check-1 failure and prints an informational disk line.
+"""The rig dumps the first 60 log lines on a check-1 failure and prints an informational disk line.
 
 The 0.16.43-smoke FAIL (check 1) hid Postgres's own report behind an 80-line tail of wait-loop output. The rig
 now dumps the FIRST 60 lines (where Postgres reports why it didn't start) through the same URL mask, before the
 tail. At start it also prints an informational disk line (`Docker disk (start): <avail> available (<use%> used)`)
-with a WARN under 5 GB — no new verdict, EXPECTED unchanged (reviewer, Interim-273).
+with a WARN under 5 GB — no new verdict, EXPECTED unchanged.
 """
 
 import os

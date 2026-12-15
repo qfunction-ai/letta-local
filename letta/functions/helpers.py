@@ -17,6 +17,16 @@ from letta.schemas.message import Message
 
 # TODO needed?
 def generate_mcp_tool_wrapper(mcp_tool_name: str) -> tuple[str, str]:
+    # v0.16.44 security fix: the external name is interpolated into
+    # generated source. MCP tool names are often not Python identifiers
+    # ("read-file"), and this source is never executed — sanitize to an
+    # identifier rather than refuse the tool.
+    import re
+
+    sanitized = re.sub(r"\W|^(?=\d)", "_", mcp_tool_name)
+    if not sanitized or sanitized[0].isdigit():
+        sanitized = "_" + sanitized
+    mcp_tool_name = sanitized
     wrapper_function_str = f"""\
 def {mcp_tool_name}(**kwargs):
     raise RuntimeError("Something went wrong - we should never be using the persisted source code for MCP. Please reach out to Letta team")

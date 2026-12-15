@@ -1,4 +1,4 @@
-"""v0.16.42 release gate: the startup sandbox report (reviewer-authored).
+"""The startup sandbox report.
 
 The release notes promise a startup line that says what tool execution will do on this kernel. The report
 must say what actually happens, so the matrix test runs the real Landlock wrapper (apply_landlock, with only
@@ -99,9 +99,9 @@ def test_ports_come_from_the_same_setting_as_the_sandbox_config():
     from letta.services.tool_sandbox.sandbox_report import decide
 
     assert decide("landlock", 8, True, {})[1] == (
-        "run sandboxed, TCP connect to ports 53, 80, 443 only (the default; a sandbox config can narrow it)"
+        "run sandboxed, TCP connect to ports 53, 443 only for tools with an admin network grant (the default; a sandbox config can narrow the list)"
     )
-    assert "ports 443, 3128 only (LETTA_LANDLOCK_TCP_CONNECT_PORTS;" in decide("landlock", 8, True, {"LETTA_LANDLOCK_TCP_CONNECT_PORTS": "3128, 443"})[1]
+    assert "ports 443, 3128 only for tools with an admin network grant (LETTA_LANDLOCK_TCP_CONNECT_PORTS;" in decide("landlock", 8, True, {"LETTA_LANDLOCK_TCP_CONNECT_PORTS": "3128, 443"})[1]
     refused = decide("landlock", 8, True, {"LETTA_LANDLOCK_TCP_CONNECT_PORTS": "443,5432"})[1]
     assert refused.startswith("refused: ") and "5432" in refused
 
@@ -111,8 +111,8 @@ def test_the_line_on_the_rig_host_and_on_weaker_kernels():
 
     assert report_line("landlock", 8, True, {}) == (
         "Tool sandbox: executor landlock, Landlock ABI 8, network rules enforced. Tools: run sandboxed. "
-        "Network-enabled tools: run sandboxed, TCP connect to ports 53, 80, 443 only (the default; a sandbox "
-        "config can narrow it)."
+        "Network-enabled tools: run sandboxed, TCP connect to ports 53, 443 only for tools with an admin network grant (the default; a sandbox "
+        "config can narrow the list)."
     )
     assert report_line("landlock", 6, False, {}).endswith(
         "Landlock ABI 6, network rules rejected by the kernel. Tools: run sandboxed. Network-enabled tools: "
@@ -186,7 +186,7 @@ def test_rig_runs_check_33_and_counts_it():
     import re
 
     text = RIG.read_text()
-    assert "\nEXPECTED=76\n" in text  # check 33 is the 71st
+    assert "\nEXPECTED=87\n" in text  # check 33 is the 71st
     assert 'verdict_33 "$(docker compose -f "${COMPOSE_FILE}" logs --no-color letta 2>&1)"' in text
     selftest = text[text.index('if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then'):text.index("# P0-1: refuse before anything starts")]
     assert len(re.findall(r'^  _probe_exact \w+ +"\(33-\d\)', selftest, re.M)) == 3

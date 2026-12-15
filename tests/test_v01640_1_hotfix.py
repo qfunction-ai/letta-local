@@ -1,4 +1,4 @@
-"""v0.16.40.1 hotfix regression tests (A-1 + S-1, review K-1..K-3).
+"""v0.16.40.1 hotfix regression tests.
 
 Every test here is RED on v0.16.40 (verified pre-fix) and must stay green:
 - S-1: model-supplied tool argument names/values were interpolated as raw
@@ -55,7 +55,7 @@ SCHEMA = {
 
 
 def _demo_payload():
-    """The reviewer's verified demo: a crafted key that executes on .40."""
+    """A crafted key that executes on .40."""
     return {"[__import__('os').system('touch /tmp/letta_pwned_marker')][0]": 1}
 
 

@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path as PathLibPath
 from typing import List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, Request
 from starlette import status
 from starlette.responses import Response
 
@@ -29,16 +29,18 @@ from letta.schemas.source import Source, SourceCreate, SourceUpdate
 from letta.schemas.source_metadata import OrganizationSourcesStats
 from letta.schemas.user import User
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
+from letta.server.rest_api.principal import principal_storage_id
 from letta.server.server import SyncServer
 from letta.services.file_processor.embedder.openai_embedder import OpenAIEmbedder
 from letta.services.file_processor.embedder.pinecone_embedder import PineconeEmbedder
 from letta.services.file_processor.file_processor import FileProcessor
 from letta.services.file_processor.file_types import get_allowed_media_types, get_extension_to_mime_type_map, register_mime_types
-from letta.services.file_processor.parser.markitdown_parser import MarkitdownFileParser
-from letta.services.file_processor.parser.mistral_parser import MistralFileParser
 from letta.settings import settings
 from letta.utils import safe_create_file_processing_task, safe_create_task, sanitize_filename
 from letta.validators import FileId, FolderId
+from letta.orm.file import FileMetadata as FileMetadataModel
+from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
+from letta.orm.source import Source as SourceModel
 
 logger = get_logger(__name__)
 
@@ -245,6 +247,7 @@ async def delete_folder(
 async def upload_file_to_folder(
     file: UploadFile,
     folder_id: FolderId,
+    request: Request,
     duplicate_handling: DuplicateFileHandling = Query(DuplicateFileHandling.SUFFIX, description="How to handle duplicate filenames"),
     name: Optional[str] = Query(None, description="Optional custom name to override the uploaded file's name"),
     server: "SyncServer" = Depends(get_letta_server),
@@ -377,7 +380,7 @@ async def upload_file_to_folder(
         logger=logger,
         label="file_processor.process",
     )
-    safe_create_task(sleeptime_document_ingest_async(server, folder_id, actor), label="sleeptime_document_ingest_async")
+    safe_create_task(sleeptime_document_ingest_async(server, folder_id, actor, principal_id=principal_storage_id(request)), label="sleeptime_document_ingest_async")
 
     return file_metadata
 
@@ -438,6 +441,8 @@ async def list_folder_passages(
     List all passages associated with a data folder.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the folder must belong to the caller's organization
+    await assert_id_in_organization_async(SourceModel, folder_id, actor.organization_id, "folder")
     return await server.agent_manager.query_source_passages_async(
         actor=actor,
         source_id=folder_id,
@@ -472,6 +477,8 @@ async def list_files_for_folder(
     List paginated files associated with a data folder.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the folder must belong to the caller's organization
+    await assert_id_in_organization_async(SourceModel, folder_id, actor.organization_id, "folder")
     return await server.file_manager.list_files(
         source_id=folder_id,
         before=before,
@@ -496,6 +503,9 @@ async def retrieve_file(
     Retrieve a file from a folder by ID.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the folder and the file must belong to the caller's organization
+    await assert_id_in_organization_async(SourceModel, folder_id, actor.organization_id, "folder")
+    await assert_id_in_organization_async(FileMetadataModel, file_id, actor.organization_id, "file")
 
     # NoResultFound will propagate and be handled as 404 by the global exception handler
     file_metadata = await server.file_manager.get_file_by_id(
@@ -562,6 +572,7 @@ async def retrieve_file(
 @router.delete("/{folder_id}/{file_id}", status_code=204, operation_id="delete_file_from_folder")
 async def delete_file_from_folder(
     folder_id: FolderId,
+    request: Request,
     file_id: FileId,
     server: "SyncServer" = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
@@ -585,7 +596,7 @@ async def delete_file_from_folder(
         logger.info(f"Deleting file {file_id} from pinecone index")
         await delete_file_records_from_pinecone_index(file_id=file_id, actor=actor)
 
-    safe_create_task(sleeptime_document_ingest_async(server, folder_id, actor, clear_history=True), label="document_ingest_after_delete")
+    safe_create_task(sleeptime_document_ingest_async(server, folder_id, actor, clear_history=True, principal_id=principal_storage_id(request)), label="document_ingest_after_delete")
 
 
 async def load_file_to_source_async(server: SyncServer, source_id: str, job_id: str, filename: str, bytes: bytes, actor: User):
@@ -604,12 +615,21 @@ async def load_file_to_source_async(server: SyncServer, source_id: str, job_id: 
         await server.load_file_to_source(source_id, file_path, job_id, actor)
 
 
-async def sleeptime_document_ingest_async(server: SyncServer, source_id: str, actor: User, clear_history: bool = False):
+async def sleeptime_document_ingest_async(
+    server: SyncServer, source_id: str, actor: User, clear_history: bool = False, principal_id: str | None = None
+):
+    # the resume check: a revoked or detached app stops the ingest here,
+    # before any passage is written; the event names the app
+    from letta.security.principal_resume import principal_allowed, record_refused_principal
+
+    if not await principal_allowed(principal_id):
+        await record_refused_principal(principal_id=principal_id or "", organization_id=actor.organization_id, run_id=None)
+        return
     source = await server.source_manager.get_source_by_id(source_id=source_id, actor=actor)
     agents = await server.source_manager.list_attached_agents(source_id=source_id, actor=actor)
     for agent in agents:
         if agent.enable_sleeptime:
-            await server.sleeptime_document_ingest_async(agent, source, actor, clear_history)
+            await server.sleeptime_document_ingest_async(agent, source, actor, clear_history, principal_id=principal_id)
 
 
 @trace_method
@@ -622,11 +642,11 @@ async def load_file_to_source_cloud(
     embedding_config: EmbeddingConfig,
     file_metadata: FileMetadata,
 ):
-    # Choose parser based on mistral API key availability
-    if settings.mistral_api_key:
-        file_parser = MistralFileParser()
-    else:
-        file_parser = MarkitdownFileParser()
+    # One place chooses the parser; Mistral is a cloud provider, so the
+    # provider posture gates it like any other cloud call.
+    from letta.services.file_processor.parser import build_file_parser
+
+    file_parser = build_file_parser()
 
     # determine which embedder to use - turbopuffer takes precedence
     if should_use_tpuf():

@@ -65,7 +65,7 @@ class SGLangNativeClient:
             "return_logprob": return_logprob,
         }
 
-        async with httpx.AsyncClient(timeout=300.0) as client:
+        async with httpx.AsyncClient(timeout=300.0, follow_redirects=False) as client:
             response = await client.post(
                 f"{self.base_url}/generate",
                 json=payload,
@@ -77,7 +77,7 @@ class SGLangNativeClient:
     async def health_check(self) -> bool:
         """Check if the SGLang server is healthy."""
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
                 response = await client.get(f"{self.base_url}/health")
                 return response.status_code == 200
         except Exception:

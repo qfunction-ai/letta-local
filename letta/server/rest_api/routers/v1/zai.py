@@ -6,6 +6,7 @@ from fastapi.responses import Response, StreamingResponse
 
 from letta.llm_api.provider_posture import provider_allowed
 from letta.log import get_logger
+from letta.server.rest_api.principal import principal_storage_id
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
 from letta.server.rest_api.proxy_helpers import (
     build_response_from_chunks,
@@ -131,6 +132,8 @@ async def zai_messages_proxy(
             actor=actor,
             request_data=request_data,
             proxy_name=PROXY_NAME,
+                                principal_id=principal_storage_id(request),
+                                attribution=getattr(headers, "attribution", None),
         )
         # Re-encode the modified request
         import json
@@ -190,6 +193,8 @@ async def zai_messages_proxy(
                                 assistant_message=assistant_message,
                                 model_name=model_name,
                                 proxy_name=PROXY_NAME,
+                                principal_id=principal_storage_id(request),
+                                attribution=getattr(headers, "attribution", None),
                             )
                         )
                         _background_tasks.add(task)
@@ -246,6 +251,8 @@ async def zai_messages_proxy(
                                     assistant_message=assistant_message,
                                     model_name=model_name,
                                     proxy_name=PROXY_NAME,
+                                principal_id=principal_storage_id(request),
+                                attribution=getattr(headers, "attribution", None),
                                 )
                             )
                             _background_tasks.add(task)

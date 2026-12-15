@@ -1,7 +1,6 @@
 import traceback
 from typing import Any, Dict, Optional
 
-from letta.functions.ast_parsers import coerce_dict_args_by_annotations, get_function_annotations_from_source
 from letta.log import get_logger
 from letta.otel.tracing import trace_method
 from letta.schemas.agent import AgentState
@@ -13,6 +12,7 @@ from letta.schemas.user import User
 from letta.services.agent_manager import AgentManager
 from letta.services.sandbox_credentials_service import SandboxCredentialsService
 from letta.services.tool_executor.tool_executor_base import ToolExecutor
+from letta.services.helpers.tool_execution_helper import SandboxRefusalError, ToolVenvDisabledError
 from letta.services.tool_sandbox.local_sandbox import AsyncToolSandboxLocal
 from letta.settings import tool_settings
 from letta.types import JsonDict
@@ -23,6 +23,26 @@ logger = get_logger(__name__)
 
 class SandboxToolExecutor(ToolExecutor):
     """Executor for sandboxed tools."""
+
+    def __init__(
+        self,
+        message_manager=None,
+        agent_manager=None,
+        block_manager=None,
+        run_manager=None,
+        passage_manager=None,
+        actor=None,
+        attribution=None,
+    ):
+        super().__init__(
+            message_manager=message_manager,
+            agent_manager=agent_manager,
+            block_manager=block_manager,
+            run_manager=run_manager,
+            passage_manager=passage_manager,
+            actor=actor,
+        )
+        self.attribution = attribution
 
     @trace_method
     async def execute(
@@ -100,6 +120,16 @@ class SandboxToolExecutor(ToolExecutor):
 
             # Fallback to E2B, DOCKER, or LOCAL if Modal wasn't tried or failed
             if tool_execution_result is None:
+                # The sandbox gates refuse (SandboxRefusalError: the
+                # identity/uid gates, the local-sandbox fail-closed opt-in)
+                # or fail closed (ToolVenvDisabledError) — the named
+                # refusal becomes an error result and one tool_denied
+                # audit event, through this single wiring point.
+                SANDBOX_GATE_DENIED_MESSAGE = "This tool call was refused by the sandbox security gate."
+                NETWORK_GRANT_MISSING_MESSAGE = (
+                    "This tool declares network access but has no valid network grant; networking is blocked for this run."
+                )
+
                 if tool_settings.sandbox_type == SandboxType.E2B:
                     from letta.services.tool_sandbox.e2b_sandbox import AsyncToolSandboxE2B
 
@@ -122,12 +152,22 @@ class SandboxToolExecutor(ToolExecutor):
                     # sandbox object had already snapshotted it — the promote
                     # was dead code, so requires_network tools silently had
                     # connect() blocked by seccomp.
-                    if tool.metadata_ and tool.metadata_.get("requires_network"):
-                        if sandbox_config is None:
-                            sandbox_config = SandboxConfig(type=SandboxType.LANDLOCK, config={})
-                        sandbox_config = sandbox_config.model_copy(update={
-                            "config": {**sandbox_config.config, "allow_tcp_connect": True}
-                        })
+                    # v0.16.44: the promote also requires a network grant for
+                    # this tool whose hash still matches the tool's source,
+                    # requirements and type — the runtime hash check is what
+                    # binds, so a source change through ANY path voids the
+                    # grant in effect. Fail closed: an unreadable grants
+                    # store counts as no grant.
+                    sandbox_config, _granted = await self._resolve_sandbox_network(tool, sandbox_config, actor)
+                    if tool.metadata_ and tool.metadata_.get("requires_network") and not _granted:
+                        # a downgrade: the call runs, but networking is
+                        # blocked because no valid grant is in effect —
+                        # recorded the same way a refusal is
+                        from letta.services.tool_executor.builtin_tool_executor import _audit_sandbox_tool_denied
+
+                        await _audit_sandbox_tool_denied(
+                            agent_state, actor, tool.name, NETWORK_GRANT_MISSING_MESSAGE, attribution=self.attribution
+                        )
                     sandbox = AsyncToolSandboxLandlock(
                         function_name,
                         function_args,
@@ -152,7 +192,24 @@ class SandboxToolExecutor(ToolExecutor):
                         sandbox_env_vars=sandbox_env_vars,
                     )
 
-                tool_execution_result = await sandbox.run(agent_state=agent_state_copy)
+                try:
+                    tool_execution_result = await sandbox.run(agent_state=agent_state_copy)
+                except (ToolVenvDisabledError, SandboxRefusalError) as refusal:
+                    # the audit reason is the fixed string; the caller keeps
+                    # the named refusal (it carries the remedy), exactly as
+                    # before this wiring existed
+                    from letta.services.tool_executor.builtin_tool_executor import _audit_sandbox_tool_denied
+
+                    await _audit_sandbox_tool_denied(
+                        agent_state, actor, tool.name, SANDBOX_GATE_DENIED_MESSAGE, attribution=self.attribution
+                    )
+                    logger.warning(f"Tool refused by a sandbox gate: {type(refusal).__name__}")
+                    result = self._handle_execution_error(refusal, function_name, str(refusal))
+                    # the structured marker carries the caller-facing named
+                    # refusal (with its remedy, without the traceback); the
+                    # direct route maps it to 403
+                    result._refusal_reason = str(refusal)
+                    return result
 
             # Promote staging files (sandbox tools that wrote to .staging/)
             # Isolated from tool execution — a promotion failure should not
@@ -178,6 +235,40 @@ class SandboxToolExecutor(ToolExecutor):
 
         except Exception as e:
             return self._handle_execution_error(e, function_name, traceback.format_exc())
+
+    async def _resolve_sandbox_network(self, tool, sandbox_config, actor):
+        """The grant is the ONLY source of network: for every Landlock
+        run the wrapper's allow_tcp_connect is exactly "this tool has a
+        valid grant whose hash still matches the tool's source,
+        requirements and type". A stored config's allow_tcp_connect or
+        the LETTA_LANDLOCK_ALLOW_TCP_CONNECT env var no longer gives a
+        non-granted tool network; ports and other config narrowing
+        still apply to granted tools. Fail closed via has_valid_grant.
+        When no config was passed, the run happens on the ORGANIZATION'S
+        STORED landlock config — its env vars, ports, sandbox_dir and
+        timeouts survive the grant rule; only allow_tcp_connect is
+        overridden, on a copy that keeps the stored id (a fresh id would
+        make the env-var lookup miss every stored variable).
+        Returns (sandbox_config, granted)."""
+        from letta.orm.app_security_managers import ToolNetworkGrantManager
+
+        granted = await ToolNetworkGrantManager().has_valid_grant(tool)
+        if sandbox_config is None:
+            from letta.services.sandbox_config_manager import SandboxConfigManager
+
+            stored = await SandboxConfigManager().get_or_create_default_sandbox_config_async(
+                sandbox_type=SandboxType.LANDLOCK, actor=actor
+            )
+            sandbox_config = SandboxConfig(
+                id=stored.id,
+                type=stored.type,
+                organization_id=stored.organization_id,
+                config=stored.config,
+            )
+        sandbox_config = sandbox_config.model_copy(update={
+            "config": {**sandbox_config.config, "allow_tcp_connect": granted}
+        })
+        return sandbox_config, granted
 
     @staticmethod
     def _prepare_function_args(function_args: JsonDict, tool: Tool, function_name: str) -> dict:

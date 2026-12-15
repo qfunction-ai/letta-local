@@ -35,6 +35,8 @@ from letta.services.streaming_service import StreamingService
 from letta.services.summarizer.summarizer_config import CompactionSettings
 from letta.settings import settings
 from letta.validators import ConversationId, ConversationIdOrDefault
+from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
+from letta.orm.conversation import Conversation as ConversationModel
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
 
@@ -235,6 +237,8 @@ async def list_conversation_messages(
         resolved_agent_id = conversation_id
 
     if resolved_agent_id:
+        # the agent must belong to the caller's organization
+        await server.agent_manager.validate_agent_exists_async(resolved_agent_id, actor)
         return await server.get_agent_recall_async(
             agent_id=resolved_agent_id,
             after=after,
@@ -249,6 +253,8 @@ async def list_conversation_messages(
             actor=actor,
         )
 
+    # the conversation must belong to the caller's organization
+    await assert_id_in_organization_async(ConversationModel, conversation_id, actor.organization_id, "conversation")
     return await conversation_manager.list_conversation_messages(
         conversation_id=conversation_id,
         actor=actor,
@@ -269,6 +275,7 @@ async def _send_agent_direct_message(
     actor,
     billing_context: "BillingContext | None" = None,
     openai_responses_websocket: bool = False,
+    attribution=None,
 ) -> StreamingResponse | LettaResponse:
     """
     Handle agent-direct messaging with locking but without conversation features.
@@ -306,6 +313,7 @@ async def _send_agent_direct_message(
             should_lock=True,
             billing_context=billing_context,
             openai_responses_websocket=openai_responses_websocket,
+            attribution=attribution,
         )
         return result
 
@@ -372,7 +380,7 @@ async def _send_agent_direct_message(
             for otid in message_otids:
                 await redis_client.set_otid_run_mapping(otid, run.id)
 
-        agent_loop = AgentLoop.load(agent_state=agent, actor=actor)
+        agent_loop = AgentLoop.load(agent_state=agent, actor=actor, attribution=attribution)
         return await agent_loop.step(
             request.messages,
             max_steps=request.max_steps,
@@ -445,6 +453,7 @@ async def send_conversation_message(
             actor=actor,
             billing_context=headers.billing_context,
             openai_responses_websocket=bool(headers.experimental_params and headers.experimental_params.openai_responses_websocket),
+            attribution=getattr(headers, "attribution", None),
         )
 
     # Normal conversation mode
@@ -488,6 +497,7 @@ async def send_conversation_message(
             conversation_id=conversation_id,
             billing_context=headers.billing_context,
             openai_responses_websocket=bool(headers.experimental_params and headers.experimental_params.openai_responses_websocket),
+            attribution=getattr(headers, "attribution", None),
         )
         return result
 
@@ -543,7 +553,7 @@ async def send_conversation_message(
     redis_client = await get_redis_client()
     await redis_client.set(f"{REDIS_RUN_ID_PREFIX}:{conversation.agent_id}", run.id if run else None)
 
-    agent_loop = AgentLoop.load(agent_state=agent, actor=actor)
+    agent_loop = AgentLoop.load(agent_state=agent, actor=actor, attribution=getattr(headers, "attribution", None))
     return await agent_loop.step(
         request.messages,
         max_steps=request.max_steps,
@@ -602,7 +612,7 @@ async def preview_conversation_model_request(
             override_llm_config = await server.get_llm_config_from_handle_async(actor=actor, handle=request.override_model)
             agent = agent.model_copy(update={"llm_config": override_llm_config})
 
-        agent_loop = AgentLoop.load(agent_state=agent, actor=actor)
+        agent_loop = AgentLoop.load(agent_state=agent, actor=actor, attribution=getattr(headers, "attribution", None))
         return await agent_loop.build_request(
             input_messages=request.messages,
             client_skills=request.client_skills,
@@ -645,7 +655,7 @@ async def preview_conversation_model_request(
         )
         agent = agent.model_copy(update={"llm_config": override_llm_config})
 
-    agent_loop = AgentLoop.load(agent_state=agent, actor=actor)
+    agent_loop = AgentLoop.load(agent_state=agent, actor=actor, attribution=getattr(headers, "attribution", None))
     return await agent_loop.build_request(
         input_messages=request.messages,
         client_skills=request.client_skills,
@@ -711,6 +721,20 @@ async def retrieve_conversation_stream(
     **Deprecated**: Passing an agent ID as conversation_id still works but will be removed.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+
+    # ownership first: agent-direct mode names an agent (checked through the
+    # actor-scoped lookup), the plain path names a conversation
+    stream_resolved_agent_id = None
+    if conversation_id == "default" and request and request.agent_id:
+        stream_resolved_agent_id = request.agent_id
+    elif conversation_id.startswith("agent-"):
+        stream_resolved_agent_id = conversation_id
+    if stream_resolved_agent_id:
+        await server.agent_manager.validate_agent_exists_async(stream_resolved_agent_id, actor)
+    else:
+        # the conversation must belong to the caller's organization
+        await assert_id_in_organization_async(ConversationModel, conversation_id, actor.organization_id, "conversation")
+
     runs_manager = RunManager()
     redis_client = await get_redis_client()
 
@@ -976,7 +1000,9 @@ async def recompile_conversation(
         if system_message is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"No system message found for agent '{resolved_agent_id}'")
 
-        return system_message.to_openai_dict().get("content", "")
+        from letta.schemas.message import stored_system_text
+
+        return stored_system_text(system_message)
 
     conversation = await conversation_manager.get_conversation_by_id(
         conversation_id=conversation_id,
@@ -994,7 +1020,9 @@ async def recompile_conversation(
     if system_message is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"No system message found for conversation '{conversation_id}'")
 
-    compiled_content = system_message.to_openai_dict().get("content", "")
+    from letta.schemas.message import stored_system_text
+
+    compiled_content = stored_system_text(system_message)
 
     if not dry_run:
         in_context_messages = await conversation_manager.get_messages_for_conversation(
@@ -1058,7 +1086,7 @@ async def compact_conversation(
         # Agent-direct mode: compact agent's default conversation
         agent = await server.agent_manager.get_agent_by_id_async(resolved_agent_id, actor, include_relationships=["multi_agent_group"])
         in_context_messages = await server.message_manager.get_messages_by_ids_async(message_ids=agent.message_ids, actor=actor)
-        agent_loop = LettaAgentV3(agent_state=agent, actor=actor)
+        agent_loop = LettaAgentV3(agent_state=agent, actor=actor, attribution=getattr(headers, "attribution", None))
     else:
         # Get the conversation to find the agent_id
         conversation = await conversation_manager.get_conversation_by_id(
@@ -1076,7 +1104,7 @@ async def compact_conversation(
         )
 
         # Create agent loop with conversation context
-        agent_loop = LettaAgentV3(agent_state=agent, actor=actor, conversation_id=conversation_id)
+        agent_loop = LettaAgentV3(agent_state=agent, actor=actor, conversation_id=conversation_id, attribution=getattr(headers, "attribution", None))
 
     if not in_context_messages:
         raise HTTPException(

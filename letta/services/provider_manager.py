@@ -59,7 +59,7 @@ def pick_model_for_handle(models, organization_id):
 # C-3 (v0.16.41 adversarial review): validate_llm_config_routing keeps the
 # USER's settings and takes only the ROUTING/server-derived fields from the
 # config the server rebuilds from the handle. Every LLMConfig field must be in
-# exactly one of these sets: tests/reviewer/test_c3_llm_config_routing.py
+# exactly one of these sets: tests/reviewer/test_model_settings_survive_routing.py
 # fails on an unclassified field, so a new upstream field is classified
 # before it ships. An unclassified field is taken from the server (fail
 # closed).

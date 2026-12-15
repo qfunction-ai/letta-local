@@ -16,8 +16,10 @@ Usage in agent_security.py:
     if error:
         # return PolicyDecision(allowed=False, matched_rule="argument_validation_failed", ...)
 
-Opt-in via agent.tool_arg_validation_enabled (default False).
-Fail-open: if the validator crashes, it returns None (args pass through).
+On by default via the deployment setting content_validation_default
+(the operator's off switch), with the admin-provenance validation_off
+override per agent. Crash handling is the caller's, by deployment mode
+(`arg_validation_mode`: audit records and proceeds, deny refuses).
 """
 
 from __future__ import annotations
@@ -69,47 +71,47 @@ def validate_tool_args(
 
     Returns:
         Error string if validation fails, None if valid.
+
+    Raises:
+        Exception: if validation itself crashes. Crash handling is the
+        caller's, by deployment mode: `deny` refuses the call (fail
+        closed), `audit` records the event and proceeds.
     """
-    try:
-        if not isinstance(tool_args, dict):
-            return None  # Nothing to validate
+    if not isinstance(tool_args, dict):
+        return None  # Nothing to validate
 
-        # --- Attack pattern checks (always run, regardless of schema) ---
-        for key, value in tool_args.items():
-            if isinstance(value, str):
-                if _PATH_TRAVERSAL.search(value):
-                    return f"Path traversal detected in argument '{key}'"
-                if _SQL_INJECTION.search(value):
-                    return f"Potential SQL injection in argument '{key}'"
+    # --- Attack pattern checks (always run, regardless of schema) ---
+    for key, value in tool_args.items():
+        if isinstance(value, str):
+            if _PATH_TRAVERSAL.search(value):
+                return f"Path traversal detected in argument '{key}'"
+            if _SQL_INJECTION.search(value):
+                return f"Potential SQL injection in argument '{key}'"
 
-        # --- Schema-based validation (only if schema provided) ---
-        if tool_schema is None:
-            return None  # No schema = no schema validation
+    # --- Schema-based validation (only if schema provided) ---
+    if tool_schema is None:
+        return None  # No schema = no schema validation
 
-        properties = tool_schema.get("properties", {})
-        required_fields = set(tool_schema.get("required", []))
+    properties = tool_schema.get("properties", {})
+    required_fields = set(tool_schema.get("required", []))
 
-        # Check required fields are present
-        missing = required_fields - set(tool_args.keys())
-        if missing:
-            return f"Missing required argument(s): {', '.join(sorted(missing))}"
+    # Check required fields are present
+    missing = required_fields - set(tool_args.keys())
+    if missing:
+        return f"Missing required argument(s): {', '.join(sorted(missing))}"
 
-        # Check types for provided args
-        for key, value in tool_args.items():
-            if key not in properties:
-                continue  # Extra args — don't reject, schema may be permissive
+    # Check types for provided args
+    for key, value in tool_args.items():
+        if key not in properties:
+            continue  # Extra args — don't reject, schema may be permissive
 
-            prop_schema = properties[key]
-            expected_type = prop_schema.get("type")
+        prop_schema = properties[key]
+        expected_type = prop_schema.get("type")
 
-            if expected_type and not _check_type(value, expected_type, prop_schema):
-                return f"Argument '{key}' expected type {expected_type}, got {type(value).__name__}"
+        if expected_type and not _check_type(value, expected_type, prop_schema):
+            return f"Argument '{key}' expected type {expected_type}, got {type(value).__name__}"
 
-        return None
-
-    except Exception as e:
-        logger.warning(f"Tool arg validation failed (fail-open): {e}")
-        return None
+    return None
 
 
 def _check_type(value: Any, expected_type: str, prop_schema: dict) -> bool:

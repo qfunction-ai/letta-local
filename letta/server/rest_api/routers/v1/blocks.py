@@ -8,6 +8,8 @@ from letta.schemas.block import Block, BlockResponse, BlockUpdate, CreateBlock
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
 from letta.server.server import SyncServer
 from letta.utils import is_1_0_sdk_version
+from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
+from letta.orm.block import Block as BlockModel
 from letta.validators import (
     BlockDescriptionSearchQuery,
     BlockId,
@@ -151,7 +153,7 @@ async def create_block(
 ):
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     block = Block(**create_block.model_dump())
-    return await server.block_manager.create_or_update_block_async(actor=actor, block=block)
+    return await server.block_manager.create_or_update_block_async(actor=actor, block=block, attribution=getattr(headers, "attribution", None))
 
 
 @router.patch("/{block_id}", response_model=BlockResponse, operation_id="modify_block")
@@ -162,7 +164,7 @@ async def modify_block(
     headers: HeaderParams = Depends(get_headers),
 ):
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
-    return await server.block_manager.update_block_async(block_id=block_id, block_update=block_update, actor=actor)
+    return await server.block_manager.update_block_async(block_id=block_id, block_update=block_update, actor=actor, attribution=getattr(headers, "attribution", None))
 
 
 @router.delete("/{block_id}", operation_id="delete_block")
@@ -226,6 +228,8 @@ async def list_agents_for_block(
     Raises a 404 if the block does not exist.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the block must belong to the caller's organization
+    await assert_id_in_organization_async(BlockModel, block_id, actor.organization_id, "block")
     if include_relationships is None and is_1_0_sdk_version(headers):
         include_relationships = []  # don't default include all if using new SDK version
     agents = await server.block_manager.get_agents_for_block_async(

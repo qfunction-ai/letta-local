@@ -52,9 +52,27 @@ class ToolExecutorFactory:
         run_manager: RunManager,
         passage_manager: PassageManager,
         actor: User,
+        attribution=None,
     ) -> ToolExecutor:
-        """Get the appropriate executor for the given tool type."""
+        """Get the appropriate executor for the given tool type. The
+        attribution is REQUIRED and forwarded to the executor (the
+        sandbox audit events carry it)."""
+        if attribution is None:
+            raise ValueError("attribution is required: the executor's audit events carry it")
         executor_class = cls._executor_map.get(tool_type, SandboxToolExecutor)
+        import inspect
+
+        accepts = inspect.signature(executor_class.__init__).parameters
+        if "attribution" in accepts:
+            return executor_class(
+                message_manager=message_manager,
+                agent_manager=agent_manager,
+                block_manager=block_manager,
+                run_manager=run_manager,
+                passage_manager=passage_manager,
+                actor=actor,
+                attribution=attribution,
+            )
         return executor_class(
             message_manager=message_manager,
             agent_manager=agent_manager,
@@ -79,13 +97,19 @@ class ToolExecutionManager:
         agent_state: Optional[AgentState] = None,
         sandbox_config: Optional[SandboxConfig] = None,
         sandbox_env_vars: Optional[Dict[str, Any]] = None,
+        attribution=None,
     ):
+        # the request's audit attribution — REQUIRED: the executor's
+        # sandbox audit events carry it (a None would silently drop them)
+        if attribution is None:
+            raise ValueError("attribution is required: the executor's audit events carry it")
         self.message_manager = message_manager
         self.agent_manager = agent_manager
         self.block_manager = block_manager
         self.run_manager = run_manager
         self.passage_manager = passage_manager
         self.agent_state = agent_state
+        self.attribution = attribution
         self.logger = get_logger(__name__)
         self.actor = actor
         self.sandbox_config = sandbox_config
@@ -108,6 +132,7 @@ class ToolExecutionManager:
                 run_manager=self.run_manager,
                 passage_manager=self.passage_manager,
                 actor=self.actor,
+                attribution=self.attribution,
             )
 
             def _metrics_callback(exec_time_ms: int, exc):
@@ -123,7 +148,78 @@ class ToolExecutionManager:
 
             # trim result
             # Convert to string representation, preserving dict structure when within limit
-            return_str = json.dumps(result.func_return) if isinstance(result.func_return, dict) else str(result.func_return)
+            # the one seam where any tool return enters the model
+            # context (built-in, MCP, custom, run_code, multi-agent and
+            # search all funnel through the manager) — normalize before
+            # the return is packaged. Dicts are normalized recursively
+            # (keys and values) and KEEP their type; json.dumps is only
+            # used for the length check.
+            from letta.security.hidden_unicode import normalize_and_audit, normalize_structure_and_audit
+
+            organization_id = getattr(self.actor, "organization_id", None)
+            agent_id = self.agent_state.id if self.agent_state is not None else None
+            if isinstance(result.func_return, dict):
+                result.func_return = await normalize_structure_and_audit(
+                    result.func_return,
+                    self.attribution,
+                    seam='tool_return',
+                    organization_id=organization_id,
+                    agent_id=agent_id,
+                    audit_key=agent_id,
+                )
+            elif isinstance(result.func_return, list):
+                result.func_return = await normalize_structure_and_audit(
+                    result.func_return,
+                    self.attribution,
+                    seam='tool_return',
+                    organization_id=organization_id,
+                    agent_id=agent_id,
+                    audit_key=agent_id,
+                )
+            elif isinstance(result.func_return, str):
+                normalized = await normalize_and_audit(
+                    result.func_return,
+                    self.attribution,
+                    seam='tool_return',
+                    organization_id=organization_id,
+                    agent_id=agent_id,
+                    audit_key=agent_id,
+                )
+                if len(normalized) > tool.return_char_limit:
+                    result.func_return = FUNCTION_RETURN_VALUE_TRUNCATED(normalized, len(normalized), tool.return_char_limit)
+                else:
+                    result.func_return = normalized
+                return result
+            elif isinstance(result.func_return, tuple):
+                # normalized as a structure, like a list
+                result.func_return = await normalize_structure_and_audit(
+                    result.func_return,
+                    self.attribution,
+                    seam='tool_return',
+                    organization_id=organization_id,
+                    agent_id=agent_id,
+                    audit_key=agent_id,
+                )
+            elif result.func_return is None or isinstance(result.func_return, (bool, int, float)):
+                # these scalars cannot carry hidden characters — keep
+                # their type
+                return result
+            else:
+                # anything else: as before — stringify, normalize, cap
+                normalized = await normalize_and_audit(
+                    str(result.func_return),
+                    self.attribution,
+                    seam='tool_return',
+                    organization_id=organization_id,
+                    agent_id=agent_id,
+                    audit_key=agent_id,
+                )
+                if len(normalized) > tool.return_char_limit:
+                    result.func_return = FUNCTION_RETURN_VALUE_TRUNCATED(normalized, len(normalized), tool.return_char_limit)
+                else:
+                    result.func_return = normalized
+                return result
+            return_str = json.dumps(result.func_return, ensure_ascii=False)
             if len(return_str) > tool.return_char_limit:
                 result.func_return = FUNCTION_RETURN_VALUE_TRUNCATED(return_str, len(return_str), tool.return_char_limit)
             return result

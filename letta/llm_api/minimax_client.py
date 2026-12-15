@@ -6,6 +6,7 @@ from anthropic.types.beta import BetaMessage, BetaRawMessageStreamEvent
 
 from letta.helpers.json_helpers import sanitize_unicode_surrogates
 from letta.llm_api.anthropic_client import AnthropicClient
+from letta.llm_api.http_clients import provider_async_anthropic_client, provider_sync_anthropic_client
 from letta.llm_api.key_binding import resolve_api_key
 from letta.log import get_logger
 from letta.otel.tracing import trace_method
@@ -53,8 +54,8 @@ class MiniMaxClient(AnthropicClient):
         )
 
         if async_client:
-            return anthropic.AsyncAnthropic(api_key=api_key, base_url=base_url, max_retries=model_settings.anthropic_max_retries)
-        return anthropic.Anthropic(api_key=api_key, base_url=base_url, max_retries=model_settings.anthropic_max_retries)
+            return anthropic.AsyncAnthropic(api_key=api_key, base_url=base_url, max_retries=model_settings.anthropic_max_retries, http_client=provider_async_anthropic_client())
+        return anthropic.Anthropic(api_key=api_key, base_url=base_url, max_retries=model_settings.anthropic_max_retries, http_client=provider_sync_anthropic_client())
 
     @trace_method
     async def _get_anthropic_client_async(
@@ -75,8 +76,8 @@ class MiniMaxClient(AnthropicClient):
         )
 
         if async_client:
-            return anthropic.AsyncAnthropic(api_key=api_key, base_url=base_url, max_retries=model_settings.anthropic_max_retries)
-        return anthropic.Anthropic(api_key=api_key, base_url=base_url, max_retries=model_settings.anthropic_max_retries)
+            return anthropic.AsyncAnthropic(api_key=api_key, base_url=base_url, max_retries=model_settings.anthropic_max_retries, http_client=provider_async_anthropic_client())
+        return anthropic.Anthropic(api_key=api_key, base_url=base_url, max_retries=model_settings.anthropic_max_retries, http_client=provider_sync_anthropic_client())
 
     @trace_method
     def request(self, request_data: dict, llm_config: LLMConfig) -> dict:

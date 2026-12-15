@@ -16,7 +16,7 @@ from unittest.mock import MagicMock
 import letta.security.agent_security as _sec_module
 from letta.agents.letta_agent_batch import ToolExecutionParams, execute_tool_wrapper
 from letta.schemas.user import User
-from letta.security.audit import SecurityEventType
+from letta.security.audit import Attribution, SecurityEventType
 from letta.security.policy import (
     PolicyAction,
     PolicyChecker,
@@ -87,6 +87,7 @@ def _params(state):
         actor=User(id="user-00000000-0000-0000-0000-000000000001", name="batch-actor"),
         sbx_config=MagicMock(),
         sbx_env_vars={},
+        attribution=Attribution.NO_API_PRINCIPAL,
     )
 
 
@@ -208,8 +209,12 @@ class _BadValidator:
 
 
 def test_opted_in_argument_validation_refuses(monkeypatch):
-    """With enable_content_validation in the agent metadata, the loop's
-    argument validation runs here too — a rejected argument is refused."""
+    """Argument validation runs by default (metadata no longer
+    decides); under arg_validation_mode=deny a rejected argument is
+    refused."""
+    from letta.settings import settings
+
+    monkeypatch.setattr(settings, "arg_validation_mode", "deny")
     import letta.security.tool_arg_validator as _tav
 
     monkeypatch.setattr(_tav, "validate_tool_args", _BadValidator.validate_tool_args, raising=False)

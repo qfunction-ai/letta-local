@@ -17,7 +17,7 @@ import uvicorn
 faulthandler.enable()
 
 import orjson
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, ORJSONResponse
 from marshmallow import ValidationError
@@ -110,9 +110,9 @@ class SafeORJSONResponse(ORJSONResponse):
 from letta.server.global_exception_handler import setup_global_exception_handlers
 
 # NOTE(charles): these are extra routes that are not part of v1 but we still need to mount to pass tests
-from letta.server.rest_api.auth.index import setup_auth_router  # TODO: probably remove right?
 from letta.server.rest_api.interface import StreamingServerInterface
-from letta.server.rest_api.middleware import CheckPasswordMiddleware, LoggingMiddleware, RequestIdMiddleware
+from letta.server.rest_api.middleware import AuthMiddleware, LoggingMiddleware, RequestIdMiddleware
+from letta.server.rest_api.principal import enforce_principal
 from letta.server.rest_api.routers.v1 import ROUTERS as v1_routes
 from letta.server.rest_api.routers.v1.organizations import router as organizations_router
 from letta.server.rest_api.routers.v1.users import router as users_router  # TODO: decide on admin
@@ -183,6 +183,51 @@ async def lifespan(app_: FastAPI):
 
     initialize_readiness_state(reason="warming", source="lifespan_startup")
 
+    # an operator disabling a run-limit default explicitly (0) is
+    # a deliberate act — warn once at startup so it is never silent
+    from letta.settings import settings as _settings
+
+    if _settings.default_token_budget_run <= 0:
+        logging.getLogger(__name__).warning("default_token_budget_run=0: the per-run token budget is DISABLED")
+    if _settings.run_wall_clock_seconds <= 0:
+        logging.getLogger(__name__).warning("run_wall_clock_seconds=0: the run wall clock is DISABLED")
+    if not _settings.content_validation_default:
+        logging.getLogger(__name__).warning("content_validation_default=false: content/tool validation is DISABLED deployment-wide")
+    if _settings.arg_validation_mode != "audit":
+        logging.getLogger(__name__).warning(f"arg_validation_mode={_settings.arg_validation_mode}: flagged tool calls are REFUSED, not just recorded")
+
+    # v0.16.44: connecting with the known compose default DB
+    # password is a visible warning — the value is never logged
+    from letta.security.server_credentials import db_password_is_legacy_default
+
+    if db_password_is_legacy_default():
+        logging.getLogger(__name__).warning(
+            "database password is the known compose default; rotate it (README: Keys and passwords) — the value is never logged"
+        )
+
+    #  migration aid: the trusted app user_id header is restored for
+    # unconfigured apps only — warned once at startup
+    if settings.app_allow_user_header:
+        logging.getLogger(__name__).warning(
+            "LETTA_ALLOW_APP_USER_HEADER is on: the trusted app user_id header is restored for apps without identity config — migrate to verified identity; it never applies to apps with identity config"
+        )
+
+    # the env var no longer grants network: warn the operator once
+    if os.environ.get("LETTA_LANDLOCK_ALLOW_TCP_CONNECT", "").strip():
+        logging.getLogger(__name__).warning(
+            "LETTA_LANDLOCK_ALLOW_TCP_CONNECT no longer grants network: sandbox network egress comes only from a per-tool network grant"
+        )
+
+    # v0.16.44: the number of network grants on the books at startup —
+    # counts only, never tool ids
+    try:
+        from letta.orm.app_security_managers import ToolNetworkGrantManager
+
+        _grants = await ToolNetworkGrantManager().list()
+        logging.getLogger(__name__).info(f"tool_network_grants={len(_grants)}")
+    except Exception as _e:
+        logging.getLogger(__name__).warning(f"tool_network_grants=unavailable ({type(_e).__name__})")
+
     # Initialize event loop watchdog
     try:
         import asyncio
@@ -236,6 +281,14 @@ async def lifespan(app_: FastAPI):
         logger.info(f"[Worker {worker_id}] Disabled pinecone")
 
     logger.info(f"[Worker {worker_id}] Starting scheduler with leader election")
+    # v0.16.44: read-only key check, before the server becomes ready — with
+    # the check row present it must decrypt with the resolved key (a
+    # mismatch refuses to serve with the preflight exit-2 message); without
+    # it, one WARNING. Never writes (the check row is written only by
+    # `letta deployment preflight`).
+    from letta.cli.deployment_cli import verify_key_check_async
+
+    await verify_key_check_async()
     global server
     await server.init_async(init_with_default_org_and_user=not settings.no_default_actor)
 
@@ -473,6 +526,10 @@ def create_application() -> "FastAPI":
         debug=debug_mode,  # if True, the stack trace will be printed in the response
         lifespan=lifespan,
         default_response_class=SafeORJSONResponse,  # Use orjson for 10x faster JSON serialization, with surrogate safety
+        # v0.16.44: app-level, middleware-independent guard — a
+        # request that reaches a route without request.state.principal is
+        # 401, so a middleware-order change fails closed
+        dependencies=[Depends(enforce_principal)],
     )
 
     # === Global Exception Handlers ===
@@ -869,7 +926,6 @@ def create_application() -> "FastAPI":
                 print(f"▶ Secure mode ON (generated password written to {password_file}).")
             else:
                 print("▶ Secure mode ON (generated password could NOT be written to disk — set LETTA_SERVER_PASSWORD to authenticate).")
-        app.add_middleware(CheckPasswordMiddleware, password=random_password)
     else:
         # v0.16.40 (U-6): insecure mode is ONLY for loopback. An unauthenticated
         # API bound to a non-loopback address is on the network — refuse to
@@ -910,6 +966,14 @@ def create_application() -> "FastAPI":
 
     # Add unified logging middleware - enriches log context and logs exceptions
     app.add_middleware(LoggingMiddleware)
+
+    # v0.16.44: AuthMiddleware (added after LoggingMiddleware, so it
+    # runs BEFORE it and the log context sees the principal) resolves every
+    # request to exactly one Principal on request.state: admin (server
+    # password via either header, or insecure loopback), app (a verified
+    # llapp_ credential — 403 everywhere in this round), public (the exact
+    # unauthenticated paths), or 401.
+    app.add_middleware(AuthMiddleware, password=random_password, insecure=not secure)
 
     # Add request ID middleware - extracts x-api-request-log-id header and sets it in contextvar
     # This is a pure ASGI middleware to properly propagate contextvars to streaming responses
@@ -977,8 +1041,11 @@ def create_application() -> "FastAPI":
     app.include_router(users_router, prefix=ADMIN_PREFIX)
     app.include_router(organizations_router, prefix=ADMIN_PREFIX)
 
-    # /api/auth endpoints
-    app.include_router(setup_auth_router(server, interface, random_password), prefix=API_PREFIX)
+    # the app-admin API (/v1/admin): every route gates on require_admin
+    # (registered under /v1 only — never mirrored under /latest)
+    from letta.server.rest_api.routers.v1.admin import router as admin_router
+
+    app.include_router(admin_router, prefix=API_PREFIX)
 
     # / static files
     mount_static_files(app)

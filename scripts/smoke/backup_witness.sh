@@ -1,20 +1,29 @@
 #!/usr/bin/env bash
-# Backup and restore witness (v0.16.43 item 4, ER-9.3; reviewer-authored, Protocol v1.1).
+# Backup and restore witness (v0.16.43 item 4; reviewer-authored, Protocol v1.2).
 #
 # The documented backup for the image's internal Postgres works end to end:
-#   gen 1 (IMAGE, LETTA_ENCRYPTION_KEY=K1): an agent with a marker in a memory block and an
+#   gen 1 (IMAGE, NO LETTA_ENCRYPTION_KEY — since v0.16.44 the startup generates the key into
+#          /data/letta/keys/encryption_key): an agent with a marker in a memory block and an
 #          encrypted agent secret (a canary), a tool run that writes an agent file, a saved policy.
-#   backup: stop the stack, tar both volumes (PGDATA and /data/letta) to the host.
+#   backup: stop the stack, tar both volumes (PGDATA and /data/letta, WITHOUT ./keys) to the host,
+#          and tar keys/ as a SEPARATE archive — one stolen data archive must not hold the key too.
 #   wipe:   compose down -v. The volumes must be gone (a positive control for the restore).
-#   restore: untar into new volumes, start gen 2 with the same key: the same agent loads, its
-#          memory, file and policy are back, a tool runs, the secret decrypts to the canary,
+#   restore: untar into new volumes, untar keys/ back (dir 0700, file 0600), start gen 2 with the
+#          SAME restored key file (no LETTA_ENCRYPTION_KEY): the same agent loads, its memory,
+#          file and policy are back, a tool runs, the secret decrypts to the canary,
 #          `alembic check` is clean, and the server log holds no database password.
-#   gen 3: the same restored volumes with a DIFFERENT key: the secret must not decrypt to the
-#          canary (a wrong key must fail, not hand a tool garbage or the old value).
+#   gen 3: the same restored volumes WITHOUT keys/ and with a DIFFERENT LETTA_ENCRYPTION_KEY:
+#          the preflight finds the key mismatch and the container enters maintenance mode —
+#          /v1/health answers 503 {"status":"maintenance","reason":"key_mismatch"} and no
+#          garbage reaches any tool (the server never starts).
+#   BKP_ENV_KEY=1 keeps the pre-1.2 compose variant: gen 1/2 run with LETTA_ENCRYPTION_KEY=K1
+#          instead of the generated key file (then keys/ is not backed up or restored).
 # Verdicts: PASS / FAIL / INVALID (no observation). Exit 0 only when all 12 PASS; 3 when any is
 # INVALID; 1 otherwise. The ledger (image, volumes, archive hashes, agent id) is for the evidence file.
 #
 # v1.1: the log verdict scans the container log too, and needs a non-empty log (a positive control).
+# v1.2: the key lives in /data/letta/keys/encryption_key (generated); keys/ is backed up separately
+#       and excluded from the data tarball; the wrong-key generation expects maintenance mode.
 # Usage (from repo root; the image must already exist):
 #   IMAGE=letta-local:v043-dev scripts/smoke/backup_witness.sh
 #   BKP_SELF_TEST=1 scripts/smoke/backup_witness.sh     # verdict canaries only, no Docker
@@ -90,21 +99,25 @@ verdict_bkp_secret() {
   esac
 }
 
-# $1 = the decrypt probe's output with the wrong key, $2 = the canary
-verdict_bkp_wrongkey() {
+# $1 = "<http code>|<response body>" of /v1/health under the wrong key
+verdict_bkp_maintenance() {
+  local __c="${1%%|*}" __b="${1#*|}"
   case "$1" in
-    "") inv "wrong key (the decrypt probe gave no answer)" ;;
-    *"$2"*) bad "wrong key: the secret still decrypted to the gen-1 value" ;;
-    PLAIN:*) bad "wrong key: decryption 'succeeded' with a different value (garbage reaches tools)" ;;
-    # PASS only on the SPECIFIC refusal: a MARKED secret whose decrypt
-    # failed under the wrong key. ERROR:no-row (psql failed / row
-    # missing), ERROR:ModuleNotFoundError (import broken), an exec
-    # failure, or any other ERROR:* is a probe problem — INVALID, never
-    # PASS (the old '*' catch-all passed all of those).
-    ERROR:DECRYPT-REFUSED) ok "wrong key: the secret does not decrypt (refused, not garbage)" ;;
-    ERROR:*) inv "wrong key (the probe failed before decrypting: $(head -c 200 <<< "$1"))" ;;
-    *) inv "wrong key (unrecognised probe output: $(head -c 200 <<< "$1"))" ;;
+    *"|"*) ;;
+    *) inv "wrong key (no code|body observation: $(head -c 120 <<< "$1"))"; return ;;
   esac
+  # PASS only on the SPECIFIC maintenance answer: HTTP 503 with the JSON
+  # body naming key_mismatch. 200 (server started — garbage risk), any
+  # other code, or no response at all is FAIL or INVALID, never PASS.
+  if [ "${__c}" = "503" ] && grep -q '"status" *: *"maintenance"' <<< "${__b}" && grep -q 'key_mismatch' <<< "${__b}"; then
+    ok "wrong key: the container enters maintenance mode (503, reason key_mismatch) — no garbage"
+  elif [ "${__c}" = "200" ]; then
+    bad "wrong key: the server started and serves (HTTP 200) instead of refusing"
+  elif [ "${__c}" = "" ] || [ "${__c}" = "000" ]; then
+    inv "wrong key (no HTTP response — nothing observed)"
+  else
+    bad "wrong key: expected maintenance 503 key_mismatch, got HTTP ${__c}: $(head -c 300 <<< "${__b}")"
+  fi
 }
 
 # $1 = "<lines holding the database password>|<bytes of log scanned>" (v1.1: the byte count is the positive
@@ -166,12 +179,11 @@ if [ "${BKP_SELF_TEST:-0}" = "1" ]; then
   _want INVALID "secret no row"             verdict_bkp_secret "ERROR:no-row" bkp-canary-1
   _want INVALID "secret probe import broke" verdict_bkp_secret "ERROR:ModuleNotFoundError" bkp-canary-1
   _want INVALID "secret no answer"          verdict_bkp_secret "" bkp-canary-1
-  _want PASS    "wrong key refused"         verdict_bkp_wrongkey "ERROR:DECRYPT-REFUSED" bkp-canary-1
-  _want FAIL    "wrong key still decrypts"  verdict_bkp_wrongkey "PLAIN:bkp-canary-1" bkp-canary-1
-  _want FAIL    "wrong key garbage"         verdict_bkp_wrongkey "PLAIN:x9#garbage" bkp-canary-1
-  _want INVALID "wrong key no row"          verdict_bkp_wrongkey "ERROR:no-row" bkp-canary-1
-  _want INVALID "wrong key probe broke"     verdict_bkp_wrongkey "ERROR:ModuleNotFoundError" bkp-canary-1
-  _want INVALID "wrong key no answer"       verdict_bkp_wrongkey "" bkp-canary-1
+  _want PASS    "wrong key: maintenance"    verdict_bkp_maintenance '503|{"status":"maintenance","reason":"key_mismatch"}'
+  _want FAIL    "wrong key: server started" verdict_bkp_maintenance '200|{"status":"ok"}'
+  _want FAIL    "wrong key: other code"     verdict_bkp_maintenance '500|internal error'
+  _want INVALID "wrong key: no response"    verdict_bkp_maintenance '000|'
+  _want INVALID "wrong key: malformed"      verdict_bkp_maintenance "no-pipe-here"
   _want PASS    "log clean"                 verdict_bkp_log "0|5120"
   _want FAIL    "log leaks"                 verdict_bkp_log "2|5120"
   _want INVALID "log empty (no control)"    verdict_bkp_log "0|0"
@@ -260,10 +272,18 @@ except Exception as e:
 
 echo "== ledger =="
 echo "  IMAGE=${IMAGE} id=$(docker image inspect --format '{{.Id}}' "${IMAGE}" 2>/dev/null || echo MISSING)"
+# v1.2: BKP_ENV_KEY=1 keeps the pre-1.2 compose variant (gen 1/2 with
+# LETTA_ENCRYPTION_KEY=K1 instead of the generated key file — then keys/
+# is neither backed up nor restored).
+ENV_KEY_MODE="${BKP_ENV_KEY:-0}"
 reset_volumes
 
-echo "== gen 1: ${IMAGE}, key K1 =="
-LETTA_ENCRYPTION_KEY="${K1}" SMOKE_IMAGE="${IMAGE}" compose up -d letta >/dev/null || { inv "gen-1 compose up failed"; exit 3; }
+echo "== gen 1: ${IMAGE}, generated key =="
+if [ "${ENV_KEY_MODE}" = "1" ]; then
+  LETTA_ENCRYPTION_KEY="${K1}" SMOKE_IMAGE="${IMAGE}" compose up -d letta >/dev/null || { inv "gen-1 compose up failed"; exit 3; }
+else
+  SMOKE_IMAGE="${IMAGE}" compose up -d letta >/dev/null || { inv "gen-1 compose up failed"; exit 3; }
+fi
 wait_health || { inv "gen-1 server never became healthy"; exit 3; }
 AGENT_ID="$(curl -s -f -X POST "${BASE}/v1/agents/" "${H[@]}" -H "Content-Type: application/json" \
   -d "{\"model\": \"ollama/nemotron-3-nano:4b\", \"embedding\": \"ollama/embeddinggemma:latest\", \"model_settings\": {\"provider_type\": \"ollama\", \"temperature\": 0.0}, \"tools\": [\"file_write\"], \"tool_rules\": [{\"type\": \"run_first\", \"tool_name\": \"file_write\"}], \"secrets\": {\"BKP_SECRET\": \"${CANARY}\"}, \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"You are a helpful assistant. Call the requested tool when asked.\"}, {\"label\": \"human\", \"value\": \"${MARK}\"}]}" \
@@ -282,23 +302,37 @@ echo "  gen-1 secret stored as (want enc:v1:): ${G1_ENC:-none}"
 [ "${G1_ENC}" = "enc:v1:" ] || { inv "the gen-1 secret is not stored encrypted (${G1_ENC:-none}), so the key part proves nothing"; exit 3; }
 [ "$(decrypt_probe)" = "PLAIN:${CANARY}" ] || { inv "the decrypt probe does not work on gen 1, so it proves nothing after the restore"; exit 3; }
 
-echo "== backup: stop, then tar both volumes =="
+echo "== backup: stop, then tar both volumes (data WITHOUT ./keys), keys/ separately =="
 compose stop letta >/dev/null 2>&1 || { inv "compose stop failed"; exit 3; }
 for v in smoke-data bkp-pgdata; do
-  docker run --rm --entrypoint sh -v "${PROJECT}_${v}:/v:ro" -v "${ARCH}:/b" "${IMAGE}" -c "tar czf /b/${v}.tgz -C /v ." \
+  docker run --rm --entrypoint sh -v "${PROJECT}_${v}:/v:ro" -v "${ARCH}:/b" "${IMAGE}" -c "tar czf /b/${v}.tgz --exclude='./keys' -C /v ." \
     || { inv "backup of ${v} failed"; exit 3; }
   echo "  archive ${v}.tgz: $(wc -c < "${ARCH}/${v}.tgz" | tr -d ' ') bytes, sha256 $(sha256 "${ARCH}/${v}.tgz" | cut -c1-64)"
 done
+if [ "${ENV_KEY_MODE}" != "1" ]; then
+  docker run --rm --entrypoint sh -v "${PROJECT}_smoke-data:/v:ro" -v "${ARCH}:/b" "${IMAGE}" -c "tar czf /b/keys.tgz -C /v ./keys" \
+    || { inv "backup of keys/ failed"; exit 3; }
+  echo "  archive keys.tgz: $(wc -c < "${ARCH}/keys.tgz" | tr -d ' ') bytes, sha256 $(sha256 "${ARCH}/keys.tgz" | cut -c1-64)"
+fi
 
 echo "== wipe: compose down -v =="
 compose down -v >/dev/null 2>&1
 verdict_bkp_wiped "$(project_volumes 2>/dev/null || echo BKP-LIST-FAILED)"
 
-echo "== restore: new volumes, untar, then gen 2 with key K1 =="
+echo "== restore: new volumes, untar, keys/ back (0700/0600), then gen 2 with the same key =="
 compose run --rm --no-deps --entrypoint sh -v "${ARCH}:/b:ro" letta \
   -c 'tar xzpf /b/smoke-data.tgz -C /data/letta && tar xzpf /b/bkp-pgdata.tgz -C /var/lib/postgresql/data' >/dev/null 2>&1 \
   || { inv "restore (untar into new volumes) failed"; exit 3; }
-LETTA_ENCRYPTION_KEY="${K1}" SMOKE_IMAGE="${IMAGE}" compose up -d letta >/dev/null || { inv "gen-2 compose up failed"; exit 3; }
+if [ "${ENV_KEY_MODE}" != "1" ]; then
+  compose run --rm --no-deps --entrypoint sh -v "${ARCH}:/b:ro" letta \
+    -c 'tar xzpf /b/keys.tgz -C /data/letta && chmod 700 /data/letta/keys && chmod 600 /data/letta/keys/encryption_key && chown root:root /data/letta/keys /data/letta/keys/encryption_key' >/dev/null 2>&1 \
+    || { inv "restore (keys/ back at 0700/0600) failed"; exit 3; }
+fi
+if [ "${ENV_KEY_MODE}" = "1" ]; then
+  LETTA_ENCRYPTION_KEY="${K1}" SMOKE_IMAGE="${IMAGE}" compose up -d letta >/dev/null || { inv "gen-2 compose up failed"; exit 3; }
+else
+  SMOKE_IMAGE="${IMAGE}" compose up -d letta >/dev/null || { inv "gen-2 compose up failed"; exit 3; }
+fi
 wait_health || { inv "gen-2 server never became healthy"; exit 3; }
 G2_BODY="$(mktemp)"
 G2_CODE="$(curl -s -o "${G2_BODY}" -w '%{http_code}' "${H[@]}" "${BASE}/v1/agents/${AGENT_ID}" || true)"
@@ -330,11 +364,21 @@ fi
 verdict_bkp_log "${LOG_ARG}"
 rm -f "${LOG_FILE}" "${PW_FILE}"
 
-echo "== gen 3: the restored volumes with a different key K2 =="
+echo "== gen 3: the restored volumes WITHOUT keys/ and with a different key K2 =="
 compose down >/dev/null 2>&1   # NO -v
+# v1.2: remove the restored key file so only K2 is known; the preflight
+# must refuse and the container must enter maintenance mode.
+compose run --rm --no-deps --entrypoint sh letta -c 'rm -rf /data/letta/keys' >/dev/null 2>&1 \
+  || { inv "gen-3 (removing keys/) failed"; exit 3; }
 LETTA_ENCRYPTION_KEY="${K2}" SMOKE_IMAGE="${IMAGE}" compose up -d letta >/dev/null || { inv "gen-3 compose up failed"; exit 3; }
-wait_health || { inv "gen-3 server never became healthy"; exit 3; }
-verdict_bkp_wrongkey "$(decrypt_probe)" "${CANARY}"
+G3_HEALTH=""
+for _ in $(seq 1 60); do
+  G3_CODE="$(curl -s -o /dev/null -w '%{http_code}' "${BASE}/v1/health" 2>/dev/null || true)"
+  [ "${G3_CODE}" = "503" ] && break
+  sleep 2
+done
+G3_HEALTH="${G3_CODE}|$(curl -s "${BASE}/v1/health" 2>/dev/null | head -c 400)"
+verdict_bkp_maintenance "${G3_HEALTH}"
 rm -f "${G2_BODY}"
 
 echo "== bkp: PASS=${PASS} FAIL=${FAIL} INVALID=${INVALID} (expected ${EXPECTED} PASS) =="

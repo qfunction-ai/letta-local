@@ -295,7 +295,7 @@ if [ "${K8_SELF_TEST:-0}" = "1" ]; then
   # The byok judge classes it separately (shown as "probe: port xN" in the
   # summary); any other keyless body still fails, and a probe carrying a key
   # fails too. The fixed text and tool name are pinned to the product source
-  # by a test in tests/reviewer/test_k8_endpoint_key_witness.py.
+  # by a test in tests/reviewer/test_endpoint_key_witness.py.
   probe_row() {  # $1 = the raw request body (embedded as a JSON string, quotes escaped); $2 = header fields without the braces
     printf '{"port": 8081, "method": "POST", "path": "/v1/chat/completions", "headers": {%s}, "body": %s}\n' "$2" "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1")"
   }

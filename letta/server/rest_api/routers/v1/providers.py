@@ -1,6 +1,6 @@
 from typing import TYPE_CHECKING, List, Literal, Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 
 from letta.schemas.enums import ProviderCategory, ProviderType
@@ -56,6 +56,7 @@ async def retrieve_provider(
     provider_id: ProviderId,
     headers: HeaderParams = Depends(get_headers),
     server: "SyncServer" = Depends(get_letta_server),
+    http_request: Request = None
 ):
     """
     Get a provider by ID.
@@ -69,10 +70,15 @@ async def create_provider(
     request: ProviderCreate = Body(...),
     headers: HeaderParams = Depends(get_headers),
     server: "SyncServer" = Depends(get_letta_server),
+    http_request: Request = None,
 ):
     """
     Create a new custom provider.
     """
+    if http_request is not None and getattr(request, "base_url", None):
+        from letta.server.rest_api.dependencies import enforce_provider_url_for_app
+
+        await enforce_provider_url_for_app(http_request, request.base_url, "provider base_url")
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     for field_name in request.model_fields:
         value = getattr(request, field_name, None)
@@ -91,11 +97,16 @@ async def modify_provider(
     request: ProviderUpdate = Body(...),
     headers: HeaderParams = Depends(get_headers),
     server: "SyncServer" = Depends(get_letta_server),
+    http_request: Request = None
 ):
     """
     Update an existing custom provider.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    if http_request is not None and getattr(request, "base_url", None):
+        from letta.server.rest_api.dependencies import enforce_provider_url_for_app
+
+        await enforce_provider_url_for_app(http_request, request.base_url, "provider base_url")
     return await server.provider_manager.update_provider_async(provider_id=provider_id, provider_update=request, actor=actor)
 
 
@@ -103,6 +114,7 @@ async def modify_provider(
 async def check_provider(
     request: ProviderCheck = Body(...),
     server: "SyncServer" = Depends(get_letta_server),
+    http_request: Request = None,
 ):
     """
     Verify the API key and additional parameters for a provider.
@@ -110,6 +122,10 @@ async def check_provider(
     if request.base_url and len(request.base_url) == 0:
         # set to null if empty string
         request.base_url = None
+    if http_request is not None and getattr(request, "base_url", None):
+        from letta.server.rest_api.dependencies import enforce_provider_url_for_app
+
+        await enforce_provider_url_for_app(http_request, request.base_url, "provider base_url")
     await server.provider_manager.check_provider_api_key(provider_check=request)
     return JSONResponse(
         status_code=status.HTTP_200_OK, content={"message": f"Valid api key for provider_type={request.provider_type.value}"}
@@ -121,12 +137,23 @@ async def check_existing_provider(
     provider_id: ProviderId,
     headers: HeaderParams = Depends(get_headers),
     server: "SyncServer" = Depends(get_letta_server),
+    http_request: Request = None,
 ):
     """
     Verify the API key and additional parameters for an existing provider.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     provider = await server.provider_manager.get_provider_async(provider_id=provider_id, actor=actor)
+    # the request-time half of the provider URL policy: a stored base_url
+    # is re-checked (resolve, then every address) before contacting the
+    # provider. The route table scopes this route ADMIN
+    # (route_scopes.py: /v1/providers/{provider_id}/check), so for apps
+    # this is defense in depth; the refresh route carries its own check
+    # because it IS app-reachable.
+    if http_request is not None and getattr(provider, "base_url", None):
+        from letta.server.rest_api.dependencies import enforce_provider_url_for_app
+
+        await enforce_provider_url_for_app(http_request, provider.base_url, "provider base_url")
 
     # Create a ProviderCheck from the existing provider
     api_key = await provider.api_key_enc.get_plaintext_async() if provider.api_key_enc else None
@@ -149,6 +176,7 @@ async def refresh_provider_models(
     provider_id: ProviderId,
     headers: HeaderParams = Depends(get_headers),
     server: "SyncServer" = Depends(get_letta_server),
+    http_request: Request = None,
 ):
     """
     Refresh models for a BYOK provider by querying the provider's API.
@@ -156,6 +184,14 @@ async def refresh_provider_models(
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     provider = await server.provider_manager.get_provider_async(provider_id=provider_id, actor=actor)
+
+    # the request-time half of the provider URL policy: refresh contacts
+    # the provider, so a stored base_url is re-checked (resolve, then
+    # every address) for an app principal before any outbound call
+    if http_request is not None and getattr(provider, "base_url", None):
+        from letta.server.rest_api.dependencies import enforce_provider_url_for_app
+
+        await enforce_provider_url_for_app(http_request, provider.base_url, "provider base_url")
 
     # Only allow refresh for BYOK providers
     if provider.provider_category != ProviderCategory.byok:

@@ -8,6 +8,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from httpx import ConnectError, HTTPStatusError
 from mcp.shared.exceptions import McpError
 from pydantic import BaseModel, Field
+from starlette import status
 from starlette.responses import StreamingResponse
 
 from letta.constants import DEFAULT_GENERATE_TOOL_MODEL_HANDLE
@@ -24,6 +25,7 @@ from letta.helpers.decorators import deprecated
 from letta.llm_api.llm_client import LLMClient
 from letta.log import get_logger
 from letta.orm.mcp_oauth import OAuthSessionStatus
+from letta.orm.tool import Tool as ToolModel
 from letta.prompts.gpt_system import get_system_text
 from letta.schemas.enums import AgentType, LLMCallType, MessageRole, ToolType
 from letta.schemas.letta_message import ToolReturnMessage
@@ -35,6 +37,7 @@ from letta.schemas.tool import Tool, ToolCreate, ToolRunFromSource, ToolSearchRe
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
 from letta.server.rest_api.streaming_response import StreamingResponseWithStatusCode
 from letta.server.server import SyncServer
+from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
 from letta.services.mcp.oauth_utils import MCPOAuthSession, drill_down_exception, oauth_stream_event
 from letta.services.mcp.stdio_client import AsyncStdioMCPClient
 from letta.services.mcp.types import OauthStreamEvent
@@ -56,6 +59,8 @@ async def delete_tool(
     Delete a tool by name
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the tool must belong to the caller's organization
+    await assert_id_in_organization_async(ToolModel, tool_id, actor.organization_id, "tool")
     await server.tool_manager.delete_tool_by_id_async(tool_id=tool_id, actor=actor)
 
 
@@ -327,7 +332,7 @@ async def create_tool(
         tool.project_id = headers.project_id
     modal_sandbox_enabled = bool(headers.experimental_params.modal_sandbox) if headers.experimental_params else False
     return await server.tool_manager.create_or_update_tool_async(
-        pydantic_tool=tool, actor=actor, modal_sandbox_enabled=modal_sandbox_enabled
+        pydantic_tool=tool, actor=actor, modal_sandbox_enabled=modal_sandbox_enabled, attribution=getattr(headers, "attribution", None)
     )
 
 
@@ -347,7 +352,7 @@ async def upsert_tool(
     if headers.project_id:
         tool.project_id = headers.project_id
     tool = await server.tool_manager.create_or_update_tool_async(
-        pydantic_tool=tool, actor=actor, modal_sandbox_enabled=modal_sandbox_enabled
+        pydantic_tool=tool, actor=actor, modal_sandbox_enabled=modal_sandbox_enabled, attribution=getattr(headers, "attribution", None)
     )
     return tool
 
@@ -365,7 +370,11 @@ async def modify_tool(
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     modal_sandbox_enabled = bool(headers.experimental_params.modal_sandbox) if headers.experimental_params else False
     tool = await server.tool_manager.update_tool_by_id_async(
-        tool_id=tool_id, tool_update=request, actor=actor, modal_sandbox_enabled=modal_sandbox_enabled
+        tool_id=tool_id,
+        tool_update=request,
+        actor=actor,
+        modal_sandbox_enabled=modal_sandbox_enabled,
+        attribution=getattr(headers, "attribution", None),
     )
     return tool
 
@@ -401,7 +410,18 @@ async def run_tool_from_source(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+    # v0.16.44: the direct execution route no longer carries proxy or CA
+    # keys — egress settings belong on the admin sandbox config
+    from letta.security.interpreter_env import egress_env_dropped_keys
+
+    _dropped = sorted(egress_env_dropped_keys(request.env_vars or {}))
+    for _k in _dropped:
+        (request.env_vars or {}).pop(_k, None)
+    if _dropped:
+        logger.info(f"tool run env_vars dropped egress keys: {', '.join(_dropped)}")
+
     return await server.run_tool_from_source(
+        attribution=getattr(headers, "attribution", None),
         tool_source=request.source_code,
         tool_source_type=request.source_type,
         tool_args=request.args,
@@ -440,9 +460,45 @@ async def list_mcp_servers(
 
 # NOTE: async because the MCP client/session calls are async
 # TODO: should we make the return type MCPTool, not Tool (since we don't have ID)?
+async def _mcp_server_is_stdio(server, actor, mcp_server_name: str) -> bool:
+    """Whether the stored MCP server row runs stdio (a local
+    subprocess). Reads only the server_type column."""
+    from sqlalchemy import select
+
+    from letta.orm.mcp_server import MCPServer as MCPServerModel
+    from letta.server.db import db_registry
+
+    async with db_registry.async_session() as session:
+        row = (
+            await session.execute(
+                select(MCPServerModel.server_type).where(MCPServerModel.server_name == mcp_server_name, MCPServerModel.organization_id == actor.organization_id)
+            )
+        ).first()
+    return bool(row) and row[0] == "stdio"
+
+
+async def _mcp_server_in_org(server, actor, mcp_server_name: str) -> None:
+    """The MCP server name must resolve inside the caller's organization
+    before any connection to it is attempted."""
+    from sqlalchemy import select
+
+    from letta.orm.mcp_server import MCPServer as MCPServerModel
+    from letta.server.db import db_registry
+
+    async with db_registry.async_session() as session:
+        row = (
+            await session.execute(
+                select(MCPServerModel.id).where(MCPServerModel.server_name == mcp_server_name, MCPServerModel.organization_id == actor.organization_id)
+            )
+        ).first()
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"MCP server '{mcp_server_name}' not found in this organization")
+
+
 @router.get("/mcp/servers/{mcp_server_name}/tools", response_model=List[MCPTool], operation_id="list_mcp_tools_by_server")
 async def list_mcp_tools_by_server(
     mcp_server_name: str,
+    request: Request,
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
 ):
@@ -450,9 +506,19 @@ async def list_mcp_tools_by_server(
     Get a list of all tools for a specific MCP server
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    await _mcp_server_in_org(server, actor, mcp_server_name)
+    from letta.server.rest_api.dependencies import refuse_app_stdio_management
+
+    refuse_app_stdio_management(request, None, actor, kind_hint=await _mcp_server_is_stdio(server, actor, mcp_server_name))
     try:
         mcp_tools = await server.mcp_manager.list_mcp_server_tools(mcp_server_name=mcp_server_name, actor=actor)
         return mcp_tools
+    except ValueError as e:
+        # only the manager's own stdio-disabled refusal is a policy
+        # answer; every other ValueError keeps its original handling
+        if "MCP stdio servers are disabled" in str(e):
+            raise HTTPException(status_code=400, detail=str(e))
+        raise
     except (ConnectError, ConnectionError) as e:
         raise LettaMCPConnectionError(str(e), server_name=mcp_server_name)
     except HTTPStatusError as e:
@@ -469,6 +535,7 @@ async def resync_mcp_server_tools(
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
     agent_id: Optional[str] = None,
+    http_request: Request = None,
 ):
     """
     Resync tools for an MCP server by:
@@ -480,7 +547,22 @@ async def resync_mcp_server_tools(
     Returns a summary of changes made.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
-    result = await server.mcp_manager.resync_mcp_server_tools(mcp_server_name=mcp_server_name, actor=actor, agent_id=agent_id)
+    await _mcp_server_in_org(server, actor, mcp_server_name)
+    if http_request is not None:
+        from letta.server.rest_api.dependencies import refuse_app_stdio_mcp
+
+        for stored in await server.mcp_manager.list_mcp_servers(actor=actor):
+            if stored.server_name == mcp_server_name:
+                refuse_app_stdio_mcp(http_request, stored)
+                break
+    try:
+        result = await server.mcp_manager.resync_mcp_server_tools(mcp_server_name=mcp_server_name, actor=actor, agent_id=agent_id)
+    except ValueError as e:
+        # only the manager's own stdio-disabled refusal is a policy
+        # answer; every other ValueError keeps the wrapper's 502 path
+        if "MCP stdio servers are disabled" in str(e):
+            raise HTTPException(status_code=400, detail=str(e))
+        raise
     return result
 
 
@@ -488,6 +570,7 @@ async def resync_mcp_server_tools(
 async def add_mcp_tool(
     mcp_server_name: str,
     mcp_tool_name: str,
+    request: Request,
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
 ):
@@ -495,10 +578,18 @@ async def add_mcp_tool(
     Register a new MCP tool as a Letta server by MCP server + tool name
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    await _mcp_server_in_org(server, actor, mcp_server_name)
+    from letta.server.rest_api.dependencies import refuse_app_stdio_management
+
+    refuse_app_stdio_management(request, None, actor, kind_hint=await _mcp_server_is_stdio(server, actor, mcp_server_name))
 
     if tool_settings.mcp_read_from_config:
         try:
             available_tools = await server.get_tools_from_mcp_server(mcp_server_name=mcp_server_name)
+        except ValueError as e:
+            if "MCP stdio servers are disabled" in str(e):
+                raise HTTPException(status_code=400, detail=str(e))
+            raise
         except MCPTimeoutError as e:
             raise LettaMCPTimeoutError(str(e), server_name=mcp_server_name)
 
@@ -540,10 +631,15 @@ async def add_mcp_server_to_config(
     request: Union[StdioServerConfig, SSEServerConfig, StreamableHTTPServerConfig] = Body(...),
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
+    http_request: Request = None,
 ):
     """
     Add a new MCP server to the Letta MCP server config
     """
+    if http_request is not None:
+        from letta.server.rest_api.dependencies import refuse_app_stdio_mcp
+
+        refuse_app_stdio_mcp(http_request, request)
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
 
     # v0.16.42 R2S-8: the stdio check comes first, for both storage modes. With
@@ -581,11 +677,23 @@ async def update_mcp_server(
     request: Union[UpdateStdioMCPServer, UpdateSSEMCPServer, UpdateStreamableHTTPMCPServer] = Body(...),
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
+    http_request: Request = None,
 ):
     """
     Update an existing MCP server configuration
     """
+    if http_request is not None:
+        from letta.server.rest_api.dependencies import refuse_app_stdio_mcp
+
+        refuse_app_stdio_mcp(http_request, request)
+        # the stored server being updated may itself be stdio: an app
+        # must not write to a stdio server it did not create
+        for stored in await server.mcp_manager.list_mcp_servers(actor=await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)):
+            if stored.server_name == mcp_server_name:
+                refuse_app_stdio_mcp(http_request, stored)
+                break
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    await _mcp_server_in_org(server, actor, mcp_server_name)
 
     if tool_settings.mcp_read_from_config:
         raise HTTPException(status_code=501, detail="Update not implemented for config file mode, config files to be deprecated.")
@@ -609,12 +717,13 @@ async def delete_mcp_server_from_config(
     """
     Delete a MCP server configuration
     """
+    actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    await _mcp_server_in_org(server, actor, mcp_server_name)
     if tool_settings.mcp_read_from_config:
         # write to config file
         return await server.delete_mcp_server_from_config(server_name=mcp_server_name)
     else:
         # log to DB
-        actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
         mcp_server_id = await server.mcp_manager.get_mcp_server_id_by_name(mcp_server_name, actor)
         await server.mcp_manager.delete_mcp_server_by_id(mcp_server_id, actor=actor)
 
@@ -632,11 +741,27 @@ async def test_mcp_server(
     request: Union[StdioServerConfig, SSEServerConfig, StreamableHTTPServerConfig] = Body(...),
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
+    http_request: Request = None,
 ):
     """
     Test connection to an MCP server without adding it.
     Returns the list of available tools if successful.
     """
+    if http_request is not None:
+        from letta.server.rest_api.dependencies import refuse_app_stdio_mcp
+
+        refuse_app_stdio_mcp(http_request, request)
+    # A stdio config spawns a LOCAL subprocess with its env: server
+    # credentials and application tokens are refused in it
+    stdio_env = getattr(request, "env", None)
+    if stdio_env:
+        from letta.security.server_credentials import reject_sensitive_env_vars
+
+        try:
+            reject_sensitive_env_vars(stdio_env)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
     client = None
     try:
         actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
@@ -684,6 +809,10 @@ async def connect_mcp_server(
     Connect to an MCP server with support for OAuth via SSE.
     Returns a stream of events handling authorization state and exchange if OAuth is required.
     """
+    if http_request is not None:
+        from letta.server.rest_api.dependencies import refuse_app_stdio_mcp
+
+        refuse_app_stdio_mcp(http_request, request)
 
     async def oauth_stream_generator(
         request: Union[StdioServerConfig, SSEServerConfig, StreamableHTTPServerConfig],

@@ -535,8 +535,8 @@ class TestI663AdapterFactory:
         assert "proxies" in tls_params and "cert" in tls_params, tls_params
 
 
-class TestInterim64R123:
-    """I66-4: the R-1/R-2/R-3 tests — a two-link staged file rejected, a
+class TestStagedFileGuards:
+    """A two-link staged file rejected, a
     symlinked file not returned by grep/open, a sibling-prefix dir
     refused, the list route filtering symlinks."""
 

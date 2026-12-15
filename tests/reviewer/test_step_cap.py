@@ -22,6 +22,8 @@ from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+
+from letta.security.audit import Attribution
 from openai.types.chat.chat_completion_message_tool_call import (
     ChatCompletionMessageFunctionToolCall as OpenAIToolCall,
     Function as OpenAIFunction,
@@ -72,7 +74,7 @@ def _make_agent() -> LettaAgentV3:
         message_ids=[f"message-{uuid.uuid4()}"],
     )
     with patch("letta.agents.letta_agent_v3.LLMClient.create", return_value=MagicMock()):
-        return LettaAgentV3(agent_state=agent_state, actor=actor)
+        return LettaAgentV3(agent_state=agent_state, actor=actor, attribution=Attribution.NO_API_PRINCIPAL)
 
 
 def _system_message(agent_id: str) -> Message:

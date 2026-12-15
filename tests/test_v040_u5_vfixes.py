@@ -1,4 +1,4 @@
-"""v0.16.40 review V-2/V-3 + should-fix witnesses.
+"""v0.16.40: review-fix witnesses.
 
 V-2: pinned-IP HTTPS needs sni_hostname (SNI + cert verification follow the
      URL host, not the Host header — a bare pinned URL fails TLS on every

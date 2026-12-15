@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import TYPE_CHECKING, List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import field_validator, BaseModel, ConfigDict, Field, model_serializer
 
 from letta.schemas.enums import PrimitiveType
 
@@ -28,6 +28,19 @@ class JobBase(OrmMetadataBase):
     # metadata
     metadata: Optional[dict] = Field(None, validation_alias="metadata_", description="The metadata of the job.")
     job_type: JobType = Field(default=JobType.JOB, description="The type of the job.")
+
+    # The principal that enqueued this job ('admin', 'app:<id>', or NULL for
+    # legacy and system) — background work reads it to stop when the app is
+    # revoked or detached after enqueueing.
+    principal_id: Optional[str] = Field(None, description="The principal that enqueued this job.")
+    @model_serializer(mode="wrap")
+    def _serialize_without_principal(self, handler, info):
+        # internal security metadata: the API responses never carry it, but
+        # model_dump() (python mode) keeps it for the ORM round trip
+        data = handler(self)
+        if isinstance(data, dict) and info.mode_is_json():
+            data.pop("principal_id", None)
+        return data
 
     # Run-specific fields
     background: Optional[bool] = Field(None, description="Whether the job was created in background mode.")
@@ -89,6 +102,17 @@ class JobUpdate(JobBase):
     status: Optional[JobStatus] = Field(None, description="The status of the job.")
 
     model_config = ConfigDict(extra="ignore")  # Ignores extra fields
+
+    @field_validator("callback_url")
+    @classmethod
+    def _callback_url_refuses_internal_targets(cls, v: Optional[str]) -> Optional[str]:
+        # v0.16.44: the save-time judgment, no DNS — the egress
+        # guard re-judges with resolution and pinning at send time.
+        if v:
+            from letta.helpers.url_validation import validate_callback_url
+
+            validate_callback_url(v)
+        return v
 
 
 class LettaRequestConfig(BaseModel):

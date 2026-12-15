@@ -212,6 +212,20 @@ def generate_typescript_execution_script(
             ordered_params.append(param)
 
     params_str = ", ".join(ordered_params)
+    # v0.16.44 security fix: the name is interpolated into the generated
+    # script — refuse a name that is not a JavaScript identifier (the
+    # same rule the Python generator enforces; keep the two in sync).
+    import keyword
+    import re as _re
+
+    if (
+        not isinstance(tool_name, str)
+        or not _re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", tool_name)
+        or (keyword.iskeyword(tool_name) and not keyword.issoftkeyword(tool_name))
+    ):
+        raise ValueError(
+            f"Refusing to generate the TypeScript call line: tool name {tool_name!r} is not a valid JavaScript identifier"
+        )
     func_call = f"{tool_name}({params_str})"
 
     # Execute the function and output result as JSON

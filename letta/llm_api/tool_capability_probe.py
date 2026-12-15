@@ -254,7 +254,7 @@ class ToolCapabilityCache:
         payload = {"name": llm_config.model, "verbose": False}
 
         try:
-            resp = requests.post(show_url, json=payload, timeout=10)
+            resp = requests.post(show_url, json=payload, timeout=10, allow_redirects=False)
             if resp.status_code != 200:
                 logger.warning(
                     f"Ollama capability probe failed for {llm_config.model}: "
@@ -346,7 +346,7 @@ class ToolCapabilityCache:
         headers = merged_headers
 
         try:
-            resp = requests.post(url, json=payload, headers=headers, timeout=30)
+            resp = requests.post(url, json=payload, headers=headers, timeout=30, allow_redirects=False)
 
             # If the provider returns 400 with "does not support tools", it's clear
             if resp.status_code == 400:
@@ -469,7 +469,7 @@ class ToolCapabilityCache:
         payload = {"name": llm_config.model, "verbose": False}
 
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
                 resp = await client.post(show_url, json=payload)
 
             if resp.status_code != 200:
@@ -551,7 +551,7 @@ class ToolCapabilityCache:
         headers = merged_headers
 
         try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
+            async with httpx.AsyncClient(timeout=30.0, follow_redirects=False) as client:
                 resp = await client.post(url, json=payload, headers=headers)
 
             if resp.status_code == 400:

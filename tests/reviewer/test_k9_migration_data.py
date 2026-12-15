@@ -1,4 +1,4 @@
-"""v0.16.42 migration c41f9e2a7b3d on real rows (reviewer-authored; independent review F2).
+"""Migration c41f9e2a7b3d on real rows.
 
 The earlier K-9 migration tests only checked that SQL strings were present. These run the migration's own SQL on
 Postgres against a seeded schema with the columns it touches, and check the rows afterwards:

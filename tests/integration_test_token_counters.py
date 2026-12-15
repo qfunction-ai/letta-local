@@ -115,6 +115,7 @@ async def imported_agent_id(server: SyncServer, other_user):
         actor=other_user,
         append_copy_suffix=False,
         override_existing_tools=True,
+        caller_kind="admin",
     )
 
     assert import_result.success, f"Failed to import agent: {import_result.message}"

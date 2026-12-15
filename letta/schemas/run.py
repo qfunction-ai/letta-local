@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Optional
 
-from pydantic import ConfigDict, Field
+from pydantic import ConfigDict, Field, model_serializer
 
 from letta.helpers.datetime_helpers import get_utc_time
 from letta.schemas.enums import PrimitiveType, RunStatus
@@ -38,6 +38,19 @@ class Run(RunBase):
     metadata: Optional[dict] = Field(None, validation_alias="metadata_", description="Additional metadata for the run.")
     request_config: Optional[LettaRequestConfig] = Field(None, description="The request configuration for the run.")
     stop_reason: Optional[StopReasonType] = Field(None, description="The reason why the run was stopped.")
+
+    # The principal that enqueued this run ('admin', 'app:<id>', or NULL for
+    # legacy and system) — background work reads it to stop when the app is
+    # revoked or detached after enqueueing.
+    principal_id: Optional[str] = Field(None, description="The principal that enqueued this run.")
+    @model_serializer(mode="wrap")
+    def _serialize_without_principal(self, handler, info):
+        # internal security metadata: the API responses never carry it, but
+        # model_dump() (python mode) keeps it for the ORM round trip
+        data = handler(self)
+        if isinstance(data, dict) and info.mode_is_json():
+            data.pop("principal_id", None)
+        return data
 
     # Callback configuration
     callback_url: Optional[str] = Field(None, description="If set, POST to this URL when the run completes.")

@@ -25,6 +25,9 @@ from letta.groups.sleeptime_multi_agent_v4 import SleeptimeMultiAgentV4
 from letta.helpers.datetime_helpers import get_utc_time, get_utc_timestamp_ns
 from letta.log import get_logger
 from letta.orm.errors import NoResultFound
+from letta.orm.message import Message as MessageModel
+from letta.orm.source import Source as SourceModel
+from letta.orm.tool import Tool as ToolModel
 from letta.otel.context import get_ctx_attributes
 from letta.otel.metric_registry import MetricRegistry
 from letta.schemas.agent import AgentRelationships, AgentState, CreateAgent, UpdateAgent
@@ -58,7 +61,9 @@ from letta.schemas.usage import LettaUsageStatistics
 from letta.schemas.user import User
 from letta.serialize_schemas.pydantic_agent_schema import AgentSchema
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
+from letta.server.rest_api.principal import principal_storage_id
 from letta.server.server import SyncServer
+from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
 from letta.services.lettuce import LettuceClient
 from letta.services.run_manager import RunManager
 from letta.services.streaming_service import StreamingService
@@ -66,6 +71,7 @@ from letta.services.summarizer.summarizer_config import CompactionSettings
 from letta.settings import settings
 from letta.utils import is_1_0_sdk_version, safe_create_shielded_task, safe_create_task, truncate_file_visible_content
 from letta.validators import AgentId, BlockId, FileId, MessageId, SourceId, ToolId
+from letta.errors import AgentFileImportError
 
 # These can be forward refs, but because Fastapi needs them at runtime the must be imported normally
 
@@ -424,6 +430,7 @@ async def _import_agent(
     agent_file_json: dict,
     server: "SyncServer",
     actor: User,
+    caller_kind: str,
     # TODO: Support these fields for new agent file
     append_copy_suffix: bool = True,
     override_name: Optional[str] = None,
@@ -433,6 +440,7 @@ async def _import_agent(
     env_vars: Optional[dict[str, Any]] = None,
     override_embedding_handle: Optional[str] = None,
     override_model_handle: Optional[str] = None,
+    attribution=None,
 ) -> List[str]:
     """
     Import an agent using the new AgentFileSchema format.
@@ -460,6 +468,7 @@ async def _import_agent(
     import_result = await server.agent_serialization_manager.import_file(
         schema=agent_schema,
         actor=actor,
+        caller_kind=caller_kind,
         append_copy_suffix=append_copy_suffix,
         override_name=override_name,
         override_existing_tools=override_existing_tools,
@@ -467,6 +476,7 @@ async def _import_agent(
         override_embedding_config=embedding_config_override,
         override_llm_config=llm_config_override,
         project_id=project_id,
+        attribution=attribution,
     )
 
     if not import_result.success:
@@ -582,19 +592,26 @@ async def import_agent(
     # TODO: This is kind of hacky, but should work as long as dont' change the schema
     if "agents" in agent_json and isinstance(agent_json.get("agents"), list):
         # This is an AgentFileSchema
-        agent_ids = await _import_agent(
-            agent_file_json=agent_json,
-            server=server,
-            actor=actor,
-            append_copy_suffix=append_copy_suffix,
-            override_name=final_name,
-            override_existing_tools=override_existing_tools,
-            project_id=final_project_id,
-            strip_messages=strip_messages,
-            env_vars=env_vars,
-            override_embedding_handle=final_embedding_handle,
-            override_model_handle=final_model_handle,
-        )
+        try:
+            agent_ids = await _import_agent(
+                caller_kind=headers.principal_kind,
+                agent_file_json=agent_json,
+                server=server,
+                actor=actor,
+                append_copy_suffix=append_copy_suffix,
+                override_name=final_name,
+                override_existing_tools=override_existing_tools,
+                project_id=final_project_id,
+                strip_messages=strip_messages,
+                env_vars=env_vars,
+                override_embedding_handle=final_embedding_handle,
+                override_model_handle=final_model_handle,
+                attribution=getattr(headers, "attribution", None),
+            )
+        except AgentFileImportError as e:
+            # the named refusals (a stdio entry for a non-admin caller)
+            # surface as the client error they are, with the names
+            raise HTTPException(status_code=400, detail=str(e))
     else:
         # This is a legacy AgentSchema
         raise HTTPException(
@@ -638,6 +655,7 @@ async def create_agent(
     x_project: str | None = Header(
         None, alias="X-Project", description="The project slug to associate with the agent (cloud only)."
     ),  # Only handled by next js middleware
+    http_request: Request = None,
 ):
     """
     Create an agent.
@@ -653,8 +671,29 @@ async def create_agent(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+    # v0.16.44: the same admin-only opt-out rule as modify — the 403
+    # fires BEFORE the create (an app's disable attempt must not leave
+    # an agent behind); an admin disable records the audited
+    # content_validation_off row after the agent exists
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
-    return await server.create_agent_async(agent, actor=actor)
+    if http_request is not None:
+        from letta.server.rest_api.routers.v1.agent_policies import refuse_app_validation_opt_out
+
+        refuse_app_validation_opt_out(http_request, agent.metadata)
+    # the llm_config and embedding_config endpoints are NOT checked
+    # here: create_agent_async rebuilds both from their handles via
+    # validate_llm_config_routing (agent_manager), so a caller-supplied
+    # endpoint never survives to an outbound call. The provider
+    # base_url routes keep their checks — that value IS contacted.
+    created = await server.create_agent_async(agent, actor=actor)
+    if http_request is not None and agent.metadata and "enable_content_validation" in agent.metadata:
+        from letta.server.rest_api.principal import principal_storage_id
+        from letta.server.rest_api.routers.v1.agent_policies import record_validation_opt_out
+
+        await record_validation_opt_out(
+            agent.metadata, created.id, actor=actor, principal_storage=principal_storage_id(http_request)
+        )
+    return created
 
 
 @router.patch("/{agent_id}", response_model=AgentState, operation_id="modify_agent")
@@ -663,6 +702,7 @@ async def modify_agent(
     update_agent: UpdateAgent = Body(...),
     server: "SyncServer" = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
+    http_request: Request = None,
 ):
     """Update an existing agent."""
     # v0.16.39 (B-9): env vars carrying server credentials reopen L-3 — same
@@ -676,8 +716,30 @@ async def modify_agent(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+    # v0.16.44: a validation opt-out is a security opt-out — admin-only,
+    # with provenance. An app credential's disable attempt gets 403
+    # before any write; an admin disable upserts the audited
+    # content_validation_off row, and an explicit re-enable revokes it.
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
-    return await server.update_agent_async(agent_id=agent_id, request=update_agent, actor=actor)
+    # the llm_config and embedding_config endpoints are rebuilt
+    # server-side from their handles on modify (validate_llm_config_routing)
+    if http_request is not None:
+        from letta.server.rest_api.routers.v1.agent_policies import refuse_app_validation_opt_out
+
+        refuse_app_validation_opt_out(http_request, update_agent.metadata)
+
+    updated = await server.update_agent_async(agent_id=agent_id, request=update_agent, actor=actor)
+
+    if http_request is not None:
+        # the provenance half runs only after the update succeeded — a
+        # failed PATCH must not leave the row written or revoked
+        from letta.server.rest_api.principal import principal_storage_id
+        from letta.server.rest_api.routers.v1.agent_policies import record_validation_opt_out
+
+        await record_validation_opt_out(
+            update_agent.metadata, agent_id, actor=actor, principal_storage=principal_storage_id(http_request)
+        )
+    return updated
 
 
 @router.get("/{agent_id}/tools", response_model=list[Tool], operation_id="list_tools_for_agent")
@@ -738,6 +800,10 @@ async def detach_tool_from_agent(
     Detach a tool from an agent.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the agent must belong to the caller's organization
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
+    await assert_id_in_organization_async(ToolModel, tool_id, actor.organization_id, "tool")
+
     await server.agent_manager.detach_tool_async(agent_id=agent_id, tool_id=tool_id, actor=actor)
     if is_1_0_sdk_version(headers):
         return None
@@ -779,11 +845,24 @@ async def modify_approval_for_tool(
         )
 
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the agent must belong to the caller's organization
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
+    # the tool must belong to the caller's organization
+    tool = await server.tool_manager.get_tool_by_name_async(tool_name=tool_name, actor=actor)
+    if tool is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Tool with name {tool_name} not found in this organization")
     await server.agent_manager.modify_approvals_async(agent_id=agent_id, tool_name=tool_name, requires_approval=approval_value, actor=actor)
     if is_1_0_sdk_version(headers):
         return None
     # TODO: Unfortunately we need this to preserve our current API behavior
     return await server.agent_manager.get_agent_by_id_async(agent_id=agent_id, actor=actor)
+
+
+def tool_gate_refusal_reason(result) -> "Optional[str]":
+    """The caller-facing refusal reason carried on a sandbox-path refusal
+    result (the run-code gate, the sandbox gates), or None for any other
+    result — ordinary tool failures keep the erased-func_return behaviour."""
+    return getattr(result, "_refusal_reason", None)
 
 
 @router.post("/{agent_id}/tools/{tool_name}/run", response_model=ToolExecutionResult, operation_id="run_tool_for_agent")
@@ -831,7 +910,7 @@ async def run_tool_for_agent(
     # validation. One shared implementation with the batch path.
     from letta.security.direct_tool_policy import evaluate_direct_tool_call
 
-    _outcome, _reason, _canonical_args = await evaluate_direct_tool_call(agent, actor, tool, tool_name, request.args)
+    _outcome, _reason, _canonical_args = await evaluate_direct_tool_call(agent, actor, tool, tool_name, request.args, direct_attribution=getattr(headers, "attribution", None))
     if _outcome != "allow":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_reason)
 
@@ -854,6 +933,7 @@ async def run_tool_for_agent(
         passage_manager=server.passage_manager,
         actor=actor,
         sandbox_env_vars=sandbox_env_vars,
+        attribution=getattr(headers, "attribution", None),
     )
 
     tool_execution_result = await tool_execution_manager.execute_tool_async(
@@ -861,6 +941,13 @@ async def run_tool_for_agent(
         function_args=_canonical_args,
         tool=tool,
     )
+
+    # a sandbox-path refusal (the run-code gate, the sandbox gates) marks
+    # itself with the caller-facing named reason: surface it as 403, the
+    # same shape as this route's own policy-deny path above
+    refusal_reason = tool_gate_refusal_reason(tool_execution_result)
+    if refusal_reason is not None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=refusal_reason)
 
     # don't return a result if the tool execution failed
     if tool_execution_result.status == "error":
@@ -937,6 +1024,9 @@ async def detach_source(
     Detach a source from an agent.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the agent must belong to the caller's organization
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
+    await assert_id_in_organization_async(SourceModel, source_id, actor.organization_id, "source")
     agent_state = await server.agent_manager.detach_source_async(agent_id=agent_id, source_id=source_id, actor=actor)
 
     if not agent_state.sources:
@@ -969,6 +1059,9 @@ async def detach_folder_from_agent(
     Detach a folder from an agent.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the agent must belong to the caller's organization
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
+    await assert_id_in_organization_async(SourceModel, folder_id, actor.organization_id, "folder")
     agent_state = await server.agent_manager.detach_source_async(agent_id=agent_id, source_id=folder_id, actor=actor)
 
     if not agent_state.sources:
@@ -1005,6 +1098,9 @@ async def close_all_files_for_agent(
     Typically used to reset the working memory view for the agent.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the agent must belong to the caller's organization
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
+
 
     return await server.file_agent_manager.close_all_other_files(agent_id=agent_id, keep_file_names=[], actor=actor)
 
@@ -1024,6 +1120,8 @@ async def open_file_for_agent(
     Returns a list of file names that were closed due to LRU eviction.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the agent must belong to the caller's organization
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
 
     # Get the agent to access files configuration
     per_file_view_window_char_limit, max_files_open = await server.agent_manager.get_agent_files_config_async(
@@ -1072,6 +1170,8 @@ async def close_file_for_agent(
     The file will be removed from the agent's working memory view.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the agent must belong to the caller's organization
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
 
     # Use update_file_agent_by_id to close the file
     await server.file_agent_manager.update_file_agent_by_id(
@@ -1217,6 +1317,9 @@ async def list_files_for_agent(
     Get the files attached to an agent with their open/closed status.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the agent must belong to the caller's organization
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
+
 
     effective_limit = limit or 20
 
@@ -1333,7 +1436,7 @@ async def modify_block_for_agent(
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
 
     block = await server.agent_manager.modify_block_by_label_async(
-        agent_id=agent_id, block_label=block_label, block_update=block_update, actor=actor
+        agent_id=agent_id, block_label=block_label, block_update=block_update, actor=actor, attribution=getattr(headers, "attribution", None)
     )
 
     # This should also trigger a system prompt change in the agent
@@ -1374,7 +1477,9 @@ async def recompile_agent(
     if system_message is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"No system message found for agent '{agent_id}'")
 
-    return system_message.to_openai_dict().get("content", "")
+    from letta.schemas.message import stored_system_text
+
+    return stored_system_text(system_message)
 
 
 @router.post(
@@ -1527,6 +1632,9 @@ async def list_passages(
     Retrieve the memories in an agent's archival memory store (paginated query).
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the agent must belong to the caller's organization
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
+
 
     return await server.get_agent_archival_async(
         agent_id=agent_id,
@@ -1692,6 +1800,11 @@ async def modify_message(
     **Deprecated**: Messages are now considered immutable since they can be shared across
     multiple conversations via forking. This endpoint will be removed in a future version.
     """
+    actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the agent must belong to the caller's organization
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
+    # the message must belong to the caller's organization
+    await assert_id_in_organization_async(MessageModel, message_id, actor.organization_id, "message")
     raise HTTPException(
         status_code=status.HTTP_405_METHOD_NOT_ALLOWED,
         detail="Message editing is no longer supported. Messages are immutable as they may be shared across multiple conversations via forking.",
@@ -1776,6 +1889,7 @@ async def send_message(
             run_type="send_message",
             billing_context=headers.billing_context,
             openai_responses_websocket=bool(headers.experimental_params and headers.experimental_params.openai_responses_websocket),
+            attribution=getattr(headers, "attribution", None),
         )
         return result
 
@@ -1808,6 +1922,10 @@ async def send_message(
                     "run_type": "send_message",
                 },
                 request_config=LettaRequestConfig.from_letta_request(request),
+                # the background task continues this run outside the request;
+                # it carries the principal explicitly so a revoked or
+                # detached app stops the work at resume time
+                principal_id=principal_storage_id(request_obj),
             ),
             actor=actor,
         )
@@ -1820,6 +1938,7 @@ async def send_message(
 
     run_update_metadata = None
     result = None
+    agent_loop = None
     run_status = RunStatus.failed  # Default to failed, updated on success
     try:
         # Handle request-level logprobs override
@@ -1836,7 +1955,15 @@ async def send_message(
                 }
             )
 
-        agent_loop = AgentLoop.load(agent_state=agent, actor=actor)
+        # the sleeptime runs issue from this loop; they carry the parent
+        # request's principal explicitly — and the request's audit
+        # attribution rides along
+        agent_loop = AgentLoop.load(
+            agent_state=agent,
+            actor=actor,
+            principal_id=principal_storage_id(request_obj),
+            attribution=getattr(headers, "attribution", None),
+        )
         result = await agent_loop.step(
             request.messages,
             max_steps=request.max_steps,
@@ -1935,6 +2062,7 @@ async def send_message_streaming(
         run_type="send_message_streaming",
         billing_context=headers.billing_context,
         openai_responses_websocket=bool(headers.experimental_params and headers.experimental_params.openai_responses_websocket),
+        attribution=getattr(headers, "attribution", None),
     )
 
     return result
@@ -1958,6 +2086,9 @@ async def cancel_message(
     """
     # TODO: WHY DOES THIS CANCEL A LIST OF RUNS?
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the agent must belong to the caller's organization
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
+
     logger.info(
         "[Interrupt] Cancel request received for agent=%s by actor=%s (org=%s), explicit_run_ids=%s",
         agent_id,
@@ -2056,6 +2187,8 @@ async def generate_completion(
     """
     # Get actor for permissions
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the agent must belong to the caller's organization
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
 
     # Call the manager to generate the completion
     try:
@@ -2135,9 +2268,46 @@ async def _process_message_background(
     override_system: str | None = None,
     include_compaction_messages: bool = False,
     billing_context: "BillingContext | None" = None,
+    principal_id: str | None = None,
+    attribution=None,
 ) -> None:
     """Background task to process the message and update run status."""
     request_start_timestamp_ns = get_utc_timestamp_ns()
+    # the merge helper is imported at the TOP (not inside the try): the
+    # failure handlers below reference it, and an exception raised
+    # before a try-local import would break the handler itself
+    from letta.services.streaming_service import _merge_security_flags
+
+    # resumed work derives its attribution when the enqueue-time value
+    # isn't in memory (a restart): runs carry principal_id only — admin
+    # resumes as the deployment principal; an app principal's issuer and
+    # subject come from the actor's verified external mapping
+    # (users.external_issuer/external_subject), read from the ORM row
+    # (not the API schema)
+    if attribution is None and principal_id:
+        from letta.orm.user import User as UserModel
+        from letta.security.principal_resume import attribution_for_resume
+        from letta.server.db import db_registry
+
+        try:
+            _user_row = None
+            if actor is not None and principal_id.startswith("app:"):
+                async with db_registry.async_session() as session:
+                    _user_row = await session.get(UserModel, actor.id)
+            attribution = await attribution_for_resume(principal_id, _user_row)
+        except Exception:
+            attribution = None
+
+    # the resume check: a revoked or detached app stops the work here,
+    # before any step runs; the run is failed with a neutral stop reason
+    # and the organization-scoped event names the app
+    from letta.security.principal_resume import fail_run_for_refused_principal, principal_allowed
+
+    if not await principal_allowed(principal_id):
+        await fail_run_for_refused_principal(
+            run_manager=RunManager(), run_id=run_id, principal_id=principal_id, organization_id=actor.organization_id, actor=actor
+        )
+        return
     agent_loop = None
     result = None
 
@@ -2157,7 +2327,15 @@ async def _process_message_background(
             # Create a copy of agent state with the overridden llm_config
             agent = agent.model_copy(update={"llm_config": override_llm_config})
 
-        agent_loop = AgentLoop.load(agent_state=agent, actor=actor)
+        # the sleeptime runs issue from this loop; they carry the parent
+        # request's principal explicitly — and the attribution (built at
+        # enqueue, passed through the task arguments) rides along
+        agent_loop = AgentLoop.load(
+            agent_state=agent,
+            actor=actor,
+            principal_id=principal_id,
+            attribution=attribution,
+        )
         result = await agent_loop.step(
             messages,
             max_steps=max_steps,
@@ -2173,10 +2351,6 @@ async def _process_message_background(
         runs_manager = RunManager()
         from letta.schemas.enums import RunStatus
         from letta.schemas.letta_stop_reason import StopReasonType
-
-        # v0.16.33: the ONE module-level definition (streaming_service);
-        # the v0.16.32 local closure is replaced by the import.
-        from letta.services.streaming_service import _merge_security_flags
 
         # Handle cases where stop_reason might be None (defensive)
         if result.stop_reason and result.stop_reason.stop_reason == "cancelled":
@@ -2269,6 +2443,7 @@ async def _cleanup_background_task_resources(agent_loop: BaseAgentV2 | LettaAgen
 )
 async def send_message_async(
     agent_id: AgentId,
+    request_obj: Request,
     server: SyncServer = Depends(get_letta_server),
     request: LettaAsyncRequest = Body(...),
     headers: HeaderParams = Depends(get_headers),
@@ -2302,6 +2477,10 @@ async def send_message_async(
             "lettuce": use_lettuce,
         },
         request_config=LettaRequestConfig.from_letta_request(request),
+        # the background task continues this run outside the request; it
+        # carries the principal explicitly so a revoked or detached app
+        # stops the work at resume time
+        principal_id=principal_storage_id(request_obj),
     )
     run = await server.run_manager.create_run(
         pydantic_run=run,
@@ -2338,6 +2517,10 @@ async def send_message_async(
             run_id=run.id,
             server=server,
             actor=actor,
+            # the background task carries the principal explicitly, never
+            # through a contextvar — and the attribution rides along
+            principal_id=principal_storage_id(request_obj),
+            attribution=getattr(headers, "attribution", None),
             agent_id=agent_id,
             messages=request.messages,
             use_assistant_message=request.use_assistant_message,
@@ -2370,7 +2553,6 @@ async def send_message_async(
                 runs_manager = RunManager()
                 from letta.schemas.enums import RunStatus
                 from letta.schemas.letta_stop_reason import StopReasonType
-
                 from letta.services.streaming_service import _merge_security_flags as _msf_bg
 
                 _md = {"error": error_str}
@@ -2443,6 +2625,9 @@ async def list_groups_for_agent(
 ):
     """Lists the groups for an agent."""
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the agent must belong to the caller's organization
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
+
     logger.info("in list agents with manager_type: %s", manager_type)
     return await server.agent_manager.list_groups_async(
         agent_id=agent_id,
@@ -2484,7 +2669,7 @@ async def preview_model_request(
         override_llm_config = await server.get_llm_config_from_handle_async(actor=actor, handle=request.override_model)
         agent = agent.model_copy(update={"llm_config": override_llm_config})
 
-    agent_loop = AgentLoop.load(agent_state=agent, actor=actor)
+    agent_loop = AgentLoop.load(agent_state=agent, actor=actor, attribution=getattr(headers, "attribution", None))
     return await agent_loop.build_request(
         input_messages=request.messages,
         client_skills=request.client_skills,
@@ -2518,9 +2703,11 @@ async def summarize_messages(
     """
 
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the agent must belong to the caller's organization
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
     agent = await server.agent_manager.get_agent_by_id_async(agent_id, actor, include_relationships=["multi_agent_group", "tools"])
 
-    agent_loop = LettaAgentV3(agent_state=agent, actor=actor)
+    agent_loop = LettaAgentV3(agent_state=agent, actor=actor, attribution=getattr(headers, "attribution", None))
     in_context_messages = await server.message_manager.get_messages_by_ids_async(message_ids=agent.message_ids, actor=actor)
 
     # Early return if there's nothing to compact (only system message, or system + summary)
@@ -2641,7 +2828,7 @@ async def capture_messages(
     run_ids = []
     sleeptime_group = agent.multi_agent_group if agent.multi_agent_group and agent.multi_agent_group.manager_type == "sleeptime" else None
     if sleeptime_group:
-        sleeptime_agent_loop = SleeptimeMultiAgentV4(agent_state=agent, actor=actor, group=sleeptime_group)
+        sleeptime_agent_loop = SleeptimeMultiAgentV4(agent_state=agent, actor=actor, group=sleeptime_group, attribution=headers.attribution)
         sleeptime_agent_loop.response_messages = response_messages
         run_ids = await sleeptime_agent_loop.run_sleeptime_agents(billing_context=headers.billing_context)
 

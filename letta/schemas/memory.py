@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from letta.constants import CORE_MEMORY_BLOCK_CHAR_LIMIT, CORE_MEMORY_LINE_NUMBER_WARNING
 from letta.otel.tracing import trace_method
+from letta.security.message_labelling import label_file_content, labels_enabled
 from letta.schemas.block import Block, FileBlock
 from letta.schemas.enums import AgentType
 from letta.schemas.file import FileStatus
@@ -628,7 +629,10 @@ class Memory(BaseModel, validate_assignment=True):
                         s.write("</metadata>\n")
                         if getattr(fb, "value", None):
                             s.write("<value>\n")
-                            s.write(f"{fb.value}\n")
+                            file_body = fb.value
+                            if labels_enabled():
+                                file_body = label_file_content(fb.label or "file", file_body)
+                            s.write(f"{file_body}\n")
                             s.write("</value>\n")
                         s.write("</file>\n")
 
@@ -677,7 +681,10 @@ class Memory(BaseModel, validate_assignment=True):
                         s.write(f"- chars_limit={limit}\n")
                         s.write("</metadata>\n")
                         s.write("<value>\n")
-                        s.write(f"{fb.value or ''}\n")
+                        react_file_body = fb.value or ''
+                        if labels_enabled():
+                            react_file_body = label_file_content(fb.label or "file", react_file_body)
+                        s.write(f"{react_file_body}\n")
                         s.write("</value>\n")
                         s.write(f"</{label}>\n")
                         s.write("</file>\n")

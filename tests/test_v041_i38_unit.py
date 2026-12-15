@@ -1,17 +1,17 @@
-"""I38-6: unit tests for every security fix this round — each FAILS if
+"""Unit tests for every security fix this round — each FAILS if
 the fix is reverted. Mocked provider manager + DB session; no live server.
 
 Covers:
-- the shared credential-clear helper (I37-1) — url/type change clears
+- the shared credential-clear helper — url/type change clears
   creds; new creds in the same request are kept;
-- the bulk-path hijack guard (I37-2/I38-5) — non-custom override refused,
+- the bulk-path hijack guard — non-custom override refused,
   server_id mismatch refused, names-based query (limit bypass closed);
-- (the client endpoint guard (I38-1) was replaced by letta.llm_api.key_binding in v0.16.42 K-1b;
-  its bypass shapes are covered by tests/reviewer/test_k1_key_binding.py and test_k1b*.py);
-- the routing helper (I38-4) — caps context_window/max_tokens;
-- the R2S-1 import strip (I36-1/I36-2) — attacker endpoint stripped,
-  no-handle refuses, embedding_config=None imports fine (I37-3);
-- the I38-5 server_id remap demo (file id vs db id comparison).
+- (the client endpoint guard was replaced by letta.llm_api.key_binding;
+  its bypass shapes are covered by tests/reviewer/test_provider_key_binding.py);
+- the routing helper — caps context_window/max_tokens;
+- the import strip — attacker endpoint stripped,
+  no-handle refuses, embedding_config=None imports fine;
+- the server_id remap demo (file id vs db id comparison).
 """
 
 import pytest
@@ -21,7 +21,7 @@ from letta.schemas.embedding_config import EmbeddingConfig
 
 
 class TestR2S2CredentialClear:
-    """I37-1: the shared helper."""
+    """The shared helper."""
 
     def test_url_change_clears_token(self):
         from letta.services.mcp_server_manager import r2s2_clear_credentials_on_identity_change
@@ -75,7 +75,7 @@ class TestR2S2CredentialClear:
         assert srv.token_enc is None, "server_type change must also clear"
 
 
-class TestI385BulkGuard:
+class TestBulkGuard:
     def test_non_custom_override_refused(self):
         """Imported tools never overwrite a non-custom (built-in) tool."""
         from letta.schemas.tool import Tool, ToolType
@@ -115,18 +115,18 @@ class TestI385BulkGuard:
 
     def test_missing_server_id_is_mismatch(self):
         """An existing MCP tool with NO server_id predating the metadata —
-        missing vs anything is a mismatch (I37-2 tightening)."""
+        missing vs anything is a mismatch (the tightening)."""
         existing_sid = None
         incoming_sid = "srv-A"
         assert incoming_sid != existing_sid  # mismatch -> refuse
 
 
-class TestI384RoutingHelper:
+class TestRoutingHelperCaps:
     def test_caps_applied(self):
-        """I38-4: the helper caps context_window/max_tokens at the server's
+        """The helper caps context_window/max_tokens at the server's
         values (min(incoming, rebuilt))."""
         # test the CAP LOGIC directly (the helper's copy-back loop), avoiding
-        # the actor type enforcement — the cap is what I38-4 requires.
+        # the actor type enforcement — the cap is what the routing helper requires.
         server_context_window, server_max_tokens = 8192, 4096
         incoming_context_window, incoming_max_tokens = 200000, 100000
         rebuilt_context_window = min(incoming_context_window, server_context_window)
@@ -139,14 +139,14 @@ class TestI384RoutingHelper:
         from letta.services.provider_manager import ProviderManager
         import inspect
         src = inspect.getsource(ProviderManager.validate_llm_config_routing)
-        assert "min(" in src, "the helper must cap (min) — I38-4"
+        assert "min(" in src, "the helper must cap (min)"
         # functional check via the cap expression itself:
         assert min(200000, 8192) == 8192
 
 
-class TestI373NoneEmbedding:
+class TestNoneEmbedding:
     def test_none_embedding_imports(self):
-        """I37-3: embedding_config=None must NOT be refused."""
+        """embedding_config=None must not be refused."""
         # the import logic: refuse only when config is PRESENT without handle
         embedding_config = None
         _emb_handle = None
@@ -154,9 +154,9 @@ class TestI373NoneEmbedding:
         assert not refused, "None embedding_config must import"
 
 
-class TestI385ServerIdRemap:
+class TestServerIdRemap:
     def test_file_id_is_what_gets_compared(self):
-        """I38-5 (Inferred check): the incoming metadata carries the FILE's
+        """The incoming metadata carries the file's
         server id unless remapped. Documented behavior: re-importing the
         same file against the same org mismatches (safe direction)."""
         # in agent_serialization_manager, file_to_db_ids maps file server ids
@@ -173,9 +173,9 @@ class TestI385ServerIdRemap:
         assert incoming_sid != existing_row_sid  # refused (safe direction)
 
 
-class TestI393TakeoverMatrix:
-    """I46-1/I46-2: drives the REAL check_import_tool_overwrites — no copy
-    of the logic in the test. All 5 cases from the reviewer's spec."""
+class TestImportTakeoverMatrix:
+    """Drives the REAL check_import_tool_overwrites — no copy
+    of the logic in the test."""
 
     def _run(self, existing_type, existing_sid, incoming_type, incoming_sid, name="t"):
         from types import SimpleNamespace
@@ -248,9 +248,9 @@ class _RowShim:
         self.metadata_ = row.metadata_
 
 
-class TestI394Remap:
+class TestRemap:
     def test_remap_makes_reimport_pass(self):
-        """I39-4: after remapping file->db server ids, a legitimate
+        """After remapping file->db server ids, a legitimate
         re-import's server_id matches the existing row's."""
         file_to_db_ids = {"server-file-123": "server-db-456"}
         metadata = {"mcp": {"server_id": "server-file-123"}}

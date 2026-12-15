@@ -3,13 +3,14 @@ import json
 import uuid
 from typing import Any, AsyncGenerator, Dict, Optional
 
+from openai.types.chat.chat_completion_message_tool_call import ChatCompletionMessageFunctionToolCall
 from opentelemetry.trace import Span
 
-from openai.types.chat.chat_completion_message_tool_call import ChatCompletionMessageFunctionToolCall
 from letta.adapters.letta_llm_adapter import LettaLLMAdapter
 from letta.adapters.sglang_native_adapter import SGLangNativeAdapter
 from letta.adapters.simple_llm_request_adapter import SimpleLLMRequestAdapter
 from letta.adapters.simple_llm_stream_adapter import SimpleLLMStreamAdapter
+from letta.agents import agent_hardening as _ah
 from letta.agents.helpers import (
     _build_rule_violation_result,
     _load_last_function_response,
@@ -21,7 +22,7 @@ from letta.agents.helpers import (
     merge_and_validate_prefilled_args,
 )
 from letta.agents.letta_agent_v2 import LettaAgentV2
-from letta.security.arg_canonicalizer import canonicalize_tool_args
+from letta.agents.token_budget import enforce_budget_override
 from letta.constants import DEFAULT_MAX_STEPS, NON_USER_MSG_PREFIX, REQUEST_HEARTBEAT_PARAM
 from letta.errors import (
     ContextWindowExceededError,
@@ -34,28 +35,24 @@ from letta.errors import (
 )
 from letta.helpers import ToolRulesSolver
 from letta.helpers.datetime_helpers import get_utc_time, get_utc_timestamp_ns
+from letta.helpers.step_ceiling import clamp_max_steps
 from letta.helpers.tool_execution_helper import enable_strict_mode
+from letta.llm_api import tool_call_repair as _tcr
 from letta.llm_api.llm_client import LLMClient
 from letta.local_llm.constants import INNER_THOUGHTS_KWARG
-from letta.agents import agent_hardening as _ah
-from letta.agents.token_budget import enforce_budget_override
-from letta.security import agent_security as _sec
-from letta.security import audit_helpers as _ah_audit
-from letta.security import output_filter as _outf
-from letta.llm_api import tool_call_repair as _tcr
 from letta.observability import step_recorder_integration as _sri
 from letta.orm.errors import NoResultFound
 from letta.otel.tracing import trace_method
 from letta.schemas.agent import AgentState
 from letta.schemas.enums import LLMCallType, MessageRole
 from letta.schemas.letta_message import (
-    SecurityFlagMessage,
     ApprovalReturn,
     CompactionStats,
     EventMessage,
     LettaErrorMessage,
     LettaMessage,
     MessageType,
+    SecurityFlagMessage,
     SummaryMessage,
     ToolCallDelta,
     extract_compaction_stats_from_packed_json,
@@ -71,6 +68,8 @@ from letta.schemas.step import StepProgression
 from letta.schemas.step_metrics import StepMetrics
 from letta.schemas.tool_execution_result import ToolExecutionResult
 from letta.schemas.user import User
+from letta.security import agent_security as _sec, audit_helpers as _ah_audit, output_filter as _outf
+from letta.security.arg_canonicalizer import canonicalize_tool_args
 from letta.server.rest_api.utils import (
     create_approval_request_message_from_llm_response,
     create_letta_messages_from_llm_response,
@@ -189,8 +188,9 @@ class LettaAgentV3(LettaAgentV2):
         agent_state: AgentState,
         actor: User,
         conversation_id: str | None = None,
+        attribution=None,
     ):
-        super().__init__(agent_state, actor)
+        super().__init__(agent_state, actor, attribution=attribution)
         # Set conversation_id after parent init (which calls _initialize_state)
         self.conversation_id = conversation_id
 
@@ -315,7 +315,7 @@ class LettaAgentV3(LettaAgentV2):
             )
 
         in_context_messages, input_messages_to_persist = await _prepare_in_context_messages_no_persist_async(
-            input_messages, self.agent_state, self.message_manager, self.actor, None, conversation_id=conversation_id
+            input_messages, self.agent_state, self.message_manager, self.actor, None, conversation_id=conversation_id, attribution=self.attribution
         )
 
         response = self._step(
@@ -402,6 +402,7 @@ class LettaAgentV3(LettaAgentV2):
             self.actor,
             run_id,
             conversation_id=conversation_id,
+            attribution=self.attribution,
         )
         follow_up_messages = []
         if len(input_messages_to_persist) > 1 and input_messages_to_persist[0].role == "approval":
@@ -449,7 +450,17 @@ class LettaAgentV3(LettaAgentV2):
             )
 
         credit_task = None
+        max_steps = clamp_max_steps(max_steps)
+        self.run_limits = await _sec.load_run_limits(self)
+        self.token_budget = self.run_limits.budget
         for i in range(max_steps):
+            _trip = _sec.check_run_limits(getattr(self, "run_limits", None))
+            if _trip is not None:
+                self.stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded)
+                self.should_continue = False
+                self.logger.warning(f"Run limit exceeded: {_trip}")
+                await _sec.audit_run_limit_trip(self, _trip)
+                break
             if i == 1 and follow_up_messages:
                 input_messages_to_persist = follow_up_messages
                 follow_up_messages = []
@@ -542,7 +553,7 @@ class LettaAgentV3(LettaAgentV2):
         # Security: log message_sent when the agent responds to the user
         # (end_turn means the agent produced text output instead of a tool call)
         if self.stop_reason.stop_reason == StopReasonType.end_turn.value:
-            await _ah_audit.log_message_sent(self.audit_logger, self.agent_id, self.actor, None, run_id)
+            await _ah_audit.log_message_sent(self.audit_logger, self.agent_id, self.actor, None, run_id, attribution=self.attribution)
 
         # construct the response
         response_letta_messages = Message.to_letta_messages_from_list(
@@ -705,6 +716,7 @@ class LettaAgentV3(LettaAgentV2):
                 self.actor,
                 run_id,
                 conversation_id=conversation_id,
+                attribution=self.attribution,
             )
             follow_up_messages = []
             if len(input_messages_to_persist) > 1 and input_messages_to_persist[0].role == "approval":
@@ -725,6 +737,7 @@ class LettaAgentV3(LettaAgentV2):
             # MUST run after apply_isolated_blocks_to_agent_state (above) so
             # the conversation-scoped agent state is what gets read.
             await _sec.load_tool_call_policy(self)
+            await _sec.load_content_validation(self)
             await _sec.load_canary(self)
 
             # Security: initialize streaming canary filter if canary is configured.
@@ -739,7 +752,17 @@ class LettaAgentV3(LettaAgentV2):
                 from letta.security.canary_output_filter import StreamingCanaryFilter
                 _canary_filter = StreamingCanaryFilter(_canary_value)
 
+            max_steps = clamp_max_steps(max_steps)
+            self.run_limits = await _sec.load_run_limits(self)
+            self.token_budget = self.run_limits.budget
             for i in range(max_steps):
+                _trip = _sec.check_run_limits(getattr(self, "run_limits", None))
+                if _trip is not None:
+                    self.stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded)
+                    self.should_continue = False
+                    self.logger.warning(f"Run limit exceeded: {_trip}")
+                    await _sec.audit_run_limit_trip(self, _trip)
+                    break
                 if i == 1 and follow_up_messages:
                     input_messages_to_persist = follow_up_messages
                     follow_up_messages = []
@@ -795,6 +818,7 @@ class LettaAgentV3(LettaAgentV2):
                             if detected:
                                 await _ah_audit.log_canary_output_detected(
                                     self.audit_logger, self.agent_id, self.actor, None, run_id,
+                                    attribution=self.attribution,
                                 )
                                 _canary_filter.mark_warning()
                             if safe_text or detected:
@@ -844,6 +868,7 @@ class LettaAgentV3(LettaAgentV2):
                         _canary_filter.skeleton_match,
                         None,
                         run_id,
+                        attribution=self.attribution,
                     )
                 if flush_tail:
                     from letta.helpers.datetime_helpers import get_utc_time as _now
@@ -900,7 +925,7 @@ class LettaAgentV3(LettaAgentV2):
             # Security: log message_sent when the agent responds to the user
             # (end_turn means the agent produced text output instead of a tool call)
             if self.stop_reason.stop_reason == StopReasonType.end_turn.value:
-                await _ah_audit.log_message_sent(self.audit_logger, self.agent_id, self.actor, None, run_id)
+                await _ah_audit.log_message_sent(self.audit_logger, self.agent_id, self.actor, None, run_id, attribution=self.attribution)
 
         except Exception as e:
             # Use repr() if str() is empty (happens with Exception() with no args)
@@ -1226,6 +1251,7 @@ class LettaAgentV3(LettaAgentV2):
             self.last_function_response = _load_last_function_response(messages)
             # Security: load policy and canary before any tool execution
             await _sec.load_tool_call_policy(self)
+            await _sec.load_content_validation(self)
             await _sec.load_canary(self)
             valid_tools = await self._get_valid_tools()
             require_tool_call = self.tool_rules_solver.should_force_tool_call()
@@ -1647,7 +1673,7 @@ class LettaAgentV3(LettaAgentV2):
                     step_metrics, agent_step_span, llm_adapter.llm_request_finish_timestamp_ns
                 )
                 # update metrics
-                self._update_global_usage_stats(llm_adapter.usage)
+                await self._update_global_usage_stats(llm_adapter.usage)
 
                 # OTel: LLM response processed (after usage stats updated for per-step tokens)
                 _sri.record_llm_response(self, reasoning_content=content, model_name=active_llm_config.model)
@@ -2220,6 +2246,10 @@ class LettaAgentV3(LettaAgentV2):
         # every argument-level rule. The canonical dict is now the ONLY
         # form that flows downstream.
         canonical_args: Dict[str, Dict[str, Any]] = {}
+        # (v0.16.44): ids whose canary audit already ran this step —
+        # the loop checks every call below; the approval gate and _run_one
+        # consult the blocked set and never double-log.
+        _canary_audited_ids: set = set()
         for tc in tool_calls:
             _raw_args = _safe_load_tool_call_str(tc.function.arguments, llm_config=active_llm_config)
             _tool_schema = None
@@ -2240,6 +2270,21 @@ class LettaAgentV3(LettaAgentV2):
                 self, tc.function.name, canonical_args[tc.id], step_id, run_id,
                 waive_approval=_tc_waive,
             )
+            # (v0.16.44): the canary check runs for EVERY call at canonicalization —
+            # before the approval gate, before the exec specs, before any
+            # rejection path. The hit test is the canonical dict OR the raw
+            # arguments string (a canary smuggled in malformed JSON has no
+            # parsed form to scan). A hit registers the id as blocked and
+            # audits once; every downstream rejection path returns the block
+            # message and storage writes the marker.
+            _canary_hit = self.canary_checker.check(canonical_args.get(tc.id, {})) or self.canary_checker.check_text(tc.function.arguments)
+            if _canary_hit:
+                self._security_blocked_tool_call_ids.add(tc.id)
+                _canary_audited_ids.add(tc.id)
+                await _ah_audit.log_canary_detected(
+                    self.audit_logger, self.agent_id, self.actor, tc.function.name, step_id, run_id,
+                    attribution=self.attribution
+                )
 
         # 2. Check whether tool call requires approval (includes client-side tools)
         if not is_approval_response:
@@ -2252,7 +2297,9 @@ class LettaAgentV3(LettaAgentV2):
             # smuggled as a stringified value would otherwise be invisible
             # to the check while still decoded at execution).
             def _canary_bearing(tc) -> bool:
-                return self.canary_checker.check(canonical_args.get(tc.id, {}))
+                # the loop already checked every call; consult the
+                # blocked set instead of re-checking (and re-auditing).
+                return tc.id in self._security_blocked_tool_call_ids
 
             # Tools requiring approval: requires_approval tools, client-side
             # tools, OR policy require_approval matches
@@ -2301,12 +2348,38 @@ class LettaAgentV3(LettaAgentV2):
                 and _canary_bearing(t)
             ]
             for _cb in _canary_blocked_approval_candidates:
+                if _cb.id in _canary_audited_ids:
+                    continue  # the loop already registered and audited it
                 self._security_blocked_tool_call_ids.add(_cb.id)
+                _canary_audited_ids.add(_cb.id)
                 await _ah_audit.log_canary_detected(
-                    self.audit_logger, self.agent_id, self.actor, _cb.function.name, step_id, run_id
+                    self.audit_logger, self.agent_id, self.actor, _cb.function.name, step_id, run_id,
+                    attribution=self.attribution
                 )
 
             if requested_tool_calls:
+                # (v0.16.44, the canary completion): an allowed call whose
+                # id is already security-blocked (a canary hit registered
+                # at canonicalization) must not ride into the approval
+                # request with its raw arguments — the human would see the
+                # canary. Its stored arguments are the redaction marker.
+                # The refusal on approval comes through the APPROVAL-ID
+                # VALIDATION, not this set: the approval-response step
+                # validates the pending approval id against the registered
+                # blocked ids (an approved id must be a live pending
+                # approval), the canary check inside that validation
+                # re-registers the hit, and _run_one refuses — it never
+                # runs on approval.
+
+                from letta.security.agent_security import BLOCKED_ARGS_REDACTION_MARKER
+
+                _marker_allowed = []
+                for _t in allowed_tool_calls:
+                    if _t.id in self._security_blocked_tool_call_ids:
+                        _t = _t.model_copy(deep=True)
+                        _t.function.arguments = BLOCKED_ARGS_REDACTION_MARKER
+                    _marker_allowed.append(_t)
+                allowed_tool_calls = _marker_allowed
                 approval_messages = create_approval_request_message_from_llm_response(
                     agent_id=self.agent_state.id,
                     model=self.agent_state.llm_config.model,
@@ -2409,6 +2482,7 @@ class LettaAgentV3(LettaAgentV2):
                         "id": call_id,
                         "name": name,
                         "args": {},
+                        "raw_arguments": raw_args_str,
                         "violated": False,
                         "error": (
                             f"Internal security error: tool call {name} reached execution without "
@@ -2490,6 +2564,7 @@ class LettaAgentV3(LettaAgentV2):
                                 "id": call_id,
                                 "name": name,
                                 "args": args,
+                                "raw_arguments": raw_args_str,
                                 "violated": False,
                                 "error": err_msg,
                             }
@@ -2501,6 +2576,7 @@ class LettaAgentV3(LettaAgentV2):
                     "id": call_id,
                     "name": name,
                     "args": args,
+                    "raw_arguments": raw_args_str,
                     "violated": tool_rule_violated,
                     "error": None,
                     # v0.16.37 (A3): policy decision stashed from the pre-approval
@@ -2511,14 +2587,33 @@ class LettaAgentV3(LettaAgentV2):
 
         # 5c. Execute tools (sequentially for single, parallel for multiple)
         async def _run_one(spec: Dict[str, Any]):
+            # (v0.16.44): the canary block comes FIRST — before the malformed and
+            # rule-violation returns. A blocked id (registered at
+            # canonicalization on the raw string or the canonical args) never
+            # returns or persists raw args through any rejection path; the
+            # storage redaction keys off the same set and writes the marker.
+            if (
+                spec.get("id") in self._security_blocked_tool_call_ids
+                or self.canary_checker.check(spec.get("args") or {})
+                or self.canary_checker.check_text(spec.get("raw_arguments") or "")
+            ):
+                _bid = spec.get("id")
+                if _bid not in _canary_audited_ids:
+                    _canary_audited_ids.add(_bid)
+                    await _ah_audit.log_canary_detected(self.audit_logger, self.agent_id, self.actor, spec["name"], step_id, run_id, attribution=self.attribution)
+                self._security_blocked_tool_call_ids.add(_bid)
+                return ToolExecutionResult(
+                    status="error",
+                    func_return="Tool call blocked: potential prompt exfiltration detected.",
+                ), 0
             if spec.get("error"):
                 # Audit log: malformed tool call
-                await _ah_audit.log_tool_denied(self.audit_logger, self.agent_id, self.actor, spec["name"], "malformed_arguments", step_id, run_id)
+                await _ah_audit.log_tool_denied(self.audit_logger, self.agent_id, self.actor, spec["name"], "malformed_arguments", step_id, run_id, attribution=self.attribution)
                 return ToolExecutionResult(status="error", func_return=spec["error"]), 0
             if spec["violated"]:
                 result = _build_rule_violation_result(spec["name"], valid_tool_names, tool_rules_solver)
                 # Audit log: tool rule violation
-                await _ah_audit.log_tool_denied(self.audit_logger, self.agent_id, self.actor, spec["name"], "tool_rule_violation", step_id, run_id)
+                await _ah_audit.log_tool_denied(self.audit_logger, self.agent_id, self.actor, spec["name"], "tool_rule_violation", step_id, run_id, attribution=self.attribution)
                 return result, 0
             # Security: policy decision comes stashed from the pre-approval gate
             # (v0.16.37 A3) — the check already ran once per call.
@@ -2537,11 +2632,14 @@ class LettaAgentV3(LettaAgentV2):
             # approval or denial handling (P-13: a canary-bearing call must
             # never reach a human approval request; the step-2 gate already
             # excluded such calls, this is the enforcement point).
-            if self.canary_checker.check(spec["args"]):
-                # v0.16.37 (A8): record the blocked id — the streaming holdback
-                # and storage redaction key off this set.
-                self._security_blocked_tool_call_ids.add(spec["id"])
-                await _ah_audit.log_canary_detected(self.audit_logger, self.agent_id, self.actor, spec["name"], step_id, run_id)
+            if spec.get("id") in self._security_blocked_tool_call_ids or self.canary_checker.check(spec["args"]):
+                # v0.16.37 (A8): the defensive fallback for specs built outside the normal loop
+                # (the block above returns first for every audited call); kept so a
+                # spec assembled outside the loop still blocks, logs and redacts.
+                if spec.get("id") not in _canary_audited_ids:
+                    self._security_blocked_tool_call_ids.add(spec["id"])
+                    _canary_audited_ids.add(spec.get("id"))
+                    await _ah_audit.log_canary_detected(self.audit_logger, self.agent_id, self.actor, spec["name"], step_id, run_id, attribution=self.attribution)
                 return ToolExecutionResult(
                     status="error",
                     func_return="Tool call blocked: potential prompt exfiltration detected.",
@@ -2550,7 +2648,7 @@ class LettaAgentV3(LettaAgentV2):
                 # Deny (policy REQUIRE_APPROVAL that somehow bypassed the
                 # step-2 gate also lands here — fail-closed)
                 self._security_blocked_tool_call_ids.add(spec["id"])
-                await _ah_audit.log_tool_denied(self.audit_logger, self.agent_id, self.actor, spec["name"], policy_decision.reason, step_id, run_id, matched_rule=policy_decision.matched_rule)
+                await _ah_audit.log_tool_denied(self.audit_logger, self.agent_id, self.actor, spec["name"], policy_decision.reason, step_id, run_id, matched_rule=policy_decision.matched_rule, attribution=self.attribution)
                 return ToolExecutionResult(
                     status="error",
                     func_return=f"Tool '{spec['name']}' is denied by the security policy. {policy_decision.reason}",
@@ -2608,7 +2706,7 @@ class LettaAgentV3(LettaAgentV2):
                 )
             dt = get_utc_timestamp_ns() - t0
             # Audit log: tool executed (with category classification)
-            await _ah_audit.log_tool_executed(self.audit_logger, self.agent_id, self.actor, spec["id"], spec["name"], step_id, run_id)
+            await _ah_audit.log_tool_executed(self.audit_logger, self.agent_id, self.actor, spec["id"], spec["name"], step_id, run_id, attribution=self.attribution)
             # Record tool call for observability
             try:
                 # Parse retrieval results for archival_memory_search (audit logging)

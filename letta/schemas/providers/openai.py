@@ -5,6 +5,7 @@ from pydantic import Field
 
 from letta.constants import DEFAULT_EMBEDDING_CHUNK_SIZE, LLM_MAX_CONTEXT_WINDOW
 from letta.errors import ErrorCode, LLMAuthenticationError, LLMError, LLMPermissionDeniedError
+from letta.llm_api.http_clients import provider_async_http_client
 from letta.log import get_logger
 from letta.schemas.embedding_config import EmbeddingConfig
 from letta.schemas.enums import ProviderCategory, ProviderType
@@ -33,7 +34,7 @@ class OpenAIProvider(Provider):
 
         try:
             # Use async OpenAI client to check API key validity
-            client = AsyncOpenAI(api_key=api_key, base_url=self.base_url)
+            client = AsyncOpenAI(api_key=api_key, base_url=self.base_url, http_client=provider_async_http_client())
             # Just list models to verify API key works
             await client.models.list()
         except AuthenticationError as e:

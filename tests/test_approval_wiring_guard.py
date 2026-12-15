@@ -1,4 +1,4 @@
-"""Source guards for the v0.16.37 approval wiring (review P-3/P-13, L-12).
+"""Source guards for the v0.16.37 approval wiring.
 
 The V2 policy-approval branch was unreachable dead code (the engine returned
 allowed=False for require_approval, so the deny branch consumed it first).

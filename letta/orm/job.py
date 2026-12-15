@@ -23,7 +23,7 @@ class Job(SqlalchemyBase, UserMixin):
 
     __tablename__ = "jobs"
     __pydantic_model__ = PydanticJob
-    __table_args__ = (Index("ix_jobs_user_id", "user_id"),)
+    __table_args__ = (Index("ix_jobs_user_id", "user_id"), Index("ix_jobs_principal_id", "principal_id"))
 
     status: Mapped[JobStatus] = mapped_column(String, default=JobStatus.created, doc="The current status of the job.")
     completed_at: Mapped[Optional[datetime]] = mapped_column(nullable=True, doc="The unix timestamp of when the job was completed.")
@@ -41,6 +41,11 @@ class Job(SqlalchemyBase, UserMixin):
         JSON, nullable=True, doc="The request configuration for the job, stored as JSON."
     )
     organization_id: Mapped[Optional[str]] = mapped_column(String, ForeignKey("organizations.id"))
+
+    # The principal that enqueued this job ('admin', 'app:<id>', or NULL for
+    # legacy and system) — background work reads it to stop when the app is
+    # revoked or detached after enqueueing.
+    principal_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, doc="The principal that enqueued this job.")
 
     # callback related columns
     callback_url: Mapped[Optional[str]] = mapped_column(String, nullable=True, doc="When set, POST to this URL after job completion.")

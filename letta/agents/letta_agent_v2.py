@@ -24,6 +24,7 @@ from letta.errors import ContextWindowExceededError, InsufficientCreditsError, L
 from letta.helpers import ToolRulesSolver
 from letta.helpers.datetime_helpers import get_utc_time, get_utc_timestamp_ns, ns_to_ms
 from letta.helpers.reasoning_helper import scrub_inner_thoughts_from_messages
+from letta.helpers.step_ceiling import clamp_max_steps
 from letta.helpers.tool_execution_helper import enable_strict_mode
 from letta.llm_api.llm_client import LLMClient
 from letta.local_llm.constants import INNER_THOUGHTS_KWARG
@@ -31,6 +32,7 @@ from letta.log import get_logger
 from letta.agents import agent_hardening as _hard
 from letta.agents.token_budget import enforce_budget_override
 from letta.security import agent_security as _sec
+from letta.security.audit import Attribution
 from letta.security import audit_helpers as _ah
 from letta.security import output_filter as _outf
 from letta.observability import step_recorder_integration as _sri
@@ -111,8 +113,9 @@ class LettaAgentV2(BaseAgentV2):
         self,
         agent_state: AgentState,
         actor: User,
+        attribution: Attribution = None,
     ):
-        super().__init__(agent_state, actor)
+        super().__init__(agent_state, actor, attribution=attribution)
         self.logger = get_logger(agent_state.id)
         self.tool_rules_solver = ToolRulesSolver(tool_rules=agent_state.tool_rules)
         self.llm_client = LLMClient.create(
@@ -188,7 +191,7 @@ class LettaAgentV2(BaseAgentV2):
         self.client_skills = client_skills or []
         self.override_system = override_system
         in_context_messages, input_messages_to_persist = await _prepare_in_context_messages_no_persist_async(
-            input_messages, self.agent_state, self.message_manager, self.actor, None
+            input_messages, self.agent_state, self.message_manager, self.actor, None, attribution=self.attribution
         )
         response = self._step(
             run_id=None,
@@ -251,12 +254,22 @@ class LettaAgentV2(BaseAgentV2):
         request_span = self._request_checkpoint_start(request_start_timestamp_ns=request_start_timestamp_ns)
 
         in_context_messages, input_messages_to_persist = await _prepare_in_context_messages_no_persist_async(
-            input_messages, self.agent_state, self.message_manager, self.actor, run_id
+            input_messages, self.agent_state, self.message_manager, self.actor, run_id, attribution=self.attribution
         )
         in_context_messages = in_context_messages + input_messages_to_persist
         response_letta_messages = []
         credit_task = None
+        max_steps = clamp_max_steps(max_steps)
+        self.run_limits = await _sec.load_run_limits(self)
+        self.token_budget = self.run_limits.budget
         for i in range(max_steps):
+            _trip = _sec.check_run_limits(getattr(self, "run_limits", None))
+            if _trip is not None:
+                self.stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded)
+                self.should_continue = False
+                self.logger.warning(f"Run limit exceeded: {_trip}")
+                await _sec.audit_run_limit_trip(self, _trip)
+                break
             remaining_turns = max_steps - i - 1
 
             # Await credit check from previous iteration before running next step
@@ -318,7 +331,7 @@ class LettaAgentV2(BaseAgentV2):
 
         # Security: log message_sent when the agent responds to the user
         if self.stop_reason.stop_reason == StopReasonType.end_turn.value:
-            await _ah.log_message_sent(self.audit_logger, self.agent_id, self.actor, None, run_id)
+            await _ah.log_message_sent(self.audit_logger, self.agent_id, self.actor, None, run_id, attribution=self.attribution)
 
         result = LettaResponse(messages=response_letta_messages, stop_reason=self.stop_reason, usage=self.usage)
         # Security: output filter runs before return (before audit log reflects redacted content)
@@ -407,14 +420,24 @@ class LettaAgentV2(BaseAgentV2):
 
         try:
             in_context_messages, input_messages_to_persist = await _prepare_in_context_messages_no_persist_async(
-                input_messages, self.agent_state, self.message_manager, self.actor, run_id
+                input_messages, self.agent_state, self.message_manager, self.actor, run_id, attribution=self.attribution
             )
             in_context_messages = in_context_messages + input_messages_to_persist
             # Parse skill state and add dynamic required-tool rules
             from letta.agents.skill_state import parse_and_strip_skill_state
             parse_and_strip_skill_state(in_context_messages, self.tool_rules_solver)
             credit_task = None
+            max_steps = clamp_max_steps(max_steps)
+            self.run_limits = await _sec.load_run_limits(self)
+            self.token_budget = self.run_limits.budget
             for i in range(max_steps):
+                _trip = _sec.check_run_limits(getattr(self, "run_limits", None))
+                if _trip is not None:
+                    self.stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded)
+                    self.should_continue = False
+                    self.logger.warning(f"Run limit exceeded: {_trip}")
+                    await _sec.audit_run_limit_trip(self, _trip)
+                    break
                 # Await credit check from previous iteration before running next step
                 if credit_task is not None:
                     if not await credit_task:
@@ -482,7 +505,7 @@ class LettaAgentV2(BaseAgentV2):
         # Security: log message_sent when the agent responds to the user
         # Fire unconditionally — not gated on run_id (audit_logger handles run_id=None)
         if self.stop_reason and self.stop_reason.stop_reason == StopReasonType.end_turn.value:
-            await _ah.log_message_sent(self.audit_logger, self.agent_id, self.actor, None, run_id)
+            await _ah.log_message_sent(self.audit_logger, self.agent_id, self.actor, None, run_id, attribution=self.attribution)
 
         await self._request_checkpoint_finish(
             request_span=request_span, request_start_timestamp_ns=request_start_timestamp_ns, run_id=run_id
@@ -524,6 +547,13 @@ class LettaAgentV2(BaseAgentV2):
 
         Yields:
             LettaMessage or dict: Chunks for streaming mode, or request data for dry_run
+        Holdback note (v0.16.44, the canary completion): unlike the v3
+        loop, this generator has NO streaming holdback — the LLM's
+        tool_call chunks are yielded as they arrive, before the step's
+        canary check runs, so a canary-bearing call can be visible in the
+        raw stream even though execution is blocked and storage carries
+        the marker. The v3 loop redacts before yield; bringing the same
+        holdback to v2 is future work, stated here rather than claimed.
         """
         if enforce_run_id_set and run_id is None:
             raise AssertionError("run_id is required when enforce_run_id_set is True")
@@ -531,6 +561,9 @@ class LettaAgentV2(BaseAgentV2):
         step_progression = StepProgression.START
         caught_exception = None
         # TODO(@caren): clean this up
+        # (v0.16.44, the canary completion): ids whose arguments carried a
+        # canary — their stored function_arguments are the marker.
+        self._security_blocked_tool_call_ids = set()
         tool_call, reasoning_content, agent_step_span, first_chunk, step_id, logged_step, _step_start_ns, step_metrics = (
             None,
             None,
@@ -545,6 +578,7 @@ class LettaAgentV2(BaseAgentV2):
             self.last_function_response = _load_last_function_response(messages)
             # Security: load policy and canary before any tool execution
             await _sec.load_tool_call_policy(self)
+            await _sec.load_content_validation(self)
             await _sec.load_canary(self)
             valid_tools = await self._get_valid_tools()
             # Set valid_tool_names for prompt-based tool calling fallback
@@ -671,7 +705,7 @@ class LettaAgentV2(BaseAgentV2):
                     step_metrics, agent_step_span, llm_adapter.llm_request_finish_timestamp_ns
                 )
 
-                self._update_global_usage_stats(llm_adapter.usage)
+                await self._update_global_usage_stats(llm_adapter.usage)
 
                 # OTel: LLM response processed (after usage stats updated for per-step tokens)
                 _sri.record_llm_response(self, reasoning_content=reasoning_content or llm_adapter.reasoning_content, model_name=self.agent_state.llm_config.model)
@@ -1177,7 +1211,7 @@ class LettaAgentV2(BaseAgentV2):
             )
         return StepProgression.FINISHED, step_metrics
 
-    def _update_global_usage_stats(self, step_usage_stats: LettaUsageStatistics):
+    async def _update_global_usage_stats(self, step_usage_stats: LettaUsageStatistics):
         # Save per-step usage for Step token details (before accumulating)
         self.last_step_usage = step_usage_stats
 
@@ -1209,6 +1243,9 @@ class LettaAgentV2(BaseAgentV2):
             self.should_continue = False
             self._budget_exceeded = True
             self.logger.warning(f"Token budget exceeded: {budget_decision.reason}")
+            # the notice says a budget trip writes run_limit_tripped —
+            # this accumulation path is the one the per-step sites miss
+            await _sec.audit_run_limit_trip(self, budget_decision.reason)
         # Aggregate cache and reasoning token fields (handle None values)
         if step_usage_stats.cached_input_tokens is not None:
             self.usage.cached_input_tokens = (self.usage.cached_input_tokens or 0) + step_usage_stats.cached_input_tokens
@@ -1321,14 +1358,52 @@ class LettaAgentV2(BaseAgentV2):
             self, tool_call_name, tool_args, step_id, run_id,
             waive_approval=bool(is_approval),
         )
-        if self.canary_checker.check(tool_args):
+        if self.canary_checker.check(tool_args) or self.canary_checker.check_text(getattr(tool_call.function, "arguments", None)):
             # Security: canary detected in tool arguments — prompt exfiltration attempt
+            # (v0.16.44: also the RAW string, before every early return).
+            # Record the call id and persist the call with the marker as
+            # its function_arguments — the canary never reaches a read
+            # path, and the tool never executes.
+            if not hasattr(self, "_security_blocked_tool_call_ids"):
+                self._security_blocked_tool_call_ids = set()
+            self._security_blocked_tool_call_ids.add(tool_call_id)
             tool_execution_result = ToolExecutionResult(
                 status="error",
                 func_return="Tool call blocked: potential prompt exfiltration detected.",
             )
             # Audit log: canary detected
-            await _ah.log_canary_detected(self.audit_logger, self.agent_id, self.actor, tool_call_name, step_id, run_id)
+            await _ah.log_canary_detected(self.audit_logger, self.agent_id, self.actor, tool_call_name, step_id, run_id, attribution=self.attribution)
+            tool_call_messages = create_letta_messages_from_llm_response(
+                agent_id=agent_state.id,
+                model=agent_state.llm_config.model,
+                function_name=tool_call_name,
+                function_arguments=json.loads(_sec.BLOCKED_ARGS_REDACTION_MARKER),
+                tool_execution_result=tool_execution_result,
+                tool_call_id=tool_call_id,
+                function_response=tool_execution_result.func_return,
+                timezone=agent_state.timezone,
+                continue_stepping=True,
+                heartbeat_reason=f"{NON_USER_MSG_PREFIX}Continuing: tool call blocked (potential prompt exfiltration).",
+                reasoning_content=reasoning_content,
+                pre_computed_assistant_message_id=pre_computed_assistant_message_id,
+                step_id=step_id,
+                run_id=run_id,
+                is_approval_response=False,
+            )
+            messages_to_persist = (initial_messages or []) + tool_call_messages
+            for message in messages_to_persist:
+                message.step_id = step_id
+                message.run_id = run_id
+            persisted_messages = await self.message_manager.create_many_messages_async(
+                messages_to_persist, actor=self.actor, run_id=run_id, project_id=agent_state.project_id, template_id=agent_state.template_id
+            )
+            # v3 parity: after a canary block the model sees the block
+            # message and the loop continues, stop reason None — v3's
+            # blocked call flows through _decide_continuation
+            # (letta_agent_v3.py ~2807-2814) and the aggregate return
+            # defaults the stop reason to None (letta_agent_v3.py
+            # ~2874-2889).
+            return persisted_messages, True, None
         elif policy_decision.action == "require_approval" and not is_approval:
             # Policy requires approval — same code path as RequiresApprovalToolRule
             # SKIP the ToolRulesSolver approval check to prevent double approval
@@ -1352,6 +1427,7 @@ class LettaAgentV2(BaseAgentV2):
                 self.audit_logger, self.agent_id, self.actor,
                 tool_call_name, "policy: approval_required_tools",
                 step_id, run_id,
+                attribution=self.attribution,
             )
         elif not policy_decision.allowed:
             tool_execution_result = ToolExecutionResult(
@@ -1364,7 +1440,39 @@ class LettaAgentV2(BaseAgentV2):
                 tool_call_name, policy_decision.reason,
                 step_id, run_id,
                 matched_rule=policy_decision.matched_rule,
+                attribution=self.attribution,
             )
+            # (v0.16.44, the canary completion): persist the denial like
+            # the canary branch does — the arguments are not sensitive
+            # (the policy saw and allowed their shape), the denial result
+            # is what the model must see — and return without executing.
+            # Before, this branch never reached storage and the step
+            # crashed with an UnboundLocalError after the chain.
+            tool_call_messages = create_letta_messages_from_llm_response(
+                agent_id=agent_state.id,
+                model=agent_state.llm_config.model,
+                function_name=tool_call_name,
+                function_arguments=tool_args,
+                tool_execution_result=tool_execution_result,
+                tool_call_id=tool_call_id,
+                function_response=tool_execution_result.func_return,
+                timezone=agent_state.timezone,
+                continue_stepping=True,
+                heartbeat_reason=f"{NON_USER_MSG_PREFIX}Continuing: tool call denied by the security policy.",
+                reasoning_content=reasoning_content,
+                pre_computed_assistant_message_id=pre_computed_assistant_message_id,
+                step_id=step_id,
+                run_id=run_id,
+                is_approval_response=False,
+            )
+            messages_to_persist = (initial_messages or []) + tool_call_messages
+            for message in messages_to_persist:
+                message.step_id = step_id
+                message.run_id = run_id
+            persisted_messages = await self.message_manager.create_many_messages_async(
+                messages_to_persist, actor=self.actor, run_id=run_id, project_id=agent_state.project_id, template_id=agent_state.template_id
+            )
+            return persisted_messages, True, None
         elif not is_approval and tool_rules_solver.is_requires_approval_tool(tool_call_name):
             tool_args[REQUEST_HEARTBEAT_PARAM] = request_heartbeat
             approval_messages = create_approval_request_message_from_llm_response(
@@ -1382,15 +1490,20 @@ class LettaAgentV2(BaseAgentV2):
             continue_stepping = False
             stop_reason = LettaStopReason(stop_reason=StopReasonType.requires_approval.value)
         else:
-            # 2.  Execute the tool (or synthesize an error result if disallowed)
+            # 2.  Execute the tool (or synthesize an error result if disallowed).
+            # (v0.16.44, the canary completion): a security-blocked call
+            # keeps its error result — it is never executed here.
             tool_rule_violated = tool_call_name not in valid_tool_names and not is_approval
-            if tool_rule_violated:
+            if tool_call_id in getattr(self, "_security_blocked_tool_call_ids", set()):
+                pass  # the canary error result stands; never execute
+            elif tool_rule_violated:
                 tool_execution_result = _build_rule_violation_result(tool_call_name, valid_tool_names, tool_rules_solver)
                 # Audit log: tool denied by rule
                 await _ah.log_tool_denied(
                     self.audit_logger, self.agent_id, self.actor,
                     tool_call_name, "tool_rule_violation",
                     step_id, run_id,
+                    attribution=self.attribution,
                 )
             else:
                 # Track tool execution time
@@ -1420,6 +1533,7 @@ class LettaAgentV2(BaseAgentV2):
                     self.audit_logger, self.agent_id, self.actor,
                     tool_call_id, tool_call_name,
                     step_id, run_id,
+                    attribution=self.attribution,
                 )
 
                 # Record tool call for observability
@@ -1474,12 +1588,22 @@ class LettaAgentV2(BaseAgentV2):
                 is_final_step=is_final_step,
             )
 
-            # 5.  Create messages (step was already created at the beginning)
+            # 5.  Create messages (step was already created at the beginning).
+            # (v0.16.44, the canary completion): a security-blocked call's
+            # stored function_arguments are the redaction marker — no read
+            # path ever sees the canary.
+            from letta.security.agent_security import BLOCKED_ARGS_REDACTION_MARKER
+
+            _stored_args = (
+                json.loads(BLOCKED_ARGS_REDACTION_MARKER)
+                if tool_call_id in getattr(self, "_security_blocked_tool_call_ids", set())
+                else tool_args
+            )
             tool_call_messages = create_letta_messages_from_llm_response(
                 agent_id=agent_state.id,
                 model=agent_state.llm_config.model,
                 function_name=tool_call_name,
-                function_arguments=tool_args,
+                function_arguments=_stored_args,
                 tool_execution_result=tool_execution_result,
                 tool_call_id=tool_call_id,
                 function_response=function_response_string,
@@ -1591,6 +1715,7 @@ class LettaAgentV2(BaseAgentV2):
             passage_manager=self.passage_manager,
             sandbox_env_vars=sandbox_env_vars,
             actor=self.actor,
+            attribution=self.attribution,
         )
         # TODO: Integrate sandbox result
         log_event(name=f"start_{tool_name}_execution", attributes=tool_args)

@@ -60,7 +60,7 @@ class OllamaProvider(OpenAIProvider):
         """
         endpoint = f"{self.raw_base_url}/api/tags"
         async with aiohttp.ClientSession() as session:
-            async with session.get(endpoint) as response:
+            async with session.get(endpoint, allow_redirects=False) as response:
                 if response.status != 200:
                     # aiohttp: .text() is async
                     error_text = await response.text()
@@ -169,7 +169,7 @@ class OllamaProvider(OpenAIProvider):
         """
         endpoint = f"{self.raw_base_url}/api/tags"
         async with aiohttp.ClientSession() as session:
-            async with session.get(endpoint) as response:
+            async with session.get(endpoint, allow_redirects=False) as response:
                 if response.status != 200:
                     error_text = await response.text()
                     raise Exception(f"Failed to list Ollama models: {response.status} - {error_text}")
@@ -226,7 +226,7 @@ class OllamaProvider(OpenAIProvider):
         try:
             timeout = aiohttp.ClientTimeout(total=2.0)
             async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.post(endpoint, json=payload) as response:
+                async with session.post(endpoint, json=payload, allow_redirects=False) as response:
                     if response.status != 200:
                         error_text = await response.text()
                         logger.warning(f"Failed to get model info for {model_name}: {response.status} - {error_text}")

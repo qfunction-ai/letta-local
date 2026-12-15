@@ -62,6 +62,13 @@ class DynamicMultiAgent(BaseAgent):
             agents[agent_id] = self.load_participant_agent(agent_id=agent_id)
             message_index[agent_id] = 0
 
+        # one shared run context bounds the group run as a whole
+        from letta.security.agent_security import RunLimits, check_run_limits, create_token_budget
+
+        _group_limits = RunLimits.for_run(budget=create_token_budget(self.agent_state), group=True)
+        for _agent in agents.values():
+            _agent.run_limits = _group_limits
+
         # Prepare new messages
         new_messages = []
         for message in input_messages:
@@ -72,6 +79,11 @@ class DynamicMultiAgent(BaseAgent):
 
         try:
             for _ in range(self.max_turns):
+                # the shared run context can end the group run
+                _trip = check_run_limits(_group_limits)
+                if _trip is not None:
+                    self.interface.step_complete()
+                    break
                 # Prepare manager message
                 agent_id_options = [agent_id for agent_id in self.agent_ids if agent_id != speaker_id]
                 manager_message = self.ask_manager_to_choose_participant_message(

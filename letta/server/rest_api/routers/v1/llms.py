@@ -26,7 +26,7 @@ async def list_llm_models(
     Returns Model format which extends LLMConfig with additional metadata fields.
     Legacy LLMConfig fields are marked as deprecated but still available for backward compatibility.
     """
-    actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    actor = headers.actor
 
     models = await server.list_llm_models_async(
         provider_category=provider_category,
@@ -50,7 +50,7 @@ async def list_embedding_models(
     Returns EmbeddingModel format which extends EmbeddingConfig with additional metadata fields.
     Legacy EmbeddingConfig fields are marked as deprecated but still available for backward compatibility.
     """
-    actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    actor = headers.actor
     models = await server.list_embedding_models_async(actor=actor)
 
     # Convert all models to the new EmbeddingModel schema

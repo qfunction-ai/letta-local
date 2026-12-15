@@ -21,21 +21,21 @@ def post_json_auth_request(uri, json_payload, auth_type, auth_key):
 
     # By default most local LLM inference servers do not have authorization enabled
     if auth_type is None or auth_type == "":
-        response = requests.post(uri, json=json_payload)
+        response = requests.post(uri, json=json_payload, allow_redirects=False)
 
     # Used by OpenAI, together.ai, Mistral AI
     elif auth_type == "bearer_token":
         if not auth_key:
             raise ValueError(f"auth_type is {auth_type}, but auth_key is null or empty")
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer {auth_key}"}
-        response = requests.post(uri, json=json_payload, headers=headers)
+        response = requests.post(uri, json=json_payload, headers=headers, allow_redirects=False)
 
     # Used by OpenAI Azure
     elif auth_type == "api_key":
         if not auth_key:
             raise ValueError(f"auth_type is {auth_type}, but auth_key is null or empty")
         headers = {"Content-Type": "application/json", "api-key": f"{auth_key}"}
-        response = requests.post(uri, json=json_payload, headers=headers)
+        response = requests.post(uri, json=json_payload, headers=headers, allow_redirects=False)
 
     else:
         raise ValueError(f"Unsupport authentication type: {auth_type}")

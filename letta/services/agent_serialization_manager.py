@@ -35,7 +35,7 @@ from letta.schemas.enums import FileProcessingStatus
 from letta.schemas.file import FileMetadata
 from letta.schemas.group import Group, GroupCreate
 from letta.schemas.llm_config import LLMConfig
-from letta.schemas.mcp import MCPServer
+from letta.schemas.mcp import MCPServer, MCPServerType
 from letta.schemas.message import Message
 from letta.schemas.source import Source
 from letta.schemas.tool import Tool, ToolType
@@ -47,15 +47,12 @@ from letta.services.file_manager import FileManager
 from letta.services.file_processor.embedder.openai_embedder import OpenAIEmbedder
 from letta.services.file_processor.embedder.pinecone_embedder import PineconeEmbedder
 from letta.services.file_processor.file_processor import FileProcessor
-from letta.services.file_processor.parser.markitdown_parser import MarkitdownFileParser
-from letta.services.file_processor.parser.mistral_parser import MistralFileParser
 from letta.services.files_agents_manager import FileAgentManager
 from letta.services.group_manager import GroupManager
 from letta.services.mcp_manager import MCPManager
 from letta.services.message_manager import MessageManager
 from letta.services.source_manager import SourceManager
 from letta.services.tool_manager import ToolManager
-from letta.settings import settings
 from letta.utils import get_latest_alembic_revision, safe_create_task
 
 logger = get_logger(__name__)
@@ -93,7 +90,11 @@ class AgentSerializationManager:
         self.file_manager = file_manager
         self.file_agent_manager = file_agent_manager
         self.message_manager = message_manager
-        self.file_parser = MistralFileParser() if settings.mistral_api_key else MarkitdownFileParser()
+        # One place chooses the parser; Mistral is a cloud provider, so the
+        # provider posture gates it like any other cloud call.
+        from letta.services.file_processor.parser import build_file_parser
+
+        self.file_parser = build_file_parser()
 
         # ID mapping state for export
         self._db_to_file_ids: Dict[str, str] = {}
@@ -491,6 +492,10 @@ class AgentSerializationManager:
                 created_at=datetime.now(timezone.utc),
             )
 
+        except AgentNotFoundForExportError:
+            # a not-found export is a 404, not a processing failure:
+            # re-raise so the API maps it for the caller
+            raise
         except Exception as e:
             logger.error(f"Failed to export agent file: {e}")
             raise AgentExportProcessingError(str(e), e) from e
@@ -499,6 +504,7 @@ class AgentSerializationManager:
         self,
         schema: AgentFileSchema,
         actor: User,
+        caller_kind: str,  # required: every call site states who the caller is; only the exact value "admin" passes the stdio gate
         append_copy_suffix: bool = False,
         override_name: Optional[str] = None,
         override_existing_tools: bool = False,  # v0.16.42 S-12
@@ -507,6 +513,7 @@ class AgentSerializationManager:
         override_embedding_config: Optional[EmbeddingConfig] = None,
         override_llm_config: Optional[LLMConfig] = None,
         project_id: Optional[str] = None,
+        attribution=None,
     ) -> ImportResult:
         """
         Import AgentFileSchema into the database.
@@ -555,6 +562,58 @@ class AgentSerializationManager:
             # the operator's real server); only NEW names are created, and
             # never with credentials (export strips auth).
             if schema.mcp_servers:
+                # an agent-file import must not become a stdio-command
+                # store: the importing caller is the only gate between the
+                # file's contents and a local process spawn. Non-admin
+                # callers are refused with the named entries listed.
+                _stdio_names = [
+                    m.server_name
+                    for m in schema.mcp_servers
+                    if getattr(m, "server_type", None) == MCPServerType.STDIO
+                ]
+                from letta.settings import tool_settings
+
+                # only NEW names would be stored: an existing name
+                # takes the skip-and-map path (its id maps through, so an
+                # app's export-then-import of an agent that uses an
+                # admin-created stdio server works again). This pre-pass
+                # exists to name ALL offenders in one message; the
+                # DECISION is re-made in the create branch below (the
+                # pre-pass can go stale).
+                _new_names = set()
+                for _m in schema.mcp_servers:
+                    _existing = await self.mcp_manager.get_mcp_server_id_by_name(mcp_server_name=_m.server_name, actor=actor)
+                    if not _existing:
+                        _new_names.add(_m.server_name)
+                # a non-stdio entry carrying a stdio_config is a smuggled
+                # stdio command: refuse it only when its name is new
+                _smuggled = [
+                    _m.server_name
+                    for _m in schema.mcp_servers
+                    if getattr(_m, "server_type", None) != MCPServerType.STDIO and getattr(_m, "stdio_config", None) and _m.server_name in _new_names
+                ]
+                if _smuggled:
+                    raise AgentFileImportError(
+                        f"the agent file declares non-stdio MCP servers that carry a stdio_config: {', '.join(_smuggled)}"
+                    )
+                # fast-path refusals for the common shapes (the create
+                # branch re-checks each entry individually): an app
+                # cannot import a new stdio entry; the admin with stdio
+                # disabled gets the DISABLED message (existing names
+                # skip and map through)
+                _stdio_new = [
+                    _m.server_name
+                    for _m in schema.mcp_servers
+                    if getattr(_m, "server_type", None) == MCPServerType.STDIO and _m.server_name in _new_names
+                ]
+                if _stdio_new and caller_kind != "admin":
+                    raise AgentFileImportError(
+                        f"the agent file declares stdio MCP servers, which only the admin credential may import: {', '.join(_stdio_new)}"
+                    )
+                if _stdio_new and caller_kind == "admin" and tool_settings.mcp_disable_stdio:
+                    raise AgentFileImportError(
+                        f"the agent file declares stdio MCP servers while MCP_DISABLE_STDIO is set (stdio servers are disabled): {', '.join(_stdio_new)}"
+                    )
                 for mcp_server_schema in schema.mcp_servers:
                     existing_id = await self.mcp_manager.get_mcp_server_id_by_name(
                         mcp_server_name=mcp_server_schema.server_name, actor=actor
@@ -568,6 +627,22 @@ class AgentSerializationManager:
                         )
                         file_to_db_ids[mcp_server_schema.id] = existing_id
                         continue
+                    # the gate is decided HERE, in the create branch, from
+                    # the same lookup that decided to create: the pre-pass
+                    # can go stale (an app deleting its own same-named
+                    # server between the passes), so a check only upstream
+                    # is a check-then-act window
+                    _is_stdio = getattr(mcp_server_schema, "server_type", None) == MCPServerType.STDIO
+                    _carries_stdio_cfg = bool(getattr(mcp_server_schema, "stdio_config", None))
+                    if _is_stdio or _carries_stdio_cfg:
+                        if caller_kind != "admin":
+                            raise AgentFileImportError(
+                                f"the agent file declares stdio MCP servers, which only the admin credential may import: {mcp_server_schema.server_name}"
+                            )
+                        if tool_settings.mcp_disable_stdio:
+                            raise AgentFileImportError(
+                                f"the agent file declares stdio MCP servers while MCP_DISABLE_STDIO is set (stdio servers are disabled): {mcp_server_schema.server_name}"
+                            )
                     server_data = mcp_server_schema.model_dump(exclude={"id"})
                     filtered_server_data = self._filter_dict_for_model(server_data, MCPServer)
                     create_schema = MCPServer(**filtered_server_data)
@@ -613,7 +688,7 @@ class AgentSerializationManager:
 
                 # bulk upsert all tools at once
                 created_tools = await self.tool_manager.bulk_upsert_tools_async(
-                    pydantic_tools, actor, override_existing_tools=override_existing_tools
+                    pydantic_tools, actor, override_existing_tools=override_existing_tools, attribution=attribution
                 )
 
                 # map file ids to database ids
@@ -630,9 +705,21 @@ class AgentSerializationManager:
             # 2. Create blocks (no dependencies) - using batch create for efficiency
             if schema.blocks:
                 # convert block schemas to pydantic blocks (excluding IDs to create new blocks)
+                # agent-file import writes block values directly —
+                # normalize each value (the raw upload stays unchanged)
+                from letta.security.hidden_unicode import normalize_and_audit
+
                 pydantic_blocks = []
                 for block_schema in schema.blocks:
-                    pydantic_blocks.append(Block(**block_schema.model_dump(exclude={"id"})))
+                    block_data = block_schema.model_dump(exclude={"id"})
+                    if block_data.get("value"):
+                        block_data["value"] = await normalize_and_audit(
+                            block_data["value"],
+                            attribution,
+                            seam='agent_file_import',
+                            organization_id=getattr(actor, 'organization_id', None),
+                        )
+                    pydantic_blocks.append(Block(**block_data))
 
                 # batch create all blocks at once
                 created_blocks = await self.block_manager.batch_create_blocks_async(pydantic_blocks, actor)
@@ -937,11 +1024,33 @@ class AgentSerializationManager:
                 placeholder_message_ids = list(agent_state.message_ids) if agent_state.message_ids else []
 
                 # Create messages for this agent
+                # agent-file import writes message text directly —
+                # normalize each message's text content (the raw upload
+                # stays unchanged)
+                from letta.security.hidden_unicode import normalize_and_audit
+
                 messages = []
                 for message_schema in agent_schema.messages:
                     # Convert MessageSchema back to Message, setting agent_id to new DB ID
                     message_data = message_schema.model_dump(exclude={"id", "type"})
                     message_data["agent_id"] = agent_db_id  # Remap agent_id to new database ID
+                    content = message_data.get("content")
+                    if isinstance(content, str):
+                        message_data["content"] = await normalize_and_audit(
+                            content,
+                            attribution,
+                            seam='agent_file_import',
+                            organization_id=getattr(actor, 'organization_id', None),
+                        )
+                    elif isinstance(content, list):
+                        for part in content:
+                            if isinstance(part, dict) and part.get("type") == "text" and part.get("text"):
+                                part["text"] = await normalize_and_audit(
+                                    part["text"],
+                                    attribution,
+                                    seam='agent_file_import',
+                                    organization_id=getattr(actor, 'organization_id', None),
+                                )
                     message_obj = Message(**message_data)
                     messages.append(message_obj)
                     # Map file ID to the generated database ID immediately
@@ -1190,9 +1299,11 @@ class AgentSerializationManager:
         for agent in schema.agents:
             for file_agent in agent.files_agents:
                 if file_agent.file_id not in file_ids:
-                    errors.append(f"File-agent relationship references non-existent file {file_agent.file_id}")
+                    # count only: the id may belong to another organization
+                    # and must never be echoed back
+                    errors.append("File-agent relationship references a file id not present in this archive")
                 if file_agent.source_id not in source_ids:
-                    errors.append(f"File-agent relationship references non-existent source {file_agent.source_id}")
+                    errors.append("File-agent relationship references a source id not present in this archive")
                 if file_agent.agent_id != agent.id:
                     errors.append(f"File-agent relationship has mismatched agent_id {file_agent.agent_id} vs {agent.id}")
 

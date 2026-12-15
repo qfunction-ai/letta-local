@@ -59,15 +59,23 @@ def handle_malformed_args(
 
     if retry_count < max_retries:
         agent._tool_call_retry_count = retry_count + 1
+        # (v0.16.44): never echo the raw arguments when they carry the
+        # canary — the retry text is shown to the model and stored. The raw
+        # string still rides on the spec (raw_arguments) so the loop's
+        # canary check and _run_one's block can act on it.
+        _checker = getattr(agent, "canary_checker", None)
+        _canary_in_raw = bool(_checker and _checker.check_text(raw_args_str))
+        _echo = "" if _canary_in_raw else f" Raw arguments: {raw_args_str[:200]}"
         return {
             "id": call_id,
             "name": tool_name,
             "args": {},
+            "raw_arguments": raw_args_str,
             "violated": False,
             "error": (
                 f"Tool call JSON parsing failed. Your tool call arguments were malformed JSON "
-                f"that could not be repaired. Please retry the tool call with valid JSON. "
-                f"Raw arguments: {raw_args_str[:200]}"
+                f"that could not be repaired. Please retry the tool call with valid JSON."
+                f"{_echo}"
             ),
         }
     else:

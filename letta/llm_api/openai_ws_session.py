@@ -27,6 +27,8 @@ from openai.types.responses import (
 )
 from openai.types.responses.response_stream_event import ResponseStreamEvent
 
+from letta.llm_api.http_clients import provider_async_http_client
+
 logger = logging.getLogger(__name__)
 
 
@@ -89,7 +91,9 @@ class OpenAIWSSessionManager:
         if self._connection is not None:
             return self._connection
 
-        self._client = AsyncOpenAI(**self._client_kwargs)
+        kwargs = dict(self._client_kwargs)
+        kwargs.setdefault("http_client", provider_async_http_client())
+        self._client = AsyncOpenAI(**kwargs)
         self._connection_manager = self._client.responses.connect()
         self._connection = await self._connection_manager.__aenter__()
         logger.info("OpenAI Responses WebSocket connection established")

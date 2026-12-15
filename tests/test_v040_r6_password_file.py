@@ -1,4 +1,4 @@
-"""v0.16.40 R-6: password file permissions.
+"""v0.16.40: password file permissions.
 
 The write path (write_text then chmod) had a umask-mode window (typically
 0644); a pre-existing loose file was reused unchecked; two writers existed.

@@ -1,4 +1,4 @@
-"""v0.16.40 R-7: embedder no-key fallback fails closed.
+"""v0.16.40: the embedder no-key fallback fails closed.
 
 Without a key, `_prepare_client_kwargs_embedding` substituted a dummy key
 while the fallback embedding config pointed at api.openai.com — the request

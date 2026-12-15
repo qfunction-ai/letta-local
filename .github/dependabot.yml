@@ -1,0 +1,53 @@
+# Dependabot: monthly, deliberately narrow.
+#
+# - github-actions: the workflows pin actions by SHA (the supply-chain
+#   tests enforce that); Dependabot's monthly PRs propose the SHA bumps.
+# - docker: the Dockerfile's base image line. The base is a deliberate
+#   pin (pgvector); a monthly proposal is reviewed like any other
+#   base-image bump, not merged blind.
+# - uv: the Python lock is uv.lock, which Dependabot's uv ecosystem
+#   updates directly (version and security updates). Note: the uv
+#   ecosystem always widens the version ranges in pyproject.toml, so a
+#   Dependabot PR is a proposal that CI tests — never something to
+#   merge blind.
+#
+# Dependency vulnerability scanning of the lock itself stays in
+# dependency-scan.yml (pip-audit against the uv.lock export).
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 2
+    labels:
+      - "dependencies"
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 3
+    labels:
+      - "dependencies"
+    # the route-scope adaptation for fastapi 0.137 is pending — stay on
+    # 0.136.x until it lands
+    ignore:
+      - dependency-name: "fastapi"
+        versions:
+          - ">=0.137"
+      # mcp and fastmcp major updates wait for the planned migration
+      # (fastmcp 3.x changes the server-side API surface; we are
+      # client-only)
+      - dependency-name: "mcp"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "fastmcp"
+        update-types:
+          - "version-update:semver-major"

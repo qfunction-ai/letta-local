@@ -9,6 +9,27 @@ from letta.utils import bounded_gather
 
 logger = get_logger(__name__)
 
+# v0.16.44: raised by the from_plaintext* constructors when no key resolves
+# and the operator has not opted out. Names the key setting and the opt-out.
+_PLAINTEXT_REFUSED_MESSAGE = (
+    "No encryption key is configured — secrets are no longer stored in plaintext by default. "
+    "Set LETTA_ENCRYPTION_KEY (or LETTA_ENCRYPTION_KEY_FILE), or set "
+    "LETTA_ALLOW_PLAINTEXT_SECRETS=true to accept plaintext storage."
+)
+
+
+def _plaintext_storage_refused() -> bool:
+    """True when writing this secret would store plaintext without consent:
+    no key resolves and the operator has not opted out (v0.16.44: encryption
+    is required by default; the only opt-out is LETTA_ALLOW_PLAINTEXT_SECRETS).
+    A BROKEN key source (differing env/file keys, a bad key file) raises —
+    it must never silently count as "no key" and fall through to plaintext,
+    opt-out or not."""
+    from letta.settings import settings
+
+    key, _source = settings.resolved_encryption_key()
+    return not key and not settings.allow_plaintext_secrets
+
 
 class Secret(BaseModel):
     """
@@ -63,6 +84,11 @@ class Secret(BaseModel):
         if value is None:
             return cls.model_construct(encrypted_value=None)
 
+        # v0.16.44: encryption is required by default — refuse the plaintext
+        # fallback unless the operator opted out.
+        if _plaintext_storage_refused():
+            raise ValueError(_PLAINTEXT_REFUSED_MESSAGE)
+
         # Guard against double encryption - check if value is already encrypted
         if CryptoUtils.is_encrypted(value):
             logger.warning("Creating Secret from already-encrypted value. This can be dangerous.")
@@ -103,6 +129,11 @@ class Secret(BaseModel):
         if value is None:
             return cls.model_construct(encrypted_value=None)
 
+        # v0.16.44: encryption is required by default — refuse the plaintext
+        # fallback unless the operator opted out.
+        if _plaintext_storage_refused():
+            raise ValueError(_PLAINTEXT_REFUSED_MESSAGE)
+
         # Guard against double encryption - check if value is already encrypted
         if CryptoUtils.is_encrypted(value):
             logger.warning("Creating Secret from already-encrypted value. This can be dangerous.")
@@ -140,6 +171,12 @@ class Secret(BaseModel):
         """
         if not values:
             return {}
+
+        # v0.16.44: encryption is required by default — refuse the plaintext
+        # fallback unless the operator opted out (checked up front so the
+        # batch fails before any value is touched).
+        if _plaintext_storage_refused():
+            raise ValueError(_PLAINTEXT_REFUSED_MESSAGE)
 
         keys = list(values.keys())
 

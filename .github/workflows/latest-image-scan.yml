@@ -1,0 +1,104 @@
+# The published `latest` image is re-scanned monthly.
+#
+# The release gate (container-publish.yml) scans at build time; this
+# workflow re-scans what is actually published under the `latest` tag
+# between releases, with the same gate: the shipped `.trivyignore.yaml`
+# suppressions, CRITICAL/HIGH fixed vulnerabilities fail, LOW/UNKNOWN
+# and unfixed base-image findings are reported but do not fail. Both
+# platform digests are read back from the registry's index — the scan
+# never trusts a cached local image, and the job fails outright if the
+# `latest` index or either platform digest cannot be resolved.
+#
+# Suppressions die on their `expired_at` dates; this scan re-opens any
+# finding whose suppression has expired, on the published image, within
+# a month of the expiry.
+name: Latest Image Scan
+
+on:
+  schedule:
+    - cron: "17 7 8 * *" # monthly, on the 8th at 07:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read # the registry pull of this repo's own published image
+
+concurrency:
+  group: latest-image-scan
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      REGISTRY: ghcr.io
+      IMAGE_NAME: ${{ github.repository }}
+    steps:
+      - name: Check out the ignore file
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0 (pinned 2026-12-08)
+        with:
+          sparse-checkout: .trivyignore.yaml
+          sparse-checkout-cone-mode: false
+
+      - name: Log in to the container registry
+        # same pinned login-action as the release gate; a new
+        # scratch-repo package may be private, and the digest resolution
+        # below needs the pull credential
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.4.0 (pinned 2026-12-08)
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve the published index and its platform digests
+        id: resolve
+        env:
+          REG: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+        run: |
+          set -euo pipefail
+          index_digest=$(docker buildx imagetools inspect "${REG}:latest" --format '{{ .Manifest.Digest }}')
+          echo "INDEX: ${REG}:latest @${index_digest}"
+          docker buildx imagetools inspect "${REG}:latest" --format '{{ json .Manifest }}' \
+            | jq -r '.manifests[] | select((.platform // {}) | ((.os // "") + "/" + (.architecture // "")) != "unknown/unknown") | [.platform.os, .platform.architecture, .digest] | @tsv' \
+            > /tmp/platform_digests.tsv
+          test -s /tmp/platform_digests.tsv
+          saw_amd64=0
+          saw_arm64=0
+          while IFS=$'\t' read -r os arch digest; do
+            case "${os}/${arch}" in
+              linux/amd64) printf 'AMD64_DIGEST=%s\n' "${digest}" >> "$GITHUB_ENV"; saw_amd64=1 ;;
+              linux/arm64) printf 'ARM64_DIGEST=%s\n' "${digest}" >> "$GITHUB_ENV"; saw_arm64=1 ;;
+              *) echo "UNEXPECTED PLATFORM: ${os}/${arch}" >&2; exit 1 ;;
+            esac
+          done < /tmp/platform_digests.tsv
+          if [ "${saw_amd64}" -ne 1 ] || [ "${saw_arm64}" -ne 1 ]; then
+            echo "MISSING PLATFORM DIGEST: amd64=${saw_amd64} arm64=${saw_arm64} — the published index must carry both" >&2
+            exit 1
+          fi
+
+      - name: Trivy scan (OS and library packages) — amd64 digest
+        if: ${{ !cancelled() && steps.resolve.outcome == 'success' }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ env.AMD64_DIGEST }}
+          format: table
+          scanners: vuln
+          vuln-type: os,library
+          trivyignores: .trivyignore.yaml
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'
+
+      - name: Trivy scan (OS and library packages) — arm64 digest
+        if: ${{ !cancelled() && steps.resolve.outcome == 'success' }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ env.ARM64_DIGEST }}
+          format: table
+          scanners: vuln
+          vuln-type: os,library
+          trivyignores: .trivyignore.yaml
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'

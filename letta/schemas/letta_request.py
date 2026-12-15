@@ -207,6 +207,17 @@ class ConversationMessageRequest(LettaRequest):
 class LettaAsyncRequest(LettaRequest):
     callback_url: Optional[str] = Field(None, description="Optional callback URL to POST to when the job completes")
 
+    @field_validator("callback_url")
+    @classmethod
+    def _callback_url_refuses_internal_targets(cls, v: Optional[str]) -> Optional[str]:
+        # v0.16.44: the save-time judgment, no DNS — the egress
+        # guard re-judges with resolution and pinning at send time.
+        if v:
+            from letta.helpers.url_validation import validate_callback_url
+
+            validate_callback_url(v)
+        return v
+
 
 class LettaBatchRequest(LettaRequest):
     agent_id: AgentId = Field(..., description="The ID of the agent to send this batch request for")
@@ -222,6 +233,17 @@ class CreateBatch(BaseModel):
         "'status' is the final batch status (e.g., 'completed', 'failed'), and "
         "'completed_at' is an ISO 8601 timestamp indicating when the batch job completed.",
     )
+
+    @field_validator("callback_url")
+    @classmethod
+    def _batch_callback_url_refuses_internal_targets(cls, v) -> object:
+        # v0.16.44: HttpUrl parses but does not judge the host;
+        # apply the same save-time, no-DNS refusal.
+        if v is not None:
+            from letta.helpers.url_validation import validate_callback_url
+
+            validate_callback_url(str(v))
+        return v
 
 
 class RetrieveStreamRequest(BaseModel):

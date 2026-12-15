@@ -762,6 +762,8 @@ class NoopStepManager(StepManager):
         status: Optional[StepStatus] = None,
         error_type: Optional[str] = None,
         error_data: Optional[Dict] = None,
+        allow_partial: Optional[bool] = False,
+        model_handle: Optional[str] = None,
     ) -> PydanticStep:
         return
 
@@ -785,6 +787,8 @@ class NoopStepManager(StepManager):
         status: Optional[StepStatus] = None,
         error_type: Optional[str] = None,
         error_data: Optional[Dict] = None,
+        allow_partial: Optional[bool] = False,
+        model_handle: Optional[str] = None,
     ) -> PydanticStep:
         return
 

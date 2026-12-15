@@ -10,7 +10,7 @@ import httpx
 
 from letta import __version__, system
 from letta.errors import LettaImageFetchError, LettaInvalidArgumentError
-from letta.helpers.url_validation import is_public_for_egress
+from letta.helpers.url_validation import is_public_for_egress, pinned_url, request_sni_extensions
 from letta.schemas.enums import MessageRole
 from letta.schemas.letta_message_content import Base64Image, ImageContent, ImageSourceType, TextContent
 from letta.schemas.message import Message, MessageCreate
@@ -83,29 +83,20 @@ def _validate_image_fetch_address(url: str) -> str:
 def _pinned_url(url: str, ip: str) -> str:
     """Build a URL with the hostname replaced by an ALREADY-VALIDATED IP.
 
-    The Host header is preserved via httpx's `headers` so virtual hosts keep
-    working; the connection itself goes to the validated IP. No DNS happens
-    here (W-1): the IP comes from _validate_image_fetch_address's single
-    lookup, so what was validated is exactly what gets connected to.
+    Delegates to the shared implementation in url_validation — the one
+    pinned-URL form for every site.
     """
-    parsed = urlparse(url)
-    # IPv6 literals need brackets in the URL
-    ip_str = f"[{ip}]" if ":" in str(ip) else str(ip)
-    port_part = f":{parsed.port}" if parsed.port else ""
-    return f"{parsed.scheme}://{ip_str}{port_part}{parsed.path}{'?' + parsed.query if parsed.query else ''}"
+    return pinned_url(url, ip)
 
 
 def _request_extensions(original_url: str) -> dict:
     """httpx request extensions for a pinned-IP fetch.
 
-    v0.16.40 review V-2: httpx takes SNI and certificate hostname
-    verification from the URL's host, NOT the Host header — a pinned-IP URL
-    with a Host header alone fails TLS against every public cert (no IP
-    SANs). Passing sni_hostname keeps the connection going to the validated
-    IP while TLS asks for, and verifies, the ORIGINAL hostname.
+    Delegates to the shared implementation in url_validation — the one
+    SNI form for every site (V-2: TLS verifies the original hostname
+    while the connection goes to the pinned IP).
     """
-    parsed = urlparse(original_url)
-    return {"sni_hostname": parsed.hostname} if parsed.hostname else {}
+    return request_sni_extensions(original_url)
 
 
 def _hop_headers(original_url: str, pinned_url: str, base_headers: dict) -> dict:

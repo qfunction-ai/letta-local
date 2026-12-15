@@ -14,6 +14,8 @@ from letta.server.server import SyncServer
 from letta.services.step_manager import FeedbackType
 from letta.settings import settings
 from letta.validators import StepId
+from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
+from letta.orm.step import Step as StepModel
 
 router = APIRouter(prefix="/steps", tags=["steps"])
 
@@ -100,12 +102,13 @@ async def retrieve_trace_for_step(
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
 ):
+    # the step must belong to the caller's organization
+    actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    await assert_id_in_organization_async(StepModel, step_id, actor.organization_id, "step")
     provider_trace = None
     if settings.track_provider_trace:
         try:
-            provider_trace = await server.telemetry_manager.get_provider_trace_by_step_id_async(
-                step_id=step_id, actor=await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
-            )
+            provider_trace = await server.telemetry_manager.get_provider_trace_by_step_id_async(step_id=step_id, actor=actor)
         except Exception:
             pass
 
@@ -128,6 +131,8 @@ async def modify_feedback_for_step(
     Modify feedback for a given step.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the step must belong to the caller's organization
+    await assert_id_in_organization_async(StepModel, step_id, actor.organization_id, "step")
     return await server.step_manager.add_feedback_async(step_id=step_id, feedback=request.feedback, tags=request.tags, actor=actor)
 
 
@@ -152,6 +157,8 @@ async def list_messages_for_step(
     List messages for a given step.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the step must belong to the caller's organization
+    await assert_id_in_organization_async(StepModel, step_id, actor.organization_id, "step")
     messages = await server.step_manager.list_step_messages_async(
         step_id=step_id, actor=actor, before=before, after=after, limit=limit, ascending=(order == "asc")
     )
@@ -168,5 +175,7 @@ async def update_step_transaction_id(
     """
     Update the transaction ID for a step.
     """
-    actor = server.user_manager.get_user_or_default(user_id=headers.actor_id)
+    actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+    # the step must belong to the caller's organization
+    await assert_id_in_organization_async(StepModel, step_id, actor.organization_id, "step")
     return await server.step_manager.update_step_transaction_id(actor=actor, step_id=step_id, transaction_id=transaction_id)

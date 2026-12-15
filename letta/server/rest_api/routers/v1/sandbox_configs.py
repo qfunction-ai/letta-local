@@ -2,7 +2,7 @@ import os
 import shutil
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from letta.errors import LettaInvalidArgumentError
 from letta.log import get_logger
@@ -32,6 +32,19 @@ router = APIRouter(prefix="/sandbox-config", tags=["sandbox-config"])
 
 logger = get_logger(__name__)
 
+
+def refuse_non_admin_sandbox_write(http_request: Request) -> None:
+    """v0.16.44: sandbox configs decide network egress (allow_tcp_connect)
+    and filesystem reach (path grants) — writing one is an admin act. An
+    app credential or an unauthenticated request gets 403; the server
+    password is admin."""
+    from letta.server.rest_api.principal import principal_of
+
+    principal = principal_of(http_request)
+    if principal is None or principal.kind != "admin":
+        raise HTTPException(status_code=403, detail="sandbox configs need the admin credential")
+
+
 ### Sandbox Config Routes
 
 
@@ -40,7 +53,10 @@ async def create_sandbox_config(
     config_create: SandboxConfigCreate,
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
+    http_request: Request = None,
 ):
+    if http_request is not None:
+        refuse_non_admin_sandbox_write(http_request)
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
 
     return await server.sandbox_config_manager.create_or_update_sandbox_config_async(config_create, actor)
@@ -50,7 +66,10 @@ async def create_sandbox_config(
 async def create_default_e2b_sandbox_config(
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
+    http_request: Request = None,
 ):
+    if http_request is not None:
+        refuse_non_admin_sandbox_write(http_request)
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     return await server.sandbox_config_manager.get_or_create_default_sandbox_config_async(sandbox_type=SandboxType.E2B, actor=actor)
 
@@ -59,7 +78,10 @@ async def create_default_e2b_sandbox_config(
 async def create_default_local_sandbox_config(
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
+    http_request: Request = None,
 ):
+    if http_request is not None:
+        refuse_non_admin_sandbox_write(http_request)
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     return await server.sandbox_config_manager.get_or_create_default_sandbox_config_async(sandbox_type=SandboxType.LOCAL, actor=actor)
 
@@ -69,10 +91,13 @@ async def create_custom_local_sandbox_config(
     local_sandbox_config: LocalSandboxConfig,
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
+    http_request: Request = None,
 ):
     """
     Create or update a custom LocalSandboxConfig, including pip_requirements.
     """
+    if http_request is not None:
+        refuse_non_admin_sandbox_write(http_request)
     # Ensure the incoming config is of type LOCAL
     if local_sandbox_config.type != SandboxType.LOCAL:
         raise LettaInvalidArgumentError(
@@ -97,7 +122,10 @@ async def update_sandbox_config(
     sandbox_config_id: SandboxConfigId,
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
+    http_request: Request = None,
 ):
+    if http_request is not None:
+        refuse_non_admin_sandbox_write(http_request)
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     return await server.sandbox_config_manager.update_sandbox_config_async(sandbox_config_id, config_update, actor)
 
@@ -107,7 +135,10 @@ async def delete_sandbox_config(
     sandbox_config_id: SandboxConfigId,
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
+    http_request: Request = None,
 ):
+    if http_request is not None:
+        refuse_non_admin_sandbox_write(http_request)
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     await server.sandbox_config_manager.delete_sandbox_config_async(sandbox_config_id, actor)
 
@@ -171,7 +202,10 @@ async def create_sandbox_env_var(
     sandbox_config_id: SandboxConfigId,
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
+    http_request: Request = None,
 ):
+    if http_request is not None:
+        refuse_non_admin_sandbox_write(http_request)
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     # v0.16.38 (R-1): a sandbox env var carrying the server password reopens L-3
     try:
@@ -189,7 +223,10 @@ async def update_sandbox_env_var(
     env_var_update: SandboxEnvironmentVariableUpdate,
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
+    http_request: Request = None,
 ):
+    if http_request is not None:
+        refuse_non_admin_sandbox_write(http_request)
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     # v0.16.38 (R-1): a sandbox env var carrying the server password reopens L-3
     if env_var_update.value is not None:
@@ -207,7 +244,10 @@ async def delete_sandbox_env_var(
     env_var_id: str,
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
+    http_request: Request = None,
 ):
+    if http_request is not None:
+        refuse_non_admin_sandbox_write(http_request)
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     await server.sandbox_config_manager.delete_sandbox_env_var_async(env_var_id, actor)
 

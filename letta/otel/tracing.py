@@ -11,15 +11,21 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from opentelemetry import trace
-from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
-from opentelemetry.instrumentation.requests import RequestsInstrumentor
-from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.trace import Status, StatusCode
 
 from letta.log import get_logger
 from letta.otel.resource import get_resource, is_pytest_environment
 from letta.settings import settings
+
+# The SDK and exporter imports (OTLPSpanExporter, RequestsInstrumentor,
+# TracerProvider, BatchSpanProcessor) are NOT module-level: opentelemetry
+# 1.46's sdk.logs runs a resource-detector thread pool at import time
+# (a class-body Resource.create in sdk/logs/__init__), and the sandboxed
+# tool subprocess imports this module through letta.utils under the
+# seccomp fork block — a module-level import would kill every sandboxed
+# tool whose script takes agent_state. They load inside setup_tracing(),
+# the only place they are used; server behaviour with tracing configured
+# is unchanged because setup imports them on first use.
 
 logger = get_logger(__name__)  # TODO: set up logger config for this
 tracer = trace.get_tracer(__name__)
@@ -548,6 +554,26 @@ async def _trace_error_handler(_request: Request, exc: Exception) -> JSONRespons
             },
         )
 
+    # A request VALIDATION error is a 422: the client's payload was
+    # malformed, not the server. Return the app's 422 shape (the
+    # stringified errors + the trace id) instead of falling through to
+    # the generic 500 below.
+    if isinstance(exc, RequestValidationError):
+        from fastapi.responses import JSONResponse as _JSONResponse
+
+        return _JSONResponse(
+            status_code=422,
+            content={"detail": repr(exc.errors()), "trace_id": get_trace_id() or ""},
+        )
+
+    # A non-HTTP exception is an unhandled server error: record the span
+    # (for forensics) but return the app's generic 500 body — the
+    # exception's text must not reach the client through the tracing
+    # handler when tracing is on.
+    if not isinstance(exc, HTTPException):
+        from fastapi.responses import JSONResponse as _JSONResponse
+
+        return _JSONResponse(status_code=500, content={"detail": "An unknown error occurred", "trace_id": get_trace_id() or ""})
     return JSONResponse(status_code=status_code, content={"detail": error_msg, "trace_id": get_trace_id() or ""})
 
 
@@ -579,6 +605,14 @@ def setup_tracing(
     assert endpoint
 
     global _is_tracing_initialized
+
+    # the SDK and exporter imports load here, not at module level (see the
+    # module-header note: opentelemetry-sdk 1.46 spawns a thread pool at
+    # import, which the sandbox's fork block refuses)
+    from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
+    from opentelemetry.instrumentation.requests import RequestsInstrumentor
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
     tracer_provider = TracerProvider(resource=get_resource(service_name))
     # the scrubbing WRAPPER goes INSIDE the batch processor: export()-time

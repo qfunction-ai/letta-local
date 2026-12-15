@@ -7,6 +7,7 @@ from openai.types.chat.chat_completion_chunk import ChatCompletionChunk
 from openai.types.responses.response_stream_event import ResponseStreamEvent
 
 from letta.helpers.json_helpers import sanitize_unicode_surrogates
+from letta.llm_api.http_clients import provider_async_http_client, provider_sync_http_client
 from letta.llm_api.key_binding import KeyBindingRefused, resolve_api_key, server_base_url
 from letta.llm_api.openai_client import OpenAIClient
 from letta.log import get_logger
@@ -72,9 +73,9 @@ class AzureClient(OpenAIClient):
         api_key, base_url, api_version = self._resolve_credentials(llm_config, api_key, base_url, api_version)
 
         if self._is_v1_endpoint(base_url):
-            client = OpenAI(api_key=api_key, base_url=base_url)
+            client = OpenAI(api_key=api_key, base_url=base_url, http_client=provider_sync_http_client())
         else:
-            client = AzureOpenAI(api_key=api_key, azure_endpoint=base_url, api_version=api_version)
+            client = AzureOpenAI(api_key=api_key, azure_endpoint=base_url, api_version=api_version, http_client=provider_sync_http_client())
 
         # Route based on payload shape: Responses uses 'input', Chat Completions uses 'messages'
         if "input" in request_data and "messages" not in request_data:
@@ -96,9 +97,9 @@ class AzureClient(OpenAIClient):
 
         try:
             if self._is_v1_endpoint(base_url):
-                client = AsyncOpenAI(api_key=api_key, base_url=base_url)
+                client = AsyncOpenAI(api_key=api_key, base_url=base_url, http_client=provider_async_http_client())
             else:
-                client = AsyncAzureOpenAI(api_key=api_key, azure_endpoint=base_url, api_version=api_version)
+                client = AsyncAzureOpenAI(api_key=api_key, azure_endpoint=base_url, api_version=api_version, http_client=provider_async_http_client())
 
             # Route based on payload shape: Responses uses 'input', Chat Completions uses 'messages'
             if "input" in request_data and "messages" not in request_data:
@@ -121,9 +122,9 @@ class AzureClient(OpenAIClient):
         api_key, base_url, api_version = self._resolve_credentials(llm_config, api_key, base_url, api_version)
 
         if self._is_v1_endpoint(base_url):
-            client = AsyncOpenAI(api_key=api_key, base_url=base_url)
+            client = AsyncOpenAI(api_key=api_key, base_url=base_url, http_client=provider_async_http_client())
         else:
-            client = AsyncAzureOpenAI(api_key=api_key, azure_endpoint=base_url, api_version=api_version)
+            client = AsyncAzureOpenAI(api_key=api_key, azure_endpoint=base_url, api_version=api_version, http_client=provider_async_http_client())
 
         # Route based on payload shape: Responses uses 'input', Chat Completions uses 'messages'
         if "input" in request_data and "messages" not in request_data:
@@ -154,9 +155,9 @@ class AzureClient(OpenAIClient):
         api_key, base_url, api_version = self._resolve_credentials(None, None, None, None)
 
         if self._is_v1_endpoint(base_url):
-            client = AsyncOpenAI(api_key=api_key, base_url=base_url)
+            client = AsyncOpenAI(api_key=api_key, base_url=base_url, http_client=provider_async_http_client())
         else:
-            client = AsyncAzureOpenAI(api_key=api_key, api_version=api_version, azure_endpoint=base_url)
+            client = AsyncAzureOpenAI(api_key=api_key, api_version=api_version, azure_endpoint=base_url, http_client=provider_async_http_client())
 
         response = await client.embeddings.create(model=embedding_config.embedding_model, input=inputs)
 

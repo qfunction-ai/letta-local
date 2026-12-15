@@ -124,6 +124,7 @@ class IdentityManager:
             relationship_name="agents",
             model_class=AgentModel,
             item_ids=identity.agent_ids,
+            actor=actor,
             allow_partial=False,
         )
         await self._process_relationship_async(
@@ -132,6 +133,7 @@ class IdentityManager:
             relationship_name="blocks",
             model_class=BlockModel,
             item_ids=identity.block_ids,
+            actor=actor,
             allow_partial=False,
         )
         await new_identity.create_async(db_session=db_session, actor=actor)
@@ -211,6 +213,7 @@ class IdentityManager:
                 relationship_name="agents",
                 model_class=AgentModel,
                 item_ids=identity.agent_ids,
+                actor=actor,
                 allow_partial=False,
                 replace=replace,
             )
@@ -221,6 +224,7 @@ class IdentityManager:
                 relationship_name="blocks",
                 model_class=BlockModel,
                 item_ids=identity.block_ids,
+                actor=actor,
                 allow_partial=False,
                 replace=replace,
             )
@@ -278,6 +282,7 @@ class IdentityManager:
         relationship_name: str,
         model_class,
         item_ids: List[str],
+        actor: PydanticUser,
         allow_partial=False,
         replace=True,
     ):
@@ -286,6 +291,14 @@ class IdentityManager:
             if replace:
                 setattr(identity, relationship_name, [])
             return
+
+        # every body-supplied id must live in the actor's organization;
+        # one foreign or missing id refuses the whole request with 404 and
+        # nothing is written (the refusal names a count, never the ids)
+        from letta.services.helpers.id_scope_helper import assert_ids_in_organization_async
+
+        label = "agent" if model_class is AgentModel else "block"
+        await assert_ids_in_organization_async(db_session, model_class, list(item_ids), actor.organization_id, label)
 
         # Retrieve models for the provided IDs
         found_items = (await db_session.execute(select(model_class).where(model_class.id.in_(item_ids)))).scalars().all()

@@ -226,6 +226,33 @@ class ToolCallPolicy(BaseModel):
         default=None,
         description="Tool loop detection configuration.",
     )
+    loop_detection_is_default: bool = Field(
+        default=False,
+        description="True when loop_detection was injected from the deployment default rather than stored per agent. The run-code gate keys off this.",
+    )
+
+    @classmethod
+    def with_deployment_default_loop_detection(cls, data: Optional[dict]) -> "ToolCallPolicy":
+        """Parse a stored policy and merge the deployment's default loop
+        detection when the stored policy carries none. Marks the merged
+        config as default so the run-code gate can tell it apart from an
+        admin-stored one."""
+        from letta.settings import settings
+
+        policy = cls(**data) if data else cls()
+        if policy.loop_detection is None:
+            raw = settings.default_loop_detection
+            try:
+                policy.loop_detection = LoopDetectionConfig(
+                    enabled=bool(raw.get("enabled", False)),
+                    window=int(raw.get("window", 5)),
+                    threshold=int(raw.get("threshold", 3)),
+                )
+                policy.loop_detection_is_default = True
+            except (TypeError, ValueError):
+                policy.loop_detection = LoopDetectionConfig(enabled=True)
+                policy.loop_detection_is_default = True
+        return policy
 
 
 class PolicyDecision(BaseModel):

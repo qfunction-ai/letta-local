@@ -1,4 +1,4 @@
-"""v0.16.40 U-7: Origin/Host guard witnesses.
+"""v0.16.40: Origin/Host guard witnesses.
 
 Audit finding (live-probed on the pre-fix tree): foreign-Origin requests
 executed 200 (CORS middleware is browser-advisory); foreign Host headers

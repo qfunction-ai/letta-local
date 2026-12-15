@@ -1,8 +1,8 @@
-"""v0.16.40 U-6: insecure mode binds to loopback only.
+"""v0.16.40: insecure mode binds to loopback only.
 
 Witnesses from the plan: insecure + non-loopback refuses to start;
 insecure + loopback starts; secure + non-loopback starts. Plus the
-container-level requirement (review P-2): the image's startup script
+container-level requirement: the image's startup script
 refuses insecure mode unless the bind is loopback.
 
 The app-module guard lives in the secure-mode init block of

@@ -1,7 +1,9 @@
+import logging
 import os
 from enum import Enum
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
+from urllib.parse import quote
 
 from pydantic import field_validator, AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -13,6 +15,8 @@ from letta.schemas.enums import SandboxType
 from letta.services.summarizer.enums import SummarizationMode
 
 apply_config_to_env()
+
+logger = logging.getLogger(__name__)
 
 # Define constants here to avoid circular import with letta.log
 DEFAULT_WRAPPER_NAME = "chatml"
@@ -303,6 +307,91 @@ def _constants_letta_dir() -> str:
     return str(LETTA_DIR)
 
 
+def _read_secret_file(path: str, treat_unreadable_as_absent: bool = False) -> Optional[str]:
+    """Read a 0600 secret file as text with one trailing newline stripped
+    (matching `$(cat ...)` shell semantics, which is how startup.sh reads
+    the same files). Returns None when the file does not exist — and, for
+    the Postgres password files only, when it exists but cannot be read
+    (PGDATA is 0700 postgres-owned, so a non-root process can hit
+    PermissionError; the caller falls back). The content is never logged
+    by this helper. Key files keep the default: any read error raises,
+    because a key must never degrade silently to "no key"."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            content = f.read()
+    except FileNotFoundError:
+        return None
+    except (PermissionError, IsADirectoryError) as e:
+        if treat_unreadable_as_absent:
+            logger.debug(f"Secret file {path} is not readable ({type(e).__name__}); treating it as absent")
+            return None
+        raise
+    except UnicodeDecodeError as e:
+        raise ValueError(f"Secret file {path} is not valid UTF-8 text") from e
+    if content.endswith("\n"):
+        content = content[:-1]
+    return content
+
+
+def _read_managed_pg_password() -> Optional[str]:
+    """The internal-Postgres password file, in the same order startup.sh
+    reads them: the PGDATA copy first (it wins when both exist), then the
+    LETTA_DIR copy. Returns None when neither exists or neither is
+    readable (callers keep their existing fallback)."""
+    pgdata_dir = os.environ.get("PGDATA") or "/var/lib/postgresql/data"
+    pgdata_copy = _read_secret_file(os.path.join(pgdata_dir, ".letta_pg_password"), treat_unreadable_as_absent=True)
+    if pgdata_copy is not None:
+        return pgdata_copy
+    for candidate in _managed_letta_dirs():
+        copy_ = _read_secret_file(os.path.join(candidate, "pg_password"), treat_unreadable_as_absent=True)
+        if copy_ is not None:
+            return copy_
+    return None
+
+
+# The managed key lives under <letta_dir>/keys/encryption_key so that a
+# docker exec'd CLI — which inherits no environment — still resolves the
+# same key the server uses.
+_MANAGED_KEY_SUBPATH = os.path.join("keys", "encryption_key")
+# The image's data directory: startup.sh exports LETTA_DIR=/data/letta into
+# its own process, but a `docker exec`'d CLI inherits the container
+# environment — where LETTA_DIR may be unset — and would otherwise resolve
+# the managed files at ~/.letta and miss them. When LETTA_DIR is unset the
+# managed-location lookup checks this directory too (the same choice
+# startup.sh makes); an explicitly set LETTA_DIR is never widened.
+_IMAGE_DATA_DIR = "/data/letta"
+_KEY_CHARSET = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
+_KEY_MIN_LENGTH = 32
+
+
+def _managed_letta_dirs() -> list:
+    """The directories the managed-file lookup consults: the resolved
+    LETTA_DIR always; the image's /data/letta as well — only when LETTA_DIR
+    is unset — so a docker exec'd CLI (no environment) finds the files the
+    server wrote there."""
+    dirs = [str(_constants_letta_dir())]
+    explicit = os.environ.get("LETTA_DIR")
+    if not explicit and _IMAGE_DATA_DIR != dirs[0]:
+        dirs.append(_IMAGE_DATA_DIR)
+    return dirs
+
+# Each distinct source is logged once; the key value and length never are.
+_LOGGED_KEY_SOURCES: set = set()
+
+
+def _validate_key_file(path: str, content: str) -> str:
+    """A key file must hold at least 32 characters from [A-Za-z0-9_-] after
+    one trailing newline is stripped. Anything else is a hard error naming
+    the file — a typo must never degrade silently to 'no key'."""
+    if content == "":
+        raise ValueError(f"Encryption key file {path} is empty")
+    if len(content) < _KEY_MIN_LENGTH:
+        raise ValueError(f"Encryption key file {path} is too short (minimum {_KEY_MIN_LENGTH} characters)")
+    if any(ch not in _KEY_CHARSET for ch in content):
+        raise ValueError(f"Encryption key file {path} contains characters outside [A-Za-z0-9_-]")
+    return content
+
+
 # read pg_uri from ~/.letta/pg_uri or set to none, this is to support Letta Desktop
 default_pg_uri = None
 
@@ -325,6 +414,71 @@ class DatabaseChoice(str, Enum):
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="letta_", extra="ignore")
+
+    # v0.16.44: the admin credential is not accepted on data-plane routes
+    # (app and app_no_user scopes) unless explicitly allowed. "deny" is the
+    # default: data routes want an app credential. "allow" keeps the legacy
+    # behaviour (user_id header or default user) with a deprecation warning
+    # and an audit event.
+    admin_data_plane: Literal["allow", "deny"] = "deny"
+
+    #  migration aid (plan v4, flagged to the operator): restore the
+    #  trusted `user_id` header for app requests WITHOUT identity
+    # config. Default OFF — an app with identity_config never falls back
+    # to the header, and the startup warns when this is on.
+    # Both names are accepted (the docs and the startup warning say
+    # LETTA_ALLOW_APP_USER_HEADER; the field's env name is
+    # LETTA_APP_ALLOW_USER_HEADER); the documented name is canonical.
+    app_allow_user_header: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("letta_allow_app_user_header", "letta_app_allow_user_header", "app_allow_user_header"),
+    )
+
+    # Run limits: the deployment defaults are ON. An operator can lower
+    # them or disable one explicitly with 0 (warned once at startup);
+    # unset means these defaults. Negative values are refused at startup.
+    default_token_budget_run: int = 500_000
+    run_wall_clock_seconds: int = 900
+    # tool loop detection: a concrete on-config by default; the policy
+    # loader merges it under any stored policy
+    default_loop_detection: dict = Field(
+        default_factory=lambda: {"enabled": True, "window": 8, "threshold": 4}
+    )
+    # the operator switch for per-agent budget increases: without it,
+    # per-agent values can only lower budgets; with it, an increase comes
+    # only from an admin-written agent_security_overrides row of kind
+    # 'budget_increase' (audited), never from agent metadata
+    allow_agent_budget_increase: bool = False
+    # operator switch: allow run_code_with_tools on agents whose loop
+    # detection came from the deployment default rather than an
+    # admin-stored policy
+    allow_run_code_with_tools: bool = False
+    # v0.16.44: content/tool validation is ON by default (in audit mode);
+    # this is the operator's off switch, warned once at startup
+    content_validation_default: bool = True
+    # v0.16.44: what happens when tool-argument validation flags a call —
+    # "audit" records ARG_VALIDATION_FLAGGED and proceeds (the default),
+    # "deny" refuses the call; a validator crash refuses under deny and
+    # proceeds-with-event under audit
+    arg_validation_mode: str = "audit"
+
+    @field_validator("default_token_budget_run", "run_wall_clock_seconds")
+    @classmethod
+    def _run_limit_settings_are_not_negative(cls, v):
+        if v is None or v < 0:
+            raise ValueError("run-limit settings refuse negative values (0 disables, explicitly)")
+        return v
+
+    @field_validator("arg_validation_mode")
+    @classmethod
+    def _arg_validation_mode_is_known(cls, v):
+        if v not in ("audit", "deny"):
+            raise ValueError("arg_validation_mode must be 'audit' or 'deny'")
+        return v
+
+    # the tool-result / file-content data labels at request render
+    # (defaults on; off restores the pre-label bodies exactly)
+    label_tool_results: bool = True
 
     letta_dir: Optional[Path] = Field(
         Path(_constants_letta_dir()),
@@ -349,6 +503,17 @@ class Settings(BaseSettings):
     # SSE Streaming keepalive settings
     enable_keepalive: bool = Field(True, description="Enable keepalive messages in SSE streams to prevent timeouts")
     keepalive_interval: float = Field(20.0, description="Seconds between keepalive messages (default: 20)")
+
+    # Server-side step ceiling: requested step counts above this are clamped
+    # down to it at every agent step-loop entry (clamp_max_steps), and a
+    # request without a step count uses the default (50) or this ceiling if
+    # it is lower. Must be at least 1. This bounds a single agent step loop;
+    # group max_turns is a separate setting and is not clamped by this.
+    max_steps_ceiling: int = Field(
+        default=50,
+        ge=1,
+        description="Upper bound on requested agent step counts. Requests above it run at the ceiling; a request without a step count uses the default (50), or this ceiling if it is lower.",
+    )
 
     # SSE Streaming cancellation settings
     enable_cancellation_aware_streaming: bool = Field(True, description="Enable cancellation aware streaming")
@@ -545,10 +710,23 @@ class Settings(BaseSettings):
 
     # For encryption
     encryption_key: Optional[str] = None
+    # v0.16.44: the key may instead come from a file (LETTA_ENCRYPTION_KEY_FILE),
+    # or from the default managed location <letta_dir>/keys/encryption_key that
+    # startup.sh writes; see resolved_encryption_key() for the order and the
+    # validation rules.
+    encryption_key_file: Optional[str] = None
     # v0.16.39 (B-4): refuse to start when secrets would be stored in plaintext.
-    # Production setting — see README/SECURITY.md. Default stays False (dev setups
-    # keep working; a loud startup WARNING fires under secure mode instead).
-    require_encryption: bool = False
+    # v0.16.44: the requirement is ON by default — encryption is no longer
+    # optional. Setting this to false does NOT disable it (one WARNING says
+    # so at startup); the only opt-out is allow_plaintext_secrets below.
+    require_encryption: bool = True
+
+    # v0.16.44: the ONLY opt-out from required encryption. With no key and
+    # this set, secrets are stored in plaintext (per-write WARNING — the old
+    # fallback); with a key, secrets are encrypted as usual. It is refused on
+    # a database that already carries an encryption_key_check row (startup
+    # and preflight): an encrypted database cannot silently become plaintext.
+    allow_plaintext_secrets: bool = False
 
     # File processing timeout settings
     file_processing_timeout_minutes: int = 30
@@ -570,6 +748,64 @@ class Settings(BaseSettings):
         description="When true, prevents fallback to default actor in get_actor_or_default_async. Raises NoResultFound if actor_id is None.",
     )
 
+    def resolved_encryption_key(self) -> tuple:
+        """Resolve the encryption key from, in order:
+
+        1. the LETTA_ENCRYPTION_KEY environment variable (this field);
+        2. the file named by LETTA_ENCRYPTION_KEY_FILE (this field);
+        3. <letta_dir>/keys/encryption_key, the managed location
+           startup.sh writes, when that file exists — this lets a docker
+           exec'd CLI find the key without environment variables.
+
+        File contents are read as text with one trailing newline stripped
+        and must be at least 32 characters from [A-Za-z0-9_-]. An empty,
+        short or invalid file raises, naming the file — never a silent
+        fall-through to "no key". When both the environment and a key file
+        are present and differ, this raises naming both sources; identical
+        values are accepted.
+
+        Returns (key_or_None, source) where source is "env", "file:<path>"
+        or "none". The source is logged once per distinct value; the key,
+        its length and any part of it are never logged.
+        """
+        env_key = self.encryption_key
+        file_path = self.encryption_file_path()
+        file_key = _validate_key_file(file_path, _read_secret_file(file_path)) if file_path is not None else None
+
+        if env_key and file_key is not None and env_key != file_key:
+            raise ValueError(
+                f"Two different encryption keys are configured: the LETTA_ENCRYPTION_KEY environment variable and the key file {file_path}. "
+                "Set only one, or make them identical."
+            )
+
+        if env_key:
+            source = "env"
+        elif file_key is not None:
+            source = f"file:{file_path}"
+        else:
+            source = "none"
+
+        if source not in _LOGGED_KEY_SOURCES:
+            _LOGGED_KEY_SOURCES.add(source)
+            if source != "none":
+                logger.info(f"Encryption key source: {source}")
+
+        key = env_key or file_key
+        return key, source
+
+    def encryption_file_path(self) -> Optional[str]:
+        """The key file to consult: the explicit setting when set, otherwise
+        the managed location when that file exists — under the resolved
+        LETTA_DIR, and (with LETTA_DIR unset) under the image's data
+        directory as well. None when neither exists."""
+        if self.encryption_key_file:
+            return self.encryption_key_file
+        for candidate in _managed_letta_dirs():
+            managed = os.path.join(candidate, _MANAGED_KEY_SUBPATH)
+            if os.path.exists(managed):
+                return managed
+        return None
+
     @property
     def letta_pg_uri(self) -> str:
         if self.pg_uri:
@@ -577,6 +813,14 @@ class Settings(BaseSettings):
         elif self.pg_db and self.pg_user and self.pg_password and self.pg_host and self.pg_port:
             return f"postgresql+pg8000://{self.pg_user}:{self.pg_password}@{self.pg_host}:{self.pg_port}/{self.pg_db}"
         else:
+            # v0.16.44: in the single-container internal-Postgres layout the
+            # password lives in a 0600 file (startup.sh writes it); a
+            # docker exec'd CLI has no env vars, so read the same files in
+            # the same order startup.sh does. The password is URL-escaped
+            # and is never logged or included in exception text.
+            managed_password = _read_managed_pg_password()
+            if managed_password is not None:
+                return f"postgresql+pg8000://letta:{quote(managed_password, safe='')}@localhost:5432/letta"
             return "postgresql+pg8000://letta:letta@localhost:5432/letta"
 
     # add this property to avoid being returned the default

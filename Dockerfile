@@ -1,9 +1,9 @@
 # Start with pgvector base for builder
-# digest = the OCI index sha for the 0.8.1-pg15 tag (docker buildx imagetools
-# inspect pgvector/pgvector:0.8.1-pg15; recorded 2026-12-04)
-FROM pgvector/pgvector:0.8.1-pg15@sha256:94aee7e88f98125114657cab98e28c5dfa8dd517a6bf83fd98b503439f1e3de6 AS builder
+# digest = the OCI index sha for the 1.0.0-pg17 tag (docker buildx imagetools
+# inspect pgvector/pgvector:1.0.0-pg17; recorded 2026-12-08)
+FROM pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061 AS builder
 # Install Python and required packages
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \
     python3-venv \
     python3-full \
@@ -15,7 +15,8 @@ RUN apt-get update && apt-get install -y \
 ARG LETTA_ENVIRONMENT=DEV
 ENV LETTA_ENVIRONMENT=${LETTA_ENVIRONMENT} \
     UV_NO_PROGRESS=1 \
-    UV_PYTHON_PREFERENCE=system \
+    UV_PYTHON_PREFERENCE=only-managed \
+    UV_PYTHON_INSTALL_DIR=/app/uv-python \
     UV_CACHE_DIR=/tmp/uv_cache
 
 # Set for other builds
@@ -24,12 +25,16 @@ ENV LETTA_VERSION=${LETTA_VERSION}
 
 WORKDIR /app
 
-# Create and activate virtual environment
-RUN python3 -m venv /opt/venv
-ENV PATH="/opt/venv/bin:$PATH"
-
-# Now install uv and uvx in the virtual environment
+# Now install uv and uvx
 COPY --from=ghcr.io/astral-sh/uv:0.9.18@sha256:5713fa8217f92b80223bc83aac7db36ec80a84437dbc0d04bbc659cae030d8c9 /uv /uvx /usr/local/bin/
+
+# The image's Python: one pinned uv-managed CPython under /app, the same
+# minor CI tests on (.python-version 3.12). The patch pin joins the monthly
+# dependency cadence (bump 3.12.12 here with the Dependabot pass). It must
+# live under /app because the Landlock sandbox's allowed read paths cover
+# /app but not /root, and the venv resolves its base interpreter through
+# pyvenv.cfg's home.
+RUN uv python install 3.12.12
 
 
 # Copy dependency files first (cached unless pyproject.toml or uv.lock change)
@@ -42,45 +47,96 @@ COPY pyproject.toml uv.lock README.md ./
 # (plans/V016_40_CONSUMER_EXTRAS_REQUEST.md): postgres+sqlite+server+external-tools
 # are load-bearing for the rig; desktop/experimental/modal/profiling/bedrock/
 # pinecone/redis/cloud-tool-sandbox await KEEP/DROP answers.
-RUN uv sync --frozen --no-dev --python 3.11 \
+RUN uv sync --frozen --no-dev --python 3.12.12 \
     --extra postgres --extra sqlite --extra server --extra redis
 
 # Copy the rest of the application code
 COPY . .
 
-# Install the letta package itself into /app/.venv.
-# `uv sync` above ran before the source existed, so the project install it
-# recorded is metadata-only (dist-info, no modules) — the `letta` console
-# script then fails with ModuleNotFoundError unless PYTHONPATH=/app is set
-# externally (which is how the teaching-app consumer's compose happened to boot it). Installing
-# from the now-present source makes the image self-contained. --no-deps:
-# dependencies are already synced and cached.
+# Install the letta package itself into /app/.venv now that the source is
+# present (the sync ran before the source existed, so its project install is
+# metadata-only). --no-deps: dependencies are already synced and cached.
 RUN uv pip install --python /app/.venv/bin/python --no-deps .
 
+# The runtime venv carries no build tooling: the venv bootstrap seeds
+# wheel, and setuptools vendors wheel and jaraco.context copies under
+# _vendor — none of which the runtime loads.
+RUN rm -rf \
+        /app/.venv/lib/python3.12/site-packages/wheel* \
+        /app/.venv/lib/python3.12/site-packages/setuptools/_vendor/wheel-* \
+        /app/.venv/lib/python3.12/site-packages/setuptools/_vendor/jaraco.context-*
+
+# The venv must resolve its base interpreter inside /app (the Landlock
+# sandbox's read rule covers /app but never /root): fail the build otherwise.
+RUN case "$(grep '^home = ' /app/.venv/pyvenv.cfg | cut -d' ' -f3)" in \
+        /app/*) ;; \
+        *) echo "FATAL: the venv home is outside /app: $(grep '^home = ' /app/.venv/pyvenv.cfg)" >&2; exit 1 ;; \
+    esac
+
+# The managed CPython ships its own pip in its site-packages; the venv never
+# loads it (include-system-site-packages = false), and an unmanaged pip would
+# surface in the Trivy gate — delete it from the managed tree.
+RUN rm -rf /app/uv-python/cpython-3.12.12-linux-*/lib/python3.12/site-packages/pip \
+        /app/uv-python/cpython-3.12.12-linux-*/lib/python3.12/site-packages/pip-*.dist-info \
+        /app/uv-python/cpython-3.12.12-linux-*/lib/python3.12/site-packages/setuptools \
+        /app/uv-python/cpython-3.12.12-linux-*/lib/python3.12/site-packages/setuptools-*.dist-info
+
+# The Landlock exec rule covers /app/.venv/bin only, so the venv's interpreter
+# must be a REAL binary there (a symlink to /app/uv-python/bin would be denied
+# at exec time on its resolved path).
+RUN set -e; \
+    rm -f /app/.venv/bin/python /app/.venv/bin/python3 /app/.venv/bin/python3.12; \
+    cp /app/uv-python/cpython-3.12.12-linux-*/bin/python3.12 /app/.venv/bin/python; \
+    ln /app/.venv/bin/python /app/.venv/bin/python3; \
+    ln /app/.venv/bin/python /app/.venv/bin/python3.12; \
+    /app/.venv/bin/python -c "import json, ssl; print('stdlib-ok')"; \
+    /app/.venv/bin/alembic --help > /dev/null
+
 # Runtime stage
-FROM pgvector/pgvector:0.8.1-pg15@sha256:94aee7e88f98125114657cab98e28c5dfa8dd517a6bf83fd98b503439f1e3de6 AS runtime
+FROM pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061 AS runtime
 
 # Overridable Node.js version with --build-arg NODE_VERSION (FULL version — the
 # tarball checksums are pinned per version, so "22" would check nothing)
-ARG NODE_VERSION=22.23.5
+ARG NODE_VERSION=26.14.0
 # sha256s from https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt (captured
-# 2026-12-04); the build verifies the download against these before extracting.
-ARG NODE_SHA256_AMD64=cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8
-ARG NODE_SHA256_ARM64=2babb9eb5264860d540849f4b064a6fbdebcdc323657d9d382ce23d313fd5e09
+# 2026-12-08; v26 is the current LTS line, Lithium); the build verifies the
+# download against these before extracting.
+ARG NODE_SHA256_AMD64=9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1
+ARG NODE_SHA256_ARM64=99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833915e872b
+
+# npm replaces the copy bundled in the Node tarball; pinned to an exact
+# release (the then-current npm@latest, registry.npmjs.org/npm/latest).
+# The npm-tree "tar" package is pinned separately: its sha256 was taken
+# from the bytes whose sha512 matches the registry's published
+# integrity string for that exact version
+# (registry.npmjs.org/tar/7.5.24, dist.integrity).
+ARG NPM_VERSION=12.2.3
+ARG TAR_VERSION=7.5.24
+ARG TAR_SHA256=c6720e7bb10839d1bc01261741b12ec0e5f46d16f15f5e5691ce6bae561d85f6
 
 # Allow overriding the OpenTelemetry Collector version and let Docker inject TARGETARCH during build
-ARG OTEL_VERSION=0.96.0
-# sha256s from the release's opentelemetry-collector-releases_otelcol-contrib_checksums.txt
-# (https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${OTEL_VERSION}/opentelemetry-collector-releases_otelcol-contrib_checksums.txt);
-# the release also publishes a cosign signature for that file, which is NOT
-# verified by this build
-ARG OTEL_SHA256_AMD64=c3857481e9eb7319cd1e6978ed76c2a9e934400cdacf7a6b696579a858fde3ef
-ARG OTEL_SHA256_ARM64=8770bc05103220063670c600cf77b030e30f937aad8d30267ff68d61aafb051d
+ARG OTEL_VERSION=0.166.0
+# sha256s from the release's per-asset sidecar files
+# (https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${OTEL_VERSION}/otelcol-contrib_${OTEL_VERSION}_linux_<arch>.tar.gz.sha256);
+# the release also publishes sigstore signatures for those files, which are
+# NOT verified by this build. Recorded 2026-12-08.
+ARG OTEL_SHA256_AMD64=928cb39c115d428c53211818b7e33cd8b26810b8896dc74e0bd13b8d1457c391
+ARG OTEL_SHA256_ARM64=595e0f99e24d6e161f6fb4a0deea28ac18c4b93c5a4ee482fd3c0f85cbf15582
 ARG TARGETARCH
 
 RUN apt-get update && \
-    apt-get install -y curl python3 python3-venv libpq-dev redis-server && \
+    apt-get install -y --no-install-recommends curl python3 python3-venv libpq-dev redis-server && \
+    apt-get install -y --no-install-recommends --only-upgrade \
+        zstd=1.5.7+dfsg-1+deb13u1 \
+        libzstd1=1.5.7+dfsg-1+deb13u1 \
+        libc-bin=2.41-12+deb13u6 \
+        libc6=2.41-12+deb13u6 \
+        libc-l10n=2.41-12+deb13u6 \
+        locales=2.41-12+deb13u6 && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
+# The --only-upgrade line above is a bridge: REMOVE it once the pinned
+# base digest's snapshot carries the fixed zstd (1.5.7+dfsg-1+deb13u1)
+# and glibc (2.41-12+deb13u6).
 
 # Node.js from the official nodejs.org tarball (https://nodejs.org/dist/),
 # verified against the published SHASUMS256.txt lines (vendored as ARGs above)
@@ -101,7 +157,17 @@ RUN set -eux; \
     ln -sf "/usr/local/lib/nodejs/node-v${NODE_VERSION}-linux-${NODE_ARCH}/bin/node" /usr/local/bin/node; \
     ln -sf "/usr/local/lib/nodejs/node-v${NODE_VERSION}-linux-${NODE_ARCH}/bin/npm" /usr/local/bin/npm; \
     ln -sf "/usr/local/lib/nodejs/node-v${NODE_VERSION}-linux-${NODE_ARCH}/bin/npx" /usr/local/bin/npx; \
-    rm -f "/tmp/${NODE_TARBALL}"
+    npm config set prefix "/usr/local/lib/nodejs/node-v${NODE_VERSION}-linux-${NODE_ARCH}" && \
+    npm install -g --no-audit --no-fund npm@${NPM_VERSION} && \
+    cd "/usr/local/lib/nodejs/node-v${NODE_VERSION}-linux-${NODE_ARCH}/lib/node_modules/npm" && \
+    rm -rf node_modules/tar && mkdir -p node_modules/tar && \
+    curl -fsSL "https://registry.npmjs.org/tar/-/tar-${TAR_VERSION}.tgz" -o /tmp/npm-tar.tgz && \
+    echo "${TAR_SHA256}  /tmp/npm-tar.tgz" | sha256sum --check --status && \
+    tar -xzf /tmp/npm-tar.tgz -C node_modules/tar --strip-components=1 && \
+    rm -f /tmp/npm-tar.tgz && \
+    rm -f "/tmp/${NODE_TARBALL}" && \
+    test -f node_modules/tar/package.json && \
+    npm --version
 
 RUN set -eux; \
     case "${TARGETARCH:-amd64}" in \
@@ -117,6 +183,22 @@ RUN set -eux; \
     tar xzf /tmp/otel-collector.tar.gz -C /usr/local/bin && \
     rm /tmp/otel-collector.tar.gz && \
     mkdir -p /etc/otel
+
+
+# The privilege-drop call sites (the base image's entrypoint and our
+# startup.sh) invoke gosu to drop to the postgres user. Every gosu binary
+# the base ships - and every release upstream has published - carries
+# Go-runtime findings no gosu release fixes, so the image ships a
+# setpriv-backed shim instead (gosu-shim.sh, unit-tested), installed at
+# the PATH-preferred location and covering every other copy. The call
+# sites keep their spelling; no gosu binary exists in the image. The
+# grep asserts the file at the runtime path is the shim before the smoke
+# call — the gosu-path suppression below is only safe while that holds.
+COPY gosu-shim.sh /usr/local/bin/gosu
+RUN chmod 0755 /usr/local/bin/gosu && \
+    grep -q '^exec setpriv' /usr/local/bin/gosu && \
+    rm -f /usr/bin/gosu && \
+    gosu nobody true
 
 # Add OpenTelemetry Collector configs
 COPY otel/otel-collector-config-file.yaml /etc/otel/config-file.yaml
@@ -139,6 +221,20 @@ WORKDIR /app
 
 # Copy virtual environment and app from builder
 COPY --from=builder /app .
+
+# A dangling interpreter must fail the BUILD, not the first boot: the venv's
+# python and alembic run here, in the final stage, before anything else.
+# The import runs against a THROWAWAY LETTA_DIR that this RUN removes —
+# letta.log creates <LETTA_DIR>/logs at import, and a /root/.letta baked
+# into the image would trip startup.sh's pre-v0.16.41 banner at runtime
+# (skipping the LETTA_DIR export, breaking tool execution and the managed
+# key path on every default deployment). The build fails if /root/.letta
+# exists afterwards. No ENV LETTA_DIR is set: real pre-.41 volumes must
+# still be detected.
+RUN LETTA_DIR=/tmp/build-check /app/.venv/bin/python -c "import letta" && \
+    LETTA_DIR=/tmp/build-check /app/.venv/bin/alembic --help > /dev/null && \
+    rm -rf /tmp/build-check && \
+    test ! -e /root/.letta
 
 # Force DNS over TCP at runtime (Landlock sandbox blocks UDP; glibc resolver needs TCP)
 # Handled by RES_OPTIONS=use-vc in the compose environment — no /etc/resolv.conf write needed.
@@ -165,8 +261,12 @@ RUN groupadd --gid 1000 letta && \
 
 # Copy initialization SQL if it exists
 COPY init.sql /docker-entrypoint-initdb.d/
+COPY letta-entrypoint.sh /usr/local/bin/letta-entrypoint.sh
+RUN chmod 0755 /usr/local/bin/letta-entrypoint.sh
 
 EXPOSE 8283
 
-ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
+# The letta entrypoint wraps the base entrypoint with the embedded
+# postgres data-directory major guard (see letta-entrypoint.sh).
+ENTRYPOINT ["/usr/local/bin/letta-entrypoint.sh"]
 CMD ["./letta/server/startup.sh"]
