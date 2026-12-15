@@ -16,3 +16,10 @@ patch releases. The published image is unaffected.
 The optional `external-tools` and `desktop` extras now install LangChain
 1.x, so LangChain-based tool code written against the 0.3 interfaces may
 need updating. The published image does not include these extras.
+
+### The image ships no default database password
+
+The image no longer carries a default database password in its
+environment. Single-container installs generate one on first boot and
+keep it on the volume, exactly as before. Anyone who relied on the old
+default must pass their own database password.

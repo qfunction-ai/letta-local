@@ -97,15 +97,34 @@ pip install -e .
 
 ### 2. Set up PostgreSQL
 
+Generate the password into `.env` (never commit that file; the same
+base64url form as the compose section, so it holds no quote characters):
+
+```bash
+grep -q '^LETTA_PG_PASSWORD=' .env || echo "LETTA_PG_PASSWORD=$(openssl rand -base64 24 | tr '+/' '-_')" >> .env
+set -a; . ./.env; set +a
+```
+
 ```bash
 docker run -d --name letta-postgres -p 127.0.0.1:5433:5432 \
-  -e POSTGRES_USER=letta -e POSTGRES_PASSWORD=letta -e POSTGRES_DB=letta \
+  -e POSTGRES_USER=letta -e POSTGRES_PASSWORD=$LETTA_PG_PASSWORD -e POSTGRES_DB=letta \
   pgvector/pgvector:pg16
 ```
 
-Run Alembic migrations:
+The pgvector image ships the extension but does not enable it per
+database; enable it before the migrations:
 
 ```bash
+docker exec letta-postgres psql -U letta -d letta \
+  -c "CREATE EXTENSION IF NOT EXISTS vector;"
+```
+
+Export the database URI built from that password, then run the
+migrations against it:
+
+```bash
+export LETTA_PG_URI="postgresql+asyncpg://letta:$LETTA_PG_PASSWORD@localhost:5433/letta"
+
 cd letta
 alembic upgrade head
 ```
@@ -135,7 +154,7 @@ Make the key **once** and keep it: a restart with a different key cannot read th
 python -c "import secrets;print(secrets.token_urlsafe(48))" > ~/.letta-encryption-key && chmod 600 ~/.letta-encryption-key
 LETTA_SERVER_PASSWORD="my-local-password" \
 LETTA_ENCRYPTION_KEY_FILE=~/.letta-encryption-key \
-LETTA_PG_URI="postgresql+asyncpg://letta:letta@localhost:5433/letta" \
+LETTA_PG_URI="postgresql+asyncpg://letta:$LETTA_PG_PASSWORD@localhost:5433/letta" \
 python -c "from letta.server.rest_api.app import start_server; start_server(port=8383)"
 ```
 
