@@ -93,3 +93,45 @@ def test_the_trivyignore_venv_paths_match_the_dockerfile_python():
         f".trivyignore.yaml names venv paths for python {wrong} but the "
         f"Dockerfile pins {version} — the gate suppressions would never match"
     )
+
+
+def test_the_shipped_compose_pins_our_image_loopback_and_services():
+    """The shipped compose setup ships the secure posture: the server
+    image is our published image at the release's version (from
+    pyproject.toml), no debug setting is on, every published host port
+    binds to loopback, and every `docker compose exec`/`run` target in
+    README and docs is a service name in compose.yaml (a network alias
+    like letta-db is not a service and the command fails as written)."""
+    import re
+
+    import yaml
+
+    compose = yaml.safe_load((REPO / "compose.yaml").read_text())
+    services = compose["services"]
+    pyproject = (REPO / "pyproject.toml").read_text()
+    version = re.search(r'^version = "(.+)"', pyproject, flags=re.MULTILINE).group(1)
+
+    assert services["letta_server"]["image"] == f"ghcr.io/qfunction-ai/letta-local:{version}", services["letta_server"]["image"]
+
+    for name, svc in services.items():
+        for env in svc.get("environment", []) or []:
+            assert "DEBUG=True" not in env, (name, env)
+
+    published = []
+    for name, svc in services.items():
+        for port in svc.get("ports", []) or []:
+            mapping = port if isinstance(port, str) else f"{port.get('host_ip', '')}:{port.get('published', '')}:{port.get('target', '')}"
+            published.append((name, mapping))
+    assert published, "compose must publish ports to check the bindings"
+    for name, mapping in published:
+        assert mapping.startswith("127.0.0.1:"), (name, mapping)
+
+    for doc in ["README.md"] + [str(p.relative_to(REPO)) for p in sorted((REPO / "docs").glob("*.md"))]:
+        text = (REPO / doc).read_text()
+        targets = [
+            t
+            for t in re.findall(r"docker compose (?:exec|run)(?: -T)? (\S+)", text)
+            if t not in ("-T", "-d")
+        ]
+        for target in targets:
+            assert target in services, (doc, target)

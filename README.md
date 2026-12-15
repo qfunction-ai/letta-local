@@ -258,6 +258,8 @@ Ambiguous rows block `--apply` unless you re-enter those secrets through the API
 Compose requires both a database password and an encryption key — the
 stack refuses to start without them.
 
+The shipped `compose.yaml` publishes its host ports (8083, 8283 and nginx's 80) on loopback only — they are reachable from this host, not from the network. Exposing them beyond the host means putting TLS in front and changing the binding knowingly.
+
 Generate both into `.env` (never commit that file), appending only when
 absent so a re-run never replaces a key that already reads stored
 secrets. The encryption key is generated **once** and kept — a key regenerated on every boot cannot
@@ -278,7 +280,7 @@ password, rotate it without losing data:
 2. Generate the new password into a shell variable, then pipe the `ALTER USER` statement into psql — the password never appears on a command line. Update `.env` to the new value before dropping the variable:
    ```bash
    NEWPW="$(openssl rand -base64 24 | tr '+/' '-_')"
-   printf "ALTER USER letta PASSWORD '%s';\n" "$NEWPW" | docker compose exec -T letta-db psql -U letta -d letta
+   printf "ALTER USER letta PASSWORD '%s';\n" "$NEWPW" | docker compose exec -T letta_db psql -U letta -d letta
    grep -v '^LETTA_PG_PASSWORD=' .env > .env.new
    printf 'LETTA_PG_PASSWORD=%s\n' "$NEWPW" >> .env.new
    mv .env.new .env && chmod 600 .env
