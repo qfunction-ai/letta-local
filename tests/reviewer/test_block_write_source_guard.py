@@ -25,7 +25,7 @@ small; additions require a justification comment here.
 import ast
 from pathlib import Path
 
-PKG_ROOT = Path(__file__).resolve().parents[1] / "letta"
+PKG_ROOT = Path(__file__).resolve().parents[2] / "letta"
 
 PROTECTED_FIELDS = {"value", "label", "read_only", "description"}
 
@@ -129,6 +129,19 @@ def _find_hits():
 
 
 def test_no_block_field_writes_outside_guard():
+    # the scan must actually cover the package: from tests/reviewer/ the
+    # root once resolved one level short (tests/letta), finding zero
+    # files and making this test unable to fail
+    scanned = list(_iter_python_files())
+    assert len(scanned) >= 400, (
+        f"the source scan covered only {len(scanned)} files — the package "
+        "root is wrong, so the guard checks nothing"
+    )
+    guarded = PKG_ROOT / "services" / "block_manager.py"
+    assert guarded in scanned, (
+        "services/block_manager.py is not among the scanned files — the "
+        "package root is wrong, so the guard checks nothing"
+    )
     hits = _find_hits()
     assert hits == [], (
         "Block-field writes found outside the guarded helper functions. "

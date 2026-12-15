@@ -1,9 +1,9 @@
 # v0.16.44 consumer notice
 
 **From:** the LettaLocal maintainers
-**Date:** 2026-12-13 (draft; final at release)
+**Date:** 2026-12-14
 
-This release makes the secure configuration the default. Each change below says what changes for consumers and how to opt out. Sections are added as each change lands.
+This release makes the secure configuration the default. Each change below says what changes for consumers and how to opt out.
 
 ## Required release-note lines
 
@@ -64,7 +64,7 @@ is in [docs/backup-restore.md](docs/backup-restore.md).
 **What changes.** The server can now register applications (apps) through
 the admin API (`/v1/admin`, gated on the server password). A new app is
 created together with its **own fresh organization**, named after the app:
-an app's users and, in a later round, its credentials and data live in that
+an app's users, credentials and data live in that
 organization. An app can also be attached to a different organization; the
 deployment's shared **default organization requires an explicit
 acknowledgement** (a flag on the attach request, stored with the
@@ -168,13 +168,13 @@ user, naming one of the app's organizations.
 execution: arguments are matched against the tool's JSON schema and
 scanned for attack patterns (path traversal and SQL-injection markers).
 In the v3 loop, tool outputs are also scanned for prompt-injection
-patterns. This used to be off unless the teaching app explicitly
+patterns. This used to be off unless the client application explicitly
 enabled it in agent metadata.
 
 **What changes.** For an operator reading the audit event stream: new
 `arg_validation_flagged` events appear for tool calls whose arguments
 trip the validator. **v3 tool outputs change too**: output validation
-used to be off unless the teaching app enabled it — now a v3 output
+used to be off unless the client application enabled it — now a v3 output
 that trips the scanner gets the `[SECURITY WARNING]` appended where
 before it passed through silently (unless the app had opted in, in
 which case nothing changes). **Audit is the default**: a flagged call
@@ -234,7 +234,7 @@ otherwise restore the later sections into the wrong database):
 grep -vE '^\\(un)?restrict ' letta-dump.sql > letta-dump.clean.sql
 ```
 
-then restore with the sequence the upgrade witness uses: start the new
+then restore with this sequence: start the new
 image on an empty data volume with the postgres command overridden so
 no server, migrations or seed run (`docker run -d --name <tmp>
 -v <data-volume>:/var/lib/postgresql/data -e POSTGRES_USER=letta -e
