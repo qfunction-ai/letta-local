@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Type, Union
 
 if TYPE_CHECKING:
     try:
-        from langchain.tools.base import BaseTool as LangChainBaseTool
+        from langchain_core.tools import BaseTool as LangChainBaseTool
     except ImportError:
         LangChainBaseTool = None
 

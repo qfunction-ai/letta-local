@@ -19,13 +19,16 @@ LOCK = REPO / "uv.lock"
 FLOORS = {
     "granian": "2.7.4",
     "langchain": "0.3.30",
-    "langchain-core": "0.3.85",
     "langsmith": "0.8.18",
     "msgpack": "1.2.3",
     "python-engineio": "4.13.2",
     "python-socketio": "5.16.2",
     "tornado": "6.5.9",
-    "virtualenv": "21.7.12",
+    "virtualenv": "21.14.9",
+    "soupsieve": "3.0.2",
+    "langchain-core": "1.2.22",
+    "httpx2": "2.12.0",
+    "httpcore2": "2.10.0",
 }
 
 
