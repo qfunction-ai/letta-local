@@ -122,7 +122,7 @@ server = [
 # ====== LLM Providers ======
 bedrock = [
     "boto3>=1.36.24",
-    "aioboto3>=14.3.0",
+    "aioboto3>=15.5.0",
 ]
 
 # ====== Development ======
