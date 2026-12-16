@@ -675,7 +675,13 @@ def setup_tracing(
         # Add middleware first
         app.middleware("http")(_trace_request_middleware)
 
-        # Add dependency to v1 routes
+        # Add dependency to the /v1 routes. setup_tracing runs BEFORE the
+        # routers are included, so the append must land on the SOURCE
+        # routers (inclusion copies it onto the app's routes; appending to
+        # an included APIRoute's dependencies list does not change its
+        # already-built dependant). This is exclusion matching, not a
+        # security read of the template — the security readers go through
+        # the identity map in route_scopes.
         from letta.server.rest_api.routers.v1 import ROUTERS as V1_ROUTES
 
         for router in V1_ROUTES:

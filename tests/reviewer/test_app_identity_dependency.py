@@ -14,7 +14,6 @@ from unittest.mock import MagicMock
 
 import jwt as pyjwt
 import pytest
-from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import HTTPException
 
@@ -83,7 +82,6 @@ def real_identity_world(monkeypatch):
             monkeypatch.setattr(module, "db_registry", fake)
 
     from letta.orm.organization import Organization
-    from letta.security.server_credentials import resolve_server_password
     from letta.server.db import db_registry
 
     async def seed():
@@ -178,7 +176,20 @@ def _call_get_headers(principal, path="/v1/agents", actor_id=None, assertion=Non
 
     request = MagicMock()
     request.state.principal = principal
-    request.scope = {"route": SimpleNamespace(path=path)}
+    # the gate reads the route template through the app's identity map:
+    # give the mock request an app whose map contains this route
+    from types import SimpleNamespace as _NS
+
+    import letta.server.rest_api.route_scopes as _rs
+
+    mock_route = _NS(path=path)
+
+    class _MockApp:
+        pass
+
+    mock_app = _MockApp()
+    _rs._ROUTE_IDENTITY_MAPS[mock_app] = {id(mock_route): (mock_route, path)}
+    request.scope = {"route": mock_route, "app": mock_app}
     request.headers = {"X-Letta-User-Assertion": assertion} if assertion is not None else {}
     kwargs = dict(
         actor_id=actor_id,
@@ -203,7 +214,6 @@ def test_identity_set_through_the_route_verifies_end_to_end(real_identity_world,
     """Set identity_config through the admin ROUTE, then an assertion
     verifies end to end through get_headers with the real Principal and
     the real app row."""
-    import letta.server.rest_api.dependencies as deps
     import letta.server.rest_api.routers.v1.admin as admin
     from letta.services.user_manager import UserManager
 

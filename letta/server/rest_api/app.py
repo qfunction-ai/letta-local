@@ -1050,6 +1050,12 @@ def create_application() -> "FastAPI":
     # / static files
     mount_static_files(app)
 
+    # the route identity map: route object -> full template, built once
+    # at startup from the same derivation every template reader uses
+    from letta.server.rest_api.route_scopes import build_route_identity_map
+
+    build_route_identity_map(app)
+
     no_generation = "--no-generation" in sys.argv
 
     # Generate OpenAPI schema after all routes are mounted

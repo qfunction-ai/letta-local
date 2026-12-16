@@ -106,7 +106,9 @@ async def enforce_principal(request: Request) -> Principal:
     if request.headers.get("x-letta-organization") is not None:
         from letta.server.rest_api.route_scopes import SCOPE_APP, SCOPE_APP_NO_USER, classify
 
-        path = getattr(request.scope.get("route"), "path", None)
+        from letta.server.rest_api.route_scopes import request_route_template
+
+        path = request_route_template(request)
         on_data_plane = classify(path) in (SCOPE_APP, SCOPE_APP_NO_USER)
         if principal.kind != "app" or request.headers.get("user_id") is not None or not on_data_plane:
             raise HTTPException(
@@ -116,8 +118,9 @@ async def enforce_principal(request: Request) -> Principal:
 
     from letta.server.rest_api.route_scopes import classify
 
-    route = request.scope.get("route")
-    path = getattr(route, "path", None)
+    from letta.server.rest_api.route_scopes import request_route_template
+
+    path = request_route_template(request)
 
     scope_kind = classify(path)
     if scope_kind is None:

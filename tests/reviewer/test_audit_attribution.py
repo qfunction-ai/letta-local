@@ -1215,7 +1215,19 @@ def test_the_sandbox_refusal_event_carries_the_app_attribution(attribution_world
     )
     request = _MM()
     request.state.principal = _NS(kind="app", app_id=app_id, credential_id="cred-sandbox")
-    request.scope = {"route": _NS(path="/v1/agents/agent-sandbox-1/tools/run")}
+    # the gate reads the route template through the app's identity map:
+    # give the mock request an app whose map contains this route
+
+    import letta.server.rest_api.route_scopes as _rs
+
+    _mock_route = _NS(path="/v1/agents/agent-sandbox-1/tools/run")
+
+    class _MockApp:
+        pass
+
+    _mock_app = _MockApp()
+    _rs._ROUTE_IDENTITY_MAPS[_mock_app] = {id(_mock_route): (_mock_route, "/v1/agents/agent-sandbox-1/tools/run")}
+    request.scope = {"route": _mock_route, "app": _mock_app}
     request.headers = {"X-Letta-User-Assertion": assertion}
     kwargs = dict(
         actor_id=None,

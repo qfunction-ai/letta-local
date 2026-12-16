@@ -176,8 +176,9 @@ async def get_headers(
             )
 
         principal = getattr(request.state, "principal", None)
-        route = request.scope.get("route")
-        path_template = getattr(route, "path", None)
+        from letta.server.rest_api.route_scopes import request_route_template
+
+        path_template = request_route_template(request)
         scope_kind = classify(path_template) if path_template else None
         on_data_plane = scope_kind in (SCOPE_APP, SCOPE_APP_NO_USER)
 

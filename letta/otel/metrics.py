@@ -88,9 +88,11 @@ def _record_endpoint_metrics(
 ):
     """Record endpoint latency and request count metrics."""
     try:
-        # Get the route pattern for better endpoint naming
-        route = request.scope.get("route")
-        endpoint_name = route.path if route and hasattr(route, "path") else "unknown"
+        # Get the route pattern for better endpoint naming, from the
+        # app's identity map (fail closed to "unknown")
+        from letta.server.rest_api.route_scopes import request_route_template
+
+        endpoint_name = request_route_template(request) or "unknown"
 
         attrs = {
             "endpoint_path": endpoint_name,

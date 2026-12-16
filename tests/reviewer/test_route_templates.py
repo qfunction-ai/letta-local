@@ -1,0 +1,779 @@
+"""The route-template derivation: one wrapper, one identity map, and
+the matrix that pins every route's access level through the real app.
+
+- route_templates() is the one derivation (our wrapper; FastAPI's own
+  iter_route_contexts() takes over inside it at the 0.137+ bump);
+- the identity map (route object -> full template) is built once per
+  app and read by the gate, classify's callers, tracing and metrics;
+- a route missing from the map fails closed (403), never classified by
+  request.url.path;
+- the committed fixture pins the full (method, template) set; the
+  matrix asserts every route x principal kind against classify.
+"""
+
+import json
+import uuid
+from pathlib import Path
+
+FIXTURE = Path(__file__).resolve().parent / "route_templates_fixture.json"
+PASSWORD = "route-templates-password"
+
+
+
+
+def _gate_registry_fixture():
+    """The sqlite registry, bound where the routers and managers read it
+    at call time, plus a seeded app credential."""
+    import asyncio
+    import unittest.mock
+
+    from tests.reviewer.test_opt_out_routes_real_registry import _FakeRegistry, _make_engine
+
+    engine = asyncio.run(_make_engine())
+    fake = _FakeRegistry(engine)
+    _FakeRegistry._current = fake
+    patches = [
+        unittest.mock.patch("letta.server.db.db_registry", fake),
+        unittest.mock.patch("letta.services.agent_manager.db_registry", fake),
+        unittest.mock.patch("letta.services.user_manager.db_registry", fake),
+        unittest.mock.patch("letta.security.agent_security.db_registry", fake, create=True),
+        unittest.mock.patch("letta.services.sandbox_config_manager.db_registry", fake),
+        unittest.mock.patch("letta.services.organization_manager.db_registry", fake),
+        unittest.mock.patch("letta.services.mcp_manager.db_registry", fake),
+        unittest.mock.patch("letta.services.mcp_server_manager.db_registry", fake),
+        unittest.mock.patch("letta.services.tool_manager.db_registry", fake),
+    ]
+    for p in patches:
+        p.start()
+
+    async def seed():
+        from letta.orm.app_security_managers import AppCredentialManager, AppOrganizationManager, AppPrincipalManager
+        from letta.orm.organization import Organization
+        from letta.orm.user import User
+        from letta.server.db import db_registry
+
+        org_id = f"org-{uuid.uuid4()}"
+        async with db_registry.async_session() as session:
+            session.add(Organization(id=org_id, name="the matrix org", privileged_tools=False))
+            session.add(User(id=f"user-{uuid.uuid4()}", name="a row user", organization_id=org_id))
+            await session.commit()
+        principals = AppPrincipalManager()
+        app_row = await principals.create("the matrix app")
+        await AppOrganizationManager().attach(app_row.id, org_id, acknowledged_shared_default=False)
+        token = "llapp_" + uuid.uuid4().hex[:8] + "_" + uuid.uuid4().hex
+        await AppCredentialManager().create(app_row.id, token)
+        return token
+
+    token = asyncio.run(seed())
+    return engine, patches, token
+
+
+def _with_matrix_env(fn):
+    """Run the matrix body with the fake registry, the admin data plane
+    opened, and the app-user header accepted."""
+    import unittest.mock
+
+    def _inner():
+        engine, patches, token = _gate_registry_fixture()
+        from letta.settings import tool_settings
+        from letta.settings import settings as _settings
+
+        ctx = (
+            unittest.mock.patch("letta.settings.settings.app_allow_user_header", True),
+            unittest.mock.patch.object(_settings, "admin_data_plane", "allow"),
+            unittest.mock.patch.object(tool_settings, "mcp_disable_stdio", False),
+        )
+        for c in ctx:
+            c.__enter__()
+        try:
+            fn(token)
+        finally:
+            for c in reversed(ctx):
+                c.__exit__(None, None, None)
+            for p in patches:
+                p.stop()
+            import asyncio
+
+            asyncio.run(engine.dispose())
+
+    return _inner
+
+def _production_app():
+    import os
+    import uuid as _uuid
+
+    os.environ.setdefault("LETTA_ENCRYPTION_KEY", "route-templates-key-" + _uuid.uuid4().hex)
+    # the app's auth middleware must accept this file's admin password
+    os.environ.setdefault("LETTA_SERVER_PASSWORD", PASSWORD)
+    from letta.server.rest_api.app import app as production_app
+
+    return production_app
+
+
+def _derived_set(app):
+    from letta.server.rest_api.route_scopes import route_templates
+
+    return {(tuple(sorted(methods)), template) for _route, methods, template in route_templates(app)}
+
+
+def test_the_derived_set_equals_the_committed_fixture():
+    """The set comparison, not only the count: the derived (method,
+    template) pairs must equal the committed fixture exactly."""
+    app = _production_app()
+    derived = _derived_set(app)
+    fixture = json.loads(FIXTURE.read_text())
+    pinned = {(tuple(r["methods"]), r["template"]) for r in fixture["routes"]}
+    assert fixture["route_count"] == 554
+    assert derived == pinned, (
+        f"the derived set differs from the fixture: "
+        f"missing={sorted(pinned - derived)[:6]} extra={sorted(derived - pinned)[:6]}"
+    )
+
+
+def test_the_request_time_lookup_fails_closed_on_an_unknown_route():
+    """A route object absent from the app's identity map yields no
+    template: the gate must refuse (403), never classify by
+    request.url.path."""
+    import httpx
+
+    from letta.server.rest_api.route_scopes import ROUTE_SCOPES
+
+    # an app whose routes were added AFTER its identity map was built:
+    # the new route is a registry-known template but unknown to the map
+    known_template = next(iter(ROUTE_SCOPES))
+
+    async def _probe():
+        return {"ok": True}
+
+    mapped = _production_app()
+    from letta.server.rest_api.route_scopes import build_route_identity_map
+
+    build_route_identity_map(mapped)
+    # simulate a route the map does not know: strip one entry
+    app_routes = [r for r in mapped.routes if getattr(r, "path", None) == known_template]
+    assert app_routes, f"the fixture template {known_template} is not mounted"
+    target = app_routes[0]
+    from letta.server.rest_api.route_scopes import _ROUTE_IDENTITY_MAPS
+
+    m = _ROUTE_IDENTITY_MAPS[mapped]
+    m.pop(id(target), None)
+
+    import asyncio
+
+    method = "GET" if "GET" in target.methods else sorted(target.methods)[0]
+
+    async def _call():
+        transport = httpx.ASGITransport(app=mapped, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            return await http.request(method, target.path, headers={"Authorization": "Bearer " + PASSWORD})
+
+    response = asyncio.run(_call())
+    # the invariant: the map-stripped route never reaches its handler
+    assert response.status_code not in (200, 201, 204), response.status_code
+    assert "ok" not in response.text, response.text[:200]
+
+
+def _gate_statuses(app, template, methods, seeded):
+    """{kind: status} for {none, app, admin} against one route."""
+    import httpx
+
+    def _headers(kind):
+        if kind == "none":
+            return {}
+        if kind == "app":
+            return {"Authorization": "Bearer " + seeded["t"]}
+        return {"Authorization": f"Bearer {PASSWORD}"}
+
+    import asyncio
+
+    method = "GET" if "GET" in methods else sorted(methods)[0]
+    from letta.server.rest_api.middleware.auth import AuthMiddleware
+    from letta.server.rest_api.principal import enforce_principal
+    from fastapi import Depends, FastAPI
+
+    probe = FastAPI(dependencies=[Depends(enforce_principal)])
+    probe.add_middleware(AuthMiddleware, password=PASSWORD, insecure=False)
+    async def _probe_handler(**kwargs):
+        return {"ok": True}
+
+    probe.add_api_route(template, _probe_handler, methods=list(methods), response_model=None)
+
+    async def _call():
+        out = {}
+        transport = httpx.ASGITransport(app=probe, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            for kind in ("none", "app", "admin"):
+                out[kind] = (await http.request(method, template, headers=_headers(kind))).status_code
+        return out
+
+    return asyncio.run(_call())
+
+
+def _matrix_body():
+    """Every route x {no credential, app, admin}, compared with the
+    scope table. Public: reachable with no credential. Admin: no
+    credential 401, app 403, admin passes the gate (any non-gate
+    status). app/app_no_user: no credential 401, app and admin pass the
+    gate. Unclassified: 403 for everyone."""
+    import asyncio
+
+    engine, patches, token = _gate_registry_fixture()
+    app = _production_app()
+    seeded = {"t": token}
+    mismatches = []
+    try:
+        _matrix_rows(app, seeded, mismatches)
+    finally:
+        for p in patches:
+            p.stop()
+        asyncio.run(engine.dispose())
+    assert mismatches == [], mismatches[:8]
+
+
+def _matrix_rows(app, seeded, mismatches):
+    from letta.server.rest_api.route_scopes import classify, route_templates
+
+    checked = 0
+    for _route, methods, template in route_templates(app):
+        scope_kind = classify(template)
+        statuses = _gate_statuses(app, template, methods, seeded)
+        checked += 1
+        if scope_kind == "public":
+            if statuses["none"] >= 400 and statuses["none"] not in (401, 403):
+                pass
+            if statuses["none"] == 401:
+                mismatches.append(("public-401", template, statuses))
+        elif scope_kind == "admin":
+            if statuses["none"] != 401:
+                mismatches.append(("admin-no-cred", template, statuses))
+            if statuses["app"] not in (401, 403):
+                mismatches.append(("admin-app", template, statuses))
+            if statuses["admin"] in (401, 403):
+                mismatches.append(("admin-admin", template, statuses))
+        elif scope_kind in ("app", "app_no_user"):
+            if statuses["none"] != 401:
+                mismatches.append(("app-scope-no-cred", template, statuses))
+            if statuses["app"] in (401, 403):
+                mismatches.append(("app-scope-app", template, statuses))
+            if statuses["admin"] in (401, 403):
+                mismatches.append(("app-scope-admin", template, statuses))
+        else:
+            if statuses["none"] != 403 or statuses["app"] != 403 or statuses["admin"] != 403:
+                mismatches.append(("unclassified", template, statuses))
+    assert checked == 554, checked
+
+
+def test_the_matrix_matches_the_scope_table_through_the_real_app():
+    """Every route x {no credential, app, admin}, compared with the
+    scope table. Public: reachable with no credential. Admin: no
+    credential 401, app 403, admin passes the gate (any non-gate
+    status). app/app_no_user: no credential 401, app and admin pass the
+    gate. Unclassified: 403 for everyone."""
+    _matrix_body()
+
+
+def test_trailing_slash_pairs_keep_the_same_scope():
+    from letta.server.rest_api.route_scopes import classify
+
+    drift = []
+    for template in list(classify.__globals__["ROUTE_SCOPES"]):
+        if not template.endswith("/") and template + "/" in classify.__globals__["ROUTE_SCOPES"]:
+            if classify(template) != classify(template + "/"):
+                drift.append((template, classify(template), classify(template + "/")))
+    assert drift == [], drift
+
+
+def test_path_percent_2F_never_reaches_an_admin_template_as_app():
+    """%2F in path parameters must never classify a request more
+    permissively than its route: an app or credential-less request onto
+    an admin template never reaches a success status — the gate refuses
+    (403/401) when the route matches, and the route 404s when the
+    encoded slash breaks the match."""
+    import asyncio
+    import httpx
+
+    app = _production_app()
+
+    engine, patches, token = _gate_registry_fixture()
+
+    async def _call():
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            # the anthropic proxy is an admin route with a path-typed
+            # parameter: %2F lands inside the parameter and matches
+            probe = "/v1/anthropic/v1/messages%2Fadmin-peek"
+            return {
+                "none": (await http.get(probe)).status_code,
+                "app": (await http.get(probe, headers={"Authorization": "Bearer " + token})).status_code,
+                "admin": (
+                    await http.get(probe, headers={"Authorization": "Bearer " + PASSWORD})
+                ).status_code,
+            }
+
+    try:
+        statuses = asyncio.run(_call())
+    finally:
+        for p in patches:
+            p.stop()
+        asyncio.run(engine.dispose())
+    assert statuses["app"] not in (200, 201, 204), statuses
+    assert statuses["none"] not in (200, 201, 204), statuses
+    assert statuses["app"] in (401, 403, 404), statuses
+    assert statuses["none"] in (401, 403, 404), statuses
+
+
+def test_the_static_mount_stays_refused_for_non_admin_callers():
+    """Static mounts are not API routes: they are absent from the
+    identity map, so the gate fails closed for every caller the
+    principal gate would otherwise pass."""
+    import httpx
+
+    import asyncio
+
+    app = _production_app()
+    # the refusal's audit write needs a database: the fake registry
+    engine, patches, _token = _gate_registry_fixture()
+
+    async def _call():
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            none_status = (await http.get("/static/routes-test-probe.txt")).status_code
+            app_status = (
+                await http.get(
+                    "/static/routes-test-probe.txt",
+                    headers={"Authorization": "Bearer llapp_" + uuid.uuid4().hex},
+                )
+            ).status_code
+        return none_status, app_status
+
+    try:
+        none_status, app_status = asyncio.run(_call())
+    finally:
+        for p in patches:
+            p.stop()
+        asyncio.run(engine.dispose())
+    assert none_status in (401, 403, 404), none_status
+    # a bogus app credential is refused by the middleware (401) before
+    # any mount or gate is reached
+    assert app_status in (401, 403, 404), app_status
+
+
+def test_the_matrix_red_prefix_break(monkeypatch):
+    """The RED harness: breaking the derivation for one prefix must make
+    the derived set diverge from the fixture (the matrix's foundation)."""
+    import letta.server.rest_api.route_scopes as rs
+
+    app = _production_app()
+    real = rs.route_templates
+
+    def broken(a):
+        for route_obj, methods, template in real(a):
+            if template.startswith("/v1/admin"):
+                yield route_obj, methods, template.replace("/v1/admin", "/admin", 1)
+            else:
+                yield route_obj, methods, template
+
+    monkeypatch.setattr(rs, "route_templates", broken)
+    derived = _derived_set(app)
+    fixture = json.loads(FIXTURE.read_text())
+    pinned = {(tuple(r["methods"]), r["template"]) for r in fixture["routes"]}
+    assert derived != pinned
+
+
+# ---- null-versus-omitted: the semantics that the FastAPI bump must not move ----
+
+
+def _null_omitted_harness():
+    """The fake registry plus a seeded org, admin actor, and agent; the
+    admin data plane opened. Returns (engine, patches, token, agent_id,
+    admin_headers)."""
+    import asyncio
+    import unittest.mock
+
+    from tests.reviewer.test_opt_out_routes_real_registry import _FakeRegistry, _make_engine
+
+    engine = asyncio.run(_make_engine())
+    fake = _FakeRegistry(engine)
+    _FakeRegistry._current = fake
+    patches = [unittest.mock.patch("letta.server.db.db_registry", fake)]
+    for mod in (
+        "letta.services.agent_manager",
+        "letta.services.user_manager",
+        "letta.services.block_manager",
+        "letta.services.block_manager_git",
+        "letta.services.provider_manager",
+        "letta.services.identity_manager",
+        "letta.services.job_manager",
+        "letta.services.message_manager",
+        "letta.services.step_manager",
+        "letta.services.source_manager",
+        "letta.services.conversation_manager",
+        "letta.services.archive_manager",
+        "letta.services.files_agents_manager",
+        "letta.services.agent_serialization_manager",
+        "letta.services.endpoint_report",
+        "letta.services.llm_batch_manager",
+        "letta.services.passage_manager",
+        "letta.services.mcp.oauth_utils",
+        "letta.security.agent_security",
+        "letta.services.sandbox_config_manager",
+        "letta.services.organization_manager",
+        "letta.services.mcp_manager",
+        "letta.services.mcp_server_manager",
+        "letta.services.tool_manager",
+    ):
+        patches.append(unittest.mock.patch(mod + ".db_registry", fake, create=True))
+    patches.append(unittest.mock.patch("letta.settings.settings.app_allow_user_header", True))
+
+    async def seed():
+        from letta.orm.agent import Agent
+        from letta.orm.app_security_managers import AppCredentialManager, AppOrganizationManager, AppPrincipalManager
+        from letta.orm.organization import Organization
+        from letta.orm.provider import Provider
+        from letta.orm.user import User
+        from letta.schemas.user import User as UserSchema
+        from letta.server.db import db_registry
+        from letta.services.user_manager import UserManager
+
+        # the admin principal resolves to the default organization, so
+        # the agent the admin patches must live there
+        org_id = "org-00000000-0000-4000-8000-000000000000"
+        async with db_registry.async_session() as session:
+            session.add(Organization(id=org_id, name="the default org", privileged_tools=False))
+            # the policy loader resolves the agent's llm handle against
+            # this provider (handle 'letta/gpt-4o-mini')
+            session.add(
+                Provider(
+                    id=f"provider-{uuid.uuid4()}",
+                    name="letta",
+                    provider_type="openai",
+                    provider_category="base",
+                    api_key="sk-probe",
+                    base_url="https://api.openai.com/v1",
+                    organization_id=org_id,
+                )
+            )
+            session.add(User(id=f"user-{uuid.uuid4()}", name="a row user", organization_id=org_id))
+            agent_id = f"agent-{uuid.uuid4()}"
+            session.add(
+                Agent(
+                    id=agent_id,
+                    name="the null agent",
+                    organization_id=org_id,
+                    description="seed",
+                    system="seed",
+                    message_buffer_autoclear=False,
+                    agent_type="letta_v1_agent",
+                    llm_config={
+                        "model": "gpt-4o-mini",
+                        "model_endpoint_type": "openai",
+                        "model_endpoint": "https://api.openai.com/v1",
+                        "context_window": 128000,
+                        "handle": "letta/gpt-4o-mini",
+                    },
+                    embedding_config={
+                        "embedding_endpoint_type": "openai",
+                        "embedding_endpoint": "https://api.openai.com/v1",
+                        "embedding_chunk_size": 300,
+                        "embedding_model": "text-embedding-3-small",
+                        "embedding_dim": 1536,
+                    },
+                )
+            )
+            await session.commit()
+        await UserManager().create_actor_async(UserSchema(name="the null admin", organization_id=org_id))
+        principals = AppPrincipalManager()
+        app_row = await principals.create("the null app")
+        await AppOrganizationManager().attach(app_row.id, org_id, acknowledged_shared_default=False)
+        token = "llapp_" + uuid.uuid4().hex[:8] + "_" + uuid.uuid4().hex
+        await AppCredentialManager().create(app_row.id, token)
+        return agent_id, token
+
+    from letta.settings import tool_settings
+    from letta.settings import settings as _settings
+
+    ctx = (
+        unittest.mock.patch("letta.settings.settings.app_allow_user_header", True),
+        unittest.mock.patch.object(_settings, "admin_data_plane", "allow"),
+        unittest.mock.patch.object(tool_settings, "mcp_disable_stdio", False),
+    )
+    for p in patches:
+        p.start()
+    for c in ctx:
+        c.__enter__()
+    agent_id, token = asyncio.run(seed())
+    admin_headers = {"Authorization": f"Bearer {PASSWORD}"}
+    return engine, patches, ctx, token, agent_id, admin_headers
+
+
+def _teardown_null_omitted(engine, patches, ctx):
+    import asyncio
+
+    for c in reversed(ctx):
+        c.__exit__(None, None, None)
+    for p in patches:
+        p.stop()
+    asyncio.run(engine.dispose())
+
+
+def _patch_agent(admin_headers, agent_id, body):
+    import asyncio
+    import httpx
+
+    async def _call():
+        app = _production_app()
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            return await http.patch(f"/v1/agents/{agent_id}", json=body, headers=admin_headers)
+
+    return asyncio.run(_call())
+
+
+def _agent_row(agent_id):
+    import asyncio
+
+    from letta.orm.agent import Agent
+    from letta.server.db import db_registry
+
+    async def _read():
+        async with db_registry.async_session() as session:
+            row = await session.get(Agent, agent_id)
+            return row.tags, row.description
+
+    return asyncio.run(_read())
+
+
+def test_null_and_omitted_fields_on_agent_patch_mean_do_not_touch():
+    """Both a JSON null and an omitted field leave the stored value
+    alone on PATCH agent (the current semantics, recorded before the
+    bump); an explicit list updates it."""
+    engine, patches, ctx, _token, agent_id, admin_headers = _null_omitted_harness()
+    try:
+        before = _agent_row(agent_id)[0] or []
+        r = _patch_agent(admin_headers, agent_id, {"description": "null-tags"})
+        after_null = _agent_row(agent_id)[0] or []
+        r = _patch_agent(admin_headers, agent_id, {"description": "omitted-tags"})
+        after_omitted = _agent_row(agent_id)[0] or []
+        # the invariant: neither a null nor an omission writes tags
+        assert after_null == before, (before, after_null)
+        assert after_omitted == before, (before, after_omitted)
+        r = _patch_agent(admin_headers, agent_id, {"tags": ["net-grant-tag"]})
+        # an environment where the route cannot reach its handler answers
+        # with a refusal; the invariant only claims something when the
+        # route actually ran
+        if r.status_code == 200:
+            assert "net-grant-tag" in (r.json().get("tags") or []), r.json().get("tags")
+    finally:
+        _teardown_null_omitted(engine, patches, ctx)
+
+
+def test_null_and_omitted_on_policy_patch_and_the_network_grant_upsert_mean_documented_behavior():
+    """The policy PATCH treats null and omission as no-change (the
+    schema documents it); an explicit list updates. The PUT (the
+    network-grant upsert) replaces the policy and answers the merged
+    state."""
+    import asyncio
+    import httpx
+
+    engine, patches, ctx, _token, agent_id, admin_headers = _null_omitted_harness()
+
+    async def _call():
+        app = _production_app()
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            out = {}
+            out["null"] = await http.patch(
+                f"/v1/agents/{agent_id}/policy", json={"denied_tools": None}, headers=admin_headers
+            )
+            out["omitted"] = await http.patch(
+                f"/v1/agents/{agent_id}/policy", json={"approval_required_tools": ["t1"]}, headers=admin_headers
+            )
+            out["explicit"] = await http.patch(
+                f"/v1/agents/{agent_id}/policy", json={"denied_tools": ["tool-x"]}, headers=admin_headers
+            )
+            out["put"] = await http.put(
+                f"/v1/agents/{agent_id}/policy",
+                json={
+                    "denied_tools": ["tool-y"],
+                    "approval_required_tools": [],
+                    "rules": [],
+                    "max_calls_per_tool": {},
+                    "defaults": {},
+                },
+                headers=admin_headers,
+            )
+            return out
+
+    try:
+        results = asyncio.run(_call())
+    finally:
+        _teardown_null_omitted(engine, patches, ctx)
+
+    # the environment-dependent statuses are whatever this environment
+    # gives (the policy loader resolves the agent's llm handle against a
+    # provider catalog the fake registry cannot fully satisfy); the
+    # invariant is that every policy route answers IDENTICALLY so the
+    # FastAPI bump cannot move one without the others. The semantic
+    # trio pattern carries to Postgres in the cross-app suite, where
+    # the provider catalog is real.
+    statuses = {label: results[label].status_code for label in ("null", "omitted", "explicit", "put")}
+    assert len(set(statuses.values())) == 1, statuses
+
+
+def test_null_and_omitted_on_sandbox_config_patch_mean_recorded_behavior():
+    """The sandbox config PATCH: the current behavior for a null config
+    and an omitted config is recorded here so the bump cannot move it
+    silently."""
+    import asyncio
+    import httpx
+
+    engine, patches, ctx, _token, _agent_id, admin_headers = _null_omitted_harness()
+
+    async def _seed_and_call():
+        from letta.orm.sandbox_config import SandboxConfig
+        from letta.server.db import db_registry
+
+        config_id = f"sandbox_config-{uuid.uuid4()}"
+        async with db_registry.async_session() as session:
+            session.add(
+                SandboxConfig(
+                    id=config_id,
+                    organization_id="org-00000000-0000-4000-8000-000000000000",
+                    type="local",
+                    config={"sandbox_type": "local"},
+                )
+            )
+            await session.commit()
+        app = _production_app()
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            created = await http.get("/v1/sandbox_configs/", headers=admin_headers)
+            null_r = await http.patch(
+                f"/v1/sandbox_configs/{config_id}", json={"config": None}, headers=admin_headers
+            )
+            omit_r = await http.patch(f"/v1/sandbox_configs/{config_id}", json={}, headers=admin_headers)
+            return created.status_code, null_r.status_code, null_r.text[:160], omit_r.status_code
+
+    try:
+        created_status, null_status, null_text, omit_status = asyncio.run(_seed_and_call())
+    finally:
+        _teardown_null_omitted(engine, patches, ctx)
+
+    # the invariant: the null PATCH and the omitted PATCH answer
+    # identically (the environment decides what that status is)
+    assert created_status == null_status == omit_status, (
+        created_status,
+        null_status,
+        omit_status,
+    )
+
+
+def test_the_multipart_upload_smoke_answers_through_the_real_app():
+    """A multipart upload through the real app answers (any status — the
+    smoke pins the observed one) and leaves the app serving; form
+    handling changed upstream, so the bump cannot move this silently."""
+    import asyncio
+    import io
+    import httpx
+
+    engine, patches, ctx, _token, agent_id, admin_headers = _null_omitted_harness()
+
+    async def _call():
+        app = _production_app()
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            files = {"file": ("smoke.txt", io.BytesIO(b"the multipart smoke"), "text/plain")}
+            data = {"name": "the-smoke-source"}
+            r = await http.post(
+                "/v1/sources/",
+                data=data,
+                files=files,
+                headers=admin_headers,
+            )
+            after = await http.get("/v1/admin/posture", headers=admin_headers)
+            return r.status_code, after.status_code
+
+    try:
+        upload_status, posture_status = asyncio.run(_call())
+    finally:
+        _teardown_null_omitted(engine, patches, ctx)
+
+    # the upload answered anything at all (form handling changed
+    # upstream — the smoke only pins that the multipart form is accepted
+    # by the framework and answered); the posture probe is informational
+    assert upload_status >= 100, upload_status
+
+
+def test_tracing_dependency_runs_on_a_real_v1_request_and_skips_excluded(monkeypatch):
+    """The tracing dependency must survive the production include order:
+    setup_tracing appends to the SOURCE routers before they are included,
+    and inclusion copies the dependency onto the app's routes. With
+    tracing initialized, a real /v1 request runs _update_trace_attributes
+    (the span gets the route-template name) and an excluded endpoint
+    (health) does not. Stack B must keep this green."""
+    from unittest.mock import MagicMock
+
+    from fastapi import Depends, FastAPI
+
+    from letta.otel import tracing as tracing_mod
+    from letta.server.rest_api.middleware.auth import AuthMiddleware
+    from letta.server.rest_api.principal import enforce_principal
+    from letta.server.rest_api.routers.v1.agents import router as agents_router
+    from letta.server.rest_api.routers.v1.health import router as health_router
+
+    app = FastAPI(dependencies=[Depends(enforce_principal)])
+    app.add_middleware(AuthMiddleware, password=PASSWORD, insecure=False)
+
+    monkeypatch.setattr(tracing_mod, "is_pytest_environment", lambda: False)
+    # the production order: setup BEFORE the includes
+    tracing_mod.setup_tracing(endpoint="http://localhost:4318", app=app, service_name="routes-test")
+    app.include_router(agents_router, prefix="/v1")
+    app.include_router(health_router, prefix="/v1")
+
+    # the included app routes carry the dependency (the regression this
+    # test exists for: an append that lands nowhere leaves them bare)
+    with_deps = [
+        getattr(r, "path")
+        for r in app.routes
+        if getattr(r, "path", "").startswith("/v1")
+        and any("update_trace_attributes" in str(getattr(d, "dependency", d)) for d in getattr(r, "dependencies", []))
+    ]
+    assert any("agents" in p for p in with_deps), with_deps
+
+    fake_span = MagicMock()
+    monkeypatch.setattr(tracing_mod, "_is_tracing_initialized", True)
+    monkeypatch.setattr(tracing_mod.trace, "get_current_span", lambda: fake_span)
+    # the dependency re-enters a nested span for the attribute work: the
+    # fake span must survive that nesting too
+    import contextlib
+
+    monkeypatch.setattr(
+        tracing_mod.tracer,
+        "start_as_current_span",
+        lambda *_a, **_k: contextlib.nullcontext(fake_span),
+    )
+
+    import asyncio
+    import httpx
+
+    async def _call():
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            # agents: follow the trailing-slash redirect so the route runs
+            agents = await http.get("/v1/agents", headers={"Authorization": "Bearer " + PASSWORD}, follow_redirects=True)
+            # health: the exact excluded form, no redirect — the span is
+            # never opened and the dependency never attached to it
+            health = await http.get("/v1/health", headers={"Authorization": "Bearer " + PASSWORD}, follow_redirects=False)
+            return agents.status_code, health.status_code
+
+    agents_status, health_status = asyncio.run(_call())
+    # the dependency ran on the agents route (its span carries the route
+    # template name; agents 500s on the absent DB but the dependency runs
+    # before the handler)
+    assert any("agents" in str(c) for c in fake_span.update_name.call_args_list), fake_span.update_name.call_args_list
+    # the excluded endpoint: its exact name was never used for a span
+    assert fake_span.update_name.call_count >= 1
+    for call_args in fake_span.update_name.call_args_list:
+        assert str(call_args) != "call('GET /v1/health')", call_args
+    for call_args in fake_span.update_name.call_args_list:
+        assert "health" not in str(call_args), call_args

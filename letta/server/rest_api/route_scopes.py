@@ -21,6 +21,94 @@ stay admin-only in the enforcement dependency.
 
 from typing import Dict
 
+# ---- the one derivation: every reader of a route template goes through here ----
+#
+# route_templates() is OUR wrapper (FastAPI's own iter_route_contexts()
+# arrives with the 0.137+ bump and takes over inside it). On FastAPI
+# <=0.136 the included routers merge prefixes, so each APIRoute's own
+# path IS the full template the registry is keyed by.
+
+import logging
+
+from weakref import WeakKeyDictionary
+
+logger = logging.getLogger(__name__)
+
+_ROUTE_IDENTITY_MAPS = WeakKeyDictionary()
+
+
+def route_templates(app):
+    """Yield (route_object, methods_set, full_template) for every API
+    route mounted on the app. The template is the full registered path
+    (/v1, /latest, /v1/admin prefixes included)."""
+    for route in app.routes:
+        path = getattr(route, "path", None)
+        methods = getattr(route, "methods", None)
+        if path and methods:
+            yield route, set(methods), path
+
+
+def build_route_identity_map(app) -> dict:
+    """Route object -> full template, built once per app from
+    route_templates(). Enforcement, classify's callers, tracing and
+    metrics all read this map; a route missing from it fails closed."""
+    existing = _ROUTE_IDENTITY_MAPS.get(app)
+    if existing is not None:
+        return existing
+    # Starlette Route objects define __eq__ without __hash__, so the
+    # map is keyed by object identity; the value carries the route
+    # object itself and the lookup checks `stored is route` so a
+    # recycled id can never match a different object. The
+    # WeakKeyDictionary on the app drops the whole map (and its strong
+    # references) with the app.
+    m = {id(route_obj): (route_obj, template) for route_obj, _methods, template in route_templates(app)}
+    _ROUTE_IDENTITY_MAPS[app] = m
+    return m
+
+
+def request_route_template(request) -> "str | None":
+    """The full template of the route that matched THIS request, from
+    the app's identity map. None means the route is unknown to the map:
+    the caller must fail closed (403), never classify by
+    request.url.path."""
+    route = request.scope.get("route")
+    if route is None:
+        logger.warning("the request matched no route; failing closed")
+        return None
+    app = request.scope.get("app")
+    if app is None:
+        # no app in scope: nothing proves which route this is — fail
+        # closed like every other miss
+        logger.warning(f"no app in scope for route {type(route).__name__}; failing closed")
+        return None
+    # None is not weakref-able, and a request always carries its app
+    try:
+        m = _ROUTE_IDENTITY_MAPS.get(app)
+    except TypeError:
+        m = None
+    if m is None:
+        # an app that did not build its map at startup (the test apps)
+        # gets the same once-per-app build lazily
+        try:
+            m = build_route_identity_map(app)
+        except TypeError:
+            m = None
+    if m is None:
+        logger.warning(f"no identity map could be built for route {type(route).__name__}; failing closed")
+        return None
+    entry = m.get(id(route))
+    if entry is None:
+        # the route exists but the map does not know it: refuse
+        logger.warning(f"route {type(route).__name__} is not in the identity map; failing closed")
+        return None
+    stored_route, template = entry
+    if stored_route is not route:
+        # an id collision: refuse rather than classify a stranger
+        logger.warning(f"identity-map collision for route {type(route).__name__}; failing closed")
+        return None
+    return template
+
+
 
 SCOPE_PUBLIC = "public"
 SCOPE_ADMIN = "admin"
@@ -258,11 +346,14 @@ ROUTE_SCOPES: Dict[str, str] = {
     "/v1/zai/v1/{endpoint:path}": "admin",
 }
 
-def classify(path: str):
-    """The scope for a request path template. /latest mirrors normalize
-    to their /v1 entry; a path without its trailing slash falls back to
-    the slash form (Starlette redirects between the two). An unknown path
-    has NO scope (fail closed)."""
+def classify(path: "str | None"):
+    """The scope for a request path template. A None template (the
+    route is unknown to the identity map) has NO scope: fail closed.
+    /latest mirrors normalize to their /v1 entry; a path without its
+    trailing slash falls back to the slash form (Starlette redirects
+    between the two)."""
+    if path is None:
+        return None
     if path.startswith("/latest/"):
         path = "/v1/" + path[len("/latest/") :]
     scope = ROUTE_SCOPES.get(path)
