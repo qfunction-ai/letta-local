@@ -96,3 +96,13 @@ def test_ci_runs_the_self_tests():
     assert "SMOKE_SELF_TEST=1 bash scripts/smoke/smoke_test.sh" in ci
     assert "bash scripts/smoke/post_evidence.sh self-test" in ci
     assert "K8_SELF_TEST=1 bash scripts/smoke/endpoint_key_witness.sh" in ci
+
+
+def test_both_host_suite_jobs_check_out_the_full_history():
+    # tests in the pre-push set read older commits with `git show`, so a
+    # shallow checkout fails them (the 3.11 job did, before this)
+    jobs = yaml.safe_load(_workflow("tests.yml"))["jobs"]
+    for job in ("host-suite", "host-suite-py311"):
+        checkout = [s for s in jobs[job]["steps"] if str(s.get("uses", "")).startswith("actions/checkout@")]
+        assert len(checkout) == 1, f"{job}: {checkout}"
+        assert (checkout[0].get("with") or {}).get("fetch-depth") == 0, f"{job}: checkout must fetch the full history"
