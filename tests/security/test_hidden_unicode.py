@@ -205,7 +205,7 @@ def _rig(monkeypatch):
     import letta.server.db as dbmod
     from letta.orm.base import Base
 
-    from tests.reviewer.test_audit_attribution import _FakeRegistry
+    from tests.security.test_audit_attribution import _FakeRegistry
 
     engine = create_async_engine("sqlite+aiosqlite://", connect_args={"check_same_thread": False})
 

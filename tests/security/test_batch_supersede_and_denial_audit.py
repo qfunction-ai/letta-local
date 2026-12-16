@@ -71,7 +71,7 @@ def test_worker_passes_attribution_to_the_tool_manager(monkeypatch):
 
     monkeypatch.setattr(_sec_module, "content_validation_enabled", _validation_on)
 
-    from tests.reviewer.test_batch_tool_policy import _agent_state
+    from tests.security.test_batch_tool_policy import _agent_state
 
     state = _agent_state()
     result = asyncio.run(execute_tool_wrapper(_params(state, attribution=captured_attribution)))
@@ -167,7 +167,7 @@ def _load_restrictive(monkeypatch):
 
 
 def test_run_code_with_tools_refusal_records_tool_denied(monkeypatch, denial_spy):
-    from tests.reviewer.test_batch_tool_policy import _agent_state
+    from tests.security.test_batch_tool_policy import _agent_state
 
     _load_restrictive(monkeypatch)
     from letta.services.tool_executor.builtin_tool_executor import LettaBuiltinToolExecutor
@@ -184,7 +184,7 @@ def test_run_code_with_tools_refusal_records_tool_denied(monkeypatch, denial_spy
 
 
 def test_run_code_downgrade_records_tool_denied(monkeypatch, denial_spy):
-    from tests.reviewer.test_batch_tool_policy import _agent_state
+    from tests.security.test_batch_tool_policy import _agent_state
 
     _load_restrictive(monkeypatch)
     from letta.services.tool_executor.builtin_tool_executor import LettaBuiltinToolExecutor
@@ -456,7 +456,7 @@ def test_the_landlock_uid_refusal_records_tool_denied(monkeypatch, denial_spy):
     import pytest
 
     import letta.services.tool_sandbox.landlock_sandbox as landlock
-    from tests.reviewer.test_batch_tool_policy import _agent_state
+    from tests.security.test_batch_tool_policy import _agent_state
 
     _landlock_type(monkeypatch)
 
@@ -493,7 +493,7 @@ def test_the_landlock_uid_refusal_records_tool_denied(monkeypatch, denial_spy):
 def test_the_local_fail_closed_refusal_records_tool_denied(monkeypatch, denial_spy):
     from letta.schemas.enums import SandboxType
     from letta.settings import tool_settings
-    from tests.reviewer.test_batch_tool_policy import _agent_state
+    from tests.security.test_batch_tool_policy import _agent_state
 
     from letta.settings import tool_settings
 
@@ -673,7 +673,7 @@ def _stub_executor(monkeypatch):
 
 
 def test_batch_item_allowed_runs_the_executor_once(monkeypatch):
-    from tests.reviewer.test_batch_tool_policy import _agent_state
+    from tests.security.test_batch_tool_policy import _agent_state
 
     _allow_loader(monkeypatch)
     calls = _stub_executor(monkeypatch)
@@ -689,7 +689,7 @@ def test_batch_item_denied_refuses_records_and_never_executes(monkeypatch, denia
     import letta.security.audit_helpers as helpers
     from letta.security.audit import Attribution
     from letta.security.policy import PolicyAction, PolicyChecker, PolicyCondition, PolicyOperator, PolicyRule, ToolCallPolicy
-    from tests.reviewer.test_batch_tool_policy import _agent_state
+    from tests.security.test_batch_tool_policy import _agent_state
 
     import letta.security.agent_security as _sec_module
 

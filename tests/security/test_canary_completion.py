@@ -18,11 +18,11 @@ import types
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from tests.reviewer.test_canary_order import CANARY, _make_v3_agent, _persisted_args, _tc
+from tests.security.test_canary_order import CANARY, _make_v3_agent, _persisted_args, _tc
 
 
 def base_canary_checker():
-    from tests.reviewer.test_canary_order import _make_v3_agent
+    from tests.security.test_canary_order import _make_v3_agent
 
     return _make_v3_agent().canary_checker
 from letta.security.agent_security import BLOCKED_ARGS_REDACTION_MARKER

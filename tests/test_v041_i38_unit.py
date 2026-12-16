@@ -7,7 +7,7 @@ Covers:
 - the bulk-path hijack guard — non-custom override refused,
   server_id mismatch refused, names-based query (limit bypass closed);
 - (the client endpoint guard was replaced by letta.llm_api.key_binding;
-  its bypass shapes are covered by tests/reviewer/test_provider_key_binding.py);
+  its bypass shapes are covered by tests/security/test_provider_key_binding.py);
 - the routing helper — caps context_window/max_tokens;
 - the import strip — attacker endpoint stripped,
   no-handle refuses, embedding_config=None imports fine;

@@ -37,7 +37,7 @@ from letta.services.user_manager import UserManager
 from letta.settings import settings
 from sqlalchemy import select
 from letta.orm.sandbox_config import SandboxConfig as SandboxConfigModel
-from tests.reviewer.conftest import (
+from tests.security.conftest import (
     AMBIGUOUS_VALUE,
     KEY_CHECK_PROBE,
     KEY_CHECK_STATE_KEY,
@@ -109,7 +109,7 @@ def test_a_kept_only_database_logs_kept_and_nothing_to_rewrite(fresh_pg, caplog)
     encrypted under the configured key — kept applies only after the key
     check matches; without it the marked wrong-key value reads as a bad
     key, not a bad row."""
-    from tests.reviewer.conftest import KEY_WRONG, KEY_CHECK_PROBE, KEY_CHECK_STATE_KEY, _run_preflight, _seed, _wait_for_log
+    from tests.security.conftest import KEY_WRONG, KEY_CHECK_PROBE, KEY_CHECK_STATE_KEY, _run_preflight, _seed, _wait_for_log
 
     uri = fresh_pg()
     _seed(uri, [f"INSERT INTO deployment_state (key, value) VALUES ('{KEY_CHECK_STATE_KEY}', '{CryptoUtils.encrypt(KEY_CHECK_PROBE)}')"])
@@ -138,7 +138,7 @@ def test_a_kept_only_database_without_a_key_check_row_exits_2(fresh_pg, caplog):
     a wrong-key database, not a kept row: the probe refuses and the
     preflight exits 2 (the safe behaviour the kept test above builds
     on)."""
-    from tests.reviewer.conftest import KEY_WRONG, _run_preflight, _seed
+    from tests.security.conftest import KEY_WRONG, _run_preflight, _seed
 
     uri = fresh_pg()
     wrong_key_value = CryptoUtils.encrypt("the-readable-copy", master_key=KEY_WRONG)
@@ -508,7 +508,7 @@ LEGACY_SANDBOX_ID = "sandbox-a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
 
 
 async def _ensure_default_actor():
-    from tests.reviewer.conftest import ensure_default_actor
+    from tests.security.conftest import ensure_default_actor
 
     return await ensure_default_actor()
 

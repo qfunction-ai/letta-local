@@ -27,7 +27,7 @@ import urllib.request
 
 from typer.testing import CliRunner
 
-from tests.reviewer.conftest import (
+from tests.security.conftest import (
     KEY_CHECK_PROBE,
     KEY_CHECK_STATE_KEY,
     KEY_RIGHT,
@@ -494,7 +494,7 @@ def test_the_run_code_gate_refusal_surfaces_as_403_with_the_reason_and_the_audit
     from letta.services.user_manager import UserManager
 
     async def world():
-        from tests.reviewer.conftest import ensure_default_actor
+        from tests.security.conftest import ensure_default_actor
 
         actor = await ensure_default_actor()
 

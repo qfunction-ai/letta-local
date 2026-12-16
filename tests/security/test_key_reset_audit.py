@@ -20,7 +20,7 @@ import pytest
 
 from letta.cli.deployment_cli import KEY_CHECK_PROBE, KEY_CHECK_STATE_KEY
 from letta.helpers.crypto_utils import CryptoUtils
-from tests.reviewer.conftest import _seed, _table_rows
+from tests.security.conftest import _seed, _table_rows
 
 pytestmark = pytest.mark.skipif(
     not pytest.importorskip("os").environ.get("LETTA_TEST_PG_URI"),
@@ -47,7 +47,7 @@ def _run_preflight():
 def _reset_events(uri):
     from sqlalchemy import text
 
-    from tests.reviewer.conftest import _sync_engine
+    from tests.security.conftest import _sync_engine
 
     engine = _sync_engine(uri)
     with engine.connect() as conn:
@@ -61,7 +61,7 @@ def _reset_events(uri):
 def _all_events(uri):
     from sqlalchemy import text
 
-    from tests.reviewer.conftest import _sync_engine
+    from tests.security.conftest import _sync_engine
 
     engine = _sync_engine(uri)
     with engine.connect() as conn:

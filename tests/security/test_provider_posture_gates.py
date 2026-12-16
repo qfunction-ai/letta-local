@@ -336,7 +336,7 @@ def test_vertex_count_tokens_gate_fires_before_the_client(monkeypatch):
 
 
 def _cross():
-    from tests.reviewer import test_cross_org_ids as m
+    from tests.security import test_cross_org_ids as m
 
     return m
 

@@ -5,7 +5,7 @@ When it drops the row's id, the schema generates a fresh one, and every
 caller of the returned id — the startup's create-or-update, the sandbox
 env-var lookups, the REST views — addresses a row that does not exist.
 This pure-object test pins the identity without a database; the
-behavioral suite lives in tests/reviewer/test_deployment_preflight.py
+behavioral suite lives in tests/security/test_deployment_preflight.py
 (the Migration Tester job runs it under Postgres).
 """
 

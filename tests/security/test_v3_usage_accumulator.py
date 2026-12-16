@@ -20,7 +20,7 @@ import uuid
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from tests.reviewer.test_step_ceiling import (  # noqa: F401
+from tests.security.test_step_ceiling import (  # noqa: F401
     _make_actor,
     _make_agent_state,
     _messages,

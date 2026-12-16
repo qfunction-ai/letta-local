@@ -129,7 +129,7 @@ def _find_hits():
 
 
 def test_no_block_field_writes_outside_guard():
-    # the scan must actually cover the package: from tests/reviewer/ the
+    # the scan must actually cover the package: from tests/security/ the
     # root once resolved one level short (tests/letta), finding zero
     # files and making this test unable to fail
     scanned = list(_iter_python_files())

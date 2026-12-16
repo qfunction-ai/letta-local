@@ -95,7 +95,7 @@ class TestSandboxHealthReporting:
 
     # (2026-12-13: test_health_schema_has_honest_fields deleted — it
     # pinned the pre-coarse Health schema, superseded by
-    # tests/reviewer/test_health_coarse.py. test_audit_write_failure_
+    # tests/security/test_health_coarse.py. test_audit_write_failure_
     # counter_increments moved to
-    # tests/reviewer/test_audit_write_failure_counter.py with the
+    # tests/security/test_audit_write_failure_counter.py with the
     # now-required attribution argument.)

@@ -6,7 +6,7 @@ class AdminPosture(BaseModel):
     fields `/v1/health` used to carry, moved behind the admin credential,
     plus the enforcement facts an operator needs. **No secret or key
     material ever appears here**: the leak scan in
-    tests/reviewer/test_admin_posture.py asserts it against every
+    tests/security/test_admin_posture.py asserts it against every
     configured secret class."""
 
     version: str

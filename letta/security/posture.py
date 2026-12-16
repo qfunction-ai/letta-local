@@ -3,7 +3,7 @@
 build_posture() assembles the `GET /v1/admin/posture` response: the
 sandbox/audit detail that moved off the public health schema, plus the
 enforcement facts. **It must never include secret or key material** —
-tests/reviewer/test_admin_posture.py scans its output against every
+tests/security/test_admin_posture.py scans its output against every
 configured secret class (server password, encryption key, provider API
 key, app credential, sandbox env var, database password) in raw form,
 base64, and any 16-character window. Only labels and booleans: the

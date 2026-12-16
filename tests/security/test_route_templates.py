@@ -35,7 +35,7 @@ def _gate_registry_fixture():
     import asyncio
     import unittest.mock
 
-    from tests.reviewer.test_opt_out_routes_real_registry import _FakeRegistry, _make_engine
+    from tests.security.test_opt_out_routes_real_registry import _FakeRegistry, _make_engine
 
     engine = asyncio.run(_make_engine())
     fake = _FakeRegistry(engine)
@@ -398,7 +398,7 @@ def _null_omitted_harness():
     import asyncio
     import unittest.mock
 
-    from tests.reviewer.test_opt_out_routes_real_registry import _FakeRegistry, _make_engine
+    from tests.security.test_opt_out_routes_real_registry import _FakeRegistry, _make_engine
 
     engine = asyncio.run(_make_engine())
     fake = _FakeRegistry(engine)

@@ -17,7 +17,7 @@ import unittest.mock
 
 import pytest
 
-from tests.reviewer.test_opt_out_routes_real_registry import (  # noqa: F401
+from tests.security.test_opt_out_routes_real_registry import (  # noqa: F401
     _FakeRegistry,
     registry,
 )

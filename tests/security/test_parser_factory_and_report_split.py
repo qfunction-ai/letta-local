@@ -90,7 +90,7 @@ def _prepare_db(monkeypatch, tmp_path):
 
     from letta.orm.base import Base
     import letta.server.db as dbmod
-    from tests.reviewer.test_cross_org_ids import _FakeRegistry
+    from tests.security.test_cross_org_ids import _FakeRegistry
 
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/legacy.db", connect_args={"check_same_thread": False})
 

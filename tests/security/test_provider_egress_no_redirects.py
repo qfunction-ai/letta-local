@@ -261,7 +261,7 @@ def _seed_org_user_and_app():
 def egress_registry():
     import unittest.mock
 
-    from tests.reviewer.test_opt_out_routes_real_registry import _FakeRegistry, _make_engine
+    from tests.security.test_opt_out_routes_real_registry import _FakeRegistry, _make_engine
 
     engine = asyncio.run(_make_engine())
     fake = _FakeRegistry(engine)

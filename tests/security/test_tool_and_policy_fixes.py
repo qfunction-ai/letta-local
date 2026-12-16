@@ -22,7 +22,7 @@ def gate_registry():
     it at call time."""
     import unittest.mock
 
-    from tests.reviewer.test_opt_out_routes_real_registry import _FakeRegistry, _make_engine
+    from tests.security.test_opt_out_routes_real_registry import _FakeRegistry, _make_engine
 
     engine = asyncio.run(_make_engine())
     fake = _FakeRegistry(engine)
