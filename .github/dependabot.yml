@@ -36,12 +36,7 @@ updates:
     open-pull-requests-limit: 3
     labels:
       - "dependencies"
-    # the route-scope adaptation for fastapi 0.137 is pending — stay on
-    # 0.136.x until it lands
     ignore:
-      - dependency-name: "fastapi"
-        versions:
-          - ">=0.137"
       # mcp and fastmcp major updates wait for the planned migration
       # (fastmcp 3.x changes the server-side API surface; we are
       # client-only)

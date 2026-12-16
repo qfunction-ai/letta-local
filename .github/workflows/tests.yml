@@ -98,7 +98,9 @@ jobs:
         env:
           LETTA_TESTS_LETTA_DIR: /tmp/letta-tests
         run: |
-          uv run --frozen pytest tests/test_v041_*.py tests/reviewer/*.py -q --no-header -p no:cacheprovider -rfE
+          # the folder is tests/security after the test-folder rename, tests/reviewer before it
+          T=tests/security; [ -d "$T" ] || T=tests/reviewer
+          uv run --frozen pytest tests/test_v041_*.py "$T"/*.py -q --no-header -p no:cacheprovider -rfE
 
       - name: Rig and evidence self-tests
         shell: bash
@@ -106,3 +108,35 @@ jobs:
           SMOKE_SELF_TEST=1 bash scripts/smoke/smoke_test.sh
           bash scripts/smoke/post_evidence.sh self-test
           K8_SELF_TEST=1 bash scripts/smoke/endpoint_key_witness.sh
+
+  host-suite-py311:
+    # The pre-push test set on the oldest supported Python (requires-python
+    # >=3.11.5). UV_PYTHON overrides .python-version for every uv command
+    # in the job, and the first step after the install proves it.
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      UV_PYTHON: "3.11"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4 (pinned 2026-12-01)
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990  # v8.3.2
+
+      - name: Install dependencies
+        shell: bash
+        run: uv sync --locked --extra postgres --extra sqlite --extra server --extra redis --extra dev
+
+      - name: Check the interpreter is 3.11
+        shell: bash
+        run: uv run --frozen python -c "import sys; print(sys.version); assert sys.version_info[:2] == (3, 11), sys.version"
+
+      - name: Run the pre-push test set
+        shell: bash
+        env:
+          LETTA_TESTS_LETTA_DIR: /tmp/letta-tests
+        run: |
+          # the folder is tests/security after the test-folder rename, tests/reviewer before it
+          T=tests/security; [ -d "$T" ] || T=tests/reviewer
+          uv run --frozen pytest tests/test_v041_*.py "$T"/*.py -q --no-header -p no:cacheprovider -rfE

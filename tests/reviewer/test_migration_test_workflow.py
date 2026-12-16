@@ -15,17 +15,20 @@ import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "migration-test.yml"
+# this file's own folder (tests/reviewer before the test-folder rename,
+# tests/security after it); the workflow names the files as "$T"/<file>
+TDIR = str(pathlib.Path(__file__).resolve().parent.relative_to(ROOT))
 
 # files already run by the earlier migration-data step
-ALREADY_RUN = {"tests/reviewer/test_k9_migration_data.py"}
+ALREADY_RUN = {f"{TDIR}/test_k9_migration_data.py"}
 # the cross-organization suite's Postgres parts are driven by
-# LETTA_TEST_PG_URI through the reviewer conftest; the file itself carries
+# LETTA_TEST_PG_URI through the folder's conftest; the file itself carries
 # no marker string, so the discovery pins it explicitly
-EXPLICIT_PG_FILES = {"tests/reviewer/test_cross_org_ids.py"}
+EXPLICIT_PG_FILES = {f"{TDIR}/test_cross_org_ids.py"}
 EXCLUDED = {
-    "tests/reviewer/conftest.py",  # the marker lives in its fixtures
-    "tests/reviewer/test_migration_data_in_ci.py",  # introspects CI, needs no PG
-    "tests/reviewer/test_migration_test_workflow.py",  # this file
+    f"{TDIR}/conftest.py",  # the marker lives in its fixtures
+    f"{TDIR}/test_migration_data_in_ci.py",  # introspects CI, needs no PG
+    f"{TDIR}/test_migration_test_workflow.py",  # this file
 }
 
 
@@ -38,7 +41,12 @@ def _pg_routed_files_from_workflow():
     for step in _workflow()["jobs"]["test"]["steps"]:
         env = step.get("env") or {}
         if env.get("LETTA_TEST_PG_URI") and step.get("name", "").lower().startswith("postgres-routed"):
-            listed |= set(re.findall(r"tests/[\w/]+\.py", step.get("run", "")))
+            run = step.get("run", "")
+            # the folder is resolved in the step: T=tests/security, else tests/reviewer
+            assert 'T=tests/security; [ -d "$T" ] || T=tests/reviewer' in run, run
+            assert not re.search(r"tests/[\w/]+\.py", run), "name the files through $T, not a fixed folder"
+            listed |= {f"{TDIR}/{name}" for name in re.findall(r'"\$T"/(\w+\.py)', run)}
+    assert listed, "no Postgres-routed files found in the workflow (the parse matched nothing)"
     return listed
 
 

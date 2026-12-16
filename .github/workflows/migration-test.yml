@@ -65,12 +65,14 @@ jobs:
         env:
           LETTA_TEST_PG_URI: postgresql://postgres@localhost:5432/postgres  # the service trusts local connections
         run: |
-          uv run pytest tests/reviewer/test_k9_migration_data.py -q --no-header -p no:cacheprovider -rfEs
+          # the folder is tests/security after the test-folder rename, tests/reviewer before it
+          T=tests/security; [ -d "$T" ] || T=tests/reviewer
+          uv run pytest "$T"/test_k9_migration_data.py -q --no-header -p no:cacheprovider -rfEs
 
       - name: Postgres-routed test files (they skip without LETTA_TEST_PG_URI)
         # Every file here skips itself when LETTA_TEST_PG_URI is unset, so
         # without this step they would silently never run in CI. The list
-        # is enforced by tests/reviewer/test_migration_test_workflow.py:
+        # is enforced by test_migration_test_workflow.py in the test folder:
         # a new file using the marker must be added here.
         #
         # The files run against a FRESH database, not the service one: the
@@ -88,12 +90,13 @@ jobs:
           psql -h localhost -U postgres -d postgres -c 'CREATE DATABASE pg_routed_tests'
           psql -h localhost -U postgres -d pg_routed_tests -c 'CREATE EXTENSION IF NOT EXISTS vector'
           psql -h localhost -U postgres -d template1 -c 'CREATE EXTENSION IF NOT EXISTS vector'
+          T=tests/security; [ -d "$T" ] || T=tests/reviewer
           uv run pytest \
-            tests/reviewer/test_cross_org_ids.py \
-            tests/reviewer/test_admin_apps.py \
-            tests/reviewer/test_key_reset_audit.py \
-            tests/reviewer/test_deployment_preflight.py \
-            tests/reviewer/test_app_identity_groundwork.py \
-            tests/reviewer/test_deployment_scope_groundwork.py \
-            tests/reviewer/test_maintenance_mode.py \
+            "$T"/test_cross_org_ids.py \
+            "$T"/test_admin_apps.py \
+            "$T"/test_key_reset_audit.py \
+            "$T"/test_deployment_preflight.py \
+            "$T"/test_app_identity_groundwork.py \
+            "$T"/test_deployment_scope_groundwork.py \
+            "$T"/test_maintenance_mode.py \
             -q --no-header -p no:cacheprovider -rfEs

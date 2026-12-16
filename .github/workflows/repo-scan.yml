@@ -1,0 +1,35 @@
+name: Repository scan
+
+# The same Trivy repository scan the main push runs (container-publish.yml,
+# repo-scan job), run before merge: on the release branches and on staged
+# commits, so a finding shows up before the release pull request.
+on:
+  push:
+    branches: [ 'letta/**', 'stage/**' ]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.github/**/*.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  repo-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4 (pinned 2026-12-01)
+
+      - name: Trivy scan (repository code and IaC)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0 (pinned 2026-12-08)
+        with:
+          scan-type: fs
+          format: table
+          scanners: vuln,misconfig
+          trivyignores: .trivyignore.yaml
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'
