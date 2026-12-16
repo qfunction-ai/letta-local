@@ -105,14 +105,23 @@ ARG NODE_SHA256_AMD64=9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cf
 ARG NODE_SHA256_ARM64=99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833915e872b
 
 # npm replaces the copy bundled in the Node tarball; pinned to an exact
-# release (the then-current npm@latest, registry.npmjs.org/npm/latest).
-# The npm-tree "tar" package is pinned separately: its sha256 was taken
-# from the bytes whose sha512 matches the registry's published
-# integrity string for that exact version
-# (registry.npmjs.org/tar/7.5.24, dist.integrity).
+# release (the then-current npm@latest, registry.npmjs.org/npm/latest —
+# 12.2.3 IS the latest, so its bundled tree is pinned package by package).
+# One npm-tree package is pinned separately: glob 13.0.7 (inside npm's
+# declared ^13.0.6 range; the last 13.x release), with the sha256 of the
+# exact registry tarball. tar stays at 7.5.24 and minimatch at the tree's
+# own 10.2.5, both recorded here as known residuals: their fixes are
+# major-version bumps (tar 8, minimatch 11) that cannot be vendored into
+# npm 12.2.3's tree — tar 8 changes the API npm's pacote calls (npm
+# install exits 1 silently in reify, recorded in the verification
+# evidence) and minimatch 11 needs @isaacs/nonrecursive-glob-match, which
+# npm 12.2.3 does not bundle (MODULE_NOT_FOUND, same evidence). Both
+# clear the moment npm ships a release whose bundled tree carries them.
 ARG NPM_VERSION=12.2.3
 ARG TAR_VERSION=7.5.24
 ARG TAR_SHA256=c6720e7bb10839d1bc01261741b12ec0e5f46d16f15f5e5691ce6bae561d85f6
+ARG GLOB_VERSION=13.0.7
+ARG GLOB_SHA256=58342994ba61c09d9c27365d0930195c5583fe31e80c1683544805cebc065fd4
 
 # Allow overriding the OpenTelemetry Collector version and let Docker inject TARGETARCH during build
 ARG OTEL_VERSION=0.166.0
@@ -164,9 +173,13 @@ RUN set -eux; \
     curl -fsSL "https://registry.npmjs.org/tar/-/tar-${TAR_VERSION}.tgz" -o /tmp/npm-tar.tgz && \
     echo "${TAR_SHA256}  /tmp/npm-tar.tgz" | sha256sum --check --status && \
     tar -xzf /tmp/npm-tar.tgz -C node_modules/tar --strip-components=1 && \
-    rm -f /tmp/npm-tar.tgz && \
-    rm -f "/tmp/${NODE_TARBALL}" && \
+    rm -rf node_modules/glob && mkdir -p node_modules/glob && \
+    curl -fsSL "https://registry.npmjs.org/glob/-/glob-${GLOB_VERSION}.tgz" -o /tmp/npm-glob.tgz && \
+    echo "${GLOB_SHA256}  /tmp/npm-glob.tgz" | sha256sum --check --status && \
+    tar -xzf /tmp/npm-glob.tgz -C node_modules/glob --strip-components=1 && \
+    rm -f /tmp/npm-tar.tgz /tmp/npm-glob.tgz && \
     test -f node_modules/tar/package.json && \
+    test -f node_modules/glob/package.json && \
     npm --version
 
 RUN set -eux; \
@@ -215,6 +228,12 @@ ENV LETTA_ENVIRONMENT=${LETTA_ENVIRONMENT} \
 
 ARG LETTA_VERSION
 ENV LETTA_VERSION=${LETTA_VERSION}
+
+# The flattened stage re-declares the base-copied values as literals;
+# record this stage's live values so the flattened build fails loudly
+# if a base-image bump drifts any of them.
+RUN printf 'PATH=%s\nPG_MAJOR=%s\nPG_VERSION=%s\nPGDATA=%s\nLANG=%s\n' \
+    "$PATH" "$PG_MAJOR" "$PG_VERSION" "$PGDATA" "$LANG" > /base-values.env
 
 WORKDIR /app
 
@@ -269,3 +288,40 @@ EXPOSE 8283
 # postgres data-directory major guard (see letta-entrypoint.sh).
 ENTRYPOINT ["/usr/local/bin/letta-entrypoint.sh"]
 CMD ["./letta/server/startup.sh"]
+
+# The final stage is a flatten: everything the runtime stage built, copied
+# into a fresh image so the base image's layers (the pgvector base's gosu
+# binary among them) are not part of the shipped artifact at all. A copy
+# carries neither the base's metadata nor ours, so every piece of image
+# config is re-declared below; the revision label arrives from the build
+# command's --label, which lands on the last stage.
+FROM scratch AS flattened
+COPY --from=runtime / /
+ARG LETTA_ENVIRONMENT=DEV
+ARG LETTA_VERSION
+ENV PATH=/app/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/postgresql/17/bin \
+    GOSU_VERSION=1.20 \
+    LANG=en_US.utf8 \
+    PG_MAJOR=17 \
+    PG_VERSION=17.12-1.pgdg13+1 \
+    PGDATA=/var/lib/postgresql/data \
+    LETTA_ENVIRONMENT=${LETTA_ENVIRONMENT} \
+    VIRTUAL_ENV=/app/.venv \
+    HOST=0.0.0.0 \
+    POSTGRES_USER=letta \
+    POSTGRES_DB=letta \
+    LETTA_VERSION=${LETTA_VERSION}
+# The base-copied values above are literals; fail the build if any of
+# them drifted from what the runtime stage recorded, then drop the file.
+RUN set -eux; \
+    printf 'PATH=%s\nPG_MAJOR=%s\nPG_VERSION=%s\nPGDATA=%s\nLANG=%s\n' \
+      "$PATH" "$PG_MAJOR" "$PG_VERSION" "$PGDATA" "$LANG" \
+      > /tmp/flattened-values.env; \
+    diff /base-values.env /tmp/flattened-values.env; \
+    rm -f /base-values.env /tmp/flattened-values.env
+WORKDIR /app
+ENTRYPOINT ["/usr/local/bin/letta-entrypoint.sh"]
+CMD ["./letta/server/startup.sh"]
+EXPOSE 5432 8283
+VOLUME /var/lib/postgresql/data
+STOPSIGNAL SIGINT

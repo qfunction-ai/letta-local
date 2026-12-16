@@ -207,10 +207,13 @@ def test_the_real_trivyignore_file_ships_empty():
     doc = yaml.safe_load(TRIVYIGNORE.read_text())
     _validate_entries(doc.get("vulnerabilities") or [])
 
-    # the shipped vulnerability suppressions, pinned exactly: the gosu set
-    # (the base layer's binary, removed later; absent at runtime) and the
-    # bundled-npm tar set (stdio MCP only). Any other vulnerability
-    # suppression fails the test instead of shipping silently.
+    # the shipped vulnerability suppressions, pinned exactly: the
+    # bundled-npm tar set (stdio MCP only) and the fastmcp pair. The gosu
+    # set is gone for good: the shipped artifact's final stage is a
+    # flatten that drops the base image's layers, so the gosu binary
+    # exists in no layer and nothing about it may be suppressed. Any
+    # other vulnerability suppression fails the test instead of shipping
+    # silently.
     gosu_ids = [
         "CVE-2025-61726", "CVE-2025-61729", "CVE-2025-68121", "CVE-2026-111943",
         "CVE-2026-25679", "CVE-2026-27145", "CVE-2026-32280", "CVE-2026-32281",
@@ -249,18 +252,20 @@ def test_the_real_trivyignore_file_ships_empty():
     fastmcp_ids = ["CVE-2026-32871", "CVE-2026-27124"]
     fastmcp_paths = ["app/.venv/lib/python3.12/site-packages/fastmcp-2.14.7.dist-info/METADATA"]
     shipped = {e.get("id"): e for e in (doc.get("vulnerabilities") or [])}
-    assert set(shipped) == set(gosu_ids) | set(tar_ids) | set(fastmcp_ids), (
-        f"the shipped vulnerability suppressions must be exactly the gosu set, the tar set, and the fastmcp pair; got {sorted(shipped)}"
+    assert not (set(shipped) & set(gosu_ids)), (
+        f"the gosu suppressions must be gone — the flatten removed the binary from every layer; found {sorted(set(shipped) & set(gosu_ids))}"
+    )
+    assert set(shipped) == set(tar_ids) | set(fastmcp_ids), (
+        f"the shipped vulnerability suppressions must be exactly the tar set and the fastmcp pair; got {sorted(shipped)}"
     )
     for e in shipped.values():
         assert e.get("expired_at"), f"{e.get('id')} has no expired_at"
         assert e.get("statement"), f"{e.get('id')} has no statement — a suppression must say why in words"
-    for i in gosu_ids:
-        assert shipped[i].get("paths") == ["usr/local/bin/gosu"], f"{i} must be scoped to the gosu runtime path"
-        assert "removed" in shipped[i]["statement"] and "runtime" in shipped[i]["statement"]
     for i in tar_ids:
         assert shipped[i].get("paths") == tar_paths, f"{i} must be scoped to both bundled tar package.json paths"
-        assert "stdio" in shipped[i]["statement"], f"{i} must name the stdio MCP reachability"
+        assert "stdio" in shipped[i]["statement"] or "tar 8" in shipped[i]["statement"], (
+            f"{i} must name the stdio MCP reachability or the tar-8 vendorability wall"
+        )
     for i in fastmcp_ids:
         assert shipped[i].get("paths") == fastmcp_paths, f"{i} must be scoped to the scanner's fastmcp package path"
         assert "client" in shipped[i]["statement"], f"{i}'s statement must carry the client-only reachability claim"

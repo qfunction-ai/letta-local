@@ -102,18 +102,15 @@ def test_uid_and_groups_flags_present(tmp_path):
     assert "--init-groups" in r.stdout, "supplementary groups must initialise"
     assert "--reuid=postgres" in r.stdout and "--regid=999" in r.stdout
 
-def test_gosu_suppression_paths_only_the_shim_path():
-    """The gosu-path suppression is only safe while /usr/local/bin/gosu is
-    the shim, so every gosu entry in the shipped ignore file must carry
-    exactly that one path — nothing else, and no other path."""
+def test_no_gosu_suppression_remains():
+    """The gosu suppressions existed only while the base layer carried the
+    gosu binary. The shipped artifact's final stage is a flatten that
+    drops the base image's layers entirely, so no gosu binary exists in
+    any layer and the suppression set must be gone."""
     import yaml
 
     root = pathlib.Path(__file__).resolve().parents[2]
     doc = yaml.safe_load((root / ".trivyignore.yaml").read_text())
     entries = [e for e in (doc.get("vulnerabilities") or []) if str(e.get("id", "")).startswith("CVE-")]
-    gosu = [e for e in entries if "gosu" in str(e.get("statement", ""))]
-    assert gosu, "the gosu suppression set must exist"
-    for e in gosu:
-        assert e.get("paths") == ["usr/local/bin/gosu"], (
-            f"{e.get('id')} must be scoped to exactly the gosu runtime path, got {e.get('paths')}"
-        )
+    gosu = [e for e in entries if "gosu" in str(e.get("paths", "")).lower() or "gosu" in str(e.get("statement", "")).lower()]
+    assert not gosu, f"the gosu suppressions must be gone, found: {[e.get('id') for e in gosu]}"

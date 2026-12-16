@@ -17,10 +17,14 @@ PGVECTOR_INDEX_DIGEST = "sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab44
 
 
 def test_base_images_are_digest_pinned():
-    """Every FROM carries an explicit @sha256: index digest (no tag-only base)."""
+    """Every FROM that pulls an upstream base carries an explicit @sha256:
+    index digest (no tag-only base). The flatten stage starts FROM scratch
+    and pulls nothing, so it is exempt."""
     froms = re.findall(r"^FROM\s+\S+", DOCKERFILE, flags=re.MULTILINE)
     assert froms, "no FROM lines found"
     for line in froms:
+        if line == "FROM scratch":
+            continue
         assert "@sha256:" in line, f"FROM without a digest pin: {line}"
 
 
@@ -135,3 +139,75 @@ def test_the_shipped_compose_pins_our_image_loopback_and_services():
         ]
         for target in targets:
             assert target in services, (doc, target)
+
+def test_the_last_stage_is_the_flatten_and_carries_the_image_config():
+    """The shipped artifact's last stage is the flatten: everything the
+    runtime stage built, copied into a fresh image, with every piece of
+    image config re-declared — a COPY carries neither the base image's
+    metadata nor ours."""
+    last = DOCKERFILE[DOCKERFILE.rindex("FROM scratch AS flattened"):]
+    assert "COPY --from=runtime / /" in last
+    # the build arguments are re-declared in the flatten so --build-arg
+    # overrides reach the shipped image instead of silently reverting to
+    # the literals
+    assert "ARG LETTA_ENVIRONMENT=DEV" in last
+    assert "ARG LETTA_VERSION" in last
+    assert "LETTA_ENVIRONMENT=${LETTA_ENVIRONMENT}" in last
+    assert "LETTA_VERSION=${LETTA_VERSION}" in last
+    # the base-copied values are literals; the flatten guards them
+    # against a silent drift by diffing against what the runtime stage
+    # recorded, then removes the record
+    assert "/base-values.env" in DOCKERFILE
+    assert "diff /base-values.env" in last
+    assert "rm -f /base-values.env" in last
+    for key in (
+        "PATH=", "GOSU_VERSION=", "LANG=", "PG_MAJOR=", "PG_VERSION=",
+        "PGDATA=", "LETTA_ENVIRONMENT=", "VIRTUAL_ENV=", "HOST=",
+        "POSTGRES_USER=", "POSTGRES_DB=", "LETTA_VERSION=",
+    ):
+        assert key in last, key
+    assert "WORKDIR /app" in last
+    assert 'ENTRYPOINT ["/usr/local/bin/letta-entrypoint.sh"]' in last
+    assert 'CMD ["./letta/server/startup.sh"]' in last
+    assert "EXPOSE 5432 8283" in last
+    assert "VOLUME /var/lib/postgresql/data" in last
+    assert "STOPSIGNAL SIGINT" in last
+    # the flatten is the LAST stage, so the default build target ships it
+    assert DOCKERFILE.rstrip().endswith("STOPSIGNAL SIGINT")
+
+
+def test_the_trivyignore_carries_no_gosu_entry_and_only_tar_npm_entries():
+    """The gosu binary is not in any layer of the shipped image, so the
+    gosu suppressions must be gone entirely. Inside the npm tree only
+    glob was pin-fixable; the remaining npm-tree suppressions must name
+    tar and nothing else (tar's fixes are major bumps that cannot be
+    vendored into npm 12.2.3's tree — recorded in this change's verification evidence)."""
+    import re as _re
+    text = (REPO / ".trivyignore.yaml").read_text()
+    vuln_entries = _re.split(r"(?m)^(?=- id: )", text)[1:]
+    gosu_vulns = [
+        e.splitlines()[0] for e in vuln_entries
+        if "gosu" in e.lower() and "misconfiguration" not in e.lower()
+    ]
+    assert not gosu_vulns, f"the gosu suppressions must be gone, found: {gosu_vulns}"
+    npm_entries = [
+        e for e in vuln_entries if "node_modules/npm" in e.lower()
+    ]
+    assert npm_entries, "the tar suppressions must still be present"
+    for e in npm_entries:
+        assert "/tar/" in e, f"a non-tar npm-tree suppression: {e.splitlines()[0]}"
+
+
+def test_the_npm_tree_pins_carry_checksums():
+    """The pin-fixable npm-tree packages are replaced with vendored
+    checksums verified between the download and the untar; tar stays at
+    its 7.5.24 pin and minimatch at the tree's own 10.2.5 as recorded
+    residuals, so no minimatch pin exists."""
+    assert "ARG TAR_VERSION=7.5.24" in DOCKERFILE
+    assert "ARG GLOB_VERSION=13.0.7" in DOCKERFILE
+    assert "ARG MINIMATCH_VERSION" not in DOCKERFILE
+    for name in ("TAR", "GLOB"):
+        assert f"ARG {name}_SHA256=" in DOCKERFILE, name
+        assert f'echo "${{{name}_SHA256}}' in DOCKERFILE, name
+    for pkg in ("tar", "glob"):
+        assert f"test -f node_modules/{pkg}/package.json" in DOCKERFILE, pkg
