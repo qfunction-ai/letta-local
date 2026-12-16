@@ -69,7 +69,7 @@ def test_upg_from_is_required(tmp_path):
 
 def test_upg_from_must_be_a_known_version(tmp_path):
     r, log = _run(tmp_path, UPG_FROM="0.16.39", OLD_IMAGE="img:old", NEW_IMAGE="img:new")
-    assert r.returncode == 2 and "0.16.40.1, 0.16.41, 0.16.42 or 0.16.43" in r.stderr
+    assert r.returncode == 2 and "0.16.40.1, 0.16.41, 0.16.42, 0.16.43 or 0.16.44" in r.stderr
     assert log == ""
 
 
@@ -88,7 +88,7 @@ def test_from_0_16_41_there_is_no_layout_move():
     assert guard != -1 and text.index("fi", copy) > copy
     # 0.16.41 moved LETTA_DIR to /data/letta; 0.16.42 keeps that layout; only
     # the 0.16.40.1 generation still reads /root/.letta
-    assert 'if [ "${UPG_FROM}" = "0.16.41" ] || [ "${UPG_FROM}" = "0.16.42" ] || [ "${UPG_FROM}" = "0.16.43" ]; then OLD_DIR=/data/letta; else OLD_DIR=/root/.letta; fi' in text
+    assert 'if [ "${UPG_FROM}" = "0.16.41" ] || [ "${UPG_FROM}" = "0.16.42" ] || [ "${UPG_FROM}" = "0.16.43" ] || [ "${UPG_FROM}" = "0.16.44" ]; then OLD_DIR=/data/letta; else OLD_DIR=/root/.letta; fi' in text
     assert 'cat ${OLD_DIR}/agent_files/${AGENT_ID}/upg/notes.txt' in text
 
 
@@ -246,3 +246,120 @@ def test_compose_mode_is_the_real_shipped_stack():
     assert "exec -T letta_db psql" in text
     # the .43 single flow no longer carries the smoke-compose gen-2 branch
     assert 'SMOKE_IMAGE="${NEW_IMAGE}" compose up -d letta' not in text
+
+def test_upg_from_0_16_44_is_accepted_and_reaches_provenance(tmp_path):
+    # the .44 witness exists and dispatches before the shared flows: with
+    # stubbed docker the run gets all the way to the OLD_IMAGE provenance
+    # check (exit 3, INVALID), not a version refusal (exit 2).
+    r, log = _run(tmp_path, UPG_FROM="0.16.44", OLD_IMAGE="img:old", NEW_IMAGE="img:new")
+    assert r.returncode == 3, (r.returncode, r.stdout[-800:], r.stderr[-400:])
+    assert "OLD_IMAGE is not proven to be v0.16.44" in r.stdout
+    # the only stub activity before provenance is the self-clean volume rm;
+    # no generation ever starts: no API traffic and no compose up
+    assert "curl" not in log and "up -d" not in log, log
+
+
+def test_the_44_witness_branch_is_self_contained():
+    text = UPG.read_text()
+    assert "run_44_witness" in text
+    assert 'if [ "${UPG_FROM}" = "0.16.44" ]; then\n  run_44_witness\nfi' in text
+    # the mode gate covers 0.16.44
+    assert 'if [ "${UPG_FROM}" = "0.16.43" ] || [ "${UPG_FROM}" = "0.16.44" ]; then' in text
+    # the .44 witness exits through its own gate (the shared tail gate never sees it)
+    tail = text[text.index("echo \"== upg: PASS="):]
+    assert "0.16.44" not in tail
+
+
+def test_the_44_witness_carries_the_spec_verdicts():
+    text = UPG.read_text()
+    w = text[text.index("run_44_witness() {"):text.index('if [ "${UPG_FROM}" = "0.16.44" ]; then')]
+    for piece in (
+        "44 v1: GET /v1/admin/posture answers 200",
+        "44 v2: the server password is still refused on a data route",
+        "44 v3: the gen-1 app credential still authenticates on a data route",
+        "44 v4 agent: the app-scoped agent is readable by its app",
+        "44 v5 agent: the gen-1 secret still decrypts under the same key",
+        "44 v6 agent: the app-scoped agent returns 404 to the second app",
+        "verdict_upg_alembic",
+        "byte-identical (sha256 unchanged)",
+        "the gen-2 log shows no database password generation",
+    ):
+        assert piece in w, piece
+
+
+def test_the_44_witness_plants_through_app_principals_and_mints_inside_the_containers():
+    text = UPG.read_text()
+    w = text[text.index("run_44_witness() {"):text.index('if [ "${UPG_FROM}" = "0.16.44" ]; then')]
+    # the app setup: the app, the linked user, the credential, the ES256 identity
+    for route in ("/v1/admin/apps", "/users", "/credentials", "/identity"):
+        assert route in w, route
+    # the PEM never leaves the containers; assertions are minted inside them
+    assert "X-Letta-User-Assertion" in w
+    # both modes copy the helper in: docker cp (single) and the compose cp
+    assert "docker cp" in w and 'cp "$1"' in w
+    assert "cp_mint" in w
+    # the agent carries the marker and the secret; the create uses the
+    # app credential with the assertion header
+    assert '\\"secrets\\": {\\"UPG_SECRET\\"' in w
+    assert "X-Letta-User-Assertion: ${ASSERT44}" in w
+
+
+def test_the_44_witness_single_mode_prints_only_the_password_digest():
+    text = UPG.read_text()
+    w = text[text.index("run_44_witness() {"):text.index('if [ "${UPG_FROM}" = "0.16.44" ]; then')]
+    # the digests travel through sha256sum inside the container; the value
+    # is never printed (no cat of the password file outside a URI assembly)
+    assert 'sha256sum "${LETTA_DIR:-/data/letta}/pg_password"' in w
+    for line in w.splitlines():
+        if 'cat "${LETTA_DIR:-/data/letta}/pg_password"' in line:
+            assert 'LETTA_PG_URI=' in line, line
+    assert "password file sha256 before=" in w
+    # single mode uses the key the image generates, not an environment key:
+    # single.env carries no LETTA_ENCRYPTION_KEY line, and the ledger proves
+    # the generated key file survives the upgrade (digests only)
+    assert 'LETTA_ENCRYPTION_KEY "${LETTA_ENCRYPTION_KEY}" >> "${W44}/single.env"' not in w
+    assert 'sha256sum "${LETTA_DIR:-/data/letta}/keys/encryption_key"' in w
+    assert "the generated encryption key file is byte-identical across the upgrade" in w
+    # the published port is loopback-only, like the compose override
+    assert '-p "127.0.0.1:${PORT}:8283"' in w
+
+
+def test_the_ledger_ties_new_image_to_the_code_under_test():
+    text = UPG.read_text()
+    head = text[:text.index("run_44_witness() {")]
+    # both images print their revision label; the run is INVALID when the
+    # NEW_IMAGE label is missing or its commit drifted from HEAD in the
+    # code under test
+    assert 'org.opencontainers.image.revision' in head
+    assert 'OLD_IMAGE revision label=' in head and 'NEW_IMAGE revision label=' in head
+    assert "git diff --quiet \"${NEW_REV}\" HEAD -- Dockerfile init.sql letta/ pyproject.toml uv.lock compose.yaml" in head
+    no_label = head[head.index('NEW_IMAGE carries no org.opencontainers.image.revision'):]
+    drift = head[head.index('NEW_IMAGE revision ${NEW_REV} differs from HEAD'):]
+    assert "exit 3" in no_label and "exit 3" in drift
+
+
+def test_the_44_negative_control_deletes_through_the_api_between_generations():
+    text = UPG.read_text()
+    w = text[text.index("run_44_witness() {"):text.index('if [ "${UPG_FROM}" = "0.16.44" ]; then')]
+    assert 'NEG="${UPG_NEGATIVE:-0}"' in w
+    # the delete happens after gen 1 is stopped and before gen 2 starts
+    assert w.index("44 negative control: the gen-1 agent deleted through the API") < w.index("== 0.16.44 gen 2:")
+    assert "-X DELETE" in w
+    # the contract: exactly the agent verdicts fail (FAIL=2: v4 and v5),
+    # everything else passes, and the run exits nonzero
+    assert "negative control: correct" in w and "negative control: UNEXPECTED" in w
+    assert "[ \"${FAIL}\" -eq 2 ]" in w
+    tail = w[w.index("negative control: correct"):]
+    correct_part = tail[:tail.index("negative control: UNEXPECTED")]
+    unexpected_part = tail[tail.index("negative control: UNEXPECTED"):]
+    # a correct pattern exits 1; a broken control must not look like a
+    # working one, so it exits with its own code
+    assert "exit 1" in correct_part and "exit 4" in unexpected_part
+
+
+def test_the_44_compose_path_swaps_only_the_server_image():
+    text = UPG.read_text()
+    w = text[text.index("run_44_witness() {"):text.index('if [ "${UPG_FROM}" = "0.16.44" ]; then')]
+    # gen 1: the .44 compose restored from the tag; gen 2: the checkout's
+    assert 'git show "v0.16.44:compose.yaml"' in w
+    assert "compose.gen2.yml" in w
