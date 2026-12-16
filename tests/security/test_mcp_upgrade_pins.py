@@ -35,9 +35,9 @@ def test_pyproject_bounds_mcp_to_the_fixed_1x_line():
     assert "mcp[cli]>=1.30.0,<2" in _deps()
 
 
-def test_pyproject_bounds_fastmcp_below_3():
+def test_pyproject_bounds_fastmcp_slim_client_to_the_tested_minor():
     pins = [d for d in _deps() if d.startswith("fastmcp")]
-    assert len(pins) == 1 and pins[0].startswith("fastmcp>=") and pins[0].endswith(",<3"), pins
+    assert len(pins) == 1 and pins[0].startswith("fastmcp-slim[client]>=3.4.10,<4"), pins
 
 
 def test_locked_mcp_is_out_of_the_advisory_range():
@@ -45,9 +45,24 @@ def test_locked_mcp_is_out_of_the_advisory_range():
     assert (1, 30, 0) <= v < (2, 0, 0), v
 
 
-def test_locked_fastmcp_stays_on_2x():
-    v = _locked("fastmcp")
-    assert (2, 12, 5) <= v < (3, 0, 0), v
+def test_locked_fastmcp_slim_is_the_tested_3_4_16():
+    v = _locked("fastmcp-slim")
+    assert (3, 4, 16) == v, v
+    # the meta package must not come back: the server framework is not installed
+    lock = (ROOT / "uv.lock").read_text()
+    assert 'name = "fastmcp"\nversion = ' not in lock, "the fastmcp meta package must stay out of the lock"
+
+
+def test_the_import_guard_allowlists_only_the_client_forms_of_fastmcp():
+    """The allowlist in test_fastmcp_client_only.py stays exactly the three
+    client-side import forms; a server-side import would trip it."""
+    guard = (ROOT / "tests/security/test_fastmcp_client_only.py").read_text()
+    for form in (
+        '("fastmcp", frozenset({"Client"})),',
+        '("fastmcp.client.transports", frozenset({"SSETransport", "StreamableHttpTransport"})),',
+        '("fastmcp.client.auth.oauth", frozenset({"OAuth"})),',
+    ):
+        assert form in guard, form
 
 
 def _extra(name):

@@ -48,6 +48,11 @@ class MCPOAuth(SqlalchemyBase, OrganizationMixin, UserMixin):
     expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True, doc="Token expiry time")
     scope: Mapped[Optional[str]] = mapped_column(Text, nullable=True, doc="OAuth scope")
 
+    # Authorization-server binding: the issuer of the AS this session's
+    # client registration came from. Pre-3.x-format rows carry no issuer and
+    # must not be trusted with credentials until re-authorised.
+    issuer: Mapped[Optional[str]] = mapped_column(Text, nullable=True, doc="OAuth authorization server issuer")
+
     # Client configuration
     client_id: Mapped[Optional[str]] = mapped_column(Text, nullable=True, doc="OAuth client ID")
     client_secret: Mapped[Optional[str]] = mapped_column(Text, nullable=True, doc="OAuth client secret")

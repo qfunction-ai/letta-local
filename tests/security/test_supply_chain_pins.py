@@ -85,13 +85,21 @@ def test_the_trivyignore_venv_paths_match_the_dockerfile_python():
     such path exists (the image gate suppressions are path-scoped)."""
     import re
 
+    import yaml
+
     m = re.search(r"uv python install\s+(\d+\.\d+)", DOCKERFILE)
     assert m, "the Dockerfile must pin the interpreter with uv python install"
     version = m.group(1)
 
     text = (REPO / ".trivyignore.yaml").read_text()
+    doc = yaml.safe_load(text)
+    assert doc.get("vulnerabilities") in (None, []), (
+        f"the vulnerabilities section must ship empty — every suppressed finding is fixed; got {doc.get('vulnerabilities')}"
+    )
+    misconfigs = doc.get("misconfigurations") or []
+    assert len(misconfigs) == 1 and misconfigs[0].get("id") == "AVD-DS-0002", misconfigs
     venv_paths = re.findall(r"app/\.venv/lib/python(\d+\.\d+)/", text)
-    assert venv_paths, ".trivyignore.yaml must carry at least one app venv path"
+    assert venv_paths == [], "no app venv path should survive once the fastmcp suppressions are gone"
     wrong = sorted({v for v in venv_paths if v != version})
     assert not wrong, (
         f".trivyignore.yaml names venv paths for python {wrong} but the "

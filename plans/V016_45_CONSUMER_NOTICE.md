@@ -34,3 +34,9 @@ The image no longer carries a default database password in its
 environment. Single-container installs generate one on first boot and
 keep it on the volume, exactly as before. Anyone who relied on the old
 default must pass their own database password.
+
+## MCP
+
+- MCP now goes through `fastmcp-slim` 3.x (the same client interface; the server framework is no longer installed).
+- Existing MCP OAuth connections must be authorised again once, after which they're bound to their authorization server.
+- An MCP server whose authorization server publishes no OAuth metadata can no longer be connected with OAuth.

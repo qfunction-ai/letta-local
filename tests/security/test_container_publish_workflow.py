@@ -207,12 +207,13 @@ def test_the_real_trivyignore_file_ships_empty():
     doc = yaml.safe_load(TRIVYIGNORE.read_text())
     _validate_entries(doc.get("vulnerabilities") or [])
 
-    # the shipped vulnerability suppressions are pinned exactly to the
-    # fastmcp pair: the gosu set is gone (the flatten drops the base
-    # image's layers, so the gosu binary exists in no layer) and the
-    # npm-tree set is gone (npm, npx and corepack are removed from the
-    # image on purpose, so its dependency tree is not in the image). Any
-    # other vulnerability suppression fails the test instead of shipping
+    # the shipped vulnerability suppressions file ships empty: the gosu
+    # set is gone (the flatten drops the base image's layers, so the gosu
+    # binary exists in no layer), the npm-tree set is gone (npm, npx and
+    # corepack are removed from the image on purpose, so its dependency
+    # tree is not in the image), and the fastmcp pair is gone (3.x ships
+    # via fastmcp-slim[client], past both 2.14.7 advisories). Any other
+    # vulnerability suppression fails the test instead of shipping
     # silently.
     gosu_ids = [
         "CVE-2025-61726", "CVE-2025-61729", "CVE-2025-68121", "CVE-2026-111943",
@@ -239,8 +240,6 @@ def test_the_real_trivyignore_file_ships_empty():
         "CVE-2026-140247", "CVE-2026-140248", "CVE-2026-140249", "CVE-2026-140250",
         "CVE-2026-140251", "CVE-2026-140252",
     ]
-    fastmcp_ids = ["CVE-2026-32871", "CVE-2026-27124"]
-    fastmcp_paths = ["app/.venv/lib/python3.12/site-packages/fastmcp-2.14.7.dist-info/METADATA"]
     shipped = {e.get("id"): e for e in (doc.get("vulnerabilities") or [])}
     assert not (set(shipped) & set(gosu_ids)), (
         f"the gosu suppressions must be gone — the flatten removed the binary from every layer; found {sorted(set(shipped) & set(gosu_ids))}"
@@ -248,15 +247,9 @@ def test_the_real_trivyignore_file_ships_empty():
     assert not (set(shipped) & set(tar_ids)), (
         f"the npm-tree suppressions must be gone — npm, npx and corepack are removed from the image; found {sorted(set(shipped) & set(tar_ids))}"
     )
-    assert set(shipped) == set(fastmcp_ids), (
-        f"the shipped vulnerability suppressions must be exactly the fastmcp pair; got {sorted(shipped)}"
+    assert set(shipped) == set(), (
+        f"the shipped vulnerability suppressions must be empty — the fastmcp pair died with the 2.14.7 install (3.x ships via fastmcp-slim[client], past both fixes); got {sorted(shipped)}"
     )
-    for e in shipped.values():
-        assert e.get("expired_at"), f"{e.get('id')} has no expired_at"
-        assert e.get("statement"), f"{e.get('id')} has no statement — a suppression must say why in words"
-    for i in fastmcp_ids:
-        assert shipped[i].get("paths") == fastmcp_paths, f"{i} must be scoped to the scanner's fastmcp package path"
-        assert "client" in shipped[i]["statement"], f"{i}'s statement must carry the client-only reachability claim"
 
     allowed = [
         {

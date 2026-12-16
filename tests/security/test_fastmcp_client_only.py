@@ -1,12 +1,14 @@
 """Letta runs no fastmcp server and uses only its client: the Client
 class with the SSE and streamable-HTTP transports and client-side OAuth.
-Importing fastmcp at all loads server-side modules as a side effect, so
-the vulnerability suppressions for the two fastmcp server-side findings
-rest on usage, not on imports: this guard allowlists every fastmcp
-import statement under letta/ — each must be exactly one of the three
-client forms the codebase uses today. Anything else fails, including a
-bare `import fastmcp`, any `fastmcp.<attr>` chain on a name bound from
-a fastmcp import, and any string constant starting `fastmcp` (dynamic
+Since 3.3 the install is `fastmcp-slim[client]` — the same `fastmcp`
+import namespace with the server framework (where both 2.14.7 advisories
+lived) not installed at all: the client-only claim no longer rests on
+usage notes in a suppression file but on the installed distribution.
+This guard still allowlists every fastmcp import statement under
+letta/ — each must be exactly one of the three client forms the
+codebase uses today. Anything else fails, including a bare
+`import fastmcp`, any `fastmcp.<attr>` chain on a name bound from a
+fastmcp import, and any string constant starting `fastmcp` (dynamic
 imports). A file the scanner cannot parse is itself a finding."""
 
 import ast
@@ -144,22 +146,28 @@ def test_the_guard_fails_on_a_planted_letta_copy(tmp_path):
     assert "fastmcp.server.auth" in str(excinfo.value)
 
 
-def test_the_trivyignore_pins_exactly_the_two_fastmcp_entries():
-    """The shipped ignore file suppresses exactly the two fastmcp
-    server-side findings, scoped to the path the scanner reports, with
-    the pinned expiry, and a statement that says letta runs no fastmcp
-    server and uses only its client."""
+def test_the_trivyignore_ships_no_fastmcp_suppressions():
+    """The two fastmcp 2.14.7 suppressions are GONE: 3.x ships via
+    fastmcp-slim[client] (>=3.4.10 is past GHSA-7xgj-8392-5q4r; the
+    GHSA-vqqp-x5qm-5qp4 client-credentials advisory affects only
+    4.0.0-4.1.1, and the server framework the CVEs lived in is not
+    installed at all). The shipped ignore file carries no fastmcp
+    entries and no stale 2.14.7 dist-info paths."""
     data = yaml.safe_load((REPO_LETTA_DIR.parent / ".trivyignore.yaml").read_text())
-    entries = [v for v in data.get("vulnerabilities", []) if v.get("id") in ("CVE-2026-32871", "CVE-2026-27124")]
-    assert len(entries) == 2, "both fastmcp findings must be pinned"
-    other_fastmcp_entries = [
+    # the vulnerabilities section ships absent once the fastmcp pair is gone
+    assert data.get("vulnerabilities") in (None, []), (
+        f"the vulnerabilities section must ship empty or absent; got {data.get('vulnerabilities')}"
+    )
+    fastmcp_entries = [
         v
-        for v in data.get("vulnerabilities", [])
-        if v.get("id") not in ("CVE-2026-32871", "CVE-2026-27124") and "fastmcp" in " ".join(v.get("paths", [])).lower()
+        for v in (data.get("vulnerabilities") or [])
+        if "fastmcp" in " ".join(v.get("paths", [])).lower() or "fastmcp" in str(v.get("id", "")).lower()
     ]
-    assert other_fastmcp_entries == [], "no other fastmcp entries belong in the file"
-    for entry in entries:
-        assert entry["paths"] == ["app/.venv/lib/python3.12/site-packages/fastmcp-2.14.7.dist-info/METADATA"], entry
-        assert entry["expired_at"] == "2027-02-07T00:00:00Z", entry["expired_at"]
-        assert "client" in entry["statement"], entry["statement"]
-        assert "runs no fastmcp server" in entry["statement"], entry["statement"]
+    assert fastmcp_entries == [], (
+        "no fastmcp suppression belongs in the file — the slim[client] install clears both 2.14.7 advisories; "
+        f"found {fastmcp_entries}"
+    )
+    stale_paths = [
+        v for v in (data.get("vulnerabilities") or []) if "fastmcp-2.14.7.dist-info" in " ".join(v.get("paths", []))
+    ]
+    assert stale_paths == [], "the 2.14.7 dist-info path must not survive anywhere in the ignore file"

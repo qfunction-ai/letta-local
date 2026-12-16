@@ -9,7 +9,6 @@ suite, not the scan.
 import tomllib
 from pathlib import Path
 
-import pytest
 from packaging.version import Version
 
 REPO = Path(__file__).resolve().parents[2]
@@ -29,6 +28,7 @@ FLOORS = {
     "langchain-core": "1.2.22",
     "httpx2": "2.12.0",
     "httpcore2": "2.10.0",
+    "fastmcp-slim": "3.4.10",
 }
 
 
@@ -54,14 +54,4 @@ def test_every_flagged_package_sits_at_its_fix_floor():
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="fastmcp is repinned to fastmcp>=3.4.10,<4 separately; until then "
-    "the lock carries 2.14.7, below the 3.4.10 that clears CVE-2026-32871",
-)
-def test_fastmcp_sits_at_its_fix_floor():
-    locked = _locked_versions()
-    lowest = min(Version(v) for v in locked["fastmcp"])
-    assert lowest >= Version("3.4.10"), (
-        f"fastmcp sits at {lowest}, below the repin floor 3.4.10"
-    )
+

@@ -22,6 +22,7 @@ from letta.functions.mcp_client.types import (
 from letta.functions.schema_generator import normalize_mcp_schema
 from letta.functions.schema_validator import validate_complete_json_schema
 from letta.helpers.url_validation import validate_mcp_server_url
+from letta.errors import LettaMCPConnectionError
 from letta.log import get_logger
 from letta.orm.errors import NoResultFound
 from letta.orm.mcp_oauth import MCPOAuth, OAuthSessionStatus
@@ -884,13 +885,36 @@ class MCPManager:
             oauth_session = await self.get_oauth_session_by_server(server_config.server_url, actor, status=OAuthSessionStatus.AUTHORIZED)
             # Check if access token exists by attempting to decrypt it
             if oauth_session and oauth_session.access_token_enc and await oauth_session.access_token_enc.get_plaintext_async():
-                # Create ServerSideOAuth from stored credentials
+                if not getattr(oauth_session, "issuer", None):
+                    # fail closed: a stored registration with no issuer
+                    # (pre-3.x format) must not send its credentials to
+                    # whatever authorization server the MCP server now
+                    # advertises. Mark it for re-authorisation.
+                    await self.update_oauth_session(
+                        oauth_session.id,
+                        MCPOAuthSessionUpdate(
+                            status=OAuthSessionStatus.ERROR,
+                            authorization_url=None,
+                        ),
+                        actor,
+                    )
+                    logger.warning(
+                        f"Stored MCP OAuth session {oauth_session.id} carries no issuer binding (pre-3.x format); "
+                        "refusing to reuse its credentials — re-authorise the server"
+                    )
+                    raise LettaMCPConnectionError(
+                        "The stored MCP OAuth registration predates issuer binding and must be re-authorised: "
+                        "disconnect and re-add the server to continue"
+                    )
+                # Create ServerSideOAuth from stored credentials, bound to
+                # the recorded authorization server
                 oauth = ServerSideOAuth(
                     mcp_url=oauth_session.server_url,
                     session_id=oauth_session.id,
                     mcp_manager=self,
                     actor=actor,
                     redirect_uri=oauth_session.redirect_uri,
+                    issuer=oauth_session.issuer,
                 )
 
         if server_config.type == MCPServerType.SSE:
@@ -950,6 +974,9 @@ class MCPManager:
             access_token=access_token,
             refresh_token=refresh_token,
             client_secret=client_secret,
+            # the authorization-server binding must survive the conversion —
+            # dropping it would refuse a legitimately bound registration
+            issuer=oauth_session.issuer,
             # Encrypted fields as Secret objects
             authorization_code_enc=authorization_code_enc,
             access_token_enc=access_token_enc,
@@ -1108,6 +1135,8 @@ class MCPManager:
                 oauth_session.redirect_uri = session_update.redirect_uri
             if session_update.status is not None:
                 oauth_session.status = session_update.status
+            if session_update.issuer is not None:
+                oauth_session.issuer = session_update.issuer
 
             # Always update the updated_at timestamp
             oauth_session.updated_at = datetime.now()
@@ -1216,7 +1245,8 @@ class MCPManager:
             )
             raise HTTPException(status_code=400, detail="No redirect URI found")
 
-        # Create ServerSideOAuth for FastMCP client
+        # Create ServerSideOAuth for FastMCP client; after discovery the
+        # session row is updated with the AS issuer the registration used
         oauth = ServerSideOAuth(
             mcp_url=request.server_url,
             session_id=session_id,

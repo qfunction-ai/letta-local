@@ -27,10 +27,23 @@ logger = get_logger(__name__)
 class DatabaseTokenStorage(TokenStorage):
     """Database-backed token storage using MCPOAuth table via mcp_manager."""
 
-    def __init__(self, session_id: str, mcp_manager: "MCPManager", actor: PydanticUser):
+    def __init__(
+        self,
+        session_id: str,
+        mcp_manager: "MCPManager",
+        actor: PydanticUser,
+        issuer: Optional[str] = None,
+        issuer_provider: Optional[Callable[[], Optional[str]]] = None,
+    ):
         self.session_id = session_id
         self.mcp_manager = mcp_manager
         self.actor = actor
+        # issuer_provider reads the authorization server's issuer from the
+        # source of truth (the flow's discovered metadata) at the moment
+        # set_tokens runs; the constructor arg is the stored binding for
+        # reconnects.
+        self.issuer = issuer
+        self.issuer_provider = issuer_provider
 
     async def get_tokens(self) -> Optional[OAuthToken]:
         """Retrieve tokens from database."""
@@ -54,7 +67,28 @@ class DatabaseTokenStorage(TokenStorage):
         )
 
     async def set_tokens(self, tokens: OAuthToken) -> None:
-        """Store tokens in database."""
+        """Store tokens in database.
+
+        The issuer check runs BEFORE the AUTHORIZED write: a session whose
+        discovery never named an authorization server goes straight to
+        ERROR (re-authorise), never AUTHORIZED-without-a-binding."""
+        issuer = self.issuer or (self.issuer_provider() if self.issuer_provider else None)
+        if issuer is not None and not isinstance(issuer, str):
+            # mcp's discovered metadata types the issuer as pydantic AnyHttpUrl;
+            # the column and every later issuer= argument carry a str. One
+            # conversion here covers both (AnyHttpUrl renders with a trailing
+            # slash; fastmcp's _issuers_match ignores trailing slashes, so the
+            # stored binding and the reconnect argument still match).
+            issuer = str(issuer)
+        if not issuer:
+            await self.mcp_manager.update_oauth_session(
+                self.session_id,
+                MCPOAuthSessionUpdate(status=OAuthSessionStatus.ERROR),
+                self.actor,
+            )
+            raise ValueError(
+                "The MCP authorization server advertised no issuer: the connection cannot be bound; re-authorise"
+            )
         session_update = MCPOAuthSessionUpdate(
             access_token=tokens.access_token,
             refresh_token=tokens.refresh_token,
@@ -62,6 +96,7 @@ class DatabaseTokenStorage(TokenStorage):
             expires_at=datetime.fromtimestamp(tokens.expires_in + time.time()),
             scope=tokens.scope,
             status=OAuthSessionStatus.AUTHORIZED,
+            issuer=issuer,
         )
         await self.mcp_manager.update_oauth_session(self.session_id, session_update, self.actor)
 

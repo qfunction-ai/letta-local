@@ -250,7 +250,12 @@ def test_the_responder_log_line_carries_the_recovery_order(caplog):
         thread = threading.Thread(target=serve, daemon=True)
         thread.start()
         deadline = time.time() + 5
-        while time.time() < deadline and not any("maintenance mode active" in rec.getMessage() for rec in caplog.records):
+
+        def _both_logged() -> bool:
+            texts = [rec.getMessage() for rec in caplog.records]
+            return any("maintenance mode active" in m for m in texts) and any(RECOVERY_ORDER in m for m in texts)
+
+        while time.time() < deadline and not _both_logged():
             time.sleep(0.05)
     messages = [rec.getMessage() for rec in caplog.records]
     assert any("maintenance mode active (reason: ambiguous_secrets)" in m for m in messages)

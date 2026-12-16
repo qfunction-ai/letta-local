@@ -85,6 +85,7 @@ class ServerSideOAuth(OAuth):
         logo_uri: Optional[str] = None,
         scopes: Optional[str | list[str]] = None,
         exclude_resource_param: bool = True,
+        issuer: Optional[str] = None,
     ):
         self.session_id = session_id
         self.mcp_manager = mcp_manager
@@ -99,11 +100,23 @@ class ServerSideOAuth(OAuth):
             mcp_url=mcp_url,
             scopes=scopes,
             client_name="Letta",
+            issuer=issuer,
         )
 
         # Replace the in-memory store with database storage
-        # This must be done after super().__init__ since it creates the context
-        self.context.storage = DatabaseTokenStorage(session_id, mcp_manager, actor)
+        # This must be done after super().__init__ since it creates the context.
+        # The storage reads the authorization server's issuer from the flow's
+        # discovered metadata at set_tokens time — mcp 1.30.0 stores it as
+        # context.oauth_metadata during the flow (oauth2.py Step 2 assigns
+        # context.oauth_metadata directly), so the callable is the source of
+        # truth, not a snapshot taken in a hook.
+        self.context.storage = DatabaseTokenStorage(
+            session_id,
+            mcp_manager,
+            actor,
+            issuer=issuer,
+            issuer_provider=lambda: getattr(self.context.oauth_metadata, "issuer", None),
+        )
 
         # Swap in a context whose decision honors exclude_resource_param at mcp's own
         # decision points (oauth2.py:360/411/458), even after discovery assigns the metadata
@@ -112,6 +125,8 @@ class ServerSideOAuth(OAuth):
 
         # Override redirect URI in client metadata to use our web app's callback
         self.context.client_metadata.redirect_uris = [AnyHttpUrl(redirect_uri)]
+
+
 
         # Clear empty scope - some OAuth servers (like Supabase) reject empty scope strings
         # Setting to None lets the server use its default scopes

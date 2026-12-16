@@ -240,8 +240,17 @@ def guarded_mcp_http_client(
     headers: dict[str, str] | None = None,
     timeout: httpx.Timeout | None = None,
     auth: httpx.Auth | None = None,
+    follow_redirects: bool | None = None,
 ) -> httpx.AsyncClient:
-    """An McpHttpClientFactory: the SDK's client, pinned or proxied per ENT-1."""
+    """An McpHttpClientFactory: the SDK's client, pinned or proxied per ENT-1.
+
+    The transports call the factory with whatever kwargs their SDK version
+    uses (fastmcp 2.14.7 passes follow_redirects=True on the streamable
+    path; 3.x requires the factory to accept follow_redirects). The guard
+    ignores follow_redirects — redirects stay off: same-origin hops are
+    followed inside _MCPTransport, cross-origin responses are handed back
+    unfollowed. Any other keyword raises TypeError, so a future SDK change
+    fails loudly instead of silently losing a setting."""
     client = create_mcp_http_client(headers=headers, timeout=timeout, auth=auth)
     client.follow_redirects = False  # same-origin redirects are followed by the transport
     transport = _MCPTransport()
