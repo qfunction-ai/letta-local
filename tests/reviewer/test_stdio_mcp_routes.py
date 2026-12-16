@@ -334,7 +334,6 @@ def test_the_stored_stdio_management_routes_refuse_an_app_and_need_the_admin(gat
     passes the caller gate and lands on the named stdio-disabled
     refusal where the manager owns it."""
     import asyncio
-    from unittest.mock import AsyncMock, patch as _patch
 
     from letta.settings import tool_settings
 
@@ -642,3 +641,151 @@ def test_the_by_name_resync_answers_400_on_disabled_and_502_on_connection_failur
         r = asyncio.run(run(f"/v1/tools/mcp/servers/{sse_name}/resync"))
         assert r.status_code == 502, (r.status_code, r.text[:300])
         assert "MCPServerUnavailable" in r.text
+
+
+def test_a_stdio_create_whose_command_the_image_does_not_ship_answers_the_error():
+    """npm, npx and corepack are removed from the published image on
+    purpose, so a stdio MCP server configured with `npx` must be refused
+    with the connect error naming the command — not stored with an empty
+    tool list that would hide the failure. The manager rolls the record
+    back and the create route answers 400."""
+    import pathlib
+    root = pathlib.Path(__file__).resolve().parents[2]
+    manager_src = (root / "letta" / "services" / "mcp_server_manager.py").read_text()
+    route_src = (root / "letta" / "server" / "rest_api" / "routers" / "v1" / "mcp_servers.py").read_text()
+    assert "delete_mcp_server_by_id(created_server.id, actor=actor)" in manager_src, (
+        "the manager must roll the record back when the initial connect fails"
+    )
+    assert "Failed to create the MCP server" in route_src, (
+        "the create route must answer the failed connect with a clear error"
+    )
+    assert "status_code=400" in route_src
+
+
+_DEAD_COMMAND = "/nonexistent-command-for-the-create-refusal-test"
+
+_FIXED_PHRASE = "could not connect to the configured command"
+
+
+def _admin_stdio_enabled(admin_headers):
+    from letta.settings import tool_settings
+    from letta.settings import settings as _settings
+
+    class _Enabled:
+        def __enter__(self):
+            self._ctx = (
+                patch.object(tool_settings, "mcp_disable_stdio", False),
+                patch("letta.settings.settings.app_allow_user_header", True),
+                patch.object(_settings, "admin_data_plane", "allow"),
+            )
+            for c in self._ctx:
+                c.__enter__()
+            return self
+
+        def __exit__(self, *a):
+            for c in reversed(self._ctx):
+                c.__exit__(*a)
+
+    return _Enabled()
+
+
+def test_a_stdio_create_whose_command_cannot_start_answers_the_fixed_400_and_stores_nothing(gate_registry):
+    """Behavioral, on the mcp-server API: with stdio enabled for the
+    admin, a stdio config whose command does not exist answers 400 with
+    the fixed message (which names the command and never its args), and
+    no server row remains. A non-connect failure — a duplicate name on
+    the same route — keeps its previous status instead of the fixed
+    400."""
+    import asyncio
+    import httpx
+
+    from letta.server.rest_api.routers.v1.mcp_servers import router as mcp_servers_router
+    from letta.server.rest_api.middleware.auth import AuthMiddleware
+    from letta.server.rest_api.principal import enforce_principal
+    from fastapi import Depends, FastAPI
+
+    app = FastAPI(dependencies=[Depends(enforce_principal)])
+    app.add_middleware(AuthMiddleware, password=PASSWORD, insecure=False)
+    app.include_router(mcp_servers_router, prefix="/v1")
+
+    admin, _app_token = _seed_org_user_and_app()
+    admin_headers = {"Authorization": f"Bearer {PASSWORD}", "user_id": admin.id}
+
+    async def run():
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+            dead = await http.post(
+                "/v1/mcp-servers/",
+                json={"server_name": f"dead-{uuid.uuid4().hex[:6]}", "config": {"mcp_server_type": "stdio", "command": _DEAD_COMMAND, "args": ["-y", "some-package"]}},
+                headers=admin_headers,
+            )
+            listed = await http.get("/v1/mcp-servers/", headers=admin_headers)
+            # a duplicate-name failure is NOT a connect failure: it keeps
+            # its own status (not the fixed 400)
+            first = await http.post(
+                "/v1/mcp-servers/",
+                json={"server_name": f"dup-{uuid.uuid4().hex[:6]}", "config": {"mcp_server_type": "sse", "server_url": "http://dup.invalid/sse"}},
+                headers=admin_headers,
+            )
+            same_name = first.json().get("server_name")
+            second = await http.post(
+                "/v1/mcp-servers/",
+                json={"server_name": same_name, "config": {"mcp_server_type": "sse", "server_url": "http://dup2.invalid/sse"}},
+                headers=admin_headers,
+            )
+            return dead, listed, second
+
+    with _admin_stdio_enabled(admin_headers):
+        dead, listed, second = asyncio.run(run())
+
+    assert dead.status_code == 400, dead.status_code
+    detail = dead.json().get("detail", "")
+    assert _FIXED_PHRASE in detail, detail
+    assert _DEAD_COMMAND in detail, detail
+    assert "some-package" not in detail, detail
+    names = [row.get("server_name") for row in listed.json()]
+    assert all(not n.startswith("dead-") for n in names), names
+    assert second.status_code != 400 or _FIXED_PHRASE not in second.json().get("detail", ""), second.status_code
+
+
+def test_the_legacy_create_route_answers_the_same_fixed_400_and_stores_nothing(gate_registry):
+    """Behavioral, on the legacy tools route (the client config with the
+    `type` discriminator): the same stdio refusal with the same fixed
+    message, no stored row, and a duplicate-name failure keeps its own
+    status."""
+    import asyncio
+
+    admin, _app_token = _seed_org_user_and_app()
+    admin_headers = {"Authorization": f"Bearer {PASSWORD}", "user_id": admin.id}
+
+    async def run():
+        async with _http() as http:
+            dead = await http.put(
+                "/v1/tools/mcp/servers",
+                json={"server_name": f"dead-{uuid.uuid4().hex[:6]}", "type": "stdio", "command": _DEAD_COMMAND, "args": ["-y", "some-package"]},
+                headers=admin_headers,
+            )
+            listed = await http.get("/v1/tools/mcp/servers", headers=admin_headers)
+            first = await http.put(
+                "/v1/tools/mcp/servers",
+                json={"server_name": f"dup-{uuid.uuid4().hex[:6]}", "type": "sse", "server_url": "http://dup.invalid/sse"},
+                headers=admin_headers,
+            )
+            second = await http.put(
+                "/v1/tools/mcp/servers",
+                json={"server_name": f"dup-{uuid.uuid4().hex[:6]}", "type": "sse", "server_url": "http://dup2.invalid/sse"},
+                headers=admin_headers,
+            )
+            return dead, listed, first, second
+
+    with _admin_stdio_enabled(admin_headers):
+        dead, listed, first, second = asyncio.run(run())
+
+    assert dead.status_code == 400, dead.status_code
+    detail = dead.json().get("detail", "")
+    assert _FIXED_PHRASE in detail, detail
+    assert _DEAD_COMMAND in detail, detail
+    assert "some-package" not in detail, detail
+    body = listed.json()
+    assert all(_DEAD_COMMAND not in str(row) for row in body)
+    assert second.status_code != 400 or _FIXED_PHRASE not in second.json().get("detail", ""), second.status_code

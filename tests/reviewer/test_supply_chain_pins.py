@@ -174,40 +174,44 @@ def test_the_last_stage_is_the_flatten_and_carries_the_image_config():
     assert "STOPSIGNAL SIGINT" in last
     # the flatten is the LAST stage, so the default build target ships it
     assert DOCKERFILE.rstrip().endswith("STOPSIGNAL SIGINT")
+    # the shipped image steps carry no npm tree: the removal happens in
+    # the runtime stage and nothing re-adds it afterwards
+    after_removal = DOCKERFILE[DOCKERFILE.rindex("command -v npm"):]
+    assert "node_modules/npm" not in after_removal
 
 
-def test_the_trivyignore_carries_no_gosu_entry_and_only_tar_npm_entries():
-    """The gosu binary is not in any layer of the shipped image, so the
-    gosu suppressions must be gone entirely. Inside the npm tree only
-    glob was pin-fixable; the remaining npm-tree suppressions must name
-    tar and nothing else (tar's fixes are major bumps that cannot be
-    vendored into npm 12.2.3's tree — recorded in this change's verification evidence)."""
+def test_the_trivyignore_carries_no_gosu_or_npm_tree_entry():
+    """The gosu binary is not in any layer of the shipped image (the
+    flatten drops the base layers) and the npm tree is not in the image
+    at all (npm, npx and corepack are removed on purpose), so neither
+    the gosu suppressions nor any npm-tree suppression may remain."""
     import re as _re
     text = (REPO / ".trivyignore.yaml").read_text()
     vuln_entries = _re.split(r"(?m)^(?=- id: )", text)[1:]
     gosu_vulns = [
-        e.splitlines()[0] for e in vuln_entries
-        if "gosu" in e.lower() and "misconfiguration" not in e.lower()
+        e.splitlines()[0] for e in vuln_entries if "gosu" in e.splitlines()[0].lower()
     ]
     assert not gosu_vulns, f"the gosu suppressions must be gone, found: {gosu_vulns}"
-    npm_entries = [
-        e for e in vuln_entries if "node_modules/npm" in e.lower()
+    npm_vulns = [
+        e.splitlines()[0] for e in vuln_entries if "node_modules/npm" in e.lower()
     ]
-    assert npm_entries, "the tar suppressions must still be present"
-    for e in npm_entries:
-        assert "/tar/" in e, f"a non-tar npm-tree suppression: {e.splitlines()[0]}"
+    assert not npm_vulns, f"the npm-tree suppressions must be gone, found: {npm_vulns}"
 
 
-def test_the_npm_tree_pins_carry_checksums():
-    """The pin-fixable npm-tree packages are replaced with vendored
-    checksums verified between the download and the untar; tar stays at
-    its 7.5.24 pin and minimatch at the tree's own 10.2.5 as recorded
-    residuals, so no minimatch pin exists."""
-    assert "ARG TAR_VERSION=7.5.24" in DOCKERFILE
-    assert "ARG GLOB_VERSION=13.0.7" in DOCKERFILE
+def test_the_node_install_keeps_node_and_removes_the_package_managers():
+    """The image keeps node but not its package managers: npm, npx and
+    corepack are removed on purpose right after the tarball is unpacked
+    (their bundled dependency trees cannot take the published fixes, and
+    the runtime never calls them itself), and the build proves the
+    absence instead of trusting the rm."""
+    assert "ARG NPM_VERSION" not in DOCKERFILE
+    assert "ARG TAR_VERSION" not in DOCKERFILE
+    assert "ARG GLOB_VERSION" not in DOCKERFILE
     assert "ARG MINIMATCH_VERSION" not in DOCKERFILE
-    for name in ("TAR", "GLOB"):
-        assert f"ARG {name}_SHA256=" in DOCKERFILE, name
-        assert f'echo "${{{name}_SHA256}}' in DOCKERFILE, name
-    for pkg in ("tar", "glob"):
-        assert f"test -f node_modules/{pkg}/package.json" in DOCKERFILE, pkg
+    assert "node --version" in DOCKERFILE
+    for name in ("npm", "npx", "corepack"):
+        assert f"/usr/local/bin/{name}" in DOCKERFILE, name
+        assert f"command -v {name}" in DOCKERFILE, name
+    assert "rm -rf" in DOCKERFILE and "lib/node_modules/npm" in DOCKERFILE
+    assert "lib/node_modules/corepack" in DOCKERFILE
+    assert "npm/npx/corepack must not exist" in DOCKERFILE

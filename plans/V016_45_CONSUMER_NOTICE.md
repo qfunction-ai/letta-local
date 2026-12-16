@@ -17,6 +17,17 @@ The optional `external-tools` and `desktop` extras now install LangChain
 1.x, so LangChain-based tool code written against the 0.3 interfaces may
 need updating. The published image does not include these extras.
 
+### The image no longer ships npm, npx or corepack
+
+The published image keeps node but removes its package managers — npm,
+npx and corepack — because their bundled dependency trees cannot take the
+published vulnerability fixes. Stdio MCP servers configured with `npx`
+will not start in this image (stdio MCP itself remains off by default).
+`uvx` and servers launched with an absolute command still work. Anyone
+who needs npm-launched tools can build a derived image on top of this
+one and add them back. Creating a stdio MCP server whose command cannot
+start now answers 400 and stores nothing.
+
 ### The image ships no default database password
 
 The image no longer carries a default database password in its

@@ -53,7 +53,9 @@ class ToolSettings(BaseSettings):
             "MCP servers using stdio transport will fail. Stdio MCP servers spawn local "
             "processes, which is not suitable for multi-tenant or shared server deployments. "
             "Set to False for local or single-user deployments where stdio-based MCP servers "
-            "are needed (e.g., running local tools via npx or uvx)."
+            "are needed (e.g., running local tools via uvx or an absolute "
+            "command; note the published image ships node but not npm, npx "
+            "or corepack)."
         ),
     )
 

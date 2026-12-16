@@ -104,24 +104,11 @@ ARG NODE_VERSION=26.14.0
 ARG NODE_SHA256_AMD64=9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1
 ARG NODE_SHA256_ARM64=99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833915e872b
 
-# npm replaces the copy bundled in the Node tarball; pinned to an exact
-# release (the then-current npm@latest, registry.npmjs.org/npm/latest —
-# 12.2.3 IS the latest, so its bundled tree is pinned package by package).
-# One npm-tree package is pinned separately: glob 13.0.7 (inside npm's
-# declared ^13.0.6 range; the last 13.x release), with the sha256 of the
-# exact registry tarball. tar stays at 7.5.24 and minimatch at the tree's
-# own 10.2.5, both recorded here as known residuals: their fixes are
-# major-version bumps (tar 8, minimatch 11) that cannot be vendored into
-# npm 12.2.3's tree — tar 8 changes the API npm's pacote calls (npm
-# install exits 1 silently in reify, recorded in the verification
-# evidence) and minimatch 11 needs @isaacs/nonrecursive-glob-match, which
-# npm 12.2.3 does not bundle (MODULE_NOT_FOUND, same evidence). Both
-# clear the moment npm ships a release whose bundled tree carries them.
-ARG NPM_VERSION=12.2.3
-ARG TAR_VERSION=7.5.24
-ARG TAR_SHA256=c6720e7bb10839d1bc01261741b12ec0e5f46d16f15f5e5691ce6bae561d85f6
-ARG GLOB_VERSION=13.0.7
-ARG GLOB_SHA256=58342994ba61c09d9c27365d0930195c5583fe31e80c1683544805cebc065fd4
+# npm, npx and corepack are removed on purpose after the Node tarball is
+# unpacked: node stays, its package managers go (their bundled dependency
+# trees cannot take the published fixes and the runtime never calls them
+# itself). Stdio MCP servers configured with an absolute command or uvx
+# are unaffected.
 
 # Allow overriding the OpenTelemetry Collector version and let Docker inject TARGETARCH during build
 ARG OTEL_VERSION=0.166.0
@@ -164,23 +151,14 @@ RUN set -eux; \
     mkdir -p /usr/local/lib/nodejs; \
     tar -xJf "/tmp/${NODE_TARBALL}" -C /usr/local/lib/nodejs; \
     ln -sf "/usr/local/lib/nodejs/node-v${NODE_VERSION}-linux-${NODE_ARCH}/bin/node" /usr/local/bin/node; \
-    ln -sf "/usr/local/lib/nodejs/node-v${NODE_VERSION}-linux-${NODE_ARCH}/bin/npm" /usr/local/bin/npm; \
-    ln -sf "/usr/local/lib/nodejs/node-v${NODE_VERSION}-linux-${NODE_ARCH}/bin/npx" /usr/local/bin/npx; \
-    npm config set prefix "/usr/local/lib/nodejs/node-v${NODE_VERSION}-linux-${NODE_ARCH}" && \
-    npm install -g --no-audit --no-fund npm@${NPM_VERSION} && \
-    cd "/usr/local/lib/nodejs/node-v${NODE_VERSION}-linux-${NODE_ARCH}/lib/node_modules/npm" && \
-    rm -rf node_modules/tar && mkdir -p node_modules/tar && \
-    curl -fsSL "https://registry.npmjs.org/tar/-/tar-${TAR_VERSION}.tgz" -o /tmp/npm-tar.tgz && \
-    echo "${TAR_SHA256}  /tmp/npm-tar.tgz" | sha256sum --check --status && \
-    tar -xzf /tmp/npm-tar.tgz -C node_modules/tar --strip-components=1 && \
-    rm -rf node_modules/glob && mkdir -p node_modules/glob && \
-    curl -fsSL "https://registry.npmjs.org/glob/-/glob-${GLOB_VERSION}.tgz" -o /tmp/npm-glob.tgz && \
-    echo "${GLOB_SHA256}  /tmp/npm-glob.tgz" | sha256sum --check --status && \
-    tar -xzf /tmp/npm-glob.tgz -C node_modules/glob --strip-components=1 && \
-    rm -f /tmp/npm-tar.tgz /tmp/npm-glob.tgz && \
-    test -f node_modules/tar/package.json && \
-    test -f node_modules/glob/package.json && \
-    npm --version
+    NODE_DIR="/usr/local/lib/nodejs/node-v${NODE_VERSION}-linux-${NODE_ARCH}"; \
+    rm -rf "${NODE_DIR}/lib/node_modules/npm" "${NODE_DIR}/lib/node_modules/corepack"; \
+    rm -f "${NODE_DIR}/bin/npm" "${NODE_DIR}/bin/npx" "${NODE_DIR}/bin/corepack" \
+          /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack; \
+    node --version; \
+    if command -v npm >/dev/null 2>&1 || command -v npx >/dev/null 2>&1 || command -v corepack >/dev/null 2>&1; then \
+      echo "npm/npx/corepack must not exist in the image" >&2; exit 1; \
+    fi
 
 RUN set -eux; \
     case "${TARGETARCH:-amd64}" in \

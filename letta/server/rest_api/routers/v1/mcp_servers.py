@@ -1,6 +1,7 @@
 from typing import AsyncGenerator, List, Optional, Union
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from letta.services.mcp_server_manager import MCPStdioConnectError
 from httpx import HTTPStatusError
 from starlette.responses import StreamingResponse
 
@@ -68,7 +69,16 @@ async def create_mcp_server(
 
     # TODO: add the tools to the MCP server table we made.
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
-    new_server = await server.mcp_server_manager.create_mcp_server_from_request(request, actor=actor)
+    try:
+        new_server = await server.mcp_server_manager.create_mcp_server_from_request(request, actor=actor)
+    except MCPStdioConnectError as e:
+        # exactly and only the stdio connect failure is a client-facing
+        # 400; the fixed message names the command and nothing else
+        raise HTTPException(
+            status_code=400,
+            detail=f"Failed to create the MCP server: could not connect to the configured command '{e.command}'. "
+            "Check that the command exists in this image.",
+        )
     return await convert_generic_to_union(new_server)
 
 

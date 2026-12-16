@@ -52,6 +52,29 @@ from letta.utils import enforce_types, printd, safe_create_task
 
 logger = get_logger(__name__)
 
+def stdio_command_missing(e: BaseException) -> bool:
+    """True when the connect failure's cause chain carries the
+    file-not-found error that a nonexistent command produces."""
+    current = e
+    seen = 0
+    while current is not None and seen < 12:
+        if isinstance(current, FileNotFoundError):
+            return True
+        current = current.__cause__ or current.__context__
+        seen += 1
+    return False
+
+
+class MCPStdioConnectError(Exception):
+    """The configured stdio command could not be started.
+
+    Carries only the command name — never its arguments or environment.
+    The create routes map exactly this error to a 400; everything else
+    keeps its own status."""
+    def __init__(self, command: str):
+        self.command = command
+        super().__init__(command)
+
 
 
 
@@ -680,14 +703,46 @@ class MCPServerManager:
         # First, create the MCP server
         created_server = await self.create_mcp_server(pydantic_mcp_server, actor)
 
-        # Optimistically try to sync tools
+        # Optimistically try to sync tools. The initial connect is
+        # required: if it fails (e.g. the configured command does not
+        # exist in this image), roll the record back and raise so the
+        # caller gets the error instead of a stored server whose tool
+        # list would silently stay empty.
         try:
             logger.info(f"Attempting to auto-sync tools from MCP server: {created_server.server_name}")
-
-            # List all tools from the MCP server
             mcp_tools = await self.list_mcp_server_tools(created_server.id, actor=actor)
+        except Exception as e:
+            # the refusal is scoped to stdio: its command lives on this
+            # machine (npx is removed from the published image), so a
+            # failed initial connect means the configuration cannot work.
+            # SSE and streamable-HTTP keep the best-effort behavior with
+            # an empty tool set.
+            if pydantic_mcp_server.server_type == MCPServerType.STDIO and stdio_command_missing(e):
+                # the refusal is scoped to a command that does not exist
+                # (npx is removed from the published image): the record is
+                # rolled back and the dedicated error raised. Other stdio
+                # connect failures, and SSE/streamable entirely, keep the
+                # best-effort behavior with an empty tool set.
+                # The command lives on the stdio variant or in its
+                # stdio_config, depending on which schema reached us.
+                command = getattr(pydantic_mcp_server, "command", None)
+                if command is None:
+                    cfg = getattr(pydantic_mcp_server, "stdio_config", None)
+                    command = cfg.get("command") if isinstance(cfg, dict) else getattr(cfg, "command", None)
+                try:
+                    await self.delete_mcp_server_by_id(created_server.id, actor=actor)
+                except Exception as cleanup_error:
+                    logger.warning(f"Failed to roll back the MCP server record after the failed connect: {cleanup_error}")
+                raise MCPStdioConnectError(command or "stdio") from e
+            logger.warning(
+                f"Failed to connect to MCP server {created_server.server_name}: {e}; "
+                f"storing the server with an empty tool set"
+            )
+            mcp_tools = []
 
-            # Filter out invalid tools
+        # Persisting valid tools is best-effort: the server record stays
+        # even when this part fails.
+        try:
             valid_tools = [tool for tool in mcp_tools if not (tool.health and tool.health.status == "INVALID")]
 
             # Register tools sequentially to avoid exhausting database connection pool

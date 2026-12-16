@@ -5,6 +5,7 @@ from collections.abc import AsyncGenerator
 from typing import Any, Dict, List, Literal, Optional, Union
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from letta.services.mcp_server_manager import MCPStdioConnectError
 from httpx import ConnectError, HTTPStatusError
 from mcp.shared.exceptions import McpError
 from pydantic import BaseModel, Field
@@ -657,7 +658,16 @@ async def add_mcp_server_to_config(
         # log to DB
         # Create MCP server and optimistically sync tools
         # The mcp_manager will handle encryption of sensitive fields
-        await server.mcp_manager.create_mcp_server_from_config_with_tools(request, actor=actor)
+        try:
+            await server.mcp_manager.create_mcp_server_from_config_with_tools(request, actor=actor)
+        except MCPStdioConnectError as e:
+            # exactly and only the stdio connect failure is a
+            # client-facing 400; the fixed message names the command
+            raise HTTPException(
+                status_code=400,
+                detail=f"Failed to create the MCP server: could not connect to the configured command '{e.command}'. "
+                "Check that the command exists in this image.",
+            )
 
         # TODO: don't do this in the future (just return MCPServer)
         all_servers = await server.mcp_manager.list_mcp_servers(actor=actor)

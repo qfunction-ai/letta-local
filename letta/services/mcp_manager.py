@@ -53,6 +53,9 @@ from letta.settings import tool_settings
 from letta.utils import enforce_types, printd, safe_create_task_with_return
 from letta.validators import raise_on_invalid_id
 
+from letta.services.mcp_server_manager import MCPStdioConnectError, stdio_command_missing
+
+
 logger = get_logger(__name__)
 
 
@@ -512,13 +515,37 @@ class MCPManager:
         # First, create the MCP server
         created_server = await self.create_mcp_server(pydantic_mcp_server, actor)
 
-        # Optimistically try to sync tools
+        # Optimistically try to sync tools. The initial connect is
+        # required for stdio (its command lives on this machine — npx is
+        # removed from the published image — so a failed connect means
+        # the configuration cannot work): roll the record back and raise
+        # the dedicated error. SSE and streamable-HTTP keep the
+        # best-effort behavior with an empty tool set.
         try:
             logger.info(f"Attempting to auto-sync tools from MCP server: {created_server.server_name}")
 
             # List all tools from the MCP server
             mcp_tools = await self.list_mcp_server_tools(mcp_server_name=created_server.server_name, actor=actor)
+        except Exception as e:
+            if pydantic_mcp_server.server_type == MCPServerType.STDIO and stdio_command_missing(e):
+                # the refusal is scoped to a command that does not exist;
+                # the record is rolled back and the dedicated error raised
+                command = getattr(pydantic_mcp_server, "command", None)
+                if command is None:
+                    cfg = getattr(pydantic_mcp_server, "stdio_config", None)
+                    command = cfg.get("command") if isinstance(cfg, dict) else getattr(cfg, "command", None)
+                try:
+                    await self.delete_mcp_server_by_id(created_server.id, actor=actor)
+                except Exception as cleanup_error:
+                    logger.warning(f"Failed to roll back the MCP server record after the failed connect: {cleanup_error}")
+                raise MCPStdioConnectError(command or "stdio") from e
+            logger.warning(
+                f"Failed to connect to MCP server {created_server.server_name}: {e}; "
+                f"storing the server with an empty tool set"
+            )
+            mcp_tools = []
 
+        try:
             # Filter out invalid tools
             valid_tools = [tool for tool in mcp_tools if not (tool.health and tool.health.status == "INVALID")]
 

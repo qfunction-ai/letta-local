@@ -207,11 +207,11 @@ def test_the_real_trivyignore_file_ships_empty():
     doc = yaml.safe_load(TRIVYIGNORE.read_text())
     _validate_entries(doc.get("vulnerabilities") or [])
 
-    # the shipped vulnerability suppressions, pinned exactly: the
-    # bundled-npm tar set (stdio MCP only) and the fastmcp pair. The gosu
-    # set is gone for good: the shipped artifact's final stage is a
-    # flatten that drops the base image's layers, so the gosu binary
-    # exists in no layer and nothing about it may be suppressed. Any
+    # the shipped vulnerability suppressions are pinned exactly to the
+    # fastmcp pair: the gosu set is gone (the flatten drops the base
+    # image's layers, so the gosu binary exists in no layer) and the
+    # npm-tree set is gone (npm, npx and corepack are removed from the
+    # image on purpose, so its dependency tree is not in the image). Any
     # other vulnerability suppression fails the test instead of shipping
     # silently.
     gosu_ids = [
@@ -239,33 +239,21 @@ def test_the_real_trivyignore_file_ships_empty():
         "CVE-2026-140247", "CVE-2026-140248", "CVE-2026-140249", "CVE-2026-140250",
         "CVE-2026-140251", "CVE-2026-140252",
     ]
-    tar_paths = [
-        (
-            "usr/local/lib/nodejs/node-v26.14.0-linux-arm64/lib/node_modules/"
-            "npm/node_modules/tar/package.json"
-        ),
-        (
-            "usr/local/lib/nodejs/node-v26.14.0-linux-x64/lib/node_modules/"
-            "npm/node_modules/tar/package.json"
-        ),
-    ]
     fastmcp_ids = ["CVE-2026-32871", "CVE-2026-27124"]
     fastmcp_paths = ["app/.venv/lib/python3.12/site-packages/fastmcp-2.14.7.dist-info/METADATA"]
     shipped = {e.get("id"): e for e in (doc.get("vulnerabilities") or [])}
     assert not (set(shipped) & set(gosu_ids)), (
         f"the gosu suppressions must be gone — the flatten removed the binary from every layer; found {sorted(set(shipped) & set(gosu_ids))}"
     )
-    assert set(shipped) == set(tar_ids) | set(fastmcp_ids), (
-        f"the shipped vulnerability suppressions must be exactly the tar set and the fastmcp pair; got {sorted(shipped)}"
+    assert not (set(shipped) & set(tar_ids)), (
+        f"the npm-tree suppressions must be gone — npm, npx and corepack are removed from the image; found {sorted(set(shipped) & set(tar_ids))}"
+    )
+    assert set(shipped) == set(fastmcp_ids), (
+        f"the shipped vulnerability suppressions must be exactly the fastmcp pair; got {sorted(shipped)}"
     )
     for e in shipped.values():
         assert e.get("expired_at"), f"{e.get('id')} has no expired_at"
         assert e.get("statement"), f"{e.get('id')} has no statement — a suppression must say why in words"
-    for i in tar_ids:
-        assert shipped[i].get("paths") == tar_paths, f"{i} must be scoped to both bundled tar package.json paths"
-        assert "stdio" in shipped[i]["statement"] or "tar 8" in shipped[i]["statement"], (
-            f"{i} must name the stdio MCP reachability or the tar-8 vendorability wall"
-        )
     for i in fastmcp_ids:
         assert shipped[i].get("paths") == fastmcp_paths, f"{i} must be scoped to the scanner's fastmcp package path"
         assert "client" in shipped[i]["statement"], f"{i}'s statement must carry the client-only reachability claim"
