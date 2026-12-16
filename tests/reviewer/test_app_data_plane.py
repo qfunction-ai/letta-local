@@ -457,7 +457,17 @@ def _real_routes():
     probe.include_router(users_router, prefix="/v1")
     probe.include_router(organizations_router, prefix="/v1")
     probe.include_router(admin_router, prefix="/v1")
-    return [route for route in probe.routes if getattr(route, "methods", None) and getattr(route, "path", "").startswith("/v1")]
+    # FastAPI 0.137+ nests included routers: app.routes holds
+    # router-relative paths, so enumerate through the same derivation
+    # every reader uses (route_scopes.route_templates) and yield
+    # (route, template) pairs carrying the full /v1 path
+    from letta.server.rest_api.route_scopes import route_templates
+
+    return [
+        (route, path)
+        for route, _methods, path in route_templates(probe)
+        if getattr(route, "methods", None) and path.startswith("/v1")
+    ]
 
 
 def _dependency_names(dependant, seen=None):
@@ -475,15 +485,24 @@ def _dependency_names(dependant, seen=None):
 def test_every_data_plane_route_carries_get_headers():
     from letta.server.rest_api.route_scopes import ROUTE_SCOPES
 
+    # no vacuous pass: the routes inspected must be exactly the
+    # registry's app/app_no_user entries under /v1 — if the enumeration
+    # matched nothing, this fails instead of silently passing
+    expected = {path for path, scope_kind in ROUTE_SCOPES.items() if scope_kind in ("app", "app_no_user")}
+    inspected = set()
     missing = []
-    for route in _real_routes():
-        path = route.path
+    for route, path in _real_routes():
         scope_kind = ROUTE_SCOPES.get(path)
         if scope_kind not in ("app", "app_no_user"):
             continue
+        inspected.add(path)
         names = _dependency_names(route.dependant)
         if "get_headers" not in names:
             missing.append((path, sorted(route.methods), sorted(names)))
+    assert inspected == expected, (
+        f"the enumeration inspected {len(inspected)} of {len(expected)} app/app_no_user routes "
+        f"(missing from inspection: {sorted(expected - inspected)[:8]})"
+    )
     assert missing == [], missing
 
 

@@ -269,15 +269,21 @@ def test_every_public_path_is_a_real_route_and_the_callback_works_without_creden
 
     from letta.server.rest_api.routers.v1 import ROUTERS as v1_routes
 
+    # FastAPI 0.137+ nests included routers: app.routes holds
+    # router-relative paths, so enumerate through the same derivation
+    # every reader uses (route_scopes.route_templates)
+    from letta.server.rest_api.route_scopes import route_templates
+
     real_paths = set()
     for prefix in ("/v1", "/latest"):
         probe = _FastAPI()
         for router in v1_routes:
             probe.include_router(router, prefix=prefix)
-        for route in probe.routes:
-            path = getattr(route, "path", None)
+        for _route, _methods, path in route_templates(probe):
             if path:
                 real_paths.add(path.rstrip("/") or path)
+    # no vacuous pass: every PUBLIC_PATHS entry must have been matched
+    assert len(real_paths) > 0, "the probe enumeration matched no routes"
 
     unmatched = []
     for path in PUBLIC_PATHS:
