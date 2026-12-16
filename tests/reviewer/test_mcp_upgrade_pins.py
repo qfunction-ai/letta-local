@@ -74,18 +74,17 @@ def test_the_redirect_guard_is_still_wired():
     assert "client.follow_redirects = False" in guard and "validate_mcp_server_url" in guard
 
 
-def test_pyproject_caps_fastapi_below_0_137():
-    """FastAPI 0.137 changed include_router: included routers are nested
-    instead of merged, and scope['route'].path keeps only the
-    router-local template, so the /v1 prefix vanishes from the
-    route-scope lookup and every prefixed route refuses with 'route has
-    no access scope'. The route-scope adaptation is planned for a later
-    release; until it lands, a fresh lock must not bring 0.137 in."""
+def test_pyproject_pins_the_tested_fastapi_minor():
+    """The code reads iter_route_contexts' private _route_context and
+    passes FastAPI(telemetry=...): both are minor-sensitive, so the
+    range is pinned to exactly the tested minor (a source install that
+    resolves an older fastapi would fail at startup; a newer minor
+    could move _route_context)."""
     for extra in ("server", "desktop"):
         pins = [d for d in _extra(extra) if d.startswith("fastapi")]
-        assert pins == ["fastapi>=0.115.6,<0.137"], (extra, pins)
+        assert pins == ["fastapi>=0.168.1,<0.169"], (extra, pins)
 
 
-def test_locked_fastapi_stays_below_0_137():
+def test_locked_fastapi_is_the_pinned_minor():
     v = _locked("fastapi")
-    assert v < (0, 137, 0), "FastAPI >= 0.137 needs the route-scope adaptation first"
+    assert v >= (0, 168, 1) and v < (0, 169, 0), "the lock must carry the pinned tested minor"

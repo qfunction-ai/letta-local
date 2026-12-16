@@ -2187,17 +2187,21 @@ def _probe_routes():
     probe.include_router(users_router, prefix="/v1")
     probe.include_router(organizations_router, prefix="/v1")
     probe.include_router(admin_router, prefix="/v1")
+    # FastAPI 0.137+ nests included routers: app.routes no longer holds
+    # flattened APIRoutes with full paths — enumerate through the same
+    # derivation the production code uses (route_scopes.route_templates)
+    from letta.server.rest_api.route_scopes import route_templates
+
     out = set()
-    for route in probe.routes:
-        if isinstance(route, APIRoute):
-            try:
-                scope = classify(route.path)
-            except Exception:
-                continue
-            if scope in ("app", "app_no_user"):
-                for m in route.methods:
-                    if m not in ("HEAD", "OPTIONS"):
-                        out.add((route.path, m))
+    for _route, methods, path in route_templates(probe):
+        try:
+            scope = classify(path)
+        except Exception:
+            continue
+        if scope in ("app", "app_no_user"):
+            for m in methods:
+                if m not in ("HEAD", "OPTIONS"):
+                    out.add((path, m))
     return out
 
 

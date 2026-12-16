@@ -108,14 +108,15 @@ def registry(monkeypatch):
 
 def _real_routes():
     """(path, methods) for every API route the real app serves, built
-    from letta.server.rest_api.app.app.routes so the production mount
+    from letta.server.rest_api.app.app so the production mount
     prefixes (users/organizations live under /v1/admin) are what the
-    completeness and no-dead-entry checks see."""
+    completeness and no-dead-entry checks see. FastAPI 0.137+ nests
+    included routers, so the enumeration goes through the same
+    derivation every reader uses (route_scopes.route_templates)."""
     from letta.server.rest_api.app import app as production_app
+    from letta.server.rest_api.route_scopes import route_templates
 
-    for route in production_app.routes:
-        path = getattr(route, "path", None)
-        methods = getattr(route, "methods", None)
+    for _route, methods, path in route_templates(production_app):
         if path and methods and not path.startswith("/latest"):
             yield path, set(methods)
 

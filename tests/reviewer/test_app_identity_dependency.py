@@ -188,7 +188,7 @@ def _call_get_headers(principal, path="/v1/agents", actor_id=None, assertion=Non
         pass
 
     mock_app = _MockApp()
-    _rs._ROUTE_IDENTITY_MAPS[mock_app] = {id(mock_route): (mock_route, path)}
+    _rs._ROUTE_IDENTITY_MAPS[mock_app] = {id(mock_route): [(mock_route, path)]}
     request.scope = {"route": mock_route, "app": mock_app}
     request.headers = {"X-Letta-User-Assertion": assertion} if assertion is not None else {}
     kwargs = dict(

@@ -40,9 +40,25 @@ _ROUTE_IDENTITY_MAPS = WeakKeyDictionary()
 def route_templates(app):
     """Yield (route_object, methods_set, full_template) for every API
     route mounted on the app. The template is the full registered path
-    (/v1, /latest, /v1/admin prefixes included)."""
-    for route in app.routes:
-        path = getattr(route, "path", None)
+    (/v1, /latest, /v1/admin prefixes included).
+
+    FastAPI 0.137+ nests included routers instead of merging prefixes,
+    so the flat app.routes walk loses the /v1 prefix; FastAPI's own
+    iter_route_contexts() resolves the nesting. (On FastAPI <=0.136 the
+    old flat walk was equivalent.)"""
+    from fastapi.routing import iter_route_contexts
+
+
+    for context in iter_route_contexts(app.routes):
+        route = context.route
+        # FastAPI 0.137+ nests included routers: context.route's path is
+        # router-relative, and the FULL registered path lives on the
+        # inner _route_context. RouteContext exposes no public field for
+        # it (only `route` and `_route_context`) through fastapi 0.168.1
+        # — keep this private read and let the fixture-set test guard it:
+        # any FastAPI drift fails that test loudly.
+        inner = getattr(context, "_route_context", None)
+        path = getattr(inner, "path", None) or getattr(route, "path", None)
         methods = getattr(route, "methods", None)
         if path and methods:
             yield route, set(methods), path
@@ -58,10 +74,31 @@ def build_route_identity_map(app) -> dict:
     # Starlette Route objects define __eq__ without __hash__, so the
     # map is keyed by object identity; the value carries the route
     # object itself and the lookup checks `stored is route` so a
-    # recycled id can never match a different object. The
+    # recycled id can never match a different object. Under 0.137+
+    # nesting the SAME route object serves several mounts (/v1 and
+    # /latest wrap one source router), so every mount's template is
+    # kept and the lookup picks by the request's actual path. The
     # WeakKeyDictionary on the app drops the whole map (and its strong
     # references) with the app.
-    m = {id(route_obj): (route_obj, template) for route_obj, _methods, template in route_templates(app)}
+    m = {}
+    for route_obj, _methods, template in route_templates(app):
+        m.setdefault(id(route_obj), []).append((route_obj, template))
+    # the prefix pick at lookup time must never decide ACCESS: verify
+    # that every template registered for one route object classifies to
+    # the same scope (after the /latest -> /v1 normalization — the
+    # /latest mirrors inherit the /v1 scope by design). A mismatch means
+    # one route object serves mounts with different access levels, and
+    # the request-path prefix pick could hand an app principal an admin
+    # template: refuse to start.
+    for route_obj, entries in m.items():
+        scopes = {classify(template) for _obj, template in entries}
+        if len(scopes) > 1:
+            templates = sorted(template for _obj, template in entries)
+            raise RuntimeError(
+                f"the route-scope registry is inconsistent: one route object serves mounts with different access scopes "
+                f"({sorted(s for s in scopes if s)}); templates: {templates}. "
+                f"Every mount sharing a route object must classify to the same scope."
+            )
     _ROUTE_IDENTITY_MAPS[app] = m
     return m
 
@@ -96,12 +133,27 @@ def request_route_template(request) -> "str | None":
     if m is None:
         logger.warning(f"no identity map could be built for route {type(route).__name__}; failing closed")
         return None
-    entry = m.get(id(route))
-    if entry is None:
+    entries = m.get(id(route))
+    if not entries:
         # the route exists but the map does not know it: refuse
         logger.warning(f"route {type(route).__name__} is not in the identity map; failing closed")
         return None
-    stored_route, template = entry
+    if len(entries) == 1:
+        stored_route, template = entries[0]
+    else:
+        # the same route object serves several mounts (/v1 and /latest
+        # wrap one source router): pick the mount the actual request
+        # path came through by its fixed (parameter-free) prefix
+        request_path = str(request.url.path)
+        best = None
+        for stored_route, template in entries:
+            fixed = template.split("{")[0]
+            if request_path.startswith(fixed) and (best is None or len(fixed) > len(best[1].split("{")[0])):
+                best = (stored_route, template)
+        if best is None:
+            logger.warning(f"no mount matches the request path for route {type(route).__name__}; failing closed")
+            return None
+        stored_route, template = best
     if stored_route is not route:
         # an id collision: refuse rather than classify a stranger
         logger.warning(f"identity-map collision for route {type(route).__name__}; failing closed")

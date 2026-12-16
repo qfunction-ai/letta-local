@@ -1226,7 +1226,7 @@ def test_the_sandbox_refusal_event_carries_the_app_attribution(attribution_world
         pass
 
     _mock_app = _MockApp()
-    _rs._ROUTE_IDENTITY_MAPS[_mock_app] = {id(_mock_route): (_mock_route, "/v1/agents/agent-sandbox-1/tools/run")}
+    _rs._ROUTE_IDENTITY_MAPS[_mock_app] = {id(_mock_route): [(_mock_route, "/v1/agents/agent-sandbox-1/tools/run")]}
     request.scope = {"route": _mock_route, "app": _mock_app}
     request.headers = {"X-Letta-User-Assertion": assertion}
     kwargs = dict(

@@ -518,6 +518,18 @@ def create_application() -> "FastAPI":
 
     debug_mode = "--debug" in sys.argv
     app = FastAPI(
+        # FastAPI 0.137+ ships native OpenTelemetry, on by default: turn
+        # it OFF, always — letta's own instrumentation (letta.otel) is the
+        # only exporter. An explicit auto_configure=False also overrides
+        # the FASTAPI_OTEL_AUTO_CONFIGURE environment variable, so an
+        # operator's OTLP env cannot silently enable it.
+        telemetry={
+            "tracing": False,
+            "metrics": False,
+            "logs": False,
+            "operation_spans": False,
+            "auto_configure": False,
+        },
         swagger_ui_parameters={"docExpansion": "none"},
         # openapi_tags=TAGS_METADATA,
         title="Letta",
@@ -1030,12 +1042,20 @@ def create_application() -> "FastAPI":
         # Ensure our validation handler overrides tracing's handler when tracing is enabled
         app.add_exception_handler(RequestValidationError, custom_request_validation_handler)
 
+    # the tracing attributes dependency rides the include (a documented
+    # FastAPI feature that behaves the same under nested routers); the
+    # dependency itself does the exclusion matching against the identity
+    # map's template
+    from fastapi import Depends as _FastDepends
+    from letta.otel.tracing import _update_trace_attributes as _update_trace_attrs
+
+    trace_deps = [_FastDepends(_update_trace_attrs)]
     for route in v1_routes:
-        app.include_router(route, prefix=API_PREFIX)
+        app.include_router(route, prefix=API_PREFIX, dependencies=trace_deps)
         # this gives undocumented routes for "latest" and bare api calls.
         # we should always tie this to the newest version of the api.
         # app.include_router(route, prefix="", include_in_schema=False)
-        app.include_router(route, prefix="/latest", include_in_schema=False)
+        app.include_router(route, prefix="/latest", include_in_schema=False, dependencies=trace_deps)
 
     # admin/users
     app.include_router(users_router, prefix=ADMIN_PREFIX)
@@ -1045,7 +1065,7 @@ def create_application() -> "FastAPI":
     # (registered under /v1 only — never mirrored under /latest)
     from letta.server.rest_api.routers.v1.admin import router as admin_router
 
-    app.include_router(admin_router, prefix=API_PREFIX)
+    app.include_router(admin_router, prefix=API_PREFIX, dependencies=trace_deps)
 
     # / static files
     mount_static_files(app)

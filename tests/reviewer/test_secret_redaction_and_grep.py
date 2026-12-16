@@ -126,15 +126,35 @@ class _Tracer:
         return contextlib.nullcontext()
 
 
+class _MockApp:
+    pass
+
+
 class _Request:
     method = "POST"
     url = "http://localhost:8283/v1/sandbox-config/environment-variable"
     path_params = {}
-    scope = {}
+    # the tracing dependency resolves the template through the app's
+    # identity map (an unknown route skips recording) — give the mock an
+    # app whose map contains this route
+    scope = {"app": None, "route": None}
     headers = {"content-type": "application/json"}
 
     async def json(self):
         return {"key": "OPENAI_API_KEY", "value": CANARY, "description": "d"}
+
+
+import letta.server.rest_api.route_scopes as _rs
+
+_Request.__scope_route = type("_R", (), {"path": "/v1/sandbox-config/environment-variable"})()
+_Request.__scope_app = _MockApp()
+_Request.scope = {
+    "route": _Request.__scope_route,
+    "app": _Request.__scope_app,
+}
+_rs._ROUTE_IDENTITY_MAPS[_Request.__scope_app] = {
+    id(_Request.__scope_route): [(_Request.__scope_route, "/v1/sandbox-config/environment-variable")]
+}
 
 
 def test_the_request_body_is_recorded_as_key_names_only(monkeypatch):

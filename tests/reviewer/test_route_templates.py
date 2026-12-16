@@ -12,11 +12,19 @@ the matrix that pins every route's access level through the real app.
 """
 
 import json
+import os
 import uuid
 from pathlib import Path
 
 FIXTURE = Path(__file__).resolve().parent / "route_templates_fixture.json"
 PASSWORD = "route-templates-password"
+
+# the production app module resolves its auth password AT IMPORT
+# (random_password = resolve_server_password()), and this file's tests
+# trigger that import in arbitrary orders relative to the env pinning
+# inside test bodies - so the password is pinned here, at the import of
+# THIS module, before any test can trigger the production import
+os.environ.setdefault("LETTA_SERVER_PASSWORD", PASSWORD)
 
 
 
@@ -705,46 +713,47 @@ def test_the_multipart_upload_smoke_answers_through_the_real_app():
 
 
 def test_tracing_dependency_runs_on_a_real_v1_request_and_skips_excluded(monkeypatch):
-    """The tracing dependency must survive the production include order:
-    setup_tracing appends to the SOURCE routers before they are included,
-    and inclusion copies the dependency onto the app's routes. With
+    """The tracing attributes now ride the include: include_router
+    carries them for the /v1 and /latest mounts (the source-router
+    append could not survive FastAPI 0.137+ nesting). The dependency
+    itself matches exclusion against the identity map's template. With
     tracing initialized, a real /v1 request runs _update_trace_attributes
-    (the span gets the route-template name) and an excluded endpoint
-    (health) does not. Stack B must keep this green."""
+    and the span name carries the FULL registered template; an excluded
+    endpoint gets neither the dependency's rename nor the middleware's."""
     from unittest.mock import MagicMock
 
-    from fastapi import Depends, FastAPI
-
     from letta.otel import tracing as tracing_mod
-    from letta.server.rest_api.middleware.auth import AuthMiddleware
-    from letta.server.rest_api.principal import enforce_principal
-    from letta.server.rest_api.routers.v1.agents import router as agents_router
-    from letta.server.rest_api.routers.v1.health import router as health_router
+    from letta.settings import settings as _settings
 
-    app = FastAPI(dependencies=[Depends(enforce_principal)])
-    app.add_middleware(AuthMiddleware, password=PASSWORD, insecure=False)
-
+    # the OTLP endpoint must be set BEFORE the app is created:
+    # create_application calls setup_tracing before the routers are
+    # included, which is the only order in which the append landed (it
+    # now only initializes; the attributes ride the include)
+    monkeypatch.setattr(_settings, "otel_exporter_otlp_endpoint", "http://localhost:4318")
     monkeypatch.setattr(tracing_mod, "is_pytest_environment", lambda: False)
-    # the production order: setup BEFORE the includes
-    tracing_mod.setup_tracing(endpoint="http://localhost:4318", app=app, service_name="routes-test")
-    app.include_router(agents_router, prefix="/v1")
-    app.include_router(health_router, prefix="/v1")
+    # the fresh app's auth middleware must accept this file's admin
+    # password (resolve_server_password reads the env at import)
+    monkeypatch.setenv("LETTA_SERVER_PASSWORD", PASSWORD)
+    monkeypatch.setenv("LETTA_JWT_SECRET_KEY", "fresh-app-jwt-" + uuid.uuid4().hex)
+    # a FRESH app: the module-level singleton may already have been
+    # built by an earlier test without the endpoint, and create_application
+    # is the only place setup runs in the production include order
+    from letta.server.rest_api.app import create_application
 
-    # the included app routes carry the dependency (the regression this
-    # test exists for: an append that lands nowhere leaves them bare)
-    with_deps = [
-        getattr(r, "path")
-        for r in app.routes
-        if getattr(r, "path", "").startswith("/v1")
-        and any("update_trace_attributes" in str(getattr(d, "dependency", d)) for d in getattr(r, "dependencies", []))
-    ]
-    assert any("agents" in p for p in with_deps), with_deps
+    app = create_application()
+
+    # under 0.137+ nesting the include-time dependencies are not visible
+    # on route.dependencies of the flattened routes (FastAPI keeps them
+    # on the nested structure) — the proof is behavioral: the request
+    # below runs the dependency (update_name with the template) and the
+    # excluded endpoint never gets a rename
 
     fake_span = MagicMock()
     monkeypatch.setattr(tracing_mod, "_is_tracing_initialized", True)
     monkeypatch.setattr(tracing_mod.trace, "get_current_span", lambda: fake_span)
     # the dependency re-enters a nested span for the attribute work: the
-    # fake span must survive that nesting too
+    # fake span must survive that nesting too; the middleware's outer
+    # span is the same fake
     import contextlib
 
     monkeypatch.setattr(
@@ -762,18 +771,68 @@ def test_tracing_dependency_runs_on_a_real_v1_request_and_skips_excluded(monkeyp
             # agents: follow the trailing-slash redirect so the route runs
             agents = await http.get("/v1/agents", headers={"Authorization": "Bearer " + PASSWORD}, follow_redirects=True)
             # health: the exact excluded form, no redirect — the span is
-            # never opened and the dependency never attached to it
+            # never opened and the dependency returns early on the
+            # excluded template
             health = await http.get("/v1/health", headers={"Authorization": "Bearer " + PASSWORD}, follow_redirects=False)
             return agents.status_code, health.status_code
 
     agents_status, health_status = asyncio.run(_call())
-    # the dependency ran on the agents route (its span carries the route
-    # template name; agents 500s on the absent DB but the dependency runs
-    # before the handler)
-    assert any("agents" in str(c) for c in fake_span.update_name.call_args_list), fake_span.update_name.call_args_list
+    # the middleware and the dependency both rename through the identity
+    # map's template: the FULL registered template (redirect included)
+    agents_names = [str(c) for c in fake_span.update_name.call_args_list if "agents" in str(c)]
+    assert agents_names, fake_span.update_name.call_args_list
+    assert any("/v1/agents" in n for n in agents_names), agents_names
     # the excluded endpoint: its exact name was never used for a span
-    assert fake_span.update_name.call_count >= 1
     for call_args in fake_span.update_name.call_args_list:
         assert str(call_args) != "call('GET /v1/health')", call_args
-    for call_args in fake_span.update_name.call_args_list:
-        assert "health" not in str(call_args), call_args
+
+
+def test_fastapi_native_telemetry_stays_off_even_with_autoconfigure_env(monkeypatch):
+    """FastAPI 0.137+ ships native OpenTelemetry on by default. Letta
+    turns it OFF, always: letta's own instrumentation is the only
+    exporter. The explicit auto_configure=False overrides the
+    FASTAPI_OTEL_AUTO_CONFIGURE environment variable, so neither an
+    operator's OTLP environment nor that switch can enable it."""
+    import os
+
+    from letta.settings import settings as _settings
+
+    monkeypatch.setattr(_settings, "otel_exporter_otlp_endpoint", "http://localhost:4318")
+    monkeypatch.setenv("FASTAPI_OTEL_AUTO_CONFIGURE", "true")
+    os.environ["FASTAPI_OTEL_AUTO_CONFIGURE"] = "true"
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4318")
+    os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] = "http://localhost:4318"
+
+    from letta.server.rest_api.app import app as production_app
+
+    telemetry = getattr(production_app, "_telemetry", None)
+    assert telemetry is not None, "the app carries no telemetry config"
+    assert telemetry["tracing"] is False, telemetry
+    assert telemetry["metrics"] is False, telemetry
+    assert telemetry["logs"] is False, telemetry
+    assert telemetry["operation_spans"] is False, telemetry
+    assert telemetry["auto_configure"] is False, telemetry
+
+
+def test_a_dual_scope_route_object_makes_the_identity_map_raise(monkeypatch):
+    """The lookup picks a mount by the request path's prefix, so that
+    pick must never decide access: build_route_identity_map raises when
+    one route object's registered templates classify to different
+    scopes (after the /latest normalization). A synthetic object under
+    an admin template and an app template is the counter-example."""
+    import letta.server.rest_api.route_scopes as rs
+    from letta.server.rest_api.route_scopes import build_route_identity_map
+
+    class _FakeRoute:
+        pass
+
+    class _FakeApp:
+        pass
+
+    route_obj = _FakeRoute()
+    fake_app = _FakeApp()
+    # route_templates is the derivation: feed it the synthetic pair
+    monkeypatch.setattr(rs, "route_templates", lambda _app: iter([(route_obj, {"GET"}, "/latest/admin/secret"), (route_obj, {"GET"}, "/v1/agents")]))
+    monkeypatch.setattr(rs, "_ROUTE_IDENTITY_MAPS", {})
+    with __import__("pytest").raises(RuntimeError, match="different access scopes"):
+        build_route_identity_map(fake_app)

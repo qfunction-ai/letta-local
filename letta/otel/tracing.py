@@ -7,7 +7,7 @@ import time
 from functools import wraps
 from typing import Any, Dict, List, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from opentelemetry import trace
@@ -459,10 +459,15 @@ async def _trace_request_middleware(request: Request, call_next):
         try:
             response = await call_next(request)
 
-            # Update span name with route pattern after FastAPI has matched the route
-            route = request.scope.get("route")
-            if route and hasattr(route, "path"):
-                span.update_name(f"{request.method} {route.path}")
+            # Update span name with the full registered template after
+            # FastAPI has matched the route (route.path is
+            # router-relative under 0.137+ nesting); keep the initial
+            # method+URL-path name when the map yields nothing
+            from letta.server.rest_api.route_scopes import request_route_template
+
+            template = request_route_template(request)
+            if template:
+                span.update_name(f"{request.method} {template}")
 
             span.set_attribute("http.status_code", response.status_code)
             span.set_status(Status(StatusCode.OK if response.status_code < 400 else StatusCode.ERROR))
@@ -478,16 +483,27 @@ async def _update_trace_attributes(request: Request):
     if not _is_tracing_initialized:
         return
 
+    # exclusion matching happens HERE, on the template from the identity
+    # map (a missing template fails closed: excluded means skipped, and
+    # an unknown route is skipped too)
+    from letta.server.rest_api.route_scopes import request_route_template
+
+    template = request_route_template(request)
+    if template is None:
+        return
+    full_name = f"{request.method} {template}"
+    if any(re.match(regex, full_name) for regex in _excluded_v1_endpoints_regex):
+        return
+
     span = trace.get_current_span()
     if not span:
         return
 
     # Wrap attribute-setting work in a span to measure time before body parsing
     with tracer.start_as_current_span("trace.set_attributes"):
-        # Update span name with route pattern
-        route = request.scope.get("route")
-        if route and hasattr(route, "path"):
-            span.update_name(f"{request.method} {route.path}")
+        # Update span name with the full registered template (route.path
+        # is router-relative under 0.137+ nesting)
+        span.update_name(full_name)
 
         # Add request info
         span.set_attribute("http.method", request.method)
@@ -674,21 +690,6 @@ def setup_tracing(
     if app:
         # Add middleware first
         app.middleware("http")(_trace_request_middleware)
-
-        # Add dependency to the /v1 routes. setup_tracing runs BEFORE the
-        # routers are included, so the append must land on the SOURCE
-        # routers (inclusion copies it onto the app's routes; appending to
-        # an included APIRoute's dependencies list does not change its
-        # already-built dependant). This is exclusion matching, not a
-        # security read of the template — the security readers go through
-        # the identity map in route_scopes.
-        from letta.server.rest_api.routers.v1 import ROUTERS as V1_ROUTES
-
-        for router in V1_ROUTES:
-            for route in router.routes:
-                full_path = ((next(iter(route.methods)) + " ") if route.methods else "") + "/v1" + route.path
-                if not any(re.match(regex, full_path) for regex in _excluded_v1_endpoints_regex):
-                    route.dependencies.append(Depends(_update_trace_attributes))
 
         # Register exception handlers for tracing
         app.exception_handler(HTTPException)(_trace_error_handler)
