@@ -966,7 +966,12 @@ class ToolManager:
             # If any base tools are missing, upsert all base tools
             if missing_base_tools:
                 logger.info(f"Missing base tools detected: {missing_base_tools}. Upserting all base tools.")
-                await self.upsert_base_tools_async(actor=actor)
+                # insert-only: the same repair rule as the agent-create
+                # path — fill missing rows, never rewrite existing ones
+                # (a read request's DO UPDATE would lock base-tool rows
+                # a concurrent create's foreign-key check holds KEY
+                # SHARE locks on)
+                await self.upsert_base_tools_async(actor=actor, insert_only=True)
                 # Re-fetch the tools list after upserting base tools
                 tools = await self._list_tools_async(
                     actor=actor,
@@ -1485,10 +1490,16 @@ class ToolManager:
         self,
         actor: PydanticUser,
         allowed_types: Optional[Set[ToolType]] = None,
+        insert_only: bool = False,
     ) -> List[PydanticTool]:
         """Add default tools defined in the various function_sets modules, optionally filtered by ToolType.
 
         Optimized bulk implementation using single database session and batch operations.
+
+        insert_only=True (the repair paths) never rewrites a base-tool row
+        that already exists: ON CONFLICT DO NOTHING in Postgres, a
+        fetch-existing skip in the sqlite fallback. The DO UPDATE refresh
+        stays for startup seeding and the explicit admin route.
         """
 
         tool_types = _base_tool_types()
@@ -1519,14 +1530,21 @@ class ToolManager:
         if not tool_data_list:
             return []
 
+        # insert_only also skips the grant-hash pre-pass: a repair never
+        # voids grants, it only fills missing rows
+        override = not insert_only
         if settings.letta_pg_uri_no_default:
             async with db_registry.async_session() as session:
                 # boot seeding is not a caller-attributed request: it
                 # creates fresh rows and runs no grant pass
-                upserted, _pre = await self._bulk_upsert_postgresql(session, tool_data_list, actor, attribution=None)
+                upserted, _pre = await self._bulk_upsert_postgresql(
+                    session, tool_data_list, actor, override_existing_tools=override, attribution=None
+                )
                 return upserted
         else:
-            return await self._upsert_tools_individually(tool_data_list, actor)
+            return await self._upsert_tools_individually(
+                tool_data_list, actor, override_existing_tools=override, attribution=None
+            )
 
     @trace_method
     async def _bulk_upsert_postgresql(

@@ -566,7 +566,13 @@ class AgentManager:
                         raise
 
                     try:
-                        await tool_manager.upsert_base_tools_async(actor=actor)
+                        # insert-only: the repair fills missing rows and
+                        # never rewrites existing ones — a DO UPDATE here
+                        # locks base-tool rows another concurrent create's
+                        # foreign-key check holds KEY SHARE locks on, and
+                        # the two transactions deadlock (a concurrent
+                        # create deadlocked in CI)
+                        await tool_manager.upsert_base_tools_async(actor=actor, insert_only=True)
                     except IntegrityError:
                         # The upsert races another create's repair: the
                         # loser is stopped by one of the tools table's

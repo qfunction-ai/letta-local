@@ -702,7 +702,6 @@ def test_two_concurrent_agent_creates_in_a_fresh_pg_org_stay_idempotent(fresh_pg
         from letta.server.db import db_registry
         from letta.services.agent_manager import AgentManager
         from letta.services.organization_manager import OrganizationManager
-        from letta.services.user_manager import UserManager
         from sqlalchemy import func, select
 
         org = await OrganizationManager().create_organization_async(
@@ -774,3 +773,331 @@ def test_two_concurrent_agent_creates_in_a_fresh_pg_org_stay_idempotent(fresh_pg
     assert counts, "the fresh organization carried no tools after two creates"
     duplicated = {name: count for name, count in counts if count > 1}
     assert duplicated == {}, f"base tools duplicated under concurrency: {duplicated}"
+
+
+def test_twenty_concurrent_agent_create_pairs_in_fresh_pg_orgs_stay_idempotent(fresh_pg):
+    """The existing pair test, run 20 times in one test: the deadlock run
+    (a concurrent create deadlocked in CI) hit the race once across the suite, so one pass proves
+    little — 20 fresh-organization pairs give the repair-vs-repair
+    interleaving room to fire."""
+    fresh_pg()
+
+    async def run():
+        import uuid
+
+        from letta.orm import Tool as ToolModel
+        from letta.orm.provider import Provider as ProviderOrm
+        from letta.orm.provider_model import ProviderModel as ProviderModelOrm
+        from letta.schemas.agent import CreateAgent
+        from letta.schemas.llm_config import LLMConfig
+        from letta.schemas.organization import Organization as PydanticOrganization
+        from letta.schemas.user import User as PydanticUser
+        from letta.server.db import db_registry
+        from letta.services.agent_manager import AgentManager
+        from letta.services.organization_manager import OrganizationManager
+        from sqlalchemy import func, select
+
+        failures = []
+        for i in range(20):
+            org = await OrganizationManager().create_organization_async(
+                PydanticOrganization(name=f"pg-race-20-{i}", privileged_tools=False)
+            )
+            actor = await UserManager().create_actor_async(PydanticUser(name=f"pg race user {i}", organization_id=org.id))
+
+            provider_id = f"provider-{uuid.uuid4()}"
+            async with db_registry.async_session() as session:
+                session.add(
+                    ProviderOrm(
+                        id=provider_id,
+                        name="ollama",
+                        provider_type="ollama",
+                        provider_category="byok",
+                        base_url="http://host.invalid/v1",
+                        organization_id=org.id,
+                    )
+                )
+                session.add(
+                    ProviderModelOrm(
+                        id=f"model-{uuid.uuid4()}",
+                        provider_id=provider_id,
+                        handle="ollama/nemotron-3-nano:4b",
+                        display_name="nemotron-3-nano:4b",
+                        name="nemotron-3-nano:4b",
+                        model_type="llm",
+                        model_endpoint_type="ollama",
+                        max_context_window=8192,
+                        supports_tool_calling=True,
+                        organization_id=org.id,
+                    )
+                )
+                await session.flush()
+
+            manager = AgentManager()
+
+            async def create(name):
+                return await manager.create_agent_async(
+                    agent_create=CreateAgent(
+                        name=name,
+                        llm_config=LLMConfig(
+                            model="nemotron-3-nano:4b",
+                            model_endpoint_type="ollama",
+                            model_endpoint="http://host.invalid/v1",
+                            provider_name="ollama",
+                            context_window=8192,
+                            handle="ollama/nemotron-3-nano:4b",
+                        ),
+                    ),
+                    actor=actor,
+                )
+
+            try:
+                first, second = await asyncio.gather(create(f"pg-race-20-{i}-a"), create(f"pg-race-20-{i}-b"))
+                async with db_registry.async_session() as session:
+                    counts = (
+                        await session.execute(
+                            select(ToolModel.name, func.count())
+                            .where(ToolModel.organization_id == org.id)
+                            .group_by(ToolModel.name)
+                        )
+                    ).all()
+                duplicated = {name: count for name, count in counts if count > 1}
+                if first is None or second is None:
+                    failures.append((i, "a create returned None"))
+                if duplicated:
+                    failures.append((i, f"base tools duplicated: {duplicated}"))
+            except Exception as e:
+                failures.append((i, f"{type(e).__name__}: {e}"))
+        return failures
+
+    failures = asyncio.run(run())
+    assert failures == [], f"the 20-iteration race produced failures: {failures}"
+
+
+def test_the_repair_path_never_updates_an_existing_base_tool_row(fresh_pg):
+    """The repair must fill missing rows and never rewrite existing ones:
+    a pre-seeded base tool keeps its updated_at and attribution after a
+    repair-triggering create (the DO UPDATE refresh is startup/admin
+    only)."""
+    fresh_pg()
+
+    async def run():
+        import uuid
+
+        from letta.orm import Tool as ToolModel
+        from letta.orm.provider import Provider as ProviderOrm
+        from letta.orm.provider_model import ProviderModel as ProviderModelOrm
+        from letta.schemas.agent import CreateAgent
+        from letta.schemas.llm_config import LLMConfig
+        from letta.schemas.organization import Organization as PydanticOrganization
+        from letta.schemas.user import User as PydanticUser
+        from letta.server.db import db_registry
+        from letta.services.agent_manager import AgentManager
+        from letta.services.organization_manager import OrganizationManager
+        from letta.services.tool_manager import base_tool_names
+        from sqlalchemy import select
+
+        org = await OrganizationManager().create_organization_async(
+            PydanticOrganization(name="pg-repair-org", privileged_tools=False)
+        )
+        actor = await UserManager().create_actor_async(PydanticUser(name="pg repair user", organization_id=org.id))
+
+        provider_id = f"provider-{uuid.uuid4()}"
+        async with db_registry.async_session() as session:
+            session.add(
+                ProviderOrm(
+                    id=provider_id,
+                    name="ollama",
+                    provider_type="ollama",
+                    provider_category="byok",
+                    base_url="http://host.invalid/v1",
+                    organization_id=org.id,
+                )
+            )
+            session.add(
+                ProviderModelOrm(
+                    id=f"model-{uuid.uuid4()}",
+                    provider_id=provider_id,
+                    handle="ollama/nemotron-3-nano:4b",
+                    display_name="nemotron-3-nano:4b",
+                    name="nemotron-3-nano:4b",
+                    model_type="llm",
+                    model_endpoint_type="ollama",
+                    max_context_window=8192,
+                    supports_tool_calling=True,
+                    organization_id=org.id,
+                )
+            )
+            await session.flush()
+
+        # seed ONE base tool with a distinctly old updated_at: the repair
+        # must skip it (insert-only), not refresh it
+        seeded_name = sorted(base_tool_names())[0]
+        async with db_registry.async_session() as session:
+            session.add(
+                ToolModel(
+                    id=f"tool-{uuid.uuid4()}",
+                    name=seeded_name,
+                    tags=[],
+                    source_type="python",
+                    tool_type="custom",
+                    return_char_limit=16000,
+                    description="seeded row the repair must not touch",
+                    json_schema={},
+                    organization_id=org.id,
+                    _created_by_id=actor.id,
+                    _last_updated_by_id=actor.id,
+                )
+            )
+            await session.commit()
+
+        async with db_registry.async_session() as session:
+            seeded_before = (
+                await session.execute(
+                    select(ToolModel).where(ToolModel.name == seeded_name, ToolModel.organization_id == org.id)
+                )
+            ).scalar_one()
+            before_updated_at = seeded_before.updated_at
+            before_created_by = seeded_before._created_by_id
+
+        # a create requesting a DIFFERENT missing base tool triggers the
+        # repair, which upserts the whole base set — including seeded_name
+        other_base = sorted(name for name in base_tool_names() if name != seeded_name)[0]
+        manager = AgentManager()
+        await manager.create_agent_async(
+            agent_create=CreateAgent(
+                name="pg-repair-agent",
+                tools=[other_base],
+                llm_config=LLMConfig(
+                    model="nemotron-3-nano:4b",
+                    model_endpoint_type="ollama",
+                    model_endpoint="http://host.invalid/v1",
+                    provider_name="ollama",
+                    context_window=8192,
+                    handle="ollama/nemotron-3-nano:4b",
+                ),
+            ),
+            actor=actor,
+        )
+
+        async with db_registry.async_session() as session:
+            seeded_after = (
+                await session.execute(
+                    select(ToolModel).where(ToolModel.name == seeded_name, ToolModel.organization_id == org.id)
+                )
+            ).scalar_one()
+            after_updated_at = seeded_after.updated_at
+            after_created_by = seeded_after._created_by_id
+            after_description = seeded_after.description
+            healed = (
+                await session.execute(select(ToolModel).where(ToolModel.name == other_base, ToolModel.organization_id == org.id))
+            ).scalar_one()
+
+        return before_updated_at, after_updated_at, before_created_by, after_created_by, after_description, healed
+
+    (
+        before_updated_at,
+        after_updated_at,
+        before_created_by,
+        after_created_by,
+        after_description,
+        healed,
+    ) = asyncio.run(run())
+    assert healed is not None, "the repair did not heal the missing base tool"
+    assert before_updated_at == after_updated_at, (
+        f"the repair rewrote the existing base tool's updated_at ({before_updated_at} -> {after_updated_at})"
+    )
+    assert before_created_by == after_created_by, "the repair rewrote the existing base tool's attribution"
+    assert after_description == "seeded row the repair must not touch", (
+        f"the repair rewrote the existing base tool's description: {after_description!r}"
+    )
+
+
+def test_the_list_tools_repair_never_updates_an_existing_base_tool_row(fresh_pg):
+    """Same rule for list_tools_async's lazy repair: listing with base
+    tools missing fills the missing rows and never rewrites an existing
+    base tool's updated_at or attribution."""
+    fresh_pg()
+
+    async def run():
+        import uuid
+
+        from letta.orm import Tool as ToolModel
+        from letta.schemas.organization import Organization as PydanticOrganization
+        from letta.schemas.user import User as PydanticUser
+        from letta.server.db import db_registry
+        from letta.services.organization_manager import OrganizationManager
+        from letta.services.tool_manager import base_tool_names
+        from letta.services.user_manager import UserManager
+        from sqlalchemy import select
+
+        org = await OrganizationManager().create_organization_async(
+            PydanticOrganization(name="pg-list-repair-org", privileged_tools=False)
+        )
+        actor = await UserManager().create_actor_async(PydanticUser(name="pg list repair user", organization_id=org.id))
+
+        seeded_name = sorted(base_tool_names())[0]
+        async with db_registry.async_session() as session:
+            session.add(
+                ToolModel(
+                    id=f"tool-{uuid.uuid4()}",
+                    name=seeded_name,
+                    tags=[],
+                    source_type="python",
+                    tool_type="custom",
+                    return_char_limit=16000,
+                    description="seeded row the list repair must not touch",
+                    json_schema={},
+                    organization_id=org.id,
+                    _created_by_id=actor.id,
+                    _last_updated_by_id=actor.id,
+                )
+            )
+            await session.commit()
+
+        async with db_registry.async_session() as session:
+            seeded_before = (
+                await session.execute(
+                    select(ToolModel).where(ToolModel.name == seeded_name, ToolModel.organization_id == org.id)
+                )
+            ).scalar_one()
+            before_updated_at = seeded_before.updated_at
+            before_created_by = seeded_before._created_by_id
+
+        other_base = sorted(name for name in base_tool_names() if name != seeded_name)[0]
+        from letta.services.tool_manager import ToolManager
+
+        # the list with the repair on: one seeded tool exists, everything
+        # else (other_base included) is missing
+        await ToolManager().list_tools_async(actor=actor)
+
+        async with db_registry.async_session() as session:
+            seeded_after = (
+                await session.execute(
+                    select(ToolModel).where(ToolModel.name == seeded_name, ToolModel.organization_id == org.id)
+                )
+            ).scalar_one()
+            after_updated_at = seeded_after.updated_at
+            after_created_by = seeded_after._created_by_id
+            after_description = seeded_after.description
+            healed = (
+                await session.execute(select(ToolModel).where(ToolModel.name == other_base, ToolModel.organization_id == org.id))
+            ).scalar_one()
+
+        return before_updated_at, after_updated_at, before_created_by, after_created_by, after_description, healed
+
+    (
+        before_updated_at,
+        after_updated_at,
+        before_created_by,
+        after_created_by,
+        after_description,
+        healed,
+    ) = asyncio.run(run())
+    assert healed is not None, "the list repair did not heal the missing base tool"
+    assert before_updated_at == after_updated_at, (
+        f"the list repair rewrote the existing base tool's updated_at ({before_updated_at} -> {after_updated_at})"
+    )
+    assert before_created_by == after_created_by, "the list repair rewrote the existing base tool's attribution"
+    assert after_description == "seeded row the list repair must not touch", (
+        f"the list repair rewrote the existing base tool's description: {after_description!r}"
+    )
