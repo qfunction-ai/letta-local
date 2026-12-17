@@ -124,9 +124,16 @@ async def cancel_job(
     existing_job = await server.job_manager.get_job_by_id_async(job_id=job_id, actor=actor)
 
     if existing_job.status.is_terminal:
-        return False
+        # already terminal: the cancel is a no-op — return the job as it
+        # stands (the response model is Job; a bare False crashed the
+        # response validation with a 500)
+        return existing_job
 
-    return await server.job_manager.safe_update_job_status_async(job_id=job_id, new_status=JobStatus.cancelled, actor=actor)
+    # the transition either applied or the guard refused it (a concurrent
+    # writer moved the job to a terminal state first) — either way, return
+    # the job as the database now holds it
+    await server.job_manager.safe_update_job_status_async(job_id=job_id, new_status=JobStatus.cancelled, actor=actor)
+    return await server.job_manager.get_job_by_id_async(job_id=job_id, actor=actor)
 
 
 @router.delete("/{job_id}", response_model=Job, operation_id="delete_job")

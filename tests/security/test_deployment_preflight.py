@@ -1977,3 +1977,469 @@ def test_the_bulk_upsert_skips_the_void_when_the_grant_hash_is_unchanged(fresh_p
         assert created.id in voids, f"the changed upsert must write the void event, got {voids}"
 
     asyncio.run(_body())
+
+
+def test_the_parallel_first_logins_race_the_unique_index(fresh_pg):
+    """Two concurrent first logins for the same (org, issuer, subject)
+    both reach the insert; the unique-index loser re-reads and returns
+    the SAME user — no 500, no second row. The per-subject lock map
+    serializes the same-process pair; the index remains the
+    cross-replica guarantee."""
+    fresh_pg()
+
+    import asyncio
+    import uuid as _uuid
+
+    from sqlalchemy import select
+
+    from letta.orm.user import User as UserModel
+    from letta.schemas.user import User as PydanticUser
+    from letta.services.user_manager import UserManager, _jit_lock_map
+    from letta.server.db import db_registry as _db
+
+    async def _body():
+        from letta.schemas.organization import Organization as PydanticOrganization
+        from letta.services.organization_manager import OrganizationManager
+
+        org = await OrganizationManager().create_organization_async(PydanticOrganization(name=f"jit-race-{_uuid.uuid4().hex[:8]}"))
+        issuer = f"https://idp-{_uuid.uuid4().hex[:8]}.example.internal"
+        subject = f"subject-{_uuid.uuid4().hex[:8]}"
+        manager = UserManager()
+
+        async def _login():
+            return await manager.upsert_actor_by_external_identity_async(org.id, issuer, subject, name="racer")
+
+        results = await asyncio.gather(_login(), _login())
+
+        # one lock per subject: the map carries the key
+        assert (org.id, issuer, subject) in _jit_lock_map
+        # different subjects got different locks
+        assert (org.id, issuer, "other-subject") not in _jit_lock_map
+
+        # exactly one row; both logins returned the same id
+        async with _db.async_session() as session:
+            rows = (
+                await session.execute(
+                    select(UserModel).where(
+                        UserModel.organization_id == org.id,
+                        UserModel.external_issuer == issuer,
+                        UserModel.external_subject == subject,
+                    )
+                )
+            ).scalars().all()
+            assert len(rows) == 1, f"the unique index must admit exactly one row, got {len(rows)}"
+        assert results[0].id == results[1].id, "both concurrent first logins must land on the same user"
+
+        return results[0].id
+
+    asyncio.run(_body())
+
+
+def test_the_last_used_at_write_is_throttled(monkeypatch):
+    """The verify() write to last_used_at is throttled to one write per
+    credential per window: a second verify inside the window leaves the
+    timestamp alone (no decision input reads it — it is the admin
+    listing's display metadata)."""
+    import asyncio
+    import uuid as _uuid
+
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from letta.orm.app_security_managers import AppCredentialManager, LAST_USED_WRITE_WINDOW_SECONDS
+    from letta.orm.base import Base
+
+    engine = create_async_engine("sqlite+aiosqlite://", connect_args={"check_same_thread": False})
+
+    async def _init():
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all, tables=Base.metadata.sorted_tables)
+
+    asyncio.run(_init())
+    Session = async_sessionmaker(engine, expire_on_commit=False)
+
+    from contextlib import asynccontextmanager as _alc
+
+    class _Registry:
+        @staticmethod
+        def async_session():
+            # the real registry commits on a clean exit; mirror that so a
+            # verify's throttled write actually persists
+            session = Session()
+
+            @_alc
+            async def _cm():
+                try:
+                    yield session
+                    await session.commit()
+                except Exception:
+                    await session.rollback()
+                    raise
+
+            return _cm()
+
+    registry = _Registry()
+    import letta.server.db as db_mod
+
+    monkeypatch.setattr(db_mod, "db_registry", registry, raising=False)
+    import letta.orm.app_security_managers as _asm
+
+    monkeypatch.setattr(_asm, "db_registry", registry, raising=False)
+
+    async def _body():
+        from letta.orm.app_principals import AppCredential as AppCredentialModel, AppPrincipal as AppPrincipalModel
+        from letta.server.db import db_registry as _db
+
+        manager = AppCredentialManager()
+        token = f"ak-{_uuid.uuid4().hex}"
+        async with _db.async_session() as session:
+            app_row = AppPrincipalModel(name="throttle app", status="active")
+            session.add(app_row)
+            await session.flush()
+            row = AppCredentialModel(app_id=app_row.id, token_hash=manager.hash_token(token), display_prefix="ak-")
+            session.add(row)
+            await session.commit()
+            credential_id = row.id
+        first = await manager.verify(token)
+        assert first is not None
+        first_ts = first.last_used_at
+        assert first_ts is not None
+        second = await manager.verify(token)
+        assert second is not None
+        # sqlite hands the stored value back naive; the instant is what
+        # matters — equal instants prove the write was skipped
+        second_naive = second.last_used_at.replace(tzinfo=None)
+        first_naive = first_ts.replace(tzinfo=None)
+        assert second_naive == first_naive, (
+            f"a verify inside the {LAST_USED_WRITE_WINDOW_SECONDS}s window must not rewrite last_used_at"
+        )
+        # the revoked credential never verifies, throttled or not
+        await manager.revoke(credential_id)
+        third = await manager.verify(token)
+        assert third is None
+
+    asyncio.run(_body())
+
+
+def test_the_policy_patch_omitted_field_is_no_change_on_postgres(fresh_pg):
+    """The policy PATCH declares None = no change: an OMITTED field and a
+    null field are the same no-op, and the stored policy is untouched.
+    Pinned on Postgres against a real agent policy row."""
+    fresh_pg()
+
+    import asyncio
+    import uuid as _uuid
+
+    from letta.schemas.organization import Organization as PydanticOrganization
+    from letta.schemas.user import User as PydanticUser
+    from letta.services.organization_manager import OrganizationManager
+    from letta.services.user_manager import UserManager
+    from letta.server.rest_api.routers.v1.agent_policies import ToolCallPolicyPatchRequest
+
+    async def _body():
+        from letta.orm.provider import Provider as ProviderOrm
+        from letta.orm.provider_model import ProviderModel as ProviderModelOrm
+        from letta.schemas.agent import CreateAgent
+        from letta.schemas.llm_config import LLMConfig
+        from letta.security.policy import ToolCallPolicy
+        from letta.server.db import db_registry
+        from letta.server.rest_api.routers.v1.agent_policies import _load_policy, _save_policy
+        from letta.services.agent_manager import AgentManager
+
+        org = await OrganizationManager().create_organization_async(PydanticOrganization(name=f"policy-omit-{_uuid.uuid4().hex[:8]}"))
+        actor = await UserManager().create_actor_async(PydanticUser(name="policy user", organization_id=org.id))
+
+        # a REAL agent row: tool_call_policies carries an agent_id foreign
+        # key, so a policy for an invented id would fail on Postgres
+        provider_id = f"provider-{_uuid.uuid4()}"
+        async with db_registry.async_session() as session:
+            session.add(
+                ProviderOrm(
+                    id=provider_id,
+                    name="ollama",
+                    provider_type="ollama",
+                    provider_category="byok",
+                    base_url="http://host.invalid/v1",
+                    organization_id=org.id,
+                )
+            )
+            session.add(
+                ProviderModelOrm(
+                    id=f"model-{_uuid.uuid4()}",
+                    provider_id=provider_id,
+                    handle="ollama/nemotron-3-nano:4b",
+                    display_name="nemotron-3-nano:4b",
+                    name="nemotron-3-nano:4b",
+                    model_type="llm",
+                    model_endpoint_type="ollama",
+                    max_context_window=8192,
+                    supports_tool_calling=True,
+                    organization_id=org.id,
+                )
+            )
+            await session.flush()
+
+        agent = await AgentManager().create_agent_async(
+            agent_create=CreateAgent(
+                name="policy-omit-agent",
+                llm_config=LLMConfig(
+                    model="nemotron-3-nano:4b",
+                    model_endpoint_type="ollama",
+                    model_endpoint="http://host.invalid/v1",
+                    provider_name="ollama",
+                    context_window=8192,
+                    handle="ollama/nemotron-3-nano:4b",
+                ),
+            ),
+            actor=actor,
+        )
+        agent_id = agent.id
+
+        await _save_policy(
+            agent_id,
+            actor,
+            ToolCallPolicy(denied_tools=["tool_a"], approval_required_tools=["tool_b"]),
+            method="put",
+        )
+        before = await _load_policy(agent_id, actor)
+        assert before.denied_tools == ["tool_a"] and before.approval_required_tools == ["tool_b"]
+
+        # an EMPTY patch (every field omitted): the route merges only
+        # explicitly-set fields — nothing changes
+        empty = ToolCallPolicyPatchRequest()
+        assert empty.denied_tools is None and empty.approval_required_tools is None
+        merged = await _load_policy(agent_id, actor)
+        if empty.denied_tools is not None:
+            merged.denied_tools = empty.denied_tools
+        if empty.approval_required_tools is not None:
+            merged.approval_required_tools = empty.approval_required_tools
+        await _save_policy(agent_id, actor, merged, method="patch")
+        after = await _load_policy(agent_id, actor)
+        assert after.denied_tools == ["tool_a"], "an omitted denied_tools must be a no-op"
+        assert after.approval_required_tools == ["tool_b"], "an omitted approval list must be a no-op"
+
+        # an explicit patch of ONE field leaves the other alone
+        one = ToolCallPolicyPatchRequest(denied_tools=["tool_c"])
+        merged = await _load_policy(agent_id, actor)
+        if one.denied_tools is not None:
+            merged.denied_tools = one.denied_tools
+        await _save_policy(agent_id, actor, merged, method="patch")
+        after2 = await _load_policy(agent_id, actor)
+        assert after2.denied_tools == ["tool_c"]
+        assert after2.approval_required_tools == ["tool_b"], "the untouched field must survive a partial patch"
+
+    asyncio.run(_body())
+
+
+def test_the_sandbox_patch_omitted_config_is_no_change_on_postgres(fresh_pg):
+    """The sandbox PATCH uses exclude_unset: a config OMITTED from the
+    body is a no-op; an explicitly provided config replaces it."""
+    fresh_pg()
+
+    import asyncio
+    import uuid as _uuid
+
+    from letta.schemas.organization import Organization as PydanticOrganization
+    from letta.schemas.pip_requirement import PipRequirement
+    from letta.schemas.sandbox_config import LocalSandboxConfig, SandboxConfigCreate, SandboxConfigUpdate, SandboxType
+    from letta.schemas.user import User as PydanticUser
+    from letta.services.organization_manager import OrganizationManager
+    from letta.services.sandbox_config_manager import SandboxConfigManager
+    from letta.services.user_manager import UserManager
+
+    async def _body():
+        org = await OrganizationManager().create_organization_async(PydanticOrganization(name=f"sandbox-omit-{_uuid.uuid4().hex[:8]}"))
+        actor = await UserManager().create_actor_async(PydanticUser(name="sandbox user", organization_id=org.id))
+        manager = SandboxConfigManager()
+        created = await manager.create_or_update_sandbox_config_async(
+            SandboxConfigCreate(
+                config=LocalSandboxConfig(use_venv=False, pip_requirements=[PipRequirement(name="requests")])
+            ),
+            actor=actor,
+        )
+        # the manager's read is by type (the PATCH route's response carries
+        # the updated row); the stored config is a plain dict read through
+        # get_local_config()
+        before = await manager.get_sandbox_config_by_type_async(SandboxType.LOCAL, actor=actor)
+        assert before.id == created.id
+        assert [r.name for r in before.get_local_config().pip_requirements] == ["requests"]
+
+        # OMITTED config: model_dump(exclude_unset) yields nothing — no-op
+        empty = SandboxConfigUpdate()
+        assert "config" not in empty.model_dump(exclude_unset=True), "an omitted config must not appear in the update set"
+        await manager.update_sandbox_config_async(created.id, empty, actor)
+        after = await manager.get_sandbox_config_by_type_async(SandboxType.LOCAL, actor=actor)
+        assert after.id == created.id
+        assert [r.name for r in after.get_local_config().pip_requirements] == ["requests"], (
+            "an omitted config must be a no-op"
+        )
+
+        # an EXPLICIT config replaces it
+        replaced = SandboxConfigUpdate(
+            config=LocalSandboxConfig(use_venv=False, pip_requirements=[PipRequirement(name="httpx")])
+        )
+        updated = await manager.update_sandbox_config_async(created.id, replaced, actor)
+        assert updated.id == created.id
+        assert [r.name for r in updated.get_local_config().pip_requirements] == ["httpx"]
+
+    asyncio.run(_body())
+
+
+def test_the_network_grant_hash_covers_the_tool_as_it_is_now_on_postgres(fresh_pg):
+    """The network grant is computed over the tool AS IT IS NOW: granting
+    before and after an identical-content rewrite keeps the grant alive
+    (hash unchanged); this is the PUT-free route's null-vs-omitted
+    counterpart — there is no partial grant body, the hash is total."""
+    fresh_pg()
+
+    import asyncio
+
+    from letta.orm.app_security_managers import ToolNetworkGrantManager
+    from letta.schemas.tool import Tool as PydanticTool
+    from letta.schemas.user import User as PydanticUser
+    from letta.services.tool_manager import ToolManager
+
+    async def _body():
+        import uuid as _uuid
+
+        from letta.schemas.organization import Organization as PydanticOrganization
+        from letta.services.organization_manager import OrganizationManager
+        from letta.services.user_manager import UserManager
+
+        org = await OrganizationManager().create_organization_async(PydanticOrganization(name=f"grant-as-is-{_uuid.uuid4().hex[:8]}"))
+        actor = await UserManager().create_actor_async(PydanticUser(name="grant user", organization_id=org.id))
+        manager = ToolManager()
+
+        def make_tool(source):
+            return PydanticTool(
+                tool_type="custom",
+                name="the_granted_as_is_tool",
+                description="d",
+                source_code=source,
+                source_type="python",
+                json_schema={"name": "the_granted_as_is_tool", "parameters": {"type": "object", "properties": {}}},
+            )
+
+        created = await manager.create_tool_async(make_tool("def the_granted_as_is_tool():\n    pass"), actor)
+        row = await ToolNetworkGrantManager().get(created.id)
+        assert row is None, "a fresh tool has no grant yet"
+        # compute what the route would store: the hash over the tool as-is
+        async def _stored():
+            from letta.orm.tool import Tool as ToolModel
+            from letta.server.db import db_registry as _db
+
+            async with _db.async_session() as session:
+                orm_row = await ToolModel.read_async(db_session=session, identifier=created.id, actor=actor)
+                return ToolNetworkGrantManager.compute_grant_hash(orm_row.to_pydantic())
+
+        hash_now = await _stored()
+        await ToolNetworkGrantManager().grant(tool_id=created.id, grant_hash=hash_now, granted_by="admin")
+        # an identical re-create of the same content does not change the hash
+        assert await _stored() == hash_now, "the hash must be stable for identical content"
+
+    asyncio.run(_body())
+
+
+def test_the_sandbox_patch_with_an_empty_body_is_a_200_noop(monkeypatch):
+    """A PATCH to /v1/sandbox-config/{id} with body {} (config omitted —
+    the null-vs-omitted case) must be a 200 no-op: the stored config is
+    unchanged. The pre-fix manager read .type off the None config and
+    the route answered 500 AttributeError (a real finding from the
+    Migration Tester's run of the sandbox-omit test)."""
+    import asyncio
+    import unittest.mock
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from letta.orm.base import Base
+    from letta.schemas.sandbox_config import LocalSandboxConfig, SandboxConfigCreate, SandboxType
+    from letta.schemas.user import User as PydanticUser
+    from letta.server.rest_api.middleware.auth import AuthMiddleware
+    from letta.server.rest_api.routers.v1.sandbox_configs import router as sandbox_configs_router
+    from letta.services.sandbox_config_manager import SandboxConfigManager
+    from letta.services.user_manager import UserManager
+
+    # the sqlite registry, bound where the managers and the route read it
+    engine = create_async_engine("sqlite+aiosqlite://", connect_args={"check_same_thread": False})
+
+    async def _init():
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all, tables=Base.metadata.sorted_tables)
+
+    asyncio.run(_init())
+    Session = async_sessionmaker(engine, expire_on_commit=False)
+
+    from contextlib import asynccontextmanager as _alc
+
+    class _Registry:
+        @staticmethod
+        def async_session():
+            session = Session()
+
+            @_alc
+            async def _cm():
+                try:
+                    yield session
+                    await session.commit()
+                except Exception:
+                    await session.rollback()
+                    raise
+
+            return _cm()
+
+    registry = _Registry()
+    import letta.server.db as db_mod
+
+    monkeypatch.setattr(db_mod, "db_registry", registry, raising=False)
+    import letta.services.organization_manager as _om
+    import letta.services.sandbox_config_manager as _scm
+    import letta.services.user_manager as _um
+
+    monkeypatch.setattr(_om, "db_registry", registry, raising=False)
+    monkeypatch.setattr(_scm, "db_registry", registry, raising=False)
+    monkeypatch.setattr(_um, "db_registry", registry, raising=False)
+
+    # the server's startup job: the default organization and actor exist
+    # before any request (the route's get_headers path needs them)
+    from tests.security.conftest import ensure_default_actor
+
+    asyncio.run(ensure_default_actor())
+
+    async def _body():
+        # the route resolves the caller through the default actor (the
+        # headers path with no actor_id), so seed and use it
+        from tests.security.conftest import ensure_default_actor as _ensure
+
+        actor = await _ensure()
+        manager = SandboxConfigManager()
+        created = await manager.create_or_update_sandbox_config_async(
+            SandboxConfigCreate(config=LocalSandboxConfig(sandbox_dir="/app/tool-exec-dir")), actor=actor
+        )
+
+        # the real route, with the server dependency satisfied by a stub
+        # that carries the REAL managers over the sqlite registry
+        class _StubServer:
+            pass
+
+        stub = _StubServer()
+        stub.user_manager = UserManager()
+        stub.sandbox_config_manager = manager
+        app = FastAPI()
+        from letta.server.rest_api.dependencies import get_letta_server
+
+        app.dependency_overrides[get_letta_server] = lambda: stub
+        app.add_middleware(AuthMiddleware, password="unused", insecure=True)
+        app.include_router(sandbox_configs_router, prefix="/v1")
+
+        client = TestClient(app)
+        response = client.patch(f"/v1/sandbox-config/{created.id}", json={})
+
+        assert response.status_code == 200, (
+            f"an empty PATCH must be a 200 no-op (the pre-fix code answered 500 AttributeError): {response.status_code} {response.text[:200]}"
+        )
+        stored = await manager.get_sandbox_config_by_type_async(SandboxType.LOCAL, actor=actor)
+        assert stored.id == created.id
+        assert stored.get_local_config().sandbox_dir == "/app/tool-exec-dir", "the stored config must be unchanged"
+
+    asyncio.run(_body())

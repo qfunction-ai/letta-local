@@ -226,6 +226,11 @@ async def retrieve_mcp_tool(
     # and so must the tool
     await assert_id_in_organization_async(ToolModel, tool_id, actor.organization_id, "tool")
     tool = await server.mcp_server_manager.get_tool_by_mcp_server(mcp_server_id, tool_id, actor=actor)
+    if tool is None:
+        # the tool exists in the org but is not mapped to this server
+        # (or no longer exists): a 404, not a None response that crashes
+        # the response-model validation with a 500
+        raise HTTPException(status_code=404, detail="tool not found for this MCP server")
     return tool
 
 

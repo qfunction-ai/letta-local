@@ -138,8 +138,11 @@ class SandboxConfigManager:
         """Update an existing sandbox configuration."""
         async with db_registry.async_session() as session:
             sandbox = await SandboxConfigModel.read_async(db_session=session, identifier=sandbox_config_id, actor=actor)
-            # We need to check that the sandbox_update provided is the same type as the original sandbox
-            if sandbox.type != sandbox_update.config.type:
+            # We need to check that the sandbox_update provided is the same type as the original sandbox —
+            # only when config was actually SET: a PATCH that omits config
+            # (SandboxConfigUpdate.config defaults to None) is the
+            # null-vs-omitted no-op path, not a type mismatch
+            if sandbox_update.config is not None and sandbox.type != sandbox_update.config.type:
                 raise ValueError(
                     f"Mismatched type for sandbox config update: tried to update sandbox_config of type {sandbox.type} with config of type {sandbox_update.config.type}"
                 )

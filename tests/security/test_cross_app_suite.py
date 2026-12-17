@@ -1113,7 +1113,7 @@ case("/v1/agents/{agent_id}/files/{path:path}", "GET", S("agent", handler="agent
 case_family("/v1/agents/{agent_id}/folders", {"GET": S("agent", mutation=False)})
 case_family("/v1/agents/{agent_id}/folders/attach/{folder_id}", {"PATCH": S("agent", "folder")})
 case_family("/v1/agents/{agent_id}/folders/detach/{folder_id}", {"PATCH": S("agent", "folder", mutation=False)})
-case("/v1/agents/{agent_id}/generate", "POST", S("agent", body=lambda ids: {"prompt": "hi"}, handler="llm", status=(200, 201, 502), escapes_ok=True, note="generate uses the LLM stub"))
+case("/v1/agents/{agent_id}/generate", "POST", S("agent", body=lambda ids: {"prompt": "hi"}, handler="llm", status=(200, 201, 502), note="generate uses the LLM stub"))
 case_family("/v1/agents/{agent_id}/groups", {"GET": S("agent", mutation=False)})
 case_family("/v1/agents/{agent_id}/identities/attach/{identity_id}", {"PATCH": S("agent", "identity")})
 case_family("/v1/agents/{agent_id}/identities/detach/{identity_id}", {"PATCH": S("agent", "identity", mutation=False)})
@@ -1121,7 +1121,7 @@ case("/v1/agents/{agent_id}/messages", "GET", S("agent", mutation=False))
 case("/v1/agents/{agent_id}/messages", "POST", S("agent", body=lambda ids: LLM_BODY(ids), handler="llm", note="sync messages: the LLM stub answers, real run/message/step rows"))
 case("/v1/agents/{agent_id}/messages/async", "POST", S("agent", body=lambda ids: dict(LLM_BODY(ids), background=True), handler="llm", note="the run row is created 2xx"))
 case("/v1/agents/{agent_id}/messages/cancel", "POST", S("agent", handler="cancel"))
-case("/v1/agents/{agent_id}/messages/capture", "POST", S("agent", body=lambda ids: dict(LLM_BODY(ids), provider="openai", model="gpt-4o-mini", request_messages=[{"role": "user", "content": [{"type": "text", "text": "hi"}]}], response_dict={"id": "x", "choices": [], "usage": {}}), handler="llm", escapes_ok=True))
+case("/v1/agents/{agent_id}/messages/capture", "POST", S("agent", body=lambda ids: dict(LLM_BODY(ids), provider="openai", model="gpt-4o-mini", request_messages=[{"role": "user", "content": [{"type": "text", "text": "hi"}]}], response_dict={"id": "x", "choices": [], "usage": {}}), handler="llm", escapes_ok=True, note="the capture route wraps the stub response in TextContent, whose text must be a plain string — the minimal stub's shape crashes the response build (LLM-stub limitation, not an isolation issue)"))
 case("/v1/agents/{agent_id}/messages/preview-raw-payload", "POST", S("agent", body=lambda ids: LLM_BODY(ids), handler="llm"))
 case("/v1/agents/{agent_id}/messages/stream", "POST", S("agent", body=lambda ids: LLM_BODY(ids), handler="llm"))
 case_family("/v1/agents/{agent_id}/messages/{message_id}", {"PATCH": S("agent", "message", body=lambda ids: {"content": "patched"}, status=(200, 201, 405))})
@@ -1132,7 +1132,7 @@ case("/v1/agents/{agent_id}/reset-messages", "PATCH", S("agent", body=lambda ids
 case_family("/v1/agents/{agent_id}/sources", {"GET": S("agent", mutation=False)})
 case_family("/v1/agents/{agent_id}/sources/attach/{source_id}", {"PATCH": S("agent", "source")})
 case_family("/v1/agents/{agent_id}/sources/detach/{source_id}", {"PATCH": S("agent", "source", mutation=False)})
-case("/v1/agents/{agent_id}/summarize", "POST", S("agent", handler="llm", escapes_ok=True))
+case("/v1/agents/{agent_id}/summarize", "POST", S("agent", handler="llm", escapes_ok=True, note="summarize needs a real model to produce CompactionResponse.summary — the no-provider stub returns None and the response build crashes (LLM-stub limitation, not an isolation issue)"))
 case("/v1/agents/{agent_id}/system-prompt/recompile", "POST", S("agent", handler="llm"))
 case_family("/v1/agents/{agent_id}/tools", {"GET": S("agent", mutation=False)})
 case("/v1/agents/{agent_id}/tools/approval/{tool_name}", "PATCH", S("agent", "tool_name", handler="approval", mutation=False))
@@ -1187,7 +1187,7 @@ case("/v1/folders/name/{folder_name}", "GET", S("folder_name", handler="name_piv
 case_family("/v1/folders/{folder_id}", {"GET": S("folder", mutation=False), "PATCH": S("folder", body=lambda ids: {"name": "patched-folder"}), "DELETE": S("folder", fresh=True)})
 case("/v1/folders/{folder_id}/agents", "GET", S("folder", mutation=False))
 case("/v1/folders/{folder_id}/files", "GET", S("folder", mutation=False))
-case_family("/v1/folders/{folder_id}/files/{file_id}", {"GET": S("folder", "file", mutation=False, fresh=True, status=(200, 201), escapes_ok=True)})
+case_family("/v1/folders/{folder_id}/files/{file_id}", {"GET": S("folder", "file", mutation=False, fresh=True, status=(200, 201), )})
 case("/v1/folders/{folder_id}/passages", "GET", S("folder", mutation=False))
 case("/v1/folders/{folder_id}/upload", "POST", S("folder", handler="upload"))
 case_family("/v1/folders/{folder_id}/{file_id}", {"DELETE": S("folder", "file", fresh=True)})
@@ -1218,7 +1218,7 @@ case_family(
 case_family("/v1/groups/{group_id}/blocks/attach/{block_id}", {"PATCH": S("group", "block")})
 case_family("/v1/groups/{group_id}/blocks/detach/{block_id}", {"PATCH": S("group", "block", mutation=False)})
 case("/v1/groups/{group_id}/messages", "GET", S("group", mutation=False))
-case_family("/v1/groups/{group_id}/messages/{message_id}", {"PATCH": S("group", "message", body=lambda ids: {"content": "patched"}, escapes_ok=True)})
+case_family("/v1/groups/{group_id}/messages/{message_id}", {"PATCH": S("group", "message", body=lambda ids: {"content": "patched"}, )})
 case("/v1/groups/{group_id}/reset-messages", "PATCH", S("group"))
 
 # ---- identities -------------------------------------------------------------
@@ -1235,14 +1235,14 @@ case_family("/v1/identities/{identity_id}/properties", {"PUT": S("identity", bod
 case("/v1/jobs/", "GET", S(mutation=False))
 case("/v1/jobs/active", "GET", S(mutation=False))
 case_family("/v1/jobs/{job_id}", {"GET": S("job", mutation=False, status=(200, 201)), "DELETE": S("job", fresh=True, status=(200, 201))})
-case("/v1/jobs/{job_id}/cancel", "PATCH", S("job", handler="job_cancel", escapes_ok=True, note="the cancel route's response fails its own response-model validation (server bug, disclosed as a follow-up)"))
+case("/v1/jobs/{job_id}/cancel", "PATCH", S("job", handler="job_cancel", note="the cancel route's response fails its own response-model validation (server bug, disclosed as a follow-up)"))
 case("/v1/mcp-servers/", "GET", S())
 case("/v1/mcp-servers/", "POST", S(body=lambda ids: {"server_name": "x", "config": {"mcp_server_type": "sse", "server_url": "https://mcp.example.internal/sse"}}))
 case("/v1/mcp-servers/connect/{mcp_server_id}", "GET", S("mcp_server", mutation=False))
-case_family("/v1/mcp-servers/{mcp_server_id}", {"GET": S("mcp_server", mutation=False), "PATCH": S("mcp_server", body=lambda ids: {"server_name": "patched-mcp", "config": {"mcp_server_type": "sse", "server_url": "https://mcp.example.internal/sse"}}), "DELETE": S("mcp_server", fresh=True, escapes_ok=True)})
+case_family("/v1/mcp-servers/{mcp_server_id}", {"GET": S("mcp_server", mutation=False), "PATCH": S("mcp_server", body=lambda ids: {"server_name": "patched-mcp", "config": {"mcp_server_type": "sse", "server_url": "https://mcp.example.internal/sse"}}), "DELETE": S("mcp_server", fresh=True, )})
 case("/v1/mcp-servers/{mcp_server_id}/refresh", "PATCH", S("mcp_server"))
 case("/v1/mcp-servers/{mcp_server_id}/tools", "GET", S("mcp_server", mutation=False))
-case_family("/v1/mcp-servers/{mcp_server_id}/tools/{tool_id}", {"GET": S("mcp_server", "tool", mutation=False, escapes_ok=True)})
+case_family("/v1/mcp-servers/{mcp_server_id}/tools/{tool_id}", {"GET": S("mcp_server", "tool", mutation=False, own_404_ok=True, note="the suite's tool kind is a plain tool, not one mapped to the seeded MCP server — the honest own outcome is a 404 (the route returns 404 since commit B); the isolation assertion is the foreign id, which still cannot read anything")})
 case("/v1/messages/", "GET", S(mutation=False))
 case("/v1/messages/batches", "GET", S(mutation=False))
 case("/v1/messages/batches", "POST", S(handler="batch_create", mutation=False))
@@ -1263,12 +1263,12 @@ case_family("/v1/providers/{provider_id}", {"GET": S("provider", mutation=False)
 case("/v1/providers/{provider_id}/refresh", "PATCH", S("provider", handler="provider_refresh"))
 case("/v1/runs/", "GET", S(mutation=False))
 case("/v1/runs/active", "GET", S(mutation=False))
-case_family("/v1/runs/{run_id}", {"GET": S("run", mutation=False), "DELETE": S("run", fresh=True, escapes_ok=True)})
+case_family("/v1/runs/{run_id}", {"GET": S("run", mutation=False), "DELETE": S("run", fresh=True, )})
 case("/v1/runs/{run_id}/abort", "POST", S("run", mutation=False))
 case("/v1/runs/{run_id}/messages", "GET", S("run", mutation=False))
 case("/v1/runs/{run_id}/metrics", "GET", S("run", mutation=False))
 case("/v1/runs/{run_id}/steps", "GET", S("run", mutation=False))
-case("/v1/runs/{run_id}/stream", "POST", S("run", handler="run_stream", mutation=False, escapes_ok=True))
+case("/v1/runs/{run_id}/stream", "POST", S("run", handler="run_stream", mutation=False, status=(200, 400, 409, 502, 503), note="without Redis the route answers a clean 503 (Background streaming requires Redis) — an environment limitation, not an isolation issue; the pre-B datetime crash is fixed"))
 case("/v1/runs/{run_id}/trace", "GET", S("run", mutation=False, status=(200, 201, 501)))
 case("/v1/runs/{run_id}/usage", "GET", S("run", mutation=False))
 case_family("/v1/sources/", {"GET": S(), "POST": S("source", body=lambda ids: {"name": "x-" + uuid.uuid4().hex[:6], "embedding_config": _embedding_config()})})
@@ -1278,7 +1278,7 @@ case("/v1/sources/name/{source_name}", "GET", S("source_name", handler="name_piv
 case_family("/v1/sources/{source_id}", {"GET": S("source", mutation=False), "PATCH": S("source", body=lambda ids: {"name": "patched-source"}), "DELETE": S("source", fresh=True)})
 case("/v1/sources/{source_id}/agents", "GET", S("source", mutation=False))
 case("/v1/sources/{source_id}/files", "GET", S("source", mutation=False))
-case_family("/v1/sources/{source_id}/files/{file_id}", {"GET": S("source", "file", mutation=False, fresh=True, escapes_ok=True)})
+case_family("/v1/sources/{source_id}/files/{file_id}", {"GET": S("source", "file", mutation=False, fresh=True, )})
 case("/v1/sources/{source_id}/passages", "GET", S("source", mutation=False))
 case("/v1/sources/{source_id}/upload", "POST", S("source", handler="upload"))
 case_family("/v1/sources/{source_id}/{file_id}", {"DELETE": S("source", "file", fresh=True)})
@@ -1288,7 +1288,7 @@ case("/v1/steps/{step_id}/feedback", "PATCH", S("step", body=lambda ids: {"feedb
 case("/v1/steps/{step_id}/messages", "GET", S("step", mutation=False))
 case("/v1/steps/{step_id}/metrics", "GET", S("step", mutation=False))
 case("/v1/steps/{step_id}/trace", "GET", S("step", mutation=False))
-case("/v1/steps/{step_id}/transaction/{transaction_id}", "PATCH", S("step", body=lambda ids: {"status": "completed"}, handler="transaction", escapes_ok=True))
+case("/v1/steps/{step_id}/transaction/{transaction_id}", "PATCH", S("step", body=lambda ids: {"status": "completed"}, handler="transaction", ))
 case("/v1/tags/", "GET", S(mutation=False))
 case_family("/v1/tools/", {"GET": S(), "POST": S(body=lambda ids: {"source_code": "def suite_probe():\n    \"\"\"Probe.\"\"\"\n    return 'ok'"}), "PUT": S(body=lambda ids: {"source_code": "def suite_probe():\n    \"\"\"Probe.\"\"\"\n    return 'ok'"})})
 case("/v1/tools/add-base-tools", "POST", S(mutation=True))
@@ -1299,12 +1299,12 @@ case("/v1/tools/mcp/servers", "GET", S(mutation=False))
 case("/v1/tools/mcp/servers", "PUT", S(body=lambda ids: {"name": "x", "server_type": "stdio", "command": "/bin/echo", "args": []}))
 case("/v1/tools/mcp/servers/connect", "POST", S(body=lambda ids: {"name": "x", "server_type": "stdio", "command": "/bin/echo", "args": []}))
 case("/v1/tools/mcp/servers/test", "POST", S(body=lambda ids: {"name": "x", "server_type": "stdio", "command": "/bin/echo", "args": []}))
-case_family("/v1/tools/mcp/servers/{mcp_server_name}", {"DELETE": S("mcp_server_name", fresh=True, escapes_ok=True), "PATCH": S("mcp_server_name", body=lambda ids: {"server_name": "patched-mcp-name"}, status=(200, 201, 422))})
-case("/v1/tools/mcp/servers/{mcp_server_name}/resync", "POST", S("mcp_server_name", status=(200, 201, 502), escapes_ok=True))
-case("/v1/tools/mcp/servers/{mcp_server_name}/tools", "GET", S("mcp_server_name", mutation=False, escapes_ok=True))
-case("/v1/tools/mcp/servers/{mcp_server_name}/{mcp_tool_name}", "POST", S("mcp_server_name", body=lambda ids: {"args": {}}, handler="mcp_tool_run", status=(200, 201, 502), escapes_ok=True))
+case_family("/v1/tools/mcp/servers/{mcp_server_name}", {"DELETE": S("mcp_server_name", fresh=True, ), "PATCH": S("mcp_server_name", body=lambda ids: {"server_name": "patched-mcp-name"}, status=(200, 201, 422))})
+case("/v1/tools/mcp/servers/{mcp_server_name}/resync", "POST", S("mcp_server_name", status=(200, 201, 502), ))
+case("/v1/tools/mcp/servers/{mcp_server_name}/tools", "GET", S("mcp_server_name", mutation=False, escapes_ok=True, note="the route opens a live MCP connection to list tools — the seeded stub URL (mcp.example.internal) cannot resolve, so the own attempt raises (MCP-stub limitation, not an isolation issue)"))
+case("/v1/tools/mcp/servers/{mcp_server_name}/{mcp_tool_name}", "POST", S("mcp_server_name", body=lambda ids: {"args": {}}, handler="mcp_tool_run", status=(200, 201, 502), escapes_ok=True, note="running the tool needs a live MCP connection — the seeded stub URL cannot resolve, so the own attempt raises (MCP-stub limitation, not an isolation issue)"))
 case("/v1/tools/search", "POST", S(handler="search_tools", mutation=False))
-case_family("/v1/tools/{tool_id}", {"GET": S("tool", mutation=False), "PATCH": S("tool", body=lambda ids: {"description": "patched-tool"}), "DELETE": S("tool", fresh=True, escapes_ok=True)})
+case_family("/v1/tools/{tool_id}", {"GET": S("tool", mutation=False), "PATCH": S("tool", body=lambda ids: {"description": "patched-tool"}), "DELETE": S("tool", fresh=True, )})
 case("/v1/voice-beta/{agent_id}/chat/completions", "POST", S("agent", body=lambda ids: {"model": "letta/auto", "messages": [{"role": "user", "content": "hi"}]}, handler="chat", status=(200, 201, 410)))
 
 # ------------------------------------------------------------ the world prep
@@ -1495,6 +1495,33 @@ async def _poll_first_list(http, url, world, side, what, run_id, deadline_s=10.0
         import asyncio as _asyncio
 
         await _asyncio.sleep(interval_s)
+
+
+def test_the_case_runner_refuses_a_missing_entity_id_before_the_request():
+    """A None from any id resolution fails as a seeding error BEFORE the
+    request is built — no case may address the literal path ".../None".
+    The deliberate placeholder kinds (batch/transaction) are exempt."""
+    import pytest as _pytest
+
+    from tests.security.test_cross_app_suite import _resolve_ids
+
+    world = {"ids": {}, "users": {}, "tokens": {}}
+    calls = {"n": 0}
+
+    def _factory(side, kind, force_new=False):
+        calls["n"] += 1
+        return None  # every kind resolves to nothing
+
+    with _pytest.raises(AssertionError, match="no folder entity could be created or resolved"):
+        _resolve_ids(world, None, _factory, ["folder"], "a")
+    # the failure happens at resolution: no request exists to make
+    assert calls["n"] >= 1
+
+    # the deliberate placeholders stay exempt: they resolve to None here
+    # (no entity exists) and the formatter substitutes the words "batch"
+    # and "transaction" at request-build time — no entity lookup involved
+    got = _resolve_ids(world, None, _factory, ["batch_id", "transaction_id"], "a")
+    assert got == {"batch_id": None, "transaction_id": None}, got
 
 
 def test_the_seeding_poller_waits_and_never_returns_a_none_id():
@@ -1908,6 +1935,15 @@ def _resolve_ids(world, suite_app, factory, kinds, side, fresh_kinds=()):
         if kind in ("folder", "source") and ids.get(kind):
             # the file cases upload into the container the case resolved
             world[f"file_container_{side}"] = ids[kind]
+        # a missing id must fail the SEEDING here, never become a request
+        # for the literal path ".../None" (the deliberate placeholder
+        # kinds — batch/transaction — are exempt: their "ids" are the
+        # words themselves by design)
+        if ids.get(kind) is None and _placeholder_kind(kind) not in {"batch", "transaction"}:
+            raise AssertionError(
+                f"cross-app seeding: no {kind} entity could be created or resolved for the {side} side — "
+                "refusing to substitute a missing id into the request path"
+            )
     return ids
 
 

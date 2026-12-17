@@ -109,6 +109,10 @@ class AppOrganizationManager:
             return list(result.scalars().all())
 
 
+# the last_used_at throttle window (seconds): see the verify() write
+LAST_USED_WRITE_WINDOW_SECONDS = 60
+
+
 class AppCredentialManager:
     """Creates and verifies hashed application credentials.
 
@@ -179,8 +183,21 @@ class AppCredentialManager:
             app = await session.get(AppPrincipal, row.app_id)
             if app is None or app.status != "active":
                 return None
-            row.last_used_at = datetime.now(timezone.utc)
-            await session.flush()
+            # the last_used_at write is throttled to one write per
+            # credential per LAST_USED_WRITE_WINDOW seconds: the column is
+            # display metadata (the admin's credential listing), never a
+            # decision input, so a one-minute floor on its freshness is
+            # invisible to any consumer while a hot credential stops
+            # writing on every request
+            _now = datetime.now(timezone.utc)
+            stored = row.last_used_at
+            if stored is not None and stored.tzinfo is None:
+                # a naive stored value reads as UTC (the column is
+                # timestamptz on Postgres; SQLite may hand back naive)
+                stored = stored.replace(tzinfo=timezone.utc)
+            if stored is None or (_now - stored).total_seconds() >= LAST_USED_WRITE_WINDOW_SECONDS:
+                row.last_used_at = _now
+                await session.flush()
             return row
 
     async def revoke(self, credential_id: str, session=None) -> None:

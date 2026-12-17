@@ -149,7 +149,7 @@ async def modify_group_message(
     # the group and the message must belong to the caller's organization
     await assert_id_in_organization_async(GroupModel, group_id, actor.organization_id, "group")
     await assert_id_in_organization_async(MessageModel, message_id, actor.organization_id, "message")
-    return await server.message_manager.update_message_by_letta_message(message_id=message_id, letta_message_update=request, actor=actor)
+    return await server.message_manager.update_message_by_letta_message_async(message_id=message_id, letta_message_update=request, actor=actor)
 
 
 @router.get("/{group_id}/messages", response_model=GroupMessagesResponse, operation_id="list_group_messages", deprecated=True)

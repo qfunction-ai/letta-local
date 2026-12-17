@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import timedelta, timezone
 from typing import Annotated, Any, List, Literal, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
@@ -315,7 +315,7 @@ async def delete_run(
 
     await assert_id_in_organization_async(RunModel, run_id, actor.organization_id, "run")
     runs_manager = RunManager()
-    return await runs_manager.delete_run_by_id(run_id=run_id, actor=actor)
+    return await runs_manager.delete_run(run_id=run_id, actor=actor)
 
 
 @router.post(
@@ -365,7 +365,12 @@ async def retrieve_stream_for_run(
     if not run.background:
         raise LettaInvalidArgumentError("Run was not created in background mode, so it cannot be retrieved.")
 
-    if run.created_at < get_utc_time() - timedelta(hours=3):
+    stored_created = run.created_at
+    if stored_created is not None and stored_created.tzinfo is None:
+        # a naive stored value reads as UTC (the column is timestamptz on
+        # Postgres; SQLite may hand back naive)
+        stored_created = stored_created.replace(tzinfo=timezone.utc)
+    if stored_created < get_utc_time() - timedelta(hours=3):
         raise LettaExpiredError("Run was created more than 3 hours ago, and is now expired.")
 
     redis_client = await get_redis_client()
