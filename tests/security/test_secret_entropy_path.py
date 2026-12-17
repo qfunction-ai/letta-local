@@ -1,4 +1,4 @@
-"""P1: the runtime secret check's entropy branch.
+"""the runtime secret check's entropy branch.
 
 The policy engine's contains-secret operator walks every string in the
 tool args and runs the secret scanner: known-prefix regexes first, then

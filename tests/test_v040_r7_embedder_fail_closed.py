@@ -9,7 +9,7 @@ BEFORE any network call. Local endpoints keep the dummy-key convention.
 Witnesses: cloud+nokey raises naming the fix; local+nokey proceeds with the
 dummy key; cloud+key proceeds with the real key.
 
-v0.16.42 K-1 updates: keys come from the server settings object that
+v0.16.42  updates: keys come from the server settings object that
 letta.llm_api.key_binding reads, so the tests patch that object rather than
 the openai_client module name; a local endpoint gets the dummy key only when
 the server configured it (here OLLAMA_BASE_URL); an empty endpoint now means

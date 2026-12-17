@@ -1,4 +1,4 @@
-"""v0.16.40 (E-1): `letta secrets reencrypt` — re-encrypt plaintext secrets.
+"""v0.16.40: `letta secrets reencrypt` — re-encrypt plaintext secrets.
 
 One-off admin command for installs that ran without LETTA_ENCRYPTION_KEY and
 later set one. Without it, legacy rows stay plaintext forever: the write path
@@ -30,9 +30,9 @@ from letta.server.db import db_registry
 
 logger = get_logger(__name__)
 
-secrets_app = typer.Typer(help="Admin commands for stored secrets (E-1).")
+secrets_app = typer.Typer(help="Admin commands for stored secrets.")
 
-# Table -> encrypted columns. v0.16.40 E-1 inventory (verified against letta/orm).
+# Table -> encrypted columns. v0.16.40 inventory (verified against letta/orm).
 SECRET_TABLES: dict[str, list[tuple[str, str]]] = {
     # table name -> [(ORM attribute, column name)]
     "agent_environment_variables": [("value_enc", "value_enc")],
@@ -48,7 +48,7 @@ SECRET_TABLES: dict[str, list[tuple[str, str]]] = {
 }
 
 
-# v0.16.43 DS-1 (review A-3): legacy plaintext columns beside the encrypted ones.
+# legacy plaintext columns beside the encrypted ones.
 # (table, legacy column, encrypted column, kind): "text" clears to NULL, "json" holds a dict (custom headers,
 # encrypted as its JSON text) and clears to NULL, "notnull_text" is a NOT NULL column that clears to ''.
 LEGACY_COLUMNS: list[tuple[str, str, str, str]] = [
@@ -143,7 +143,7 @@ async def _apply_legacy(skipped: list | None = None, progress=None) -> bool:
     every legacy copy. Batches of APPLY_BATCH per transaction; every touched row is re-read after the commit.
     Never prints values.
 
-    A-8: each UPDATE also checks the row is still in the state the scan saw (encrypted column empty for a move,
+    each UPDATE also checks the row is still in the state the scan saw (encrypted column empty for a move,
     set for a clear; the same legacy text). A row the API changed meanwhile matches nothing, is left alone, and
     is reported in `skipped`."""
     from sqlalchemy import text
@@ -275,11 +275,11 @@ async def _dry_run() -> dict:
         counts[cls] += 1
         if cls == _RowClass.AMBIGUOUS:
             ambiguous_rows.append(f"{table}.{col} id={row_id}")
-    legacy = await _legacy_counts()  # DS-1: plaintext copies in the legacy columns
+    legacy = await _legacy_counts()  # plaintext copies in the legacy columns
     return {"counts": counts, "marked": marked, "ambiguous_rows": ambiguous_rows, "legacy": legacy}
 
 
-# v0.16.43 A-8: rows rewritten per transaction. Each row costs a PBKDF2 encrypt and a verify, so a whole table
+# v0.16.43: rows rewritten per transaction. Each row costs a PBKDF2 encrypt and a verify, so a whole table
 # in one transaction held its row locks for the length of the pass.
 APPLY_BATCH = 50
 
@@ -293,9 +293,9 @@ def _batches(rows, size=None):
 async def _apply(treat_ambiguous: bool, skipped: list | None = None, progress=None) -> bool:
     """Re-encrypt plaintext + unmarked-encrypted rows. Round-trip confirmation runs per row, INSIDE the
     transaction (a failure rolls that batch back), and every rewritten row is re-read post-commit and compared
-    to its OWN expected plaintext (v0.16.40 review V-1).
+    to its OWN expected plaintext (v0.16.40 review).
 
-    v0.16.43 A-8: safe against a live server. Every UPDATE is a compare-and-swap on the value the scan read
+    v0.16.43: safe against a live server. Every UPDATE is a compare-and-swap on the value the scan read
     (`AND col = :old`); a row changed meanwhile (a key rotated through the API) matches nothing, is left as the
     API wrote it, and is reported in `skipped` (table.column id=...) for a re-run. Rows are rewritten in
     batches of APPLY_BATCH per transaction. Returns True if any row changed."""
@@ -360,7 +360,7 @@ async def _apply(treat_ambiguous: bool, skipped: list | None = None, progress=No
                     raise typer.Exit(1)
         if written:
             changed_any = True
-    # DS-1: legacy plaintext copies, after the encrypted columns are done
+    # legacy plaintext copies, after the encrypted columns are done
     if await _apply_legacy(skipped, progress=progress):
         changed_any = True
     return changed_any
@@ -462,7 +462,7 @@ def reencrypt(
 
 
 def report_unmarked_secret_rows() -> None:
-    """v0.16.40 (E-1): startup WARNING counting unmarked secret rows.
+    """v0.16.40: startup WARNING counting unmarked secret rows.
 
     Unmarked = legacy plaintext, ambiguous values, or pre-v0.16.40 ciphertext —
     anything not carrying the enc:v1: marker. Counted with plain SQL LIKE
@@ -488,7 +488,7 @@ def report_unmarked_secret_rows() -> None:
         kept = 0
         async with db_registry.async_session() as session:
             kept_ids: dict[tuple[str, str], set] = {}
-            # DS-1: plaintext left in the legacy columns (K: JSON null is not plaintext)
+            # plaintext left in the legacy columns (K: JSON null is not plaintext)
             for table, legacy, enc, kind in LEGACY_COLUMNS:
                 cond = f"{legacy} <> ''" if kind == "notnull_text" else legacy_present_sql(table, legacy, kind)
                 r = await session.execute(text(f"SELECT id, {legacy}, {enc} FROM {table} WHERE {cond}"))

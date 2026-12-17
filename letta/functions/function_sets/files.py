@@ -87,12 +87,12 @@ async def grep_files(
         offset = 0
 
     # Compile the search pattern.
-    # S-5: use the `regex` module when available — its timeout= actually
+    # use the `regex` module when available — its timeout= actually
     # STOPS a pathological match (re's own timeout does not exist; the old
     # "timeout" was just the subprocess wall-clock and didn't stop the
     # match). Falls back to re when regex isn't installed (matching
     # semantics are compatible for the patterns grep_files sees).
-    _search_timeout = 5.0  # seconds, per-search match budget (S-5)
+    _search_timeout = 5.0  # seconds, per-search match budget
     _use_regex_mod = importlib.util.find_spec("regex") is not None
     if _use_regex_mod:
         import regex as _regex_mod
@@ -103,7 +103,7 @@ async def grep_files(
             return f"Invalid regex pattern: {e}"
 
         def _search_with_timeout(re_, line):
-            # S-5: the regex module's timeout kwarg actually STOPS the
+            # the regex module's timeout kwarg actually STOPS the
             # match (raises TimeoutError) — unlike re, which has no such
             # control.
             return re_.search(line, timeout=_search_timeout)
@@ -121,12 +121,12 @@ async def grep_files(
     include_re = None
     if include:
         try:
-            # I53-2 item 3: timeout is a SEARCH-time kwarg, not compile-time
+            # timeout is a SEARCH-time kwarg, not compile-time
             include_re = _regex_mod.compile(include) if _use_regex_mod else re.compile(include)
         except Exception as e:
             return f"Invalid include regex pattern: {e}"
 
-    # I53-2 item 4: an overall budget for the whole call (not just per search)
+    # an overall budget for the whole call (not just per search)
     import time as _time
 
     _deadline = _time.monotonic() + 30.0  # 30s total for the entire grep
@@ -144,16 +144,16 @@ async def grep_files(
             fpath = os.path.join(dirpath, fname)
             rel_path = os.path.relpath(fpath, base_dir)
 
-            # I53-2 item 4: the total-deadline check
+            # the total-deadline check
             if _time.monotonic() > _deadline:
-                return "grep_files exceeded the 30s total budget (S-5); results may be partial"
+                return "grep_files exceeded the 30s total budget; results may be partial"
 
             # Apply include filter
             if include_re:
                 try:
                     _inc_matched = _search_with_timeout(include_re, rel_path)
                 except TimeoutError:
-                    return f"Regex pattern exceeded the {_search_timeout}s match timeout (S-5)"
+                    return f"Regex pattern exceeded the {_search_timeout}s match timeout"
                 if not _inc_matched:
                     continue
 
@@ -178,7 +178,7 @@ async def grep_files(
                 try:
                     _matched = _search_with_timeout(pattern_re, line)
                 except TimeoutError:
-                    return f"Regex pattern exceeded the {_search_timeout}s match timeout (S-5)"
+                    return f"Regex pattern exceeded the {_search_timeout}s match timeout"
                 if _matched:
                     # Collect context
                     ctx_before = []

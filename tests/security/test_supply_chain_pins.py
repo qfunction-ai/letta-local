@@ -49,7 +49,7 @@ def test_node_installs_from_the_official_tarball_with_checksum():
 
 
 def test_no_self_referential_checksum_files():
-    """F1: the Node RUN block must not write/read /tmp/node.expected.* or use
+    """the Node RUN block must not write/read /tmp/node.expected.* or use
     grep -qx — the one check that matters is sha256sum --check against the
     downloaded tarball."""
     assert "/tmp/node.expected" not in DOCKERFILE
@@ -57,7 +57,7 @@ def test_no_self_referential_checksum_files():
 
 
 def test_unknown_targetarch_fails_closed():
-    """F2: an unknown TARGETARCH aborts both the Node and the OTel case
+    """an unknown TARGETARCH aborts both the Node and the OTel case
     statements with an error (no silent x64/amd64 fallback)."""
     exits = re.findall(r"\)\s*echo \"unsupported TARGETARCH[^\n]*exit 1 ;;", DOCKERFILE)
     assert len(exits) == 2, f"expected the fail-closed default in exactly 2 case statements, got {len(exits)}"
@@ -74,7 +74,7 @@ def test_otel_tarball_is_checksum_verified():
     check_at = block.find("sha256sum --check --status")
     tar_at = block.find("tar xzf /tmp/otel-collector.tar.gz")
     assert 0 < curl_at < check_at < tar_at, "the checksum check is not between the download and the untar"
-    # F3: the download must fail on HTTP errors (no checksum mismatch over an error page)
+    # the download must fail on HTTP errors (no checksum mismatch over an error page)
     assert "curl -L " not in block, "the OTel download still lacks -f"
 
 

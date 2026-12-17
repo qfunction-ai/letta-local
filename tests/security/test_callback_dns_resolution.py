@@ -1,4 +1,4 @@
-"""M2 RED: an unresolvable callback host must store exactly
+"""An unresolvable callback host must store exactly
 'callback not sent: destination not allowed by the egress policy'
 (the DNS-existence oracle must close). Run against HEAD in a worktree."""
 

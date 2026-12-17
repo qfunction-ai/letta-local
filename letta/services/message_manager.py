@@ -390,7 +390,7 @@ class MessageManager:
 
         # backfill missing tool_call_ids from historical bug (oct 1-6, 2025)
         # Note: we don't have agent_id or actor here, but that's OK for logging
-        # TODO: This can cause bugs technically, if we adversarially craft a series of message_ids that are not contiguous
+        # TODO: This can cause bugs technically, if we ersarially craft a series of message_ids that are not contiguous
         # TODO: But usually, this is being used by the agent loop code to get the in context messages, which are contiguous
         # TODO: We should remove this as soon as possible, need to inspect for the above log message, if it hasn't happened in a while
         return backfill_missing_tool_call_ids(messages)

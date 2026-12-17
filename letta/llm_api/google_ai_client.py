@@ -25,7 +25,7 @@ class GoogleAIClient(GoogleVertexClient):
         api_key = None
         if llm_config:
             api_key, _, _ = self.get_byok_overrides(llm_config)
-            # v0.16.42 K-1: a BYOK config uses only its own key; the server key is never substituted.
+            # a BYOK config uses only its own key; the server key is never substituted.
             if llm_config.provider_category == ProviderCategory.byok and not api_key:
                 raise KeyBindingRefused("BYOK Google AI provider has no key; the server key is never substituted.")
         if not api_key:
@@ -40,7 +40,7 @@ class GoogleAIClient(GoogleVertexClient):
         api_key = None
         if llm_config:
             api_key, _, _ = await self.get_byok_overrides_async(llm_config)
-            # v0.16.42 K-1: a BYOK config uses only its own key; the server key is never substituted.
+            # a BYOK config uses only its own key; the server key is never substituted.
             if llm_config.provider_category == ProviderCategory.byok and not api_key:
                 raise KeyBindingRefused("BYOK Google AI provider has no key; the server key is never substituted.")
         if not api_key:

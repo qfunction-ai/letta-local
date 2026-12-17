@@ -1,8 +1,8 @@
 # The wrapper's os functions are patched
-# S-F4 (adversarial security review, fix in .41): network-enabled tools must be
+# ersarial security review, fix in .41): network-enabled tools must be
 #   refused on ANY kernel that cannot enforce Landlock net rules. The old
 #   `abi >= 4` guard let ABI 1-3 kernels run them with unrestricted networking.
-# S-F1 (adversarial security review, fix in .41): the wrapper runs BEFORE Landlock
+# ersarial security review, fix in .41): the wrapper runs BEFORE Landlock
 #   and seccomp. Tool-controlled environment (sandbox/agent/runtime env layers)
 #   must not reach it:
 #   - the wrapper is launched with -I and a fixed environment;
@@ -79,11 +79,11 @@ def _drive(monkeypatch, capsys, config, *, abi, stdin_bytes=None):
     return code, calls, capsys.readouterr().err
 
 
-# ---------------------------------------------------------------- S-F4
+# ---------------------------------------------------------------- 
 @pytest.mark.parametrize("abi", [1, 2, 3])
 def test_sf4_network_tool_refused_below_abi4(monkeypatch, capsys, abi):
     code, calls, err = _drive(monkeypatch, capsys, NET_TOOL, abi=abi)
-    assert code == 1, f"ABI {abi}: a network tool must be refused (S-F4), got exit {code!r}"
+    assert code == 1, f"ABI {abi}: a network tool must be refused, got exit {code!r}"
     assert calls["restrict"] == 0 and calls["execvp"] is None and calls["execvpe"] is None
     assert "LandlockNetworkUnsupportedError" in err
     assert f"ABI {abi}" in err, "the refusal must name the kernel's ABI"
@@ -97,7 +97,7 @@ def test_sf4_bind_only_tool_refused_below_abi4(monkeypatch, capsys, abi):
 
 @pytest.mark.parametrize("abi", [1, 3])
 def test_sf4_plain_tool_still_runs_below_abi4(monkeypatch, capsys, abi):
-    # v0.16.42 R2A-3: below ABI 3 a tool runs only with the operator's opt-in.
+    # v0.16.42: below ABI 3 a tool runs only with the operator's opt-in.
     cfg = dict(PLAIN_TOOL, allow_landlock_abi_below_3="true") if abi < 3 else PLAIN_TOOL
     code, calls, _ = _drive(monkeypatch, capsys, cfg, abi=abi)
     assert code is None and calls["restrict"] == 1
@@ -111,7 +111,7 @@ def test_sf4_abi4_net_rejected_message_kept(monkeypatch, capsys):
     assert code == 1 and "rejects Landlock network rules" in err
 
 
-# ---------------------------------------------------------------- S-F1: wrapper
+# ---------------------------------------------------------------- : wrapper
 TOOL_ENV = {"PATH": "/usr/bin:/bin", "MY_SECRET": "s3cr3t", "LD_PRELOAD": "/tmp/evil.so",
             "PYTHONPATH": "/tmp/evil", "LETTA_ALLOW_UNSANDBOXED": "true"}
 
@@ -138,7 +138,7 @@ def test_sf1_env_var_alone_does_not_opt_in(monkeypatch, capsys):
     """The wrapper's environment is (was) the tool's: it must not opt out of the sandbox."""
     monkeypatch.setenv("LETTA_ALLOW_UNSANDBOXED", "true")
     code, calls, err = _drive(monkeypatch, capsys, PLAIN_TOOL, abi=0)
-    assert code == 1, "LETTA_ALLOW_UNSANDBOXED in the wrapper env must NOT opt in (S-F1)"
+    assert code == 1, "LETTA_ALLOW_UNSANDBOXED in the wrapper env must NOT opt in"
     assert calls["execvp"] is None and calls["execvpe"] is None
 
 
@@ -149,7 +149,7 @@ def test_sf1_config_opt_in_still_works(monkeypatch, capsys):
     assert calls["execvp"] is not None
 
 
-# ---------------------------------------------------------------- S-F1: server side
+# ---------------------------------------------------------------- : server side
 def _launch(monkeypatch, server_opt_in=None):
     import pwd
 
@@ -201,7 +201,7 @@ def test_sf1_wrapper_launched_isolated(monkeypatch):
     )
     env = kwargs["env"]
     for k in ("LD_PRELOAD", "PYTHONPATH", "MY_SECRET", "LETTA_ALLOW_UNSANDBOXED"):
-        assert k not in env, f"tool env var {k} reached the wrapper's own environment (S-F1)"
+        assert k not in env, f"tool env var {k} reached the wrapper's own environment"
     assert env.get("LETTA_SANDBOXED_TOOL_EXECUTION") == "1" and env.get("HOME") == "/tmp/exec-x"
     assert kwargs.get("stdin") == asyncio.subprocess.PIPE
     assert json.loads(seen["input"].decode()) == TOOL_ENV, "the tool env must be sent unchanged on stdin"

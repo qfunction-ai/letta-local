@@ -26,7 +26,7 @@ def convert_param_to_ts_value(param_type: Optional[str], raw_value: JsonValue) -
         # Use JSON.stringify for proper string escaping
         return json.dumps(raw_value)
     if param_type in ("number", "integer"):
-        # v0.16.40.1 (T-1, sibling of the S-1 str() fix): accept only real
+        # v0.16.40.1 (sibling of the str() fix): accept only real
         # numbers or strings that PARSE as numbers, then json.dumps the
         # parsed value. The old str(raw_value) emitted a model-supplied
         # string verbatim into TypeScript code (same injection class as the

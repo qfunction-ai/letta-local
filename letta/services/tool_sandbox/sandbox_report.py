@@ -66,7 +66,7 @@ def decide(executor, abi, net_rules_ok, env):
             )
     else:
         tools = "run sandboxed"
-    # Every Landlock config is checked against the operator's port list (F3), so an invalid
+    # Every Landlock config is checked against the operator's port list, so an invalid
     # LETTA_LANDLOCK_TCP_CONNECT_PORTS fails every Landlock tool run, network or not.
     ports, ports_text = _ports_text(env)
     if ports is None and tools.startswith("run"):

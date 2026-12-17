@@ -49,7 +49,7 @@ class Secret(BaseModel):
     encrypted_value: Optional[str] = None
     # Cache the decrypted value to avoid repeated decryption (not serialized for security)
     _plaintext_cache: Optional[str] = PrivateAttr(default=None)
-    # v0.16.40 (E-1): WHY get_plaintext(_async) returned what it did —
+    # v0.16.40: WHY get_plaintext(_async) returned what it did —
     # 'decrypted' (with the configured key), 'no-key-fallback' (no key
     # configured; stored value returned as plaintext), 'plaintext-fallback'
     # (decrypt failed, value not marked, heuristic says not ciphertext),
@@ -61,7 +61,7 @@ class Secret(BaseModel):
 
     def was_decrypted_with_key(self) -> bool:
         """True only if the last get_plaintext(_async) genuinely decrypted the
-        stored value with the configured key (v0.16.40 E-1). A stored value is
+        stored value with the configured key (v0.16.40). A stored value is
         safe to REUSE only when this is True — a fallback (legacy plaintext)
         must be re-encrypted, and a raised read (marked, wrong key) must not be
         treated as a comparison value at all."""
@@ -241,7 +241,7 @@ class Secret(BaseModel):
         except ValueError as e:
             error_msg = str(e)
 
-            # v0.16.40 (E-1): a MARKED value that fails to decrypt never falls
+            # v0.16.40: a MARKED value that fails to decrypt never falls
             # back — wrong key or corruption. Returning the stored string as
             # "plaintext" would hand garbage credentials to tools.
             is_marked = self.encrypted_value.startswith(ENCRYPTION_MARKER)
@@ -314,7 +314,7 @@ class Secret(BaseModel):
         except ValueError as e:
             error_msg = str(e)
 
-            # v0.16.40 (E-1): a MARKED value that fails to decrypt never falls
+            # v0.16.40: a MARKED value that fails to decrypt never falls
             # back — wrong key or corruption. See get_plaintext() for rationale.
             is_marked = self.encrypted_value.startswith(ENCRYPTION_MARKER)
 

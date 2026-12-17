@@ -49,7 +49,7 @@ class TestWrapperFailsClosed:
             _run_apply_landlock(0, {"allowed_read_paths": []})
         assert exc.value.code == 1
 
-    # S-F1 (.41): the opt-in reaches the wrapper through the config, which
+    # (.41): the opt-in reaches the wrapper through the config, which
     # the server fills from ITS environment. The wrapper's own environment
     # is never consulted (it used to be the tool's environment).
     def test_abi_zero_with_flag_proceeds_unsandboxed(self, monkeypatch, capsys):
@@ -68,7 +68,7 @@ class TestWrapperFailsClosed:
         assert exc.value.code == 1
 
     def test_abi_one_refuses_without_the_abi3_opt_in(self, monkeypatch):
-        # v0.16.42 R2A-3: ABI 1-2 can't restrict truncation, so the wrapper refuses there too unless the
+        # v0.16.42: ABI 1-2 can't restrict truncation, so the wrapper refuses there too unless the
         # server's LETTA_ALLOW_LANDLOCK_ABI_BELOW_3 reaches it through the config.
         monkeypatch.delenv("LETTA_ALLOW_UNSANDBOXED", raising=False)
         with pytest.raises(SystemExit) as exc:

@@ -38,7 +38,7 @@ def detect_landlock_abi() -> int:
 def detect_sandbox_health() -> dict:
     """Detect Landlock ABI and whether network rules are ACTUALLY enforced.
 
-    v0.16.37 (review P-8, L-8): the two signals are different and both are
+    v0.16.37 (review): the two signals are different and both are
     needed for honest health reporting:
       - landlock_abi: the kernel's reported ABI version.
       - landlock_net_rules_enforced: whether a probe ruleset actually accepts
@@ -66,7 +66,7 @@ def detect_sandbox_health() -> dict:
         net_enforced = None
         if abi >= 4:
             # Mirror the wrapper's probe: can the kernel accept NET rules? Port 443, as the wrapper's
-            # _probe_net_rules (I30-1: port 0 is a literal port in Landlock, not a wildcard).
+            # _probe_net_rules: port 0 is a literal port in Landlock, not a wildcard).
             test_fd = landlock_create_ruleset(0, NET_BIND_TCP | NET_CONNECT_TCP, 0)
             try:
                 landlock_add_net_rule(test_fd, NET_CONNECT_TCP, port=443)

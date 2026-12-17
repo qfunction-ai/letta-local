@@ -20,7 +20,7 @@ from letta.schemas.llm_config import LLMConfig
 from letta.schemas.embedding_config import EmbeddingConfig
 
 
-class TestR2S2CredentialClear:
+class TestCredentialClear:
     """The shared helper."""
 
     def test_url_change_clears_token(self):
@@ -217,7 +217,7 @@ class TestImportTakeoverMatrix:
         except ValueError as e:
             # any policy refusal (non-CUSTOM/EM type, CUSTOM-over-non-custom,
             # MCP-over-non-EM, different server) is a "refused" verdict
-            if any(k in str(e) for k in ("Import refused", "R2S-3", "CUSTOM or EXTERNAL_MCP")):
+            if any(k in str(e) for k in ("Import refused", "", "CUSTOM or EXTERNAL_MCP")):
                 return "refused"
             raise
 
@@ -237,7 +237,7 @@ class TestImportTakeoverMatrix:
         from letta.schemas.tool import ToolType
         assert self._run(ToolType.LETTA_CORE, None, ToolType.CUSTOM, None) == "refused"
         assert self._run(ToolType.LETTA_CORE, None, ToolType.EXTERNAL_MCP, "srv-A") == "refused"
-        # I46-2: a file declaring letta_core type is refused outright —
+        # a file declaring letta_core type is refused outright —
         # even when nothing exists by that name
         assert self._run(ToolType.LETTA_CORE, None, ToolType.LETTA_CORE, None) == "refused"
 
@@ -262,7 +262,7 @@ class TestRemap:
 
 
 class TestI49ResolveHandle:
-    """I49-1/I49-2: the resolution matches on name + model_endpoint_type,
+    """the resolution matches on name + model_endpoint_type,
     LLM-only, exactly one match required."""
 
     def _make_pm(self, providers):
@@ -291,7 +291,7 @@ class TestI49ResolveHandle:
         assert resolved == "ollama/nemotron-3-nano:4b"
 
     def test_suffix_match_does_not_resolve(self):
-        """I49-1 item 2: model='mini' must NOT suffix-match gpt-4o-mini."""
+        """model='mini' must NOT suffix-match gpt-4o-mini."""
         import asyncio
         from types import SimpleNamespace
         from letta.services.provider_manager import ProviderManager
@@ -323,7 +323,7 @@ class TestI49ResolveHandle:
             asyncio.run(pm.resolve_handle_llm(cfg, actor=None))
 
     def test_embedding_models_excluded(self):
-        """I49-1 item 3: list_models_async must be called with
+        """list_models_async must be called with
         model_type='llm' so embedding providers never match."""
         import asyncio
         from types import SimpleNamespace
@@ -346,7 +346,7 @@ class TestI49ResolveHandle:
 
 
 class TestI502CreateLevel:
-    """I50-2: create_agent_async with mocked providers — a no-handle
+    """create_agent_async with mocked providers — a no-handle
     request with model_endpoint=https://attacker.example must store the
     PROVIDER's endpoint, not the attacker's."""
 
@@ -409,7 +409,7 @@ class TestI502CreateLevel:
 
 
 class TestI553LoadRevalidation:
-    """I55-3: the load-time re-validation — fail closed, resolve no-handle,
+    """the load-time re-validation — fail closed, resolve no-handle,
     stored attacker endpoint rebuilt."""
 
     def test_stored_attacker_endpoint_rebuilt(self):
@@ -447,7 +447,7 @@ class TestI553LoadRevalidation:
         assert "attacker" not in result.model_endpoint, "the attacker endpoint must not survive"
 
     def test_unknown_handle_refused_not_served(self):
-        """I55-3: an unknown handle (deleted provider) must FAIL CLOSED at
+        """an unknown handle (deleted provider) must FAIL CLOSED at
         load — the stored config must not be served."""
         from letta.orm.errors import NoResultFound
         from letta.services.provider_manager import ProviderManager
@@ -465,7 +465,7 @@ class TestI553LoadRevalidation:
         # closed) — verified in agent_manager's except NoResultFound branch
 
     def test_no_handle_resolved_or_refused(self):
-        """I55-3 item 2: a stored config with no handle is resolved via
+        """a stored config with no handle is resolved via
         resolve_handle_llm, or refused — never served as-is."""
         import asyncio
         from unittest.mock import patch

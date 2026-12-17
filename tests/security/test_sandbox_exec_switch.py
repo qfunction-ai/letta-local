@@ -1,5 +1,5 @@
 """The subprocess uid switch follows the server's own privilege: a ROOT
-server passes user/group/extra_groups (the U-1/U-2 drop); a NON-ROOT
+server passes user/group/extra_groups (the supplementary-group drop); a NON-ROOT
 server passes none of them (the switch needs CAP_SETGID/CAP_SETUID —
 extra_groups=[] alone fails with PermissionError Errno 1, so every
 reduced-isolation execution died at spawn)."""

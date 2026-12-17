@@ -125,7 +125,7 @@ def test_non_matching_endpoint_gets_no_header(probe, server_key, monkeypatch):
 
 
 # --- the 401 path: not cached (but remembered for the TTL window) ---
-# L7 supersedes the immediate-retry semantics: a 401 now sets a 300 s
+# This supersedes the immediate-retry semantics: a 401 now sets a 300 s
 # auth-unavailable window, so an immediate second probe() answers from
 # the window with NO request. Use the module's clock to step past the
 # window and verify the retry then really happens.
@@ -221,7 +221,7 @@ def test_async_vllm_endpoint_gets_the_header(probe, server_key, monkeypatch):
 
 
 def test_async_401_is_not_cached_and_is_retried(probe, server_key, monkeypatch):
-    """An async 401 = couldn't tell: prompt mode for this call, and (L7)
+    """An async 401 = couldn't tell: prompt mode for this call, and (per the refusal-window rule)
     remembered for 300 s — no request inside the window; a probe_async
     after the window makes a fresh attempt (now a 200 with a tool call
     → native)."""

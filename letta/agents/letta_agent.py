@@ -1990,7 +1990,7 @@ class LettaAgent(BaseAgent):
         # canary — their stored function_arguments are the marker.
         if not hasattr(self, "_security_blocked_tool_call_ids"):
             self._security_blocked_tool_call_ids = set()
-        # v0.16.42 R2A-7: check_policy is async; without the await this was a coroutine, and every
+        # v0.16.42: check_policy is async; without the await this was a coroutine, and every
         # V1 tool call (group and sleeptime agents) failed on `.allowed`.
         policy_decision = await _sec.check_policy(self, tool_call_name, tool_args, step_id, _audit_run_id)
         # (v0.16.44): the canary check comes FIRST — before the policy

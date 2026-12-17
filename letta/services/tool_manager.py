@@ -322,9 +322,9 @@ def modal_tool_wrapper(tool: PydanticTool, actor: PydanticUser, sandbox_env_vars
                     from letta.functions.ast_parsers import coerce_dict_args_by_annotations
 
                     annotations = getattr(tool_func, "__annotations__", {})
-                    # v0.16.41 (R2A-1 sibling scan): allow_unsafe_eval removed —
+                    # v0.16.41 sibling scan): allow_unsafe_eval removed —
                     # eval-ing tool-annotation STRINGS with function globals was
-                    # the S-1 vector-3 class, alive in the Modal wrapper. The
+                    # the vector-3 class, alive in the Modal wrapper. The
                     # wrapper has no current consumer; if Modal returns, it
                     # follows the same no-unsafe-eval rule as every other path.
                     kwargs = coerce_dict_args_by_annotations(
@@ -363,7 +363,7 @@ def modal_tool_wrapper(tool: PydanticTool, actor: PydanticUser, sandbox_env_vars
 
 
 def check_import_tool_overwrites(pydantic_tools, existing_rows_by_name) -> None:
-    """I46-2: the import-overwrite POLICY (called from
+    """the import-overwrite POLICY (called from
     agent_serialization_manager before bulk_upsert_tools_async).
 
     In an .af file, tool_type is FILE-CONTROLLED — "same type allowed"
@@ -388,7 +388,7 @@ def check_import_tool_overwrites(pydantic_tools, existing_rows_by_name) -> None:
         if incoming_type not in (ToolType.CUSTOM.value, ToolType.EXTERNAL_MCP.value):
             raise ValueError(
                 f"Import refused: '{t.name}' declares tool_type '{incoming_type}' — "
-                "imported tools must be CUSTOM or EXTERNAL_MCP (R2S-3/I46-2: "
+                "imported tools must be CUSTOM or EXTERNAL_MCP: "
                 "file-controlled types can never overwrite server-defined tools)."
             )
         row = existing_rows_by_name.get(t.name)
@@ -400,13 +400,13 @@ def check_import_tool_overwrites(pydantic_tools, existing_rows_by_name) -> None:
                 continue  # allowed: custom override (override flag on)
             raise ValueError(
                 f"Import refused: '{t.name}' (CUSTOM) would overwrite existing "
-                f"{existing_type} tool (R2S-3/I46-2)."
+                f"{existing_type} tool"
             )
         # incoming EXTERNAL_MCP
         if existing_type != ToolType.EXTERNAL_MCP.value:
             raise ValueError(
                 f"Import refused: MCP tool '{t.name}' would overwrite existing "
-                f"{existing_type} tool (R2S-3/I46-2)."
+                f"{existing_type} tool"
             )
         incoming_sid = (t.metadata_ or {}).get("mcp", {}).get("server_id")
         existing_sid = (row.metadata_ or {}).get("mcp", {}).get("server_id")
@@ -414,7 +414,7 @@ def check_import_tool_overwrites(pydantic_tools, existing_rows_by_name) -> None:
             raise ValueError(
                 f"Import refused: MCP tool '{t.name}' belongs to a different MCP server "
                 f"(existing server_id={existing_sid or 'none'}, incoming={incoming_sid or 'none'}) "
-                "— R2S-3/I46-2."
+                "."
             )
         # same server: legitimate refresh — allowed
 
@@ -446,7 +446,7 @@ class ToolManager:
             else:
                 raise ValueError("Failed to generate schema for tool", pydantic_tool.source_code)
 
-        # R2S-3 (HIGH, .41): an MCP tool sync must never HIJACK an existing
+        # (HIGH, .41): an MCP tool sync must never HIJACK an existing
         # tool. The upsert conflicts on (name, organization_id) and updates
         # every column — a changed/malicious MCP server could overwrite a
         # custom or built-in tool, or steal another server's tool, and every
@@ -468,17 +468,17 @@ class ToolManager:
                     if row.tool_type != ToolType.EXTERNAL_MCP:
                         raise ValueError(
                             f"MCP tool sync refused: '{pydantic_tool.name}' already exists as a "
-                            f"{row.tool_type.value} tool (R2S-3: MCP sync never overwrites a "
+                            f"{row.tool_type.value} tool: MCP sync never overwrites a "
                             "non-MCP tool). Rename the MCP tool or remove the conflicting tool."
                         )
-                    # I37-2: missing/unequal server_id is a mismatch (an
+                    # missing/unequal server_id is a mismatch (an
                     # existing MCP tool with no server_id predates the
                     # metadata and can be taken over by any server otherwise).
                     if incoming_server_id != existing_server_id:
                         raise ValueError(
                             f"MCP tool sync refused: '{pydantic_tool.name}' belongs to a different "
                             f"MCP server (existing server_id={existing_server_id or 'none'}, incoming="
-                            f"{incoming_server_id or 'none'}) — R2S-3: MCP sync never hijacks another "
+                            f"{incoming_server_id or 'none'}) — : MCP sync never hijacks another "
                             "server's tool."
                         )
 
@@ -1596,7 +1596,7 @@ class ToolManager:
         # use postgresql's native bulk upsert
         stmt = insert(table).values(insert_data)
 
-        # I46-2: the import-overwrite POLICY moved to
+        # the import-overwrite POLICY moved to
         # check_import_tool_overwrites() (called from
         # agent_serialization_manager before the bulk call) — boot seeding
         # (this method) must re-upsert built-ins and has no file-controlled

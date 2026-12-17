@@ -3,7 +3,7 @@
 ABI 1-2 can't restrict file truncation (ABI 3 adds LANDLOCK_ACCESS_FS_TRUNCATE), so a sandboxed tool could
 truncate any file the sandbox uid may write. The wrapper now refuses there with a named error unless the
 server's LETTA_ALLOW_LANDLOCK_ABI_BELOW_3 is set; the server copies that into the config, as it does for
-LETTA_ALLOW_UNSANDBOXED (S-F1: the tool's own environment never decides). These tests run the real wrapper
+LETTA_ALLOW_UNSANDBOXED: the tool's own environment never decides). These tests run the real wrapper
 main() with only the syscall boundary and process creation replaced.
 """
 

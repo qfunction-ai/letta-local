@@ -484,7 +484,7 @@ async def test_get_model_by_handle_async_unique_handles(default_user, provider_m
         organization_id=default_user.organization_id,  # Org-scoped
     )
 
-    # v0.16.42 K-9: the global (server) model wins a shared handle; an org's own model no longer takes it over
+    # the global (server) model wins a shared handle; an org's own model no longer takes it over
     model_check = await provider_manager.get_model_by_handle_async(
         handle=test_handle,
         actor=default_user,
@@ -492,7 +492,7 @@ async def test_get_model_by_handle_async_unique_handles(default_user, provider_m
     )
 
     assert model_check is not None
-    assert model_check.organization_id is None  # Global model (K-9)
+    assert model_check.organization_id is None  # Global model
 
     # Test 3: Create a model with a different unique handle - should succeed
     different_handle = f"test-{test_id}/gpt-4o-mini"
@@ -1669,7 +1669,7 @@ async def test_handle_uniqueness_per_org(default_user, provider_manager):
         organization_id=default_user.organization_id,  # Org-scoped
     )
 
-    # v0.16.42 K-9: the global (server) model wins a shared handle, also for this org's users
+    # the global (server) model wins a shared handle, also for this org's users
     model = await provider_manager.get_model_by_handle_async(
         handle=base_handle,
         actor=default_user,
@@ -1677,7 +1677,7 @@ async def test_handle_uniqueness_per_org(default_user, provider_manager):
     )
 
     assert model is not None
-    assert model.organization_id is None  # Global model (K-9)
+    assert model.organization_id is None  # Global model
 
     # Test 3: Create a model with a new unique handle - should succeed
     unique_org_handle = f"test-{test_id}/org-unique-handle"
@@ -3100,9 +3100,9 @@ async def test_refresh_base_provider_fails(default_user, provider_manager):
 
 @pytest.mark.asyncio
 async def test_get_model_by_handle_prioritizes_base_over_byok(default_user, provider_manager):
-    """v0.16.42 K-9: get_model_by_handle_async returns the base (global) model when a BYOK and a base provider
+    """ v0.16.42: get_model_by_handle_async returns the base (global) model when a BYOK and a base provider
     share a handle. Upstream returned the BYOK model here; in a shared org that lets one member's provider take
-    over every agent on the server's handle (K-8 run 3).
+    over every agent on the server's handle run 3).
     Upstream docstring: returns the model when both BYOK and base providers have the same handle.
 
     This tests the legacy scenario where a user has both a BYOK provider and a base provider
@@ -3189,7 +3189,7 @@ async def test_get_model_by_handle_prioritizes_base_over_byok(default_user, prov
         organization_id=default_user.organization_id,  # Org-specific model
     )
 
-    # Step 3: Verify that get_model_by_handle_async returns the base model (global), not the BYOK one (K-9)
+    # Step 3: Verify that get_model_by_handle_async returns the base model (global), not the BYOK one
     retrieved_model = await provider_manager.get_model_by_handle_async(
         handle=model_handle,
         actor=default_user,

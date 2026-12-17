@@ -73,7 +73,7 @@ class AsyncFastMCPSSEClient:
                 url=self.server_config.server_url,
                 headers=headers if headers else None,
                 auth=self.oauth,  # Pass ServerSideOAuth instance (or None)
-                httpx_client_factory=guarded_mcp_http_client,  # v0.16.42 R2S-6: no redirects; every request validated
+                httpx_client_factory=guarded_mcp_http_client,  # no redirects; every request validated
             )
 
             self.client = Client(transport)
@@ -231,7 +231,7 @@ class AsyncFastMCPStreamableHTTPClient:
                 url=self.server_config.server_url,
                 headers=headers if headers else None,
                 auth=self.oauth,  # Pass ServerSideOAuth instance (or None)
-                httpx_client_factory=guarded_mcp_http_client,  # v0.16.42 R2S-6: no redirects; every request validated
+                httpx_client_factory=guarded_mcp_http_client,  # no redirects; every request validated
             )
 
             self.client = Client(transport)

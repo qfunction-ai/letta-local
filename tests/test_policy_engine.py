@@ -491,7 +491,7 @@ class TestAuditLogAndContinue:
         ]
 
     def test_audit_does_not_shadow_deny(self):
-        """L-5 bypass: UUID/high-entropy arg + deny rule → deny still wins."""
+        """bypass: UUID/high-entropy arg + deny rule → deny still wins."""
         checker = PolicyChecker(ToolCallPolicy(rules=self._secret_and_deny_rules()))
         decision = checker.check("web_search", eval_context={
             "tool_name": "web_search",

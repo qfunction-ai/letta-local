@@ -146,7 +146,7 @@ def _function(rel, name):
     return found[0]
 
 
-# K-5 (test maintenance): the update routes go through ProviderManager.embedding_config_for_update, which
+# (test maintenance): the update routes go through ProviderManager.embedding_config_for_update, which
 # calls validate_embedding_config_routing and owns the same-model/dimension rule (tested in test_k5_*).
 REBUILDERS = {"validate_embedding_config_routing", "embedding_config_for_update"}
 

@@ -278,7 +278,7 @@ class PolicyDecision(BaseModel):
             "AUDIT is log-and-continue: it never terminates evaluation and never "
             "changes the outcome, so these entries ride along on whatever decision "
             "the terminal rules (or defaults) produced. The consumer logs one event "
-            "per entry regardless of the terminal outcome (v0.16.37, review L-5)."
+            "per entry regardless of the terminal outcome (v0.16.37)."
         ),
     )
     audit_warning: Optional[str] = Field(default=None, description="Warning text for AUDIT action — appended to tool result")
@@ -332,7 +332,7 @@ def _coerce_type(value: Any, target: Any) -> Any:
     return value
 
 
-# R2A-1/F-3 (v0.16.41): TYPE MISMATCH sentinel. A type mismatch NEVER
+# TYPE MISMATCH sentinel. A type mismatch NEVER
 # lets an ALLOW-rule match, and ALWAYS makes a deny/approval rule match.
 # Rationale: an argument the canonicalizer couldn't normalize (a string
 # where the schema says number, a mis-shaped object) is exactly the
@@ -353,7 +353,7 @@ def _evaluate_condition(condition: PolicyCondition, context: Dict[str, Any], rul
     TYPE_MISMATCH when the field's type makes the comparison meaningless
     (the caller interprets that per rule action — fail closed).
 
-    v0.16.41 (R2A-1/F-3): numeric comparisons against non-numbers and
+    v0.16.41: numeric comparisons against non-numbers and
     string operations against non-strings return TYPE_MISMATCH instead
     of quietly returning False. The canonical-form rule means values
     arrive typed; a mismatch is suspicious, not absent.
@@ -419,7 +419,7 @@ def _evaluate_condition(condition: PolicyCondition, context: Dict[str, Any], rul
                 return False
         if isinstance(field_value, str):
             return bool(pattern.search(field_value))
-        # R2A-1/F-3: matching against a non-string (e.g. a dict where a
+        # matching against a non-string (e.g. a dict where a
         # string was expected) is a mismatch, not a quiet non-match.
         return TYPE_MISMATCH
     elif op == PolicyOperator.CONTAINS:
@@ -427,7 +427,7 @@ def _evaluate_condition(condition: PolicyCondition, context: Dict[str, Any], rul
             return compare_value in field_value
         if isinstance(field_value, (list, tuple)):
             return compare_value in field_value
-        # R2A-1/F-3: contains against a type that can't contain is a
+        # contains against a type that can't contain is a
         # mismatch (fail closed), not a quiet non-match.
         return TYPE_MISMATCH
     elif op == PolicyOperator.CONTAINS_SECRET:
@@ -530,7 +530,7 @@ class PolicyChecker:
             eval_context: Optional evaluation context with tool_args,
                 tool_call_count, actor_id, agent_id, etc. If not
                 provided, only the legacy two-list check is used.
-            waive_approval: (v0.16.37, review P-3) when True, REQUIRE_APPROVAL
+            waive_approval: (v0.16.37) when True, REQUIRE_APPROVAL
                 matches are skipped and evaluation continues, so deny rules
                 BELOW the approval rule in priority still evaluate. An
                 approval waives ONLY the approval rule — never deny rules,
@@ -586,7 +586,7 @@ class PolicyChecker:
                 return loop_decision
 
         # --- Rule evaluation (Agent OS-compatible) ---
-        # v0.16.37 (review L-5): AUDIT is log-and-continue. Only ALLOW, DENY and
+        # v0.16.37: AUDIT is log-and-continue. Only ALLOW, DENY and
         # REQUIRE_APPROVAL terminate evaluation. Previously the first matching
         # rule won outright, so a priority-90 AUDIT rule (the default secret
         # rule) shadowed every deny/approval rule below it — a deny rule was
@@ -606,7 +606,7 @@ class PolicyChecker:
             for rule in sorted_rules:
                 _cond_result = _evaluate_condition(rule.condition, eval_context, rule)
                 if _cond_result == TYPE_MISMATCH:
-                    # R2A-1/F-3 fail-closed: a type mismatch makes DENY and
+                    # a type mismatch makes DENY and
                     # REQUIRE_APPROVAL rules MATCH (the call is rejected or
                     # gated), and ALLOW rules NOT match (a mismatch can
                     # never produce an allow).
@@ -662,7 +662,7 @@ class PolicyChecker:
                         continue
 
                     if action == PolicyAction.REQUIRE_APPROVAL and waive_approval:
-                        # P-3: approval waives ONLY the approval rule. Skip it
+                        # approval waives ONLY the approval rule. Skip it
                         # and keep evaluating so lower-priority deny rules
                         # still run on the approved call.
                         entry["reason"] = (entry.get("reason") or "") + " (waived: approved)"

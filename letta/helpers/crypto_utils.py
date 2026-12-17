@@ -20,7 +20,7 @@ _crypto_executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix="CryptoW
 
 # Common API key prefixes that should not be considered encrypted
 # These are plaintext credentials that happen to be long strings
-# v0.16.40 (E-1): ciphertext version marker. New ciphertext is prefixed
+# v0.16.40: ciphertext version marker. New ciphertext is prefixed
 # `enc:v1:`; detection becomes exact (is_encrypted) for marked values and the
 # read path never heuristic-falls-back on them. v1 = today's format: base64
 # (salt + iv + ciphertext + tag), AES-256-GCM, PBKDF2 key derivation with
@@ -155,7 +155,7 @@ class CryptoUtils:
         # Combine salt + iv + ciphertext + tag
         encrypted_data = salt + iv + ciphertext + tag
 
-        # Return as base64 encoded string, marked (v0.16.40 E-1)
+        # Return as base64 encoded string, marked (v0.16.40)
         return ENCRYPTION_MARKER + base64.b64encode(encrypted_data).decode("utf-8")
 
     @classmethod
@@ -204,7 +204,7 @@ class CryptoUtils:
         # Combine salt + iv + ciphertext + tag
         encrypted_data = salt + iv + ciphertext + tag
 
-        # Return as base64 encoded string, marked (v0.16.40 E-1)
+        # Return as base64 encoded string, marked (v0.16.40)
         return ENCRYPTION_MARKER + base64.b64encode(encrypted_data).decode("utf-8")
 
     @classmethod
@@ -234,7 +234,7 @@ class CryptoUtils:
             )
 
         try:
-            # v0.16.40 (E-1): strip the version marker if present (new writes
+            # v0.16.40: strip the version marker if present (new writes
             # carry it; legacy values are bare base64)
             if encrypted.startswith(ENCRYPTION_MARKER):
                 encrypted = encrypted[len(ENCRYPTION_MARKER):]
@@ -290,7 +290,7 @@ class CryptoUtils:
             )
 
         try:
-            # v0.16.40 (E-1): strip the version marker if present
+            # v0.16.40: strip the version marker if present
             if encrypted.startswith(ENCRYPTION_MARKER):
                 encrypted = encrypted[len(ENCRYPTION_MARKER):]
 
@@ -327,7 +327,7 @@ class CryptoUtils:
         false positives. Strings matching known API key prefixes are assumed to be
         plaintext credentials, not encrypted values.
         """
-        # v0.16.40 (E-1): marked values are ciphertext, exactly — the prefix
+        # v0.16.40: marked values are ciphertext, exactly — the prefix
         # is self-identifying and overrides every heuristic (the base64 test
         # below would fail on the marker's colons).
         if value.startswith(ENCRYPTION_MARKER):

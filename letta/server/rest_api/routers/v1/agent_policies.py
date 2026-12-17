@@ -427,7 +427,7 @@ async def _load_policy(agent_id: str, actor) -> ToolCallPolicy:
 async def _save_policy(agent_id: str, actor, policy: ToolCallPolicy, method: str) -> None:
     """Save a policy to the DB. Creates or updates.
 
-    v0.16.37 (L-13): every mutation is audited — a policy change is a
+    v0.16.37: every mutation is audited — a policy change is a
     security-relevant event (a deny rule removed is an attack the old
     policy would have stopped). The audit event is written AFTER the save
     commits, in its own session: audit_log is fail-open by design (never
@@ -465,7 +465,7 @@ async def _save_policy(agent_id: str, actor, policy: ToolCallPolicy, method: str
 
             await session.flush()
 
-    # v0.16.42 P0-3: one policy per agent (UNIQUE agent_id). Two concurrent first saves
+    # v0.16.42: one policy per agent (UNIQUE agent_id). Two concurrent first saves
     # used to insert two rows, after which the agent failed closed to deny-all and its
     # policy could not be read, saved or deleted. Now the losing insert fails on the
     # constraint (its transaction is rolled back) and is retried once: the retry finds
@@ -737,7 +737,7 @@ async def delete_tool_call_policy(
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     await _verify_agent_access(agent_id, server, actor)
 
-    # Capture the policy being deleted for the audit trail (v0.16.37, L-13).
+    # Capture the policy being deleted for the audit trail (v0.16.37).
     # The plan asserted no DELETE endpoint existed — it does, and it is the
     # most dangerous mutation: it silently removes every deny rule.
     deleted_policy = await _load_policy(agent_id, actor)

@@ -149,7 +149,7 @@ class SandboxConfigManager:
 
             update_data = sandbox_update.model_dump(exclude_unset=True, exclude_none=True)
             if "config" in update_data:
-                # F3: connect ports equal to the operator's list are not stored (see sandbox_config_to_store)
+                # connect ports equal to the operator's list are not stored (see sandbox_config_to_store)
                 update_data["config"] = sandbox_config_to_store(sandbox_update.config, exclude_unset=True)
             update_data = {key: value for key, value in update_data.items() if getattr(sandbox, key) != value}
 

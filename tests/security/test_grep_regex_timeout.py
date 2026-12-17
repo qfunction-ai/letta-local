@@ -150,7 +150,7 @@ def test_every_grep_search_goes_through_the_deadline():
         searches = [ln.strip() for ln in src.splitlines() if ".search(" in ln]
         assert searches, name
         assert all("deadline.search(" in ln for ln in searches), (name, searches)
-        assert "await deadline.pace()" in src, name  # yields to other requests on time (F4; test_secret_redaction_and_grep.py)
+        assert "await deadline.pace()" in src, name  # yields to other requests on time (see test_secret_redaction_and_grep.py)
 
 
 def test_the_executor_imports_the_guard():

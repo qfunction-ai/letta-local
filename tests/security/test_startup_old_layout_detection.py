@@ -7,7 +7,7 @@ the letta CLI without LETTA_DIR) gives no banner, and LETTA_DIR becomes
 import subprocess
 
 STARTUP = "letta/server/startup.sh"
-CUT_AT = "# v0.16.41 (I25-2/I25-3)"
+CUT_AT = "# v0.16.41 (sandbox uid writable dirs)"
 
 
 def _run_detection(tmp_path, make_root_letta, mounts_text=None):

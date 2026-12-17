@@ -2,7 +2,7 @@
 .
 
 mcp 1.8.0 through 1.29.1 follow HTTP redirects to any host in their HTTP/SSE clients and OAuth providers; 1.30.0
-is the fixed 1.x release. Our own guard (R2S-6, letta/services/mcp/http_guard.py) already turns redirects off and
+is the fixed 1.x release. Our own guard, letta/services/mcp/http_guard.py) already turns redirects off and
 checks every request URL; this moves the dependency out of the range too. The pins were open-ended
 (`mcp[cli]>=1.9.4`, `fastmcp>=2.12.5`), and mcp 2.x and fastmcp 3.x/4.x now exist with breaking changes, so
 any fresh lock could have jumped a major version. Both are now bounded to the line the code is written for.
@@ -84,7 +84,7 @@ def test_locked_uvicorn_is_at_least_0_35():
 
 
 def test_the_redirect_guard_is_still_wired():
-    # the dependency fix does not replace our own guard (R2S-6)
+    # the dependency fix does not replace our own guard
     guard = (ROOT / "letta/services/mcp/http_guard.py").read_text()
     assert "client.follow_redirects = False" in guard and "validate_mcp_server_url" in guard
 

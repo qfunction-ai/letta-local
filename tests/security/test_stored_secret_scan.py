@@ -313,13 +313,13 @@ def test_paging_checks_every_row_and_advances_the_cursor(monkeypatch, caplog):
 
 
 # ---------------------------------------------------------------------------
-# 6. the hook point: scheduled as create_task next to the K-6 call
+# 6. the hook point: scheduled as create_task next to the endpoint-report call
 # ---------------------------------------------------------------------------
 
 
 def test_scan_is_scheduled_next_to_k6_not_inside_statement_timeout():
     """The wiring must live AFTER the statement_timeout try/except (Postgres-only,
-    raises on SQLite) and use asyncio.create_task next to the K-6 report call."""
+    raises on SQLite) and use asyncio.create_task next to the endpoint-report call."""
     source = open("letta/server/rest_api/app.py").read()
     k6_pos = source.find("await report_unconfigured_endpoints()")
     ready_pos = source.find('set_readiness_state(reason="ready", source="lifespan_startup_complete")')
@@ -327,9 +327,9 @@ def test_scan_is_scheduled_next_to_k6_not_inside_statement_timeout():
     sched_pos = source.find("scan_stored_values_for_secrets(), name=")
     create_pos = source.find("asyncio.create_task(\n            scan_stored_values_for_secrets()")
     assert k6_pos > 0 and ready_pos > 0 and timeout_pos > 0 and sched_pos > 0
-    # after K-6, before ready
+    # after startup, before ready
     assert k6_pos < sched_pos < ready_pos
-    # NOT inside the statement_timeout try block (which ends long before K-6)
+    # NOT inside the statement_timeout try block (which ends long before )
     assert sched_pos > timeout_pos
     # scheduled with create_task, not awaited
     assert create_pos > 0

@@ -59,7 +59,7 @@ async def list_agent_files(
     except Exception:
         raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
 
-    # R-4: the read route must never CREATE the per-agent dir
+    # the read route must never CREATE the per-agent dir
     try:
         base_dir = _agent_file_dir(_AgentStateRef(agent_id), create=False)
     except FileNotFoundError:
@@ -79,7 +79,7 @@ async def list_agent_files(
     files = []
     total_size = 0
     for f in sorted(search_dir.rglob("*")):
-        # R-3: lstat + S_ISREG — report the LINK's metadata, never the
+        # lstat + S_ISREG — report the LINK's metadata, never the
         # target's (a symlink to /etc/shadow would otherwise leak size/
         # mtime of the target into the listing).
         import stat as _stat
@@ -106,7 +106,7 @@ async def list_agent_files(
 
 
 def _content_disposition(name: str) -> str:
-    """R-2b: the header FileResponse used to build (starlette's rule): a name
+    """the header FileResponse used to build (starlette's rule): a name
     that needs quoting (non-ASCII, quotes, CR/LF, ...) goes out percent-encoded
     as filename*=utf-8'' so it can never break or inject into the header."""
     from urllib.parse import quote
@@ -144,7 +144,7 @@ async def get_agent_file(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    # R-2b: identity from the VALIDATED path, taken BEFORE opening (a
+    # identity from the VALIDATED path, taken BEFORE opening (a
     # symlink fails S_ISREG here).
     try:
         pre_lstat = os.lstat(file_path)
@@ -176,7 +176,7 @@ async def get_agent_file(
             content_type = "application/octet-stream"
         name = Path(file_path).name
 
-        # Interim-129 fd-close addendum: a generator that never starts (the
+        # fd-close addendum: a generator that never starts (the
         # client leaves before the body) never runs its finally, so the
         # background close covers that case. Closing twice is harmless.
         f = os.fdopen(fd, "rb")

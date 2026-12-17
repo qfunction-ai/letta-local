@@ -205,12 +205,12 @@ def landlock_add_net_rule(ruleset_fd, allowed_access, port=0):
         OSError: If the rule cannot be added.
     """
     _, SYS_add, _ = _get_syscall_numbers()
-    # struct landlock_net_port_attr (I29-1/I28-1): the kernel layout is
+    # struct landlock_net_port_attr: the kernel layout is
     #   __u64 allowed_access;  <- FIRST
     #   __u64 port;            <- SECOND
     # (include/uapi/linux/landlock.h). The previous pack was reversed, so
     # every net rule was rejected (EINVAL) and the wrapper degraded to
-    # net-unrestricted; I28-2's fail-closed then refused ALL network tools
+    # net-unrestricted; 's fail-closed then refused ALL network tools
     # on every host.
     # Note on port: port 0 is a real port number, NOT a wildcard. Callers
     # probing rule support should pass a concrete port.
@@ -258,7 +258,7 @@ def apply_seccomp_filter(blocked_syscalls, block_fork=True, allow_network=False)
     except OSError:
         libseccomp = ctypes.CDLL(ctypes.util.find_library("seccomp"), use_errno=True)
 
-    # v0.16.41 (R-2 condition 2): scmp_arg_cmp struct for argument rules.
+    # v0.16.41: scmp_arg_cmp struct for argument rules.
     class _ScmpArgCmp(ctypes.Structure):
         _fields_ = [
             ("arg", ctypes.c_uint),
@@ -277,7 +277,7 @@ def apply_seccomp_filter(blocked_syscalls, block_fork=True, allow_network=False)
     libseccomp.seccomp_init.argtypes = [ctypes.c_uint32]
     libseccomp.seccomp_rule_add.restype = ctypes.c_int
     libseccomp.seccomp_rule_add.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_uint]
-    # v0.16.41 (R-2 condition 2): argument-compare rules.
+    # v0.16.41: argument-compare rules.
     libseccomp.seccomp_rule_add_array.restype = ctypes.c_int
     libseccomp.seccomp_rule_add_array.argtypes = [
         ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_uint,
@@ -328,7 +328,7 @@ def apply_seccomp_filter(blocked_syscalls, block_fork=True, allow_network=False)
                          "accept", "sendto", "recvfrom"):
                 _block_syscall(ctx, name)
         else:
-            # v0.16.41 (R-2 condition 2, revised): network-enabled tools get
+            # v0.16.41 (revised): network-enabled tools get
             # a SOCKET-FAMILY filter, not a free pass. Landlock's TCP rules
             # cover only TCP connect/bind — a network-enabled tool could
             # otherwise open AF_UNIX (Postgres socket!), SOCK_DGRAM (UDP to

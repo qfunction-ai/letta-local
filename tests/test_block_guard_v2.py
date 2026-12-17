@@ -57,7 +57,7 @@ class TestEnforceReadOnlyMutation:
         enforce_read_only_mutation(_block(read_only=False), {"value": "x", "read_only": False})
 
     def test_canary_value_rewrite_refused(self):
-        # The original L-10 gap: even with label+flag guarded, a canary VALUE
+        # The original gap: even with label+flag guarded, a canary VALUE
         # rewrite is a full defeat
         canary = _block(label="__canary__", value="CANARY-abc123")
         with pytest.raises(ValueError):

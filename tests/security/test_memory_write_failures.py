@@ -1,13 +1,13 @@
 """Credential-handling fixes: credentials.
 
-- Security review M-4: the Anthropic and Z.ai proxies forwarded every request header except a short denylist,
+- Security review : the Anthropic and Z.ai proxies forwarded every request header except a short denylist,
   so the server's own password (X-BARE-PASSWORD), cookies and Letta's user/org headers went to the provider.
   They now forward an allowlist.
-- Adversarial review M-6: with OPENAI_BASE_URL set to OpenRouter's address and only OPENAI_API_KEY configured,
+- with OPENAI_BASE_URL set to OpenRouter's address and only OPENAI_API_KEY configured,
   the OpenAI client sent the placeholder key (it recognised OpenRouter before the operator's own OpenAI base).
-- Adversarial review M-7: a BYOK Bedrock or Vertex config with no credentials used the server's AWS / Google
+- a BYOK Bedrock or Vertex config with no credentials used the server's AWS / Google
   Cloud credentials. A BYOK config now uses only its own.
-- Security review L-5: the key-binding refusal message carried the refused URL, userinfo and query included.
+- Security review : the key-binding refusal message carried the refused URL, userinfo and query included.
 """
 
 import asyncio

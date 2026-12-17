@@ -152,7 +152,7 @@ class BlockManager:
             update_data = BlockUpdate(**block.model_dump(to_orm=True, exclude_none=True))
             return await self.update_block_async(block.id, update_data, actor)
         else:
-            # v0.16.37 (review P-15): the __canary__ label is reserved. Blocks
+            # v0.16.37: the __canary__ label is reserved. Blocks
             # are born with it (agent-creation payloads via
             # batch_create_blocks_async, framework minting in agent_security)
             # or they never get it. The REST create path refuses it — a
@@ -253,7 +253,7 @@ class BlockManager:
             block = await BlockModel.read_async(db_session=session, identifier=block_id, actor=actor)
             update_data = block_update.model_dump(to_orm=True, exclude_unset=True, exclude_none=True)
 
-            # v0.16.37 (review P-1/P-6/P-15): lowest-common-layer guards.
+            # v0.16.37: lowest-common-layer guards.
             # Every block-mutating route runs its change set through these
             # BEFORE applying — value/label/description/read_only changes on
             # read-only blocks are refused, and relabeling TO __canary__ is
@@ -879,7 +879,7 @@ class BlockManager:
             result = await session.execute(query)
             blocks = result.scalars().all()
 
-            # v0.16.37 (review P-1): validate ALL updates before applying ANY.
+            # v0.16.37: validate ALL updates before applying ANY.
             # A read-only block in the batch refuses the whole transaction —
             # no partial apply.
             from letta.security.block_guard import enforce_read_only_mutation
@@ -1036,7 +1036,7 @@ class BlockManager:
                 else await BlockModel.read_async(db_session=session, identifier=block_id, actor=actor)
             )
 
-            # v0.16.37 (review P-1): undo is refused outright on read-only
+            # v0.16.37: undo is refused outright on read-only
             # blocks. A restored checkpoint could predate the read_only
             # protection — undoing a canary could put back its old value.
             from letta.security.block_guard import check_read_only_block
@@ -1094,7 +1094,7 @@ class BlockManager:
                 else await BlockModel.read_async(db_session=session, identifier=block_id, actor=actor)
             )
 
-            # v0.16.37 (review P-1): redo is refused outright on read-only
+            # v0.16.37: redo is refused outright on read-only
             # blocks, same as undo — restored checkpoints may predate the
             # read_only protection.
             from letta.security.block_guard import check_read_only_block

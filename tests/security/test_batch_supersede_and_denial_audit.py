@@ -466,7 +466,7 @@ def test_the_landlock_uid_refusal_records_tool_denied(monkeypatch, denial_spy):
         raise SandboxRefusalError(
             "Sandbox uid unavailable: the 'letta' user does not exist in this "
             "environment. Sandboxed tool execution requires the separate sandbox "
-            "uid (S-2/U-5); refusing to run tools as the server uid."
+            "uid refusing to run tools as the server uid."
         )
 
     monkeypatch.setattr(landlock, "decide_server_identity", _identity_refused)
@@ -533,7 +533,7 @@ def test_the_tool_venv_refusal_records_tool_denied(monkeypatch, denial_spy):
     from letta.schemas.sandbox_config import SandboxConfig
     from letta.settings import tool_settings
 
-    # the local path with the S-3 opt-in: the real run() then reaches the
+    # the local path with the opt-in: the real run() then reaches the
     # real refuse_tool_venv call on the config
     monkeypatch.setattr(tool_settings, "e2b_api_key", None)
     monkeypatch.setattr(tool_settings, "modal_token_id", None)

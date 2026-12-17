@@ -212,7 +212,7 @@ def test_the_real_trivyignore_file_ships_empty():
     # binary exists in no layer), the npm-tree set is gone (npm, npx and
     # corepack are removed from the image on purpose, so its dependency
     # tree is not in the image), and the fastmcp pair is gone (3.x ships
-    # via fastmcp-slim[client], past both 2.14.7 advisories). Any other
+    # via fastmcp-slim[client], past both 2.14.7 isories). Any other
     # vulnerability suppression fails the test instead of shipping
     # silently.
     gosu_ids = [

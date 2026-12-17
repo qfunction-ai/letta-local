@@ -185,7 +185,7 @@ class AsyncToolSandboxBase(ABC):
                 # v0.16.41 (U-note, defense in depth): the staging dir is
                 # owned by the sandbox uid and the server (root) reads and
                 # promotes from it. Landlock already denies the sandbox
-                # MAKE_SYM/REFER rights (it cannot plant symlinks — round-2
+                # MAKE_SYM/REFER rights (it cannot plant symlinks — 
                 # confirmed), but promotion ALSO refuses symlinks directly:
                 # a symlinked src or an lstat mismatch is rejected, and the
                 # rename uses the realpath-validated destination.
@@ -202,7 +202,7 @@ class AsyncToolSandboxBase(ABC):
                     # R-1: reject MULTI-LINK regular files — on an ABI-1
                     # kernel without protected_hardlinks, a hardlink to a
                     # root-only file could ride promotion into the agent
-                    # dir (the I33-6 sibling). Defense in depth.
+                    # dir (the sibling check). Defense in depth.
                     if _st.st_nlink != 1:
                         logger.warning(f"Staging file rejected (multi-link file, st_nlink={_st.st_nlink}): {src_path}")
                         rejected += 1
@@ -255,7 +255,7 @@ class AsyncToolSandboxBase(ABC):
 
                 # Move file to agent files dir
                 try:
-                    # I60-2: nested staged paths create root-owned parents —
+                    # nested staged paths create root-owned parents —
                     # use the shared helper for each component so every dir
                     # is symlink-checked and letta-owned.
                     from letta.helpers.agent_files import ensure_agent_dir
@@ -272,7 +272,7 @@ class AsyncToolSandboxBase(ABC):
                     current_total += file_size
                     promoted += 1
                 except ValueError as e:
-                    # I62-3: a symlink/identity refusal is PER-FILE —
+                    # a symlink/identity refusal is PER-FILE —
                     # reject it and continue, not a whole-tool failure.
                     logger.warning(f"Staging file rejected (SSRF/ownership refusal): {rel_path}: {e}")
                     rejected += 1
@@ -301,7 +301,7 @@ class AsyncToolSandboxBase(ABC):
         return False
 
     def _validate_tool_call_args(self) -> None:
-        """v0.16.40.1 (S-1, review K-3): the single choke point for argument names.
+        """v0.16.40.1, review ): the single choke point for argument names.
 
         Every place the generated script interpolates an argument NAME as code
         (the args_json_schema branch, the coercion block, invoke_function_call,
@@ -352,7 +352,7 @@ class AsyncToolSandboxBase(ABC):
         then base64-encode/pickle the result. Constructs the python file (or TypeScript for TS tools).
         """
         await self._init_async()
-        # S-1 choke point: validate BEFORE either generator branch (Python
+        # choke point: validate BEFORE either generator branch (Python
         # schema branch, Python coercion block, or TypeScript) runs.
         self._validate_tool_call_args()
 
@@ -406,7 +406,7 @@ class AsyncToolSandboxBase(ABC):
                 _cut = (0, 0)
             if _cut[0]:
                 # ast line numbers count \n separators only; splitlines()
-                # also splits on \x0c / \x1c / U+2028 inside a docstring
+                # also splits on \x0c / \x1c / UU+2028 inside a docstring
                 # and desyncs the cut. end_col_offset is a UTF-8 BYTE
                 # offset, so the cut line is sliced by bytes.
                 _lines = clean_source.split(chr(10))
@@ -557,12 +557,12 @@ class AsyncToolSandboxBase(ABC):
             # mid-file future import would be a SyntaxError
             lines.append(tool_source_code.rstrip())
 
-        # R2A-1/F-3 (v0.16.41): the in-sandbox coercion block is REMOVED.
+        # the in-sandbox coercion block is REMOVED.
         # The agent loops now canonicalize arguments server-side BEFORE the
         # policy/canary/approval checks, and the sandbox receives already-
-        # typed values rendered by the S-1 serializer. A retained in-sandbox
+        # typed values rendered by the serializer. A retained in-sandbox
         # rewriter could re-decode a value the policy already approved —
-        # the R2A-1 bypass mechanism, one layer down. The one remaining
+        # the bypass mechanism, one layer down. The one remaining
         # server-side coercion (tool_manager, in-process builtin tools) is
         # annotated-typed and feeds no policy checks.
 
@@ -769,7 +769,7 @@ class AsyncToolSandboxBase(ABC):
     ):
         """
         Gather environment variables with proper layering:
-        1. Allowlisted OS variables (for local sandboxes only) — v0.16.38 (L-1):
+        1. Allowlisted OS variables (for local sandboxes only) — v0.16.38:
            local sandboxes NO LONGER inherit the server environment. An
            allowlist, not a denylist: denylists fail open on the next secret
            someone adds. HOME and TMPDIR are set per-execution at spawn
@@ -780,8 +780,8 @@ class AsyncToolSandboxBase(ABC):
         5. Additional runtime env vars (highest priority)
 
         After layering, values equal to server credentials (password, PG URI,
-        encryption key) are scrubbed from every channel (v0.16.38 R-1) — an
-        operator putting the password into a sandbox env var reopens L-3
+        encryption key) are scrubbed from every channel (v0.16.38) — an
+        operator putting the password into a sandbox env var reopens
         otherwise.
         """
         from letta.security.server_credentials import scrub_sensitive_env
@@ -859,7 +859,7 @@ class AsyncToolSandboxBase(ABC):
         if dropped:
             logger.info("tool sandbox env: dropped code-loading keys: %s", ", ".join(dropped))
 
-        # v0.16.41 (F-2): DNS-over-TCP by default. The seccomp socket-family
+        # v0.16.41: DNS-over-TCP by default. The seccomp socket-family
         # filter denies SOCK_DGRAM (UDP) for network-enabled tools, and
         # glibc resolver uses UDP by default — without this, every
         # hostname-using network tool breaks. RES_OPTIONS=use-vc forces
@@ -881,7 +881,7 @@ class AsyncToolSandboxBase(ABC):
             except Exception:
                 base = str(settings.letta_dir / "agent_files")
             agent_files_dir = os.path.join(base, self.agent_id)
-            # I60-1: the creation/enforcement moved to
+            # the creation/enforcement moved to
             # ensure_agent_dir(), called from landlock_sandbox before
             # .staging is made (this method has no mkdir and runs BEFORE
             # the dir exists on a new agent's first run — its earlier
@@ -896,7 +896,7 @@ class AsyncToolSandboxBase(ABC):
         # Filter out None values to prevent subprocess errors
         env = {k: v for k, v in env.items() if v is not None}
 
-        # v0.16.38 (R-1): scrub credential-valued variables from every channel
+        # v0.16.38: scrub credential-valued variables from every channel
         env = scrub_sensitive_env(env)
 
         return env

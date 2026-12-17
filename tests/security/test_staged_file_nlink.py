@@ -20,7 +20,7 @@ def _sandbox(agent_id):
 
 def test_two_link_file_rejected_one_link_sibling_promoted(tmp_path, monkeypatch):
     monkeypatch.setattr(file_persistence_settings, "agent_files_dir", str(tmp_path))
-    # Isolate the nlink rule from ownership enforcement (I62-1 is its own item).
+    # Isolate the nlink rule from ownership enforcement is its own item).
     monkeypatch.setattr(agent_files_helper, "ensure_agent_dir", lambda p: os.makedirs(p, exist_ok=True))
 
     agent_dir = tmp_path / "agent-r1"

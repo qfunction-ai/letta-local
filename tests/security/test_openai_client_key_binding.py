@@ -281,7 +281,7 @@ def test_embedding_unconfigured_endpoint_refused(url):
 
 def test_embedding_r7_cloud_without_key_still_refused(monkeypatch):
     monkeypatch.setattr(model_settings, "openai_api_key", None, raising=False)
-    with pytest.raises(ValueError, match="R-7"):
+    with pytest.raises(ValueError, match="unauthenticated"):
         OpenAIClient()._prepare_client_kwargs_embedding(_emb(OPENAI_BASE))
 
 
@@ -295,7 +295,7 @@ def test_embedding_without_endpoint_is_bound_to_configured_base(monkeypatch):
 
 def test_embedding_without_endpoint_or_key_refused_by_r7(monkeypatch):
     monkeypatch.setattr(model_settings, "openai_api_key", None, raising=False)
-    with pytest.raises(ValueError, match="R-7"):
+    with pytest.raises(ValueError, match="unauthenticated"):
         OpenAIClient()._prepare_client_kwargs_embedding(_emb(None))
 
 

@@ -1,5 +1,5 @@
 """The health payload reports the reduced-isolation mode honestly (the
-v0.16.37 A5 precedent): sandbox_reduced_isolation is True only when the
+v0.16.37 precedent): sandbox_reduced_isolation is True only when the
 server uid equals the sandbox uid AND LETTA_SANDBOX_REDUCED_ISOLATION is
 set."""
 

@@ -149,7 +149,7 @@ def test_baseline_worktree_is_cleaned_up(toy):
     assert len(toy.git("worktree", "list").splitlines()) == 1
 
 
-# ---------------------------------------------------------------- P0-15: rig-function check
+# ---------------------------------------------------------------- : rig-function check
 
 RIG_HEAD = "#!/usr/bin/env bash\n_known() { :; }\n_known\n"
 HERE_STRING = 'x="$(cat <<< "SELECT 1")"\n'

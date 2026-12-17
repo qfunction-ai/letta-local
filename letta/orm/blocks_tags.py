@@ -12,7 +12,7 @@ from letta.orm.base import Base
 
 class BlocksTags(Base):
     __tablename__ = "blocks_tags"
-    # v0.16.42 P0-3: no extra constraint or indexes. The migrations never created the
+    # v0.16.42: no extra constraint or indexes. The migrations never created the
     # unique constraint or the two indexes this model used to declare, so `alembic
     # check` reported drift. The (block_id, tag) primary key already enforces
     # uniqueness and serves block_id lookups.

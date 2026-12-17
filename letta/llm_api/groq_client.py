@@ -14,7 +14,7 @@ from letta.schemas.message import Message as PydanticMessage
 
 
 class GroqClient(OpenAIClient):
-    KEY_PROVIDER = "groq"  # v0.16.42 K-1: inherited OpenAIClient paths bind this provider's key
+    KEY_PROVIDER = "groq"  # inherited OpenAIClient paths bind this provider's key
 
     def requires_auto_tool_choice(self, llm_config: LLMConfig) -> bool:
         return False
@@ -94,7 +94,7 @@ class GroqClient(OpenAIClient):
     @trace_method
     async def request_embeddings(self, inputs: List[str], embedding_config: EmbeddingConfig) -> List[List[float]]:
         """Request embeddings given texts and embedding config"""
-        # v0.16.42 K-7: this path referenced an undefined name and never worked (Groq embeddings were never wired up).
+        # this path referenced an undefined name and never worked (Groq embeddings were never wired up).
         # Refuse plainly instead of building a client.
         raise NotImplementedError("Groq embeddings are not supported.")
 

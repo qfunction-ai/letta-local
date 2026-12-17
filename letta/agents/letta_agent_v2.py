@@ -85,7 +85,7 @@ from letta.utils import log_telemetry, safe_create_task, safe_create_task_with_r
 
 
 def _approval_response_matches_request(approval_request: Message, approval_response: Message) -> bool:
-    """v0.16.38 (F2): exact-call binding check for the single-call (legacy)
+    """v0.16.38: exact-call binding check for the single-call (legacy)
     approval flow.
 
     Extracted verbatim from _step's binding block so it can be unit-tested
@@ -585,12 +585,12 @@ class LettaAgentV2(BaseAgentV2):
             self.agent_state.llm_config.valid_tool_names = {t["name"] for t in valid_tools}
             approval_request, approval_response = _maybe_get_approval_messages(messages)
             if approval_request and approval_response:
-                # v0.16.37 (review P-3, condition 1): exact-call binding. The
+                # v0.16.37: exact-call binding. The
                 # approval releases ONLY the tool call it was issued for —
                 # a response whose tool_call_id doesn't match the request is
                 # not an approval at all (treated as no approval; the call
                 # is checked from scratch).
-                # v0.16.38 (F2): the pure ID check lives in
+                # v0.16.38: the pure ID check lives in
                 # _approval_response_matches_request so it can be unit-tested
                 # directly; the logging (self state) stays here.
                 if not _approval_response_matches_request(approval_request, approval_response):
@@ -1319,7 +1319,7 @@ class LettaAgentV2(BaseAgentV2):
         tool_call_name: str = tool_call.function.name
 
         tool_args = _safe_load_tool_call_str(tool_call.function.arguments)
-        # R2A-1 (v0.16.41): canonicalize BEFORE the canary check, the
+        # v0.16.41: canonicalize BEFORE the canary check, the
         # policy check, the approval request and execution — the executor's
         # rewrite used to decode values the checks never saw.
         _v2_tool_schema = None
@@ -1343,7 +1343,7 @@ class LettaAgentV2(BaseAgentV2):
         )
 
         # Security: check tool call policy FIRST.
-        # v0.16.37 (review P-3/P-13): order is load-bearing —
+        # v0.16.37: order is load-bearing —
         #   1. canary check (a canary-bearing call is blocked outright; it
         #      must NEVER be shown to a human as an approval request)
         #   2. require_approval (the call shown to the human is the exact
@@ -1353,7 +1353,7 @@ class LettaAgentV2(BaseAgentV2):
         #   4. tool-rule approval (RequiresApprovalToolRule)
         #   5. execute
         # Previously require_approval was unreachable dead code: the engine
-        # returned allowed=False for it, so the deny branch consumed it (L-12).
+        # returned allowed=False for it, so the deny branch consumed it.
         policy_decision = await _sec.check_policy(
             self, tool_call_name, tool_args, step_id, run_id,
             waive_approval=bool(is_approval),

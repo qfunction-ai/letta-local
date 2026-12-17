@@ -1,4 +1,4 @@
-"""The DS-1 migration must clear a legacy plaintext column only when
+"""The migration must clear a legacy plaintext column only when
 its `*_enc` value VERIFIES (decrypts under the configured key). An
 `*_enc` value that no longer decrypts (key changed, corruption) means
 the legacy copy is the secret's only readable form — clearing it

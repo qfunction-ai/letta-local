@@ -1,4 +1,4 @@
-"""P3: a provider key never enters what is sent to the model.
+"""a provider key never enters what is sent to the model.
 
 Uses a unique key string K. For the OpenAI-compatible client and the
 Anthropic client: bind K the way tests/security/test_provider_key_binding.py

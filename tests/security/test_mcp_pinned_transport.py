@@ -309,7 +309,7 @@ def test_cross_origin_redirect_refused_via_proxy(monkeypatch):
 # ---- transport-pin additions ----
 
 def test_blocklisted_names_refused_direct_and_proxy(monkeypatch):
-    """T2 (a): blocklisted names refused on both paths when DNS answers public."""
+    """Blocklisted names refused on both paths when DNS answers public."""
     for env_proxy in (None, "http://proxy.example:3128"):
         if env_proxy:
             monkeypatch.setenv("HTTPS_PROXY", env_proxy)
@@ -334,7 +334,7 @@ def blocklisted_name():
 
 
 def test_proxy_path_follows_same_origin_and_validates_each_hop(monkeypatch):
-    """T2 (b): a same-origin redirect on the proxy path is followed by hostname,
+    """A same-origin redirect on the proxy path is followed by hostname,
     and each hop is re-validated."""
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
     calls = _fake_dns(monkeypatch, [[PIN]])
@@ -353,7 +353,7 @@ def test_proxy_path_follows_same_origin_and_validates_each_hop(monkeypatch):
 
 
 def test_timeout_extension_present_on_every_hop(monkeypatch):
-    """T2 (c): the timeout extension carries across redirect hops (R3).
+    """The timeout extension carries across redirect hops.
     4e744db9 already fixed this on the direct path; must FAIL at 084c2885."""
     _fake_dns(monkeypatch, [[PIN]])
     client, inner = _client([_redirect(307, "/mcp/"), httpx.Response(200)])
@@ -366,7 +366,7 @@ def test_timeout_extension_present_on_every_hop(monkeypatch):
 
 
 def test_no_proxy_star_and_host_port(monkeypatch):
-    """T2 (d): NO_PROXY='*' and 'host:443' go direct and pinned (R4).
+    """NO_PROXY='*' and 'host:443' go direct and pinned.
     4e744db9 already fixed '*' on the direct path; 'host:443' must FAIL at 4e744db9."""
     for no_proxy in ("*", "mcp.example.com:443", "mcp.example.com"):
         monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
@@ -388,7 +388,7 @@ def test_no_proxy_star_and_host_port(monkeypatch):
         proxied.requests.clear()
 
 def test_all_proxy_yields_to_https_proxy(monkeypatch):
-    """T2 (f): ALL_PROXY plus HTTPS_PROXY picks the HTTPS proxy — in _proxy_applies and end to end."""
+    """ALL_PROXY plus HTTPS_PROXY picks the HTTPS proxy — in _proxy_applies and end to end."""
     monkeypatch.setenv("ALL_PROXY", "http://all-proxy.example:3128")
     monkeypatch.setenv("HTTPS_PROXY", "http://https-proxy.example:3128")
     url = httpx.URL(MCP_URL)

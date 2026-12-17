@@ -2,7 +2,7 @@
 
 At e064cc4a the smoke run stopped at check 1 ("no response after 120s") and the rig's cleanup trap removed the
 stack before anyone could read the container log. The health-failure branch now prints the container's state
-and its last 80 log lines, with database URLs masked (an image older than S-16 prints the password at
+and its last 80 log lines, with database URLs masked (an image older than this one prints the password at
 startup), before it exits.
 
 The branch is run on its own with a stand-in `docker`; the rig itself is not run (it writes /tmp files a

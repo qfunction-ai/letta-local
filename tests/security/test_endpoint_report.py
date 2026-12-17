@@ -107,7 +107,7 @@ def _fake_fetch_with_byok(table_rows, byok_rows):
 
 
 def test_l4_agent_with_valid_handle_and_stale_endpoint_is_not_reported():
-    # adv L-4: the run-path loader rebuilds the config from the handle on every
+    # the run-path loader rebuilds the config from the handle on every
     # load, so a stored stale endpoint with a valid handle is inert — NOT reported.
     # Driven through report_unconfigured_endpoints so it runs on the old code too.
     fetch = _fake_fetch({("agents", "llm_config"): [("agent-1", {"model_endpoint": SECRET_URL, "handle": "openai/gpt-4o-mini", "provider_category": "base"})]})
@@ -115,7 +115,7 @@ def test_l4_agent_with_valid_handle_and_stale_endpoint_is_not_reported():
 
 
 def test_l4_agent_with_no_handle_and_unresolvable_endpoint_is_reported_informationally():
-    # adv L-4: no handle = resolved at load by model + endpoint type; refused
+    # no handle = resolved at load by model + endpoint type; refused
     # when there is no unique match — reported with the informational wording.
     fetch = _fake_fetch({("agents", "llm_config"): [("agent-2", {"model_endpoint": SECRET_URL, "handle": None})]})
     lines = asyncio.run(_er().report_unconfigured_endpoints(fetch=fetch))
@@ -127,7 +127,7 @@ def test_l4_agent_with_no_handle_and_unresolvable_endpoint_is_reported_informati
 
 
 def test_l4_embedding_row_with_byok_handle_in_own_org_is_not_reported():
-    # adv L-4: a BYOK handle served by the identity path (adv L-3) is skipped —
+    # a BYOK handle served by the identity path is skipped —
     # behavioural: the providers table names mybyok in org-1, the row lives in
     # org-1, so the fetch drops it and nothing is reported.
     fetch = _fake_fetch_with_byok(
@@ -158,7 +158,7 @@ def test_l4_embedding_row_with_base_or_no_handle_and_non_server_endpoint_is_stil
 
 
 def test_l4_byok_looking_handle_in_another_org_is_still_reported():
-    # ENT-1: the BYOK set is keyed by the ROW's organization_id — the same
+    # the BYOK set is keyed by the ROW's organization_id — the same
     # handle prefix in a DIFFERENT org is not served by the identity path
     # (KeyBindingRefused at call time), so the row stays flagged.
     fetch = _fake_fetch_with_byok(

@@ -25,8 +25,8 @@ from letta.settings import model_settings
 
 @pytest.fixture(autouse=True)
 def _cloud_providers_on(monkeypatch):
-    # These tests exercise the K-1 key binding of cloud clients, so the cloud providers are turned on here.
-    # The local-first posture that keeps them off by default (v0.16.43 item 1) is tested in
+    # These tests exercise the key binding of cloud clients, so the cloud providers are turned on here.
+    # The local-first posture that keeps them off by default (v0.16.43) is tested in
     # test_provider_posture.py.
     monkeypatch.setenv("LETTA_CLOUD_PROVIDERS", "anthropic,azure,baseten,bedrock,cerebras,chatgpt_oauth,deepseek,fireworks,google_ai,google_vertex,groq,hugging-face,letta,minimax,mistral,openai,openrouter,pinecone,together,xai,zai,zai_coding")
 

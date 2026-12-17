@@ -1,13 +1,13 @@
 # Imported sources and the pip refusal path:
-#  F1  Import stored each SOURCE's embedding_config from the file as is. Every later
+#  Import stored each SOURCE's embedding_config from the file as is. Every later
 #      file upload to that folder builds OpenAIEmbedder(source.embedding_config),
 #      which sends the server's OPENAI_API_KEY to that endpoint. Imported sources
 #      must carry the server-resolved config for their handle; no handle or an
 #      unknown handle refuses the import.
-#  F2  A requirement such as "evil-1.0.tar.gz" passed the RR-1 name check, and pip
+# A requirement such as "evil-1.0.tar.gz" passed the name check, and pip
 #      reads it as a LOCAL archive in its working directory (sdists run even under
 #      --only-binary). Archive-looking requirements are refused.
-#  F8  Compatibility: version "" means no version; whitespace around operators,
+#  Compatibility: version "" means no version; whitespace around operators,
 #      commas and brackets is normalised; "===" is accepted.
 # Real code; database managers, the ProviderManager lookups, the embedder and
 # subprocess are stubbed.
@@ -103,7 +103,7 @@ def test_rr3_imported_source_gets_server_embedding_config(monkeypatch):
     cfg = stored[0].embedding_config
     assert cfg.embedding_endpoint == SERVER_ENDPOINT != ATTACKER, (
         f"the imported folder stores the FILE's embedding endpoint {cfg.embedding_endpoint!r}: every later upload "
-        "would send the server's key there (R2S-1 / RR-3)")
+        "would send the server's key there")
     assert cfg.handle == EMB_HANDLE and cfg.embedding_model == "embeddinggemma:latest"
 
 

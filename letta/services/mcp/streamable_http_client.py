@@ -49,14 +49,14 @@ class AsyncStreamableHTTPMCPClient(AsyncBaseMCPClient):
                     headers=headers if headers else None,
                     auth=self.oauth_provider,
                     timeout=timeout,
-                    httpx_client_factory=guarded_mcp_http_client,  # v0.16.42 R2S-6
+                    httpx_client_factory=guarded_mcp_http_client,  # v0.16.42
                 )
             else:
                 streamable_http_cm = streamablehttp_client(
                     server_config.server_url,
                     headers=headers if headers else None,
                     timeout=timeout,
-                    httpx_client_factory=guarded_mcp_http_client,  # v0.16.42 R2S-6
+                    httpx_client_factory=guarded_mcp_http_client,  # v0.16.42
                 )
 
             read_stream, write_stream, _ = await self.exit_stack.enter_async_context(streamable_http_cm)

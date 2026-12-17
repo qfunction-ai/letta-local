@@ -1,9 +1,9 @@
 """Every async helper the rig exercises is awaited.
 
-R2A-7: the V1 agent (used by group and sleeptime agents) called the async `agent_security.check_policy`
+: the V1 agent (used by group and sleeptime agents) called the async `agent_security.check_policy`
 without `await`. The result was a coroutine, so every V1 tool call failed on `.allowed`.
 
-R2S-8: with MCP_READ_FROM_CONFIG=true the add route wrote the config file before checking
+: with MCP_READ_FROM_CONFIG=true the add route wrote the config file before checking
 MCP_DISABLE_STDIO, so a stdio server could be added with stdio disabled. And the config-file path called the
 async `get_mcp_servers()` without `await`, in `add_mcp_server_to_config` and `init_mcp_clients`. The stdio
 check now comes first in the route, and the server method and init loop check it too.

@@ -1,6 +1,6 @@
 """B-1 guard: no raw environment copies or mutations in tool/sandbox/security services.
 
-The v0.16.38 L-1 allowlist replaced os.environ.copy() in the sandbox spawn
+The v0.16.38 allowlist replaced os.environ.copy() in the sandbox spawn
 path. v0.16.39 B-1 deletes the last legacy copy (tool_execution_sandbox.py)
 and this guard keeps it deleted: any os.environ.copy(), dict(os.environ), or
 os.environ[...] = mutation under the guarded directories fails the suite,

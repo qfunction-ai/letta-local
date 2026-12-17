@@ -1,10 +1,10 @@
-"""v0.16.42 K-6: a startup report of stored configs whose endpoint isn't server-configured.
+""" v0.16.42: a startup report of stored configs whose endpoint isn't server-configured.
 
-Since K-1, a request to such an endpoint is refused (KeyBindingRefused) instead of carrying a server key there.
+Since this change, a request to such an endpoint is refused (KeyBindingRefused) instead of carrying a server key there.
 This report tells the operator which rows will be refused and how to repair them. It rewrites nothing, and it
 never logs an endpoint (a stored URL can carry credentials); only table names, counts and row ids.
 
-adv L-4 (v0.16.43): the verdicts follow the ACTUAL load/call paths.
+  (v0.16.43): the verdicts follow the ACTUAL load/call paths.
 - Agent model rows: the run-path loader REBUILDS the config from its handle on every load
   (validate_llm_config_routing -> get_llm_config_from_handle), so a stored stale endpoint with a
   valid handle is inert and is NOT reported. A row with NO handle is resolved at load by model +
@@ -12,7 +12,7 @@ adv L-4 (v0.16.43): the verdicts follow the ACTUAL load/call paths.
 - Embedding rows (agents/sources/archives): the sync builder binds the STORED endpoint and
   resolve_api_key refuses a non-server-configured URL at call time, so "will be refused until
   repaired" is accurate — EXCEPT for a row whose handle prefix names a BYOK provider in the
-  row's own organization: the identity path (adv L-3) serves that row its own key+URL, so it is
+  row's own organization: the identity path (the SSRF hole) serves that row its own key+URL, so it is
   skipped in _fetch (Python), using one providers query and the row's own organization_id; a
   BYOK-looking handle naming a provider in ANOTHER org does NOT match and stays reported.
 """
@@ -99,23 +99,23 @@ def report_lines(results) -> List[str]:
         sample = ", ".join(ids[:SAMPLE]) + (", ..." if len(ids) > SAMPLE else "")
         if label == "agent model":
             lines.append(
-                f"K-6: {len(ids)} stored agent model config(s) have no handle and an endpoint that isn't "
+                f"endpoint report: {len(ids)} stored agent model config(s) have no handle and an endpoint that isn't "
                 f"server-configured; the endpoint is resolved at load by model and endpoint type, and "
                 f"refused if there is no unique match ({sample}). Repair: {REPAIR[label]}."
             )
         else:
             lines.append(
-                f"K-6: {len(ids)} stored {label} config(s) point at an endpoint that isn't server-configured "
+                f"endpoint report: {len(ids)} stored {label} config(s) point at an endpoint that isn't server-configured "
                 f"and will be refused until repaired ({sample}). Repair: {REPAIR[label]}."
             )
     return lines
 
 
 # the embedding tables get the BYOK-handle skip: a row whose handle prefix names a BYOK provider
-# IN THE ROW'S OWN ORGANIZATION is served by the identity path (adv L-3) and is not refused for
+# IN THE ROW'S OWN ORGANIZATION is served by the identity path and is not refused for
 # its stored endpoint. Skipped in PYTHON (works on Postgres and SQLite — a split_part NOT EXISTS
 # would raise on SQLite, the LettaLocal default backend, and the caught exception would silence
-# the whole report). Org-scoped via each row's own organization_id (ENT-1: a handle naming a
+# the whole report). Org-scoped via each row's own organization_id (: a handle naming a
 # provider in ANOTHER org is not in this row's set and stays reported).
 _PROVIDERS_BYOK_SQL = "SELECT name, organization_id FROM providers WHERE provider_category = 'byok' AND is_deleted = false"
 
@@ -156,7 +156,7 @@ async def report_unconfigured_endpoints(fetch=None) -> List[str]:
         for table, column, key, label in CHECKS:
             results.append((label, flagged(await fetch(table, column), key, agent_model=(table == "agents" and column == "llm_config"))))
     except Exception as exc:
-        logger.warning(f"K-6 endpoint report skipped: {type(exc).__name__}")
+        logger.warning(f"endpoint report skipped: {type(exc).__name__}")
         return []
     lines = report_lines(results)
     for line in lines:

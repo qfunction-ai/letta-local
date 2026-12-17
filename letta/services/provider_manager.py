@@ -24,7 +24,7 @@ logger = get_logger(__name__)
 # Auto mode model handles
 AUTO_MODE_HANDLES = ["letta/auto", "letta/auto-fast", "letta/auto-chat"]
 
-# v0.16.42 K-9: handle prefixes that name server (base) providers' models even when no base
+# handle prefixes that name server (base) providers' models even when no base
 # provider has that name ("openai-proxy" for any custom OpenAI base URL, "baseten"). A BYOK
 # provider may not take one of these, or any prefix a base provider's models already use, as its
 # name: its handles are "<name>/<model>", and a shared handle would take over the server's model.
@@ -32,9 +32,9 @@ RESERVED_HANDLE_PREFIXES = frozenset({"openai-proxy", "baseten", "letta"})
 
 
 def byok_name_conflict(name: str, base_provider_names, base_handle_prefixes) -> Optional[str]:
-    """Why a BYOK provider may not be called `name`, or None when it may (K-9)."""
+    """Why a BYOK provider may not be called `name`, or None when it may."""
     # A handle is "<provider name>/<model>" and is split at the first "/": a name containing "/" makes
-    # its own handles ambiguous (independent review F2).
+    # its own handles ambiguous.
     if "/" in name:
         return f"Provider name '{name}' contains '/', which model handles use as a separator. Please choose a different name."
     if name in base_provider_names:
@@ -45,9 +45,9 @@ def byok_name_conflict(name: str, base_provider_names, base_handle_prefixes) -> 
 
 
 def pick_model_for_handle(models, organization_id):
-    """The model a handle resolves to: a server (global) model before an org's own (K-9).
+    """The model a handle resolves to: a server (global) model before an org's own.
 
-    Before K-9 the org's own model won, so a BYOK provider whose models shared a server handle
+    Before this change the org's own model won, so a BYOK provider whose models shared a server handle
     took over every agent on that handle, on its next run. A BYOK handle now starts with the
     provider's own name and can't collide; this ordering keeps the server's model if one ever does.
     """
@@ -56,7 +56,7 @@ def pick_model_for_handle(models, organization_id):
         return global_model
     return next((m for m in models if m.organization_id == organization_id), None)
 
-# C-3 (v0.16.41 adversarial review): validate_llm_config_routing keeps the
+# (v0.16.41 ersarial review): validate_llm_config_routing keeps the
 # USER's settings and takes only the ROUTING/server-derived fields from the
 # config the server rebuilds from the handle. Every LLMConfig field must be in
 # exactly one of these sets: tests/security/test_model_settings_survive_routing.py
@@ -69,7 +69,7 @@ _LLM_SERVER_FIELDS = frozenset({
     "compatibility_type", "constraints", "tier",
     # runtime-only (exclude=True): set by the agent loop, never from a request
     "resolved_tool_calling_mode", "valid_tool_names",
-    # RR-2: derived by the server from the provider type (sglang routing)
+    # derived by the server from the provider type (sglang routing)
     "return_token_ids",
 })
 _LLM_USER_FIELDS = frozenset({
@@ -78,16 +78,16 @@ _LLM_USER_FIELDS = frozenset({
     "put_inner_thoughts_in_kwargs", "verbosity", "parallel_tool_calls",
     "response_format", "strict", "return_logprobs", "top_logprobs", "tool_call_parser",
 })
-# capped at the server's resolved value (I38-4): a requested or imported
+# capped at the server's resolved value: a requested or imported
 # window must not exceed what the server-configured model supports
 _LLM_CAPPED_FIELDS = frozenset({"context_window"})
-# v0.16.42 K-4: an embedding config's user fields; everything else (endpoint, endpoint type, model,
+# an embedding config's user fields; everything else (endpoint, endpoint type, model,
 # dimension, handle, Azure routing) always comes from the server's handle lookup.
 _EMBEDDING_USER_FIELDS = ("embedding_chunk_size", "batch_size")
 
 
 def provider_endpoint(typed_provider, provider_type: ProviderType) -> Optional[str]:
-    """The endpoint a model handle resolves to (v0.16.42 K-3).
+    """The endpoint a model handle resolves to (v0.16.42).
 
     From the provider record (its OpenAI-compatible base for Ollama/vLLM-style providers, else its
     base_url), then the server's configured base for that provider type, else None. Never a URL
@@ -121,7 +121,7 @@ class ProviderManager:
             is_byok: If True, creates a BYOK provider (default). If False, creates a base provider.
         """
         if is_byok:
-            # v0.16.43 item 1: an org member can't add a cloud provider the operator hasn't turned on
+            # v0.16.43: an org member can't add a cloud provider the operator hasn't turned on
             from letta.llm_api.provider_posture import check_allowed
 
             check_allowed(request.provider_type, request.base_url)
@@ -129,7 +129,7 @@ class ProviderManager:
             # Check for name conflicts
             if is_byok:
                 # BYOK providers cannot use the same name as base providers, nor a prefix that
-                # the server's model handles use (K-9: the BYOK provider's handles start with its name)
+                # the server's model handles use: the BYOK provider's handles start with its name)
                 existing_base_providers = await ProviderModel.list_async(
                     db_session=session,
                     name=request.name,
@@ -961,7 +961,7 @@ class ProviderManager:
             result = await session.execute(stmt)
             models = list(result.scalars().all())
 
-            # K-9: a server (global) model wins over an org's own model on the same handle
+            # a server (global) model wins over an org's own model on the same handle
             model = pick_model_for_handle(models, actor.organization_id)
             return model.to_pydantic() if model is not None else None
 
@@ -1050,27 +1050,27 @@ class ProviderManager:
     @enforce_types
     @trace_method
     async def validate_llm_config_routing(self, llm_config: LLMConfig, actor: PydanticUser) -> LLMConfig:
-        """R2S-1 (F-4 shared helper): ensure a config's endpoint/provider
+        """ shared helper): ensure a config's endpoint/provider
         binding points at a SERVER-held endpoint whenever a server-held key
         would be attached.
 
         Semantics: rebuild from the handle (or refuse if unknown), then copy
-        back the USER fields the incoming config carries (C-3:
+        back the USER fields the incoming config carries:
         _LLM_USER_FIELDS) and the capped context_window; the routing and
         server-derived fields (_LLM_SERVER_FIELDS: endpoint, endpoint type,
         provider, handle, ...) always come from the server.
         Callers: create (agent_manager.create_agent_async), PATCH
-        (agent_manager.update_agent_async) and import (RR-2:
+        (agent_manager.update_agent_async) and import:
         agent_serialization_manager.import_file, after stripping the file's
         endpoint/provider); group/sleeptime copies route through
-        create_agent_async and are covered transitively. (I39-5:
+        create_agent_async and are covered transitively.:
         docstring corrected — the earlier claim listed callers that
         weren't wired.)"""
         rebuilt = await self.get_llm_config_from_handle(handle=llm_config.handle, actor=actor)
-        # C-3: start from the server's config (routing, endpoint, provider,
+        # start from the server's config (routing, endpoint, provider,
         # handle, server-derived fields) and copy back every USER field the
         # incoming config actually carries. The old copy-back list (only
-        # temperature, plus tool_calling_mode after P-1) silently reset
+        # temperature, plus tool_calling_mode) silently reset
         # reasoning, max_tokens, parallel_tool_calls and the rest to defaults
         # on create, PATCH and every load. max_tokens / max_reasoning_tokens
         # are user choices, not caps: the rebuilt values are provider
@@ -1078,7 +1078,7 @@ class ProviderManager:
         import warnings
 
         incoming_set = llm_config.model_fields_set
-        # RR-2: model_fields_set also counts values that LLMConfig's own
+        # model_fields_set also counts values that LLMConfig's own
         # validators inject (put_inner_thoughts_in_kwargs, the max_tokens
         # "slot insurance" for local-looking endpoints, verbosity/max_tokens
         # by model name), and a config reloaded from a dump has every field
@@ -1101,7 +1101,7 @@ class ProviderManager:
                 if field not in incoming_set:
                     continue
                 value = getattr(llm_config, field)
-                # RR-3: the baseline was built from the routing fields only,
+                # the baseline was built from the routing fields only,
                 # so any OTHER field in its model_fields_set was put there by
                 # a validator. An incoming value equal to that injected value
                 # is treated as injected, not as a user choice. (A user value
@@ -1120,7 +1120,7 @@ class ProviderManager:
         return rebuilt.model_copy(update=updates)
 
     async def resolve_handle_embedding(self, embedding_config: EmbeddingConfig, actor: PydanticUser) -> str:
-        """K-4: resolve a handle for an embedding config with no handle, matching embedding
+        """resolve a handle for an embedding config with no handle, matching embedding
         models on name == embedding_model AND model_endpoint_type == embedding_endpoint_type.
         Exactly one match required; zero or ambiguous raises NoResultFound."""
         candidates = await self.list_models_async(actor, model_type="embedding")
@@ -1141,7 +1141,7 @@ class ProviderManager:
 
     @trace_method
     async def validate_embedding_config_routing(self, embedding_config: EmbeddingConfig, actor: PydanticUser) -> EmbeddingConfig:
-        """v0.16.42 K-4: the one function every write of an embedding config goes through
+        """ v0.16.42: the one function every write of an embedding config goes through
         (agents create/PATCH, sources and folders create/PATCH, archives create; imports use the
         same handle rule in agent_serialization_manager). The config is rebuilt from its handle
         (resolved from model + endpoint type when absent) so the endpoint is always server-configured;
@@ -1176,7 +1176,7 @@ class ProviderManager:
         handle: Optional[str],
         actor: PydanticUser,
     ) -> Optional[EmbeddingConfig]:
-        """v0.16.42 K-4/K-5: the embedding config to store on a source, folder or archive update, or None
+        """v0.16.42: the embedding config to store on a source, folder or archive update, or None
         when the update doesn't touch it. A handle (the repair route) or a supplied config is resolved to
         the server's config for that model. Existing passages were embedded with the current model and
         dimension, so only a config with the same model and dimension is accepted, and there must be a
@@ -1210,7 +1210,7 @@ class ProviderManager:
         return rebuilt
 
     async def resolve_handle_llm(self, llm_config: LLMConfig, actor: PydanticUser) -> str:
-        """I49-1/I49-2: resolve a handle for a config with no handle —
+        """resolve a handle for a config with no handle —
         match ProviderModel rows on name == model AND model_endpoint_type ==
         model_endpoint_type, LLM models only. Exactly one match required;
         zero or ambiguous raises (the caller converts to a named error)."""
@@ -1334,7 +1334,7 @@ class ProviderManager:
         # Get the default max_output_tokens from the provider (provider-specific logic)
         max_tokens = typed_provider.get_default_max_output_tokens(model.name)
 
-        # Determine the model endpoint (v0.16.42 K-3: one helper for LLM and embedding handles)
+        # Determine the model endpoint (v0.16.42: one helper for LLM and embedding handles)
         model_endpoint = provider_endpoint(typed_provider, provider.provider_type)
 
         # Construct the LLMConfig from the model and provider data.
@@ -1409,7 +1409,7 @@ class ProviderManager:
         provider = await self.get_provider_async(provider_id=model.provider_id, actor=actor)
         typed_provider = provider.cast_to_subtype()
 
-        # Construct the EmbeddingConfig from the model and provider data. v0.16.42 K-3: the same
+        # Construct the EmbeddingConfig from the model and provider data. v0.16.42: the same
         # endpoint the LLM path uses (Ollama: its OpenAI-compatible /v1 base, as Ollama's own
         # embedding listing does), never a URL guessed from the provider type.
         embedding_config = EmbeddingConfig(

@@ -3,7 +3,7 @@
 The sandbox resolves over TCP (RES_OPTIONS=use-vc; seccomp denies UDP), but the Landlock connect rules
 allowed only 80 and 443, so every hostname lookup from a network-enabled tool failed (probe v2, 7293884059).
 The connect ports are now a validated setting: default 53, 443 (plain-HTTP 80 left the v0.16.44 default); replaceable with
-LETTA_LANDLOCK_TCP_CONNECT_PORTS (a sandbox config's allowed_tcp_connect_ports may narrow it, F3); the internal PostgreSQL,
+LETTA_LANDLOCK_TCP_CONNECT_PORTS (a sandbox config's allowed_tcp_connect_ports may narrow it); the internal PostgreSQL,
 Redis and server API ports refused (a Landlock port rule opens a port on every address, loopback included).
 The server passes the list to the wrapper, and the wrapper checks it again.
 """
@@ -43,7 +43,7 @@ def test_env_var_replaces_the_default(monkeypatch):
 
 
 def test_explicit_config_narrows_the_env_list(monkeypatch):
-    # F3 (security L-1): a config may narrow the operator's list, not add to it (test_connect_ports_scope.py)
+    # (security ): a config may narrow the operator's list, not add to it (test_connect_ports_scope.py)
     monkeypatch.setenv(ENV, "443, 3128")
     assert _config(allowed_tcp_connect_ports=[443]).allowed_tcp_connect_ports == [443]
 

@@ -822,9 +822,9 @@ async def test_run_messages_pagination(server: SyncServer, default_run, default_
         run_id=run.id,
         actor=default_user,
         ascending=False,
-        before=msg_3,  # Get messages after M3 in descending order
+        before=msg_3,  # Get messages after the third message in descending order
     )
-    assert len(earliest_msgs) == 3  # Should get M2, M1, M0
+    assert len(earliest_msgs) == 3  # Should get the three earliest messages
     assert all(m.id not in last_page_ids for m in earliest_msgs)
     assert earliest_msgs[0].created_at > earliest_msgs[1].created_at > earliest_msgs[2].created_at
 
@@ -833,9 +833,9 @@ async def test_run_messages_pagination(server: SyncServer, default_run, default_
         run_id=run.id,
         actor=default_user,
         ascending=True,
-        before=msg_3,  # Get messages before M3 in ascending order
+        before=msg_3,  # Get messages before the third message in ascending order
     )
-    assert len(earliest_msgs_ascending) == 3  # Should get M0, M1, M2
+    assert len(earliest_msgs_ascending) == 3  # Should get the three earliest messages
     assert all(m.id not in last_page_ids for m in earliest_msgs_ascending)
     assert earliest_msgs_ascending[0].created_at < earliest_msgs_ascending[1].created_at < earliest_msgs_ascending[2].created_at
 

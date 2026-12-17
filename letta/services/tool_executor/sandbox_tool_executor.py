@@ -272,11 +272,11 @@ class SandboxToolExecutor(ToolExecutor):
 
     @staticmethod
     def _prepare_function_args(function_args: JsonDict, tool: Tool, function_name: str) -> dict:
-        """Pass-through since R2A-1 (v0.16.41).
+        """Pass-through since  (v0.16.41).
 
         The agent loops canonicalize tool arguments server-side BEFORE the
         policy/canary/approval checks; the executor receives the exact dict
-        the checks evaluated. Re-coercing here would reintroduce the R2A-1
+        the checks evaluated. Re-coercing here would reintroduce the
         bypass: a decoded value the policy never saw. Kept as a single
         choke point so any future executor-side arg transformation has ONE
         obvious place to justify itself against the canonical-form rule.

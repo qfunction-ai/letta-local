@@ -1,7 +1,7 @@
 """AuthMiddleware: resolves every request to exactly one Principal.
 
 Replaces CheckPasswordMiddleware (kept its bytes-compare helper and the
-A-9 bytes behaviour). request.state.principal is exactly one of:
+bytes behaviour). request.state.principal is exactly one of:
 
 - Principal(kind="admin") — the server password via X-BARE-PASSWORD or
   Authorization: Bearer, compared with hmac.compare_digest as today; or
@@ -170,7 +170,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         super().__init__(app)
         self.password = password
         self.insecure = insecure
-        # v0.16.42 A-9: compare bytes, not str. hmac.compare_digest raises TypeError on a str with
+        # v0.16.42: compare bytes, not str. hmac.compare_digest raises TypeError on a str with
         # non-ASCII characters, so a non-ASCII header (or a non-ASCII password) was a 500, not a 401.
         # Clients send the password as UTF-8.
         self._bare = f"password {password}".encode("utf-8")

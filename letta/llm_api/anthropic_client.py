@@ -443,7 +443,7 @@ class AnthropicClient(LLMClientBase):
         self, llm_config: LLMConfig, async_client: bool = False
     ) -> Union[anthropic.AsyncAnthropic, anthropic.Anthropic]:
         api_key, _, _ = self.get_byok_overrides(llm_config)
-        # v0.16.42 K-1b.3: a BYOK config uses only its own key. Without one, the SDK would fall back
+        # a BYOK config uses only its own key. Without one, the SDK would fall back
         # to the server's ANTHROPIC_API_KEY, so refuse instead.
         if llm_config.provider_category == ProviderCategory.byok and not api_key:
             raise KeyBindingRefused("BYOK Anthropic provider has no key; the server key is never substituted.")
@@ -485,7 +485,7 @@ class AnthropicClient(LLMClientBase):
         self, llm_config: LLMConfig, async_client: bool = False
     ) -> Union[anthropic.AsyncAnthropic, anthropic.Anthropic]:
         api_key, _, _ = await self.get_byok_overrides_async(llm_config)
-        # v0.16.42 K-1b.3: a BYOK config uses only its own key. Without one, the SDK would fall back
+        # a BYOK config uses only its own key. Without one, the SDK would fall back
         # to the server's ANTHROPIC_API_KEY, so refuse instead.
         if llm_config.provider_category == ProviderCategory.byok and not api_key:
             raise KeyBindingRefused("BYOK Anthropic provider has no key; the server key is never substituted.")

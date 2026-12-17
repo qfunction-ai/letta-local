@@ -234,7 +234,7 @@ class TestCanaryBeforeRejection:
         )
         # this REALLY runs on an approval-response step now (the harness
         # threads is_approval_response and approved_tool_call_ids through):
-        # the unapproved passenger is refused by the F-6 passenger rule,
+        # the unapproved passenger is refused by the passenger rule,
         # audited once as a canary, and never executed. The refusal path
         # persists a denial tool-return only — the canary appears nowhere
         # in the persisted messages.

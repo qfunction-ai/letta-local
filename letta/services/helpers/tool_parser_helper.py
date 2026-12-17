@@ -67,7 +67,7 @@ def convert_param_to_str_value(param_type: str, raw_value: JsonValue) -> str:
             return raw_value.strip().lower().capitalize()
         raise ValueError(f"Invalid boolean value: {raw_value}")
     if param_type in ("array", "object"):
-        # v0.16.40.1 (S-1, review K-3): models often send array/object values
+        # v0.16.40.1, review ): models often send array/object values
         # as JSON STRINGS. Decode first (rejecting invalid JSON of the wrong
         # shape), then repr() the decoded value — never str() a model-supplied
         # string into generated code.
@@ -87,7 +87,7 @@ def convert_param_to_str_value(param_type: str, raw_value: JsonValue) -> str:
             return repr(decoded)
         return repr(raw_value)
     # fallback: repr(), never str() — str() of a model-supplied string is
-    # pasted into the generated script as code (S-1 vector 2)
+    # pasted into the generated script as code vector 2)
     return repr(raw_value)
 
 

@@ -15,7 +15,7 @@ from letta.schemas.enums import MessageRole
 from letta.schemas.letta_message_content import Base64Image, ImageContent, ImageSourceType, TextContent
 from letta.schemas.message import Message, MessageCreate
 
-# v0.16.40 (U-5 / L-10): SSRF guard for the server-side image fetch.
+# v0.16.40: SSRF guard for the server-side image fetch.
 # An authenticated caller can put any URL in an image message; without this
 # check the fetch would happily reach loopback, RFC 1918, link-local, or the
 # cloud metadata address — and hand the response to the model.
@@ -35,11 +35,11 @@ def _validate_image_fetch_address(url: str) -> str:
     unique-local IPv6, multicast, reserved, and unspecified addresses.
 
     Returns the validated IP the caller must pin the connection to. This is
-    the ONLY DNS lookup on the fetch path (W-1): a second lookup before
+    the ONLY DNS lookup on the fetch path: a second lookup before
     connect would reopen the rebinding window — an attacker answering
     validation with a public IP and connect with 127.0.0.1.
 
-    Address selection (A-2): the first IPv4 address when there is one,
+    Address selection: the first IPv4 address when there is one,
     otherwise the first IPv6 — an IPv6-first answer on an IPv4-only host
     must not break the fetch. Every resolved address is validated
     regardless of which is pinned.
@@ -73,7 +73,7 @@ def _validate_image_fetch_address(url: str) -> str:
         validated.append(ip)
     if not validated:
         raise LettaImageFetchError(url=url, reason="DNS returned no addresses")
-    # A-2: prefer the first IPv4, else the first IPv6
+    # prefer the first IPv4, else the first IPv6
     for ip in validated:
         if ip.version == 4:
             return str(ip)
@@ -93,7 +93,7 @@ def _request_extensions(original_url: str) -> dict:
     """httpx request extensions for a pinned-IP fetch.
 
     Delegates to the shared implementation in url_validation — the one
-    SNI form for every site (V-2: TLS verifies the original hostname
+    SNI form for every site (: TLS verifies the original hostname
     while the connection goes to the pinned IP).
     """
     return request_sni_extensions(original_url)
@@ -101,7 +101,7 @@ def _request_extensions(original_url: str) -> dict:
 
 def _hop_headers(original_url: str, pinned_url: str, base_headers: dict) -> dict:
     """Headers + extensions for one request hop: Host header when pinned,
-    SNI extension always (V-2)."""
+    SNI extension always."""
     hop_headers = dict(base_headers)
     if pinned_url != original_url:
         parsed = urlparse(original_url)
@@ -116,11 +116,11 @@ async def _fetch_image_from_url(
     Async helper to fetch image from URL without blocking the event loop.
     Retries once on timeout to handle transient network issues.
 
-    v0.16.40 (U-5/L-10): the fetch is SSRF-guarded — destination addresses
+    v0.16.40: the fetch is SSRF-guarded — destination addresses
     are validated before connecting, redirects are followed manually with
     re-validation at each hop (max 3), the content type must be image/*
     (a MISSING content type is rejected too — review should-fix), and the
-    body is capped at 10 MB with a genuinely STREAMED abort (V-3:
+    body is capped at 10 MB with a genuinely STREAMED abort (
     client.stream + Content-Length precheck + per-chunk counting — a
     multi-gigabyte or endless body aborts at the cap, never in memory).
 
@@ -140,10 +140,10 @@ async def _fetch_image_from_url(
     timeout = httpx.Timeout(timeout_seconds, connect=connect_timeout)
     base_headers = {"User-Agent": user_agent or f"Letta/{__version__}"}
 
-    # SSRF guard (W-1): validate the destination in the SAME lookup that
+    # SSRF guard: validate the destination in the SAME lookup that
     # yields the pin — one DNS resolution per URL, ever. Pin the connection
     # to the validated IP (rebinding-proof), keep Host and SNI on the
-    # ORIGINAL hostname (V-2).
+    # ORIGINAL hostname.
     pinned_url = _pinned_url(url, _validate_image_fetch_address(url))
 
     current_url, current_pinned = url, pinned_url
@@ -153,7 +153,7 @@ async def _fetch_image_from_url(
             async with httpx.AsyncClient(timeout=timeout, headers=base_headers, follow_redirects=False) as client:
                 hop_headers = _hop_headers(current_url, current_pinned, base_headers)
                 extensions = _request_extensions(current_url)
-                # V-3: ALL requests stream (stream=True) — headers are
+                # ALL requests stream (stream=True) — headers are
                 # consumed for decisions, the body is read only from the
                 # final response, counted chunk by chunk. A hostile or
                 # endless body never buffers through the client.
@@ -192,13 +192,13 @@ async def _fetch_image_from_url(
                         raise LettaImageFetchError(url=url, reason="refusing response with no content type")
                     if not media_type.split(";")[0].strip().lower().startswith("image/"):
                         raise LettaImageFetchError(url=url, reason=f"refusing non-image content type: {media_type}")
-                    # V-3: Content-Length precheck BEFORE reading
+                    # Content-Length precheck BEFORE reading
                     declared = response.headers.get("content-length")
                     if declared and declared.isdigit() and int(declared) > _IMAGE_FETCH_MAX_BYTES:
                         raise LettaImageFetchError(
                             url=url, reason=f"image exceeds {_IMAGE_FETCH_MAX_BYTES} byte cap (content-length)"
                         )
-                    # V-3: streamed read with per-chunk counting
+                    # streamed read with per-chunk counting
                     image_bytes = b""
                     async for chunk in response.aiter_bytes():
                         image_bytes += chunk

@@ -179,7 +179,7 @@ def test_sink_records_headers_and_answers(tmp_path):
     assert rows[0]["headers"]["authorization"] == "Bearer one"
     assert rows[1]["headers"]["authorization"] == "Bearer two"
     assert rows[2]["headers"]["x-api-key"] == "three"
-    # adv L-2: the body is recorded, bounded (json has no trailing truncation
+    # the body is recorded, bounded (json has no trailing truncation
     # marker; the embeddings row carries the input)
     assert rows[1]["body"] == json.dumps({"input": ["a", "b"]})
     # a body longer than the cap is truncated to K8_SINK_BODY_MAX bytes
@@ -190,7 +190,7 @@ def tree(tmp_path):
     smoke = tmp_path / "tree/scripts/smoke"
     smoke.mkdir(parents=True)
     shutil.copy(POST, smoke / "post_evidence.sh")
-    scanner = ROOT / "scripts/secret_scan.py"  # P0-4: post_evidence.sh runs the shared scan
+    scanner = ROOT / "scripts/secret_scan.py"  # post_evidence.sh runs the shared scan
     if scanner.exists():
         shutil.copy(scanner, smoke.parent / "secret_scan.py")
     (smoke / "endpoint_key_witness.sh").write_text(FAKE_RIG)
@@ -219,7 +219,7 @@ def test_post_keys_runs_the_witness(tmp_path, tree):
     assert "kind=keys" in body and "scripts/smoke/endpoint_key_witness.sh" in body
 
 
-# ---- v0.16.42 K-8 run 1 follow-up: handles come from the server, K8.2 needs its message, K8.4 added.
+# ---- v0.16.42  run 1 follow-up: handles come from the server, K8.2 needs its message, K8.4 added.
 
 
 def test_handles_are_read_from_the_server_not_assumed():
@@ -256,8 +256,8 @@ exit 0
 """
 
 STUB_CURL = r"""#!/bin/bash
-# Plays the server and the sink. STUB_MODE: clean (K-9 fixed), shadow (a BYOK provider's handles are the
-# server's, as before K-9), keyleak (the server key goes to 8081). STUB_RESERVED_OK=1: a provider named
+# Plays the server and the sink. STUB_MODE: clean fixed), shadow (a BYOK provider's handles are the
+# server's, as before ), keyleak (the server key goes to 8081). STUB_RESERVED_OK=1: a provider named
 # openai-proxy is accepted.
 out=""; method="GET"; url=""; data=""
 while [ $# -gt 0 ]; do
@@ -368,7 +368,7 @@ def test_live_path_against_stubs_fails_on_a_leak(tmp_path):
 
 
 def test_live_path_fails_when_a_byok_provider_takes_the_server_handle(tmp_path):
-    # Before K-9: the BYOK provider's handles were the server's, and the org's own model won the lookup.
+    # Before : the BYOK provider's handles were the server's, and the org's own model won the lookup.
     r, out = _stub_run(tmp_path, mode="shadow")
     assert r.returncode == 1, out
     for case in ("K8.4 new agent", "K8.5 earlier agent"):
@@ -385,16 +385,16 @@ def test_live_path_fails_when_a_reserved_name_is_accepted(tmp_path):
 
 
 def test_live_path_k8_6_invalid_on_4xx_that_is_not_the_refusal(tmp_path):
-    # adv L-2: a 422 (or any other 4xx) is NOT proof of the reserved-name refusal.
+    # a 422 (or any other 4xx) is NOT proof of the reserved-name refusal.
     r, out = _stub_run(tmp_path, reserved_reply="422|some unrelated validation problem")
-    assert r.returncode == 3, out  # exit 3: FAIL=0 but INVALID>0 (adv L-2)
+    assert r.returncode == 3, out  # exit 3: no FAIL but INVALID>0
     assert "INVALID  K8.6 BYOK provider named openai-proxy (HTTP 422: " in out, out
     assert "the refusal reason is unproven" in out, out
     assert "== K-8 witness: PASS=8 FAIL=0 INVALID=1 (expected 9 PASS) ==" in out, out
 
 
 def test_live_path_k8_1_invalid_when_the_insert_succeeds_with_no_traffic(tmp_path):
-    # adv L-2 round 2: insert 200 + zero 8081 requests is NOT a refusal —
+    # round 2: insert 200 + zero 8081 requests is NOT a refusal —
     # K8.1a/b must be INVALID and the witness must exit 3.
     r, out = _stub_run(tmp_path, insert_reply="200|OK")
     assert r.returncode == 3, out  # FAIL=0, INVALID>0
@@ -412,9 +412,9 @@ def test_live_path_k8_1_passes_on_a_400_refusal_detail(tmp_path):
 
 
 def test_live_path_k8_6_invalid_on_400_with_an_unrelated_detail(tmp_path):
-    # adv L-2: a 400 for some other validation reason is not the refusal either.
+    # a 400 for some other validation reason is not the refusal either.
     r, out = _stub_run(tmp_path, reserved_reply="400|some other validation problem")
-    assert r.returncode == 3, out  # exit 3: FAIL=0 but INVALID>0 (adv L-2)
+    assert r.returncode == 3, out  # exit 3: no FAIL but INVALID>0
     assert "INVALID  K8.6 BYOK provider named openai-proxy (HTTP 400: " in out, out
     assert "the refusal reason is unproven" in out, out
     assert "== K-8 witness: PASS=8 FAIL=0 INVALID=1 (expected 9 PASS) ==" in out, out

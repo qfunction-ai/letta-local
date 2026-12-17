@@ -1,5 +1,5 @@
-# I62-1: ensure_agent_dir warns and continues when fchown raises EPERM.
-# I62-2: _agent_file_dir (the creating path, its default) creates a missing base dir.
+# ensure_agent_dir warns and continues when fchown raises EPERM.
+# _agent_file_dir (the creating path, its default) creates a missing base dir.
 # Modules are resolved at test time (importlib), so a sys.modules purge by
 # another test file cannot leave these patches on stale module objects.
 import errno
@@ -45,5 +45,5 @@ def test_i62_2_agent_file_dir_creates_missing_base(tmp_path, monkeypatch):
 
     out = fp._agent_file_dir(SimpleNamespace(id="agent-i622"))  # default create=True
 
-    assert base.is_dir(), "the missing base dir was not created (I62-2)"
+    assert base.is_dir(), "the missing base dir was not created"
     assert os.path.realpath(out) == os.path.realpath(base / "agent-i622") and (base / "agent-i622").is_dir()

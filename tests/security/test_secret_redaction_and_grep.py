@@ -1,12 +1,12 @@
 """Secret redaction in responses and the secret scan gate.
 
-1. OTel redaction (adversarial M-5 = security M-1). R2S-4 redacted by name only, so environment-variable values
+1. OTel redactionersarial  = security ).  redacted by name only, so environment-variable values
    (`{"key": ..., "value": ...}`), a stdio MCP server's `env` and `args`, camelCase names (`accessToken`) and
    OAuth codes reached the trace store, and the request-body dependency recorded every top-level body value.
    Now a `value` next to a `key` is redacted (models by declared fields, dicts by keys), `env` is a secret name,
    `args` next to `command` is redacted, names are matched in camelCase too, and the request body is recorded
    as its key names only.
-2. grep_files (adversarial M-8 = security M-3). The loops yielded to the event loop every 500 lines, so a
+2. grep_filesersarial  = security ). The loops yielded to the event loop every 500 lines, so a
    pattern that took just under the 1 s per-search cap on each line held the loop for the whole 30 s budget.
    They now yield on time (Deadline.pace), the include filters too, and the per-search cap is 0.2 s.
 """

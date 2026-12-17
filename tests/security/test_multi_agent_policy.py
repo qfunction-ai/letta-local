@@ -1,4 +1,4 @@
-"""P4: multi-agent tools pass the policy engine.
+"""multi-agent tools pass the policy engine.
 
 Through the same V3 tool-execution path as the step-cap proof, the model
 stub calls send_message_to_agent_async once:

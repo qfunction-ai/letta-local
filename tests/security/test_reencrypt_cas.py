@@ -6,7 +6,7 @@ overwritten with the stale value, which encrypted and round-tripped fine, so not
 was one transaction doing a PBKDF2 encrypt per row while holding its locks.
 
 Now every UPDATE is a compare-and-swap on the value the scan read; a row changed meanwhile is left as the API
-wrote it and reported for a re-run. Rows are rewritten in batches. The legacy-column pass (DS-1) does the same.
+wrote it and reported for a re-run. Rows are rewritten in batches. The legacy-column pass does the same.
 
 The database here is a small in-memory fake that understands exactly the statements the command issues, so the
 test needs no driver; a hook in it changes a row between the scan and the rewrite, as a concurrent API write.
@@ -190,7 +190,7 @@ def test_a_legacy_row_changed_during_apply_is_left_alone(cli, monkeypatch):
     db = _FakeDB(_tables())
     monkeypatch.setattr(cli, "db_registry", db.registry())
 
-    def api_write(table, row_id):  # the API stores a new token (DS-1 write path: *_enc set, legacy cleared)
+    def api_write(table, row_id):  # the API stores a new token write path: *_enc set, legacy cleared)
         if (table, row_id) == ("mcp_server", "m-1") and db.tables["mcp_server"]["m-1"]["token"] == "legacy-token":
             db.tables["mcp_server"]["m-1"].update(token_enc=CryptoUtils.encrypt("api-token"), token=None)
 

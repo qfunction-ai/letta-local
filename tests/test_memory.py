@@ -419,7 +419,7 @@ def test_compile_git_structured_client_skills_omits_empty_description_location_t
     assert "<available_skills>" in out
     assert "blanky/" in out
     assert "SKILL.md" in out
-    assert "SKILL.md ()" not in out
+    assert "SKILL.md" not in out
 
 
 def test_compile_available_skills_standalone():

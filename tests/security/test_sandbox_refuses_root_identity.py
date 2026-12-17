@@ -1,4 +1,4 @@
-"""L2: refuse root-equivalent sandbox identities.
+"""Refuse root-equivalent sandbox identities.
 
 `decide_server_identity()` must never hand back an identity that maps
 to root:
@@ -10,7 +10,7 @@ to root:
   tools inherit the server's egid and supplementary groups, so
   egid 0 or group 0 among the supplementary groups is refused.
 
-Everything else is unchanged. The base (pre-L2) code returns before
+Everything else is unchanged. The base (pre-fix) code returns before
 any of these checks, so (a)-(e) fail against HEAD and (f) passes.
 """
 

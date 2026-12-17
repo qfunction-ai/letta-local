@@ -3,7 +3,7 @@
 #   that code outside the sandbox on every call. v0.16.41 refuses use_venv at every
 #   entry point: tool runs in the Landlock and LOCAL sandboxes (before any env, venv
 #   or file work), the recreate-venv route (400), and the startup autoreload.
-# Also RR-3 follow-up: "evil-1.0.tar.gz[x]" is still a local archive to pip (it strips
+# Also (a pip-sidecar follow-up): "evil-1.0.tar.gz[x]" is still a local archive to pip (it strips
 #   the extras first), so it is refused too.
 import asyncio
 import importlib
@@ -34,7 +34,7 @@ def _run_sandbox(monkeypatch, cls_path, getter, use_venv):
         raise _Reached()
 
     async def _prepare(*a, **k):
-        raise AssertionError("a tool venv was prepared (RR-4)")
+        raise AssertionError("a tool venv was prepared")
 
     monkeypatch.setattr(cls, "_gather_env_vars", _gather)
     monkeypatch.setattr(cls, "_prepare_venv", _prepare)

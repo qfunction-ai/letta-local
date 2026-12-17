@@ -43,10 +43,10 @@ class AzureClient(OpenAIClient):
 
         return None, None, None
 
-    KEY_PROVIDER = "azure"  # v0.16.42 K-1: inherited OpenAIClient paths bind this provider's key
+    KEY_PROVIDER = "azure"  # inherited OpenAIClient paths bind this provider's key
 
     def _resolve_credentials(self, llm_config: Optional[LLMConfig], api_key, base_url, api_version):
-        """v0.16.42 K-1b.3: a BYOK config uses only its own key AND its own base URL; anything else uses
+        """ v0.16.42: a BYOK config uses only its own key AND its own base URL; anything else uses
         only the server's key AND the server's base URL. Never a mix. For v1 endpoints, api_version is
         not required."""
         if llm_config is not None and llm_config.provider_category == ProviderCategory.byok:

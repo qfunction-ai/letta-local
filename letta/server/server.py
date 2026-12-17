@@ -111,7 +111,7 @@ logger = get_logger(__name__)
 
 
 def build_server_vllm_provider(settings=None) -> "VLLMProvider | None":
-    """The server's vLLM provider, built from settings (Interim-297 N-1). None when
+    """The server's vLLM provider, built from settings None when
     vllm_api_base is unset. The vllm_api_key SecretStr is unwrapped into api_key so
     list_llm_models_async sends it as Authorization: Bearer (vllm.py)."""
     from letta.schemas.providers.vllm import VLLMProvider
@@ -235,7 +235,7 @@ class SyncServer(object):
         self.mcp_clients: Dict[str, AsyncBaseMCPClient] = {}
 
         # collect providers (registry-driven; the fork registers no default
-        # upstream provider — the removed upstream inference endpoints (v0.16.39 B-2)
+        # upstream provider — the removed upstream inference endpoints (v0.16.39)
         self._enabled_providers: List[Provider] = []
         if model_settings.openai_api_key:
             self._enabled_providers.append(
@@ -384,7 +384,7 @@ class SyncServer(object):
                 )
             )
 
-        # v0.16.43 item 1: local first. Cloud providers configured in the environment stay off unless the
+        # v0.16.43: local first. Cloud providers configured in the environment stay off unless the
         # operator lists them in LETTA_CLOUD_PROVIDERS; init_async logs what is on.
         from letta.llm_api.provider_posture import filter_providers
 
@@ -436,7 +436,7 @@ class SyncServer(object):
                 logger.debug(f"Successfully created default local sandbox config:\n{sandbox_config.get_local_config().model_dump()}")
 
                 if use_venv:
-                    # RR-4: tool venvs are refused in .41 — no venv is created
+                    # tool venvs are refused in .41 — no venv is created
                     # or filled at startup; tool calls refuse with a named error.
                     from letta.services.helpers.tool_execution_helper import TOOL_VENV_DISABLED_MESSAGE
 
@@ -451,7 +451,7 @@ class SyncServer(object):
 
         logger.warning(provider_posture_line(self._enabled_providers, self._providers_off))
 
-        # B-2 (v0.16.39): report agents whose stored configs still point at
+        # (v0.16.39): report agents whose stored configs still point at
         # removed upstream endpoints. Report-only — never rewrites configs.
         await self._report_stored_upstream_endpoints_async()
 
@@ -464,7 +464,7 @@ class SyncServer(object):
             from letta.server.db import db_registry
 
             # This literal mention of the removed upstream domain is the ONE
-            # allowlisted exception in the B-2 domain-sweep guard
+            # allowlisted exception in the domain-sweep guard
             # (tests/test_v039_b02_domain_sweep.py) — the exception lives
             # where the rule lives, not hidden in string assembly.
             domain = "letta.com"
@@ -496,7 +496,7 @@ class SyncServer(object):
                         archive_flagged.append(f"{row.name} ({row.id})")
             if flagged:
                 logger.warning(
-                    "v0.16.39 B-2 stored-agent check: %d agent(s) have stored configs pointing at removed upstream "
+                    "v0.16.39 stored-agent check: %d agent(s) have stored configs pointing at removed upstream "
                     "endpoints and will fail on next use: %s. Recreate these agents with local provider configs. "
                     "(This check reports only; it never rewrites stored configs.)",
                     len(flagged),
@@ -504,7 +504,7 @@ class SyncServer(object):
                 )
             if archive_flagged:
                 logger.warning(
-                    "v0.16.39 B-2 stored-archive check: %d archive(s) have embedding configs pointing at removed "
+                    "v0.16.39 stored-archive check: %d archive(s) have embedding configs pointing at removed "
                     "upstream endpoints and will fail on next use: %s. Recreate these archives with local provider "
                     "configs. (This check reports only; it never rewrites stored configs.)",
                     len(archive_flagged),
@@ -594,7 +594,7 @@ class SyncServer(object):
 
     async def init_mcp_clients(self):
         # TODO: remove this
-        mcp_server_configs = await self.get_mcp_servers()  # v0.16.42 R2S-8: get_mcp_servers is async
+        mcp_server_configs = await self.get_mcp_servers()  # get_mcp_servers is async
 
         for server_name, server_config in mcp_server_configs.items():
             if server_config.type == MCPServerType.STDIO and tool_settings.mcp_disable_stdio:
@@ -1451,7 +1451,7 @@ class SyncServer(object):
 
             for provider in byok_providers:
                 if not provider_allowed(provider.provider_type, provider.base_url):
-                    continue  # v0.16.43 item 1: a cloud provider the operator hasn't turned on
+                    continue  # v0.16.43: a cloud provider the operator hasn't turned on
                 try:
                     # Get typed provider to access schema defaults (e.g., base_url)
                     typed_provider = provider.cast_to_subtype()
@@ -1508,7 +1508,7 @@ class SyncServer(object):
                 except Exception as e:
                     logger.warning(f"Failed to fetch models from BYOK provider {provider.name}: {e}")
 
-        # v0.16.43 item 1: leave out models of cloud providers the operator hasn't turned on (rows from earlier)
+        # v0.16.43: leave out models of cloud providers the operator hasn't turned on (rows from earlier)
         llm_models = [m for m in llm_models if provider_allowed(m.model_endpoint_type, m.model_endpoint)]
 
         # Sort by provider order (matching old _enabled_providers order), then by model name
@@ -1557,7 +1557,7 @@ class SyncServer(object):
 
         for provider in byok_providers:
             if not provider_allowed(provider.provider_type, provider.base_url):
-                continue  # v0.16.43 item 1: a cloud provider the operator hasn't turned on
+                continue  # v0.16.43: a cloud provider the operator hasn't turned on
             try:
                 # Get typed provider to access schema defaults (e.g., base_url)
                 typed_provider = provider.cast_to_subtype()
@@ -1594,7 +1594,7 @@ class SyncServer(object):
             except Exception as e:
                 logger.warning(f"Failed to fetch embedding models from BYOK provider {provider.name}: {e}")
 
-        # v0.16.43 item 1: leave out models of cloud providers the operator hasn't turned on (rows from earlier)
+        # v0.16.43: leave out models of cloud providers the operator hasn't turned on (rows from earlier)
         embedding_models = [m for m in embedding_models if provider_allowed(m.embedding_endpoint_type, m.embedding_endpoint)]
 
         # Sort by provider order (matching old _enabled_providers order), then by model name
@@ -1647,7 +1647,7 @@ class SyncServer(object):
                 raise HandleNotFoundError(handle, [])
             raise
         try:
-            check_config(llm_config)  # v0.16.43 item 1
+            check_config(llm_config)  # v0.16.43
         except ProviderDisabled as e:
             raise LettaInvalidArgumentError(str(e), argument_name="model")
 
@@ -1695,7 +1695,7 @@ class SyncServer(object):
                 raise LettaInvalidArgumentError(f"Embedding model {handle} not found", argument_name="handle")
             raise
         try:
-            check_config(embedding_config)  # v0.16.43 item 1
+            check_config(embedding_config)  # v0.16.43
         except ProviderDisabled as e:
             raise LettaInvalidArgumentError(str(e), argument_name="handle")
 
@@ -1875,7 +1875,7 @@ class SyncServer(object):
         # TODO implement non-flatfile mechanism
         if not tool_settings.mcp_read_from_config:
             raise RuntimeError("MCP config file disabled. Enable it in settings.")
-        # v0.16.42 R2S-8: the stdio check applies to the config file too (the route checks first as well).
+        # the stdio check applies to the config file too (the route checks first as well).
         if server_config.type == MCPServerType.STDIO and tool_settings.mcp_disable_stdio:
             raise LettaInvalidArgumentError(
                 "MCP stdio servers are disabled. Set MCP_DISABLE_STDIO=false to enable them.", argument_name="server_config"
@@ -1889,7 +1889,7 @@ class SyncServer(object):
 
         # If the file does exist, attempt to parse it get calling get_mcp_servers
         try:
-            current_mcp_servers = await self.get_mcp_servers()  # v0.16.42 R2S-8: get_mcp_servers is async
+            current_mcp_servers = await self.get_mcp_servers()  # get_mcp_servers is async
         except Exception as e:
             # Raise an error telling the user to fix the config file
             logger.error(f"Failed to parse MCP config file at {mcp_config_path}: {e}")

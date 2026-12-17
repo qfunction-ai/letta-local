@@ -395,7 +395,7 @@ def import_agent_legacy(
     server: "SyncServer",
     actor: User,
     append_copy_suffix: bool = True,
-    override_existing_tools: bool = False,  # v0.16.42 S-12: an import never rewrites existing tools unless asked
+    override_existing_tools: bool = False,  # v0.16.42: an import never rewrites existing tools unless asked
     project_id: str | None = None,
     strip_messages: bool = False,
     env_vars: Optional[dict[str, Any]] = None,
@@ -403,7 +403,7 @@ def import_agent_legacy(
     """
     Import an agent using the legacy AgentSchema format.
     """
-    # v0.16.38 (R-1): env vars carrying the server password reopen L-3
+    # v0.16.38: env vars carrying the server password reopen
     from letta.security.server_credentials import reject_sensitive_env_vars
 
     try:
@@ -434,7 +434,7 @@ async def _import_agent(
     # TODO: Support these fields for new agent file
     append_copy_suffix: bool = True,
     override_name: Optional[str] = None,
-    override_existing_tools: bool = False,  # v0.16.42 S-12: an import never rewrites existing tools unless asked
+    override_existing_tools: bool = False,  # v0.16.42: an import never rewrites existing tools unless asked
     project_id: str | None = None,
     strip_messages: bool = False,
     env_vars: Optional[dict[str, Any]] = None,
@@ -445,7 +445,7 @@ async def _import_agent(
     """
     Import an agent using the new AgentFileSchema format.
     """
-    # v0.16.38 (R-1): env vars carrying the server password reopen L-3
+    # v0.16.38: env vars carrying the server password reopen
     from letta.security.server_credentials import reject_sensitive_env_vars
 
     try:
@@ -498,7 +498,7 @@ async def import_agent(
         False,
         description=(
             "If set to True, existing tools can get their source code overwritten by the uploaded tool definitions. "
-            "Default False (v0.16.42 S-12): an imported file can't silently replace the code of a tool other agents use. "
+            "Default False (v0.16.42): an imported file can't silently replace the code of a tool other agents use. "
             "Note that Letta core tools can never be updated externally."
         ),
     ),
@@ -660,7 +660,7 @@ async def create_agent(
     """
     Create an agent.
     """
-    # v0.16.39 (B-9): env vars carrying server credentials reopen L-3 — same
+    # v0.16.39: env vars carrying server credentials reopen  — same
     # rejection as the import paths and tool/sandbox-config routes. Covers the
     # deprecated tool_exec_environment_variables field and the current secrets field.
     from letta.security.server_credentials import reject_sensitive_env_vars
@@ -705,7 +705,7 @@ async def modify_agent(
     http_request: Request = None,
 ):
     """Update an existing agent."""
-    # v0.16.39 (B-9): env vars carrying server credentials reopen L-3 — same
+    # v0.16.39: env vars carrying server credentials reopen  — same
     # rejection as the import paths and tool/sandbox-config routes. Covers the
     # deprecated tool_exec_environment_variables field and the current secrets field.
     from letta.security.server_credentials import reject_sensitive_env_vars
@@ -2557,7 +2557,7 @@ async def send_message_async(
 
                 _md = {"error": error_str}
                 _bg_update = RunUpdate(metadata=_md)
-                # v0.16.42 P0-7 (F821): no agent loop exists in this callback (it lives inside
+                # no agent loop exists in this callback (it lives inside
                 # _process_message_background, which merges its own flags); `agent_loop` here was an
                 # undefined name, so this failure path raised NameError and the run was never marked failed.
                 _msf_bg(_bg_update, None)

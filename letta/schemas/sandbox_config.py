@@ -23,7 +23,7 @@ from letta.settings import tool_settings
 # Sandbox Config
 
 
-# UPG-1 (v0.16.41): v0.16.40.1 persisted the DEFAULT sandbox_dir into the
+# (v0.16.41): v0.16.40.1 persisted the DEFAULT sandbox_dir into the
 # sandbox_config row as ~/.letta/tool_execution_dir (/root/.letta/... in the
 # container; /root is mode 700, so the sandbox uid cannot traverse it). .41
 # moved LETTA_DIR to /data/letta, but the stored row kept the old default, so
@@ -75,7 +75,7 @@ class LocalSandboxConfig(BaseModel):
         if not isinstance(data, dict):
             return data
 
-        data["sandbox_dir"] = _resolve_sandbox_dir(data.get("sandbox_dir"))  # UPG-1
+        data["sandbox_dir"] = _resolve_sandbox_dir(data.get("sandbox_dir"))  # 
 
         return data
 
@@ -130,7 +130,7 @@ class LandlockSandboxConfig(BaseModel):
     # Filesystem access
     allowed_read_paths: List[str] = Field(
         default_factory=lambda: ["/usr", "/lib", "/lib64", "/etc", "/app", "/extra-packages"],
-        description="Paths allowed for read access (recursively). Includes /app for the Python venv and /extra-packages for pip-sidecar packages. v0.16.38 (L-2): /data/config removed — config belongs in the sandbox env-var channel, not a granted read path.",
+        description="Paths allowed for read access (recursively). Includes /app for the Python venv and /extra-packages for pip-sidecar packages. v0.16.38: /data/config removed — config belongs in the sandbox env-var channel, not a granted read path.",
     )
     allowed_write_paths: List[str] = Field(
         default_factory=lambda: [],  # Set dynamically from tool_exec_dir
@@ -153,7 +153,7 @@ class LandlockSandboxConfig(BaseModel):
     allowed_tcp_connect_ports: List[int] = Field(
         default_factory=lambda: list(DEFAULT_TCP_CONNECT_PORTS),
         description=(
-            "TCP ports a network-enabled tool may connect to, on any address (v0.16.42 P3-0). The operator's list "
+            "TCP ports a network-enabled tool may connect to, on any address (v0.16.42). The operator's list "
             "applies: LETTA_LANDLOCK_TCP_CONNECT_PORTS (comma-separated), or the default 53, 443 (53 because the "
             "sandbox resolves hostnames over TCP). A config may narrow that list, not add to it; a config that lists "
             "exactly the operator's ports is stored without them and follows later changes. The container's own "
@@ -163,11 +163,11 @@ class LandlockSandboxConfig(BaseModel):
     )
 
     # Syscall filtering (via libseccomp)
-    # v0.16.41 (interim-4 G-1): MANDATORY set — always applied, NOT
+    # v0.16.41: MANDATORY set — always applied, NOT
     # user-replaceable. io_uring creates and connects sockets INSIDE the
     # kernel (IORING_OP_SOCKET/CONNECT) — seccomp never sees socket()/
     # connect() for those, so a network-enabled tool could reach the
-    # Postgres socket or send UDP around the R-2 condition-2 filter.
+    # Postgres socket or send UDP around the network-rule filter.
     # blocked below for EVERY sandbox, network or not. The user list
     # (blocked_syscalls) is ADDITIVE on top of this set.
     mandatory_blocked_syscalls: ClassVar[List[str]] = [
@@ -175,7 +175,7 @@ class LandlockSandboxConfig(BaseModel):
         "pivot_root", "reboot", "swapon", "swapoff",
         "init_module", "finit_module", "delete_module",
         "kexec_load", "kexec_file_load",
-        # io_uring family (G-1): socket creation/connect in-kernel bypass
+        # io_uring family: socket creation/connect in-kernel bypass
         "io_uring_setup", "io_uring_enter", "io_uring_register",
     ]
     blocked_syscalls: List[str] = Field(
@@ -207,7 +207,7 @@ class LandlockSandboxConfig(BaseModel):
     def set_defaults_from_env(cls, data):
         if not isinstance(data, dict):
             return data
-        # Sandbox dir (UPG-1: a stored legacy default resolves to the current one)
+        # Sandbox dir (: a stored legacy default resolves to the current one)
         data["sandbox_dir"] = _resolve_sandbox_dir(data.get("sandbox_dir"))
         # Network access: deny-by-default. The runtime grant is the only
         # source of network egress now — a stored config's
@@ -215,7 +215,7 @@ class LandlockSandboxConfig(BaseModel):
         # var no longer grants a non-granted tool network (the executor
         # forces the flag to the grant result for every Landlock run).
         # Ports and other config narrowing still apply to granted tools.
-        # P3-0: the connect ports, from the env var when the config doesn't set them.
+        # the connect ports, from the env var when the config doesn't set them.
         if "allowed_tcp_connect_ports" not in data and os.environ.get(TCP_CONNECT_PORTS_ENV, "").strip():
             data["allowed_tcp_connect_ports"] = parse_ports(os.environ[TCP_CONNECT_PORTS_ENV])
         return data
@@ -226,7 +226,7 @@ class LandlockSandboxConfig(BaseModel):
         # Before coercion, so true/false or "443" can't pass as ports.
         if not isinstance(ports, (list, tuple)):
             raise ValueError("allowed_tcp_connect_ports must be a list of TCP ports")
-        # F3 (independent security review L-1): any org user can write a sandbox config, so it may only
+        # any org user can write a sandbox config, so it may only
         # narrow the operator's list.
         return check_within_operator_ports(validate_connect_ports(list(ports)))
 
@@ -234,7 +234,7 @@ class LandlockSandboxConfig(BaseModel):
 def sandbox_config_to_store(config, **dump_kwargs) -> dict:
     """The dict to persist for a sandbox config. A Landlock config whose connect ports are the operator's list
     is stored without them, so it follows LETTA_LANDLOCK_TCP_CONNECT_PORTS when that changes (independent
-    adversarial review M-4: the auto-created default froze the ports it was created with)."""
+    the auto-created default froze the ports it was created with)."""
     data = config.model_dump(exclude_none=True, **dump_kwargs)
     if isinstance(config, LandlockSandboxConfig) and data.get("allowed_tcp_connect_ports") == operator_connect_ports():
         data.pop("allowed_tcp_connect_ports")

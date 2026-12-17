@@ -1,8 +1,8 @@
 """Secret files are created 0600 from the start; `.letta/` ignored.
 
-P4 (deferred from 0.16.41): startup.sh wrote the generated Postgres password to ${LETTA_DIR}/pg_password and the
+A deferred sweep item (from 0.16.41): startup.sh wrote the generated Postgres password to ${LETTA_DIR}/pg_password and the
 Redis password into redis.conf with the default umask, then chmod 600, so each file was briefly readable by
-others. Each write now runs under `umask 077`. I52-5: a local `.letta/` directory (keys, passwords, the database)
+others. Each write now runs under `umask 077`. Another sweep item: a local `.letta/` directory (keys, passwords, the database)
 was not in .gitignore.
 """
 

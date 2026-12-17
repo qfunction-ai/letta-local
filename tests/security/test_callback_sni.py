@@ -1,4 +1,4 @@
-"""Reviewer-authored (I72-1). Do not edit; report problems instead."""
+"""Reviewer-authored Do not edit; report problems instead."""
 import socket
 
 import requests

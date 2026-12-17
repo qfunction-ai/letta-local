@@ -1,10 +1,10 @@
-"""L9: run/job completion callbacks go through the egress guard with no
+"""Run/job completion callbacks go through the egress guard with no
 oracle.
 
 Both RunManager._dispatch_callback_async and JobManager.
 _dispatch_callback_async delegate to callback_dispatch.dispatch_callback,
 which sends through guarded_mcp_http_client (scheme/name/IP validation,
-resolve, per-address checks, pinning, same-origin-only redirects, ENT-1
+resolve, per-address checks, pinning, same-origin-only redirects, proxy
 proxy rules). The stored result carries no oracle about internal
 addresses: a refused destination stores only the generic "not allowed"
 text with NO status code; any other failure stores only

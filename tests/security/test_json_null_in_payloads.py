@@ -154,5 +154,5 @@ def test_a_ds1_cleared_row_is_still_untouched(db, registry):
 
     _changed, _cleared_skipped = _run_apply()
     legacy_after, enc_after = _row(db, "k-cleared")
-    assert legacy_after is None, "the DS-1-cleared row stays cleared"
+    assert legacy_after is None, "the migration-cleared row stays cleared"
     assert enc_after == enc, "its enc value untouched"

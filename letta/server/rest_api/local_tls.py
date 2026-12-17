@@ -1,4 +1,4 @@
-"""Key and certificate for LOCAL_HTTPS / --localhttps (v0.16.42 S-15).
+"""Key and certificate for LOCAL_HTTPS / --localhttps (v0.16.42).
 
 The image no longer ships certs/ (.dockerignore): the repository's localhost key is public, so a server
 using it has no private key at all. A checkout keeps working with its certs/ files; in a container the
@@ -24,6 +24,6 @@ def local_tls_paths(environ=None):
     if missing:
         raise LocalTLSConfigError(
             f"LOCAL_HTTPS is on but the TLS file(s) {', '.join(missing)} don't exist. The image doesn't ship a key "
-            "(v0.16.42 S-15): mount your own key and certificate and set LETTA_SSL_KEYFILE and LETTA_SSL_CERTFILE."
+            "(v0.16.42): mount your own key and certificate and set LETTA_SSL_KEYFILE and LETTA_SSL_CERTFILE."
         )
     return keyfile, certfile

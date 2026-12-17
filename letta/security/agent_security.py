@@ -193,13 +193,13 @@ def ignore_carried_validation_metadata(metadata: Optional[dict], origin: str) ->
 def _inject_default_secret_rule(agent) -> None:
     """Inject a default CONTAINS_SECRET audit rule if the policy doesn't have one.
 
-    v0.16.37 (review L-5): renamed from "secret-in-memory-write" to
+    v0.16.37: renamed from "secret-in-memory-write" to
     "secret-in-tool-args" — the rule's condition is on tool_args, NOT on
     tool category, so the old name lied about scope. The rule audits ANY
     tool call whose arguments contain a secret. It does NOT block — AUDIT
     is log-and-continue in the engine, so it never shadows deny rules
     below it. The model-facing warning text is gated to memory-write tools
-    (P-7); the event fires for every tool. Strict deployments can change
+   ; the event fires for every tool. Strict deployments can change
     the action to DENY or REQUIRE_APPROVAL.
     """
     from letta.security.policy import PolicyAction, PolicyCondition, PolicyOperator, PolicyRule
@@ -346,7 +346,7 @@ async def load_canary(agent) -> None:
             # available at the call site
             return
 
-        # v0.16.37 (review P-15): prefer the read_only canary when more than
+        # v0.16.37: prefer the read_only canary when more than
         # one __canary__ block exists (pre-attach-guard data, or a payload with
         # two canary blocks). The framework's canary is read_only by
         # construction; a writable impostor is never preferred for arming.
@@ -592,7 +592,7 @@ async def check_policy(
     if decision.allowed:
         agent.policy_checker.record_call(tool_name, tool_args)
 
-    # v0.16.37 (review L-5): AUDIT is log-and-continue in the engine, so audit
+    # v0.16.37: AUDIT is log-and-continue in the engine, so audit
     # matches arrive as decision.audit_entries REGARDLESS of the terminal
     # action (allow, deny, require_approval, or default). Log one event per
     # collected entry — a secret-bearing call that a deny rule then blocks
@@ -646,7 +646,7 @@ async def check_policy(
                     attribution=agent.attribution,
                 )
 
-        # P-7 (review): the model-facing warning text is appended ONLY for
+        # (review): the model-facing warning text is appended ONLY for
         # memory-write tools. The event fires for every tool; the warning
         # fires where it changes behavior. Otherwise every UUID-bearing call
         # pollutes the model's context with warnings.
@@ -930,7 +930,7 @@ def handle_circuit_breaker_error(agent, error_type: str) -> Optional[str]:
         ``"auto_compact"`` if the threshold is exceeded, ``None`` otherwise.
     """
     return agent.circuit_breaker.record_error(error_type)
-# v0.16.37 (A8, P-14): replacement for blocked tool-call arguments at the
+# v0.16.37: replacement for blocked tool-call arguments at the
 # storage redaction point. MUST be a valid JSON object STRING: the persisted
 # tool_use message is replayed to the provider on the next request, and
 # providers reject non-JSON arguments (rig catch: Ollama 400

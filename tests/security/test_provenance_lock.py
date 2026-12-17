@@ -192,7 +192,7 @@ def test_verify_fails_closed_on_oci_sigstore(fm, tmp_path):
 # ---- provenance verification modes ----
 
 def test_record_and_verify_reject_allow_placeholders(fm, tmp_path):
-    """G1: --allow-placeholders is validate-only; record and verify reject it."""
+    """--allow-placeholders is validate-only; record and verify reject it."""
     lock = tmp_path / "models.lock.json"
     lock.write_text(json.dumps(_schema_error_lock(fm)))
     _write_model_dir(tmp_path, {"config.json": "x"})
@@ -205,7 +205,7 @@ def test_record_and_verify_reject_allow_placeholders(fm, tmp_path):
 
 
 def test_placeholder_format_is_enforced_even_under_the_flag(fm):
-    """G1: a placeholder must literally match ^<PLACEHOLDER-[A-Z0-9-]+>$; any other
+    """a placeholder must literally match ^<PLACEHOLDER-[A-Z0-9-]+>$; any other
     non-hex revision is still an error under --allow-placeholders."""
     good = _entry(name="ok", source_kind="redhat-validated", quantization="FP8", trainer="Google",
                   base={"repo": "google/gemma-4-12B-it", "revision": "<PLACEHOLDER-GOOGLE-REVISION>", "trainer": "Google"})
@@ -217,7 +217,7 @@ def test_placeholder_format_is_enforced_even_under_the_flag(fm):
 
 
 def test_publisher_requires_repo_revision_and_trainer(fm):
-    """G2: publisher entries need their own repo, a 40-hex revision and a trainer."""
+    """publisher entries need their own repo, a 40-hex revision and a trainer."""
     for missing in ("repo", "revision", "trainer"):
         entry = _entry(name="m", repo="mistralai/Ministral-3-14B-Instruct-2512", revision="a" * 40, trainer="Mistral")
         entry.pop(missing)
@@ -227,7 +227,7 @@ def test_publisher_requires_repo_revision_and_trainer(fm):
 
 
 def test_redhat_validated_requires_top_level_repo_and_revision(fm):
-    """G2: redhat-validated entries need the RedHatAI copy's repo and 40-hex revision."""
+    """redhat-validated entries need the RedHatAI copy's repo and 40-hex revision."""
     entry = _entry(name="m", source_kind="redhat-validated", quantization="FP8",
                    repo="RedHatAI/Ministral-3-14B-Instruct-2512-FP8", revision="b" * 40,
                    base={"repo": "mistralai/Ministral-3-14B-Instruct-2512", "revision": "a" * 40, "trainer": "Mistral"})
@@ -241,7 +241,7 @@ def test_redhat_validated_requires_top_level_repo_and_revision(fm):
 
 
 def test_download_refuses_self_quantized(fm, tmp_path):
-    """G2: self-quantized entries have no download source — download() refuses."""
+    """self-quantized entries have no download source — download() refuses."""
     entry = _entry(name="sq", source_kind="self-quantized", quantization="FP8-dynamic", trainer=...,
                    base={"repo": "google/gemma-4-12B-it", "revision": "c" * 40, "trainer": "Google"})
     with pytest.raises(SystemExit) as e:
@@ -250,7 +250,7 @@ def test_download_refuses_self_quantized(fm, tmp_path):
 
 
 def test_recipe_path_outside_repo_root_rejected(fm, tmp_path):
-    """G3: a resolved recipe path must stay inside the repo root. The ../ target is an
+    """a resolved recipe path must stay inside the repo root. The ../ target is an
     EXISTING, readable file, so only the confinement check can catch it."""
     outside = tmp_path / "real-recipe.md"
     outside.write_text("a readable recipe outside the repo")
@@ -265,7 +265,7 @@ def test_recipe_path_outside_repo_root_rejected(fm, tmp_path):
 
 
 def test_example_validates_under_validate_allow_placeholders(fm):
-    """G4: the example file passes `validate --allow-placeholders`."""
+    """the example file passes `validate --allow-placeholders`."""
     import json
     import letta.llm_api.key_binding  # noqa: F401  (settings import side effects)
     data = json.loads((ROOT / "scripts/vllm-reference/models.lock.example.json").read_text())
@@ -274,7 +274,7 @@ def test_example_validates_under_validate_allow_placeholders(fm):
 
 
 def test_recipe_sha_hashes_bytes_crlf_safe(fm, tmp_path):
-    """G3: the recipe hash is over the file's BYTES — a CRLF recipe with the sha256 of
+    """the recipe hash is over the file's BYTES — a CRLF recipe with the sha256 of
     its exact bytes must produce no ERR_RECIPE_SHA (the old read_text().encode()
     hashing would rewrite line endings and fail this)."""
     import hashlib
@@ -290,8 +290,8 @@ def test_recipe_sha_hashes_bytes_crlf_safe(fm, tmp_path):
 
 
 def test_validate_mode_as_subprocess_on_the_example(fm):
-    """G1/G4: `fetch_models.py validate --lock models.lock.example.json
-    --allow-placeholders` exits 0, and the G4 values are in the example."""
+    """`fetch_models.py validate --lock models.lock.example.json
+    --allow-placeholders` exits 0, and the placeholder values are in the example."""
     import json as _json
 
     example = ROOT / "scripts/vllm-reference/models.lock.example.json"
@@ -348,7 +348,7 @@ def test_strict_placeholder_is_accepted(fm):
 
 
 def test_smoke_rig_scans_by_pattern_and_hash_not_by_value():
-    """The rig's N-3 probe must scan by the canary pattern + sha256 (never embedding
+    """The rig's provenance probe must scan by the canary pattern + sha256 (never embedding
     the canary value in the probe source or the scanned files)."""
     rig = (ROOT / "scripts/smoke/smoke_test.sh").read_text()
     assert 'canary = "vllmkey-canary' not in rig  # no canary VALUE literal in the rig
@@ -357,7 +357,7 @@ def test_smoke_rig_scans_by_pattern_and_hash_not_by_value():
 
 
 def test_check_vllm_isolation_n3_uses_the_shared_helper():
-    """N-3c item 6: the rebuilt N-3 block drives the SHARED helper — build_tool_source
+    """The rebuilt provenance block drives the SHARED helper — build_tool_source
     for the tool source, parse_agent_reply for the response — under the consistent name
     rig_probe27 (matching build_tool_source's entry function)."""
     iso = (ROOT / "scripts/vllm-reference/check_vllm_isolation.sh").read_text()
@@ -369,11 +369,11 @@ def test_check_vllm_isolation_n3_uses_the_shared_helper():
 def test_check_vllm_isolation_stage1_unset_inputs_fail(tmp_path):
     """Item 4 (post 7379583130): in stage-1 mode (no N3_ONLY), unset PROBE_KEY,
     LETTA_BASE or LETTA_PASSWORD must FAIL — a GPU-session gate can't go green without
-    the N-3 check. Two assertions:
+    the provenance check. Two assertions:
     (a) static: the script contains the stage-1 'inputs unset' fail line in the gate's
         else branch (SKIP only under N3_ONLY);
     (b) dynamic: a stage-1 run with the inputs unset and the stack DOWN exits non-zero
-        (it can never complete green without the N-3 check having run).
+        (it can never complete green without the provenance check having run).
     Note: reaching the gate's else-branch in stage-1 requires the full reference stack
     (vllm-proxy + GPU) — exercised in the GPU session; here the down-stack run proves
     the script can't exit 0 in this state."""

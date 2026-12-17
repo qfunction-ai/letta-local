@@ -1,6 +1,6 @@
 """Canonicalize model-supplied tool-call arguments BEFORE any security check.
 
-R2A-1 (v0.16.41, round-2 adversarial review — verified): the policy engine,
+v0.16.41: the policy engine,
 canary filter and approval flow all evaluated the RAW parsed arguments,
 while the executor then REWROTE them (server-side coercion JSON-decodes and
 literal_evals strings via coerce_dict_args_by_annotations; the removed
@@ -13,9 +13,9 @@ THE FIX: canonicalize ONCE, here, before the checks. The canonical dict is
 what the policy, the canary check, the approval request and the executor
 all consume. Rules:
 - Values whose schema type is array/object and arrive as JSON STRINGS are
-  json.loads'd and shape-checked (the same decode S-1's serializer applies
+  json.loads'd and shape-checked (the same decode the serializer applies
   at render time — the executor no longer decodes).
-- Values whose annotation/schema type is `str` are NEVER decoded (F-3).
+- Values whose annotation/schema type is `str` are NEVER decoded.
 - Values for other types that arrive as strings parse per type
   (int/float/bool), preserving the executor's existing coercion semantics.
 - Anything unparseable stays RAW — the fail-closed logic in the policy
@@ -72,7 +72,7 @@ def _canonicalize_value(value: Any, spec: Optional[Dict[str, Any]]) -> Any:
 
     declared = spec.get("type")
 
-    # F-3 rule 2: str-typed parameters are NEVER decoded. The escaped
+    # rule 2: str-typed parameters are NEVER decoded. The escaped
     # text IS the value.
     if declared == "string":
         return value

@@ -165,7 +165,7 @@ def generate_openapi_schema(app: FastAPI):
             pass  # Read-only filesystem — skip schema file write
 
 
-# v0.16.38 (L-3/R-1): password resolution lives in server_credentials so the
+# v0.16.38: password resolution lives in server_credentials so the
 # scrub/validate layer can compare against it. Registered module-level here.
 from letta.security.server_credentials import check_encryption_at_startup, resolve_server_password
 
@@ -319,7 +319,7 @@ async def lifespan(app_: FastAPI):
     except Exception as e:
         logger.warning(f"[Worker {worker_id}] EcoLogits initialization failed: {e}")
 
-    # v0.16.40 (E-1): report-only count of unmarked secret rows (legacy
+    # v0.16.40: report-only count of unmarked secret rows (legacy
     # plaintext / pre-.40 ciphertext), gated on a configured key. Runs HERE —
     # the DB is migrated and ready; the app-module init was too early (the
     # count silently failed during migrations).
@@ -330,7 +330,7 @@ async def lifespan(app_: FastAPI):
     except Exception as e:
         logger.warning(f"[Worker {worker_id}] unmarked-secret-row report failed: {e}")
 
-    # v0.16.42 (K-6): report-only count of stored configs whose endpoint isn't server-configured
+    # v0.16.42: report-only count of stored configs whose endpoint isn't server-configured
     # (they are refused by the key binding until repaired). Logs ids, never endpoints.
     try:
         from letta.services.endpoint_report import report_unconfigured_endpoints
@@ -339,11 +339,11 @@ async def lifespan(app_: FastAPI):
     except Exception as e:
         logger.warning(f"[Worker {worker_id}] endpoint report failed: {type(e).__name__}")
 
-    # W-1 (v0.16.43): background scan of stored tool-facing values that carry a
+    # v0.16.43: background scan of stored tool-facing values that carry a
     # server secret (sandbox env vars, agents' tool_exec_environment_variables /
     # "secrets"). Scheduled as a task — never awaited — so it cannot delay
     # startup; the scan itself is time-budgeted and swallows its own errors.
-    # Placed next to the K-6 report (NOT inside the statement_timeout block,
+    # Placed next to the endpoint report (NOT inside the statement_timeout block,
     # which is Postgres-only and raises on SQLite). lifespan runs once per
     # worker, so each worker scans and warns; acceptable, the budget bounds it.
     _stored_secret_scan_task = None
@@ -362,7 +362,7 @@ async def lifespan(app_: FastAPI):
     logger.info(f"[Worker {worker_id}] Lifespan startup completed")
     yield
 
-    # W-1: cancel the scan task on shutdown (strong reference held above).
+    # cancel the scan task on shutdown (strong reference held above).
     if _stored_secret_scan_task is not None and not _stored_secret_scan_task.done():
         _stored_secret_scan_task.cancel()
 
@@ -917,10 +917,10 @@ def create_application() -> "FastAPI":
             },
         )
 
-    # v0.16.38 (L-3): secure mode is ON by default. Opt out explicitly with
+    # v0.16.38: secure mode is ON by default. Opt out explicitly with
     # LETTA_SERVER_SECURE=false (local dev only) — an insecure start logs a
     # WARNING naming the risk. The password value is NEVER printed (v0.16.38
-    # W4): container logs ship to SIEMs. If the password was generated (env
+    # container logs ship to SIEMs. If the password was generated (env
     # unset), it is written to ${LETTA_DIR}/server_password (mode 0600) and
     # only the file path is logged.
     secure = (os.getenv("LETTA_SERVER_SECURE", "true").lower() != "false") or ("--secure" in sys.argv)
@@ -928,7 +928,7 @@ def create_application() -> "FastAPI":
         if os.getenv("LETTA_SERVER_PASSWORD"):
             print("▶ Secure mode ON (password from LETTA_SERVER_PASSWORD).")
         else:
-            # v0.16.40 (R-6): single writer — server_credentials owns the file
+            # v0.16.40: single writer — server_credentials owns the file
             # (0600 atomic create, read-side tighten). This block only reports.
             from letta.security import server_credentials as _creds
 
@@ -939,7 +939,7 @@ def create_application() -> "FastAPI":
             else:
                 print("▶ Secure mode ON (generated password could NOT be written to disk — set LETTA_SERVER_PASSWORD to authenticate).")
     else:
-        # v0.16.40 (U-6): insecure mode is ONLY for loopback. An unauthenticated
+        # v0.16.40: insecure mode is ONLY for loopback. An unauthenticated
         # API bound to a non-loopback address is on the network — refuse to
         # start. The error names the fix.
         from letta.security.server_credentials import check_insecure_bind_host
@@ -948,28 +948,28 @@ def create_application() -> "FastAPI":
         print(
             "▶ WARNING: insecure mode (LETTA_SERVER_SECURE=false). The REST API is UNAUTHENTICATED — "
             "any process on this machine, including sandboxed tool code, can call every endpoint "
-            "(known hole L-3, see README). Use only for local development (loopback only, v0.16.40 U-6)."
+            "(known hole, see README). Use only for local development (loopback only, v0.16.40)."
         )
 
-    # v0.16.39 (B-4): refuse to start / warn loudly when secrets would be stored
+    # v0.16.39: refuse to start / warn loudly when secrets would be stored
     # in plaintext. LETTA_REQUIRE_ENCRYPTION=true + no LETTA_ENCRYPTION_KEY ->
     # RuntimeError before serving; secure mode + no key -> one startup WARNING.
     check_encryption_at_startup(secure=secure)
 
-    # v0.16.40 (R-5): warn when a configured secret is too short for
+    # v0.16.40: warn when a configured secret is too short for
     # containment matching (exact-match-only protection).
     from letta.security.server_credentials import warn_on_short_secrets
 
     warn_on_short_secrets()
 
 
-    # v0.16.40 (U-5/L-10): the image-fetch SSRF guard's operator escape hatch.
+    # v0.16.40: the image-fetch SSRF guard's operator escape hatch.
     # When on, image URLs may target private/loopback addresses — lab setups
     # serving images internally. Loud on purpose, every start.
     if os.getenv("LETTA_IMAGE_FETCH_ALLOW_PRIVATE", "").lower() in ("1", "true", "yes"):
         print(
             "▶ WARNING: LETTA_IMAGE_FETCH_ALLOW_PRIVATE is set — the server-side image fetch "
-            "will follow URLs to private/loopback/metadata addresses (U-5 lab mode). "
+            "will follow URLs to private/loopback/metadata addresses (lab mode). "
             "Do not enable in production."
         )
 
@@ -999,8 +999,8 @@ def create_application() -> "FastAPI":
         allow_headers=["*"],
     )
 
-    # v0.16.40 (U-7): server-enforced Origin + Host validation. CORS middleware
-    # is browser-advisory (foreign-Origin requests executed with 200); this
+    # v0.16.40: server-enforced Origin + Host validation. CORS middleware
+    # is browser-isory (foreign-Origin requests executed with 200); this
     # guard REJECTS them, plus foreign Host headers (DNS-rebinding signature).
     # Middleware order: added after CORS, so it runs BEFORE it (middleware
     # executes in reverse add order) — rejections win over CORS handling.
@@ -1095,18 +1095,18 @@ def start_server(
     reload: bool = False,
 ):
     """Convenience method to start the server from within Python"""
-    # v0.16.40 (U-6): insecure mode + non-loopback bind refuses to start.
+    # v0.16.40: insecure mode + non-loopback bind refuses to start.
     # (Runs FIRST: a refused start must not touch the environment.)
     if os.getenv("LETTA_SERVER_SECURE", "true").lower() == "false":
         from letta.security.server_credentials import check_insecure_bind_host
 
         check_insecure_bind_host(host)
-    # v0.16.40.1 (T-2): record the effective bind host BEFORE the workers
+    # v0.16.40.1: record the effective bind host BEFORE the workers
     # import app.py. The Origin/Host guard is constructed at import time
     # and reads os.getenv("HOST"); `letta server --host 0.0.0.0` used to
     # never reach it, so the guard misclassified the bind as loopback and
-    # 403'd every LAN client (same class as the container A-1 bug).
-    # Only when we will actually serve — the U-6 refusal path above must
+    # 403'd every LAN client (same class as the container bind bug).
+    # Only when we will actually serve — the refusal path above must
     # leave the environment untouched (a refused start recording HOST
     # leaks into any in-process test/middleware constructed afterwards).
     if host:
@@ -1139,7 +1139,7 @@ def start_server(
     if (os.getenv("LOCAL_HTTPS") == "true") or "--localhttps" in sys.argv:
         from letta.server.rest_api.local_tls import local_tls_paths
 
-        ssl_keyfile, ssl_certfile = local_tls_paths()  # v0.16.42 S-15: no shipped key; named error if missing
+        ssl_keyfile, ssl_certfile = local_tls_paths()  # v0.16.42: no shipped key; named error if missing
         print(f"▶ Server running at: https://{host or 'localhost'}:{port or REST_DEFAULT_PORT}")
         if importlib.util.find_spec("granian") is not None and settings.use_granian:
             from granian import Granian

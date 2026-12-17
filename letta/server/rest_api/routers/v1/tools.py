@@ -403,7 +403,7 @@ async def run_tool_from_source(
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
 
-    # v0.16.38 (R-1): env vars carrying the server password reopen L-3
+    # v0.16.38: env vars carrying the server password reopen 
     from letta.security.server_credentials import reject_sensitive_env_vars
 
     try:
@@ -643,7 +643,7 @@ async def add_mcp_server_to_config(
         refuse_app_stdio_mcp(http_request, request)
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
 
-    # v0.16.42 R2S-8: the stdio check comes first, for both storage modes. With
+    # the stdio check comes first, for both storage modes. With
     # MCP_READ_FROM_CONFIG=true it used to be skipped.
     if isinstance(request, StdioServerConfig) and tool_settings.mcp_disable_stdio:
         raise HTTPException(

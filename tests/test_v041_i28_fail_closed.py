@@ -1,4 +1,4 @@
-"""I29-2 (behavior, per rule 2): the fail-closed path must be tested by
+"""(behavior, per rule 2): the fail-closed path must be tested by
 RUNNING the wrapper main() with the probe mocked — not by grepping source.
 - probe True + network config -> ruleset carries net rights, execvp reached
 - probe False + network config -> SystemExit(1) + LandlockNetworkUnsupportedError

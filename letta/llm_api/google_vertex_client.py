@@ -62,7 +62,7 @@ class GoogleVertexClient(LLMClientBase):
         timeout_ms = int(settings.llm_request_timeout_seconds * 1000)
         if llm_config:
             api_key, _, _ = self.get_byok_overrides(llm_config)
-            # v0.16.42 (adversarial review M-7): a BYOK config uses only its own key, never the server's
+            # v0.16.42: a BYOK config uses only its own key, never the server's
             # Google Cloud project credentials.
             if llm_config.provider_category == ProviderCategory.byok and not api_key:
                 from letta.llm_api.key_binding import KeyBindingRefused
@@ -84,7 +84,7 @@ class GoogleVertexClient(LLMClientBase):
         timeout_ms = int(settings.llm_request_timeout_seconds * 1000)
         if llm_config:
             api_key, _, _ = await self.get_byok_overrides_async(llm_config)
-            # v0.16.42 (adversarial review M-7): a BYOK config uses only its own key, never the server's
+            # v0.16.42: a BYOK config uses only its own key, never the server's
             # Google Cloud project credentials.
             if llm_config.provider_category == ProviderCategory.byok and not api_key:
                 from letta.llm_api.key_binding import KeyBindingRefused

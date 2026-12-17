@@ -201,8 +201,8 @@ def test_a_migrated_model_load_refusal_prints_the_rows_it_was_rebuilt_from():
 
 
 def test_the_planted_ids_have_the_shape_the_server_validates():
-    # v4.2: v4.1's run showed the load refused by the ProviderModel schema: 'model-k9upg' does not match
-    # ^model-[a-fA-F0-9]{8}. The plant must use ids the server itself could have made.
+    # v4.2: v4.1's run showed the load refused by the ProviderModel schema: 'model-upg' does not match
+    # ^model-[a-fA--9]{8}. The plant must use ids the server itself could have made.
     text = UPG.read_text()
     prov = re.search(r'^K9_PROV="([^"]+)"$', text, re.M).group(1)
     model = re.search(r'^K9_MODEL="([^"]+)"$', text, re.M).group(1)

@@ -39,7 +39,7 @@ def _no_letta_env(monkeypatch):
 
 
 class TestLettaDirEnvHonor:
-    """I25-2: LETTA_DIR env var must redirect every path the .41
+    """LETTA_DIR env var must redirect every path the .41
     relocation touches."""
 
     def test_constants_honors_env(self, _letta_env):
@@ -87,7 +87,7 @@ class TestLettaDirEnvHonor:
 
 
 class TestLettaDirEmptyValue:
-    """I26-1: LETTA_DIR="" (empty) must behave as unset — home fallback
+    """LETTA_DIR="" (empty) must behave as unset — home fallback
     everywhere, not a cwd-relative "" path."""
 
     @pytest.fixture
@@ -112,7 +112,7 @@ class TestLettaDirEmptyValue:
 
 
 class TestLettaDirFallback:
-    """I25-2 canary: without the env var, paths fall back to ~/.letta."""
+    """canary: without the env var, paths fall back to ~/.letta."""
 
     def test_constants_fallback(self, _no_letta_env):
         import letta.constants as C

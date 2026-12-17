@@ -1,5 +1,5 @@
 # P-1: validate_llm_config_routing rebuilds the
-# llm_config from the handle (R2S-1) and must keep the user's
+# llm_config from the handle and must keep the user's
 # tool_calling_mode — a NON-routing field — while never copying back any
 # routing field (endpoint, endpoint type).
 import asyncio
@@ -33,7 +33,7 @@ def _rebuild(monkeypatch, incoming_mode):
 def test_p1_tool_calling_mode_survives_the_rebuild(monkeypatch, mode):
     server, out = _rebuild(monkeypatch, mode)
     assert out.tool_calling_mode == mode, f"tool_calling_mode dropped: sent {mode!r}, got {out.tool_calling_mode!r} (P-1)"
-    # R2S-1 must still hold: no routing field survives from the incoming config
+    # must still hold: no routing field survives from the incoming config
     assert out.model_endpoint == server.model_endpoint != ATTACKER
     assert out.model_endpoint_type == server.model_endpoint_type
-    assert out.context_window == 32000  # capped at the server value (I38-4)
+    assert out.context_window == 32000  # capped at the server value

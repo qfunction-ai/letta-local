@@ -1,12 +1,12 @@
 # Refusals for the tool virtual-environment path:
-#  F1  In venv mode the Landlock wrapper was started with the TOOL VENV's python.
+# In venv mode the Landlock wrapper was started with the TOOL VENV's python.
 #      Its site-packages is filled from tool pip_requirements, and .pth files /
 #      packages there run even under -I, i.e. before Landlock and seccomp. The
 #      wrapper must always start on the server's own interpreter; the venv python
 #      is only the tool interpreter after "--".
-#  F2  LETTA_ALLOW_UNSANDBOXED accepts the same values as the LOCAL executor and
+# LETTA_ALLOW_UNSANDBOXED accepts the same values as the LOCAL executor and
 #      /health ("1", "true", "yes"), normalised on the server side.
-#  P2  pip requirement names/versions were not validated and went straight into
+# pip requirement names/versions were not validated and went straight into
 #      pip's argv: a name like "--no-binary=:all:" was parsed as an OPTION (sdist
 #      builds back on). Invalid requirements are refused before pip runs, and the
 #      package list follows a "--" separator.
@@ -67,7 +67,7 @@ def _launch(monkeypatch, *, python_executable, server_opt_in=None):
     return seen["args"]
 
 
-# ---------------------------------------------------------------- F1
+# ----------------------------------------------------------------
 def test_rr1_wrapper_starts_on_server_interpreter_in_venv_mode(monkeypatch):
     args = _launch(monkeypatch, python_executable=VENV_PY)
     assert args[0] == sys.executable, (
@@ -83,7 +83,7 @@ def test_rr1_non_venv_mode_unchanged(monkeypatch):
     assert args[0] == sys.executable and args[args.index("--") + 1:] == [sys.executable, "-I", "-u", "-W", "ignore", SCRIPT]
 
 
-# ---------------------------------------------------------------- F2
+# ----------------------------------------------------------------
 @pytest.mark.parametrize("value,expected", [
     ("true", "true"), ("TRUE", "true"), ("1", "true"), ("yes", "true"), (" true ", "true"),
     ("false", ""), ("0", ""), ("", ""), ("no", ""),
@@ -94,7 +94,7 @@ def test_rr1_opt_in_values_normalised(monkeypatch, value, expected):
     assert cfg["allow_unsandboxed"] == expected, f"LETTA_ALLOW_UNSANDBOXED={value!r} -> {cfg['allow_unsandboxed']!r}"
 
 
-# ---------------------------------------------------------------- P2
+# ----------------------------------------------------------------
 def _install(monkeypatch, *, sandbox_reqs=(), tool_reqs=(), user=False):
     helper = importlib.import_module("letta.services.helpers.tool_execution_helper")
     PipRequirement = importlib.import_module("letta.schemas.pip_requirement").PipRequirement

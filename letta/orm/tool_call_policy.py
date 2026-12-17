@@ -40,7 +40,7 @@ class ToolCallPolicyModel(SqlalchemyBase, OrganizationMixin):
     """
 
     __tablename__ = "tool_call_policies"
-    # v0.16.42 P0-3: both match the migrations (1877043c8c52 adds the constraint;
+    # v0.16.42: both match the migrations (1877043c8c52 adds the constraint;
     # 69253882cec8 added the index), so `alembic check` reports no drift.
     __table_args__ = (
         UniqueConstraint("agent_id", name="uq_tool_call_policies_agent_id"),

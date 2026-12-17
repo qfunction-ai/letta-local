@@ -84,7 +84,7 @@ async def create_archive(
             )
         # Otherwise, embedding_config remains None (text search only)
     else:
-        # v0.16.42 K-4: a supplied embedding config is rebuilt from its handle (server endpoint only).
+        # a supplied embedding config is rebuilt from its handle (server endpoint only).
         embedding_config = await server.provider_manager.validate_embedding_config_routing(embedding_config, actor)
 
     return await server.archive_manager.create_archive_async(
@@ -160,7 +160,7 @@ async def modify_archive(
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     embedding_config = None
     if archive.embedding is not None:
-        # v0.16.42 K-5: repair route; same model and dimension only.
+        # repair route; same model and dimension only.
         existing = await server.archive_manager.get_archive_by_id_async(archive_id=archive_id, actor=actor)
         embedding_config = await server.provider_manager.embedding_config_for_update(
             existing.embedding_config, None, archive.embedding, actor

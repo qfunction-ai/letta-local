@@ -92,7 +92,7 @@ def test_swap_after_validate_is_refused_404(tmp_path, monkeypatch):
     calls = _setup(tmp_path, monkeypatch, swap=True)
     with pytest.raises(HTTPException) as ei:
         status, body = _get()
-        assert SECRET not in body, "the route served the symlink target (R-2b)"
+        assert SECRET not in body, "the route served the symlink target )"
         pytest.fail(f"no refusal: status={status} body={body[:40]!r}")
     assert ei.value.status_code == 404
     assert calls["validate"] == 1, "the route must still validate the path with _validate_path"

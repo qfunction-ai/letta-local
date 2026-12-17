@@ -17,7 +17,7 @@ from letta.schemas.openai.chat_completion_response import ChatCompletionResponse
 class FireworksClient(OpenAIClient):
     """Fireworks AI client — serves GLM-5 via OpenAI-compatible API."""
 
-    KEY_PROVIDER = "fireworks"  # v0.16.42 K-1: inherited OpenAIClient paths bind this provider's key
+    KEY_PROVIDER = "fireworks"  # inherited OpenAIClient paths bind this provider's key
 
     def requires_auto_tool_choice(self, llm_config: LLMConfig) -> bool:
         return False

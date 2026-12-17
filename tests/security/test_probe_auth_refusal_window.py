@@ -1,4 +1,4 @@
-"""L7: the probe remembers an auth-refused result for 5 minutes.
+"""The probe remembers an auth-refused result for 5 minutes.
 
 A 401/403 probe used to return _AUTH_UNAVAILABLE, which probe()/
 probe_async() never cached — so every request re-sent the unauthenticated
@@ -191,7 +191,7 @@ def test_reset_clears_the_window(fresh_cache, monkeypatch):
     assert singleton._auth_unavailable_until == {}
 
 
-# --- M4: the window is per CREDENTIAL, not per endpoint+model ---
+# --- the window is per CREDENTIAL, not per endpoint+model ---
 
 
 def test_keyless_401_does_not_suppress_the_keyed_probe(fresh_cache, monkeypatch):

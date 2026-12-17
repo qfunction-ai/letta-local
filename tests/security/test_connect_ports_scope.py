@@ -1,10 +1,10 @@
 """Network-enabled sandboxed tools connect only to the operator's port list (3).
 
-- adversarial M-4: the auto-created default sandbox config stored the default ports, so a later
+- the auto-created default sandbox config stored the default ports, so a later
   LETTA_LANDLOCK_TCP_CONNECT_PORTS never applied while the startup report said it did. A stored config now
   keeps the ports only when they differ from the operator's list, and a stored config without ports follows the
   current setting. With an invalid setting every Landlock tool run fails, and the report now says so.
-- security L-1: the reserved ports missed the server's PORT when it isn't 8283 and the in-container
+- security : the reserved ports missed the server's PORT when it isn't 8283 and the in-container
   OpenTelemetry collector (4317, 4318, 8888). Sandbox configs can be created by any org user, so a config may now
   only narrow the operator's list (LETTA_LANDLOCK_TCP_CONNECT_PORTS, or the default 53, 80, 443), not add to it.
 """
@@ -43,7 +43,7 @@ def _reread(stored):
     return SandboxConfig(type=SandboxType.LANDLOCK, config=stored).get_landlock_config()
 
 
-# --- M-4: stored configs follow the operator's setting ---
+# --- : stored configs follow the operator's setting ---
 
 
 def test_the_default_config_is_stored_without_ports():
@@ -84,7 +84,7 @@ def test_both_manager_paths_store_through_the_helper():
     assert calls.get("update_sandbox_config_async", 0) >= 1
 
 
-# --- L-1: configs only narrow; more reserved ports ---
+# --- : configs only narrow; more reserved ports ---
 
 
 def test_a_config_may_not_add_a_port_to_the_default():

@@ -43,7 +43,7 @@ KINDS = ["landlock", "local"]
 def test_upg1_stored_legacy_default_resolves_to_current(env, kind):
     m, ST, legacy, current = env
     _, out = _resolved(m, ST, kind, legacy)
-    assert out == current, f"stored legacy default {legacy!r} kept as {out!r}; expected {current!r} (UPG-1)"
+    assert out == current, f"stored legacy default {legacy!r} kept as {out!r}; expected {current!r} (1)"
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -52,7 +52,7 @@ def test_upg1_legacy_default_spellings(env, kind, spelling):
     m, ST, legacy, current = env
     stored = "~/.letta/tool_execution_dir" if spelling == "tilde" else legacy + "/"
     _, out = _resolved(m, ST, kind, stored)
-    assert out == current, f"{spelling} spelling {stored!r} kept as {out!r}; expected {current!r} (UPG-1)"
+    assert out == current, f"{spelling} spelling {stored!r} kept as {out!r}; expected {current!r} (1)"
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -61,7 +61,7 @@ def test_upg1_legacy_default_honours_tool_exec_dir(env, monkeypatch, kind, tmp_p
     op = str(tmp_path / "operator" / "exec")
     monkeypatch.setattr(m.tool_settings, "tool_exec_dir", op)
     _, out = _resolved(m, ST, kind, legacy)
-    assert out == op, f"with tool_exec_dir set, the legacy default resolved to {out!r}, not {op!r} (UPG-1)"
+    assert out == op, f"with tool_exec_dir set, the legacy default resolved to {out!r}, not {op!r}"
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -71,7 +71,7 @@ def test_upg1_custom_paths_are_kept(env, kind, tmp_path):
     for stored in ("/srv/tools", os.path.join(legacy, "sub"), os.path.join(home, ".letta", "other_dir"),
                    os.path.join(home, "tool_execution_dir")):
         _, out = _resolved(m, ST, kind, stored)
-        assert out == stored, f"custom sandbox_dir {stored!r} was rewritten to {out!r} (UPG-1 must only remap the exact legacy default)"
+        assert out == stored, f"custom sandbox_dir {stored!r} was rewritten to {out!r} (must only remap the exact legacy default)"
 
 
 @pytest.mark.parametrize("kind", KINDS)

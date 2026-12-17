@@ -1507,7 +1507,7 @@ async def _run_flow_on(manager, as_port: int, actor) -> None:
     response = None
     # every non-/mcp request (well-known metadata discovery, registration,
     # token exchange) is PROXIED to the real authorization server — mcp
-    # 1.30.0 builds its metadata URLs per SEP-985/RFC 8414 (utils.py:
+    # 1.30.0 builds its metadata URLs per RFC 8414 (utils.py:
     # build_protected_resource_metadata_discovery_urls tries
     # /.well-known/oauth-protected-resource{path} then the root one;
     # build_oauth_authorization_server_metadata_discovery_urls with no PRM

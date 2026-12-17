@@ -27,7 +27,7 @@ def is_zai_reasoning_model(model_name: str) -> bool:
 class ZAIClient(OpenAIClient):
     """Z.ai (ZhipuAI) client - uses OpenAI-compatible API."""
 
-    KEY_PROVIDER = "zai"  # v0.16.42 K-1: inherited OpenAIClient paths bind this provider's key
+    KEY_PROVIDER = "zai"  # inherited OpenAIClient paths bind this provider's key
 
     def requires_auto_tool_choice(self, llm_config: LLMConfig) -> bool:
         return False
@@ -163,7 +163,7 @@ class ZAIClient(OpenAIClient):
     @trace_method
     async def request_embeddings(self, inputs: List[str], embedding_config: EmbeddingConfig) -> List[List[float]]:
         """Request embeddings given texts and embedding config"""
-        # v0.16.42 K-7: this path referenced an undefined name and never worked (Z.ai embeddings were never wired up).
+        # this path referenced an undefined name and never worked (Z.ai embeddings were never wired up).
         # Refuse plainly instead of building a client.
         raise NotImplementedError("Z.ai embeddings are not supported.")
 

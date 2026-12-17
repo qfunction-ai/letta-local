@@ -1,4 +1,4 @@
-"""Reviewer-authored (R-2 / I68-1 / I71-3), version 2. Do not edit; report problems instead.
+"""Reviewer-authored, version 2. Do not edit; report problems instead.
 
 The swap happens inside open(): by then the code under test has already done its
 pre-open lstat on a regular file, and a symlink to an outside "root-only" file is

@@ -109,7 +109,7 @@ class GitEnabledBlockManager(BlockManager):
             block = result.scalar_one_or_none()
 
             if block:
-                # v0.16.37 (review P-16 follow-up): git sync is a mutation
+                # v0.16.37 (review follow-up): git sync is a mutation
                 # route like any other — a git file must not rewrite a
                 # read-only block's value/description, and must NOT flip
                 # read_only to False (a committed file would disarm the

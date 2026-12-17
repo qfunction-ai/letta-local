@@ -300,7 +300,7 @@ if env_cors_origins:
     cors_origins.extend(env_cors_origins.split(","))
 
 def _constants_letta_dir() -> str:
-    """I26-1: single source of truth — constants.LETTA_DIR honors the env
+    """single source of truth — constants.LETTA_DIR honors the env
     var AND treats an empty value as unset (falling back to ~/.letta),
     unlike os.environ.get with a default. Without this, LETTA_DIR="" gave
     settings a "" path (cwd-relative logs/pg_uri/conf.yaml)."""
@@ -490,7 +490,7 @@ class Settings(BaseSettings):
     @field_validator("letta_dir", mode="before")
     @classmethod
     def _empty_letta_dir_is_unset(cls, v):
-        # I26-1: LETTA_DIR="" via the env alias yields Path("") == "." —
+        # LETTA_DIR="" via the env alias yields Path("") == "." —
         # treat empty as unset and fall back to the constants default.
         if v is None or (isinstance(v, (str, Path)) and not str(v).strip()):
             return Path(_constants_letta_dir())
@@ -525,7 +525,7 @@ class Settings(BaseSettings):
     # zero-injection-surface deployments may opt out — semantics documented
     # in the field description (pre-existing __canary__ blocks stay as
     # inert prompt text; all other security subsystems unconditional).
-    # W-1 (v0.16.43): time budget (seconds) for the startup stored-secret scan.
+    # v0.16.43: time budget (seconds) for the startup stored-secret scan.
     # The scan pages sandbox-config and agent env vars in the background and
     # warns when a stored value carries a server secret. A value <= 0 disables
     # the scan entirely (one info line at startup). The budget bounds real
@@ -534,7 +534,7 @@ class Settings(BaseSettings):
     secret_scan_budget_seconds: float = Field(
         default=5.0,
         description=(
-            "Time budget in seconds for the startup stored-secret scan (W-1). "
+            "Time budget in seconds for the startup stored-secret scan. "
             "The scan is a background task; when the budget expires it logs "
             "'scan incomplete' and stops. Values <= 0 disable the scan."
         ),
@@ -578,7 +578,7 @@ class Settings(BaseSettings):
 
     redis_host: Optional[str] = Field(default=None, description="Host for Redis instance")
     redis_port: Optional[int] = Field(default=6379, description="Port for Redis instance")
-    # v0.16.41 (S-2/U-3): internal Redis runs with a generated password
+    # v0.16.41: internal Redis runs with a generated password
     # (loopback bind). The env var is LETTA_REDIS_PASSWORD.
     redis_password: Optional[str] = Field(default=None, description="Password for Redis instance")
 
@@ -717,7 +717,7 @@ class Settings(BaseSettings):
     # startup.sh writes; see resolved_encryption_key() for the order and the
     # validation rules.
     encryption_key_file: Optional[str] = None
-    # v0.16.39 (B-4): refuse to start when secrets would be stored in plaintext.
+    # v0.16.39: refuse to start when secrets would be stored in plaintext.
     # v0.16.44: the requirement is ON by default — encryption is no longer
     # optional. Setting this to false does NOT disable it (one WARNING says
     # so at startup); the only opt-out is allow_plaintext_secrets below.

@@ -30,7 +30,7 @@ def _build_base_url(model_endpoint: str) -> str:
 class BasetenClient(OpenAIClient):
     """Baseten client — serves models via OpenAI-compatible Engine-Builder API."""
 
-    KEY_PROVIDER = "baseten"  # v0.16.42 K-1: inherited OpenAIClient paths bind this provider's key
+    KEY_PROVIDER = "baseten"  # inherited OpenAIClient paths bind this provider's key
 
     def requires_auto_tool_choice(self, llm_config: LLMConfig) -> bool:
         return False
@@ -90,7 +90,7 @@ class BasetenClient(OpenAIClient):
                             if not block.get("text", "").strip():
                                 block["text"] = "."
 
-        # Kimi K2.5 requires opt-in for reasoning via chat_template_args
+        # Kimi KK2.5 requires opt-in for reasoning via chat_template_args
         if llm_config.model == "moonshotai/Kimi-K2.5" and llm_config.enable_reasoner:
             extra = data.get("extra_body", {})
             extra["chat_template_args"] = {"enable_thinking": True}
@@ -105,7 +105,7 @@ class BasetenClient(OpenAIClient):
         return data
 
     def _bound_client_kwargs(self, llm_config: LLMConfig, byok_key: Optional[str]) -> dict:
-        """Build OpenAI client kwargs for Baseten (v0.16.42 K-1b.2: the key is bound by resolve_api_key).
+        """Build OpenAI client kwargs for Baseten (v0.16.42: the key is bound by resolve_api_key).
 
         Custom deployments use Api-Key header auth; their URL is built from the model ID and must be
         a Baseten-owned host. Serverless uses standard Bearer token auth at the configured base.

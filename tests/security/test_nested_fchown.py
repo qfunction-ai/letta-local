@@ -1,4 +1,4 @@
-# TestI602 / I60-2: promoting nested .staging/a/b/f creates a/ and a/b/
+# TestI602 / : promoting nested .staging/a/b/f creates a/ and a/b/
 # through the ownership helper (fchown runs for each), and the file is
 # promoted. Calls the real AsyncToolSandboxBase.promote_staging_files.
 # pwd.getpwnam and os.fchown are patched on the shared modules, so this
@@ -41,5 +41,5 @@ def test_nested_promotion_fchowns_each_new_dir(tmp_path, monkeypatch):
     assert (agent_dir / "a" / "b" / "f").read_bytes() == b"nested\n", "the nested file was not promoted"
     a_ino = os.lstat(agent_dir / "a").st_ino
     ab_ino = os.lstat(agent_dir / "a" / "b").st_ino
-    assert a_ino in chowned, "fchown did not run for a/ (I60-2)"
-    assert ab_ino in chowned, "fchown did not run for a/b/ (I60-2)"
+    assert a_ino in chowned, "fchown did not run for a/"
+    assert ab_ino in chowned, "fchown did not run for a/b/"

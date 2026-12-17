@@ -1,7 +1,7 @@
-"""The same-uid gate (N-3): when the server's uid equals the sandbox
+"""The same-uid gate: when the server's uid equals the sandbox
 uid, tool executions would run with no uid separation from the server —
-N-3 broken. The default is REFUSAL with a named error (fail closed, the
-U-5 voice); LETTA_SANDBOX_REDUCED_ISOLATION=1 is the operator's explicit
+This broke. The default is REFUSAL with a named error (fail closed, the
+fail-closed voice); LETTA_SANDBOX_REDUCED_ISOLATION=1 is the operator's explicit
 opt-in to the reduced-isolation mode, and the execution then carries the
 reduced_isolation marker in the wrapper config so health/status can
 report it."""

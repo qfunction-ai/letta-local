@@ -1,4 +1,4 @@
-"""HTTP client for MCP connections (v0.16.43, M-2 + ENT-1): one lookup, validated, pinned;
+"""HTTP client for MCP connections (v0.16.43,  + ): one lookup, validated, pinned;
 one transport, two paths (direct/pinned and proxied-by-hostname); same-origin redirects
 followed internally, max 3 follows; cross-origin, downgrades and capped redirects handed
 back to the caller unfollowed. Host and sni_hostname always come from the logical
@@ -133,7 +133,7 @@ async def _resolve_and_validate(host: str, port: int) -> tuple[str, list]:
 
 
 def _pinned_url(url: str, ip: str) -> str:
-    """The URL with its hostname replaced by an ALREADY-VALIDATED IP (V-2)."""
+    """The URL with its hostname replaced by an ALREADY-VALIDATED IP."""
     from urllib.parse import urlparse
 
     parsed = urlparse(url)
@@ -228,7 +228,7 @@ class _MCPTransport(httpx.AsyncHTTPTransport):
                     request.method, logical,
                     content=request.read(),
                     headers=dict(request.headers),
-                    extensions=dict(request.extensions),  # carry the timeout (R3)
+                    extensions=dict(request.extensions),  # carry the timeout
                 )
                 request.extensions["sni_hostname"] = httpx.URL(logical).host
                 await response.aclose()  # don't hold the connection across the hop
@@ -242,7 +242,7 @@ def guarded_mcp_http_client(
     auth: httpx.Auth | None = None,
     follow_redirects: bool | None = None,
 ) -> httpx.AsyncClient:
-    """An McpHttpClientFactory: the SDK's client, pinned or proxied per ENT-1.
+    """An McpHttpClientFactory: the SDK's client, pinned or proxied per the proxy rules.
 
     The transports call the factory with whatever kwargs their SDK version
     uses (fastmcp 2.14.7 passes follow_redirects=True on the streamable

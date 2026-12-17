@@ -1,6 +1,6 @@
 """A BYOK provider's model handles can't take over the server's.
 
-K-8 run 3 (review issue, 1 December): a BYOK OpenAI provider with a custom base URL listed its model as
+ run 3 (review issue, 1 December): a BYOK OpenAI provider with a custom base URL listed its model as
 openai-proxy/<model>, the server's own handle, and a handle lookup preferred the org's own model. While that
 BYOK provider existed, an agent on the server's handle sent its chat to the BYOK provider's endpoint; agents
 created earlier re-resolve their handle on every run. The fix, one layer per test group:
@@ -100,7 +100,7 @@ def test_names_of_base_providers_and_their_handle_prefixes_are_refused():
 
     assert "existing base provider" in byok_name_conflict("openai", {"openai"}, set())
     assert "server model handles" in byok_name_conflict("custom", set(), {"custom"})
-    assert "contains '/'" in byok_name_conflict("team/a", set(), set())  # F2
+    assert "contains '/'" in byok_name_conflict("team/a", set(), set())
     assert byok_name_conflict("team-a", set(), set()) is None
     assert byok_name_conflict("k8byok", {"openai"}, {"openai-proxy", "custom"}) is None
 
@@ -161,7 +161,7 @@ def test_migration_follows_p0_3_and_is_the_only_head():
     assert MIGRATION.exists()
     assert _rev(MIGRATION) == ("c41f9e2a7b3d", "1877043c8c52")
     children = [p.name for p in (ROOT / "alembic/versions").glob("*.py") if _rev(p)[1] == "c41f9e2a7b3d"]
-    # v0.16.43 DS-1 follows it (test_legacy_plaintext_columns.py keeps that one the only head)
+    # v0.16.43  follows it (test_legacy_plaintext_columns.py keeps that one the only head)
     assert children == ["e7d1a3b5c9f2_clear_legacy_plaintext_secrets.py"], children
 
 
@@ -171,9 +171,9 @@ def test_migration_is_one_postgres_statement_with_an_audit_trail():
     assert text.count("op.execute(") == 1 and "op.execute(MIGRATE_SQL)" in text
     assert "DO $$" in text
     assert "p.provider_category = 'byok'" in text
-    assert "NOT starts_with(pm.handle, p.name || '/')" in text  # names may contain "/" (F2)
+    assert "NOT starts_with(pm.handle, p.name || '/')" in text  # names may contain "/"
     assert "'model_route_migrated'" in text
     assert "'pinned_to_byok'" in text and "'returned_to_server'" in text
     assert "a.llm_config->>'provider_name' = m.provider_name" in text
-    assert "(a._created_by_id IS NOT NULL AND a._created_by_id = m.provider_owner)" in text  # no NULL match (F2)
+    assert "(a._created_by_id IS NOT NULL AND a._created_by_id = m.provider_owner)" in text  # no NULL match
     assert "COMPACTION_SQL" in text and "CONVERSATIONS_SQL" in text and "'shadowed_by_server'" in text

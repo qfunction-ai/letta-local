@@ -54,7 +54,7 @@ def sqlite_reg(monkeypatch, tmp_path):
 
     async def init():
         async with engine.begin() as conn:
-            # column sets mirroring SECRET_TABLES, plus the legacy plaintext columns (v0.16.43 DS-1, LEGACY_COLUMNS)
+            # column sets mirroring SECRET_TABLES, plus the legacy plaintext columns (v0.16.43, LEGACY_COLUMNS)
             schema = {
                 "agent_environment_variables": ["value_enc", "value"],
                 "sandbox_environment_variables": ["value_enc", "value"],

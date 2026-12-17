@@ -52,7 +52,7 @@ class RemoteGPUMonitor:
 
     async def _auto_detect_and_read(self) -> Optional[float]:
         """Try to auto-detect the sidecar format and read."""
-        # Try DCGM-Exporter first (Prometheus format, most common in K8s)
+        # Try DCGM-Exporter first (Prometheus format, most common in KK8s)
         if "/metrics" in self.metrics_url or ":9400" in self.metrics_url:
             return await self._read_dcgm_exporter()
 

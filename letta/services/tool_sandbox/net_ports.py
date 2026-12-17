@@ -1,9 +1,9 @@
-"""TCP connect ports for network-enabled sandboxed tools (v0.16.42 P3-0).
+"""TCP connect ports for network-enabled sandboxed tools (v0.16.42).
 
 Landlock network rules name a port, not an address, so an allowed port is reachable on every host,
 loopback included. The default adds 53 and 443: glibc resolves over TCP in the sandbox
 (RES_OPTIONS=use-vc, because the seccomp filter denies UDP), and without 53 a network-enabled tool
-couldn't resolve any hostname (.41 regression, probe P3-0). Plain-HTTP 80 left the default in
+couldn't resolve any hostname (.41 regression). Plain-HTTP 80 left the default in
 v0.16.44 — https-only egress by default; an operator can re-add it via the env var.
 
 The operator can replace the list (a proxy port, an internal API) with LETTA_LANDLOCK_TCP_CONNECT_PORTS,

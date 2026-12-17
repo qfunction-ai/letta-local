@@ -35,11 +35,11 @@ SDK_NAMES = {"OpenAI", "AsyncOpenAI", "AzureOpenAI", "AsyncAzureOpenAI", "Anthro
 
 # file -> (count, why it is safe)
 KEY_READS = {
-    "letta/server/server.py": (26, "registers base providers from settings, each with its settings base URL (Interim-300: +2 — build_server_vllm_provider unwraps the vllm_api_key SecretStr and reads it for the provider's api_key)"),
+    "letta/server/server.py": (26, "registers base providers from settings, each with its settings base URL: +2 — build_server_vllm_provider unwraps the vllm_api_key SecretStr and reads it for the provider's api_key)"),
     "letta/llm_api/google_ai_client.py": (2, "Google SDK, fixed Google host, no stored URL; BYOK without a key refused"),
     "letta/schemas/providers/anthropic.py": (1, "truthiness check; the SDK default host is used"),
     "letta/server/rest_api/proxy_helpers.py": (1, "Anthropic proxy only; upstream is the fixed api.anthropic.com"),
-    "letta/agents/voice_agent.py": (1, "fixed api.anthropic.com; class is never instantiated (Phase 3 R2A-7)"),
+    "letta/agents/voice_agent.py": (1, "fixed api.anthropic.com; class is never instantiated (Phase 3 )"),
     "letta/agents/letta_agent.py": (1, "truthiness check only"),
     "letta/helpers/tpuf_client.py": (1, "truthiness check only"),
 }

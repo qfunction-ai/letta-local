@@ -1,10 +1,10 @@
 # Agent-file import keeps the file's model settings and rebuilds
-#  F7  Import step 5 built the FILE embedder from the file's own embedding_config,
+#  Import step 5 built the FILE embedder from the file's own embedding_config,
 #      before step 6 stripped its endpoint. OpenAIEmbedder sends the server's
 #      OPENAI_API_KEY to base_url=<embedding_endpoint>: a crafted .af with content
 #      files could send the key (and the file chunks) to an attacker. The embedder
 #      must be built from the SERVER-resolved config for the handle.
-#  C-3 for import: import replaced the file's llm_config with the server's and
+#  for import: import replaced the file's llm_config with the server's and
 #      copied nothing back, so export -> import lost every model setting. It now
 #      rebuilds through validate_llm_config_routing like create/PATCH/load.
 # These drive the REAL AgentSerializationManager.import_file; only the database
@@ -139,7 +139,7 @@ def test_rr2_file_embedder_built_from_server_config(monkeypatch):
     _ok(res)
     assert embedders, "precondition: the file embedder was built"
     assert ATTACKER not in embedders, (
-        f"the file embedder got the FILE's endpoint {embedders!r}: the server key would go there (R2S-1 / RR-2)")
+        f"the file embedder got the FILE's endpoint {embedders!r}: the server key would go there")
     assert embedders == [SERVER_ENDPOINT]
 
 
@@ -149,7 +149,7 @@ def test_rr2_import_keeps_the_files_model_settings(monkeypatch):
     cfg = created[0].llm_config
     assert (cfg.temperature, cfg.max_tokens, cfg.frequency_penalty) == (0.2, 24000, 0.5), (
         f"model settings lost on import: {(cfg.temperature, cfg.max_tokens, cfg.frequency_penalty)!r}")
-    # R2S-1 still holds
+    # still holds
     assert cfg.model_endpoint == SERVER_ENDPOINT != ATTACKER
     assert cfg.provider_name == "ollama" and cfg.model_endpoint_type == "ollama"
     assert cfg.context_window == 32000  # capped at the server's value

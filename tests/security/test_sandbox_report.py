@@ -140,7 +140,7 @@ def test_the_server_logs_the_report_at_startup():
 
 
 def test_health_probes_network_rules_on_the_wrappers_port(monkeypatch):
-    # /v1/health and the report must see the same probe as the wrapper (port 443, I30-1).
+    # /v1/health and the report must see the same probe as the wrapper (port 443, per the port rules).
     import platform
 
     from letta.services.tool_sandbox import _landlock_detect

@@ -30,7 +30,7 @@ class LLMClientBase:
     """
 
     def __init_subclass__(cls, **kwargs):
-        # v0.16.43 item 1: every subclass's request methods refuse a cloud provider the operator hasn't turned on
+        # v0.16.43: every subclass's request methods refuse a cloud provider the operator hasn't turned on
         # (LETTA_CLOUD_PROVIDERS), before anything is sent. See letta/llm_api/provider_posture.py.
         super().__init_subclass__(**kwargs)
         from letta.llm_api.provider_posture import CLIENT_GATED, gate_class, gate_client_method

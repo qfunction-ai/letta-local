@@ -70,7 +70,7 @@ def load_config_file(config_path: str | Path | None = None) -> dict[str, Any]:
     paths_to_check = []
 
     # Check in order of precedence (lowest to highest)
-    # v0.16.41 (I25-3/sandbox crash): stat() on /root/.letta/conf.yaml
+    # v0.16.41 (sandbox crash): stat() on /root/.letta/conf.yaml
     # raises EACCES when the process runs as the sandbox uid (via setpriv)
     # and /root is mode 700 — Path.exists() propagates that OSError on some
     # paths. Sandbox tool processes import letta.settings →

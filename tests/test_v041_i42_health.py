@@ -1,4 +1,4 @@
-"""I42-1 (rewritten for ): /v1/health/ returns the coarse set —
+"""(rewritten for ): /v1/health/ returns the coarse set —
 status, version, secure_mode, encryption, sandbox_enforced — and none of
 the detail fields that moved to GET /v1/admin/posture. Calling the route
 (not importing it) since the earlier AttributeError only fired at request

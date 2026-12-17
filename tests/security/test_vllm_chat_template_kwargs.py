@@ -177,7 +177,7 @@ def test_vllm_compose_uses_the_proxy_and_the_secret():
 
 
 def test_check_vllm_isolation_n3_uses_the_shared_helper():
-    """N-3c item 6: the rebuilt N-3 block drives the SHARED helper — build_tool_source
+    """The rebuilt provenance block drives the SHARED helper — build_tool_source
     for the tool source, parse_agent_reply for the response — under the consistent name
     rig_probe27 (matching build_tool_source's entry function)."""
     iso = (ROOT / "scripts/vllm-reference/check_vllm_isolation.sh").read_text()
@@ -187,7 +187,7 @@ def test_check_vllm_isolation_n3_uses_the_shared_helper():
     assert "Call rig_probe27 now" in iso
 
 def test_vllm_compose_base_port_agrees_with_the_proxy_listen_port():
-    """N-3b item 1: the compose VLLM_API_BASE port must equal the proxy's listen port
+    """b : the compose VLLM_API_BASE port must equal the proxy's listen port
     (read BOTH files — a source-text coincidence is not the check)."""
     import re
     compose = (ROOT / "scripts/vllm-reference/docker-compose.vllm.yml").read_text()
@@ -314,7 +314,7 @@ def test_derived_schema_name_is_n3_probe_for_the_isolation_form():
     assert schema.get("name") == "rig_probe27", schema.get("name")
 
 
-# ---- N-3c item 1: the FIFO-in-scanned-root hang test ----
+# ---- N-3c : the FIFO-in-scanned-root hang test ----
 
 def test_n3_scan_with_fifo_in_tmp_finishes(tmp_path):
     """A FIFO inside a scanned root must not block n3_scan (the CI host-suite hang):
@@ -355,10 +355,10 @@ def test_n3_scan_reports_large_files_as_invalid_large(tmp_path):
     assert results["35.4-files"] == "INVALID(large:1)", results["35.4-files"]
 
 
-# ---- adv L-3: the BYOK embedding key-scoping tests ----
+# ---- : the BYOK embedding key-scoping tests ----
 
 async def test_byok_embedding_uses_the_byok_key_not_the_server_key(monkeypatch, tmp_path):
-    """adv L-3 part 2 (the leak): a BYOK provider whose base_url equals the server's own
+    """the SSRF hole part 2 (the leak): a BYOK provider whose base_url equals the server's own
     base URL must bind the BYOK provider's own key for embeddings — never the server's
     key. RED today: the embed path binds the server key by URL matching."""
     import asyncio
@@ -407,9 +407,9 @@ async def test_byok_embedding_uses_the_byok_key_not_the_server_key(monkeypatch, 
 
 
 async def test_byok_embedding_at_its_own_base_url_binds_byok_key_and_url(monkeypatch, tmp_path):
-    """adv L-3 RED-1 (decision 1): a BYOK provider at ITS OWN base_url (not the server's)
+    """the SSRF hole RED-1 (decision 1): a BYOK provider at ITS OWN base_url (not the server's)
     must give embed kwargs carrying that provider's key AND its own base_url. Pre-fix the
-    embed path never resolves BYOK at all (the K-1 posture: no provider category, no BYOK
+    embed path never resolves BYOK at all (the posture: no provider category, no BYOK
     key), so the request binds the server key by URL matching — or is refused outright."""
     import sys
     sys.path.insert(0, str(ROOT))
@@ -457,7 +457,7 @@ async def test_byok_embedding_at_its_own_base_url_binds_byok_key_and_url(monkeyp
     assert kwargs["base_url"] == byok_url, f"wrong endpoint: {kwargs['base_url']}"
 
 async def test_byok_embedding_handle_from_another_org_is_refused(monkeypatch, tmp_path):
-    """adv L-3 item 3 (ENT-1): a handle naming a provider in ANOTHER organisation must be
+    """the SSRF hole : a handle naming a provider in ANOTHER organisation must be
     refused, not resolved — the lookup is scoped to the calling actor's organisation."""
     import sys
     sys.path.insert(0, str(ROOT))
@@ -503,7 +503,7 @@ async def test_byok_embedding_handle_from_another_org_is_refused(monkeypatch, tm
     with pytest.raises(KeyBindingRefused, match="does not exist in this organisation"):
         await client._prepare_client_kwargs_embedding_async(cfg)
 async def test_stored_prefix_config_at_server_url_with_byok_handle_gets_byok_key(monkeypatch, tmp_path):
-    """adv L-3 item 4: a stored, pre-fix-shaped config (BYOK provider at the server's
+    """the SSRF hole : a stored, pre-fix-shaped config (BYOK provider at the server's
     URL, handle naming the BYOK provider) must get the BYOK key or a refusal — never
     the server key — without any migration. Pre-fix configs DO carry `handle`: both the
     BYOK branch (get_embedding_config_from_handle -> list_embedding_models_async sets
@@ -555,7 +555,7 @@ async def test_stored_prefix_config_at_server_url_with_byok_handle_gets_byok_key
     assert kwargs["api_key"] != server_key
 
 
-# ---- adv L-3 round 2 (review 7390586352): the sync branch is gone; one async path ----
+# ----  round 2: the sync branch is gone; one async path ----
 
 def _no_provider_manager_in_builder():
     """Structural check: _prepare_client_kwargs_embedding must not reference

@@ -19,7 +19,7 @@ SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "prove_red_green.sh"
 
 
 def _clean_env(**extra: str) -> dict[str, str]:
-    # Same convention as test_hook_baseline.py and test_hook_ruff_gate.py (P0-10).
+    # Same convention as test_hook_baseline.py and test_hook_ruff_gate.py
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "PYTEST"))}
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env.update(extra)

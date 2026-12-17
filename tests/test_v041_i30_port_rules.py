@@ -1,4 +1,4 @@
-"""I30-1: connect rules are per-allowed-port ([53, 443] default since v0.16.44; [80, 443] before), bind is
+"""connect rules are per-allowed-port ([53, 443] default since v0.16.44; [80, 443] before), bind is
 denied entirely unless explicit bind ports are configured, and the probe
 uses a real port. Canary: a port=0 rule call fails these tests."""
 
@@ -65,7 +65,7 @@ class TestPerPortRules:
         """Canary: the old port-less call (defaulting to port 0) must be gone."""
         calls = _drive(dict(BASE), monkeypatch)
         for right, port in calls["net_rules"]:
-            assert port != 0, "a port=0 rule is the I30-1 bug — connect rules must name real ports"
+            assert port != 0, "a port=0 rule is a bug — connect rules must name real ports"
 
     def test_bind_denied_without_explicit_ports(self, monkeypatch):
         cfg = dict(BASE)

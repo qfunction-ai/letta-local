@@ -1,5 +1,5 @@
-# C-4 (adversarial correctness review, fix in .41): importing an agent file whose
-# agent has NO embedding crashed. The R2S-1 rebuild looked up a None embedding
+# ersarial correctness review, fix in .41): importing an agent file whose
+# agent has NO embedding crashed. The rebuild looked up a None embedding
 # handle. These tests drive the REAL AgentSerializationManager.import_file, with
 # the database managers stubbed and ProviderManager's handle lookups replaced.
 #
@@ -8,7 +8,7 @@
 # - an override config without a handle is refused;
 # - an unknown handle gets the named refusal. The lookups raise
 #   letta.orm.errors.NoResultFound, which the import must catch.
-# - R2S-1 still holds: no file-supplied endpoint survives.
+# -  still holds: no file-supplied endpoint survives.
 import asyncio
 import importlib
 from types import SimpleNamespace
@@ -118,11 +118,11 @@ def _assert_ok(res):
 def test_c4_no_embedding_imports_without_lookup(monkeypatch):
     res, created, lookups = _run_import(monkeypatch, file_emb="none")
     _assert_ok(res)
-    assert lookups == [], f"a None/absent embedding handle must never be looked up (C-4); lookups={lookups!r}"
+    assert lookups == [], f"a None/absent embedding handle must never be looked up lookups={lookups!r}"
     assert len(created) == 1
     assert created[0].embedding_config is None
     assert created[0].embedding is None
-    # R2S-1 still holds on the llm side
+    # still holds on the llm side
     assert created[0].llm_config.model_endpoint == SERVER_EMB_ENDPOINT != ATTACKER
 
 

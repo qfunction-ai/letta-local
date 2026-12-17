@@ -1,4 +1,4 @@
-"""P2: the agent stops at max_steps.
+"""the agent stops at max_steps.
 
 Drives LettaAgentV3 with mocks (the test_approval_binding_behavioral
 pattern): the model stub returns a tool call on every step and the

@@ -50,7 +50,7 @@ ALLOWED_WRITE_FUNCTIONS = {
     ("services/agent_manager.py", "modify_block_by_label_async"),
     # Creation-time default description injection on not-yet-persisted blocks
     ("services/agent_manager.py", "create_agent_async"),
-    # Protective-direction canary read_only upgrades (v0.16.33, P-15 arming)
+    # Protective-direction canary read_only upgrades (v0.16.33 arming)
     ("security/agent_security.py", "load_canary"),
     ("security/agent_security.py", "_persist_canary_read_only"),
     ("security/agent_security.py", "_create_canary_block"),

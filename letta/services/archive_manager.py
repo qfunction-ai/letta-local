@@ -81,7 +81,7 @@ class ArchiveManager:
         actor: PydanticUser = None,
         embedding_config: Optional[EmbeddingConfig] = None,
     ) -> PydanticArchive:
-        """Update archive name and/or description, or repair its embedding config (v0.16.42 K-5: the
+        """Update archive name and/or description, or repair its embedding config (v0.16.42: the
         caller resolves it through ProviderManager.embedding_config_for_update)."""
         async with db_registry.async_session() as session:
             archive = await ArchiveModel.read_async(

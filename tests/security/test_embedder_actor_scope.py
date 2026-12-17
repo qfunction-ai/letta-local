@@ -1,5 +1,5 @@
 """The file-upload embedding path must carry the calling actor: BYOK
-handle resolution is org-scoped (adv L-3), so a file embedding with a
+handle resolution is org-scoped (the SSRF hole), so a file embedding with a
 handle-carrying config runs the resolver with the caller's identity — and
 a client without an actor is refused explicitly, never silently."""
 

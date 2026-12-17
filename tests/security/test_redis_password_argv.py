@@ -1,6 +1,6 @@
 """Redis never learns the password through argv.
 
-S-12: importing an agent file defaulted to override_existing_tools=True, so an uploaded file could replace the
+: importing an agent file defaulted to override_existing_tools=True, so an uploaded file could replace the
 source code of an existing tool that other agents run. Every import entry point now defaults to False; a caller
 who wants the overwrite asks for it.
 

@@ -547,7 +547,7 @@ async def _update_trace_attributes(request: Request):
         try:
             with tracer.start_as_current_span("trace.request_body"):
                 body = await request.json()
-                # F4 (independent review): the key names only. A body value can be a secret whose key
+                #: the key names only. A body value can be a secret whose key
                 # says nothing (an environment variable's "value"), so no body value is recorded.
                 if isinstance(body, dict):
                     span.set_attribute("http.request.body.keys", ",".join(sorted(str(k) for k in body)))
@@ -750,11 +750,11 @@ def trace_method(func):
             MAX_TOTAL_SIZE = 1024 * 1024 * 4  # 4MB
             total_size = 0
 
-            from letta.otel.redact import REDACTED, is_secret_name, redact  # v0.16.42 R2S-4
+            from letta.otel.redact import REDACTED, is_secret_name, redact  # v0.16.42
 
             for name, value in param_items:
                 try:
-                    # R2S-4: a secret-named parameter is recorded as redacted; anything else is
+                    # a secret-named parameter is recorded as redacted; anything else is
                     # recorded with the secrets inside it (dict keys, model fields, Secret objects) redacted.
                     if is_secret_name(name):
                         span.set_attribute(f"parameter.{name}", REDACTED)
@@ -809,7 +809,7 @@ def trace_method(func):
                         total_size += len(param_value)
                         continue
 
-                    # R2S-4: secrets inside the value (dict keys, model fields, Secret objects) are redacted
+                    # secrets inside the value (dict keys, model fields, Secret objects) are redacted
                     # before it is turned into a string.
                     value = redact(value)
 
@@ -963,7 +963,7 @@ def safe_json_dumps(data) -> str:
 def log_attributes(attributes: Dict[str, Any]) -> None:
     current_span = trace.get_current_span()
     if current_span:
-        from letta.otel.redact import REDACTED, is_secret_name  # v0.16.42 R2S-4
+        from letta.otel.redact import REDACTED, is_secret_name  # v0.16.42
 
         current_span.set_attributes({k: (REDACTED if is_secret_name(k) else v) for k, v in attributes.items()})
 
@@ -979,7 +979,7 @@ def log_event(name: str, attributes: Optional[Dict[str, Any]] = None, timestamp:
                 return v
             return str(v)
 
-        from letta.otel.redact import redact_param  # v0.16.42 R2S-4
+        from letta.otel.redact import redact_param  # v0.16.42
 
         attributes = {k: _safe_convert(redact_param(k, v)) for k, v in attributes.items()} if attributes else None
         current_span.add_event(name=name, attributes=attributes, timestamp=timestamp)

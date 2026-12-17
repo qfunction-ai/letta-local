@@ -14,7 +14,7 @@ Streaming coverage (v0.16.37 status):
     LettaResponse path. Known, deliberate gaps:
       - reasoning content is unfiltered BY DESIGN on both paths (recorded
         v0.16.25 decision; reasoning is not shown as the assistant answer)
-      - tool-call chunk holdback is closed by A8 this release (v0.16.37)
+      - tool-call chunk holdback is closed this release (v0.16.37)
 """
 
 from __future__ import annotations

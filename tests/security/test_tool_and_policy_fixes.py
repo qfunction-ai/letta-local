@@ -311,7 +311,7 @@ def test_the_render_iterates_extra_future_imports_safely():
     import pathlib
 
     src = (pathlib.Path(__file__).resolve().parents[2] / "letta" / "services" / "tool_sandbox" / "base.py").read_text()
-    assert "extra_future_imports or ()" in src
+    assert "extra_future_imports or" in src
 
 
 

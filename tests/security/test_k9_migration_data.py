@@ -1,15 +1,15 @@
 """Migration c41f9e2a7b3d on real rows.
 
-The earlier K-9 migration tests only checked that SQL strings were present. These run the migration's own SQL on
+The earlier migration tests only checked that SQL strings were present. These run the migration's own SQL on
 Postgres against a seeded schema with the columns it touches, and check the rows afterwards:
 
 - a BYOK model under a server prefix is renamed to <provider>/<model>; its creator's agent is pinned, with the
-  agent's compaction model and its conversations' model overrides (adversarial review M-2);
-- another user's agent, and an agent with no recorded creator (security review L-2), go back to the server's model;
-- a provider whose name contains "/" and whose handles are already right is left alone (adversarial review M-1),
+  agent's compaction model and its conversations' model overrides;
+- another user's agent, and an agent with no recorded creator, go back to the server's model;
+- a provider whose name contains "/" and whose handles are already right is left alone,
   and one whose handles are wrong gets "<name with slash>/<model>";
 - a BYOK provider whose own name is a server handle prefix gets a "shadowed_by_server" event for its agents on a
-  handle the server also has (adversarial review M-3);
+  handle the server also has;
 - a second run changes nothing.
 
 Needs Postgres: set LETTA_TEST_PG_URI to a postgresql:// URI (user, optional password, host, port, database); a

@@ -70,7 +70,7 @@ class AsyncToolSandboxLocal(AsyncToolSandboxBase):
         Run the tool in a local sandbox environment asynchronously.
         Uses a subprocess for multi-core parallelism.
         """
-        # S-3 (fail closed): the LOCAL sandbox runs tool code with NO
+        # (fail closed): the LOCAL sandbox runs tool code with NO
         # Landlock/seccomp isolation. Refuse unless the operator explicitly
         # opted in via LETTA_ALLOW_UNSANDBOXED=true in the SERVER environment
         # (checked here, not in the tool's env — the tool code could set it).
@@ -80,7 +80,7 @@ class AsyncToolSandboxLocal(AsyncToolSandboxBase):
             from letta.services.helpers.tool_execution_helper import SandboxRefusalError
 
             raise SandboxRefusalError(
-                "SandboxType.LOCAL refused (S-3 fail-closed): the local sandbox "
+                "SandboxType.LOCAL refused fail-closed): the local sandbox "
                 "runs tool code WITHOUT Landlock/seccomp isolation. Set "
                 "LETTA_ALLOW_UNSANDBOXED=true in the SERVER environment to "
                 "explicitly opt in, or use the Landlock sandbox (the default)."
@@ -89,7 +89,7 @@ class AsyncToolSandboxLocal(AsyncToolSandboxBase):
 
         _warnings.warn(
             "LETTA_ALLOW_UNSANDBOXED=true is set: tools are running WITHOUT "
-            "sandbox isolation (S-3 opt-in). This is loud by design.",
+            "sandbox isolation opt-in). This is loud by design.",
             stacklevel=1,
         )
         if self.provided_sandbox_config:
@@ -99,7 +99,7 @@ class AsyncToolSandboxLocal(AsyncToolSandboxBase):
                 sandbox_type=SandboxType.LOCAL, actor=self.user
             )
         local_configs = sbx_config.get_local_config()
-        # RR-4: tool venvs are refused in .41
+        # tool venvs are refused in .41
         refuse_tool_venv(local_configs)
         use_venv = local_configs.use_venv
 
@@ -158,7 +158,7 @@ class AsyncToolSandboxLocal(AsyncToolSandboxBase):
                     "NO_COLOR": "1",
                     "TERM": "dumb",
                     "PYTHONUNBUFFERED": "1",
-                    # v0.16.39 (B-7, RC-8): same as the Landlock executor —
+                    # v0.16.39: same as the Landlock executor —
                     # single-threaded BLAS avoids the OpenBLAS thread-pool
                     # spawn that wedges numpy/pandas imports when clone is
                     # restricted by the sandbox.
@@ -191,7 +191,7 @@ class AsyncToolSandboxLocal(AsyncToolSandboxBase):
         """
         Prepare virtual environment asynchronously (in a background thread).
 
-        B-12 (R-1 fix, Part B review): pip/venv subprocesses NEVER get the tool
+        pip/venv subprocesses NEVER get the tool
         execution env — it carries agent secrets, and it lacks HOME (pip would
         resolve ~ to the server user's home). build_pip_subprocess_env() is the
         allowlist env: no secrets, fresh temp HOME, PIP_* passthrough.

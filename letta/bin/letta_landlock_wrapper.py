@@ -36,7 +36,7 @@ def main():
 
     config = json.loads(config_json)
 
-    # S-F1 (.41): the tool's environment arrives on stdin, not in this
+    # (.41): the tool's environment arrives on stdin, not in this
     # process's own environment, and is applied only at execve below —
     # after Landlock and seccomp. This process runs unsandboxed until then.
     tool_env = _read_tool_env(config)
@@ -53,7 +53,7 @@ def main():
 
 
 def _read_tool_env(config):
-    """S-F1: read the tool environment (a JSON object of str -> str) from
+    """read the tool environment (a JSON object of str -> str) from
     stdin when the server sends it (config env_from_stdin), then point fd 0
     at /dev/null so the tool never inherits the pipe. Malformed or missing
     input refuses the run. Returns None for direct invocations without
@@ -84,16 +84,16 @@ def _read_tool_env(config):
 
 
 def _unsandboxed_opt_in(config):
-    """S-F1: the ABI<1 opt-in is the SERVER's LETTA_ALLOW_UNSANDBOXED, which
+    """the ABI<1 opt-in is the SERVER's LETTA_ALLOW_UNSANDBOXED, which
     the server copies into the config. This process's own environment is
-    never consulted: before S-F1 it was the tool's environment, so a tool
+    never consulted: before this change it was the tool's environment, so a tool
     configuration could opt itself out of the sandbox."""
     return str(config.get("allow_unsandboxed") or "").lower() == "true"
 
 
 def _weak_abi_opt_in(config):
-    """R2A-3: the opt-in for Landlock ABI 1-2 is the SERVER's
-    LETTA_ALLOW_LANDLOCK_ABI_BELOW_3, copied into the config (as S-F1)."""
+    """the opt-in for Landlock ABI 1-2 is the SERVER's
+    LETTA_ALLOW_LANDLOCK_ABI_BELOW_3, copied into the config."""
     return str(config.get("allow_landlock_abi_below_3") or "").lower() == "true"
 
 
@@ -110,7 +110,7 @@ def _probe_net_rules(abi, NET_BIND_TCP, NET_CONNECT_TCP, landlock_create_ruleset
     # Create a throwaway ruleset to test network rule support
     test_fd = landlock_create_ruleset(0, NET_BIND_TCP | NET_CONNECT_TCP, 0)
     try:
-        # I30-1: probe with a REAL port (443). Port 0 is a literal port in
+        # probe with a REAL port (443). Port 0 is a literal port in
         # Landlock, not a wildcard — a port-0 probe tested nothing useful.
         landlock_add_net_rule(test_fd, NET_CONNECT_TCP, port=443)
         if config.get("allow_tcp_bind"):
@@ -147,7 +147,7 @@ def apply_landlock(config):
 
     abi = detect_landlock_abi()
     if abi < 1:
-        # v0.16.37 (review L-6): FAIL CLOSED. The old behavior silently ran
+        # v0.16.37: FAIL CLOSED. The old behavior silently ran
         # tool code unsandboxed — a kernel without Landlock meant every
         # sandboxed tool escaped its sandbox with no signal. Now the tool
         # fails loudly through the normal tool-error path unless the
@@ -195,12 +195,12 @@ def apply_landlock(config):
     if net_supported:
         handled_net = NET_BIND_TCP | NET_CONNECT_TCP
     elif config.get("allow_tcp_connect") or config.get("allow_tcp_bind"):
-        # I28-2 (maintainer decision): FAIL CLOSED for network-enabled tools. A
+        # (maintainer decision): FAIL CLOSED for network-enabled tools. A
         # kernel that cannot enforce Landlock net-port rules cannot enforce
         # the network boundary this tool was configured with. Degrading to
         # unrestricted networking would silently strip the sandbox's
         # network policy. Refuse with a named, actionable error.
-        # S-F4 (.41): at ANY ABI — the old `abi >= 4` guard let ABI 1-3
+        # (.41): at ANY ABI — the old `abi >= 4` guard let ABI 1-3
         # kernels (no net rules at all) run network tools with
         # unrestricted networking.
         _why = (
@@ -232,7 +232,7 @@ def apply_landlock(config):
         )
         sys.exit(1)
 
-    # v0.16.42 R2A-3: ABI 1-2 can't restrict truncate (ABI 3 adds it), so
+    # v0.16.42: ABI 1-2 can't restrict truncate (ABI 3 adds it), so
     # sandboxed code could truncate any file the sandbox uid may write. Refuse
     # by default; the operator can accept the gap with the server's
     # LETTA_ALLOW_LANDLOCK_ABI_BELOW_3=true. (chmod, chown, xattr and utime
@@ -296,10 +296,10 @@ def apply_landlock(config):
             pass  # /proc/self should always exist, but be safe
 
         # Add network rules if kernel actually supports them.
-        # I30-1 (I29-1 follow-up): with the struct fix, a rule's port is
+        # follow-up): with the struct fix, a rule's port is
         # LITERAL — the old port-less calls allowed ONLY port 0. Connect is
         # granted per allowed port from allowed_tcp_connect_ports; each rule
-        # is one (right, port) pair. P3-0: the default (net_ports) includes
+        # is one (right, port) pair. The default (net_ports) includes
         # 53 for DNS over TCP, and the list is validated here too, so a
         # reserved port (internal datastores, server API) is refused even if
         # a config reached the wrapper without the schema's check.
@@ -318,7 +318,7 @@ def apply_landlock(config):
                     landlock_add_net_rule(ruleset_fd, NET_CONNECT_TCP, port=_p)
             # Bind: network tools don't need it (they connect out). Handle
             # the right in the ruleset (so it's DENIED, not default-allowed)
-            # and add NO bind rule — bind is denied entirely. (I30-1 item 2.)
+            # and add NO bind rule — bind is denied entirely.
             if config.get("allow_tcp_bind"):
                 # Only grant bind when explicitly requested AND only on the
                 # specific ports requested; otherwise the right stays handled
@@ -337,7 +337,7 @@ def apply_seccomp(config):
     """Apply seccomp-BPF syscall filter via libseccomp."""
     from letta.services.tool_sandbox._landlock_ctypes import apply_seccomp_filter
 
-    # v0.16.41 (interim-4 G-1): the MANDATORY set is always applied on top
+    # v0.16.41: the MANDATORY set is always applied on top
     # of any configured list — io_uring creates/connects sockets in-kernel,
     # invisible to socket()-based seccomp rules. A config cannot remove it.
     blocked = config.get("blocked_syscalls", [])

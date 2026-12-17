@@ -67,7 +67,7 @@ def stubs(tmp_path):
     return d
 
 
-# ------------------------------------------------------------------ the rig (P0-1, P0-16)
+# ------------------------------------------------------------------ the rig
 
 
 def _run_rig(tmp_path, stubs, **extra):
@@ -104,7 +104,7 @@ def test_self_test_does_not_touch_docker(tmp_path, stubs):
     assert "docker" not in log, f"the self-test ran docker: {log}"
 
 
-# ------------------------------------------------------------------ check 27 (P0-5)
+# ------------------------------------------------------------------ check 27
 
 
 def test_check27_positive_control_captured_before_use():
@@ -114,7 +114,7 @@ def test_check27_positive_control_captured_before_use():
     assert assigned < first_use, "check 27 reads ${PC_RAW} before assigning it"
 
 
-# ------------------------------------------------------------------ post_evidence.sh (P0-1, P0-13)
+# ------------------------------------------------------------------ post_evidence.sh
 
 
 @pytest.fixture
@@ -122,7 +122,7 @@ def tree(tmp_path):
     smoke = tmp_path / "tree/scripts/smoke"
     smoke.mkdir(parents=True)
     shutil.copy(POST, smoke / "post_evidence.sh")
-    scanner = ROOT / "scripts/secret_scan.py"  # P0-4: post_evidence.sh runs the shared scan
+    scanner = ROOT / "scripts/secret_scan.py"  # post_evidence.sh runs the shared scan
     if scanner.exists():
         shutil.copy(scanner, smoke.parent / "secret_scan.py")
     for rig in ("smoke_test.sh", "upg_witness.sh"):

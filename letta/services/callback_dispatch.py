@@ -4,7 +4,7 @@ user-supplied callback URL.
 The URL is chosen by the user, so it goes through the shared egress
 guard (guarded_mcp_http_client): scheme/name/literal-IP validation,
 resolution, per-address checks, connection pinning, same-origin-only
-redirects, ENT-1 proxy rules. The result stored on the run/job carries
+redirects, proxy rules. The result stored on the run/job carries
 NO oracle about internal addresses:
 
 - the guard refusing (MCPRequestBlocked / ValueError) stores only

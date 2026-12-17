@@ -1,4 +1,4 @@
-"""Time-bounded regular expressions for the file tools (v0.16.42 S-17).
+"""Time-bounded regular expressions for the file tools (v0.16.42).
 
 `grep_files` takes a pattern from the model, and so from anything the model has read. The standard `re` engine
 can backtrack for minutes on a pattern such as `(a+)+$`, and it cannot be interrupted: the search ran inside a
@@ -7,7 +7,7 @@ user. The `regex` package (already a dependency) takes a per-call timeout. Every
 a per-call cap and what is left of the operation's overall deadline; running out raises `RegexTimeout`, a
 `ValueError`, so the tool returns an error to the model and the server keeps serving.
 
-F4 (independent review): the grep loops yielded every 500 lines, so a pattern that took just under the per-call
+the grep loops yielded every 500 lines, so a pattern that took just under the per-call
 cap on each line held the event loop for the whole operation budget. The loops now call `Deadline.pace()`
 before each search, which yields once the operation has held the loop for YIELD_EVERY_SECONDS. The event loop
 is then held for at most about one per-call cap plus that interval at a time.

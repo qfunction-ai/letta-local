@@ -1,4 +1,4 @@
-"""Local-first provider posture (v0.16.43 item 1).
+"""Local-first provider posture (v0.16.43).
 
 LettaLocal runs local models by default. Local model servers (Ollama, vLLM, LM Studio, ...) are always on, and so
 is a generic OpenAI-compatible endpoint: provider type `openai` with a base URL that isn't OpenAI's own host (an

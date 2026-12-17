@@ -1,4 +1,4 @@
-"""Bind server-held provider keys to server-configured endpoints (v0.16.42 K-1).
+"""Bind server-held provider keys to server-configured endpoints (v0.16.42).
 
 A server-held key for provider P is attached only when the request URL matches
 P's base URL as the server's own settings configure it. A URL that matches a
@@ -44,7 +44,7 @@ KEYLESS_URL_SETTINGS = (
 )
 
 
-# Provider-owned hosts outside a provider's base URL (v0.16.42 K-1b.2). Baseten custom deployments
+# Provider-owned hosts outside a provider's base URL (v0.16.42). Baseten custom deployments
 # are served from https://model-<id>.api.baseten.co/..., a Baseten host, so the Baseten key may go there.
 PROVIDER_HOSTS = {
     "baseten": re.compile(r"model-[a-z0-9]{1,64}\.api\.baseten\.co"),
@@ -123,7 +123,7 @@ def _owned_host(url, pattern):
 
 def is_server_configured(url):
     """True when url is a server-configured endpoint: a provider's configured base, a keyless local
-    server's setting, or a provider-owned host (v0.16.42 K-6, used by the startup report)."""
+    server's setting, or a provider-owned host (v0.16.42, used by the startup report)."""
     if any(url_matches_base(url, u) for u in _server_configured_urls()):
         return True
     return any(_owned_host(url, pattern) for pattern in PROVIDER_HOSTS.values())
@@ -150,7 +150,7 @@ def resolve_api_key(provider, url, *, byok=False, byok_key=None):
 
 def _display_url(url):
     """The URL for a message: scheme, host, port and path only (a URL can carry credentials in its
-    userinfo or query; independent security review L-5)."""
+    userinfo or query; independent security review )."""
     a = _parts(url)
     if a is None:
         return "<unparsable URL>"

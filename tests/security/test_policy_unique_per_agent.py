@@ -72,7 +72,7 @@ def test_migration_is_the_single_head_after_b8c9d0e1f2a3():
             revs[rev.group(1)] = f.name
             downs.update(re.findall(r"['\"]([0-9a-f]+)['\"]", down.group(1)))
     heads = sorted(r for r in revs if r not in downs)
-    # One head, with P0-3 on its chain (later migrations, e.g. K-9 c41f9e2a7b3d, build on it).
+    # One head, with later migrations on its chain (e.g. c41f9e2a7b3d builds on it).
     assert len(heads) == 1, heads
     parent = {}
     for name in revs.values():

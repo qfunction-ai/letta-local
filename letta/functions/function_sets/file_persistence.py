@@ -44,7 +44,7 @@ def _get_limits():
 def _agent_file_dir(agent_state, create: bool = True) -> Path:
     """Return the per-agent file directory, creating it if needed.
 
-    R-4: read-side callers pass create=False — a read must never create
+    read-side callers pass create=False — a read must never create
     the per-agent dir (a GET against a nonexistent agent would mint a
     directory)."""
     # Inside sandboxed tool execution the sandbox sets LETTA_AGENT_FILES_DIR
@@ -55,13 +55,13 @@ def _agent_file_dir(agent_state, create: bool = True) -> Path:
         agent_dir = Path(env_dir)
         # Directory is created (and Landlock-read-granted) by the sandbox
         # spawn side; do not attempt mkdir here (write-denied in-sandbox).
-        # I58-1: the symlink check applies here too — refuse a symlinked
+        # the symlink check applies here too — refuse a symlinked
         # agent dir (nothing chowns on this path, but the invariant is
         # checked uniformly).
         if os.path.islink(agent_dir) or not os.path.isdir(agent_dir):
             raise ValueError(
                 f"agent_files/{agent_state.id} is a symlink or not a directory — "
-                "refusing (I58-1)"
+                "refusing"
             )
         return agent_dir
     try:
@@ -72,15 +72,15 @@ def _agent_file_dir(agent_state, create: bool = True) -> Path:
         base = Path(str(settings.letta_dir / "agent_files"))
     agent_dir = base / agent_state.id
     if not create:
-        # R-4: the read path — no creation, no chown; just the symlink/
+        # the read path — no creation, no chown; just the symlink/
         # existence check.
         if os.path.islink(agent_dir) or not os.path.isdir(agent_dir):
             raise FileNotFoundError(
-                f"agent_files/{agent_state.id} does not exist (R-4: reads never create it)"
+                f"agent_files/{agent_state.id} does not exist (: reads never create it)"
             )
         return agent_dir
-    base.mkdir(parents=True, exist_ok=True)  # I62-2: the base must exist
-    # I60-1: the shared helper (leaf mkdir, symlink refusal, fd checks,
+    base.mkdir(parents=True, exist_ok=True)  # the base must exist
+    # the shared helper (leaf mkdir, symlink refusal, fd checks,
     # chown) — single implementation for every creation path.
     from letta.helpers.agent_files import ensure_agent_dir
     ensure_agent_dir(agent_dir)

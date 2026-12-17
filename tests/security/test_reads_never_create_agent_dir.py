@@ -42,7 +42,7 @@ def base(tmp_path, monkeypatch):
 
 
 def _not_created(base):
-    assert not (base / AID).exists(), "a read path CREATED the per-agent dir (R-4)"
+    assert not (base / AID).exists(), "a read path CREATED the per-agent dir"
 
 
 def test_list_route_missing_dir_is_empty_200(base):

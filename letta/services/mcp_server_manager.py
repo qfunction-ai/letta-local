@@ -84,7 +84,7 @@ def r2s2_clear_credentials_on_identity_change(
     logger,
     mcp_server_id: str,
 ) -> None:
-    """R2S-2/I37-1 shared helper: clear stored credentials when the server's
+    """shared helper: clear stored credentials when the server's
     identity changes (server_url or server_type) and no new credentials
     arrive in the same request. New credentials in the same request are
     kept (explicit re-entry). Mutates mcp_server attrs and update_data."""
@@ -102,7 +102,7 @@ def r2s2_clear_credentials_on_identity_change(
     if update_data.get("token") is None and (getattr(mcp_server, "token_enc", None) or getattr(mcp_server, "token", None)):
         logger.info(
             f"MCP server {mcp_server_id}: identity changed (url/type) and no new token "
-            "provided — clearing stored token (R2S-2/I37-1)."
+            "provided — clearing stored token"
         )
         mcp_server.token_enc = None
         mcp_server.token = None
@@ -113,7 +113,7 @@ def r2s2_clear_credentials_on_identity_change(
     ):
         logger.info(
             f"MCP server {mcp_server_id}: identity changed (url/type) and no new custom_headers "
-            "provided — clearing stored headers (R2S-2/I37-1)."
+            "provided — clearing stored headers"
         )
         mcp_server.custom_headers_enc = None
         mcp_server.custom_headers = None
@@ -832,7 +832,7 @@ class MCPServerManager:
                             )
                         )
 
-            # R2S-2/I37-1: identity change (url/type) clears stored
+            # identity change (url/type) clears stored
             # credentials unless new ones arrive in the same request.
             r2s2_clear_credentials_on_identity_change(
                 mcp_server, update_data, logger, mcp_server_id
@@ -853,7 +853,7 @@ class MCPServerManager:
                 if existing_token != update_data["token"]:
                     token_secret = await Secret.from_plaintext_async(update_data["token"])
                     mcp_server.token_enc = token_secret.get_encrypted()
-                    mcp_server.token = None  # DS-1 (A-3): the value lives only in token_enc
+                    mcp_server.token = None  # the value lives only in token_enc
 
                 # Remove from update_data since we set directly on mcp_server
                 update_data.pop("token", None)
@@ -880,7 +880,7 @@ class MCPServerManager:
                     if existing_headers_json != json_str:
                         headers_secret = await Secret.from_plaintext_async(json_str)
                         mcp_server.custom_headers_enc = headers_secret.get_encrypted()
-                        mcp_server.custom_headers = None  # DS-1 (A-3): the value lives only in custom_headers_enc
+                        mcp_server.custom_headers = None  # the value lives only in custom_headers_enc
 
                     # Remove from update_data since we set directly on mcp_server
                     update_data.pop("custom_headers", None)
@@ -1084,7 +1084,7 @@ class MCPServerManager:
                     # fail closed: a stored registration with no issuer
                     # (pre-3.x format) must not send its credentials to
                     # whatever authorization server the MCP server now
-                    # advertises. Mark it for re-authorisation.
+                    # ertises. Mark it for re-authorisation.
                     await self.update_oauth_session(
                         oauth_session.id,
                         MCPOAuthSessionUpdate(
@@ -1285,7 +1285,7 @@ class MCPServerManager:
                 if existing_code != session_update.authorization_code:
                     code_secret = await Secret.from_plaintext_async(session_update.authorization_code)
                     oauth_session.authorization_code_enc = code_secret.get_encrypted()
-                    oauth_session.authorization_code = None  # DS-1 (A-3): only authorization_code_enc
+                    oauth_session.authorization_code = None  # only authorization_code_enc
 
             # Handle encryption for access_token
             # Only re-encrypt if the value has actually changed
@@ -1302,7 +1302,7 @@ class MCPServerManager:
                 if existing_token != session_update.access_token:
                     token_secret = await Secret.from_plaintext_async(session_update.access_token)
                     oauth_session.access_token_enc = token_secret.get_encrypted()
-                    oauth_session.access_token = None  # DS-1 (A-3): only access_token_enc
+                    oauth_session.access_token = None  # only access_token_enc
 
             # Handle encryption for refresh_token
             # Only re-encrypt if the value has actually changed
@@ -1319,7 +1319,7 @@ class MCPServerManager:
                 if existing_refresh != session_update.refresh_token:
                     refresh_secret = await Secret.from_plaintext_async(session_update.refresh_token)
                     oauth_session.refresh_token_enc = refresh_secret.get_encrypted()
-                    oauth_session.refresh_token = None  # DS-1 (A-3): only refresh_token_enc
+                    oauth_session.refresh_token = None  # only refresh_token_enc
 
             if session_update.token_type is not None:
                 oauth_session.token_type = session_update.token_type
@@ -1345,7 +1345,7 @@ class MCPServerManager:
                 if existing_secret_val != session_update.client_secret:
                     client_secret_encrypted = await Secret.from_plaintext_async(session_update.client_secret)
                     oauth_session.client_secret_enc = client_secret_encrypted.get_encrypted()
-                    oauth_session.client_secret = None  # DS-1 (A-3): only client_secret_enc
+                    oauth_session.client_secret = None  # only client_secret_enc
 
             if session_update.redirect_uri is not None:
                 oauth_session.redirect_uri = session_update.redirect_uri

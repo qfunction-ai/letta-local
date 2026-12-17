@@ -507,7 +507,7 @@ class AgentSerializationManager:
         caller_kind: str,  # required: every call site states who the caller is; only the exact value "admin" passes the stdio gate
         append_copy_suffix: bool = False,
         override_name: Optional[str] = None,
-        override_existing_tools: bool = False,  # v0.16.42 S-12
+        override_existing_tools: bool = False,  # v0.16.42
         dry_run: bool = False,
         env_vars: Optional[Dict[str, Any]] = None,
         override_embedding_config: Optional[EmbeddingConfig] = None,
@@ -555,7 +555,7 @@ class AgentSerializationManager:
             skipped_mcp_servers: List[str] = []
 
             # 1. Create MCP servers first (tools depend on them)
-            # R2S-2 (HIGH, .41): import NEVER updates an existing MCP
+            # (HIGH, .41): import NEVER updates an existing MCP
             # server. create_or_update upserts by name and the update
             # carries the FILE's server_url while the stored token_enc/
             # custom_headers_enc SURVIVE — stored credentials would be sent
@@ -616,10 +616,10 @@ class AgentSerializationManager:
                         mcp_server_name=mcp_server_schema.server_name, actor=actor
                     )
                     if existing_id:
-                        # R2S-2: skip — do not update URL or anything else
+                        # skip — do not update URL or anything else
                         logger.info(
                             f"Import: MCP server '{mcp_server_schema.server_name}' already "
-                            "exists; skipped (R2S-2: import never updates an existing "
+                            "exists; skipped: import never updates an existing "
                             "MCP server — its credentials must not be re-pointed)."
                         )
                         file_to_db_ids[mcp_server_schema.id] = existing_id
@@ -679,7 +679,7 @@ class AgentSerializationManager:
                 for tool_schema in schema.tools:
                     pydantic_tools.append(Tool(**tool_schema.model_dump(exclude={"id"})))
 
-                # I39-4: remap each MCP tool's metadata_.mcp.server_id from
+                # remap each MCP tool's metadata_.mcp.server_id from
                 # the FILE's server id to the DATABASE's id (mapped in step 1
                 # via file_to_db_ids, including existing-server skips). Without
                 # this, a legitimate re-import mismatches (file id vs db id)
@@ -690,7 +690,7 @@ class AgentSerializationManager:
                         if sid and sid in file_to_db_ids:
                             pt.metadata_["mcp"]["server_id"] = file_to_db_ids[sid]
 
-                # I46-2: the import-overwrite POLICY — runs against the real
+                # the import-overwrite POLICY — runs against the real
                 # existing rows (queried by incoming names, no limit) BEFORE
                 # the bulk call.
                 _all_names = [pt.name for pt in pydantic_tools]
@@ -764,7 +764,7 @@ class AgentSerializationManager:
                         source_schema.embedding = override_embedding_config.handle
 
                 for source_schema in schema.sources:
-                    # RR-3 (R2S-1): a source's embedding_config is stored and
+                    # a source's embedding_config is stored and
                     # used later, with the server's key, by every file upload
                     # to the folder (load_file_to_source_cloud). Never store
                     # the file's endpoint: resolve the config server-side by
@@ -773,7 +773,7 @@ class AgentSerializationManager:
                     if _src_emb is None:
                         raise ValueError(
                             f"Import refused: source '{source_schema.name}' has no embedding handle "
-                            "(R2S-1 fail-closed — the server cannot rebuild a trusted endpoint for it)."
+                            " fail-closed — the server cannot rebuild a trusted endpoint for it)."
                         )
                     source_schema.embedding_config = _src_emb
                     source_data = source_schema.model_dump(exclude={"id", "embedding", "embedding_chunk_size"})
@@ -822,7 +822,7 @@ class AgentSerializationManager:
             # Start background tasks for file processing
             background_tasks = []
             if schema.files and any(f.content for f in schema.files):
-                # RR-2 (R2S-1): the embedder sends the server's key to its
+                # the embedder sends the server's key to its
                 # config's endpoint. It must be the SERVER's config for the
                 # handle, never the file's: the file's endpoint is stripped
                 # only in step 6, after these background tasks may have run.
@@ -869,7 +869,7 @@ class AgentSerializationManager:
                         logger.info(f"Started background processing for file {file_metadata.file_name} (ID: {file_db_id})")
 
             # 6. Create agents with empty message history
-            # R2S-1 (HIGH, .41): the file's model_endpoint/provider_name/
+            # (HIGH, .41): the file's model_endpoint/provider_name/
             # provider_category are attacker-controlled free-form strings.
             # On the agent's first step the server attaches the org's
             # provider key to base_url=<file's endpoint> — exfiltrating the
@@ -882,7 +882,7 @@ class AgentSerializationManager:
             from letta.orm.errors import NoResultFound as _LettaNoResultFound
             from letta.services.provider_manager import ProviderManager
 
-            # C-4: the provider manager's handle lookups raise
+            # the provider manager's handle lookups raise
             # letta.orm.errors.NoResultFound, which is not a subclass of
             # SQLAlchemy's; catch both so an unknown handle gets the
             # named refusal below.
@@ -892,7 +892,7 @@ class AgentSerializationManager:
             _resolved_llm_cache: dict = {}
             _resolved_emb_cache: dict = {}
             for agent_schema in schema.agents:
-                # R2S-1: strip the file's endpoint/provider binding BEFORE
+                # strip the file's endpoint/provider binding BEFORE
                 # any override is considered
                 if agent_schema.llm_config is not None:
                     agent_schema.llm_config.model_endpoint = None
@@ -902,11 +902,11 @@ class AgentSerializationManager:
                     # EmbeddingConfig's endpoint field is embedding_endpoint
                     # (it has no model_endpoint/provider_name/category
                     # fields — stripping those raised AttributeError/extra-
-                    # field errors; I36-1 follow-up)
+                    # field errors;  follow-up)
                     agent_schema.embedding_config.embedding_endpoint = None
 
                 # Rebuild llm_config from its handle (or the override).
-                # I36-2: FAIL CLOSED when there is no handle — a config with
+                # FAIL CLOSED when there is no handle — a config with
                 # no handle keeps its stripped fields unset and whatever
                 # fills in a missing model_endpoint later decides where the
                 # org's key goes. Same rule as an unknown handle.
@@ -920,7 +920,7 @@ class AgentSerializationManager:
                 if not _handle:
                     raise ValueError(
                         "Import refused: the file's agent has no model handle "
-                        "(R2S-1 fail-closed: without a handle the server cannot "
+                        " fail-closed: without a handle the server cannot "
                         "rebuild a trusted endpoint, and the file's stripped "
                         "endpoint must not be re-derived)."
                     )
@@ -933,15 +933,15 @@ class AgentSerializationManager:
                         raise ValueError(
                             f"Import refused: unknown model handle '{_handle}' — "
                             "the .af file references a model this server does not "
-                            "provide (R2S-1: endpoint/provider binding is rebuilt "
+                            "provide: endpoint/provider binding is rebuilt "
                             "server-side and never taken from the file)."
                         ) from None
-                # RR-2 (C-3 for import): rebuild through the shared helper so
+                # for import): rebuild through the shared helper so
                 # the user settings the file (or the override) carries are
                 # kept, exactly as on create, PATCH and load. The routing
                 # fields still come only from the server; the endpoint and
                 # provider are stripped first. A fresh object per agent
-                # (I36-3).
+                #
                 _incoming_llm = override_llm_config if override_llm_config else agent_schema.llm_config
                 _incoming_llm = _incoming_llm.model_copy(
                     update={"model_endpoint": None, "provider_name": None, "provider_category": None, "handle": _handle}
@@ -950,7 +950,7 @@ class AgentSerializationManager:
                 agent_schema.model = _handle
 
                 # Same treatment for embedding_config
-                # C-4: the handle comes from the override, else the file's
+                # the handle comes from the override, else the file's
                 # embedding_config, else the file's `embedding` handle
                 # string. Every one of them is resolved server-side below,
                 # so none carries a file-supplied endpoint.
@@ -963,16 +963,16 @@ class AgentSerializationManager:
                 else:
                     _emb_handle = agent_schema.embedding
                     _emb_from = None
-                # I37-3: embedding is OPTIONAL. Refuse only when a config is
+                # embedding is OPTIONAL. Refuse only when a config is
                 # PRESENT (file or override) without a handle.
                 if _emb_from is not None and not _emb_handle:
                     raise ValueError(
                         f"Import refused: {_emb_from} has no embedding handle "
-                        "(R2S-1 fail-closed — the server cannot rebuild a "
+                        " fail-closed — the server cannot rebuild a "
                         "trusted endpoint for it)."
                     )
                 if not _emb_handle:
-                    # C-4: no embedding at all — import with none. A None
+                    # no embedding at all — import with none. A None
                     # handle is never looked up (that crashed the import).
                     agent_schema.embedding_config = None
                     agent_schema.embedding = None
@@ -985,10 +985,10 @@ class AgentSerializationManager:
                         except NoResultFound:
                             raise ValueError(
                                 f"Import refused: unknown embedding handle '{_emb_handle}' "
-                                "(R2S-1)."
+                                ""
                             ) from None
-                    # I36-1: the cache lookup (the NameError was assigning an
-                    # undefined _resolved_emb); I36-3: model_copy per agent.
+                    # the cache lookup (the NameError was assigning an
+                    # undefined _resolved_emb); : model_copy per agent.
                     agent_schema.embedding_config = _resolved_emb_cache[_emb_handle].model_copy()
                     agent_schema.embedding = _emb_handle
 
@@ -1168,9 +1168,9 @@ class AgentSerializationManager:
             raise AgentFileImportError(f"Import failed: {e}") from e
 
     async def _resolve_import_embedding_config(self, agent_schema, override_embedding_config, actor):
-        """RR-2/RR-3 (R2S-1): the server-resolved embedding config for the
+        """: the server-resolved embedding config for the
         file embedder and for imported sources (an AgentSchema or a
-        SourceSchema). Same handle rule as the per-agent rebuild (C-4): the
+        SourceSchema). Same handle rule as the per-agent rebuild: the
         override, else the agent's embedding_config.handle, else its
         `embedding` handle string. No handle at all means no embedding
         (None); a config without a handle or an unknown handle refuses."""
@@ -1190,13 +1190,13 @@ class AgentSerializationManager:
             if present:
                 raise ValueError(
                     "Import refused: an embedding config without an embedding handle "
-                    "(R2S-1 fail-closed — the server cannot rebuild a trusted endpoint for it)."
+                    " fail-closed — the server cannot rebuild a trusted endpoint for it)."
                 )
             return None
         try:
             return await ProviderManager().get_embedding_config_from_handle(handle=handle, actor=actor)
         except (_SANoResultFound, _LettaNoResultFound):
-            raise ValueError(f"Import refused: unknown embedding handle '{handle}' (R2S-1).") from None
+            raise ValueError(f"Import refused: unknown embedding handle '{handle}'") from None
 
     def _validate_id_format(self, schema: AgentFileSchema) -> List[str]:
         """Validate that all IDs follow the expected format"""

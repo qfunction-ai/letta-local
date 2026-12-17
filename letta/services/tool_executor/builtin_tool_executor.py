@@ -79,7 +79,7 @@ def _resolve_pinned(target_url: str) -> str:
 
 
 def _make_pinned_adapter(pinned_ip, orig_host, scheme, http_adapter_cls):
-    """I66-3/I67-2: module-level factory for the per-request pinning adapter.
+    """module-level factory for the per-request pinning adapter.
 
     The HTTPS pool dials pinned_ip (via _dns_host) but keeps orig_host for
     SNI + certificate hostname checking (server_hostname). The HTTP pool
@@ -91,7 +91,7 @@ def _make_pinned_adapter(pinned_ip, orig_host, scheme, http_adapter_cls):
         _orig_hostname = orig_host
 
         def _new_conn(self2):
-            # I72-1 fix: server_hostname must be set ON THE CONNECTION
+            # fix: server_hostname must be set ON THE CONNECTION
             # before _new_conn runs — urllib3's connect() reads it for
             # SNI and certificate verification. The broken form set it
             # on the returned socket, where no such attribute exists, so
@@ -110,14 +110,14 @@ def _make_pinned_adapter(pinned_ip, orig_host, scheme, http_adapter_cls):
     cls = _HTTPSConn if scheme == "https" else _HTTPConn
 
     class _PinnedAdapter(http_adapter_cls):
-        # I58-2: the REAL signatures — requests 2.32 calls
+        # the REAL signatures — requests 2.32 calls
         # get_connection_with_tls_context(request, verify, proxies, cert).
         def get_connection_with_tls_context(self, request, verify, proxies=None, cert=None):
             pool = super().get_connection_with_tls_context(request, verify, proxies=proxies, cert=cert)
             pool.ConnectionCls = cls
             return pool
 
-        # I59-1: HTTPAdapter.get_connection takes only (url, proxies).
+        # HTTPAdapter.get_connection takes only (url, proxies).
         def get_connection(self, url, proxies=None):
             pool = super().get_connection(url, proxies=proxies)
             pool.ConnectionCls = cls
@@ -540,7 +540,7 @@ class LettaBuiltinToolExecutor(ToolExecutor):
         """
         Fetch a webpage and convert it to markdown/text format using Exa API (if available) or trafilatura/readability.
 
-        S-4 (I54-1/I54-2 rewrite): the SSRF guard applies to LOCAL fetches
+         rewrite): the SSRF guard applies to LOCAL fetches
         only — Exa fetches from Exa's servers, not ours. Local fetches are
         pinned PER SESSION (a per-call adapter whose HTTPSConnection dials
         the pinned IP; SNI + cert checking keep the hostname — no global
@@ -565,7 +565,7 @@ class LettaBuiltinToolExecutor(ToolExecutor):
             )
 
         # ---- Exa first (fetches from Exa's servers; no SSRF guard) ----
-        # I55-2 item 2: the ORIGINAL call shape restored —
+        # the ORIGINAL call shape restored —
         # get_contents([url], text=True) and the json.dumps return with
         # title/url/text that agents received before .41.
         try:
@@ -601,8 +601,8 @@ class LettaBuiltinToolExecutor(ToolExecutor):
                     pinned_ip = _resolve_pinned(current)
                     current_parsed = urlparse(current)
 
-                    # I66-3: the adapter comes from the module-level factory
-                    # (testable — reverting I59-1's signature fails the test)
+                    # the adapter comes from the module-level factory
+                    # (testable — reverting 's signature fails the test)
                     from requests.adapters import HTTPAdapter
 
                     session.mount("https://", _make_pinned_adapter(pinned_ip, current_parsed.hostname, "https", HTTPAdapter))
@@ -629,10 +629,10 @@ class LettaBuiltinToolExecutor(ToolExecutor):
                     for chunk in resp.iter_content(chunk_size=64 * 1024):
                         total += len(chunk)
                         if total > _MAX_BODY:
-                            raise ValueError(f"Response body exceeds the {_MAX_BODY} byte cap (S-4)")
+                            raise ValueError(f"Response body exceeds the {_MAX_BODY} byte cap")
                         chunks.append(chunk)
                     return resp, b"".join(chunks)
-                raise ValueError("Too many redirects (S-4 cap: 5)")
+                raise ValueError("Too many redirects cap: 5)")
 
             return await asyncio.to_thread(_blocking)
 
@@ -640,7 +640,7 @@ class LettaBuiltinToolExecutor(ToolExecutor):
         response.raise_for_status()
         html_content = body_bytes.decode(response.encoding or "utf-8", errors="replace")
 
-        # I55-2 item 1: trafilatura FIRST (on the guarded body — never
+        # trafilatura FIRST (on the guarded body — never
         # trafilatura's own fetch_url, which bypasses the guard), then
         # readability fallback.
         md = extract(html_content, output_format="markdown")

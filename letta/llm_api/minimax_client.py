@@ -43,7 +43,7 @@ class MiniMaxClient(AnthropicClient):
         byok_key, _, _ = self.get_byok_overrides(llm_config)
 
         # Always use model_endpoint for base_url (works for both base and BYOK providers).
-        # v0.16.42 K-1b.3: the key is bound to it — the server MiniMax key only to the configured
+        # the key is bound to it — the server MiniMax key only to the configured
         # MiniMax base, a BYOK key only for its own config.
         base_url = llm_config.model_endpoint
         api_key = resolve_api_key(
@@ -65,7 +65,7 @@ class MiniMaxClient(AnthropicClient):
         byok_key, _, _ = await self.get_byok_overrides_async(llm_config)
 
         # Always use model_endpoint for base_url (works for both base and BYOK providers).
-        # v0.16.42 K-1b.3: the key is bound to it — the server MiniMax key only to the configured
+        # the key is bound to it — the server MiniMax key only to the configured
         # MiniMax base, a BYOK key only for its own config.
         base_url = llm_config.model_endpoint
         api_key = resolve_api_key(

@@ -103,7 +103,7 @@ def _extract_approval_actions(
     approval_response: Message,
     messages: list[Message],
 ) -> tuple[list[ChatCompletionMessageFunctionToolCall], list[ToolCallDenial], list[ToolReturn]]:
-    """v0.16.38 (F2): extract the actions named by an approval response.
+    """v0.16.38: extract the actions named by an approval response.
 
     Extracted verbatim from _step's approval branch so it can be unit-tested
     directly. Pure function of its inputs — no self state. The
@@ -111,7 +111,7 @@ def _extract_approval_actions(
     malformed-response validation (touches self.stop_reason) remain in
     _step.
 
-    Binding semantics (v0.16.37 review P-3, condition 1):
+    Binding semantics (v0.16.37):
       - only calls whose id appears in the response's approvals are released,
         with the REQUEST's arguments (the response cannot invent args);
       - unknown ids release nothing (validated by the caller as malformed);
@@ -215,14 +215,14 @@ class LettaAgentV3(LettaAgentV2):
         # Multi-turn token tracking for RL training (accumulated across all LLM calls)
         self.turns: list[TurnTokenData] = []
         self.return_token_ids: bool = False
-        # v0.16.37 (A8, review L-11/P-14): tool call ids blocked by the
+        # v0.16.37: tool call ids blocked by the
         # security layer (canary or policy deny) in the CURRENT step. Set by
         # _handle_ai_response; consumed by the streaming tool-call chunk
         # holdback (redact before yield) and the storage-time arg redaction.
         self._security_blocked_tool_call_ids: set = set()
 
     def _redact_tool_call_chunk(self, chunk):
-        """v0.16.37 (A8, review L-11): redact a buffered tool_call chunk before release.
+        """ v0.16.37: redact a buffered tool_call chunk before release.
 
         The chunk was held back during generation; the security verdict is now
         known (self._security_blocked_tool_call_ids). Returns the chunk to
@@ -857,7 +857,7 @@ class LettaAgentV3(LettaAgentV2):
             # response is handled separately by apply_output_filters below.
             if _canary_filter is not None:
                 flush_tail = _canary_filter.flush()
-                # v0.16.37 Part B (B3): skeleton-tier audit-only detection ran
+                # v0.16.37 Part B: skeleton-tier audit-only detection ran
                 # inside flush() on the accumulated full text. AUDIT event
                 # only — output is untouched, so streams stay byte-identical.
                 if _canary_filter.skeleton_match is not None:
@@ -1263,7 +1263,7 @@ class LettaAgentV3(LettaAgentV2):
                     self.logger.info("switching to unconstrained mode (allowing non-tool responses)")
             self._require_tool_call = require_tool_call
 
-            # v0.16.37 (A8, review L-11): buffer for native-mode tool_call
+            # v0.16.37: buffer for native-mode tool_call
             # chunks. They are held back during generation (see the invocation
             # loop) and released after _handle_ai_response, when the
             # policy/canary verdict is known. Defined unconditionally here so
@@ -1285,7 +1285,7 @@ class LettaAgentV3(LettaAgentV2):
                 # case of handling approval responses
                 content = approval_request.content
 
-                # v0.16.38 (F2): the pure extraction (approved calls, denials,
+                # v0.16.38: the pure extraction (approved calls, denials,
                 # client-side returns) lives in _extract_approval_actions so it
                 # can be unit-tested directly; everything below that touches
                 # self state (malformed-response validation, step_id
@@ -1316,12 +1316,12 @@ class LettaAgentV3(LettaAgentV2):
                     )
                 else:
                     step_metrics = await self.step_manager.get_step_metrics_async(step_id=step_id, actor=self.actor)
-                # v0.16.38 (F2 rig catch): the approval-response path makes no
+                # v0.16.38 rig catch): the approval-response path makes no
                 # LLM call, so the auto-mode resolution in the else branch never
                 # runs — but _handle_ai_response reads active_llm_config
                 # unconditionally. Without this assignment every V3 approval
                 # step died with UnboundLocalError before executing anything
-                # (shipped broken in v0.16.37: the A3 wiring was only ever
+                # (shipped broken in v0.16.37: the approval wiring was only ever
                 # covered by source-shape guards, never driven end-to-end).
                 active_llm_config = self.agent_state.llm_config
             else:
@@ -1489,7 +1489,7 @@ class LettaAgentV3(LettaAgentV2):
                         async for chunk in invocation:
                             if llm_adapter.supports_token_streaming():
                                 if include_return_message_types is None or chunk.message_type in include_return_message_types:
-                                    # v0.16.37 (A8, review L-11): native-mode
+                                    # v0.16.37: native-mode
                                     # tool_call chunks are BUFFERED, not yielded.
                                     # The policy/canary check runs at execution
                                     # time (after generation) — yielding raw
@@ -1570,7 +1570,7 @@ class LettaAgentV3(LettaAgentV2):
                                     agent_step_span=agent_step_span,
                                     step_id=step_id,
                                     run_id=run_id,
-                                    use_summary_role=include_compaction_messages,  # v0.16.42 P0-7 (F821): was an undefined name
+                                    use_summary_role=include_compaction_messages,  # was an undefined name
                                     trigger="circuit_breaker_llm_error",
                                     context_tokens_before=self.context_token_estimate,
                                     messages_count_before=_msgs_before_cb,
@@ -1722,7 +1722,7 @@ class LettaAgentV3(LettaAgentV2):
                     tool_calls = [tool_calls[0]]
 
             # get the new generated `Message` objects from handling the LLM response
-            # F-6: the ids the approval response actually APPROVED. Only
+            # the ids the approval response actually APPROVED. Only
             # these get the tool-rule exemption in _handle_ai_response;
             # pending parallel passengers stay subject to the rules.
             _approved_ids: set[str] = set()
@@ -1761,7 +1761,7 @@ class LettaAgentV3(LettaAgentV2):
             )
             enforce_budget_override(self)
 
-            # v0.16.37 (A8, review L-11): release the buffered native-mode
+            # v0.16.37: release the buffered native-mode
             # tool_call chunks. The policy/canary check has now run inside
             # _handle_ai_response — blocked call ids are known. Blocked calls'
             # args are replaced with the redaction marker (complete ToolCall)
@@ -2053,12 +2053,12 @@ class LettaAgentV3(LettaAgentV2):
         Unified approach: treats single and multi-tool calls uniformly to reduce code duplication.
         """
 
-        # interim-3: normalize — None means the EMPTY set, never
+        # normalize — None means the EMPTY set, never
         # "exempt everything". A caller that forgets the argument gets the
         # fail-closed behavior (no call is approved).
         approved_tool_call_ids = approved_tool_call_ids or set()
 
-        # v0.16.37 (A8): per-step blocked-call tracker. Populated by _run_one
+        # v0.16.37: per-step blocked-call tracker. Populated by _run_one
         # (canary / policy deny) and the step-2 approval gate (canary-bearing
         # approval candidates); consumed by the streaming chunk holdback and
         # the storage-time args redaction below.
@@ -2225,9 +2225,9 @@ class LettaAgentV3(LettaAgentV2):
                 messages_to_persist = (initial_messages or []) + assistant_message
             return messages_to_persist, continue_stepping, stop_reason
 
-        # v0.16.37 (A3, review P-3/P-13): policy check runs ONCE per tool call,
+        # v0.16.37: policy check runs ONCE per tool call,
         # BEFORE the approval gate, for three reasons:
-        #   (a) P-13 ordering — a canary-bearing call is excluded from the
+        #   (a) ordering — a canary-bearing call is excluded from the
         #       approval request (its args are never shown to a human) and
         #       blocked in _run_one instead;
         #   (b) policy require_approval joins the SAME approval request as
@@ -2239,7 +2239,7 @@ class LettaAgentV3(LettaAgentV2):
         # Decisions are stashed on the exec specs so _run_one does not
         # re-check (double audit events) — one check per call, ever.
         policy_decisions: Dict[str, Any] = {}
-        # R2A-1 (v0.16.41): canonicalize the arguments ONCE, BEFORE every
+        # v0.16.41: canonicalize the arguments ONCE, BEFORE every
         # consumer — policy, canary, approval, execution. The executor used
         # to rewrite args after the checks (coerce_dict_args_by_annotations
         # JSON-decodes every string), so stringified/escaped values bypassed
@@ -2260,7 +2260,7 @@ class LettaAgentV3(LettaAgentV2):
             except Exception:
                 _tool_schema = None
             canonical_args[tc.id] = canonicalize_tool_args(_raw_args, _tool_schema)
-            # interim-3 (F-6 layer 2): waive_approval applies ONLY to the
+            # waive_approval applies ONLY to the
             # approved call ids. A pending parallel passenger never gets its
             # approval rule waived — nobody approved it. (Previously the
             # step-wide waiver exempted every call in an approval-response
@@ -2291,9 +2291,9 @@ class LettaAgentV3(LettaAgentV2):
             # Get names of client-side tools (these are executed by client, not server)
             client_tool_names = {ct.name for ct in self.client_tools} if self.client_tools else set()
 
-            # Canary-bearing calls are NEVER approval candidates (P-13) — they
+            # Canary-bearing calls are NEVER approval candidates — they
             # flow to _run_one where the canary branch blocks them.
-            # R2A-1: the canary check consumes the CANONICAL args (a canary
+            # the canary check consumes the CANONICAL args (a canary
             # smuggled as a stringified value would otherwise be invisible
             # to the check while still decoded at execution).
             def _canary_bearing(tc) -> bool:
@@ -2328,7 +2328,7 @@ class LettaAgentV3(LettaAgentV2):
                     )
                 )
             ]
-            # P-13 mixed case: canary-bearing approval candidates are excluded
+            # mixed case: canary-bearing approval candidates are excluded
             # from the approval request above. In the mixed-parallel case
             # (another call DOES need approval) the step returns here, so the
             # canary-bearing call would silently vanish — never blocked, never
@@ -2467,11 +2467,11 @@ class LettaAgentV3(LettaAgentV2):
             call_id = tc.id or f"call_{uuid.uuid4().hex[:8]}"
             name = tc.function.name
             raw_args_str = tc.function.arguments or ""
-            # R2A-1 (interim-2 R-1): execution consumes the CANONICAL dict
+            # execution consumes the CANONICAL dict
             # — the exact form the policy checked. A missing entry is a BUG
             # (a path reached execution without canonicalization): reject
             # the call with a named error rather than re-parsing the raw
-            # arguments — a raw re-parse is the R2A-1 bypass kept alive as
+            # arguments — a raw re-parse is the bypass kept alive as
             # a fallback. Both entry paths (normal LLM step and
             # approval-resume) run through _handle_ai_response's
             # canonicalization loop above, so a miss cannot legitimately
@@ -2486,12 +2486,12 @@ class LettaAgentV3(LettaAgentV2):
                         "violated": False,
                         "error": (
                             f"Internal security error: tool call {name} reached execution without "
-                            "argument canonicalization (R2A-1 invariant violation). The call is rejected."
+                            "argument canonicalization (argument-canonicalization invariant violation). The call is rejected."
                         ),
                     }
                 )
                 self.logger.error(
-                    f"R2A-1 invariant violation: tool call {name} ({tc.id}) reached the exec-spec "
+                    f"argument-canonicalization invariant violation: tool call {name} ({tc.id}) reached the exec-spec "
                     "builder without a canonical_args entry — rejected."
                 )
                 continue
@@ -2508,7 +2508,7 @@ class LettaAgentV3(LettaAgentV2):
                 exec_specs.append(retry_spec)
                 continue
 
-            # interim-3 (F-6, all layers): on an approval-response step,
+            # on an approval-response step,
             # ONLY the approved call ids execute. Pending parallel calls
             # (_maybe_get_pending_tool_call_message) ride along unapproved —
             # previously they inherited the step-wide approval exemptions
@@ -2529,7 +2529,7 @@ class LettaAgentV3(LettaAgentV2):
                     }
                 )
                 self.logger.warning(
-                    f"F-6: rejecting unapproved passenger tool call {name} ({call_id}) "
+                    f"Rejecting unapproved passenger tool call {name} ({call_id}) "
                     "on an approval-response step"
                 )
                 continue
@@ -2579,7 +2579,7 @@ class LettaAgentV3(LettaAgentV2):
                     "raw_arguments": raw_args_str,
                     "violated": tool_rule_violated,
                     "error": None,
-                    # v0.16.37 (A3): policy decision stashed from the pre-approval
+                    # v0.16.37: policy decision stashed from the pre-approval
                     # gate check — one check per call, ever (no double audit).
                     "policy_decision": policy_decisions.get(tc.id),
                 }
@@ -2616,12 +2616,12 @@ class LettaAgentV3(LettaAgentV2):
                 await _ah_audit.log_tool_denied(self.audit_logger, self.agent_id, self.actor, spec["name"], "tool_rule_violation", step_id, run_id, attribution=self.attribution)
                 return result, 0
             # Security: policy decision comes stashed from the pre-approval gate
-            # (v0.16.37 A3) — the check already ran once per call.
+            # (v0.16.37) — the check already ran once per call.
             policy_decision = spec.get("policy_decision")
             if policy_decision is None:
                 # Defensive fallback for specs built outside the normal loop
                 # (e.g. retry specs): check now.
-                # interim-3 (F-6 layer 2): same scoping as the main loop —
+                # same scoping as the main loop —
                 # waive only if this SPEC's call id is approved.
                 policy_decision = await _sec.check_policy(
                     self, spec["name"], spec.get("args"), step_id, run_id,
@@ -2629,11 +2629,11 @@ class LettaAgentV3(LettaAgentV2):
                 )
 
             # Security: canary check on tool arguments — FIRST, before any
-            # approval or denial handling (P-13: a canary-bearing call must
+            # approval or denial handling (: a canary-bearing call must
             # never reach a human approval request; the step-2 gate already
             # excluded such calls, this is the enforcement point).
             if spec.get("id") in self._security_blocked_tool_call_ids or self.canary_checker.check(spec["args"]):
-                # v0.16.37 (A8): the defensive fallback for specs built outside the normal loop
+                # v0.16.37: the defensive fallback for specs built outside the normal loop
                 # (the block above returns first for every audited call); kept so a
                 # spec assembled outside the loop still blocks, logs and redacts.
                 if spec.get("id") not in _canary_audited_ids:
@@ -2816,7 +2816,7 @@ class LettaAgentV3(LettaAgentV2):
             persisted_stop_reasons.append(sr)
 
         # 5f. Create messages using parallel message creation (works for both single and multi)
-        # v0.16.37 (A8, review P-14): storage-time redaction. Blocked calls'
+        # v0.16.37: storage-time redaction. Blocked calls'
         # args are redacted HERE — the single persist point — so every read
         # path (message list API, the orchestrator consumer's chat-history reload, future context)
         # sees the marker, never the canary. Raw args are not recoverable
@@ -3012,7 +3012,7 @@ class LettaAgentV3(LettaAgentV2):
                     allowed_tools = essential + non_essential[:remaining]
                 else:
                     allowed_tools = essential
-                self.logger.info(  # v0.16.42 P0-7 (F821): module has no `logger`
+                self.logger.info(  # module has no `logger`
                     f"max_tools={constraints.max_tools}: kept {len(allowed_tools)} of "
                     f"{len(essential) + len(non_essential)} tools"
                 )

@@ -574,7 +574,7 @@ class TestApprovalMessageGate:
 
 
 # --------------------------------------------------------------------------
-# Direct unit tests for the extracted helpers (F2 extraction targets).
+# Direct unit tests for the extracted helpers (extraction targets).
 # The behavioral tests above prove _step still behaves; these pin the
 # helpers' own contracts.
 # --------------------------------------------------------------------------

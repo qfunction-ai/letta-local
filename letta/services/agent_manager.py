@@ -354,13 +354,13 @@ class AgentManager:
         if stripped_metadata is not agent_create.metadata:
             agent_create.metadata = stripped_metadata
 
-        # R2S-1 (F-4/I38-3): create with a full config — the routing fields
+        # create with a full config — the routing fields
         # (model_endpoint/provider) are rebuilt server-side from the handle.
         # NO handle = refuse (fail-closed, same rule as import): a client-
         # specified model_endpoint never receives a server-held key.
         from letta.services.provider_manager import ProviderManager
 
-        # R2S-1 (F-4/I38-3 + Interim-44's resolution option): when no
+        # + 's resolution option): when no
         # handle is given, RESOLVE it from model + provider via the provider
         # manager (the list-registered models), then rebuild. This keeps
         # legitimate local-model clients (ollama/vLLM/LM Studio) working
@@ -375,7 +375,7 @@ class AgentManager:
                 )
             except NoResultFound as exc:
                 raise LettaInvalidArgumentError(
-                    f"llm_config.handle is required (R2S-1/I49-1: {exc})"
+                    f"llm_config.handle is required: {exc}"
                 ) from None
         try:
             agent_create.llm_config = await ProviderManager().validate_llm_config_routing(
@@ -383,10 +383,10 @@ class AgentManager:
             )
         except NoResultFound:
             raise LettaInvalidArgumentError(
-                f"Unknown model handle '{agent_create.llm_config.handle}' (R2S-1: "
+                f"Unknown model handle '{agent_create.llm_config.handle}': "
                 "the server cannot rebuild a trusted endpoint for it)."
             ) from None
-        # v0.16.42 K-4: the embedding config is rebuilt from its handle too.
+        # the embedding config is rebuilt from its handle too.
         if agent_create.embedding_config is not None:
             agent_create.embedding_config = await ProviderManager().validate_embedding_config_routing(
                 agent_create.embedding_config, actor
@@ -957,7 +957,7 @@ class AgentManager:
                     agent.agent_type,
                 )
 
-            # R2S-1 (F-4/I38-3): PATCH with a full config — rebuilt
+            # PATCH with a full config — rebuilt
             # server-side from the handle. NO handle on an explicitly
             # provided config = refuse (fail-closed). NoResultFound → named
             # 4xx (LettaInvalidArgumentError), not a 500.
@@ -971,7 +971,7 @@ class AgentManager:
                         )
                     except NoResultFound as exc:
                         raise LettaInvalidArgumentError(
-                            f"llm_config.handle is required (R2S-1/I49-2: {exc})"
+                            f"llm_config.handle is required: {exc}"
                         ) from None
                 try:
                     agent_update.llm_config = await _PM().validate_llm_config_routing(
@@ -979,10 +979,10 @@ class AgentManager:
                     )
                 except NoResultFound:
                     raise LettaInvalidArgumentError(
-                        f"Unknown model handle '{agent_update.llm_config.handle}' (R2S-1)."
+                        f"Unknown model handle '{agent_update.llm_config.handle}'."
                     ) from None
 
-            # v0.16.42 K-4: the embedding config is rebuilt from its handle too.
+            # the embedding config is rebuilt from its handle too.
             if agent_update.embedding_config is not None:
                 from letta.services.provider_manager import ProviderManager as _PM
 
@@ -1150,12 +1150,12 @@ class AgentManager:
                 await session.execute(delete(AgentEnvironmentVariable).where(AgentEnvironmentVariable.agent_id == aid))
 
                 # Decrypt existing values to check for changes (async to avoid blocking).
-                # v0.16.40 (E-1): a value is "unchanged" ONLY if it decrypted with the
+                # v0.16.40: a value is "unchanged" ONLY if it decrypted with the
                 # configured key (Secret.was_decrypted_with_key). Two legacy failure
                 # modes must both re-encrypt:
                 #   - fallback reads (legacy plaintext stored without a key): the stored
                 #     value equals the incoming value, but the ROW is still plaintext —
-                #     re-encrypting is the entire point of re-sending it (the orchestrator consumer's D-3);
+                #     re-encrypting is the entire point of re-sending it (the orchestrator consumer's decision);
                 #   - ambiguous reads (high-entropy plaintext that passes the base64
                 #     heuristic): get_plaintext_async RAISES on these — the update would
                 #     500 before reaching the reuse logic. Catch, treat as changed,
@@ -1480,12 +1480,12 @@ class AgentManager:
             # Decrypt secrets outside session
             agent_state = (await decrypt_agent_secrets([agent_encrypted]))[0]
 
-            # I39-2 item 1 (reworked per I55-3): re-validate the STORED
+            # (reworked per ): re-validate the STORED
             # llm_config against the provider row on every load — FAIL
             # CLOSED. A stored attacker model_endpoint must never be
             # served, and a config with no handle is resolved (the pre-.41
             # case) or refused.
-            # I57-2/I62-4: management routes (PATCH/DELETE) load the ORM
+            # management routes (PATCH/DELETE) load the ORM
             # row directly and never hit this loader, so an agent whose
             # stored config fails can still be repaired (PATCH to a valid
             # handle) or deleted. This validation runs on the RUN path.
@@ -1501,18 +1501,18 @@ class AgentManager:
                     except NoResultFound as exc:
                         raise LettaInvalidArgumentError(
                             f"Agent {agent_id}: stored llm_config has no handle and "
-                            f"cannot be resolved (R2S-1/I55-3: {exc})"
+                            f"cannot be resolved: {exc}"
                         ) from None
                 try:
                     agent_state.llm_config = await _pm.validate_llm_config_routing(
                         agent_state.llm_config, actor
                     )
                 except Exception as exc:
-                    # I55-3 item 1: FAIL CLOSED — never serve a stored
+                    # FAIL CLOSED — never serve a stored
                     # attacker endpoint
                     raise LettaInvalidArgumentError(
                         f"Agent {agent_id}: stored llm_config failed re-validation "
-                        f"against the provider row (R2S-1/I55-3 fail-closed): {exc}"
+                        f"against the provider row (fail-closed): {exc}"
                     ) from None
 
             return agent_state
@@ -2414,7 +2414,7 @@ class AgentManager:
 
             update_data = block_update.model_dump(to_orm=True, exclude_unset=True, exclude_none=True)
 
-            # v0.16.37 (review P-1): this route writes onto the ORM block via
+            # v0.16.37: this route writes onto the ORM block via
             # raw setattr in its own session — it never calls
             # update_block_async, so it must run the same lowest-common-layer
             # guards itself. This is the agent-scoped core-memory PATCH route
@@ -2486,7 +2486,7 @@ class AgentManager:
             agent = await AgentModel.read_async(db_session=session, identifier=agent_id, actor=actor)
             block = await BlockModel.read_async(db_session=session, identifier=block_id, actor=actor)
 
-            # v0.16.37 (review P-15): one canary per agent. Attaching a second
+            # v0.16.37: one canary per agent. Attaching a second
             # __canary__ block (client-minted, known value, possibly ahead of
             # the framework's in block order) could become the armed canary —
             # load_canary arms the first __canary__ block it finds.
@@ -2545,7 +2545,7 @@ class AgentManager:
             agent = await AgentModel.read_async(db_session=session, identifier=agent_id, actor=actor)
             original_length = len(agent.core_memory)
 
-            # v0.16.37 (review P-1): detaching a read-only block silently
+            # v0.16.37: detaching a read-only block silently
             # removes its protection — for the canary, load_canary would
             # mint a fresh one (self-recovering), but for a read-only persona
             # block (e.g. untrusted-content rules) the protection is just
