@@ -1473,6 +1473,86 @@ def _ensure_run(world, suite_app, side, fresh=False, _make=None):
     return _fresh_run(world, suite_app, side, _make=_make)
 
 
+async def _poll_first_list(http, url, world, side, what, run_id, deadline_s=10.0, interval_s=0.2):
+    """Poll a list endpoint until it yields a row (a background run
+    writes its step/message asynchronously) or the bounded deadline
+    expires. Never returns None: expiry raises a seeding error naming
+    the side, the run and what was awaited."""
+    import time as _time
+
+    deadline = _time.monotonic() + deadline_s
+    while True:
+        r = await http.get(url, headers=_headers(world, side))
+        if r.status_code == 200:
+            rows = r.json()
+            if isinstance(rows, list) and rows:
+                return rows
+        if _time.monotonic() >= deadline:
+            raise AssertionError(
+                f"cross-app seeding: no {what} appeared within {deadline_s:.0f}s for the {side} run {run_id} "
+                f"(last status {r.status_code}); the background run never wrote it"
+            )
+        import asyncio as _asyncio
+
+        await _asyncio.sleep(interval_s)
+
+
+def test_the_seeding_poller_waits_and_never_returns_a_none_id():
+    """A /steps response that stays empty must fail the seeding with a
+    named error (the old code substituted the literal "None" for the id
+    and the case requested .../None — public run 50082107915); a list
+    that fills in on a later read is awaited."""
+    import asyncio as _asyncio
+
+    from tests.security.test_cross_app_suite import _poll_first_list
+
+    class _FakeResponse:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    class _FakeHttp:
+        """Answers /steps empty for the first three reads, then yields
+        the row — the shape the background-run race produces."""
+
+        def __init__(self, rows_after):
+            self.reads = 0
+            self.rows_after = rows_after
+
+        async def get(self, url, headers=None):
+            self.reads += 1
+            if self.reads <= self.rows_after:
+                return _FakeResponse(200, [])
+            return _FakeResponse(200, [{"id": "step-from-run-1"}])
+
+    _world = {"tokens": {"a": "tok"}, "users": {"a": "user-a"}}
+
+    async def _waits_then_finds():
+        http = _FakeHttp(rows_after=3)
+        rows = await _poll_first_list(
+            http, "/v1/runs/run-1/steps", _world, "a", "step", "run-1", deadline_s=5.0, interval_s=0.01
+        )
+        assert rows[0]["id"] == "step-from-run-1"
+        assert http.reads >= 3, "the poller must have re-read the empty list"
+
+    async def _never_fills_raises():
+        http = _FakeHttp(rows_after=10**9)
+        try:
+            await _poll_first_list(
+                http, "/v1/runs/run-1/steps", _world, "a", "step", "run-1", deadline_s=0.3, interval_s=0.01
+            )
+        except AssertionError as e:
+            assert "no step appeared" in str(e) and "run-1" in str(e) and "the a run" in str(e)
+            return
+        raise AssertionError("an always-empty list must fail the seeding, not return None")
+
+    _asyncio.run(_waits_then_finds())
+    _asyncio.run(_never_fills_raises())
+
+
 def _fresh_run(world, suite_app, side, _make=None):
     agent_id = world["ids"].get(f"agent_{side}") or (_make(side, "agent") if _make else None)
     assert agent_id, "no agent available for the run fixture"
@@ -1488,9 +1568,15 @@ def _fresh_run(world, suite_app, side, _make=None):
             )
             assert r.status_code in (200, 201), r.text
             run = r.json()
-            messages = await http.get(f"/v1/agents/{agent_id}/messages", headers=_headers(world, side))
-            msg_list = messages.json()
-            steps = await http.get(f"/v1/runs/{run['id']}/steps", headers=_headers(world, side))
+            # a background run writes its step and its messages
+            # asynchronously: poll with a bounded wait instead of reading
+            # once and substituting the literal "None" for a missing id
+            msg_rows = await _poll_first_list(
+                http, f"/v1/agents/{agent_id}/messages", world, side, "message", run["id"]
+            )
+            step_rows = await _poll_first_list(
+                http, f"/v1/runs/{run['id']}/steps", world, side, "step", run["id"]
+            )
             # the job cases need a stable owned row: the run's own job can
             # be soft-deleted once the run finishes, so create one directly
             from letta.schemas.job import Job as PydanticJob
@@ -1506,8 +1592,8 @@ def _fresh_run(world, suite_app, side, _make=None):
             job_id = job.id
             return {
                 "run_id": run["id"],
-                "message_id": (msg_list[0]["id"] if isinstance(msg_list, list) and msg_list else None),
-                "step_id": (steps.json()[0]["id"] if steps.status_code == 200 and steps.json() else None),
+                "message_id": msg_rows[0]["id"],
+                "step_id": step_rows[0]["id"],
                 "job_id": job_id,
             }
 
