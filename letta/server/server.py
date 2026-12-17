@@ -1846,66 +1846,12 @@ class SyncServer(object):
     # MCP wrappers
     # TODO support both command + SSE servers (via config)
     async def get_mcp_servers(self) -> dict[str, Union[SSEServerConfig, StdioServerConfig]]:
-        """List the MCP servers in the config (doesn't test that they are actually working)"""
-
-        # TODO implement non-flatfile mechanism
-        if not tool_settings.mcp_read_from_config:
-            return {}
-            # raise RuntimeError("MCP config file disabled. Enable it in settings.")
-
-        mcp_server_list = {}
-
-        # Attempt to read from ~/.letta/mcp_config.json
-        mcp_config_path = os.path.join(constants.LETTA_DIR, constants.MCP_CONFIG_NAME)
-        if os.path.exists(mcp_config_path):
-
-            def _read_config():
-                with open(mcp_config_path, "r") as f:
-                    return json.load(f)
-
-            try:
-                mcp_config = await asyncio.to_thread(_read_config)
-            except Exception as e:
-                logger.error(f"Failed to parse MCP config file ({mcp_config_path}) as json: {e}")
-                return mcp_server_list
-
-                # Proper formatting is "mcpServers" key at the top level,
-                # then a dict with the MCP server name as the key,
-                # with the value being the schema from StdioServerParameters
-                if MCP_CONFIG_TOPLEVEL_KEY in mcp_config:
-                    for server_name, server_params_raw in mcp_config[MCP_CONFIG_TOPLEVEL_KEY].items():
-                        # No support for duplicate server names
-                        if server_name in mcp_server_list:
-                            logger.error(f"Duplicate MCP server name found (skipping): {server_name}")
-                            continue
-
-                        if "url" in server_params_raw:
-                            # Attempt to parse the server params as an SSE server
-                            try:
-                                server_params = SSEServerConfig(
-                                    server_name=server_name,
-                                    server_url=server_params_raw["url"],
-                                )
-                                mcp_server_list[server_name] = server_params
-                            except Exception as e:
-                                logger.error(f"Failed to parse server params for MCP server {server_name} (skipping): {e}")
-                                continue
-                        else:
-                            # Attempt to parse the server params as a StdioServerParameters
-                            try:
-                                server_params = StdioServerConfig(
-                                    server_name=server_name,
-                                    command=server_params_raw["command"],
-                                    args=server_params_raw.get("args", []),
-                                    env=server_params_raw.get("env", {}),
-                                )
-                                mcp_server_list[server_name] = server_params
-                            except Exception as e:
-                                logger.error(f"Failed to parse server params for MCP server {server_name} (skipping): {e}")
-                                continue
-
-        # If the file doesn't exist, return empty dictionary
-        return mcp_server_list
+        """Always return an empty dict. The DB store is the live MCP
+        server import path, and this reader's parse loop has been dead
+        for years (it sat inside the except after the return), so the
+        file read — whose result was discarded — is removed entirely:
+        no read, no parse-error log, nothing to report."""
+        return {}
 
     async def get_tools_from_mcp_server(self, mcp_server_name: str) -> List[MCPTool]:
         """List the tools in an MCP server. Requires a client to be created."""

@@ -776,10 +776,10 @@ def test_two_concurrent_agent_creates_in_a_fresh_pg_org_stay_idempotent(fresh_pg
 
 
 def test_twenty_concurrent_agent_create_pairs_in_fresh_pg_orgs_stay_idempotent(fresh_pg):
-    """The existing pair test, run 20 times in one test: the deadlock run
-    (a concurrent create deadlocked in CI) hit the race once across the suite, so one pass proves
-    little — 20 fresh-organization pairs give the repair-vs-repair
-    interleaving room to fire."""
+    """The concurrent agent-create pair test, run 20 times: a deadlock
+    between concurrent creates was seen once in CI, so a single pass
+    proves little — 20 fresh-organization pairs give the
+    repair-vs-repair interleaving room to fire."""
     fresh_pg()
 
     async def run():
@@ -1880,3 +1880,100 @@ def test_the_oauth_flow_binds_the_issuer_and_a_changed_server_gets_nothing(fresh
             server2.should_exit = True
     finally:
         server.should_exit = True
+
+def test_the_bulk_upsert_skips_the_void_when_the_grant_hash_is_unchanged(fresh_pg):
+    """On Postgres (the Migration Tester's PG-routed step): an identical
+    bulk re-upsert keeps a granted tool's network grant and writes no
+    void event; a real change voids the grant under the caller's
+    attribution. The behavioural replacement of the bulk branch's
+    structural pin."""
+    fresh_pg()
+
+    import asyncio
+
+    from sqlalchemy import select
+
+    from letta.orm.app_security_managers import ToolNetworkGrantManager
+    from letta.orm.security_event import SecurityEvent as _SecurityEvent
+    from letta.schemas.organization import Organization as PydanticOrganization
+    from letta.schemas.tool import Tool as PydanticTool
+    from letta.schemas.user import User as PydanticUser
+    from letta.security.audit import Attribution
+    from letta.services.organization_manager import OrganizationManager
+    from letta.services.tool_manager import ToolManager
+
+    async def _body():
+        org = await OrganizationManager().create_organization_async(PydanticOrganization(name="bulk-void-pg"))
+        actor = await UserManager().create_actor_async(PydanticUser(name="bulk void user", organization_id=org.id))
+        attribution = Attribution(principal_id="app-4242", idp_issuer=None, idp_subject=None, principal_scope="app")
+        manager = ToolManager()
+
+        def make_tool(source):
+            return PydanticTool(
+                tool_type="custom",
+                name="the_bulk_granted_tool",
+                description="d",
+                source_code=source,
+                source_type="python",
+                json_schema={"name": "the_bulk_granted_tool", "parameters": {"type": "object", "properties": {}}},
+            )
+
+        created = await manager.create_tool_async(make_tool("def the_bulk_granted_tool():" + chr(10) + "    pass"), actor)
+
+        # grant the STORED row: the hash is computed from the row as stored
+        async def _stored_row():
+            from letta.orm.tool import Tool as ToolModel
+            from letta.server.db import db_registry as _db
+
+            async with _db.async_session() as session:
+                row = await ToolModel.read_async(db_session=session, identifier=created.id, actor=actor)
+                return row
+
+        row = await _stored_row()
+        grant_hash = ToolNetworkGrantManager.compute_grant_hash(row.to_pydantic())
+        await ToolNetworkGrantManager().grant(tool_id=created.id, grant_hash=grant_hash, granted_by="admin")
+
+        async def _void_events():
+            from letta.server.db import db_registry as _db
+
+            async with _db.async_session() as session:
+                rows = (
+                    (
+                        await session.execute(
+                            select(_SecurityEvent)
+                            .where(_SecurityEvent.event_type == "tool_network_grant_voided")
+                            .order_by(_SecurityEvent.created_at)
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                return [(r.event_data or {}).get("tool_id") for r in rows]
+
+        async def _grant_exists():
+            return await ToolNetworkGrantManager().get(created.id) is not None
+
+        # bulk upsert with IDENTICAL content: the hash cannot change —
+        # the grant survives and no void event is written
+        upserted = await manager.bulk_upsert_tools_async(
+            pydantic_tools=[make_tool("def the_bulk_granted_tool():" + chr(10) + "    pass")],
+            actor=actor,
+            attribution=attribution,
+        )
+        assert upserted, "the bulk upsert must return the upserted tools"
+        assert await _grant_exists(), "an identical re-upsert must keep the grant"
+        voids = await _void_events()
+        assert voids == [], f"an identical re-upsert must write no void event, got {voids}"
+
+        # bulk upsert with CHANGED source: the hash differs — the grant
+        # voids under the caller's attribution
+        await manager.bulk_upsert_tools_async(
+            pydantic_tools=[make_tool("def the_bulk_granted_tool():" + chr(10) + "    return 'changed'")],
+            actor=actor,
+            attribution=attribution,
+        )
+        assert not await _grant_exists(), "a real change must void the grant"
+        voids = await _void_events()
+        assert created.id in voids, f"the changed upsert must write the void event, got {voids}"
+
+    asyncio.run(_body())

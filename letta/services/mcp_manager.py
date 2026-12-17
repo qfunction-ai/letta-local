@@ -375,6 +375,14 @@ class MCPManager:
         # import, template, clone) may persist a stdio command
         if pydantic_mcp_server.server_type == MCPServerType.STDIO and tool_settings.mcp_disable_stdio:
             raise ValueError("MCP stdio servers are disabled. Set MCP_DISABLE_STDIO=false to enable them.")
+        # the smuggled stdio shape — a non-stdio type carrying a
+        # stdio_config — is refused for EVERY caller (the same shape the
+        # agent-file import refuses by name), admin included; identical to
+        # MCPServerManager.create_mcp_server's gate
+        if pydantic_mcp_server.server_type != MCPServerType.STDIO and getattr(pydantic_mcp_server, "stdio_config", None) is not None:
+            raise ValueError(
+                f"the request declares non-stdio MCP servers that carry a stdio_config: {pydantic_mcp_server.server_name}"
+            )
         async with db_registry.async_session() as session:
             try:
                 # Set the organization id at the ORM layer
@@ -593,6 +601,16 @@ class MCPManager:
         async with db_registry.async_session() as session:
             # Fetch the tool by ID
             mcp_server = await MCPServerModel.read_async(db_session=session, identifier=mcp_server_id, actor=actor)
+
+            # the smuggled stdio shape on the update path: a stdio_config
+            # landing on a NON-stdio row is refused for every caller,
+            # identical to the create gate's sentence
+            if getattr(mcp_server, "server_type", None) != MCPServerType.STDIO and getattr(
+                mcp_server_update, "stdio_config", None
+            ) is not None:
+                raise ValueError(
+                    f"the request declares non-stdio MCP servers that carry a stdio_config: {mcp_server.server_name}"
+                )
 
             # Update tool attributes with only the fields that were explicitly set
             update_data = mcp_server_update.model_dump(to_orm=True, exclude_unset=True)

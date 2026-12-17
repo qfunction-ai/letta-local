@@ -552,6 +552,8 @@ class AgentSerializationManager:
             # in-memory cache for file metadata to avoid repeated db calls
             file_metadata_cache = {}  # Maps database file ID to FileMetadata
 
+            skipped_mcp_servers: List[str] = []
+
             # 1. Create MCP servers first (tools depend on them)
             # R2S-2 (HIGH, .41): import NEVER updates an existing MCP
             # server. create_or_update upserts by name and the update
@@ -566,11 +568,6 @@ class AgentSerializationManager:
                 # store: the importing caller is the only gate between the
                 # file's contents and a local process spawn. Non-admin
                 # callers are refused with the named entries listed.
-                _stdio_names = [
-                    m.server_name
-                    for m in schema.mcp_servers
-                    if getattr(m, "server_type", None) == MCPServerType.STDIO
-                ]
                 from letta.settings import tool_settings
 
                 # only NEW names would be stored: an existing name
@@ -626,6 +623,7 @@ class AgentSerializationManager:
                             "MCP server — its credentials must not be re-pointed)."
                         )
                         file_to_db_ids[mcp_server_schema.id] = existing_id
+                        skipped_mcp_servers.append(mcp_server_schema.server_name)
                         continue
                     # the gate is decided HERE, in the create branch, from
                     # the same lookup that decided to create: the pre-pass
@@ -649,7 +647,28 @@ class AgentSerializationManager:
 
                     # Note: We don't have auth info from export, so the user will need to re-configure auth.
                     # TODO: @jnjpng store metadata about obfuscated metadata to surface to the user
-                    created_mcp_server = await self.mcp_manager.create_or_update_mcp_server(create_schema, actor)
+                    try:
+                        # create-only: a name conflict must skip, never
+                        # overwrite the winner's row
+                        created_mcp_server = await self.mcp_manager.create_mcp_server(create_schema, actor)
+                    except Exception:
+                        # a concurrent creator may have won the unique
+                        # index on (server_name, organization_id) between
+                        # this loop's lookup and the create: re-read — an
+                        # existing row is a name conflict, which skips
+                        # (never overwrites); a real failure re-raises
+                        raced_id = await self.mcp_manager.get_mcp_server_id_by_name(
+                            mcp_server_name=mcp_server_schema.server_name, actor=actor
+                        )
+                        if not raced_id:
+                            raise
+                        logger.info(
+                            f"Import: MCP server '{mcp_server_schema.server_name}' was created "
+                            "concurrently; skipped (import never overwrites an existing MCP server)."
+                        )
+                        file_to_db_ids[mcp_server_schema.id] = raced_id
+                        skipped_mcp_servers.append(mcp_server_schema.server_name)
+                        continue
                     file_to_db_ids[mcp_server_schema.id] = created_mcp_server.id
                     imported_count += 1
 
@@ -1132,12 +1151,16 @@ class AgentSerializationManager:
             else:
                 message = f"Import completed successfully. Imported {imported_count} entities."
 
+            if skipped_mcp_servers:
+                message += f" Skipped {len(skipped_mcp_servers)} existing MCP server(s): {', '.join(skipped_mcp_servers)}."
+
             return ImportResult(
                 success=True,
                 message=message,
                 imported_count=imported_count,
                 imported_agent_ids=imported_agent_ids,
                 id_mappings=file_to_db_ids,
+                skipped_mcp_servers=skipped_mcp_servers,
             )
 
         except Exception as e:

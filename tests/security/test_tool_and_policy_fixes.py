@@ -670,46 +670,6 @@ def test_the_upsert_helper_takes_the_pre_write_hash(monkeypatch):
     assert "grant_covered" not in src
 
 
-def test_the_bulk_upsert_carries_the_same_rule_structurally():
-    """Structural pin (the bulk branch needs a live PG): the bulk
-    upsert reads each name's pre-write hash before the write and voids
-    through the shared helper after it, per tool."""
-    import ast as _ast
-    import pathlib
-
-    src = pathlib.Path("letta/services/tool_manager.py").read_text()
-    tree = _ast.parse(src)
-    bulk = None
-    for node in _ast.walk(tree):
-        if isinstance(node, _ast.AsyncFunctionDef) and node.name == "_bulk_upsert_postgresql":
-            bulk = node
-    assert bulk is not None
-    text = _ast.unparse(bulk)
-    assert "pre_write_hashes" in text
-    # the pre-read happens BEFORE the upsert executes
-    assert text.index("pre_write_hashes") < text.index("session.execute")
-    # the post-write pass runs the shared helper (module function, real rows)
-    # the bulk method does NOT void in-session: it returns the pre-pass
-    # map, and the caller runs the pass after the commit in a fresh session
-    assert "void_grants_for_bulk_result" not in text
-    assert "return" in text and "pre_write_hashes" in text
-    module_src = src
-    assert "async def void_grants_for_bulk_result" in module_src
-    fn = None
-    for node in _ast.walk(tree):
-        if isinstance(node, _ast.AsyncFunctionDef) and node.name == "void_grants_for_bulk_result":
-            fn = node
-    assert fn is not None and "void_grant_if_changed" in _ast.unparse(fn)
-    # the fresh-session branch exists (session=None re-reads committed rows)
-    assert "db_registry.async_session" in _ast.unparse(fn)
-    # and the caller (bulk_upsert_tools_async) runs it post-commit
-    bulk_caller = None
-    for node in _ast.walk(tree):
-        if isinstance(node, _ast.AsyncFunctionDef) and node.name == "bulk_upsert_tools_async":
-            bulk_caller = _ast.unparse(node)
-    assert bulk_caller is not None and "void_grants_for_bulk_result(None" in bulk_caller
-
-
 def test_the_upsert_void_covers_the_schema_none_case(gate_registry):
     """The second cause from the live-PG run: a stored row's
     args_json_schema is {} where the incoming tool carries None — the

@@ -36,6 +36,7 @@ class ImportResult:
         imported_agent_ids: Optional[List[str]] = None,
         errors: Optional[List[str]] = None,
         id_mappings: Optional[Dict[str, str]] = None,
+        skipped_mcp_servers: Optional[List[str]] = None,
     ):
         self.success = success
         self.message = message
@@ -43,6 +44,7 @@ class ImportResult:
         self.imported_agent_ids = imported_agent_ids or []
         self.errors = errors or []
         self.id_mappings = id_mappings or {}
+        self.skipped_mcp_servers = skipped_mcp_servers or []
 
 
 class MessageSchema(MessageCreate):

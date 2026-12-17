@@ -106,6 +106,9 @@ def test_the_import_refuses_stdio_for_a_non_admin_caller(mcp_registry, monkeypat
         async def get_mcp_server_id_by_name(self, mcp_server_name, actor):
             return None
 
+        async def create_mcp_server(self, schema, actor):
+            return SimpleNamespace(id=f"mcp-{uuid.uuid4()}")
+
         async def create_or_update_mcp_server(self, schema, actor):
             return SimpleNamespace(id=f"mcp-{uuid.uuid4()}")
 
@@ -207,6 +210,9 @@ def test_the_smuggled_refusal_is_name_conditional(mcp_registry, monkeypatch):
         async def get_mcp_server_id_by_name(self, mcp_server_name, actor):
             return "mcp_server-existing" if mcp_server_name == _EXISTING else None
 
+        async def create_mcp_server(self, schema, actor):
+            raise AssertionError("a new server row would be stored")
+
         async def create_or_update_mcp_server(self, schema, actor):
             raise AssertionError("a new server row would be stored")
 
@@ -296,6 +302,10 @@ def test_the_create_branch_gates_even_when_the_pre_pass_went_stale(mcp_registry,
             if self.lookups == 1:
                 return "mcp_server-existing"
             return None
+
+        async def create_mcp_server(self, schema, actor):
+            self.created.append(schema.server_name)
+            return SimpleNamespace(id=f"mcp-{uuid.uuid4()}")
 
         async def create_or_update_mcp_server(self, schema, actor):
             self.created.append(schema.server_name)

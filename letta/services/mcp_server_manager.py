@@ -45,7 +45,6 @@ from letta.schemas.user import User as PydanticUser
 from letta.server.db import db_registry
 from letta.services.mcp.fastmcp_client import AsyncFastMCPSSEClient, AsyncFastMCPStreamableHTTPClient
 from letta.services.mcp.server_side_oauth import ServerSideOAuth
-from letta.services.mcp.sse_client import MCP_CONFIG_TOPLEVEL_KEY
 from letta.services.mcp.stdio_client import AsyncStdioMCPClient
 from letta.services.tool_manager import ToolManager
 from letta.settings import tool_settings
@@ -536,6 +535,13 @@ class MCPServerManager:
         # template or clone path can store a stdio command
         if pydantic_mcp_server.server_type == MCPServerType.STDIO and tool_settings.mcp_disable_stdio:
             raise ValueError("MCP stdio servers are disabled. Set MCP_DISABLE_STDIO=false to enable them.")
+        # the smuggled stdio shape — a non-stdio type carrying a
+        # stdio_config — is refused for EVERY caller (the same shape the
+        # agent-file import refuses by name), admin included
+        if pydantic_mcp_server.server_type != MCPServerType.STDIO and getattr(pydantic_mcp_server, "stdio_config", None) is not None:
+            raise ValueError(
+                f"the request declares non-stdio MCP servers that carry a stdio_config: {pydantic_mcp_server.server_name}"
+            )
         async with db_registry.async_session() as session:
             try:
                 # Set the organization id at the ORM layer
@@ -713,19 +719,15 @@ class MCPServerManager:
             logger.info(f"Attempting to auto-sync tools from MCP server: {created_server.server_name}")
             mcp_tools = await self.list_mcp_server_tools(created_server.id, actor=actor)
         except Exception as e:
-            # the refusal is scoped to stdio: its command lives on this
-            # machine (npx is removed from the published image), so a
-            # failed initial connect means the configuration cannot work.
-            # SSE and streamable-HTTP keep the best-effort behavior with
-            # an empty tool set.
+            # the refusal is scoped to stdio commands that do not exist
+            # in this image (npx is removed from the published image): the
+            # record is rolled back and the dedicated error raised, because
+            # a failed initial connect means the configuration cannot work.
+            # Other stdio connect failures, and SSE/streamable entirely,
+            # keep the best-effort behavior with an empty tool set.
             if pydantic_mcp_server.server_type == MCPServerType.STDIO and stdio_command_missing(e):
-                # the refusal is scoped to a command that does not exist
-                # (npx is removed from the published image): the record is
-                # rolled back and the dedicated error raised. Other stdio
-                # connect failures, and SSE/streamable entirely, keep the
-                # best-effort behavior with an empty tool set.
-                # The command lives on the stdio variant or in its
-                # stdio_config, depending on which schema reached us.
+                # the command lives on the stdio variant or in its
+                # stdio_config, depending on which schema reached us
                 command = getattr(pydantic_mcp_server, "command", None)
                 if command is None:
                     cfg = getattr(pydantic_mcp_server, "stdio_config", None)
@@ -797,6 +799,16 @@ class MCPServerManager:
         async with db_registry.async_session() as session:
             # Fetch the tool by ID
             mcp_server = await MCPServerModel.read_async(db_session=session, identifier=mcp_server_id, actor=actor)
+
+            # the smuggled stdio shape on the update path: a stdio_config
+            # landing on a NON-stdio row is refused for every caller,
+            # identical to the create gate's sentence
+            if getattr(mcp_server, "server_type", None) != MCPServerType.STDIO and getattr(
+                mcp_server_update, "stdio_config", None
+            ) is not None:
+                raise ValueError(
+                    f"the request declares non-stdio MCP servers that carry a stdio_config: {mcp_server.server_name}"
+                )
 
             # Update tool attributes with only the fields that were explicitly set
             update_data = mcp_server_update.model_dump(to_orm=True, exclude_unset=True)
@@ -1037,62 +1049,6 @@ class MCPServerManager:
                 await session.rollback()
                 logger.error(f"Failed to delete MCP server {mcp_server_id}: {e}")
                 raise
-
-    def read_mcp_config(self) -> dict[str, Union[SSEServerConfig, StdioServerConfig, StreamableHTTPServerConfig]]:
-        mcp_server_list = {}
-
-        # Attempt to read from ~/.letta/mcp_config.json
-        mcp_config_path = os.path.join(constants.LETTA_DIR, constants.MCP_CONFIG_NAME)
-        if os.path.exists(mcp_config_path):
-            with open(mcp_config_path, "r") as f:
-                try:
-                    mcp_config = json.load(f)
-                except Exception as e:
-                    # Config parsing errors are user configuration issues, not system errors
-                    logger.warning(f"Failed to parse MCP config file ({mcp_config_path}) as json: {e}")
-                    return mcp_server_list
-
-                # Proper formatting is "mcpServers" key at the top level,
-                # then a dict with the MCP server name as the key,
-                # with the value being the schema from StdioServerParameters
-                if MCP_CONFIG_TOPLEVEL_KEY in mcp_config:
-                    for server_name, server_params_raw in mcp_config[MCP_CONFIG_TOPLEVEL_KEY].items():
-                        # No support for duplicate server names
-                        if server_name in mcp_server_list:
-                            # Duplicate server names are configuration issues, not system errors
-                            logger.warning(f"Duplicate MCP server name found (skipping): {server_name}")
-                            continue
-
-                        if "url" in server_params_raw:
-                            # Attempt to parse the server params as an SSE server
-                            try:
-                                server_params = SSEServerConfig(
-                                    server_name=server_name,
-                                    server_url=server_params_raw["url"],
-                                    auth_header=server_params_raw.get("auth_header", None),
-                                    auth_token=server_params_raw.get("auth_token", None),
-                                    headers=server_params_raw.get("headers", None),
-                                )
-                                mcp_server_list[server_name] = server_params
-                            except Exception as e:
-                                # Config parsing errors are user configuration issues, not system errors
-                                logger.warning(f"Failed to parse server params for MCP server {server_name} (skipping): {e}")
-                                continue
-                        else:
-                            # Attempt to parse the server params as a StdioServerParameters
-                            try:
-                                server_params = StdioServerConfig(
-                                    server_name=server_name,
-                                    command=server_params_raw["command"],
-                                    args=server_params_raw.get("args", []),
-                                    env=server_params_raw.get("env", {}),
-                                )
-                                mcp_server_list[server_name] = server_params
-                            except Exception as e:
-                                # Config parsing errors are user configuration issues, not system errors
-                                logger.warning(f"Failed to parse server params for MCP server {server_name} (skipping): {e}")
-                                continue
-        return mcp_server_list
 
     async def get_mcp_client(
         self,
