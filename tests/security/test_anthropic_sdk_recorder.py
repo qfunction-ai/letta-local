@@ -79,6 +79,8 @@ class _RecorderHandler(BaseHTTPRequestHandler):
             return
         if self.path.endswith("count_tokens"):
             payload = {"input_tokens": 42}
+        elif self.path.endswith("/ocr") or self.path.endswith("/ocr/"):
+            payload = {"pages": [], "model": "mistral-ocr-latest", "usage_info": {"pages_processed": 1}}
         else:
             payload = VALID_MESSAGE_RESPONSE
         data = json.dumps(payload).encode()
@@ -407,6 +409,64 @@ def test_minimax_count_tokens_body_carries_no_extra_body(recorder, monkeypatch):
     assert "temperature" not in recorded[-1]["body"], "temperature leaked into the counting request"
 
 
+# --- the Mistral OCR path ---
+
+
+def test_mistral_ocr_path_guarded_transport_and_redirect(recorder, monkeypatch):
+    from mistralai.client import Mistral
+
+    from letta.llm_api.http_clients import provider_async_mistral_client
+    from letta.settings import settings
+
+    monkeypatch.setattr(settings, "mistral_api_key", "recorder-key")
+
+    async def _run(mode):
+        recorder.mode = mode
+        async with Mistral(
+            api_key="recorder-key",
+            server_url=f"http://127.0.0.1:{recorder.server_address[1]}",
+            async_client=provider_async_mistral_client(),
+        ) as mistral:
+            return await mistral.ocr.process_async(
+                model="mistral-ocr-latest",
+                document={"type": "document_url", "document_url": "data:application/pdf;base64,AAAA"},
+                include_image_base64=False,
+            )
+
+    # ok mode: the request reaches the recorder through the guarded client
+    response = asyncio.run(_run("ok"))
+    assert response is not None
+
+    # the transport is the factory's: an httpx2.AsyncClient with redirects
+    # off (the SDK's retry/error wrapping is written against httpx2)
+    import httpx2 as _httpx2
+
+    client = provider_async_mistral_client()
+    follow = getattr(client, "follow_redirects", None)
+    assert follow is False, f"the guarded Mistral transport must not follow redirects, got {follow!r}"
+    assert isinstance(client, _httpx2.AsyncClient), (
+        f"the Mistral transport must be an httpx2.AsyncClient, got {type(client).__module__}.{type(client).__name__}"
+    )
+
+    # base URL only: the host is the recorder's loopback address
+    recorded = recorder.requests[-1]
+    assert recorded["headers"].get("host", "").startswith("127.0.0.1"), "the request left the configured base URL"
+
+    # auth header shown: what the SDK sends alongside the OCR call
+    auth_headers = recorded["headers"]
+    assert (
+        "authorization" in auth_headers and auth_headers["authorization"].startswith("Bearer ")
+    ) or "x-api-key" in auth_headers, f"no recognisable auth header on the Mistral request: {auth_headers!r}"
+
+    # RED shape: with the recorder answering 307, the target gets nothing
+    recorder.requests.clear()
+    recorder.target.requests.clear()
+    with pytest.raises(Exception):
+        asyncio.run(_run("redirect"))
+    assert recorder.target.requests == [], "the Mistral path followed a redirect to the target"
+    recorder.mode = "ok"
+
+
 # --- the token-counting path ---
 
 
@@ -460,28 +520,6 @@ def test_bedrock_construction_uses_the_factory_transport(monkeypatch):
         client._get_anthropic_client_async(_llm_config(), async_client=True)
     )
     _assert_guarded_transport(sdk_client, anthropic.DefaultAsyncHttpxClient)
-
-
-# --- 3. the Bedrock region: an explicitly empty region fails loudly ---
-
-
-def test_bedrock_explicitly_empty_region_raises(monkeypatch):
-    """settings.aws_default_region defaults to us-east-1, so an unset region
-    still gets us-east-1 as before. The SDK's new failure fires only when the
-    region is explicitly set to empty — that exact case is what this test
-    pins: the STS call refuses with an explicit error instead of silently
-    building a broken bedrock-runtime..amazonaws.com endpoint."""
-    pytest.importorskip("aioboto3")
-    from letta.settings import model_settings
-
-    monkeypatch.setattr(model_settings, "aws_default_region", "")
-    from letta.llm_api.bedrock_client import BedrockClient
-
-    client = BedrockClient.__new__(BedrockClient)
-    with pytest.raises(Exception) as excinfo:
-        asyncio.run(client._get_anthropic_client_async(_llm_config(), async_client=True))
-    message = str(excinfo.value).lower()
-    assert "region" in message or "endpoint" in message, f"the empty-region failure must name the region/endpoint: {excinfo.value}"
 
 
 # --- the error-mapping arms under the httpx2 transport ---

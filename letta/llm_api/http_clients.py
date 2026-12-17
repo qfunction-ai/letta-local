@@ -59,3 +59,16 @@ def provider_async_anthropic_client(timeout=None, limits=None):
     from anthropic import DefaultAsyncHttpxClient
 
     return DefaultAsyncHttpxClient(follow_redirects=False, **_transport_kwargs(timeout, limits))
+
+
+def provider_async_mistral_client():
+    """The async client for the Mistral SDK: its constructor takes any
+    object satisfying its AsyncHttpClient protocol and otherwise builds a
+    default httpx2.AsyncClient (mistralai 3.x depends on httpx2). The
+    default is fine on redirects, but passing ours makes the guard
+    explicit and keeps every provider path on a factory-built client: the
+    SDK's retry and error wrapping are written against its own transport's
+    exception types, so the client must be an httpx2 one."""
+    import httpx2
+
+    return httpx2.AsyncClient(follow_redirects=False)

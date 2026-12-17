@@ -1,6 +1,7 @@
 import base64
 
-from mistralai import Mistral, OCRPageObject, OCRResponse, OCRUsageInfo
+from mistralai.client import Mistral
+from mistralai.client.models import OCRPageObject, OCRResponse, OCRUsageInfo
 
 from letta.log import get_logger
 from letta.otel.tracing import trace_method
@@ -45,7 +46,12 @@ class MistralFileParser(FileParser):
             document_url = f"data:{mime_type};base64,{base64_encoded_content}"
 
             logger.info(f"Extracting text using Mistral OCR model: {self.model}")
-            async with Mistral(api_key=settings.mistral_api_key) as mistral:
+            from letta.llm_api.http_clients import provider_async_mistral_client
+
+            # The guarded transport: the SDK's default would also leave
+            # redirects off (httpx's own default), but the factory keeps the
+            # guard explicit and every provider path on a factory client.
+            async with Mistral(api_key=settings.mistral_api_key, async_client=provider_async_mistral_client()) as mistral:
                 ocr_response = await mistral.ocr.process_async(
                     model="mistral-ocr-latest", document={"type": "document_url", "document_url": document_url}, include_image_base64=False
                 )
