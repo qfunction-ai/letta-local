@@ -39,6 +39,8 @@ default must pass their own database password.
 
 The base image's account tools and the bundled OpenTelemetry Collector
 are updated to current fixed releases; the collector is now 0.167.0.
+In 0.16.44 the ClickHouse and SigNoz telemetry export modes did not
+start; they work again in this release.
 
 ## MCP
 
