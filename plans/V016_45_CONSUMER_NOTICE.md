@@ -35,6 +35,11 @@ environment. Single-container installs generate one on first boot and
 keep it on the volume, exactly as before. Anyone who relied on the old
 default must pass their own database password.
 
+### The image's account tools and bundled collector are current
+
+The base image's account tools and the bundled OpenTelemetry Collector
+are updated to current fixed releases; the collector is now 0.167.0.
+
 ## MCP
 
 - MCP now goes through `fastmcp-slim` 3.x (the same client interface; the server framework is no longer installed).

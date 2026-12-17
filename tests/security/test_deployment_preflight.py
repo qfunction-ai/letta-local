@@ -1163,7 +1163,7 @@ def test_an_unbound_stored_mcp_oauth_registration_fails_closed(fresh_pg):
         # patched where each module looks it up.
         import unittest.mock as _mock
 
-        async def _allow_loopback(url: str, *, resolve_hostname: bool = True) -> str:
+        def _allow_loopback(url: str, *, resolve_hostname: bool = True) -> str:
             return url
 
         failures = []
@@ -1748,7 +1748,7 @@ def test_the_oauth_flow_binds_the_issuer_and_a_changed_server_gets_nothing(fresh
         import letta.services.mcp.http_guard as _flow_guard
         from letta.functions.mcp_client.types import StreamableHTTPServerConfig
 
-        async def _allow_loopback(url: str, *, resolve_hostname: bool = True) -> str:
+        def _allow_loopback(url: str, *, resolve_hostname: bool = True) -> str:
             return url
 
         async def _allow_loopback_resolve(host: str, port: int):

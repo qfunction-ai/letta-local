@@ -111,13 +111,13 @@ ARG NODE_SHA256_ARM64=99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd83391
 # are unaffected.
 
 # Allow overriding the OpenTelemetry Collector version and let Docker inject TARGETARCH during build
-ARG OTEL_VERSION=0.166.0
+ARG OTEL_VERSION=0.167.0
 # sha256s from the release's per-asset sidecar files
 # (https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${OTEL_VERSION}/otelcol-contrib_${OTEL_VERSION}_linux_<arch>.tar.gz.sha256);
 # the release also publishes sigstore signatures for those files, which are
-# NOT verified by this build. Recorded 2026-12-08.
-ARG OTEL_SHA256_AMD64=928cb39c115d428c53211818b7e33cd8b26810b8896dc74e0bd13b8d1457c391
-ARG OTEL_SHA256_ARM64=595e0f99e24d6e161f6fb4a0deea28ac18c4b93c5a4ee482fd3c0f85cbf15582
+# NOT verified by this build. Recorded 2026-12-17.
+ARG OTEL_SHA256_AMD64=d18d46290e760f6bdd3bed1a5d867e3431609532f429976d70082f37418872b8
+ARG OTEL_SHA256_ARM64=2d5c09d39b8bfb3d5d86c6d5646388ffbd59c08262129e1efa0e24a969ee14ad
 ARG TARGETARCH
 
 RUN apt-get update && \
@@ -128,11 +128,14 @@ RUN apt-get update && \
         libc-bin=2.41-12+deb13u6 \
         libc6=2.41-12+deb13u6 \
         libc-l10n=2.41-12+deb13u6 \
-        locales=2.41-12+deb13u6 && \
+        locales=2.41-12+deb13u6 \
+        login.defs=1:4.17.5-0+deb13u1 \
+        passwd=1:4.17.5-0+deb13u1 && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 # The --only-upgrade line above is a bridge: REMOVE it once the pinned
-# base digest's snapshot carries the fixed zstd (1.5.7+dfsg-1+deb13u1)
-# and glibc (2.41-12+deb13u6).
+# base digest's snapshot carries the fixed zstd (1.5.7+dfsg-1+deb13u1),
+# glibc (2.41-12+deb13u6) and shadow (login.defs and passwd
+# 1:4.17.5-0+deb13u1).
 
 # Node.js from the official nodejs.org tarball (https://nodejs.org/dist/),
 # verified against the published SHASUMS256.txt lines (vendored as ARGs above)
