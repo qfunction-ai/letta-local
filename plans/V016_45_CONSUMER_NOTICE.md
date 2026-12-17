@@ -28,6 +28,13 @@ who needs npm-launched tools can build a derived image on top of this
 one and add them back. Creating a stdio MCP server whose command cannot
 start now answers 400 and stores nothing.
 
+### Postgres versions
+
+External Postgres is tested with 17 in CI; the single-container image
+bundles 17; the shipped compose file currently runs the older pinned
+image `ankane/pgvector:v0.5.1` (Postgres 15) — that changes when the
+compose default is hardened.
+
 ### The image ships no default database password
 
 The image no longer carries a default database password in its

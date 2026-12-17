@@ -58,8 +58,13 @@ While a provider type is off, its environment configuration is ignored, a bring-
 
 ### Prerequisites
 
-- Python 3.11+
-- PostgreSQL 16 or 17 with pgvector extension
+- Python 3.11.5+
+- PostgreSQL 17 with the pgvector extension. The three ways this
+  repository ships a Postgres are not all on the same major today: an
+  external Postgres is tested with 17 in CI; the single-container image
+  bundles 17; the shipped compose file currently runs the older pinned
+  image `ankane/pgvector:v0.5.1` (Postgres 15) — that changes when the
+  compose default is hardened.
 - At least one local inference server (Ollama, vLLM, etc.)
 
 > **Upgrading the single-container image from a postgres 15 volume:**
@@ -108,7 +113,7 @@ set -a; . ./.env; set +a
 ```bash
 docker run -d --name letta-postgres -p 127.0.0.1:5433:5432 \
   -e POSTGRES_USER=letta -e POSTGRES_PASSWORD=$LETTA_PG_PASSWORD -e POSTGRES_DB=letta \
-  pgvector/pgvector:pg16
+  pgvector/pgvector:pg17
 ```
 
 The pgvector image ships the extension but does not enable it per
