@@ -33,17 +33,29 @@ def provider_async_httpx_client(**kwargs):
     return httpx.AsyncClient(follow_redirects=False, **kwargs)
 
 
-def provider_sync_anthropic_client():
+def _transport_kwargs(timeout=None, limits=None):
+    """Optional overrides shared by the sync and async factories. Callers
+    that managed their own timeouts/limits (the batch agent) pass them here
+    so moving to the factory does not silently change their behaviour."""
+    kwargs = {}
+    if timeout is not None:
+        kwargs["timeout"] = timeout
+    if limits is not None:
+        kwargs["limits"] = limits
+    return kwargs
+
+
+def provider_sync_anthropic_client(timeout=None, limits=None):
     """The sync client for the Anthropic SDK family: the SDK's own
     DefaultHttpxClient subclass keeps the SDK's keepalive and limit
     defaults while turning redirects off."""
     from anthropic import DefaultHttpxClient
 
-    return DefaultHttpxClient(follow_redirects=False)
+    return DefaultHttpxClient(follow_redirects=False, **_transport_kwargs(timeout, limits))
 
 
-def provider_async_anthropic_client():
+def provider_async_anthropic_client(timeout=None, limits=None):
     """The async client for the Anthropic SDK family (same reasoning)."""
     from anthropic import DefaultAsyncHttpxClient
 
-    return DefaultAsyncHttpxClient(follow_redirects=False)
+    return DefaultAsyncHttpxClient(follow_redirects=False, **_transport_kwargs(timeout, limits))

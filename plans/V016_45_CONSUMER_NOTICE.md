@@ -42,6 +42,12 @@ are updated to current fixed releases; the collector is now 0.167.0.
 In 0.16.44 the ClickHouse and SigNoz telemetry export modes did not
 start; they work again in this release.
 
+### The Anthropic SDK and the model providers served through it
+
+The Anthropic SDK upgrade carries the provider's 2026-10-21 API version, which removed the `temperature`, `top_p` and `top_k` settings: an agent's temperature no longer applies to Anthropic models (requests use the provider's default), and the API key now travels as `Authorization: Bearer` instead of `X-Api-Key`. The temperature setting still applies to MiniMax models served through the Anthropic client — checked only against a local recorder, not against MiniMax's live API; those requests also change to `Authorization: Bearer`.
+
+An Amazon Bedrock provider whose AWS region setting is explicitly set to empty now fails with an explicit SDK error; an unset region still defaults to us-east-1 as before.
+
 ## MCP
 
 - MCP now goes through `fastmcp-slim` 3.x (the same client interface; the server framework is no longer installed).

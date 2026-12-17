@@ -225,7 +225,8 @@ def _url_for_span(url: str) -> str:
     Strips userinfo (user:pass@), query (?...), and fragment (#...). The
     inbound middleware uses it for http.url (a request with ?token=… must not
     record the token); the outbound requests request_hook uses it for
-    http.url/url.full; a future httpx instrumentor must reuse it too — this
+    http.url/url.full; a future httpx instrumentor (or an httpx2 one for the
+    Anthropic family, whose SDK moved to httpx2) must reuse it too — this
     comment is the pointer. IPv6 hosts keep their brackets; ports are kept.
     JSON-escaped text (backslash-slash) is unescaped first, and the
     userinfo-tail sweep (_cut_userinfo) runs on the whole url before the
@@ -598,7 +599,7 @@ def _requests_request_hook(span, request_obj):
     the full url (query included) by the time this runs; overwrite both with
     scheme://host[:port]/path. The same strip rule as the inbound middleware —
     one helper (_url_for_span) for both, and for any httpx instrumentor added
-    later."""
+    later (or an httpx2 one for the Anthropic family)."""
     if not span or not span.get_span_context().is_valid:
         return
     url = getattr(request_obj, "url", None)

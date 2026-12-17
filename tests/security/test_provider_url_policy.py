@@ -78,17 +78,23 @@ async def test_the_admin_is_unaffected(url):
 
 
 def test_the_shared_model_client_does_not_follow_redirects():
-    """The server's shared httpx client (the Anthropic model traffic)
-    has redirects disabled — a 3xx must not carry an app-configured
-    endpoint to another host. The OpenAI SDK clients ride httpx's
-    default (follow_redirects=False)."""
+    """The server's model traffic rides the guarded transport factory, whose
+    clients have redirects disabled — a 3xx must not carry an app-configured
+    endpoint to another host. The server itself builds no raw client: it
+    routes through the factory, and the factory is where redirects-off
+    lives."""
     import inspect
 
+    import letta.llm_api.http_clients as _factory
     import letta.server.server as _server
 
-    source = inspect.getsource(_server)
-    assert "follow_redirects=False" in source
-    assert "follow_redirects=True" not in source
+    factory_source = inspect.getsource(_factory)
+    assert "follow_redirects=False" in factory_source
+    assert "follow_redirects=True" not in factory_source
+    server_source = inspect.getsource(_server)
+    assert "provider_async_anthropic_client(" in server_source
+    assert "httpx.AsyncClient(" not in server_source
+    assert "httpx2.AsyncClient(" not in server_source
 
 
 @pytest.mark.asyncio

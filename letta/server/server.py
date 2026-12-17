@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
-import httpx
+import httpx2
 from anthropic import AsyncAnthropic
 
 import letta.constants as constants
@@ -213,17 +213,20 @@ class SyncServer(object):
 
         if settings.enable_batch_job_polling:
             # A resusable httpx client
-            timeout = httpx.Timeout(connect=10.0, read=20.0, write=10.0, pool=10.0)
-            limits = httpx.Limits(max_connections=100, max_keepalive_connections=80, keepalive_expiry=300)
+            timeout = httpx2.Timeout(connect=10.0, read=20.0, write=10.0, pool=10.0)
+            limits = httpx2.Limits(max_connections=100, max_keepalive_connections=80, keepalive_expiry=300)
             # NO redirects on provider/model traffic: a 3xx must not carry an
             # app-configured endpoint to another host (the provider URL policy)
-            self.httpx_client = httpx.AsyncClient(timeout=timeout, follow_redirects=False, limits=limits)
+            from letta.llm_api.http_clients import provider_async_anthropic_client
 
-            # TODO: Replace this with the Anthropic client we have in house
-            # Reuse the shared httpx client to prevent duplicate SSL contexts and connection pools
-            self.anthropic_async_client = AsyncAnthropic(http_client=self.httpx_client)
+            # The guarded provider transport (redirects off), with this
+            # caller's timeouts and connection limits preserved through the
+            # factory's optional arguments. httpx2 stays only for the
+            # Timeout/Limits values.
+            self.anthropic_async_client = AsyncAnthropic(
+                http_client=provider_async_anthropic_client(timeout=timeout, limits=limits)
+            )
         else:
-            self.httpx_client = None
             self.anthropic_async_client = None
 
         # For MCP

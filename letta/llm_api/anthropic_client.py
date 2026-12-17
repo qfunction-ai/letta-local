@@ -5,7 +5,7 @@ import re
 from typing import Dict, List, Optional, Union
 
 import anthropic
-import httpx
+import httpx2
 from anthropic import AsyncStream
 from anthropic.types.beta import BetaMessage as AnthropicMessage, BetaRawMessageStreamEvent
 from anthropic.types.beta.message_create_params import MessageCreateParamsNonStreaming
@@ -60,6 +60,14 @@ from letta.settings import model_settings
 DUMMY_FIRST_USER_MESSAGE = "User initializing bootup sequence."
 
 logger = get_logger(__name__)
+
+
+def _batch_request_params(params: dict) -> dict:
+    """Batch requests build typed params from the shared request builder.
+    extra_body is a create()-only kwarg (MiniMax's temperature rides there);
+    on the batch path it would go out as a literal body key, so it never
+    rides along."""
+    return {k: v for k, v in params.items() if k != "extra_body"}
 
 
 class AnthropicClient(LLMClientBase):
@@ -417,7 +425,8 @@ class AnthropicClient(LLMClientBase):
             client = await self._get_anthropic_client_async(next(iter(agent_llm_config_mapping.values())), async_client=True)
 
             anthropic_requests = [
-                Request(custom_id=agent_id, params=MessageCreateParamsNonStreaming(**params)) for agent_id, params in requests.items()
+                Request(custom_id=agent_id, params=MessageCreateParamsNonStreaming(**_batch_request_params(params)))
+                for agent_id, params in requests.items()
             ]
 
             batch_response = await client.beta.messages.batches.create(requests=anthropic_requests)
@@ -546,10 +555,13 @@ class AnthropicClient(LLMClientBase):
         if "/" in model_name:
             model_name = model_name.split("/", 1)[-1]
 
+        # API version 2026-10-21 removed temperature/top_p/top_k: any of the
+        # three in a request returns a 400 on every model, so an agent's
+        # temperature setting no longer applies to Anthropic models (it is
+        # still sent, via extra_body, on the MiniMax path).
         data = {
             "model": model_name,
             "max_tokens": max_output_tokens,
-            "temperature": llm_config.temperature,
         }
 
         # Extended Thinking
@@ -577,8 +589,8 @@ class AnthropicClient(LLMClientBase):
                     "type": "enabled",
                     "budget_tokens": thinking_budget,
                 }
-            # `temperature` may only be set to 1 when thinking is enabled. Please consult our documentation at https://docs.anthropic.com/en/docs/build-with-claude/extended-thinking#important-considerations-when-using-extended-thinking'
-            data["temperature"] = 1.0
+            # (temperature is no longer sent at all: removed by API version
+            # 2026-10-21, so the old thinking-only-1.0 rule is moot)
 
             # Silently disable prefix_fill for now
             prefix_fill = False
@@ -1030,33 +1042,37 @@ class AnthropicClient(LLMClientBase):
                 details={"cause": str(e.__cause__) if e.__cause__ else None, "is_byok": is_byok},
             )
 
-        if isinstance(e, anthropic.APIConnectionError):
-            logger.warning(f"[Anthropic] API connection error: {e.__cause__}")
-            return LLMConnectionError(
-                message=f"Failed to connect to Anthropic: {str(e)}",
-                code=ErrorCode.INTERNAL_SERVER_ERROR,
-                details={"cause": str(e.__cause__) if e.__cause__ else None, "is_byok": is_byok},
-            )
-
-        # Handle httpx.RemoteProtocolError which can occur during streaming
-        # when the remote server closes the connection unexpectedly
-        # (e.g., "peer closed connection without sending complete message body")
-        if isinstance(e, httpx.RemoteProtocolError):
-            logger.warning(f"[Anthropic] Remote protocol error during streaming: {e}")
+        # The httpx2-based transport wraps connection failures in
+        # anthropic.APIConnectionError; classify by the wrapped error so the
+        # detailed messages survive the SDK change.
+        if isinstance(e, anthropic.APIConnectionError) and isinstance(e.__cause__, httpx2.RemoteProtocolError):
+            logger.warning(f"[Anthropic] Remote protocol error during streaming: {e.__cause__}")
             return LLMConnectionError(
                 message=f"Connection error during Anthropic streaming: {str(e)}",
                 code=ErrorCode.INTERNAL_SERVER_ERROR,
                 details={"cause": str(e.__cause__) if e.__cause__ else None, "is_byok": is_byok},
             )
 
-        # Handle httpx network errors which can occur during streaming
-        # when the connection is unexpectedly closed while reading/writing
-        if isinstance(e, (httpx.ReadError, httpx.WriteError, httpx.ConnectError)):
-            logger.warning(f"[Anthropic] Network error during streaming: {type(e).__name__}: {e}")
+        if isinstance(e, anthropic.APIConnectionError) and isinstance(
+            e.__cause__, (httpx2.ReadError, httpx2.WriteError, httpx2.ConnectError)
+        ):
+            logger.warning(f"[Anthropic] Network error during streaming: {type(e.__cause__).__name__}: {e.__cause__}")
             return LLMConnectionError(
                 message=f"Network error during Anthropic streaming: {str(e)}",
                 code=ErrorCode.INTERNAL_SERVER_ERROR,
-                details={"cause": str(e.__cause__) if e.__cause__ else None, "error_type": type(e).__name__, "is_byok": is_byok},
+                details={
+                    "cause": str(e.__cause__) if e.__cause__ else None,
+                    "error_type": type(e.__cause__).__name__,
+                    "is_byok": is_byok,
+                },
+            )
+
+        if isinstance(e, anthropic.APIConnectionError):
+            logger.warning(f"[Anthropic] API connection error: {e.__cause__}")
+            return LLMConnectionError(
+                message=f"Failed to connect to Anthropic: {str(e)}",
+                code=ErrorCode.INTERNAL_SERVER_ERROR,
+                details={"cause": str(e.__cause__) if e.__cause__ else None, "is_byok": is_byok},
             )
 
         if isinstance(e, anthropic.RateLimitError):

@@ -162,15 +162,20 @@ class MiniMaxClient(AnthropicClient):
             system,
         )
 
-        # MiniMax temperature range is (0.0, 1.0], recommended value: 1
-        if data.get("temperature") is not None:
-            temp = data["temperature"]
+        # MiniMax temperature range is (0.0, 1.0], recommended value: 1.
+        # API version 2026-10-21 removed temperature from the SDK's typed
+        # parameters (the Anthropic API 400s on it), but MiniMax's backend
+        # still accepts it, so it rides in extra_body: the SDK sends
+        # extra_body's keys in the request body without type-checking them.
+        temp = llm_config.temperature
+        if temp is not None:
             if temp <= 0:
-                data["temperature"] = 0.01  # Minimum valid value (exclusive of 0)
-                logger.warning(f"[MiniMax] Temperature {temp} is invalid. Clamped to 0.01.")
+                temp = 0.01  # Minimum valid value (exclusive of 0)
+                logger.warning(f"[MiniMax] Temperature {llm_config.temperature} is invalid. Clamped to 0.01.")
             elif temp > 1.0:
-                data["temperature"] = 1.0  # Maximum valid value
-                logger.warning(f"[MiniMax] Temperature {temp} is invalid. Clamped to 1.0.")
+                temp = 1.0  # Maximum valid value
+                logger.warning(f"[MiniMax] Temperature {llm_config.temperature} is invalid. Clamped to 1.0.")
+            data["extra_body"] = {"temperature": temp}
 
         # MiniMax ignores these Anthropic-specific parameters, but we can remove them
         # to avoid potential issues (they won't cause errors, just ignored)
