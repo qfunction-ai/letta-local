@@ -31,6 +31,8 @@ from letta.schemas.openai.chat_completion_response import ToolCall as OpenAITool
 from letta.schemas.sandbox_config import SandboxConfig
 from letta.schemas.tool_execution_result import ToolExecutionResult
 from letta.schemas.user import User
+from letta.security.block_text import decode_block_text
+from letta.security.block_writer import AgentToolWriter
 from letta.server.rest_api.utils import create_heartbeat_system_message, create_letta_messages_from_llm_response
 from letta.services.agent_manager import AgentManager
 from letta.services.block_manager import BlockManager
@@ -41,7 +43,6 @@ from letta.services.passage_manager import PassageManager
 from letta.services.sandbox_config_manager import SandboxConfigManager
 from letta.services.tool_executor.tool_execution_manager import ToolExecutionManager
 from letta.settings import tool_settings
-from letta.security.block_text import decode_block_text
 
 logger = get_logger(__name__)
 
@@ -576,6 +577,7 @@ class LettaAgentBatch(BaseAgent):
         ]
         updates = {}
         queued_positions = {}
+        entry_writers = {}
         result = []
         for param in params:
             # The memory-write path applies the agent's tool-call policy
@@ -674,13 +676,18 @@ class LettaAgentBatch(BaseAgent):
 
             queued_positions[block_id] = len(result)
             updates[block_id] = new_value
+            # the writer for this entry is the agent whose tool call
+            # produced it — the trusted id the batch worker runs under
+            entry_writers[block_id] = AgentToolWriter(agent_id=param.agent_id)
 
             # TODO: This is quite ugly and confusing - this is mostly to align with the returns of other tools
             result.append((param.agent_id, ToolExecutionResult(status="success")))
 
         if updates:
             try:
-                await self.block_manager.bulk_update_block_values_async(updates=updates, actor=self.actor)
+                await self.block_manager.bulk_update_block_values_async(
+                    updates=updates, actor=self.actor, entry_writers=entry_writers
+                )
             except Exception as e:
                 # Every queued update failed together: log server-side and
                 # give each queued call a neutral error result. Return

@@ -5,7 +5,6 @@ from collections.abc import AsyncGenerator
 from typing import Any, Dict, List, Literal, Optional, Union
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
-from letta.services.mcp_server_manager import MCPStdioConnectError
 from httpx import ConnectError, HTTPStatusError
 from mcp.shared.exceptions import McpError
 from pydantic import BaseModel, Field
@@ -42,6 +41,7 @@ from letta.services.helpers.id_scope_helper import assert_id_in_organization_asy
 from letta.services.mcp.oauth_utils import MCPOAuthSession, drill_down_exception, oauth_stream_event
 from letta.services.mcp.stdio_client import AsyncStdioMCPClient
 from letta.services.mcp.types import OauthStreamEvent
+from letta.services.mcp_server_manager import MCPStdioConnectError
 from letta.settings import tool_settings
 from letta.validators import ToolId
 
@@ -403,7 +403,7 @@ async def run_tool_from_source(
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
 
-    # v0.16.38: env vars carrying the server password reopen 
+    # v0.16.38: env vars carrying the server password reopen
     from letta.security.server_credentials import reject_sensitive_env_vars
 
     try:

@@ -276,8 +276,8 @@ async def retrieve_trace_for_run(
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     # the run must belong to the caller's organization
-    from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
     from letta.orm.run import Run as RunModel
+    from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
     await assert_id_in_organization_async(RunModel, run_id, actor.organization_id, "run")
     runs_manager = RunManager()
 
@@ -466,8 +466,8 @@ async def abort_run(
     #    history shows WHY there is no answer; in-context state stays owned
     #    by the aborted loop.
     from letta.schemas.enums import MessageRole
-    from letta.schemas.message import Message
     from letta.schemas.letta_message_content import TextContent
+    from letta.schemas.message import Message
 
     await server.message_manager.create_many_messages_async(
         [

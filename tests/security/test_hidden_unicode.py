@@ -6,8 +6,13 @@ import json
 
 import pytest
 
-from letta.security.hidden_unicode import normalize_untrusted_text
 
+def _principal():
+    from letta.security.block_writer import PrincipalWriter
+
+    return PrincipalWriter(actor_id="user-x")
+
+from letta.security.hidden_unicode import normalize_untrusted_text
 
 # ─── the classes ─────────────────────────────────────────────────────
 
@@ -196,15 +201,14 @@ def test_normalization_is_idempotent():
 
 def _rig(monkeypatch):
     """A real database + the real registry (the shared rig pattern)."""
-    from sqlalchemy.ext.asyncio import create_async_engine
-
-    import sys
     import importlib
     import pkgutil
+    import sys
+
+    from sqlalchemy.ext.asyncio import create_async_engine
 
     import letta.server.db as dbmod
     from letta.orm.base import Base
-
     from tests.security.test_audit_attribution import _FakeRegistry
 
     engine = create_async_engine("sqlite+aiosqlite://", connect_args={"check_same_thread": False})
@@ -226,8 +230,8 @@ def _rig(monkeypatch):
             monkeypatch.setattr(module, "db_registry", _FakeRegistry._current)
 
     from letta.orm.organization import Organization
-    from letta.services.organization_manager import OrganizationManager
     from letta.server.db import db_registry
+    from letta.services.organization_manager import OrganizationManager
 
     async def _seed():
         await OrganizationManager().create_default_organization_async()
@@ -240,9 +244,10 @@ def _rig(monkeypatch):
 
 def test_the_tool_return_seam_normalizes_and_audits(monkeypatch):
     _rig(monkeypatch)
+    from unittest.mock import MagicMock
+
     from letta.server.db import db_registry
     from letta.services.tool_executor.tool_execution_manager import ToolExecutionManager
-    from unittest.mock import MagicMock
 
     monkeypatch.setattr(
         "letta.security.hidden_unicode._hidden_unicode_audit_clock", lambda: 1000.0
@@ -296,8 +301,9 @@ def test_the_tool_return_seam_normalizes_and_audits(monkeypatch):
     assert result.func_return["note"] == "raw"
 
     # the event row was written BY THE SEAM (no direct helper call)
-    from letta.orm.security_event import SecurityEvent
     from sqlalchemy import select
+
+    from letta.orm.security_event import SecurityEvent
 
     async def _read_rows():
         async with db_registry.async_session() as session:
@@ -317,10 +323,11 @@ def test_the_tool_return_seam_normalizes_and_audits(monkeypatch):
 
 def test_the_passage_manager_normalizes_persisted_text(monkeypatch):
     _rig(monkeypatch)
+    from types import SimpleNamespace as _NS
+
     from letta.schemas.passage import Passage
     from letta.schemas.user import User as PydanticUser
     from letta.services.passage_manager import PassageManager
-    from types import SimpleNamespace as _NS
 
     actor = PydanticUser.model_construct(id="user-hidden00000000000000000000000000", organization_id="org-hidden")
     manager = PassageManager()
@@ -334,9 +341,10 @@ def test_the_passage_manager_normalizes_persisted_text(monkeypatch):
         archive_id=None,
         source_id="source-x",
     )
+    from unittest.mock import AsyncMock as _AM
+
     from letta.orm.passage import SourcePassage as _SourcePassageORM
     from letta.schemas.file import FileMetadata as _FileMetadata
-    from unittest.mock import AsyncMock as _AM
 
     monkeypatch.setattr(_SourcePassageORM, "create_async", _AM(return_value=_NS(to_pydantic=lambda: passage)))
     file_metadata = _FileMetadata.model_construct(id="file-x", organization_id="org-hidden")
@@ -348,8 +356,9 @@ def test_the_passage_manager_normalizes_persisted_text(monkeypatch):
     assert created.text == "hiddentext"
 
     # the event row was written BY THE SEAM
-    from letta.orm.security_event import SecurityEvent
     from sqlalchemy import select
+
+    from letta.orm.security_event import SecurityEvent
     from letta.server.db import db_registry
 
     async def _read_rows():
@@ -395,18 +404,19 @@ def test_the_block_manager_normalizes_values(monkeypatch):
         limit_char=5000,
     )
     app_attribution = _NS(principal_id="app-b", idp_issuer="app-b", idp_subject="hidden-user-3", principal_scope="app")
-    created = asyncio.run(manager.create_or_update_block_async(block, actor, attribution=app_attribution))
+    created = asyncio.run(manager.create_or_update_block_async(block, actor, attribution=app_attribution, writer=_principal()))
     assert created.value == "hiddentext"
 
     from letta.schemas.block import BlockUpdate
 
-    updated = asyncio.run(manager.update_block_async(created.id, BlockUpdate(value="seg\U000e0041ment"), actor, attribution=app_attribution))
+    updated = asyncio.run(manager.update_block_async(created.id, BlockUpdate(value="seg\U000e0041ment"), actor, attribution=app_attribution, writer=_principal()))
     assert updated.value == "segment"
 
     # the app's block writes produce events carrying the app — written
     # BY THE SEAM
-    from letta.orm.security_event import SecurityEvent
     from sqlalchemy import select
+
+    from letta.orm.security_event import SecurityEvent
     from letta.server.db import db_registry
 
     async def _read_rows():
@@ -425,10 +435,10 @@ def test_the_block_manager_normalizes_values(monkeypatch):
 
 
 def test_the_client_tool_return_seam_normalizes(monkeypatch):
-    from letta.schemas.message import LettaToolReturn
-    from letta.server.rest_api.utils import create_approval_response_message_from_input
     from letta.schemas.agent import AgentState as AgentStateSchema
     from letta.schemas.llm_config import LLMConfig
+    from letta.schemas.message import LettaToolReturn
+    from letta.server.rest_api.utils import create_approval_response_message_from_input
 
     agent_state = AgentStateSchema.model_construct(
         id="agent-hidden-2",
@@ -464,8 +474,9 @@ def test_the_client_tool_return_seam_normalizes(monkeypatch):
     assert "hiddentext" in serialized
 
     # the event row was written BY THE SEAM
-    from letta.orm.security_event import SecurityEvent
     from sqlalchemy import select
+
+    from letta.orm.security_event import SecurityEvent
     from letta.server.db import db_registry
 
     async def _read_rows():
@@ -535,8 +546,9 @@ def test_the_file_ingest_seam_normalizes_and_audits(monkeypatch):
     assert stored["text"] == "hiddentext"
 
     # the event row was written BY THE SEAM
-    from letta.orm.security_event import SecurityEvent
     from sqlalchemy import select
+
+    from letta.orm.security_event import SecurityEvent
     from letta.server.db import db_registry
 
     async def _read_rows():
@@ -579,8 +591,9 @@ def test_the_agent_file_import_seam_normalizes(monkeypatch):
         mcp_servers=[],
     )
 
-    from letta.services.agent_serialization_manager import AgentSerializationManager
     from unittest.mock import MagicMock as _MagicMock
+
+    from letta.services.agent_serialization_manager import AgentSerializationManager
 
     manager = AgentSerializationManager(
         agent_manager=_MagicMock(),
@@ -619,8 +632,9 @@ def test_the_agent_file_import_seam_normalizes(monkeypatch):
     assert created_block.value == "hiddentext"
 
     # the event row was written BY THE SEAM
-    from letta.orm.security_event import SecurityEvent
     from sqlalchemy import select
+
+    from letta.orm.security_event import SecurityEvent
     from letta.server.db import db_registry
 
     async def _read_rows():
@@ -703,14 +717,15 @@ def test_the_git_block_manager_normalizes_on_both_paths(monkeypatch):
     from letta.schemas.block import BlockUpdate
 
     update = BlockUpdate(value="hidden\U000e0041\U000e0042text")
-    result = asyncio.run(manager.update_block_async(_fake_block_id, update, actor, attribution=app_attribution))
+    result = asyncio.run(manager.update_block_async(_fake_block_id, update, actor, attribution=app_attribution, writer=_principal()))
     assert manager._git_received == "hiddentext"
     assert result.value == "hiddentext"
 
     # the event row was written BY THE SEAM (the git path normalizes
     # before the commit)
-    from letta.orm.security_event import SecurityEvent
     from sqlalchemy import select
+
+    from letta.orm.security_event import SecurityEvent
     from letta.server.db import db_registry
 
     async def _read_rows():
@@ -753,7 +768,7 @@ def test_the_git_block_manager_normalizes_on_both_paths(monkeypatch):
     monkeypatch.setattr(manager, "_is_git_enabled_for_agent", _not_git_enabled)
 
     block = BlockSchema(label="persona", value="hidden\U000e0041\U000e0042text", limit_char=5000)
-    created = asyncio.run(manager.create_or_update_block_async(block, rig_actor, attribution=app_attribution))
+    created = asyncio.run(manager.create_or_update_block_async(block, rig_actor, attribution=app_attribution, writer=_principal()))
     assert created.value == "hiddentext"
 
     async def _read_rows_again():
@@ -782,9 +797,8 @@ def test_the_client_tool_return_carries_the_app(monkeypatch):
     app_attribution = _NS(principal_id="app-h", idp_issuer="app-h", idp_subject="hidden-user-7", principal_scope="app")
 
     from letta.agents.helpers import _prepare_in_context_messages_no_persist_async
-    from letta.schemas.message import ApprovalCreate, LettaToolReturn, Message as MessageSchema
-
     from letta.schemas.letta_message import ToolReturn as _TR
+    from letta.schemas.message import ApprovalCreate, LettaToolReturn, Message as MessageSchema
 
     approval_message = MessageSchema.model_construct(
         id=str(_uuid.uuid4()),
@@ -828,7 +842,7 @@ def test_the_client_tool_return_carries_the_app(monkeypatch):
             ],
         )
     ]
-    in_context, to_persist = asyncio.run(
+    _in_context, to_persist = asyncio.run(
         _prepare_in_context_messages_no_persist_async(
             input_messages, agent_state, message_manager, actor, None, None, attribution=app_attribution
         )
@@ -838,8 +852,9 @@ def test_the_client_tool_return_carries_the_app(monkeypatch):
     assert "hiddentext" in serialized
 
     # the event row carries the app, issuer and subject
-    from letta.orm.security_event import SecurityEvent
     from sqlalchemy import select
+
+    from letta.orm.security_event import SecurityEvent
     from letta.server.db import db_registry
 
     async def _read_rows():
@@ -984,12 +999,14 @@ def test_tuple_tool_returns_are_normalized_and_objects_are_capped(monkeypatch):
 
 def test_the_hidden_unicode_event_is_rate_limited_per_key(monkeypatch):
     _rig(monkeypatch)
-    from letta.security.audit import AuditLogger
+    from types import SimpleNamespace as _NS
+
+    from sqlalchemy import select
+
     from letta.orm.security_event import SecurityEvent
+    from letta.security.audit import AuditLogger
     from letta.security.hidden_unicode import log_hidden_unicode_removed
     from letta.server.db import db_registry
-    from sqlalchemy import select
-    from types import SimpleNamespace as _NS
 
     clock = {"t": 500.0}
     monkeypatch.setattr("letta.security.hidden_unicode._hidden_unicode_audit_clock", lambda: clock["t"])
@@ -1043,11 +1060,12 @@ def test_a_write_without_an_attribution_carries_no_api_principal(monkeypatch):
     """An internal caller without a threaded attribution still audits —
     under NO_API_PRINCIPAL, never skipped."""
     _rig(monkeypatch)
-    from letta.security.audit import AuditLogger
+    from sqlalchemy import select
+
     from letta.orm.security_event import SecurityEvent
+    from letta.security.audit import AuditLogger
     from letta.security.hidden_unicode import log_hidden_unicode_removed
     from letta.server.db import db_registry
-    from sqlalchemy import select
 
     async def _write_and_read():
         await log_hidden_unicode_removed(
@@ -1069,7 +1087,7 @@ def test_a_write_without_an_attribution_carries_no_api_principal(monkeypatch):
 
 
 def test_the_report_never_carries_the_matched_characters():
-    out, report = normalize_untrusted_text("hidden\U000e0041\U000e0042text \u202e more")
+    _out, report = normalize_untrusted_text("hidden\U000e0041\U000e0042text \u202e more")
     dumped = json.dumps(report.__dict__)
     assert "\U000e0041" not in dumped
     assert "\u202e" not in dumped

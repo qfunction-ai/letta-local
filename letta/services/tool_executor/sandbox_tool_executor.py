@@ -10,9 +10,9 @@ from letta.schemas.tool import Tool
 from letta.schemas.tool_execution_result import ToolExecutionResult
 from letta.schemas.user import User
 from letta.services.agent_manager import AgentManager
+from letta.services.helpers.tool_execution_helper import SandboxRefusalError, ToolVenvDisabledError
 from letta.services.sandbox_credentials_service import SandboxCredentialsService
 from letta.services.tool_executor.tool_executor_base import ToolExecutor
-from letta.services.helpers.tool_execution_helper import SandboxRefusalError, ToolVenvDisabledError
 from letta.services.tool_sandbox.local_sandbox import AsyncToolSandboxLocal
 from letta.settings import tool_settings
 from letta.types import JsonDict
@@ -233,11 +233,14 @@ class SandboxToolExecutor(ToolExecutor):
             # any conversation-isolated overrides — that was sent into the
             # sandbox), never from sandbox output.
             if tool_execution_result.agent_state is not None:
+                from letta.security.block_writer import AgentToolWriter
+
                 await AgentManager().update_memory_if_changed_async(
                     agent_state.id,
                     tool_execution_result.agent_state.memory,
                     actor,
                     trusted_memory=agent_state.memory,
+                    writer=AgentToolWriter(agent_id=agent_state.id),
                 )
 
             return tool_execution_result

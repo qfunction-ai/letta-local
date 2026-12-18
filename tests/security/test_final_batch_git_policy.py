@@ -104,7 +104,7 @@ class _RecordingBlockManager:
     def __init__(self):
         self.updates = None
 
-    async def bulk_update_block_values_async(self, updates=None, actor=None):
+    async def bulk_update_block_values_async(self, updates=None, actor=None, *, entry_writers=None):
         self.updates = updates
 
 
@@ -247,7 +247,7 @@ def test_batch_bulk_write_failure_neutralizes_queued_calls(monkeypatch):
     _patch_loader(monkeypatch)
 
     class _ExplodingBlockManager:
-        async def bulk_update_block_values_async(self, updates=None, actor=None):
+        async def bulk_update_block_values_async(self, updates=None, actor=None, *, entry_writers=None):
             raise RuntimeError("database gone blackbox-zebra")
 
     class _FakePool:

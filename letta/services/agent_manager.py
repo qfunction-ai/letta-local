@@ -715,6 +715,20 @@ class AgentManager:
                     result = await session.execute(select(BlockModel.id, BlockModel.label).where(BlockModel.id.in_(block_ids)))
                     rows = [{"agent_id": aid, "block_id": bid, "block_label": lbl} for bid, lbl in result.all()]
                     await self._bulk_insert_pivot_async(session, BlocksAgents.__table__, rows)
+                    # the attachment choke point: a block that never had an
+                    # owner gets one here (first structural attach wins);
+                    # an existing owner is never overwritten
+                    from sqlalchemy import update as _sa_update
+
+                    await session.execute(
+                        _sa_update(BlockModel)
+                        .where(
+                            BlockModel.id.in_(block_ids),
+                            BlockModel.owner_agent_id.is_(None),
+                            BlockModel.owner_cleared_at.is_(None),
+                        )
+                        .values(owner_agent_id=aid)
+                    )
 
                 await self._bulk_insert_pivot_async(
                     session,
@@ -1114,6 +1128,20 @@ class AgentManager:
                     rows = [{"agent_id": aid, "block_id": bid, "block_label": label_map[bid]} for bid in new_blocks]
 
                 await self._replace_pivot_rows_async(session, BlocksAgents.__table__, aid, rows)
+                # the attachment choke point: first structural attach wins,
+                # never overwrites an existing owner
+                if new_blocks:
+                    from sqlalchemy import update as _sa_update
+
+                    await session.execute(
+                        _sa_update(BlockModel)
+                        .where(
+                            BlockModel.id.in_(new_blocks),
+                            BlockModel.owner_agent_id.is_(None),
+                            BlockModel.owner_cleared_at.is_(None),
+                        )
+                        .values(owner_agent_id=aid)
+                    )
                 session.expire(agent, ["core_memory"])
 
             if agent_update.identity_ids is not None:
@@ -1656,6 +1684,18 @@ class AgentManager:
                     await session.delete(sleeptime_group_to_delete)
                     await session.commit()
                 for agent in agents_to_delete:
+                    # blocks owned by this agent: clear the owner and stamp
+                    # owner_cleared_at (no reassign). The blocks survive;
+                    # tool writes stay refused until an operator assigns a
+                    # new owner; the reconciliation pass never touches them.
+                    from datetime import datetime as _dt
+
+                    owned_blocks = await session.execute(
+                        select(BlockModel).where(BlockModel.owner_agent_id == agent.id)
+                    )
+                    for owned in owned_blocks.scalars().all():
+                        owned.owner_agent_id = None
+                        owned.owner_cleared_at = _dt.now(timezone.utc)
                     await session.delete(agent)
                     # context manager now handles commits
                     # await session.commit()
@@ -2045,6 +2085,8 @@ class AgentManager:
         actor: PydanticUser,
         attribution=None,
         trusted_memory: Memory | None = None,
+        *,
+        writer,
     ) -> PydanticAgentState:
         """
         Update internal memory object and system prompt if there have been modifications.
@@ -2067,6 +2109,45 @@ class AgentManager:
             modified (bool): whether the memory was updated
         """
         agent_state = await self.get_agent_by_id_async(agent_id=agent_id, actor=actor, include_relationships=["memory", "sources"])
+
+        # the label-by-label owner check: a refused label cannot ride
+        # along with a permitted save — each CHANGED label is
+        # owner-checked against the DB-loaded block before any write.
+        from letta.security.block_owner_guard import check_tool_write_allowed
+        from letta.security.block_writer import AgentToolWriter, PrincipalWriter
+
+        if writer is None:
+            raise ValueError(
+                "update_memory_if_changed_async requires a writer: AgentToolWriter(agent_id) for tool-driven saves or PrincipalWriter() for server/API saves."
+            )
+        if not isinstance(writer, (AgentToolWriter, PrincipalWriter)):
+            raise ValueError("writer must be an AgentToolWriter or a PrincipalWriter.")
+        if isinstance(writer, AgentToolWriter) and writer.agent_id != agent_id:
+            raise ValueError(
+                f"writer is keyed to agent '{writer.agent_id}' but this save targets agent '{agent_id}': "
+                "an AgentToolWriter must carry the saving agent's own id."
+            )
+
+        # the label-by-label owner check: a refused label cannot ride
+        # along with a permitted save — each CHANGED label is
+        # owner-checked against the DB-loaded block before any write.
+        _prior_values = {b.label or "": (b.value or "") for b in agent_state.memory.blocks}
+        async with db_registry.async_session() as session:
+            for _block in new_memory.blocks:
+                _label = _block.label or ""
+                if _prior_values.get(_label) == (_block.value or ""):
+                    continue  # unchanged label: not written by this save
+                _db_block = await session.execute(
+                    select(BlockModel).join(
+                        BlocksAgents, BlocksAgents.block_id == BlockModel.id
+                    ).where(
+                        BlocksAgents.agent_id == agent_id,
+                        BlockModel.label == _label,
+                    )
+                )
+                _row = _db_block.scalars().first()
+                if _row is not None:
+                    await check_tool_write_allowed(session, _row, writer, tool_name="memory_save")
 
         # the tag-collision check only covers labels that are NEW or CHANGED
         # in this save — an agent whose stored memory already contains a
@@ -2123,6 +2204,7 @@ class AgentManager:
                             block_update=BlockUpdate(value=updated_value),
                             actor=actor,
                             attribution=attribution,
+                            writer=writer,
                         )
 
                 # Note: New blocks are already persisted in the creation methods,
@@ -2446,8 +2528,23 @@ class AgentManager:
         block_update: BlockUpdate,
         actor: PydanticUser,
         attribution=None,
+        *,
+        writer,
     ) -> PydanticBlock:
-        """Modifies a block attached to an agent by its label."""
+        """Modifies a block attached to an agent by its label.
+
+        writer is required (AgentToolWriter for tool-driven writes,
+        PrincipalWriter for API routes): when the injected manager is a
+        custom one (git-enabled), the update routes through it and the
+        owner check must not be skippable."""
+        from letta.security.block_writer import AgentToolWriter, PrincipalWriter
+
+        if writer is None:
+            raise ValueError(
+                "modify_block_by_label_async requires a writer: AgentToolWriter(agent_id) for tool-driven writes or PrincipalWriter() for server/API writes."
+            )
+        if not isinstance(writer, (AgentToolWriter, PrincipalWriter)):
+            raise ValueError("writer must be an AgentToolWriter or a PrincipalWriter.")
         from letta.security.block_text import validate_block_label
 
         if block_update.label:
@@ -2535,6 +2632,7 @@ class AgentManager:
             block_update=block_update,
             actor=actor,
             attribution=attribution,
+            writer=writer,
         )
 
     @enforce_types
@@ -2564,6 +2662,12 @@ class AgentManager:
             # Attach block to the main agent (skip if already attached)
             if not any(b.id == block_id for b in agent.core_memory):
                 agent.core_memory.append(block)
+                # the attachment choke point: a block that never had an
+                # owner gets one here (first structural attach wins); an
+                # existing owner is never overwritten — only the audited
+                # operator operation changes an owner.
+                if block.owner_agent_id is None and block.owner_cleared_at is None:
+                    block.owner_agent_id = agent_id
             await agent.update_async(session)
 
             # If agent is part of a sleeptime group, attach block to the sleeptime_agent
@@ -2600,11 +2704,28 @@ class AgentManager:
         agent_id: str,
         block_id: str,
         actor: PydanticUser,
+        *,
+        writer,
     ) -> PydanticAgentState:
         """Detaches a block from an agent."""
+        from letta.security.block_writer import AgentToolWriter, PrincipalWriter
+
+        if writer is None:
+            raise ValueError(
+                "detach_block_async requires a writer: AgentToolWriter(agent_id) for tool-driven detaches or PrincipalWriter() for server-internal detaches."
+            )
+        if not isinstance(writer, (AgentToolWriter, PrincipalWriter)):
+            raise ValueError("writer must be an AgentToolWriter or a PrincipalWriter.")
+
         async with db_registry.async_session() as session:
             agent = await AgentModel.read_async(db_session=session, identifier=agent_id, actor=actor)
             original_length = len(agent.core_memory)
+
+            if isinstance(writer, AgentToolWriter):
+                from letta.security.block_owner_guard import check_tool_write_allowed
+
+                _block = await session.get(BlockModel, block_id)
+                await check_tool_write_allowed(session, _block, writer, tool_name="detach_block_async")
 
             # v0.16.37: detaching a read-only block silently
             # removes its protection — for the canary, load_canary would

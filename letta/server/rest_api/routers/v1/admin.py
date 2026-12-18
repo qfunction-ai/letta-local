@@ -282,12 +282,13 @@ async def _app_view(app_id: str) -> dict:
 
 @router.post("/apps/{app_id}/organizations")
 async def attach_organization(app_id: str, body: AttachOrganization):
+    from sqlalchemy.exc import IntegrityError
+
     from letta.constants import DEFAULT_ORG_ID
     from letta.orm.app_principals import AppOrganization
     from letta.orm.app_security_managers import AppOrganizationManager, AppPrincipalManager
     from letta.server.db import db_registry
     from letta.services.organization_manager import OrganizationManager
-    from sqlalchemy.exc import IntegrityError
 
     await _app_or_404(AppPrincipalManager(), app_id)
     orgs = AppOrganizationManager()
@@ -386,10 +387,11 @@ async def revoke_credential(app_id: str, credential_id: str):
 
 @router.post("/apps/{app_id}/users")
 async def create_user(app_id: str, body: AppUserCreate):
+    from sqlalchemy.exc import IntegrityError
+
     from letta.orm.app_security_managers import AppOrganizationManager, AppPrincipalManager
     from letta.orm.user import User as UserModel
     from letta.server.db import db_registry
-    from sqlalchemy.exc import IntegrityError
 
     await _app_or_404(AppPrincipalManager(), app_id)
     attachments = await AppOrganizationManager().list_for_app(app_id)
@@ -434,10 +436,11 @@ def _user_view(user_id: str, organization_id: str) -> dict:
 
 @router.patch("/apps/{app_id}/users/{user_id}")
 async def link_user(app_id: str, user_id: str, body: AppUserLink):
+    from sqlalchemy.exc import IntegrityError
+
     from letta.orm.app_security_managers import AppOrganizationManager, AppPrincipalManager
     from letta.orm.user import User as UserModel
     from letta.server.db import db_registry
-    from sqlalchemy.exc import IntegrityError
 
     await _app_or_404(AppPrincipalManager(), app_id)
     attachments = await AppOrganizationManager().list_for_app(app_id)

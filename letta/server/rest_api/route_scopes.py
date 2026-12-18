@@ -265,6 +265,7 @@ ROUTE_SCOPES: Dict[str, str] = {
     "/v1/blocks/count": "app",
     "/v1/blocks/{block_id}": "app",
     "/v1/blocks/{block_id}/agents": "app",
+    "/v1/blocks/{block_id}/owner": "app",
     "/v1/blocks/{block_id}/identities/attach/{identity_id}": "app",
     "/v1/blocks/{block_id}/identities/detach/{identity_id}": "app",
     "/v1/chat/completions": "app",

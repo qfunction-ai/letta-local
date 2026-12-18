@@ -24,6 +24,41 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 
+class _NullRegistry:
+    """A registry stand-in for the funnel's label-by-label owner check:
+    the guard's lookup finds no block row, so no ownership decision is
+    made (ownership behaviour is covered by test_block_owner_behaviour
+    against a real rig)."""
+
+    @staticmethod
+    def async_session():
+        import contextlib
+
+        @contextlib.asynccontextmanager
+        async def _session():
+            from unittest.mock import AsyncMock, MagicMock
+
+            session = MagicMock()
+            result = MagicMock()
+            result.scalars.return_value.first.return_value = None
+            session.execute = AsyncMock(return_value=result)
+            yield session
+
+        return _session()
+
+
+async def _noop_guard(*args, **kwargs):
+    """These tests verify id-resolution and conversation isolation, not
+    ownership; the owner guard needs a real database rig (covered by
+    test_block_owner_behaviour.py)."""
+    return None
+
+
+def _tool_writer(agent_id):
+    from letta.security.block_writer import AgentToolWriter
+
+    return AgentToolWriter(agent_id=agent_id)
+
 
 class TestCredentialEnvRefusalAndStrip:
     """A sentinel under LETTA_API_KEY / LETTA_SECRET_API_KEY set at write
@@ -176,10 +211,15 @@ class TestServerSideBlockResolution:
         monkeypatch.setattr(_am.AgentManager, "get_agent_by_id_async", _fake_get_agent)
         monkeypatch.setattr(_am.AgentManager, "get_agent_by_id_async", _fake_get_agent)
         monkeypatch.setattr(
+            "letta.security.block_owner_guard.check_tool_write_allowed",
+            _noop_guard,
+        )
+        monkeypatch.setattr("letta.services.agent_manager.db_registry", _NullRegistry())
+        monkeypatch.setattr(
             "letta.services.agent_manager.ToolRulesSolver", lambda rules: MagicMock(compile_tool_rule_prompts=lambda: "")
         )
 
-        asyncio.run(manager.update_memory_if_changed_async(agent_state.id, sandbox_memory, actor))
+        asyncio.run(manager.update_memory_if_changed_async(agent_state.id, sandbox_memory, actor, trusted_memory=agent_state.memory, writer=_tool_writer(agent_state.id)))
 
         # the write went to the SERVER-side id resolved by label, never to
         # the foreign id the sandbox returned
@@ -274,6 +314,11 @@ class TestConversationIsolationPreserved:
 
         monkeypatch.setattr(_am.AgentManager, "get_agent_by_id_async", _fake_get_agent)
         monkeypatch.setattr(
+            "letta.security.block_owner_guard.check_tool_write_allowed",
+            _noop_guard,
+        )
+        monkeypatch.setattr("letta.services.agent_manager.db_registry", _NullRegistry())
+        monkeypatch.setattr(
             "letta.services.agent_manager.ToolRulesSolver", lambda rules: MagicMock(compile_tool_rule_prompts=lambda: "")
         )
 
@@ -286,6 +331,8 @@ class TestConversationIsolationPreserved:
         kwargs = {"trusted_memory": trusted_memory}
         if "trusted_memory" not in inspect.signature(manager.update_memory_if_changed_async).parameters:
             kwargs = {}
+        if "writer" in inspect.signature(manager.update_memory_if_changed_async).parameters:
+            kwargs["writer"] = _tool_writer(agent_state.id)
         asyncio.run(manager.update_memory_if_changed_async(agent_state.id, returned_memory, actor, **kwargs))
 
         writes = [call.kwargs.get("block_id") for call in block_manager.update_block_async.call_args_list]
@@ -303,7 +350,7 @@ class TestConversationIsolationPreserved:
             agent_type=AgentType.letta_v1_agent,
             blocks=[Block(id=isolated_id, label="persona", value="conversation isolated value", limit=1000)],
         )
-        base_id, _, trusted_resolved_id, writes = self._run_with_trusted(monkeypatch, trusted)
+        base_id, _, _trusted_resolved_id, writes = self._run_with_trusted(monkeypatch, trusted)
         assert writes == [isolated_id], f"expected the write on the isolated copy ({isolated_id}), got {writes}"
         assert base_id not in writes, "the base block must stay unchanged"
 

@@ -46,13 +46,13 @@ async def get_observability_overview(
     tool calls, and security events. All scoped to the actor's
     organization.
     """
-    from sqlalchemy import func, select, case
+    from sqlalchemy import case, func, select
 
     from letta.orm.run import Run
+    from letta.orm.security_event import SecurityEvent
     from letta.orm.step import Step
     from letta.orm.step_metrics import StepMetrics
     from letta.orm.tool_call import ToolCall
-    from letta.orm.security_event import SecurityEvent
     from letta.schemas.enums import RunStatus
     from letta.server.db import db_registry
 

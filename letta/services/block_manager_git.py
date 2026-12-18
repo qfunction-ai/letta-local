@@ -16,6 +16,7 @@ from letta.orm.block import Block as BlockModel
 from letta.otel.tracing import trace_method
 from letta.schemas.block import Block as PydanticBlock, BlockUpdate, CreateBlock
 from letta.schemas.user import User as PydanticUser
+from letta.security.block_writer import AgentToolWriter
 from letta.server.db import db_registry
 from letta.services.block_manager import BlockManager
 from letta.services.memory_repo import MemfsClient
@@ -205,6 +206,8 @@ class GitEnabledBlockManager(BlockManager):
         block_update: BlockUpdate,
         actor: PydanticUser,
         attribution=None,
+        *,
+        writer,
     ) -> PydanticBlock:
         """Update a block. If git-enabled, commits to git first."""
         t_start = time.perf_counter()
@@ -214,6 +217,23 @@ class GitEnabledBlockManager(BlockManager):
         t0 = time.perf_counter()
         agent_id = await self._get_agent_id_for_block(block_id, actor)
         logger.info(f"[GIT_PERF] _get_agent_id_for_block took {(time.perf_counter() - t0) * 1000:.2f}ms agent_id={agent_id}")
+
+        # the single-owner tool-write guard runs BEFORE the git commit:
+        # a refused write commits nothing to the memory repo
+        from letta.security.block_writer import PrincipalWriter
+
+        if writer is None:
+            raise ValueError(
+                "update_block_async (git) requires a writer: AgentToolWriter(agent_id) for tool-driven writes or PrincipalWriter() for server/API writes."
+            )
+        if not isinstance(writer, (AgentToolWriter, PrincipalWriter)):
+            raise ValueError("writer must be an AgentToolWriter or a PrincipalWriter.")
+        if isinstance(writer, AgentToolWriter):
+            async with db_registry.async_session() as session:
+                from letta.security.block_owner_guard import check_tool_write_allowed
+
+                _guard_block = await BlockModel.read_async(db_session=session, identifier=block_id, actor=actor)
+                await check_tool_write_allowed(session, _guard_block, writer, tool_name="git_update_block")
 
         # Check if git is enabled for this agent
         t0 = time.perf_counter()
@@ -227,6 +247,12 @@ class GitEnabledBlockManager(BlockManager):
                 block = await BlockModel.read_async(db_session=session, identifier=block_id, actor=actor)
                 label = block.label
             logger.info(f"[GIT_PERF] BlockModel.read_async took {(time.perf_counter() - t0) * 1000:.2f}ms label={label}")
+
+            # the memory repo is the BLOCK OWNER's, not the first
+            # attached agent's: the owner defines which repo the block
+            # lives in (the guard above already verified this writer)
+            repo_agent_id = block.owner_agent_id or agent_id
+            logger.info(f"[GIT_PERF] repo agent resolved: {repo_agent_id} (owner={block.owner_agent_id})")
 
             # 1. Commit to git (source of truth)
             # Resolve each field: use the update value if provided, else fall back
@@ -250,7 +276,7 @@ class GitEnabledBlockManager(BlockManager):
 
             t0 = time.perf_counter()
             commit = await self.memory_repo_manager.update_block_async(
-                agent_id=agent_id,
+                agent_id=repo_agent_id,
                 label=label,
                 value=resolved_value,
                 actor=actor,
@@ -303,7 +329,7 @@ class GitEnabledBlockManager(BlockManager):
         else:
             # Fall back to standard PostgreSQL-only behavior
             t0 = time.perf_counter()
-            result = await super().update_block_async(block_id, block_update, actor, attribution=attribution)
+            result = await super().update_block_async(block_id, block_update, actor, attribution=attribution, writer=writer)
             logger.info(f"[GIT_PERF] super().update_block_async took {(time.perf_counter() - t0) * 1000:.2f}ms")
 
             total_time = (time.perf_counter() - t_start) * 1000
@@ -350,7 +376,7 @@ class GitEnabledBlockManager(BlockManager):
 
     @enforce_types
     @trace_method
-    async def delete_block_async(self, block_id: str, actor: PydanticUser) -> None:
+    async def delete_block_async(self, block_id: str, actor: PydanticUser, *, writer) -> None:
         """Delete a block. If git-enabled, commits deletion to git first."""
         # Get agent ID and label for this block
         agent_id = await self._get_agent_id_for_block(block_id, actor)
@@ -374,7 +400,7 @@ class GitEnabledBlockManager(BlockManager):
             await self._delete_block_from_postgres(agent_id, label, actor)
         else:
             # Fall back to standard PostgreSQL-only behavior
-            await super().delete_block_async(block_id, actor)
+            await super().delete_block_async(block_id, actor, writer=writer)
 
     # =========================================================================
     # Git-specific methods

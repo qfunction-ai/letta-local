@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, Query, UploadFile, Request
+from fastapi import APIRouter, Depends, Query, Request, UploadFile
 from starlette.responses import Response
 
 import letta.constants as constants
@@ -17,6 +17,8 @@ from letta.helpers.pinecone_utils import (
 )
 from letta.helpers.tpuf_client import should_use_tpuf
 from letta.log import get_logger
+from letta.orm.file import FileMetadata as FileMetadataModel
+from letta.orm.source import Source as SourceModel
 from letta.otel.tracing import trace_method
 from letta.schemas.agent import AgentState
 from letta.schemas.embedding_config import EmbeddingConfig
@@ -26,6 +28,7 @@ from letta.schemas.passage import Passage
 from letta.schemas.source import Source, SourceCreate, SourceUpdate
 from letta.schemas.source_metadata import OrganizationSourcesStats
 from letta.schemas.user import User
+from letta.security.block_writer import PrincipalWriter
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
 from letta.server.rest_api.principal import principal_storage_id
 from letta.server.server import SyncServer
@@ -33,12 +36,10 @@ from letta.services.file_processor.embedder.openai_embedder import OpenAIEmbedde
 from letta.services.file_processor.embedder.pinecone_embedder import PineconeEmbedder
 from letta.services.file_processor.file_processor import FileProcessor
 from letta.services.file_processor.file_types import get_allowed_media_types, get_extension_to_mime_type_map, register_mime_types
+from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
 from letta.settings import settings
 from letta.utils import safe_create_file_processing_task, safe_create_task, sanitize_filename
 from letta.validators import FileId, SourceId
-from letta.orm.file import FileMetadata as FileMetadataModel
-from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
-from letta.orm.source import Source as SourceModel
 
 logger = get_logger(__name__)
 
@@ -218,7 +219,7 @@ async def delete_source(
         if agent_state.enable_sleeptime:
             block = await server.agent_manager.get_block_with_label_async(agent_id=agent_state.id, block_label=source.name, actor=actor)
             if block:
-                await server.block_manager.delete_block_async(block.id, actor, teardown=True)
+                await server.block_manager.delete_block_async(block.id, actor, teardown=True, writer=PrincipalWriter(actor_id=actor.id))
     await server.delete_source(source_id=source_id, actor=actor)
 
 

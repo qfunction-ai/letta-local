@@ -79,10 +79,10 @@ def _executor():
     )
 
     class _StubBM:
-        async def update_block_async(self, block_id, block_update, actor, attribution=None):
+        async def update_block_async(self, block_id, block_update, actor, attribution=None, **kwargs):
             return SimpleNamespace(id=block_id, value=block_update.value, label=getattr(block_update, "label", None))
 
-        async def create_or_update_block_async(self, block, actor, attribution=None):
+        async def create_or_update_block_async(self, block, actor, attribution=None, **kwargs):
             return block
 
         async def delete_block_async(self, *args, **kwargs):
@@ -332,7 +332,7 @@ def test_direct_update_description_decodes():
 
     captured = {}
 
-    async def _capture(block_id, block_update, actor, attribution=None):
+    async def _capture(block_id, block_update, actor, attribution=None, **kwargs):
         captured["update"] = block_update
 
     ex = _executor()

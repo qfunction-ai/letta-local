@@ -27,16 +27,16 @@ import time
 from urllib.parse import urlparse
 
 import pytest
+from sqlalchemy import select
 from typer.testing import CliRunner
 
 from letta.helpers.crypto_utils import CryptoUtils
+from letta.orm.sandbox_config import SandboxConfig as SandboxConfigModel
 from letta.schemas.environment_variables import SandboxEnvironmentVariableCreate
 from letta.schemas.sandbox_config import LocalSandboxConfig, SandboxConfig, SandboxConfigCreate, SandboxType
 from letta.services.sandbox_config_manager import SandboxConfigManager
 from letta.services.user_manager import UserManager
 from letta.settings import settings
-from sqlalchemy import select
-from letta.orm.sandbox_config import SandboxConfig as SandboxConfigModel
 from tests.security.conftest import (
     AMBIGUOUS_VALUE,
     KEY_CHECK_PROBE,
@@ -109,7 +109,7 @@ def test_a_kept_only_database_logs_kept_and_nothing_to_rewrite(fresh_pg, caplog)
     encrypted under the configured key — kept applies only after the key
     check matches; without it the marked wrong-key value reads as a bad
     key, not a bad row."""
-    from tests.security.conftest import KEY_WRONG, KEY_CHECK_PROBE, KEY_CHECK_STATE_KEY, _run_preflight, _seed, _wait_for_log
+    from tests.security.conftest import KEY_CHECK_PROBE, KEY_CHECK_STATE_KEY, KEY_WRONG, _run_preflight, _seed, _wait_for_log
 
     uri = fresh_pg()
     _seed(uri, [f"INSERT INTO deployment_state (key, value) VALUES ('{KEY_CHECK_STATE_KEY}', '{CryptoUtils.encrypt(KEY_CHECK_PROBE)}')"])
@@ -692,6 +692,8 @@ def test_two_concurrent_agent_creates_in_a_fresh_pg_org_stay_idempotent(fresh_pg
     async def run():
         import uuid
 
+        from sqlalchemy import func, select
+
         from letta.orm import Tool as ToolModel
         from letta.orm.provider import Provider as ProviderOrm
         from letta.orm.provider_model import ProviderModel as ProviderModelOrm
@@ -702,7 +704,6 @@ def test_two_concurrent_agent_creates_in_a_fresh_pg_org_stay_idempotent(fresh_pg
         from letta.server.db import db_registry
         from letta.services.agent_manager import AgentManager
         from letta.services.organization_manager import OrganizationManager
-        from sqlalchemy import func, select
 
         org = await OrganizationManager().create_organization_async(
             PydanticOrganization(name="pg-race-org", privileged_tools=False)
@@ -785,6 +786,8 @@ def test_twenty_concurrent_agent_create_pairs_in_fresh_pg_orgs_stay_idempotent(f
     async def run():
         import uuid
 
+        from sqlalchemy import func, select
+
         from letta.orm import Tool as ToolModel
         from letta.orm.provider import Provider as ProviderOrm
         from letta.orm.provider_model import ProviderModel as ProviderModelOrm
@@ -795,7 +798,6 @@ def test_twenty_concurrent_agent_create_pairs_in_fresh_pg_orgs_stay_idempotent(f
         from letta.server.db import db_registry
         from letta.services.agent_manager import AgentManager
         from letta.services.organization_manager import OrganizationManager
-        from sqlalchemy import func, select
 
         failures = []
         for i in range(20):
@@ -883,6 +885,8 @@ def test_the_repair_path_never_updates_an_existing_base_tool_row(fresh_pg):
     async def run():
         import uuid
 
+        from sqlalchemy import select
+
         from letta.orm import Tool as ToolModel
         from letta.orm.provider import Provider as ProviderOrm
         from letta.orm.provider_model import ProviderModel as ProviderModelOrm
@@ -894,7 +898,6 @@ def test_the_repair_path_never_updates_an_existing_base_tool_row(fresh_pg):
         from letta.services.agent_manager import AgentManager
         from letta.services.organization_manager import OrganizationManager
         from letta.services.tool_manager import base_tool_names
-        from sqlalchemy import select
 
         org = await OrganizationManager().create_organization_async(
             PydanticOrganization(name="pg-repair-org", privileged_tools=False)
@@ -1021,6 +1024,8 @@ def test_the_list_tools_repair_never_updates_an_existing_base_tool_row(fresh_pg)
     async def run():
         import uuid
 
+        from sqlalchemy import select
+
         from letta.orm import Tool as ToolModel
         from letta.schemas.organization import Organization as PydanticOrganization
         from letta.schemas.user import User as PydanticUser
@@ -1028,7 +1033,6 @@ def test_the_list_tools_repair_never_updates_an_existing_base_tool_row(fresh_pg)
         from letta.services.organization_manager import OrganizationManager
         from letta.services.tool_manager import base_tool_names
         from letta.services.user_manager import UserManager
-        from sqlalchemy import select
 
         org = await OrganizationManager().create_organization_async(
             PydanticOrganization(name="pg-list-repair-org", privileged_tools=False)
@@ -1111,16 +1115,15 @@ def test_an_unbound_stored_mcp_oauth_registration_fails_closed(fresh_pg):
 
     async def run():
 
-        from letta.orm.mcp_oauth import OAuthSessionStatus
+        from sqlalchemy import select
+
+        from letta.orm.mcp_oauth import MCPOAuth as MCPOAuthModel, OAuthSessionStatus
         from letta.schemas.organization import Organization as PydanticOrganization
         from letta.schemas.user import User as PydanticUser
         from letta.server.db import db_registry
         from letta.services.mcp_manager import MCPManager
         from letta.services.organization_manager import OrganizationManager
         from letta.services.user_manager import UserManager
-        from sqlalchemy import select
-
-        from letta.orm.mcp_oauth import MCPOAuth as MCPOAuthModel
 
         org = await OrganizationManager().create_organization_async(
             PydanticOrganization(name="pg-issuer-org", privileged_tools=False)
@@ -1218,7 +1221,7 @@ def test_an_unbound_stored_mcp_oauth_registration_fails_closed(fresh_pg):
                 )
         return failures, final_status
 
-    failures, status = asyncio.run(run())
+    failures, _status = asyncio.run(run())
     for i, failed in enumerate(failures):
         assert failed is not None and "re-authorise" in str(failed), (
             f"manager {i}: the unbound registration was not refused closed: {failed!r}"
@@ -1278,8 +1281,11 @@ def test_the_mcp_oauth_issuer_migration_upgrades_and_downgrades(fresh_pg, caplog
         assert _issuer_column_present(), "the issuer column must exist at head"
         head_version = _alembic_version()
 
-        # downgrade one step: the column is gone, alembic_version steps back
-        _alembic_step("downgrade", "-1")
+        # downgrade to the issuer migration's own down_revision: the
+        # column is gone and alembic_version steps back. ("-1" would
+        # remove a LATER migration — ours is now the head — so name the
+        # issuer migration's parent explicitly; a test-only change.)
+        _alembic_step("downgrade", "b7c8d9e0f1a2")
         assert not _issuer_column_present(), "the downgrade must drop the issuer column"
         assert _alembic_version() != head_version, "alembic_version must step back on downgrade"
 
@@ -1487,6 +1493,7 @@ async def _run_flow_on(manager, as_port: int, actor) -> None:
     # would: take the state from the captured URL and store the code and
     # state via update_oauth_session.
     from urllib.parse import parse_qs
+
     from letta.schemas.mcp import MCPOAuthSessionUpdate as _Update
 
     original_redirect = oauth.context.redirect_handler
@@ -1600,8 +1607,8 @@ def test_the_issuer_provider_writes_a_string_to_the_authorized_update():
     column is a str), and the no-issuer refusal is unchanged."""
     import asyncio
 
-    from pydantic import AnyHttpUrl
     from mcp.shared.auth import OAuthToken
+    from pydantic import AnyHttpUrl
 
     from letta.orm.mcp_oauth import OAuthSessionStatus
     from letta.schemas.mcp import MCPOAuthSessionUpdate
@@ -1677,13 +1684,12 @@ def test_the_oauth_flow_binds_the_issuer_and_a_changed_server_gets_nothing(fresh
     as_port = _free_flow_port()
     as_, server = _start_flow_as(as_port)
     try:
+        from sqlalchemy import select
+
+        from letta.orm.mcp_oauth import MCPOAuth as MCPOAuthModel, OAuthSessionStatus
         from letta.server.db import db_registry
         from letta.services.mcp_manager import MCPManager
         from letta.services.mcp_server_manager import MCPServerManager
-        from sqlalchemy import select
-
-        from letta.orm.mcp_oauth import MCPOAuth as MCPOAuthModel
-        from letta.orm.mcp_oauth import OAuthSessionStatus
 
         mcp_url = f"http://127.0.0.1:{as_port}/mcp"
 
@@ -1993,9 +1999,8 @@ def test_the_parallel_first_logins_race_the_unique_index(fresh_pg):
     from sqlalchemy import select
 
     from letta.orm.user import User as UserModel
-    from letta.schemas.user import User as PydanticUser
-    from letta.services.user_manager import UserManager, _jit_lock_map
     from letta.server.db import db_registry as _db
+    from letta.services.user_manager import UserManager, _jit_lock_map
 
     async def _body():
         from letta.schemas.organization import Organization as PydanticOrganization
@@ -2045,7 +2050,7 @@ def test_the_last_used_at_write_is_throttled(monkeypatch):
 
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-    from letta.orm.app_security_managers import AppCredentialManager, LAST_USED_WRITE_WINDOW_SECONDS
+    from letta.orm.app_security_managers import LAST_USED_WRITE_WINDOW_SECONDS, AppCredentialManager
     from letta.orm.base import Base
 
     engine = create_async_engine("sqlite+aiosqlite://", connect_args={"check_same_thread": False})
@@ -2131,9 +2136,9 @@ def test_the_policy_patch_omitted_field_is_no_change_on_postgres(fresh_pg):
 
     from letta.schemas.organization import Organization as PydanticOrganization
     from letta.schemas.user import User as PydanticUser
+    from letta.server.rest_api.routers.v1.agent_policies import ToolCallPolicyPatchRequest
     from letta.services.organization_manager import OrganizationManager
     from letta.services.user_manager import UserManager
-    from letta.server.rest_api.routers.v1.agent_policies import ToolCallPolicyPatchRequest
 
     async def _body():
         from letta.orm.provider import Provider as ProviderOrm
@@ -2346,7 +2351,6 @@ def test_the_sandbox_patch_with_an_empty_body_is_a_200_noop(monkeypatch):
     the route answered 500 AttributeError (a real finding from the
     Migration Tester's run of the sandbox-omit test)."""
     import asyncio
-    import unittest.mock
 
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -2354,7 +2358,6 @@ def test_the_sandbox_patch_with_an_empty_body_is_a_200_noop(monkeypatch):
 
     from letta.orm.base import Base
     from letta.schemas.sandbox_config import LocalSandboxConfig, SandboxConfigCreate, SandboxType
-    from letta.schemas.user import User as PydanticUser
     from letta.server.rest_api.middleware.auth import AuthMiddleware
     from letta.server.rest_api.routers.v1.sandbox_configs import router as sandbox_configs_router
     from letta.services.sandbox_config_manager import SandboxConfigManager

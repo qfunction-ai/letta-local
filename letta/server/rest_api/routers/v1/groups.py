@@ -5,13 +5,13 @@ from fastapi.responses import JSONResponse
 from pydantic import Field
 
 from letta.constants import DEFAULT_MESSAGE_TOOL, DEFAULT_MESSAGE_TOOL_KWARG
+from letta.orm.group import Group as GroupModel
+from letta.orm.message import Message as MessageModel
 from letta.schemas.group import Group, GroupCreate, GroupUpdate, ManagerType
 from letta.schemas.letta_message import LettaMessageUnion, LettaMessageUpdateUnion, MessageType
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
-from letta.orm.group import Group as GroupModel
-from letta.orm.message import Message as MessageModel
-from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
 from letta.server.server import SyncServer
+from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
 from letta.validators import GroupId, MessageId
 
 router = APIRouter(prefix="/groups", tags=["groups"])

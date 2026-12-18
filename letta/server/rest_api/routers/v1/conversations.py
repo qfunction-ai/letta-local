@@ -13,6 +13,7 @@ from letta.data_sources.redis_client import NoopAsyncRedisClient, get_redis_clie
 from letta.errors import ConversationBusyError, LettaExpiredError, LettaInvalidArgumentError, NoActiveRunsToCancelError
 from letta.helpers.datetime_helpers import get_utc_time
 from letta.log import get_logger
+from letta.orm.conversation import Conversation as ConversationModel
 from letta.schemas.conversation import Conversation, CreateConversation, UpdateConversation
 from letta.schemas.enums import RunStatus
 from letta.schemas.job import LettaRequestConfig
@@ -29,14 +30,13 @@ from letta.server.rest_api.streaming_response import (
 )
 from letta.server.server import SyncServer
 from letta.services.conversation_manager import ConversationManager
+from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
 from letta.services.lettuce import LettuceClient
 from letta.services.run_manager import RunManager
 from letta.services.streaming_service import StreamingService
 from letta.services.summarizer.summarizer_config import CompactionSettings
 from letta.settings import settings
 from letta.validators import ConversationId, ConversationIdOrDefault
-from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
-from letta.orm.conversation import Conversation as ConversationModel
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
 

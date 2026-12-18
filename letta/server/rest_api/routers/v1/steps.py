@@ -4,6 +4,7 @@ from typing import List, Literal, Optional
 from fastapi import APIRouter, Body, Depends, Header, Query
 from pydantic import BaseModel, Field
 
+from letta.orm.step import Step as StepModel
 from letta.schemas.letta_message import LettaMessageUnion
 from letta.schemas.message import Message
 from letta.schemas.provider_trace import ProviderTrace
@@ -11,11 +12,10 @@ from letta.schemas.step import Step
 from letta.schemas.step_metrics import StepMetrics
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
 from letta.server.server import SyncServer
+from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
 from letta.services.step_manager import FeedbackType
 from letta.settings import settings
 from letta.validators import StepId
-from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
-from letta.orm.step import Step as StepModel
 
 router = APIRouter(prefix="/steps", tags=["steps"])
 

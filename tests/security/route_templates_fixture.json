@@ -1,6 +1,6 @@
 {
  "recorded_at_head": "b84e7e48f12f1c064e88f1122cb9c82649eaac88",
- "route_count": 554,
+ "route_count": 556,
  "routes": [
   {
    "methods": [
@@ -613,6 +613,12 @@
     "PATCH"
    ],
    "template": "/latest/blocks/{block_id}/identities/attach/{identity_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/blocks/{block_id}/owner"
   },
   {
    "methods": [
@@ -2357,6 +2363,12 @@
     "PATCH"
    ],
    "template": "/v1/blocks/{block_id}/identities/attach/{identity_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/blocks/{block_id}/owner"
   },
   {
    "methods": [

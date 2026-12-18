@@ -7,8 +7,8 @@ The files live in per-agent directories on the server filesystem.
 import mimetypes
 import os
 import stat
-from pathlib import Path
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException

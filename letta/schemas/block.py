@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
@@ -72,6 +72,13 @@ class Block(BaseBlock):
     # default orm fields
     created_by_id: Optional[str] = Field(None, description="The id of the user that made this Block.")
     last_updated_by_id: Optional[str] = Field(None, description="The id of the user that last updated this Block.")
+
+    # read-only ownership view: the agent whose tool calls may write this
+    # block. Set at the attachment choke point, by the backfill, or
+    # through the audited operator operation — never by these schemas
+    # (BlockUpdate excludes it; tools can never set it).
+    owner_agent_id: Optional[str] = Field(None, description="The agent whose tool calls may write this block (read-only; operator-settable via the audited operation).")
+    owner_cleared_at: Optional[Any] = Field(None, description="Set when the owner was removed (reconciliation never assigns a marked block).")
 
     # tags - using Optional with default [] to allow None input to become empty list
     tags: Optional[List[str]] = Field(default=[], description="The tags associated with the block.")

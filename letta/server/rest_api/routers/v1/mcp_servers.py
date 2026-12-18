@@ -1,7 +1,6 @@
 from typing import AsyncGenerator, List, Optional, Union
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
-from letta.services.mcp_server_manager import MCPStdioConnectError
 from httpx import HTTPStatusError
 from starlette.responses import StreamingResponse
 
@@ -31,6 +30,7 @@ from letta.services.helpers.id_scope_helper import assert_id_in_organization_asy
 from letta.services.mcp.oauth_utils import drill_down_exception, oauth_stream_event
 from letta.services.mcp.stdio_client import AsyncStdioMCPClient
 from letta.services.mcp.types import OauthStreamEvent
+from letta.services.mcp_server_manager import MCPStdioConnectError
 
 router = APIRouter(prefix="/mcp-servers", tags=["mcp-servers"])
 

@@ -53,6 +53,10 @@ class SecurityEventType(str, Enum):
     HIDDEN_UNICODE_REMOVED = "hidden_unicode_removed"  # invisible/spoofable characters removed at a context or persistence seam
     POLICY_AUDIT_MATCHED = "policy_audit_matched"  # custom AUDIT rule matched (log-and-continue, v0.16.37)
     POLICY_UPDATED = "policy_updated"           # policy mutated via REST PUT/PATCH (v0.16.37)
+    SLEEPTIME_GROUP_CREATED = "sleeptime_group_created"  # a sleeptime/voice_sleeptime group was created (defines the companion exemption set)
+    SLEEPTIME_GROUP_MODIFIED = "sleeptime_group_modified"  # a sleeptime group's members or manager changed
+    BLOCK_OWNER_SET = "block_owner_set"          # an operator assigned a block owner (the audited set-owner operation)
+    BLOCK_OWNER_BACKFILLED_MULTI = "block_owner_backfilled_multi"  # migration backfill: a block ended with multiple non-companion agents attached
 
     # Agent output events
     MESSAGE_SENT = "message_sent"

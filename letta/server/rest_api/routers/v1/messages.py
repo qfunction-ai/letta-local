@@ -12,8 +12,8 @@ from letta.schemas.letta_message import LettaMessageSearchResult, LettaMessageUn
 from letta.schemas.letta_request import CreateBatch
 from letta.schemas.letta_response import LettaBatchMessages
 from letta.schemas.message import Message, SearchAllMessagesRequest
-from letta.server.rest_api.principal import principal_storage_id
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
+from letta.server.rest_api.principal import principal_storage_id
 from letta.server.server import SyncServer
 from letta.settings import settings
 from letta.validators import MessageId

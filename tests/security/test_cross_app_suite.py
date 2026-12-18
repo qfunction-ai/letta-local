@@ -36,8 +36,8 @@ foreign substitutions — the refusals happen in the access-control layer
 before the route bodies run.
 """
 import json
-import threading
 import sys
+import threading
 import uuid
 
 # every stubbed LLM-boundary call increments this; the path test asserts it
@@ -92,8 +92,8 @@ class _FakeRegistry:
 
 _FakeRegistry._current = None
 _STASH = {}
-from letta.schemas.message import Message as Message  # noqa: E402
-from letta.llm_api.llm_client import LLMClient as LLMClient  # noqa: E402
+from letta.llm_api.llm_client import LLMClient as LLMClient
+from letta.schemas.message import Message as Message
 
 
 def _loopback_url():
@@ -118,9 +118,9 @@ def world(tmp_path_factory):
 
     from sqlalchemy.ext.asyncio import create_async_engine
 
-    import letta.orm  # noqa: F401  — every model must be in the metadata
-    from letta.orm.base import Base
+    import letta.orm
     import letta.server.db as dbmod
+    from letta.orm.base import Base
 
     tmp_path = tmp_path_factory.mktemp("cross-app")
     # file-backed (tables survive connection churn) + NullPool (no pooled
@@ -232,8 +232,8 @@ class _RealServerStub:
         from letta.services.group_manager import GroupManager
         from letta.services.identity_manager import IdentityManager
         from letta.services.job_manager import JobManager
-        from letta.services.mcp_manager import MCPManager
         from letta.services.llm_batch_manager import LLMBatchManager
+        from letta.services.mcp_manager import MCPManager
         from letta.services.mcp_server_manager import MCPServerManager
         from letta.services.message_manager import MessageManager
         from letta.services.organization_manager import OrganizationManager
@@ -581,9 +581,8 @@ def suite_app(world):
     """The app with the patched settings and the stubbed LLM boundary.
     The patches are applied manually and restored at teardown (module
     scope cannot consume function-scoped monkeypatch)."""
-    from letta.settings import tool_settings
-    from letta.settings import settings as app_settings
     from letta.services.mcp_server_manager import MCPServerManager
+    from letta.settings import settings as app_settings, tool_settings
 
     # the MCP wire boundary is stubbed like the LLM boundary: resync
     # would spawn the stdio command and speak MCP to it
@@ -1068,7 +1067,8 @@ def case_family(path, kinds_by_method):
         case(path, method, spec)
 
 
-LLM_BODY = lambda ids: {"messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]}
+def LLM_BODY(ids):
+    return {"messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]}
 
 # ---- agents -----------------------------------------------------------------
 
@@ -1104,6 +1104,7 @@ case_family("/v1/agents/{agent_id}/core-memory/blocks", {"GET": S("agent", mutat
 case_family("/v1/agents/{agent_id}/core-memory/blocks/attach/{block_id}", {"PATCH": S("agent", "block")})
 case_family("/v1/agents/{agent_id}/core-memory/blocks/detach/{block_id}", {"PATCH": S("agent", "block", mutation=False)})
 case_family("/v1/agents/{agent_id}/core-memory/blocks/{block_label}", {"GET": S("agent", "block_label", mutation=False, status=(200, 201)), "PATCH": S("agent", "block_label", body=lambda ids: {"value": "patched-label"}, status=(200, 201))})
+case_family("/v1/blocks/{block_id}/owner", {"PATCH": S("block", "block", body=lambda ids: {"owner_agent_id": None})})
 case_family("/v1/agents/{agent_id}/export", {"GET": S("agent", mutation=False), "POST": S("agent", mutation=False)})
 case_family("/v1/agents/{agent_id}/files", {"GET": S("agent", mutation=False)})
 case("/v1/agents/{agent_id}/files/close-all", "PATCH", S("agent"))
@@ -2017,9 +2018,10 @@ async def _seed_mcp_server_row(world, side):
     it like any other row."""
     import uuid as _u
 
+    from sqlalchemy import select as _select
+
     from letta.orm.mcp_server import MCPServer
     from letta.server.db import db_registry as _db
-    from sqlalchemy import select as _select
 
     tag = f"mcp-{side}-{_u.uuid4().hex[:8]}"
     entity_id = f"mcp_server-{_u.uuid4()}"
@@ -2121,6 +2123,7 @@ def _execute_case(world, suite_app, factory, tmpl, method, spec, failures):
             # genuinely 2xx
             if spec.handler == "archive_attach":
                 from sqlalchemy import text as _t
+
                 from letta.server.db import db_registry as _db
 
                 session_cm = _db.async_session()
@@ -2295,13 +2298,12 @@ def _execute_case(world, suite_app, factory, tmpl, method, spec, failures):
 
 def _probe_routes():
     from fastapi import FastAPI
-    from fastapi.routing import APIRoute
 
+    from letta.server.rest_api.route_scopes import classify
     from letta.server.rest_api.routers.v1 import ROUTERS as v1_routes
     from letta.server.rest_api.routers.v1.admin import router as admin_router
     from letta.server.rest_api.routers.v1.organizations import router as organizations_router
     from letta.server.rest_api.routers.v1.users import router as users_router
-    from letta.server.rest_api.route_scopes import classify
 
     probe = FastAPI()
     for router in v1_routes:
@@ -2395,20 +2397,14 @@ def test_the_verified_identity_boundary_on_the_cross_app_world(world, suite_app)
     signed assertion acts as that user — own passes; the foreign cases
     stay in {401, 403, 404}."""
     import base64 as _b64
-    import hashlib as _hashlib
-    import hmac as _hmac
     import json as _json
     import time as _time
     import uuid as _uuid
 
     import jwt as _jwt
-    from cryptography.hazmat.primitives import serialization as _serialization
     from cryptography.hazmat.primitives.asymmetric import rsa as _rsa
 
-    from letta.orm.app_security_managers import AppPrincipalManager
     from letta.server.rest_api.routers.v1.admin import set_app_identity
-    from letta.services.user_manager import UserManager
-    from letta.schemas.user import UserUpdate
 
     app_b_id = world["ids"]["app_b"] if "app_b" in world.get("ids", {}) else world["ids"].get("b")
     assert app_b_id, list(world["ids"].keys())
@@ -2422,9 +2418,10 @@ def test_the_verified_identity_boundary_on_the_cross_app_world(world, suite_app)
     deployment_id = "deployment-suite-" + _uuid.uuid4().hex[:12]
 
     async def _seed():
+        from datetime import datetime, timezone
+
         from letta.orm.deployment_state import DeploymentState
         from letta.server.db import db_registry
-        from datetime import datetime, timezone
 
         async with db_registry.async_session() as session:
             session.add(

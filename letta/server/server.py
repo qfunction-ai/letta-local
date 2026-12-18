@@ -14,7 +14,6 @@ import letta.server.utils as server_utils
 from letta.config import LettaConfig
 from letta.constants import LETTA_TOOL_EXECUTION_DIR
 from letta.data_sources.connectors import DataConnector, load_data
-from letta.llm_api.provider_posture import ProviderDisabled, check_config, provider_allowed
 from letta.errors import (
     HandleNotFoundError,
     LettaInvalidArgumentError,
@@ -28,6 +27,7 @@ from letta.helpers.datetime_helpers import get_utc_time
 from letta.interface import (
     CLIInterface,  # for printing to terminal
 )
+from letta.llm_api.provider_posture import ProviderDisabled, check_config, provider_allowed
 from letta.log import get_logger
 from letta.orm.errors import NoResultFound
 from letta.otel.tracing import log_event, trace_method
@@ -1294,11 +1294,19 @@ class SyncServer(object):
         try:
             block = await self.agent_manager.get_block_with_label_async(agent_id=main_agent.id, block_label=source.name, actor=actor)
         except Exception:
-            block = await self.block_manager.create_or_update_block_async(Block(label=source.name, value=""), actor=actor)
+            from letta.security.block_writer import PrincipalWriter
+
+            block = await self.block_manager.create_or_update_block_async(
+                Block(label=source.name, value=""), actor=actor, writer=PrincipalWriter(actor_id=actor.id)
+            )
             await self.agent_manager.attach_block_async(agent_id=main_agent.id, block_id=block.id, actor=actor)
 
         if clear_history and block.value != "":
-            block = await self.block_manager.update_block_async(block_id=block.id, block_update=BlockUpdate(value=""), actor=actor)
+            from letta.security.block_writer import PrincipalWriter
+
+            block = await self.block_manager.update_block_async(
+                block_id=block.id, block_update=BlockUpdate(value=""), actor=actor, writer=PrincipalWriter(actor_id=actor.id)
+            )
 
         request = CreateAgent(
             name=main_agent.name + "-doc-sleeptime",

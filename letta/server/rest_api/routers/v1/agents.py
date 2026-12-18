@@ -60,6 +60,7 @@ from letta.schemas.tool import Tool
 from letta.schemas.tool_execution_result import ToolExecutionResult
 from letta.schemas.usage import LettaUsageStatistics
 from letta.schemas.user import User
+from letta.security.block_writer import PrincipalWriter
 from letta.serialize_schemas.pydantic_agent_schema import AgentSchema
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
 from letta.server.rest_api.principal import principal_storage_id
@@ -1041,7 +1042,7 @@ async def detach_source(
         try:
             source = await server.source_manager.get_source_by_id(source_id=source_id, actor=actor)
             block = await server.agent_manager.get_block_with_label_async(agent_id=agent_state.id, block_label=source.name, actor=actor)
-            await server.block_manager.delete_block_async(block.id, actor, teardown=True)
+            await server.block_manager.delete_block_async(block.id, actor, teardown=True, writer=PrincipalWriter(actor_id=actor.id))
         except Exception:
             pass
 
@@ -1076,7 +1077,7 @@ async def detach_folder_from_agent(
         try:
             source = await server.source_manager.get_source_by_id(source_id=folder_id, actor=actor)
             block = await server.agent_manager.get_block_with_label_async(agent_id=agent_state.id, block_label=source.name, actor=actor)
-            await server.block_manager.delete_block_async(block.id, actor, teardown=True)
+            await server.block_manager.delete_block_async(block.id, actor, teardown=True, writer=PrincipalWriter(actor_id=actor.id))
         except Exception:
             pass
 
@@ -1436,8 +1437,15 @@ async def modify_block_for_agent(
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
 
     try:
+        from letta.security.block_writer import PrincipalWriter
+
         block = await server.agent_manager.modify_block_by_label_async(
-            agent_id=agent_id, block_label=block_label, block_update=block_update, actor=actor, attribution=getattr(headers, "attribution", None)
+            agent_id=agent_id,
+            block_label=block_label,
+            block_update=block_update,
+            actor=actor,
+            attribution=getattr(headers, "attribution", None),
+            writer=PrincipalWriter(actor_id=actor.id),
         )
     except ValueError as exc:
         # label validation + collision refusals are client errors
@@ -1540,7 +1548,11 @@ async def detach_block_from_agent(
     Detach a core memory block from an agent.
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
-    return await server.agent_manager.detach_block_async(agent_id=agent_id, block_id=block_id, actor=actor)
+    from letta.security.block_writer import PrincipalWriter
+
+    return await server.agent_manager.detach_block_async(
+        agent_id=agent_id, block_id=block_id, actor=actor, writer=PrincipalWriter(actor_id=actor.id)
+    )
 
 
 @router.patch("/{agent_id}/archives/attach/{archive_id}", response_model=None, operation_id="attach_archive_to_agent")

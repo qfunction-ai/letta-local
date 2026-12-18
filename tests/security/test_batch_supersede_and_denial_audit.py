@@ -6,7 +6,7 @@ worker also carries the call's attribution into the tool manager, and
 the batch run-limit trip stays audited."""
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -39,7 +39,6 @@ def _params(state, attribution=None):
 
 
 def test_worker_passes_attribution_to_the_tool_manager(monkeypatch):
-    from letta.security.audit import Attribution
     from letta.services.tool_executor.tool_execution_manager import ToolExecutionManager
 
     seen = {}
@@ -304,7 +303,7 @@ def _bulk_capture(monkeypatch):
     captured = {}
 
     class _StubBlockManager:
-        async def bulk_update_block_values_async(self, updates, actor):
+        async def bulk_update_block_values_async(self, updates, actor, *, entry_writers=None):
             captured["updates"] = dict(updates)
 
     _bulk_capture.manager = _StubBlockManager()
@@ -453,10 +452,8 @@ def _landlock_type(monkeypatch):
 
 
 def test_the_landlock_uid_refusal_records_tool_denied(monkeypatch, denial_spy):
-    import pytest
 
     import letta.services.tool_sandbox.landlock_sandbox as landlock
-    from tests.security.test_batch_tool_policy import _agent_state
 
     _landlock_type(monkeypatch)
 
@@ -491,11 +488,8 @@ def test_the_landlock_uid_refusal_records_tool_denied(monkeypatch, denial_spy):
 
 
 def test_the_local_fail_closed_refusal_records_tool_denied(monkeypatch, denial_spy):
-    from letta.schemas.enums import SandboxType
     from letta.settings import tool_settings
-    from tests.security.test_batch_tool_policy import _agent_state
 
-    from letta.settings import tool_settings
 
     monkeypatch.setattr(tool_settings, "e2b_api_key", None)
     monkeypatch.setattr(tool_settings, "modal_token_id", None)
@@ -686,12 +680,10 @@ def test_batch_item_allowed_runs_the_executor_once(monkeypatch):
 
 
 def test_batch_item_denied_refuses_records_and_never_executes(monkeypatch, denial_spy):
-    import letta.security.audit_helpers as helpers
+    import letta.security.agent_security as _sec_module
     from letta.security.audit import Attribution
     from letta.security.policy import PolicyAction, PolicyChecker, PolicyCondition, PolicyOperator, PolicyRule, ToolCallPolicy
     from tests.security.test_batch_tool_policy import _agent_state
-
-    import letta.security.agent_security as _sec_module
 
     async def _deny_load(shim):
         shim.policy_checker = PolicyChecker(
@@ -730,11 +722,9 @@ def test_batch_item_denied_refuses_records_and_never_executes(monkeypatch, denia
 
 
 def test_batch_resume_with_an_exhausted_budget_fails_the_job_without_executing(monkeypatch):
-    import pytest
 
     from letta.agents.letta_agent_batch import LettaAgentBatch
     from letta.schemas.enums import JobStatus
-    from letta.schemas.job import JobUpdate
     from letta.settings import settings
 
     updates = []
@@ -746,7 +736,6 @@ def test_batch_resume_with_an_exhausted_budget_fails_the_job_without_executing(m
 
     from datetime import datetime, timezone
 
-    from letta.schemas.enums import JobStatus
 
     class _StubLLMBatchJob:
         letta_batch_job_id = "lbj-1"

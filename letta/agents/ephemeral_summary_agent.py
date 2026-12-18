@@ -12,6 +12,7 @@ from letta.schemas.enums import LLMCallType, MessageRole
 from letta.schemas.letta_message_content import TextContent
 from letta.schemas.message import Message, MessageCreate
 from letta.schemas.user import User
+from letta.security.block_writer import AgentToolWriter
 from letta.services.agent_manager import AgentManager
 from letta.services.block_manager import BlockManager
 from letta.services.message_manager import MessageManager
@@ -59,6 +60,7 @@ class EphemeralSummaryAgent(BaseAgent):
                     value="", label=self.target_block_label, description="Contains recursive summarizations of the conversation so far"
                 ),
                 actor=self.actor,
+                writer=AgentToolWriter(agent_id=self.agent_id),
             )
             await self.agent_manager.attach_block_async(agent_id=self.agent_id, block_id=block.id, actor=self.actor)
 
@@ -98,7 +100,12 @@ class EphemeralSummaryAgent(BaseAgent):
         response = await llm_client.convert_response_to_chat_completion(response_data, messages, agent_state.llm_config)
         summary = response.choices[0].message.content.strip()
 
-        await self.block_manager.update_block_async(block_id=block.id, block_update=BlockUpdate(value=summary), actor=self.actor)
+        await self.block_manager.update_block_async(
+            block_id=block.id,
+            block_update=BlockUpdate(value=summary),
+            actor=self.actor,
+            writer=AgentToolWriter(agent_id=self.agent_id),
+        )
 
         logger.debug("block:", block)
         logger.debug("summary:", summary)

@@ -931,6 +931,9 @@ class ConversationManager:
             source_block = agent_blocks_by_label[label]
 
             # Create a copy of the block with a new ID using Pydantic schema (which auto-generates ID)
+            # the isolated copy takes the CONVERSATION'S OWN AGENT as owner
+            # (it inherits write authority from the conversation, not from
+            # the source block's owner)
             new_block_pydantic = PydanticBlock(
                 label=source_block.label,
                 description=source_block.description,
@@ -938,6 +941,7 @@ class ConversationManager:
                 limit=source_block.limit,
                 metadata=source_block.metadata_,
                 read_only=source_block.read_only,
+                owner_agent_id=conversation.agent_id,
             )
 
             # Convert to ORM model

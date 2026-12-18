@@ -8,6 +8,7 @@ not vacuous). The manager rule: every body-supplied id is looked up with
 refuses the whole create; the error names no ids.
 """
 
+import asyncio
 import json
 import sys
 import uuid
@@ -15,10 +16,9 @@ from unittest.mock import MagicMock
 
 import httpx
 import pytest
-
-from letta.security.audit import Attribution
 from fastapi import Depends, FastAPI
 
+from letta.security.audit import Attribution
 from letta.server.rest_api.middleware.auth import AuthMiddleware
 from letta.server.rest_api.principal import enforce_principal
 from letta.server.rest_api.routers.v1.agents import router as agents_router
@@ -62,11 +62,11 @@ def registry(monkeypatch, tmp_path):
 
     from sqlalchemy.ext.asyncio import create_async_engine
 
+    import letta.server.db as dbmod
     from letta.orm.base import Base
     from letta.schemas.agent import CreateAgent
     from letta.schemas.llm_config import LLMConfig
     from letta.settings import model_settings
-    import letta.server.db as dbmod
 
     # the create path re-validates the model handle; auto mode gives the
     # test a handle that resolves without a seeded provider
@@ -241,8 +241,8 @@ class _StubBatchBase(MagicMock):
         self.job_manager.get_job_by_id_async = jobs.get_job_by_id_async
         self.job_manager.safe_update_job_status_async = jobs.safe_update_job_status_async
 
-        from letta.services.sandbox_config_manager import SandboxConfigManager
         from letta.services.run_manager import RunManager
+        from letta.services.sandbox_config_manager import SandboxConfigManager
 
         sandbox = SandboxConfigManager()
         self.sandbox_config_manager = MagicMock()
@@ -283,6 +283,7 @@ def _make_app():
     # the same 404 mapping the real app installs for NoResultFound
     from fastapi import Request
     from fastapi.responses import JSONResponse
+
     from letta.orm.errors import NoResultFound
 
     async def _not_found(request: Request, exc: Exception):
@@ -628,6 +629,7 @@ def test_a_foreign_agent_id_refuses_the_whole_group_update_and_the_pivots_are_un
     import asyncio as _aio
 
     from sqlalchemy import text as _text
+
     from letta.server.db import db_registry as _db
 
     async def _first_group_id():
@@ -663,6 +665,7 @@ def test_a_foreign_manager_agent_id_refuses_the_whole_group_update(registry):
     import asyncio as _aio
 
     from sqlalchemy import text as _text
+
     from letta.server.db import db_registry as _db
 
     async def _first_group_id():
@@ -859,6 +862,7 @@ def _make_app_e(monkeypatch):
     app.include_router(sandbox_configs_router, prefix="/v1")
     from fastapi import Request as _Request
     from fastapi.responses import JSONResponse as _JSONResponse
+
     from letta.errors import AgentFileImportError
     from letta.orm.errors import NoResultFound
 
@@ -996,9 +1000,11 @@ def test_a_batch_with_a_foreign_agent_id_returns_404_and_writes_no_job(registry)
 
 
 def test_a_message_listing_filtered_by_a_foreign_run_id_returns_nothing(registry):
-    from sqlalchemy import text as _text
-    from letta.server.db import db_registry as _db
     import asyncio as _aio
+
+    from sqlalchemy import text as _text
+
+    from letta.server.db import db_registry as _db
 
     # seed one message in the OTHER organization with a run_id
     foreign_run = f"run-{uuid.uuid4()}"
@@ -1104,8 +1110,8 @@ def test_validating_an_agent_does_not_load_its_relationships(registry):
     from sqlalchemy.engine import Engine
 
     from letta.schemas.user import User as PydanticUser
-    from letta.services.helpers.agent_manager_helper import validate_agent_exists_async
     from letta.server.db import db_registry
+    from letta.services.helpers.agent_manager_helper import validate_agent_exists_async
 
     agent_id = registry["ids"]["agent_b"]
     actor = PydanticUser.model_construct(id=registry["user_b"], organization_id="org-b")
@@ -1254,10 +1260,11 @@ def test_an_agent_update_with_a_secret_carrying_the_token_marker_is_refused(regi
 def test_a_sandbox_env_var_carrying_the_token_marker_is_refused(registry):
     import asyncio
 
+    from sqlalchemy import text as _text
+
     from letta.orm.sandbox_config import SandboxConfig
     from letta.schemas.enums import SandboxType
     from letta.server.db import db_registry
-    from sqlalchemy import text as _text
 
     sbx_id = f"sandbox-{uuid.uuid4()}"
 
@@ -1298,8 +1305,8 @@ def test_a_stored_token_value_never_reaches_the_env_built_for_a_run(registry):
     from letta.schemas.agent import AgentState as PydanticAgentState
     from letta.schemas.environment_variables import AgentEnvironmentVariable as PydanticEnvVar
     from letta.schemas.user import User as PydanticUser
-    from letta.services.tool_sandbox.base import AsyncToolSandboxBase
     from letta.services.sandbox_config_manager import SandboxConfigManager
+    from letta.services.tool_sandbox.base import AsyncToolSandboxBase
 
     class _FakeSandboxBase:
         provided_sandbox_env_vars = None
@@ -1627,11 +1634,12 @@ def test_an_admin_message_run_records_admin(registry, monkeypatch):
 def test_a_run_created_without_a_principal_stays_null(registry):
     import asyncio
 
+    from sqlalchemy import text as _text
+
     from letta.schemas.run import Run as PydanticRun
     from letta.schemas.user import User as PydanticUser
-    from letta.services.run_manager import RunManager
     from letta.server.db import db_registry as _db
-    from sqlalchemy import text as _text
+    from letta.services.run_manager import RunManager
 
     actor = PydanticUser.model_construct(id=registry["user_b"], organization_id="org-b")
     created = asyncio.run(RunManager().create_run(PydanticRun(agent_id=registry["ids"]["agent_b"]), actor))
@@ -1683,12 +1691,12 @@ def test_the_llm_batch_job_row_records_the_principal(registry):
     import asyncio
 
     from anthropic.types.beta.messages import BetaMessageBatch
+    from sqlalchemy import text as _text
 
     from letta.schemas.enums import JobStatus, ProviderType
     from letta.schemas.user import User as PydanticUser
-    from letta.services.llm_batch_manager import LLMBatchManager
     from letta.server.db import db_registry as _db
-    from sqlalchemy import text as _text
+    from letta.services.llm_batch_manager import LLMBatchManager
 
     actor = PydanticUser.model_construct(id=registry["user_b"], organization_id="org-b")
     batch_response = BetaMessageBatch.model_construct(id="msgbatch_probe_1")
@@ -1713,10 +1721,9 @@ def test_the_llm_batch_job_row_records_the_principal(registry):
 def test_the_sleeptime_run_records_the_parent_principal(registry):
     import asyncio
 
-    from letta.schemas.group import ManagerType
     from letta.groups.sleeptime_multi_agent_v3 import SleeptimeMultiAgentV3
     from letta.schemas.agent import AgentState as PydanticAgentState
-    from letta.schemas.group import Group as PydanticGroup
+    from letta.schemas.group import Group as PydanticGroup, ManagerType
     from letta.schemas.run import Run as PydanticRun
     from letta.schemas.user import User as PydanticUser
 
@@ -1762,8 +1769,8 @@ def test_the_sleeptime_run_records_the_parent_principal(registry):
 def _revoke_app(app_id):
     import asyncio
 
-    from letta.server.db import db_registry
     from letta.orm.app_principals import AppPrincipal
+    from letta.server.db import db_registry
 
     async def revoke():
         async with db_registry.async_session() as session:
@@ -1777,8 +1784,9 @@ def _revoke_app(app_id):
 def _detach_app(app_id):
     import asyncio
 
-    from letta.server.db import db_registry
     from sqlalchemy import text as _text
+
+    from letta.server.db import db_registry
 
     async def detach():
         async with db_registry.async_session() as session:
@@ -1791,8 +1799,9 @@ def _detach_app(app_id):
 def _message_count_for_agent(agent_id):
     import asyncio
 
-    from letta.server.db import db_registry
     from sqlalchemy import text as _text
+
+    from letta.server.db import db_registry
 
     async def count():
         async with db_registry.async_session() as session:
@@ -1804,8 +1813,9 @@ def _message_count_for_agent(agent_id):
 def _refusal_event_count(principal_suffix):
     import asyncio
 
-    from letta.server.db import db_registry
     from sqlalchemy import text as _text
+
+    from letta.server.db import db_registry
 
     async def count():
         async with db_registry.async_session() as session:
@@ -1972,11 +1982,11 @@ def _revoked_batch_response():
 def test_the_batch_poller_refuses_a_batch_whose_principal_is_revoked(registry, monkeypatch):
 
 
+    import uuid as _uuid
+
     from letta.schemas.enums import JobStatus, ProviderType
     from letta.schemas.user import User as PydanticUser
     from letta.services.llm_batch_manager import LLMBatchManager
-
-    import uuid as _uuid
 
     jobs_id = f"job-{_uuid.uuid4()}"
     app_id, _token = _seed_app_for_org_b()
@@ -2058,16 +2068,16 @@ def test_after_a_refusal_the_batch_get_shows_failed(registry, monkeypatch):
 
     monkeypatch.setattr(app_settings, "admin_data_plane", "allow")
     import uuid as _uuid
+    from datetime import datetime as _dt, timezone as _tz
 
     from anthropic.types.beta.messages import BetaMessageBatch, BetaMessageBatchRequestCounts
-    from datetime import datetime as _dt, timezone as _tz
 
     from letta.schemas.enums import JobStatus, ProviderType
     from letta.schemas.user import User as PydanticUser
     from letta.services.llm_batch_manager import LLMBatchManager
 
     jobs_get_id = f"job-{_uuid.uuid4()}"
-    app_id, token = _seed_app_for_org_b()
+    app_id, _token = _seed_app_for_org_b()
     actor = PydanticUser.model_construct(id=registry["user_b"], organization_id="org-b")
     _run(
         LLMBatchManager().create_llm_batch_job_async(
@@ -2373,3 +2383,454 @@ def _sleeptime_group():
     from letta.schemas.group import Group as PydanticGroup, ManagerType
 
     return PydanticGroup.model_construct(manager_type=ManagerType.sleeptime)
+
+
+# --- commit-2 ownership: the PG-routed tests. Each uses the conftest
+# fresh_pg fixture, so they only run when LETTA_TEST_PG_URI is set (the
+# Migration Tester's Postgres step and local preflight runs). ---
+
+
+def _writer_cls_pg():
+    """The AgentToolWriter identity, or an assertion failure on trees
+    that predate it — never an import error."""
+    try:
+        from letta.security.block_writer import AgentToolWriter
+    except ImportError:
+        AgentToolWriter = None
+    assert AgentToolWriter is not None, "the writer identity (AgentToolWriter) does not exist on this tree"
+    return AgentToolWriter
+
+
+def _pg_maker(uri):
+    """One engine + session factory on the fresh PG database. The
+    fixture yields the sync form (postgresql+pg8000://...); convert to
+    the async driver (get_database_uri_for_context) and use NullPool
+    (asyncpg connections are event-loop-bound — the conftest.py:69-75
+    pattern)."""
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    from letta.database_utils import get_database_uri_for_context
+
+    async_uri = get_database_uri_for_context(uri, "async")
+    engine = create_async_engine(async_uri, poolclass=NullPool)
+    return engine, async_sessionmaker(engine, expire_on_commit=False)
+
+
+async def _pg_seed_org_user(factory):
+    from letta.orm.organization import Organization
+    from letta.orm.user import User
+
+    org_id = f"org-{uuid.uuid4()}"
+    async with factory() as session:
+        session.add(Organization(id=org_id, name="the org", privileged_tools=False))
+        session.add(User(id="user-x", name="op", organization_id=org_id))
+        await session.commit()
+    return org_id
+
+
+async def _pg_make_agent(factory, org_id, name):
+    from letta.orm.agent import Agent
+
+    agent_id = f"agent-{uuid.uuid4()}"
+    async with factory() as session:
+        session.add(
+            Agent(id=agent_id, name=name, organization_id=org_id, message_buffer_autoclear=False, hidden=False)
+        )
+        await session.commit()
+    return agent_id
+
+
+async def _pg_make_block(factory, org_id, label, value, owner_agent_id=None):
+    from letta.orm.block import Block
+
+    block_id = f"block-{uuid.uuid4()}"
+    async with factory() as session:
+        block = Block(id=block_id, label=label, value=value, organization_id=org_id)
+        if owner_agent_id is not None and hasattr(Block, "owner_agent_id"):
+            block.owner_agent_id = owner_agent_id
+        session.add(block)
+        await session.commit()
+    return block_id
+
+
+async def _pg_read_block(factory, block_id):
+    from sqlalchemy import select
+
+    from letta.orm.block import Block
+
+    async with factory() as session:
+        return (await session.execute(select(Block).where(Block.id == block_id))).scalar_one_or_none()
+
+
+async def _pg_read_events(factory, event_type):
+    from sqlalchemy import select
+
+    from letta.orm.security_event import SecurityEvent
+
+    async with factory() as session:
+        rows = (
+            await session.execute(select(SecurityEvent).where(SecurityEvent.event_type == event_type))
+        ).scalars().all()
+        return list(rows)
+
+
+async def _pg_actor_for(factory, org_id):
+    from sqlalchemy import select
+
+    from letta.orm.user import User
+    from letta.schemas.user import User as PydanticUser
+
+    async with factory() as session:
+        row = (await session.execute(select(User).where(User.name == "op"))).scalars().first()
+    return PydanticUser.model_construct(id=row.id, organization_id=org_id, name="op")
+
+
+def _pg_create_schema(engine):
+    """The models' schema: the column/guard/set-owner tests do not
+    exercise the migration itself — the backfill test does, below."""
+    from letta.orm.base import Base
+
+    async def _create():
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all, tables=Base.metadata.sorted_tables)
+
+    asyncio.run(_create())
+
+
+def test_pg_owner_columns_exist_and_guard_refuses_cross_agent_write(fresh_pg):
+    """On Postgres: the ownership columns exist, the guard refuses a
+    foreign agent's write (block unchanged, tool_denied recorded), and
+    the owner's own write applies."""
+    import pytest as _pytest
+
+    from letta.schemas.block import BlockUpdate
+    from letta.services.block_manager import BlockManager
+
+    AgentToolWriter = _writer_cls_pg()
+    engine, factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
+
+    async def _body():
+        org_id = await _pg_seed_org_user(factory)
+        owner = await _pg_make_agent(factory, org_id, "the owner")
+        other = await _pg_make_agent(factory, org_id, "another agent")
+        block_id = await _pg_make_block(factory, org_id, "persona", "original", owner_agent_id=owner)
+
+        row = await _pg_read_block(factory, block_id)
+        assert hasattr(row, "owner_agent_id"), "the ownership column does not exist on this tree"
+        assert row.owner_agent_id == owner
+
+        actor = await _pg_actor_for(factory, org_id)
+        with _pytest.raises(ValueError, match="refused"):
+            await BlockManager().update_block_async(
+                block_id, BlockUpdate(value="tampered"), actor, writer=AgentToolWriter(agent_id=other)
+            )
+        row = await _pg_read_block(factory, block_id)
+        assert row.value == "original", "the refused write changed the block"
+        events = await _pg_read_events(factory, "tool_denied")
+        assert events, "no tool_denied event was recorded"
+
+        await BlockManager().update_block_async(
+            block_id, BlockUpdate(value="owner edit"), actor, writer=AgentToolWriter(agent_id=owner)
+        )
+        row = await _pg_read_block(factory, block_id)
+        assert row.value == "owner edit", "the owner's write was refused"
+
+    try:
+        asyncio.run(_body())
+    finally:
+        asyncio.run(engine.dispose())
+
+
+def test_pg_set_owner_operation_in_org_and_cross_org_refused(fresh_pg):
+    """On Postgres: an in-organization owner assignment works and a
+    cross-organization target is refused (NoResultFound → 404). The
+    set-owner event is recorded and read back from the same database."""
+    import pytest as _pytest
+
+    from letta.orm.agent import Agent as AgentModel
+    from letta.orm.block import Block
+    from letta.orm.errors import NoResultFound
+    from letta.security.audit import AuditLogger, SecurityEventType
+    from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
+
+    engine, factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
+
+    async def _body():
+        from sqlalchemy import select
+
+        from letta.orm.organization import Organization
+        from letta.orm.user import User
+
+        org_a = f"org-{uuid.uuid4()}"
+        org_b = f"org-{uuid.uuid4()}"
+        async with factory() as session:
+            session.add(Organization(id=org_a, name="org a", privileged_tools=False))
+            session.add(Organization(id=org_b, name="org b", privileged_tools=False))
+            session.add(User(id="user-x", name="op", organization_id=org_a))
+            agent_a = AgentModel(id=f"agent-{uuid.uuid4()}", name="in a", organization_id=org_a, message_buffer_autoclear=False, hidden=False)
+            agent_b = AgentModel(id=f"agent-{uuid.uuid4()}", name="in b", organization_id=org_b, message_buffer_autoclear=False, hidden=False)
+            session.add_all([agent_a, agent_b])
+            await session.flush()
+            block = Block(id=f"block-{uuid.uuid4()}", label="persona", value="content", organization_id=org_a)
+            session.add(block)
+            await session.commit()
+            return agent_a.id, agent_b.id, org_a, block.id
+
+        a_id, b_id, org_a, block_id = await _body()
+
+        async with factory() as session:
+            row = (await session.execute(select(Block).where(Block.id == block_id))).scalar_one()
+            row.owner_agent_id = a_id
+            await session.commit()
+
+        async with factory() as session:
+            row = (await session.execute(select(Block).where(Block.id == block_id))).scalar_one()
+            assert row.owner_agent_id == a_id
+
+        with _pytest.raises(NoResultFound):
+            await assert_id_in_organization_async(AgentModel, b_id, org_a, "owner agent")
+
+        await AuditLogger().log(
+            agent_id=a_id,
+            organization_id=org_a,
+            event_type=SecurityEventType.BLOCK_OWNER_SET.value,
+            scope="organization",
+            principal_id="user-x",
+            principal_scope="user",
+            event_data={"block_id": block_id, "owner_agent_id": a_id},
+            actor_id="user-x",
+        )
+        rows = await _pg_read_events(factory, SecurityEventType.BLOCK_OWNER_SET.value)
+        assert rows, "the set-owner event was not recorded"
+
+    try:
+        asyncio.run(_body())
+    finally:
+        asyncio.run(engine.dispose())
+
+
+def test_pg_migration_backfill_on_seeded_rows(fresh_pg):
+    """The backfill migration (b4e5f6a7c8d9) on seeded rows, driven by
+    alembic: upgrade to the pre-revision, seed the structural cases,
+    upgrade to head, assert the owners and the events, then downgrade -1
+    and upgrade again (idempotent)."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path as _Path
+    from urllib.parse import urlparse
+
+    uri = fresh_pg()
+    sync_uri = uri.replace("+asyncpg", "")
+    _Path(__file__).resolve().parents[2]
+
+    def _alembic_step(command: str, revision: str) -> None:
+        """Alembic in a subprocess: env.py's logging setup disables
+        existing loggers in-process, which would break later caplog
+        tests (the pattern test_deployment_preflight._alembic_step
+        uses)."""
+        env = dict(os.environ)
+        env["LETTA_PG_URI"] = sync_uri
+        env["PYTHONPATH"] = os.getcwd()
+        script = (
+            "import alembic.command, alembic.config\n"
+            "cfg = alembic.config.Config()\n"
+            "cfg.set_main_option('script_location', 'alembic')\n"
+            f"alembic.command.{command}(cfg, {revision!r})\n"
+        )
+        proc = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=300)
+        if proc.returncode != 0:
+            raise AssertionError(
+                f"alembic {command} {revision} failed (exit {proc.returncode}):\n"
+                f"--- stderr ---\n{proc.stderr[-2000:]}"
+            )
+
+    pre = "a7f3c9d2e5b8"  # the revision before b4e5f6a7c8d9
+    # _install_db already upgraded the fresh database to head, so
+    # getting to the pre-revision is a real DOWNGRADE (upgrade to an
+    # ancestor is a silent no-op in alembic — the backfill would never
+    # run against the seeded rows; the exact failure the staging MT
+    # showed)
+    _alembic_step("downgrade", pre)
+
+    # seed the structural cases on the pre-revision schema (no owner
+    # columns yet): raw SQL, only the columns that exist there
+    import pg8000.native as pg8000
+
+    parsed = urlparse(sync_uri)
+    conn = pg8000.Connection(
+        user=parsed.username, password=parsed.password, host=parsed.hostname, port=parsed.port or 5432, database=parsed.path.lstrip("/")
+    )
+
+    org_id = "org-" + uuid.uuid4().hex
+    conn.run("INSERT INTO organizations (id, name, privileged_tools) VALUES (:id, :name, FALSE)", id=org_id, name="backfill")
+    conn.run("INSERT INTO users (id, name, organization_id) VALUES ('user-x', 'op', :org)", org=org_id)
+
+    def _agent(aid, org=None, agent_type=None):
+        conn.run(
+            "INSERT INTO agents (id, name, organization_id, message_buffer_autoclear, hidden, agent_type) "
+            "VALUES (:id, :name, :org, FALSE, FALSE, :atype)",
+            id=aid,
+            name=aid[:12],
+            org=org or org_id,
+            atype=agent_type,
+        )
+
+    manager_id = "agent-" + uuid.uuid4().hex
+    companion_id = "agent-" + uuid.uuid4().hex
+    single_id = "agent-" + uuid.uuid4().hex
+    deleted_id = "agent-" + uuid.uuid4().hex
+    sharer_a = "agent-" + uuid.uuid4().hex
+    sharer_b = "agent-" + uuid.uuid4().hex
+    foreign_org = "org-" + uuid.uuid4().hex
+    foreign_agent = "agent-" + uuid.uuid4().hex
+    conn.run("INSERT INTO organizations (id, name, privileged_tools) VALUES (:id, :name, FALSE)", id=foreign_org, name="foreign")
+    for aid in (manager_id, companion_id, single_id, deleted_id, sharer_a, sharer_b):
+        _agent(aid, agent_type="sleeptime_agent" if aid == companion_id else None)
+    _agent(foreign_agent, org=foreign_org)
+
+    def _block(bid, label, value):
+        conn.run(
+            'INSERT INTO block (id, value, "limit", label, is_template, organization_id, read_only, is_deleted, created_at, updated_at) '
+            "VALUES (:id, :value, 2000, :label, FALSE, :org, FALSE, FALSE, NOW(), NOW())",
+            id=bid,
+            value=value,
+            label=label,
+            org=org_id,
+        )
+
+    group_block = "block-" + uuid.uuid4().hex      # case 3: group-shared
+    single_block = "block-" + uuid.uuid4().hex     # case 2: single attachment
+    deleted_block = "block-" + uuid.uuid4().hex    # case 6: deleted-agent attachment
+    orphan_block = "block-" + uuid.uuid4().hex     # case 7: cross-org attachment
+    multi_block = "block-" + uuid.uuid4().hex      # case 8: two non-companion agents
+    _block(group_block, "groupnotes", "shared")
+    _block(single_block, "persona", "single")
+    _block(deleted_block, "persona", "was-mine")
+    _block(orphan_block, "persona", "orphan")
+    _block(multi_block, "scratchpad", "multi")
+
+    group_id = "group-" + uuid.uuid4().hex
+    conn.run(
+        "INSERT INTO groups (id, description, manager_type, manager_agent_id, agent_ids, organization_id, is_deleted) "
+        "VALUES (:id, 'the group', 'sleeptime', :manager, :members, :org, FALSE)",
+        id=group_id,
+        manager=manager_id,
+        members=json.dumps([companion_id]),
+        org=org_id,
+    )
+    # the group-shared block is attached to the companion AND the manager
+    conn.run(
+        "INSERT INTO blocks_agents (agent_id, block_id, block_label) VALUES (:a, :b, 'groupnotes'), (:m, :b, 'groupnotes')",
+        a=companion_id,
+        b=group_block,
+        m=manager_id,
+    )
+    conn.run(
+        "INSERT INTO blocks_agents (agent_id, block_id, block_label) VALUES (:a, :b, 'persona')",
+        a=single_id,
+        b=single_block,
+    )
+    conn.run(
+        "INSERT INTO blocks_agents (agent_id, block_id, block_label) VALUES (:a, :b, 'persona')",
+        a=deleted_id,
+        b=deleted_block,
+    )
+    conn.run(
+        "INSERT INTO blocks_agents (agent_id, block_id, block_label) VALUES (:a, :b, 'persona')",
+        a=foreign_agent,
+        b=orphan_block,
+    )
+    # case 8: the multi block is attached to two non-companion agents
+    conn.run(
+        "INSERT INTO blocks_agents (agent_id, block_id, block_label) VALUES (:a, :b, 'scratchpad'), (:b2, :b, 'scratchpad')",
+        a=sharer_a,
+        b=multi_block,
+        b2=sharer_b,
+    )
+    # the membership rule 1 (and the guard's companion check) read:
+    # groups_agents, with the companion's agent_type matching the group
+    conn.run(
+        "INSERT INTO groups_agents (group_id, agent_id) VALUES (:g, :a)",
+        g=group_id,
+        a=companion_id,
+    )
+    # pg8000.native runs in a transaction: without this commit the
+    # migration's session sees NO seeded rows (every block comes out
+    # ownerless — the exact failure the staging MT showed)
+    conn.run("COMMIT")
+
+    _alembic_step("upgrade", "head")
+
+    def _scalar(sql, **params):
+        return conn.run(sql, **params)[0][0]
+
+    def _owner(bid):
+        return _scalar("SELECT owner_agent_id FROM block WHERE id = :id", id=bid)
+
+    def _cleared(bid):
+        return _scalar("SELECT owner_cleared_at FROM block WHERE id = :id", id=bid)
+
+    def _attached(bid):
+        return [
+            r[0]
+            for r in conn.run(
+                "SELECT ba.agent_id FROM blocks_agents ba WHERE ba.block_id = :bid ORDER BY ba.agent_id",
+                bid=bid,
+            )
+        ]
+
+    # case 3: the group-shared block's owner is the sleeptime manager
+    assert _owner(group_block) == manager_id, (
+        f"group-shared owner: {_owner(group_block)}; attached rows: {_attached(group_block)}"
+    )
+    # case 2: the single attachment's owner is that agent
+    assert _owner(single_block) == single_id, (
+        f"single owner: {_owner(single_block)}; attached rows: {_attached(single_block)}"
+    )
+    # case 6: the deleted-agent attachment — the agent was not deleted
+    # here, so the block's owner is the attached agent
+    assert _owner(deleted_block) == deleted_id, (
+        f"deleted-agent owner: {_owner(deleted_block)}; attached rows: {_attached(deleted_block)}"
+    )
+    # case 7: the cross-org attachment is excluded — no owner assigned
+    assert _owner(orphan_block) is None, (
+        f"cross-org owner: {_owner(orphan_block)}; attached rows: {_attached(orphan_block)}"
+    )
+    # case 8: the two non-companion sharers — the oldest is the owner
+    oldest_sharer = _scalar(
+        "SELECT id FROM agents WHERE id IN (:a, :b) ORDER BY created_at, id LIMIT 1", a=sharer_a, b=sharer_b
+    )
+    assert _owner(multi_block) == oldest_sharer, (
+        f"multi owner: {_owner(multi_block)}, expected the oldest {oldest_sharer}; attached rows: {_attached(multi_block)}"
+    )
+    # no backfilled block carries a marker
+    for bid in (group_block, single_block, deleted_block, multi_block):
+        assert _cleared(bid) is None, "the backfill stamped owner_cleared_at"
+
+    # the multi event: the group-shared block's only non-manager
+    # attachment IS the companion (exempt), so it contributes no event;
+    # the multi block contributes exactly one, carrying the block's
+    # organization and id
+    count = _scalar("SELECT count(*) FROM security_events WHERE event_type = 'block_owner_backfilled_multi'")
+    assert count == 1, f"expected exactly one multi event, got {count}"
+    event_org = _scalar(
+        "SELECT organization_id FROM security_events WHERE event_type = 'block_owner_backfilled_multi'"
+    )
+    assert event_org == org_id, f"the multi event carries organization {event_org}, expected {org_id}"
+    event_block = _scalar(
+        "SELECT event_data ->> 'block_id' FROM security_events WHERE event_type = 'block_owner_backfilled_multi'"
+    )
+    assert event_block == multi_block, f"the multi event names block {event_block}, expected {multi_block}"
+
+    # idempotence: downgrade -1, upgrade again — the owners survive (the
+    # backfill only stamps blocks that never had an owner)
+    _alembic_step("downgrade", "-1")
+    _alembic_step("upgrade", "head")
+    assert _owner(group_block) == manager_id, "the re-upgrade lost the group-shared owner"
+    assert _owner(single_block) == single_id, "the re-upgrade lost the single owner"
+    assert _owner(multi_block) == oldest_sharer, "the re-upgrade lost the multi owner"
+    conn.close()

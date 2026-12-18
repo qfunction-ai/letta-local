@@ -178,10 +178,13 @@ async def _sync_after_push(actor, agent_id: str) -> None:
                 block = existing_by_label.get(label)
                 if not block:
                     continue
+                from letta.security.block_writer import PrincipalWriter
+
                 await _server_instance.agent_manager.detach_block_async(
                     agent_id=agent_id,
                     block_id=block.id,
                     actor=actor,
+                    writer=PrincipalWriter(actor_id=actor.id),
                 )
                 logger.info("Detached block %s from agent (removed from git)", label)
         except Exception:

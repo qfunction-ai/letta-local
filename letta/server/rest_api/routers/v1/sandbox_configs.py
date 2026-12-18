@@ -20,7 +20,7 @@ from letta.schemas.sandbox_config import (
 )
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
 from letta.server.server import SyncServer
-from letta.services.helpers.tool_execution_helper import (  # noqa: F401 — kept for the route body below
+from letta.services.helpers.tool_execution_helper import (
     TOOL_VENV_DISABLED_MESSAGE,
     build_pip_subprocess_env,
     create_venv_for_local_sandbox,

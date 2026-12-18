@@ -4,16 +4,16 @@ from fastapi import APIRouter, Body, Depends, Query
 from pydantic import BaseModel, Field
 
 from letta import AgentState
+from letta.orm.archive import Archive as ArchiveModel
 from letta.schemas.agent import AgentRelationships
 from letta.schemas.archive import Archive as PydanticArchive
 from letta.schemas.embedding_config import EmbeddingConfig
 from letta.schemas.passage import Passage
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
 from letta.server.server import SyncServer
+from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
 from letta.settings import settings
 from letta.validators import ArchiveId, PassageId
-from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
-from letta.orm.archive import Archive as ArchiveModel
 
 router = APIRouter(prefix="/archives", tags=["archives"])
 

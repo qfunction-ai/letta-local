@@ -24,8 +24,8 @@ async def check_health():
     import os as _os
 
     from letta.security.server_credentials import get_registered_server_password
-    from letta.services.tool_sandbox.landlock_sandbox import reduced_isolation_opt_in_active
     from letta.services.tool_sandbox._landlock_ctypes import WrongKernelError
+    from letta.services.tool_sandbox.landlock_sandbox import reduced_isolation_opt_in_active
     from letta.settings import settings, tool_settings
 
     allow_unsandboxed = _os.environ.get("LETTA_ALLOW_UNSANDBOXED", "").lower() in ("1", "true", "yes")

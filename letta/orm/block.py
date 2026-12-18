@@ -1,6 +1,7 @@
+from datetime import datetime
 from typing import TYPE_CHECKING, ClassVar, List, Optional, Type
 
-from sqlalchemy import JSON, BigInteger, ForeignKey, Index, Integer, String, UniqueConstraint
+from sqlalchemy import JSON, BigInteger, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, declared_attr, mapped_column, relationship
 
 from letta.constants import CORE_MEMORY_BLOCK_CHAR_LIMIT
@@ -52,6 +53,19 @@ class Block(OrganizationMixin, SqlalchemyBase, ProjectMixin, TemplateEntityMixin
     # history pointers / locking mechanisms
     current_history_entry_id: Mapped[Optional[str]] = mapped_column(
         String, ForeignKey("block_history.id", name="fk_block_current_history_entry", use_alter=True), nullable=True, index=True
+    )
+    # Block ownership for the single-owner tool-write model. The owner is
+    # set at the attachment choke point (structural owner), by the
+    # backfill, or through the audited operator operation — never
+    # through the block schemas (BaseBlock/BlockUpdate exclude it).
+    # owner_cleared_at is stamped when the owning agent is deleted: the
+    # block stays ownerless for tool writes until an operator assigns a
+    # new owner, and the reconciliation pass never touches it.
+    owner_agent_id: Mapped[Optional[str]] = mapped_column(
+        String, ForeignKey("agents.id", ondelete="RESTRICT"), nullable=True, index=True, doc="the agent whose tool calls may write this block"
+    )
+    owner_cleared_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True, doc="when the owning agent was deleted (the block stays ownerless)"
     )
     version: Mapped[int] = mapped_column(
         Integer, nullable=False, default=1, server_default="1", doc="Optimistic locking version counter, incremented on each state change."

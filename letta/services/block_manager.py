@@ -132,11 +132,26 @@ class BlockManager:
     @enforce_types
     @trace_method
     async def create_or_update_block_async(
-        self, block: PydanticBlock, actor: PydanticUser, attribution=None
+        self, block: PydanticBlock, actor: PydanticUser, attribution=None, *, writer
     ) -> PydanticBlock:
-        """Create a new block based on the Block schema."""
-        from letta.security.block_text import validate_block_label
+        """Create a new block based on the Block schema.
 
+        A block created by an agent tool call carries its creator as
+        owner (the tool passes AgentToolWriter); blocks created through
+        the API start ownerless and get an owner at first attach."""
+        from letta.security.block_text import validate_block_label
+        from letta.security.block_writer import AgentToolWriter, PrincipalWriter
+
+        if writer is None:
+            raise ValueError(
+                "create_or_update_block_async requires a writer: AgentToolWriter(agent_id) for tool-driven creates or PrincipalWriter() for server/API creates."
+            )
+        if not isinstance(writer, (AgentToolWriter, PrincipalWriter)):
+            raise ValueError("writer must be an AgentToolWriter or a PrincipalWriter.")
+        if isinstance(writer, AgentToolWriter):
+            # a memory tool creating a block sets the caller as owner
+            block.owner_agent_id = writer.agent_id
+            block.owner_cleared_at = None
         if block.label:
             validate_block_label(block.label)
         # the block VALUE is normalized at the manager — both the
@@ -154,7 +169,7 @@ class BlockManager:
         db_block = await self.get_block_by_id_async(block.id, actor)
         if db_block:
             update_data = BlockUpdate(**block.model_dump(to_orm=True, exclude_none=True))
-            return await self.update_block_async(block.id, update_data, actor)
+            return await self.update_block_async(block.id, update_data, actor, writer=writer)
         else:
             # v0.16.37: the __canary__ label is reserved. Blocks
             # are born with it (agent-creation payloads via
@@ -241,12 +256,29 @@ class BlockManager:
     @raise_on_invalid_id(param_name="block_id", expected_prefix=PrimitiveType.BLOCK)
     @trace_method
     async def update_block_async(
-        self, block_id: str, block_update: BlockUpdate, actor: PydanticUser, attribution=None
+        self,
+        block_id: str,
+        block_update: BlockUpdate,
+        actor: PydanticUser,
+        attribution=None,
+        *,
+        writer,
     ) -> PydanticBlock:
-        """Update a block by its ID with the given BlockUpdate object."""
+        """Update a block by its ID with the given BlockUpdate object.
+
+        ``writer`` is required: AgentToolWriter for agent-tool writes,
+        PrincipalWriter for server/API writes. A missing writer raises;
+        there is no default path."""
         from letta.security.block_text import validate_block_label
+        from letta.security.block_writer import AgentToolWriter, PrincipalWriter
         from letta.security.hidden_unicode import normalize_and_audit
 
+        if writer is None:
+            raise ValueError(
+                "update_block_async requires a writer: AgentToolWriter(agent_id) for tool-driven writes or PrincipalWriter() for server/API writes."
+            )
+        if not isinstance(writer, (AgentToolWriter, PrincipalWriter)):
+            raise ValueError("writer must be an AgentToolWriter or a PrincipalWriter.")
         if block_update.label:
             validate_block_label(block_update.label)
 
@@ -270,6 +302,15 @@ class BlockManager:
 
             enforce_read_only_mutation(block, update_data)
             enforce_canary_label_protection(block, update_data)
+
+            # the single-owner tool-write guard: an AgentToolWriter write
+            # is owner-checked against the DB-loaded block (label by
+            # label at the caller for multi-block saves); a refused write
+            # raises and the caller rolls back the in-memory block.
+            if isinstance(writer, AgentToolWriter):
+                from letta.security.block_owner_guard import check_tool_write_allowed
+
+                await check_tool_write_allowed(session, block, writer, tool_name="update_block_async")
 
             # Extract tags from update data (it's not a column on the block table)
             new_tags = update_data.pop("tags", None)
@@ -329,7 +370,9 @@ class BlockManager:
     @enforce_types
     @raise_on_invalid_id(param_name="block_id", expected_prefix=PrimitiveType.BLOCK)
     @trace_method
-    async def delete_block_async(self, block_id: str, actor: PydanticUser, teardown: bool = False) -> None:
+    async def delete_block_async(
+        self, block_id: str, actor: PydanticUser, teardown: bool = False, *, writer
+    ) -> None:
         """Delete a block by its ID.
 
         Args:
@@ -339,12 +382,25 @@ class BlockManager:
                 be deletable when their owner is being deleted — otherwise
                 agent deletion breaks on FK leftovers (v0.16.23/24 lesson).
         """
+        from letta.security.block_writer import AgentToolWriter, PrincipalWriter
+
+        if writer is None:
+            raise ValueError(
+                "delete_block_async requires a writer: AgentToolWriter(agent_id) for tool-driven deletes or PrincipalWriter() for teardown/server deletes."
+            )
+        if not isinstance(writer, (AgentToolWriter, PrincipalWriter)):
+            raise ValueError("writer must be an AgentToolWriter or a PrincipalWriter.")
+
         async with db_registry.async_session() as session:
             block = await BlockModel.read_async(db_session=session, identifier=block_id, actor=actor)
             if not teardown:
                 from letta.security.block_guard import check_read_only_block
 
                 check_read_only_block(block, operation="delete")
+            if isinstance(writer, AgentToolWriter) and not teardown:
+                from letta.security.block_owner_guard import check_tool_write_allowed
+
+                await check_tool_write_allowed(session, block, writer, tool_name="delete_block_async")
 
             # First, delete all references in blocks_agents table
             await session.execute(delete(BlocksAgents).where(BlocksAgents.block_id == block_id))
@@ -865,14 +921,26 @@ class BlockManager:
     @enforce_types
     @trace_method
     async def bulk_update_block_values_async(
-        self, updates: Dict[str, str], actor: PydanticUser, return_hydrated: bool = False
+        self,
+        updates: Dict[str, str],
+        actor: PydanticUser,
+        return_hydrated: bool = False,
+        *,
+        entry_writers: Optional[Dict],
     ) -> Optional[List[PydanticBlock]]:
         """
         Bulk-update the `value` field for multiple blocks in one transaction.
 
+        A batch run mixes agents, so the writer is carried PER ENTRY:
+        entry_writers maps block_id -> AgentToolWriter, and each entry is
+        owner-checked against its own agent inside the bulk transaction
+        (before the update applies). Entries without a writer keep
+        today's principal checks.
+
         Args:
             updates: mapping of block_id -> new value
             actor:   the user performing the update (for org scoping, permissions, audit)
+            entry_writers: mapping of block_id -> AgentToolWriter (per-entry writer)
             return_hydrated: whether to return the pydantic Block objects that were updated
 
         Returns:
@@ -892,9 +960,30 @@ class BlockManager:
             # no partial apply.
             from letta.security.block_guard import enforce_read_only_mutation
 
+            # the per-entry owner guard: a batch mixes agents, so each
+            # entry is checked against its OWN agent inside the bulk
+            # transaction. A writer is REQUIRED for every entry — a
+            # missing one is a wiring bug and fails loudly. A refused
+            # entry is skipped (the guard records the tool_denied event)
+            # — it cannot cancel the owner's update, which still applies.
+            from letta.security.block_writer import AgentToolWriter
+
+            refused_ids: set = set()
             for block in blocks:
                 if block.id in updates:
                     enforce_read_only_mutation(block, {"value": updates[block.id]})
+                    if not entry_writers or block.id not in entry_writers:
+                        raise ValueError(
+                            f"bulk_update_block_values_async requires an entry writer for every block (missing for {block.id!r})."
+                        )
+                    if not isinstance(entry_writers[block.id], AgentToolWriter):
+                        raise ValueError("entry_writers values must be AgentToolWriter instances.")
+                    from letta.security.block_owner_guard import check_tool_write_allowed
+
+                    try:
+                        await check_tool_write_allowed(session, block, entry_writers[block.id], tool_name="bulk_update")
+                    except ValueError:
+                        refused_ids.add(block.id)
 
             found_ids = {b.id for b in blocks}
             missing = set(updates.keys()) - found_ids
@@ -902,6 +991,9 @@ class BlockManager:
                 logger.warning(f"Block IDs not found or inaccessible, skipping during bulk update: {missing!r}")
 
             for block in blocks:
+                if block.id in refused_ids:
+                    logger.warning(f"Owner-refused entry skipped during bulk update: {block.id!r}")
+                    continue
                 new_val = updates[block.id]
                 block.value = new_val
 

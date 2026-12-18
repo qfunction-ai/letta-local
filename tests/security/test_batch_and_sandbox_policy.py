@@ -130,9 +130,11 @@ def _patch_batch_loader(monkeypatch, policy=None, deny_all=False, raise_error=Fa
 class _RecordingBlockManager:
     def __init__(self):
         self.updates = None
+        self.entry_writers = None
 
-    async def bulk_update_block_values_async(self, updates=None, actor=None):
+    async def bulk_update_block_values_async(self, updates=None, actor=None, *, entry_writers=None):
         self.updates = updates
+        self.entry_writers = entry_writers
 
 
 def _make_batch_agent(block_manager):
