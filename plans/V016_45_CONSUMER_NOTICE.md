@@ -63,6 +63,14 @@ Network-enabled tools may open only plain TCP sockets; other socket types are re
 
 On x86_64 hosts, 0.16.44 refused sandboxed tools because Landlock wasn't detected. If you set LETTA_ALLOW_UNSANDBOXED=true as a workaround, remove that setting after upgrading.
 
+### API changes: the wall-clock stop reason
+
+A run stopped by the wall-clock budget (default 900 seconds) now reports the stop reason `max_wall_clock_exceeded` instead of `max_tokens_exceeded`; the run status stays failed. Strict clients must accept unknown stop reasons (treat any unrecognized value as a failed run).
+
+### The context-ratio stop and compaction
+
+This replaces the 0.16.44 known limit on the context ratio. On the default agent loop (v3), runs now compact at the 90% trigger instead of stopping at 70%: the context-ratio stop fires only when compaction cannot bring the context under the limit, or immediately when an app explicitly set a lower `token_budget_context_ratio` (the value stays capped at 0.7). The v1 and v2 loops keep the 70% cap (they have no compaction).
+
 ## MCP
 
 - MCP now goes through `fastmcp-slim` 3.x (the same client interface; the server framework is no longer installed).

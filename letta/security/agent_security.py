@@ -685,6 +685,7 @@ def _typed_int(value) -> Optional[int]:
 def create_token_budget(
     agent_state,
     admin_increase: Optional[int] = None,
+    compaction_trigger: Optional[int] = None,
 ) -> "TokenBudget":
     """Create a TokenBudget from agent metadata.
 
@@ -748,6 +749,7 @@ def create_token_budget(
     if max_step is not None and max_run is not None:
         max_step = min(max_step, max_run)
 
+    explicit_ratio = "token_budget_context_ratio" in metadata
     raw_ratio = metadata.get("token_budget_context_ratio", 0.7)
     try:
         ratio = float(raw_ratio)
@@ -765,6 +767,11 @@ def create_token_budget(
         max_step_tokens=max_step,
         context_window_limit=agent_state.llm_config.context_window,
         context_window_ratio=ratio,
+        # the ratio stop fires only at-or-above the compaction
+        # trigger — the floor applies ONLY to the default (no explicit
+        # per-agent ratio). An explicit app ratio is the app's deliberate
+        # headroom and keeps its exact (clamped) value.
+        compaction_trigger=None if explicit_ratio else compaction_trigger,
     )
 
 
@@ -800,7 +807,7 @@ class RunLimits:
         return cls(run_started_monotonic=_time.monotonic(), wall_clock_seconds=wall, budget=budget, shared=group)
 
 
-async def load_run_limits(agent) -> "RunLimits":
+async def load_run_limits(agent, compaction_trigger: Optional[int] = None) -> "RunLimits":
     """Load the agent's run limits at the start of a run.
 
     Reads the budget via :func:`create_token_budget`. When the operator's
@@ -808,6 +815,10 @@ async def load_run_limits(agent) -> "RunLimits":
     agent_security_overrides row of kind 'budget_increase' written by the
     admin — the raised budget is that row's value, never agent metadata.
     Never raises: a failed provenance read fails closed (no increase).
+
+    ``compaction_trigger`` floors the DEFAULT context-ratio limit at the
+    loop's compaction trigger (v3 passes it; v1/v2, which have no
+    compaction, do not).
     """
     from letta.settings import settings
 
@@ -847,7 +858,9 @@ async def load_run_limits(agent) -> "RunLimits":
             if hasattr(agent, "logger"):
                 agent.logger.warning(f"Failed to read the budget increase override; treating as absent: {e}")
 
-    budget = create_token_budget(getattr(agent, "agent_state", None) or agent, admin_increase=admin_increase)
+    budget = create_token_budget(
+        getattr(agent, "agent_state", None) or agent, admin_increase=admin_increase, compaction_trigger=compaction_trigger
+    )
     limits = RunLimits.for_run(budget=budget)
     agent.run_limits = limits
     return limits
@@ -889,6 +902,29 @@ def check_run_limits(limits: Optional[RunLimits], step_tokens: int = 0, total_ru
     # engine; the deployment default is merged at policy load, and the
     # operator's run-code carve-out is applied there (policy_gate.py).
     return None
+
+
+def stop_reason_for_trip(trip):
+    """Map a tripped-reason string to the client-visible stop reason.
+
+    The trip string is stable and safe to log; the stop reason is the
+    enumerated value clients see. A wall-clock trip gets its own value
+    (``max_wall_clock_exceeded``); every other trip (the token and
+    context budgets) keeps ``max_tokens_exceeded``.
+
+    Returns ``letta.schemas.letta_stop_reason.StopReasonType``.
+    """
+    from letta.schemas.letta_stop_reason import StopReasonType
+
+    if trip and trip.startswith("wall_clock:"):
+        return StopReasonType.max_wall_clock_exceeded
+    return StopReasonType.max_tokens_exceeded
+
+
+# The machine-readable kinds recorded alongside a tripped limit (batch
+# job metadata ``run_limit_kind``).
+RUN_LIMIT_KIND_WALL_CLOCK = "wall_clock"
+RUN_LIMIT_KIND_TOKEN_BUDGET = "token_budget"
 
 
 async def audit_run_limit_trip(agent, detail: str) -> None:

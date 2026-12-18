@@ -75,6 +75,7 @@ from letta.system import package_function_response
 from letta.types import JsonDict
 from letta.utils import log_telemetry, validate_function_response
 from letta.security import agent_security as _sec
+from letta.security.agent_security import stop_reason_for_trip
 from letta.security import audit_helpers as _ah
 from letta.security.audit import Attribution
 
@@ -280,7 +281,7 @@ class LettaAgent(BaseAgent):
         for i in range(max_steps):
             _trip = _sec.check_run_limits(getattr(self, "run_limits", None))
             if _trip is not None:
-                self.stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded.value)
+                self.stop_reason = LettaStopReason(stop_reason=stop_reason_for_trip(_trip).value)
                 self.logger.warning(f"Run limit exceeded: {_trip}")
                 await _sec.audit_run_limit_trip(self, _trip)
                 break
@@ -664,7 +665,7 @@ class LettaAgent(BaseAgent):
         for i in range(max_steps):
             _trip = _sec.check_run_limits(getattr(self, "run_limits", None))
             if _trip is not None:
-                stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded.value)
+                stop_reason = LettaStopReason(stop_reason=stop_reason_for_trip(_trip).value)
                 self.logger.warning(f"Run limit exceeded: {_trip}")
                 await _sec.audit_run_limit_trip(self, _trip)
                 break
@@ -1043,7 +1044,7 @@ class LettaAgent(BaseAgent):
         for i in range(max_steps):
             _trip = _sec.check_run_limits(getattr(self, "run_limits", None))
             if _trip is not None:
-                stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded.value)
+                stop_reason = LettaStopReason(stop_reason=stop_reason_for_trip(_trip).value)
                 self.logger.warning(f"Run limit exceeded: {_trip}")
                 await _sec.audit_run_limit_trip(self, _trip)
                 break

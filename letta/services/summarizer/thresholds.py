@@ -25,17 +25,12 @@ def is_gpt5_model_family(model_name: str | None) -> bool:
 
 
 def get_compaction_trigger_threshold(llm_config: LLMConfig, *, force_proactive: bool = False) -> int:
-    """Return effective compaction trigger threshold for a model config.
-
-    If ``force_proactive`` is True, always use the proactive 90% threshold. This
-    is used by Temporal paths that intentionally preserve legacy proactive behavior
-    for all models.
-
-    GPT-5 family models trigger compaction proactively at 90% of context window.
-    We observed GPT-5 runs hitting max_output_tokens exceeded when prompt input got
-    close to the 272k input context window; this aligns GPT-5 behavior with the
-    codex harness' proactive 90% compaction policy.
-
-    All other models trigger at 100% of context window.
+    """Return the compaction trigger threshold for a model config:
+    ``context_window * SUMMARIZATION_TRIGGER_MULTIPLIER`` — 90% for every
+    model (the multiplier exists to avoid "too many tokens in prompt"
+    provider fallbacks near a full window). ``force_proactive`` is kept
+    for call compatibility with Temporal paths; the threshold is the same
+    either way. ``is_gpt5_model_family`` below is currently unused by
+    this function.
     """
     return int(llm_config.context_window * SUMMARIZATION_TRIGGER_MULTIPLIER)

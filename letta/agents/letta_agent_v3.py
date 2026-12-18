@@ -83,6 +83,7 @@ from letta.services.provider_manager import AUTO_MODE_HANDLES
 from letta.services.summarizer.compact import compact_messages
 from letta.services.summarizer.summarizer_config import CompactionSettings
 from letta.services.summarizer.summarizer_sliding_window import count_tokens
+from letta.security.agent_security import stop_reason_for_trip
 from letta.services.summarizer.thresholds import get_compaction_trigger_threshold
 from letta.settings import settings, summarizer_settings
 from letta.system import package_function_response
@@ -172,6 +173,11 @@ def extract_compaction_stats_from_message(message: Message) -> CompactionStats |
 
 
 class LettaAgentV3(LettaAgentV2):
+    # v3 has compaction, so a default-floor context_window
+    # ratio trip defers to the post-step compaction (see
+    # _update_global_usage_stats and the post-step check below).
+    compaction_defers_ratio_stop = True
+
     """
     Similar to V2, but stripped down / simplified, while also generalized:
     * Supports non-tool returns
@@ -451,12 +457,15 @@ class LettaAgentV3(LettaAgentV2):
 
         credit_task = None
         max_steps = clamp_max_steps(max_steps)
-        self.run_limits = await _sec.load_run_limits(self)
+        self.run_limits = await _sec.load_run_limits(
+            self, compaction_trigger=get_compaction_trigger_threshold(self.agent_state.llm_config)
+        )
         self.token_budget = self.run_limits.budget
+        self._pending_ratio_trip = None
         for i in range(max_steps):
             _trip = _sec.check_run_limits(getattr(self, "run_limits", None))
             if _trip is not None:
-                self.stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded)
+                self.stop_reason = LettaStopReason(stop_reason=stop_reason_for_trip(_trip))
                 self.should_continue = False
                 self.logger.warning(f"Run limit exceeded: {_trip}")
                 await _sec.audit_run_limit_trip(self, _trip)
@@ -753,12 +762,15 @@ class LettaAgentV3(LettaAgentV2):
                 _canary_filter = StreamingCanaryFilter(_canary_value)
 
             max_steps = clamp_max_steps(max_steps)
-            self.run_limits = await _sec.load_run_limits(self)
+            self.run_limits = await _sec.load_run_limits(
+                self, compaction_trigger=get_compaction_trigger_threshold(self.agent_state.llm_config)
+            )
             self.token_budget = self.run_limits.budget
+            self._pending_ratio_trip = None
             for i in range(max_steps):
                 _trip = _sec.check_run_limits(getattr(self, "run_limits", None))
                 if _trip is not None:
-                    self.stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded)
+                    self.stop_reason = LettaStopReason(stop_reason=stop_reason_for_trip(_trip))
                     self.should_continue = False
                     self.logger.warning(f"Run limit exceeded: {_trip}")
                     await _sec.audit_run_limit_trip(self, _trip)
@@ -1899,6 +1911,10 @@ class LettaAgentV3(LettaAgentV2):
                     # OTel: compaction completed (post-step context check path)
                     _sri.record_compaction_completed(self, trigger="post_step_context_check", messages_before=messages_count_before, messages_after=len(messages), tokens_before=context_tokens_before, tokens_after=self.context_token_estimate)
 
+                    # the ratio stop fires only if the context is
+                    # still above the limit AFTER the compaction attempt.
+                    await self._maybe_stop_after_compaction()
+
                     # Recompile the persisted system prompt after compaction so subsequent
                     # turns load the repaired system+memory state from message_ids[0].
                     await self.agent_manager.rebuild_system_prompt_async(
@@ -3027,6 +3043,29 @@ class LettaAgentV3(LettaAgentV2):
         return allowed_tools
 
     @trace_method
+    async def _maybe_stop_after_compaction(self) -> None:
+        """Decide the deferred context-ratio stop after a
+        compaction attempt. If the context is STILL above the effective
+        limit, stop the run (the audit detail names the compaction
+        attempt); otherwise clear the pending trip and let the run
+        continue."""
+        if not getattr(self, "_pending_ratio_trip", None):
+            return
+        _floor = (
+            self.token_budget.context_window_effective_limit()
+            if getattr(self, "token_budget", None)
+            else None
+        )
+        if _floor is None or (
+            self.context_token_estimate is not None and self.context_token_estimate > _floor
+        ):
+            self.should_continue = False
+            self.stop_reason = LettaStopReason(stop_reason=stop_reason_for_trip(self._pending_ratio_trip))
+            await _sec.audit_run_limit_trip(
+                self, f"{self._pending_ratio_trip} compaction attempted; context still above the limit"
+            )
+        self._pending_ratio_trip = None
+
     async def compact(
         self,
         messages,

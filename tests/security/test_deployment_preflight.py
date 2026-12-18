@@ -2443,3 +2443,19 @@ def test_the_sandbox_patch_with_an_empty_body_is_a_200_noop(monkeypatch):
         assert stored.get_local_config().sandbox_dir == "/app/tool-exec-dir", "the stored config must be unchanged"
 
     asyncio.run(_body())
+
+
+def test_the_runs_row_persists_the_wall_clock_stop_reason(fresh_pg):
+    """The persisted run row carries the wall-clock stop
+    reason with status failed — the column accepts and round-trips the
+    value under Postgres."""
+    uri = fresh_pg()
+    _seed(
+        uri,
+        [
+            "INSERT INTO runs (id, organization_id, agent_id, status, stop_reason) VALUES "
+            "('run-p3a-wall-clock', 'org-seed', 'agent-seed', 'failed', 'max_wall_clock_exceeded')",
+        ],
+    )
+    rows = _table_rows(uri, "runs", ["id", "status", "stop_reason"])
+    assert ("run-p3a-wall-clock", "failed", "max_wall_clock_exceeded") in rows

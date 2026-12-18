@@ -32,6 +32,7 @@ from letta.log import get_logger
 from letta.agents import agent_hardening as _hard
 from letta.agents.token_budget import enforce_budget_override
 from letta.security import agent_security as _sec
+from letta.security.agent_security import stop_reason_for_trip
 from letta.security.audit import Attribution
 from letta.security import audit_helpers as _ah
 from letta.security import output_filter as _outf
@@ -265,7 +266,7 @@ class LettaAgentV2(BaseAgentV2):
         for i in range(max_steps):
             _trip = _sec.check_run_limits(getattr(self, "run_limits", None))
             if _trip is not None:
-                self.stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded)
+                self.stop_reason = LettaStopReason(stop_reason=stop_reason_for_trip(_trip))
                 self.should_continue = False
                 self.logger.warning(f"Run limit exceeded: {_trip}")
                 await _sec.audit_run_limit_trip(self, _trip)
@@ -433,7 +434,7 @@ class LettaAgentV2(BaseAgentV2):
             for i in range(max_steps):
                 _trip = _sec.check_run_limits(getattr(self, "run_limits", None))
                 if _trip is not None:
-                    self.stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded)
+                    self.stop_reason = LettaStopReason(stop_reason=stop_reason_for_trip(_trip))
                     self.should_continue = False
                     self.logger.warning(f"Run limit exceeded: {_trip}")
                     await _sec.audit_run_limit_trip(self, _trip)
@@ -1238,6 +1239,17 @@ class LettaAgentV2(BaseAgentV2):
             current_context_tokens=step_usage_stats.prompt_tokens,
         )
         if budget_decision.exceeded:
+            # a loop that has compaction (v3) defers a
+            # context_window ratio trip to its own post-step compaction —
+            # the stop fires only if the context is still above the limit
+            # after the attempt. v2 has no compaction and stops here as
+            # before.
+            if budget_decision.budget_type == "context_window" and getattr(self, "compaction_defers_ratio_stop", False):
+                self._pending_ratio_trip = budget_decision.reason
+                self.logger.warning(
+                    f"Context above the ratio floor; deferring the stop to compaction: {budget_decision.reason}"
+                )
+                return
             from letta.schemas.letta_stop_reason import LettaStopReason, StopReasonType
             self.stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded.value)
             self.should_continue = False

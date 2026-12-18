@@ -332,6 +332,7 @@ class LettaAgentBatch(BaseAgent):
             self.logger.warning(f"Run wall clock budget exceeded for batch {letta_batch_id}: {reason}")
             await _sec.audit_run_limit_trip(self, f"batch={letta_batch_id} {reason}")
             _job_metadata["run_limit_tripped"] = reason
+            _job_metadata["run_limit_kind"] = "wall_clock"
             await self.job_manager.update_job_by_id_async(
                 job_id=letta_batch_id, job_update=JobUpdate(status=JobStatus.failed, metadata=_job_metadata), actor=self.actor
             )
