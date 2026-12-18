@@ -204,7 +204,11 @@ class LettaBuiltinToolExecutor(ToolExecutor):
             checker = PolicyChecker()
             checker.deny_all = True
 
-        if policy_is_restrictive(checker, getattr(agent_state, "tool_rules", None)):
+        if policy_is_restrictive(
+            checker,
+            getattr(agent_state, "tool_rules", None),
+            arg_validation_mode=getattr(agent_state, "arg_validation_mode", None),
+        ):
             await _audit_sandbox_tool_denied(agent_state, getattr(self, "actor", None), "run_code_with_tools", RESTRICTIVE_MESSAGE, attribution=self.attribution)
             refusal = ToolExecutionResult(
                 status="error",
@@ -233,6 +237,16 @@ class LettaBuiltinToolExecutor(ToolExecutor):
 
         env = {"LETTA_AGENT_ID": agent_state.id}
         env.update(agent_state.get_agent_env_vars_as_dict())
+        # The same credential hygiene as the sandboxed executors: server-
+        # credential variable names are stripped from every layer here —
+        # agent env vars could carry rows written before the write-time
+        # refusal existed.
+        from letta.security.server_credentials import strip_credential_env_names
+        from letta.security.interpreter_env import credential_env_dropped_keys
+
+        env = strip_credential_env_names(env)
+        for _k in credential_env_dropped_keys(env):
+            env.pop(_k, None)
 
         # Create the sandbox, using template if configured (similar to tool_execution_sandbox.py)
         if tool_settings.e2b_sandbox_template_id:
@@ -338,7 +352,11 @@ class LettaBuiltinToolExecutor(ToolExecutor):
 
             checker = PolicyChecker()
             checker.deny_all = True
-        if policy_is_restrictive(checker, getattr(agent_state, "tool_rules", None)):
+        if policy_is_restrictive(
+            checker,
+            getattr(agent_state, "tool_rules", None),
+            arg_validation_mode=getattr(agent_state, "arg_validation_mode", None),
+        ):
             inject_tools = False
             # The deployment-default loop detection alone is a posture,
             # not a refusal: downgrading run_code for it records no
@@ -346,7 +364,10 @@ class LettaBuiltinToolExecutor(ToolExecutor):
             # promises not to make). Every other restrictive reason is a
             # real refusal and still audits.
             _real_refusal = policy_is_restrictive(
-                checker, getattr(agent_state, "tool_rules", None), ignore_default_loop_detection=True
+                checker,
+                getattr(agent_state, "tool_rules", None),
+                ignore_default_loop_detection=True,
+                arg_validation_mode=getattr(agent_state, "arg_validation_mode", None),
             )
             if _real_refusal:
                 await _audit_sandbox_tool_denied(agent_state, getattr(self, "actor", None), "run_code", SANDBOX_NO_INJECTION_MESSAGE, attribution=self.attribution)

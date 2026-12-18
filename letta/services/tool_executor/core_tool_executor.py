@@ -342,7 +342,7 @@ class LettaCoreToolExecutor(ToolExecutor):
         current_value = str(agent_state.memory.get_block(label).value)
         new_value = current_value + "\n" + str(content)
         agent_state.memory.update_block_value(label=label, value=new_value)
-        await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution)
+        await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution, trusted_memory=agent_state.memory)
         return new_value
 
     async def core_memory_replace(
@@ -360,7 +360,7 @@ class LettaCoreToolExecutor(ToolExecutor):
             raise ValueError(f"Old content '{old_content}' not found in memory block '{label}'")
         new_value = current_value.replace(str(old_content), str(new_content))
         agent_state.memory.update_block_value(label=label, value=new_value)
-        await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution)
+        await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution, trusted_memory=agent_state.memory)
         return new_value
 
     async def memory_replace(
@@ -416,7 +416,7 @@ class LettaCoreToolExecutor(ToolExecutor):
         # Write the new content to the block
         agent_state.memory.update_block_value(label=label, value=new_value)
 
-        await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution)
+        await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution, trusted_memory=agent_state.memory)
 
         return new_value
 
@@ -552,7 +552,7 @@ class LettaCoreToolExecutor(ToolExecutor):
 
             new_value = apply_unified_patch_to_value(str(memory_block.value), patch)
             agent_state.memory.update_block_value(label=label, value=new_value)
-            await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution)
+            await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution, trusted_memory=agent_state.memory)
 
             return new_value
 
@@ -688,7 +688,7 @@ class LettaCoreToolExecutor(ToolExecutor):
                 patch_text = "\n".join(action["patch_lines"])
                 new_value = apply_unified_patch_to_value(str(memory_block.value), patch_text)
                 agent_state.memory.update_block_value(label=action["label"], value=new_value)
-                await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution)
+                await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution, trusted_memory=agent_state.memory)
                 results.append(f"Updated memory block '{action['label']}'")
 
             else:
@@ -756,7 +756,7 @@ class LettaCoreToolExecutor(ToolExecutor):
         # Write into the block
         agent_state.memory.update_block_value(label=label, value=new_value)
 
-        await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution)
+        await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution, trusted_memory=agent_state.memory)
 
         return new_value
 
@@ -788,7 +788,7 @@ class LettaCoreToolExecutor(ToolExecutor):
 
         agent_state.memory.update_block_value(label=label, value=new_memory)
 
-        await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution)
+        await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution, trusted_memory=agent_state.memory)
 
         return new_memory
 
@@ -908,7 +908,7 @@ class LettaCoreToolExecutor(ToolExecutor):
         # Add the persisted block to memory
         agent_state.memory.set_block(persisted_block)
 
-        await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution)
+        await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution, trusted_memory=agent_state.memory)
         return (
             f"Successfully created memory block '{label}'. "
             f"Your system prompt has been recompiled with the new memory block and is now active in your context."

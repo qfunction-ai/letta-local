@@ -2039,7 +2039,12 @@ class AgentManager:
     @raise_on_invalid_id(param_name="agent_id", expected_prefix=PrimitiveType.AGENT)
     @trace_method
     async def update_memory_if_changed_async(
-        self, agent_id: str, new_memory: Memory, actor: PydanticUser, attribution=None
+        self,
+        agent_id: str,
+        new_memory: Memory,
+        actor: PydanticUser,
+        attribution=None,
+        trusted_memory: Memory | None = None,
     ) -> PydanticAgentState:
         """
         Update internal memory object and system prompt if there have been modifications.
@@ -2047,7 +2052,16 @@ class AgentManager:
         Args:
             actor:
             agent_id:
-            new_memory (Memory): the new memory object to compare to the current memory object
+            new_memory (Memory): the new memory object to compare to the
+                current memory object. Its block IDS are never trusted —
+                only the values are read.
+            trusted_memory (Memory | None): the server-side memory held for
+                this agent BEFORE the untrusted content was produced — for
+                sandbox execution, the same in-memory state (including any
+                conversation-isolated overrides) that was sent into the
+                sandbox. Target block ids are resolved from it by label.
+                When None, the values-only path resolves against the
+                server-fetched agent state's memory, as before.
 
         Returns:
             modified (bool): whether the memory was updated
@@ -2068,12 +2082,26 @@ class AgentManager:
                     # Block exists in both old and new memory - check if value changed
                     updated_value = new_memory.get_block(label).value
                     if updated_value != agent_state.memory.get_block(label).value:
-                        # update the block if it's changed
-                        # Use block ID from new_memory, not agent_state.memory, because new_memory
-                        # may contain conversation-isolated blocks with different IDs
-                        block_id = new_memory.get_block(label).id
+                        # The target block id is resolved from TRUSTED ids
+                        # only — never from the sandbox-returned memory:
+                        # tool code could hand back another block's id
+                        # under this label and that block would be written.
+                        # trusted_memory (the pre-execution in-memory state,
+                        # including conversation-isolated overrides) carries
+                        # the correct id per label; without it, fall back to
+                        # the server-fetched agent state's memory.
+                        id_source = trusted_memory if trusted_memory is not None else agent_state.memory
+                        trusted_block = id_source.get_block(label)
+                        if trusted_block is None:
+                            logger.warning(
+                                f"Memory update skipped: no trusted block with label {label!r} on agent {agent_id}"
+                            )
+                            continue
                         await self.block_manager.update_block_async(
-                            block_id=block_id, block_update=BlockUpdate(value=updated_value), actor=actor, attribution=attribution
+                            block_id=trusted_block.id,
+                            block_update=BlockUpdate(value=updated_value),
+                            actor=actor,
+                            attribution=attribution,
                         )
 
                 # Note: New blocks are already persisted in the creation methods,

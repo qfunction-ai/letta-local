@@ -217,6 +217,10 @@ class SandboxConfigManager:
         self, env_var_create: SandboxEnvironmentVariableCreate, sandbox_config_id: str, actor: PydanticUser
     ) -> PydanticEnvVar:
         """Create a new sandbox environment variable."""
+
+        from letta.security.server_credentials import refuse_credential_env_names
+
+        refuse_credential_env_names({env_var_create.key: env_var_create.value})
         # v0.16.44: refuse the code-loading key names at write time. The
         # sandbox-config env is admin-only, so egress keys (a corporate
         # proxy, a TLS-inspecting CA) are accepted here — an app can never
@@ -259,6 +263,11 @@ class SandboxConfigManager:
         self, env_var_id: str, env_var_update: SandboxEnvironmentVariableUpdate, actor: PydanticUser
     ) -> PydanticEnvVar:
         """Update an existing sandbox environment variable."""
+
+        from letta.security.server_credentials import refuse_credential_env_names
+
+        _update_dict = env_var_update.model_dump(exclude_unset=True)
+        refuse_credential_env_names({k: v for k, v in _update_dict.items() if k in ("key", "value")})
         if getattr(env_var_update, "key", None) is not None:
             from letta.security.interpreter_env import refuse_code_loading_env_key
 

@@ -272,6 +272,36 @@ def check_encryption_at_startup(secure: bool) -> None:
 CONTAINMENT_MIN_SECRET_LENGTH = 12
 
 
+# Environment variable NAMES that carry server credentials and are refused
+# at write time and stripped at run time on every layer. A sandboxed tool
+# must never see a key that lets it act as the server.
+CREDENTIAL_ENV_NAMES = frozenset({"LETTA_API_KEY", "LETTA_SECRET_API_KEY"})
+
+
+def refuse_credential_env_names(env_vars: dict) -> None:
+    """Refuse the server-credential variable names at WRITE time: sandbox
+    config env vars and agent env variables are validated before persist,
+    so a credential key never lands in a stored environment."""
+    offenders = sorted(set(env_vars or {}) & CREDENTIAL_ENV_NAMES)
+    if offenders:
+        raise ValueError(
+            f"Environment variable name(s) {offenders} carry server credentials and are not allowed in tool environments"
+        )
+
+
+def strip_credential_env_names(env: dict) -> dict:
+    """Strip the server-credential variable names at RUN time, on every
+    layer of the gathered environment (defense in depth for values stored
+    before the write-time refusal existed). Logs key names, never values."""
+    stripped = {}
+    for key, value in env.items():
+        if key in CREDENTIAL_ENV_NAMES and value:
+            logger.warning(f"Environment variable '{key}' carries a server credential — stripped from tool environment")
+            continue
+        stripped[key] = value
+    return stripped
+
+
 def get_sensitive_env_values() -> set[str]:
     """Values that must never appear in a sandboxed tool environment.
 
@@ -447,9 +477,16 @@ def validate_env_var_value(key: str, value) -> None:
 
 
 def reject_sensitive_env_vars(env_vars: dict | None) -> None:
-    """Raise ValueError if any value in a dict of env vars carries a server password (API layer wraps as 400)."""
+    """Raise ValueError if any value in a dict of env vars carries a server
+    password, or if the NAME itself is a server-credential variable
+    (LETTA_API_KEY / LETTA_SECRET_API_KEY — the API layer wraps as 400)."""
     if not env_vars:
         return
+    offenders = sorted(set(env_vars) & CREDENTIAL_ENV_NAMES)
+    if offenders:
+        raise ValueError(
+            f"Environment variable name(s) {offenders} carry server credentials and are not allowed in tool environments"
+        )
     for key, value in env_vars.items():
         validate_env_var_value(key, value)
 

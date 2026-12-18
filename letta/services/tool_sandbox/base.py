@@ -851,13 +851,19 @@ class AsyncToolSandboxBase(ABC):
         # granted tools get working egress (a corporate proxy, a
         # TLS-inspecting CA). The server allowlist above carries the
         # operator's own SSL_CERT_FILE/SSL_CERT_DIR for the same reason.
-        from letta.security.interpreter_env import code_loading_env_dropped_keys
+        from letta.security.interpreter_env import code_loading_env_dropped_keys, credential_env_dropped_keys
 
         dropped = code_loading_env_dropped_keys(env)
         for k in dropped:
             env.pop(k, None)
-        if dropped:
-            logger.info("tool sandbox env: dropped code-loading keys: %s", ", ".join(dropped))
+        cred_dropped = credential_env_dropped_keys(env)
+        for k in cred_dropped:
+            env.pop(k, None)
+        if dropped or cred_dropped:
+            logger.info(
+                "tool sandbox env: dropped refused keys: %s",
+                ", ".join(sorted(set(dropped) | set(cred_dropped))),
+            )
 
         # v0.16.41: DNS-over-TCP by default. The seccomp socket-family
         # filter denies SOCK_DGRAM (UDP) for network-enabled tools, and

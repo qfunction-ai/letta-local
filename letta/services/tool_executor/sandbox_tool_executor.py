@@ -227,9 +227,18 @@ class SandboxToolExecutor(ToolExecutor):
                 new_memory_str = agent_state.memory.compile(llm_config=agent_state.llm_config)
                 assert orig_memory_str == new_memory_str, "Memory should not be modified in a sandbox tool"
 
-            # Update agent memory if needed
+            # Update agent memory if needed. The returned memory supplies
+            # VALUES only; the target block ids come from the trusted
+            # pre-execution memory (the same in-memory state — including
+            # any conversation-isolated overrides — that was sent into the
+            # sandbox), never from sandbox output.
             if tool_execution_result.agent_state is not None:
-                await AgentManager().update_memory_if_changed_async(agent_state.id, tool_execution_result.agent_state.memory, actor)
+                await AgentManager().update_memory_if_changed_async(
+                    agent_state.id,
+                    tool_execution_result.agent_state.memory,
+                    actor,
+                    trusted_memory=agent_state.memory,
+                )
 
             return tool_execution_result
 

@@ -284,7 +284,9 @@ def modal_tool_wrapper(tool: PydanticTool, actor: PydanticUser, sandbox_env_vars
             # "_letta_client": letta_client,  # Make letta_client available
             "os": os,  # Include os module for env vars access
             "agent_id": agent_id,
-            "_LETTA_API_KEY": letta_api_key,
+            # server credentials are never handed to tool code; the key is
+            # None unless a (now removed) pass-through set it
+            **({"_LETTA_API_KEY": letta_api_key} if letta_api_key else {}),
             # Add any other modules/variables the tool might need
         }
 

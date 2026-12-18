@@ -102,11 +102,12 @@ class AsyncToolSandboxModal(AsyncToolSandboxBase):
             logger.info(f"Modal function found successfully for app {self.tool.id}, function {str(func)}")
             logger.info(f"Calling with arguments {self.args}")
 
-            # TODO: use another mechanism to pass through the key
-            if additional_env_vars is None:
-                letta_api_key = None
-            else:
-                letta_api_key = additional_env_vars.get("LETTA_SECRET_API_KEY", None)
+            # No server credential pass-through: the sandbox never receives
+            # a key from deployment env vars. A sandbox-internal client, if
+            # a tool needs one, must come from a scoped per-tool credential
+            # (not shipped); the multi-agent and self-call tools work
+            # server-side without any key.
+            letta_api_key = None
 
             # Construct dynamic env vars with proper layering:
             # 1. Global sandbox env vars from DB (always included)
