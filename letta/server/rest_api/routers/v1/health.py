@@ -25,11 +25,20 @@ async def check_health():
 
     from letta.security.server_credentials import get_registered_server_password
     from letta.services.tool_sandbox.landlock_sandbox import reduced_isolation_opt_in_active
+    from letta.services.tool_sandbox._landlock_ctypes import WrongKernelError
     from letta.settings import settings, tool_settings
 
     allow_unsandboxed = _os.environ.get("LETTA_ALLOW_UNSANDBOXED", "").lower() in ("1", "true", "yes")
     reduced = reduced_isolation_opt_in_active()
-    executor = tool_settings.sandbox_type.value
+    try:
+        executor = tool_settings.sandbox_type.value
+    except WrongKernelError:
+        # A detection failure (wrong syscall numbers, an unexpected errno)
+        # must not fail the LIVENESS probe: in Kubernetes a failing
+        # liveness means a restart loop instead of a refusing server. The
+        # health answer is still ok — but the sandbox is NOT enforced
+        # (tool runs themselves still fail with the detection message).
+        executor = None
     _, key_source = settings.resolved_encryption_key()
 
     return Health(

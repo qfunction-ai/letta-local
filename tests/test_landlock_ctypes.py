@@ -8,7 +8,6 @@ On non-Linux or kernels without Landlock, most tests are skipped.
 import os
 import platform
 import pytest
-import struct
 
 # Skip all tests on non-Linux
 pytestmark = pytest.mark.skipif(
@@ -88,21 +87,38 @@ class TestLandlockCtypes:
             os.close(fd)
 
     def test_landlock_restrict_self_succeeds(self, landlock_available):
-        """landlock_restrict_self should succeed on a valid ruleset."""
+        """landlock_restrict_self should succeed on a valid ruleset.
+
+        Runs in a child process: it applies Landlock to the calling
+        process permanently, which would sandbox pytest itself and break
+        every test after it (on x86_64, 2 failed / 10 passed when run as
+        a whole file — each passes alone)."""
         if not landlock_available:
             pytest.skip("Landlock not available")
-        from letta.services.tool_sandbox._landlock_ctypes import (
-            prctl_set_no_new_privs, landlock_create_ruleset,
-            landlock_add_path_rule, landlock_restrict_self,
-            ABI_V1_FS_RIGHTS, FS_READ_FILE, FS_READ_DIR,
+        import subprocess
+        import sys
+
+        child = "\n".join([
+            "from letta.services.tool_sandbox._landlock_ctypes import (",
+            "    prctl_set_no_new_privs, landlock_create_ruleset,",
+            "    landlock_add_path_rule, landlock_restrict_self,",
+            "    ABI_V1_FS_RIGHTS, FS_READ_FILE, FS_READ_DIR,",
+            ")",
+            "import os",
+            "prctl_set_no_new_privs()",
+            "fd = landlock_create_ruleset(ABI_V1_FS_RIGHTS)",
+            "try:",
+            "    landlock_add_path_rule(fd, '/usr', FS_READ_FILE | FS_READ_DIR)",
+            "    landlock_restrict_self(fd)",
+            "finally:",
+            "    os.close(fd)",
+            "print('restrict-ok')",
+        ])
+        proc = subprocess.run(
+            [sys.executable, "-c", child], capture_output=True, text=True, timeout=30
         )
-        prctl_set_no_new_privs()
-        fd = landlock_create_ruleset(ABI_V1_FS_RIGHTS)
-        try:
-            landlock_add_path_rule(fd, "/usr", FS_READ_FILE | FS_READ_DIR)
-            landlock_restrict_self(fd)
-        finally:
-            os.close(fd)
+        assert proc.returncode == 0, f"child failed: {proc.stderr}\n{proc.stdout}"
+        assert "restrict-ok" in proc.stdout
 
     def test_detect_landlock_abi_returns_correct_version(self, landlock_available):
         """detect_landlock_abi should return a positive integer on supported kernels."""
@@ -113,13 +129,17 @@ class TestLandlockCtypes:
         assert isinstance(abi, int)
         assert abi >= 1
 
-    def test_architecture_detection_returns_correct_syscall_numbers(self):
-        """_get_syscall_numbers should return a tuple of 3 integers."""
-        from letta.services.tool_sandbox._landlock_ctypes import _get_syscall_numbers
-        numbers = _get_syscall_numbers()
-        assert len(numbers) == 3
-        assert all(isinstance(n, int) for n in numbers)
-        assert all(n > 0 for n in numbers)
+    def test_architecture_detection_returns_pinned_numbers_per_arch(self, monkeypatch):
+        """The table must return exactly 444/445/446 on x86_64 AND aarch64 —
+        the same numbers for both. (RED on x86_64 before the fix: the table
+        said 445/446/447, and 447 is memfd_secret.)"""
+        from letta.services.tool_sandbox import _landlock_ctypes as LC
+        for machine in ("x86_64", "aarch64", "arm64"):
+            monkeypatch.setattr(LC, "os_uname_machine", lambda m=machine: m)
+            numbers = LC._get_syscall_numbers()
+            assert numbers == (444, 445, 446), (
+                f"{machine}: wrong Landlock syscall numbers {numbers}"
+            )
 
     def test_libseccomp_load_succeeds(self, landlock_available):
         """libseccomp should be loadable."""
@@ -130,33 +150,56 @@ class TestLandlockCtypes:
         apply_seccomp_filter(blocked_syscalls=[], block_fork=False, allow_network=True)
 
     def test_seccomp_filter_blocks_fork(self, landlock_available):
-        """Seccomp filter with block_fork=True should block fork/clone/clone3/vfork."""
+        """Seccomp filter with block_fork=True should block fork/clone/clone3/vfork.
+
+        Runs in a child process: the filter is process-global and would
+        sandbox pytest itself (a later filter test then misreports)."""
         if not landlock_available:
             pytest.skip("Landlock not available")
-        from letta.services.tool_sandbox._landlock_ctypes import apply_seccomp_filter
-        import ctypes
-        apply_seccomp_filter(blocked_syscalls=[], block_fork=True, allow_network=False)
-        # After applying the filter, fork should fail with EPERM
-        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
-        ret = libc.fork()
-        # fork returns -1 on failure (seccomp blocks it)
-        # If ret == 0, we're in the child — exit immediately
-        if ret == 0:
-            os._exit(0)
-        # Parent: fork should have failed
-        assert ret == -1
+        import subprocess
+        import sys
+
+        child = "\n".join([
+            "import ctypes, ctypes.util",
+            "from letta.services.tool_sandbox._landlock_ctypes import apply_seccomp_filter",
+            "apply_seccomp_filter(blocked_syscalls=[], block_fork=True, allow_network=False)",
+            "libc = ctypes.CDLL(ctypes.util.find_library('c'), use_errno=True)",
+            "ret = libc.fork()",
+            "if ret == 0:",
+            "    import os",
+            "    os._exit(0)",
+            "assert ret == -1, 'fork was not blocked'",
+            "print('fork-blocked-ok')",
+        ])
+        proc = subprocess.run(
+            [sys.executable, "-c", child], capture_output=True, text=True, timeout=30
+        )
+        assert proc.returncode == 0, f"child failed: {proc.stderr}\n{proc.stdout}"
+        assert "fork-blocked-ok" in proc.stdout
 
     def test_seccomp_filter_blocks_ptrace(self, landlock_available):
-        """Seccomp filter should block ptrace."""
+        """Seccomp filter should block ptrace.
+
+        Runs in a child process: the filter is process-global."""
         if not landlock_available:
             pytest.skip("Landlock not available")
-        from letta.services.tool_sandbox._landlock_ctypes import apply_seccomp_filter
-        import ctypes
-        apply_seccomp_filter(blocked_syscalls=["ptrace"], block_fork=False, allow_network=True)
-        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
-        # ptrace(PTRACE_TRACEME, 0, NULL, NULL) should fail with EPERM
-        ret = libc.ptrace(0, 0, 0, 0)  # PTRACE_TRACEME = 0
-        assert ret == -1
+        import subprocess
+        import sys
+
+        child = "\n".join([
+            "import ctypes, ctypes.util",
+            "from letta.services.tool_sandbox._landlock_ctypes import apply_seccomp_filter",
+            "apply_seccomp_filter(blocked_syscalls=['ptrace'], block_fork=False, allow_network=True)",
+            "libc = ctypes.CDLL(ctypes.util.find_library('c'), use_errno=True)",
+            "ret = libc.ptrace(0, 0, 0, 0)  # PTRACE_TRACEME = 0",
+            "assert ret == -1, 'ptrace was not blocked'",
+            "print('ptrace-blocked-ok')",
+        ])
+        proc = subprocess.run(
+            [sys.executable, "-c", child], capture_output=True, text=True, timeout=30
+        )
+        assert proc.returncode == 0, f"child failed: {proc.stderr}\n{proc.stdout}"
+        assert "ptrace-blocked-ok" in proc.stdout
 
 
 class TestLandlockConstants:

@@ -55,6 +55,10 @@ The Anthropic SDK upgrade carries the provider's 2026-10-21 API version, which r
 
 The Mistral SDK upgrade moves the file OCR parser to the new client (the OCR interface itself is unchanged) and puts its request on the same guarded transport as the other providers.
 
+### Sandboxed tools on x86_64 hosts
+
+On x86_64 hosts, 0.16.44 refused sandboxed tools because Landlock wasn't detected. If you set LETTA_ALLOW_UNSANDBOXED=true as a workaround, remove that setting after upgrading.
+
 ## MCP
 
 - MCP now goes through `fastmcp-slim` 3.x (the same client interface; the server framework is no longer installed).

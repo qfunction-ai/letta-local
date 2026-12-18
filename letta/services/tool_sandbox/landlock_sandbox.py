@@ -173,7 +173,7 @@ def decide_server_identity():
             "with NO uid separation from the server. Refusing to run tools "
             "in this mode. Run the server as root (the published image), as "
             "the sandbox uid (1000:1000 with LETTA_SANDBOX_REDUCED_ISOLATION"
-            "=1), or use the non-root sandbox-sidecar profile."
+            "=1). On hosts where no uid separation is possible, tools stay refused."
         )
     # the server IS the sandbox uid: the reduced-isolation opt-in governs
     if os.environ.get("LETTA_SANDBOX_REDUCED_ISOLATION", "").strip().lower() not in ("1", "true", "yes"):

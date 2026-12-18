@@ -14,6 +14,7 @@ LandlockSandboxConfig docstring for the full list per ABI version.
 
 import ctypes
 import ctypes.util
+import errno
 import os
 import struct
 
@@ -88,6 +89,24 @@ ABI_V1_FS_RIGHTS = (
 _libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
 
 
+class WrongKernelError(RuntimeError):
+    """landlock_create_ruleset failed with an errno that is not
+    ENOSYS/EOPNOTSUPP — the syscall number itself is wrong for this
+    architecture, or the kernel rejected the call in a way the
+    not-available fallback must not swallow."""
+
+
+# x86_64 and aarch64 share the Landlock syscall numbers: 444
+# (landlock_create_ruleset), 445 (landlock_add_rule), 446
+# (landlock_restrict_self). 447 on x86_64 is memfd_secret, not a
+# Landlock call.
+_LANDLOCK_SYSCALLS = {
+    "x86_64": (444, 445, 446),
+    "aarch64": (444, 445, 446),
+    "arm64": (444, 445, 446),
+}
+
+
 def _get_syscall_numbers():
     """Detect architecture and return correct Landlock syscall numbers.
 
@@ -97,13 +116,55 @@ def _get_syscall_numbers():
     Raises:
         RuntimeError: If the architecture is not supported.
     """
-    machine = os.uname().machine
-    if machine == "x86_64":
-        return 445, 446, 447
-    elif machine in ("aarch64", "arm64"):
-        return 444, 445, 446
-    else:
+    machine = os_uname_machine()
+    if machine not in _LANDLOCK_SYSCALLS:
         raise RuntimeError(f"Unsupported architecture for Landlock: {machine}")
+    return _LANDLOCK_SYSCALLS[machine]
+
+
+def os_uname_machine():
+    import os as _os
+
+    return _os.uname().machine
+
+
+def detect_landlock_abi() -> int:
+    """Detect the Landlock ABI version available on this kernel.
+
+    Returns:
+        0 if Landlock is not available (ENOSYS or EOPNOTSUPP, or not Linux)
+        1-7+ for the supported ABI version
+
+    Raises:
+        WrongKernelError: if the raw call fails with any errno other than
+            ENOSYS or EOPNOTSUPP — a wrong syscall number or an unexpected
+            rejection that the not-available fallback must not swallow.
+
+    The return value from landlock_create_ruleset with
+    LANDLOCK_CREATE_RULESET_VERSION IS the ABI version number.
+    """
+    try:
+        SYS_create, _, _ = _get_syscall_numbers()
+        result = _libc.syscall(SYS_create, None, 0, LANDLOCK_CREATE_RULESET_VERSION)
+        if result >= 0:
+            return result  # The return value IS the ABI version
+        err = ctypes.get_errno()
+        if err in (errno.ENOSYS, errno.EOPNOTSUPP):
+            return 0  # Landlock genuinely not available on this kernel
+        raise WrongKernelError(
+            f"landlock_create_ruleset returned errno {err} ({errno.errorcode.get(err, '?')}) "
+            "with syscall number "
+            f"{SYS_create}: the Landlock syscall numbers are wrong for this "
+            "architecture, or the kernel rejected the call unexpectedly. "
+            "Refusing to silently treat this as 'Landlock not available'."
+        )
+    except WrongKernelError:
+        raise
+    except Exception as exc:
+        # A non-errno failure (unsupported arch raised by
+        # _get_syscall_numbers, etc.) propagates as-is when it is already
+        # a WrongKernelError-like condition; the arch refusal stays.
+        raise WrongKernelError(f"Landlock detection failed: {exc}") from exc
 
 
 def prctl_set_no_new_privs():
@@ -115,26 +176,6 @@ def prctl_set_no_new_privs():
     ret = _libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
     if ret != 0:
         raise OSError(ctypes.get_errno(), "prctl(PR_SET_NO_NEW_PRIVS) failed")
-
-
-def detect_landlock_abi() -> int:
-    """Detect the Landlock ABI version available on this kernel.
-
-    Returns:
-        0 if Landlock is not available (ENOSYS or not Linux)
-        1-6+ for the supported ABI version
-
-    The return value from landlock_create_ruleset with
-    LANDLOCK_CREATE_RULESET_VERSION IS the ABI version number.
-    """
-    try:
-        SYS_create, _, _ = _get_syscall_numbers()
-        result = _libc.syscall(SYS_create, None, 0, LANDLOCK_CREATE_RULESET_VERSION)
-        if result >= 0:
-            return result  # The return value IS the ABI version
-        return 0
-    except Exception:
-        return 0
 
 
 def landlock_create_ruleset(handled_access_fs, handled_access_net=0, scope=0):

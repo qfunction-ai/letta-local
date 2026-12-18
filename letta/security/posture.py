@@ -67,6 +67,7 @@ async def build_posture() -> dict:
     from letta.security.app_identity import get_deployment_id_async
     from letta.security.audit import get_audit_write_failures
     from letta.security.server_credentials import db_password_is_legacy_default, get_registered_server_password
+    from letta.services.tool_sandbox._landlock_ctypes import WrongKernelError
     from letta.services.tool_sandbox._landlock_detect import detect_sandbox_health
     from letta.services.tool_sandbox.landlock_sandbox import reduced_isolation_opt_in_active
     from letta.settings import settings, tool_settings
@@ -74,7 +75,14 @@ async def build_posture() -> dict:
     sandbox = detect_sandbox_health()
     allow_unsandboxed = os.environ.get("LETTA_ALLOW_UNSANDBOXED", "").lower() in ("1", "true", "yes")
     reduced = reduced_isolation_opt_in_active()
-    executor = tool_settings.sandbox_type.value
+    detection_error = None
+    try:
+        executor = tool_settings.sandbox_type.value
+    except WrongKernelError as exc:
+        # The posture report shows the detection error instead of 500-ing;
+        # the sandbox is NOT enforced when the executor is unknown.
+        executor = None
+        detection_error = str(exc)
     _, key_source = settings.resolved_encryption_key()
 
     grants = 0
@@ -89,6 +97,7 @@ async def build_posture() -> dict:
         "version": __version__,
         "status": "ok",
         "sandbox_executor": executor,
+        "sandbox_detection_error": detection_error,
         "allow_unsandboxed": allow_unsandboxed,
         "landlock_abi": sandbox["landlock_abi"],
         "landlock_net_rules_enforced": sandbox["landlock_net_rules_enforced"],

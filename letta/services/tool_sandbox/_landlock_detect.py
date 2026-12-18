@@ -24,14 +24,16 @@ def detect_landlock_abi() -> int:
         ABI >= 1: basic filesystem restrictions only
         ABI < 1 or ENOSYS: Landlock not available. Fall back to LOCAL
                   with a loud warning (not a quiet log line).
+
+    WrongKernelError propagates: a wrong syscall number or an unexpected
+    rejection must NOT degrade to LOCAL (settings.landlock_available
+    caches the error and re-raises; tool runs fail with the detection
+    message instead of silently running unsandboxed).
     """
     if platform.system() != "Linux":
         return 0
-    try:
-        from letta.services.tool_sandbox._landlock_ctypes import detect_landlock_abi as _detect
-        return _detect()
-    except Exception:
-        return 0
+    from letta.services.tool_sandbox._landlock_ctypes import detect_landlock_abi as _detect
+    return _detect()
 
 
 @lru_cache(maxsize=1)

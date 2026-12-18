@@ -12,6 +12,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # This allows YAML config values to be picked up by pydantic-settings
 from letta.config_file import apply_config_to_env
 from letta.schemas.enums import SandboxType
+from letta.services.tool_sandbox._landlock_ctypes import WrongKernelError
 from letta.services.summarizer.enums import SummarizationMode
 
 apply_config_to_env()
@@ -85,15 +86,29 @@ class ToolSettings(BaseSettings):
         """Check if Landlock LSM is available on this kernel.
 
         Cached after first check. Returns True if Landlock ABI >= 1.
+
+        A detection FAILURE (WrongKernelError: the Landlock syscalls were
+        rejected in a way that is not a plain not-available) is cached as
+        the error itself and RE-RAISED on every use — a tool run must fail
+        with the detection message rather than silently degrade to the
+        LOCAL sandbox. Callers that only need a startup-time answer should
+        catch WrongKernelError and show it; the startup report does exactly
+        that (sandbox_report.startup_report catches and prints the
+        failure), and the health/posture endpoints report it instead of
+        500-ing.
         """
         if self._landlock_available_cache is not None:
-            return self._landlock_available_cache
+            cached = self._landlock_available_cache
+            if isinstance(cached, WrongKernelError):
+                raise cached
+            return cached
         try:
             from letta.services.tool_sandbox._landlock_detect import detect_landlock_abi
             abi = detect_landlock_abi()
             self._landlock_available_cache = abi >= 1
-        except Exception:
-            self._landlock_available_cache = False
+        except WrongKernelError as exc:
+            self._landlock_available_cache = exc
+            raise
         return self._landlock_available_cache
 
     _landlock_available_cache: bool | None = None

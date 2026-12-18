@@ -247,9 +247,8 @@ RUN LETTA_DIR=/tmp/build-check /app/.venv/bin/python -c "import letta" && \
 # opt-in). Any OTHER non-root uid (e.g. an OpenShift restricted-v2
 # arbitrary uid) is refused outright — the opt-in does not cover it. The
 # supported modes: run the server as root (the default; tools drop to
-# this uid), the 1000:1000 mode with the opt-in, or the .44
-# sandbox-sidecar profile (tools run in the sidecar under a distinct
-# uid).
+# this uid), or the 1000:1000 mode with the opt-in. On hosts where no
+# uid separation is possible, tools stay refused.
 # When using internal Postgres/Redis, the container must run as root
 # (the pgvector entrypoint uses gosu to drop to postgres).
 # The user is created here so the image supports both modes.
