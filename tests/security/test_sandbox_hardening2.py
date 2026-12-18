@@ -72,7 +72,7 @@ class TestBoundedOutput:
                 sys.executable, "-c", writer, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
             )
             with pytest.raises(RuntimeError, match="capture limit"):
-                await communicate_capped(proc, cap_bytes=1024 * 1024)
+                await asyncio.wait_for(communicate_capped(proc, cap_bytes=1024 * 1024), timeout=30)
             assert proc.returncode is not None  # killed
 
         asyncio.run(_run())
@@ -92,7 +92,7 @@ class TestBoundedOutput:
                 sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr)",
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             )
-            stdout_bytes, stderr_bytes = await communicate_capped(proc, cap_bytes=1024 * 1024)
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(communicate_capped(proc, cap_bytes=1024 * 1024), timeout=30)
             assert isinstance(stdout_bytes, bytes), f"stdout_bytes is {type(stdout_bytes)}"
             assert isinstance(stderr_bytes, bytes), f"stderr_bytes is {type(stderr_bytes)}"
             assert b"out" in stdout_bytes and b"err" in stderr_bytes
@@ -117,7 +117,7 @@ class TestBoundedOutput:
             proc = await asyncio.create_subprocess_exec(
                 sys.executable, "-c", child, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
             )
-            await communicate_capped(proc, cap_bytes=1024 * 1024)
+            await asyncio.wait_for(communicate_capped(proc, cap_bytes=1024 * 1024), timeout=30)
             assert proc.returncode == 3, f"returncode is {proc.returncode} after the call"
 
         asyncio.run(_run())
@@ -141,7 +141,7 @@ class TestBoundedOutput:
             with pytest.raises(asyncio.TimeoutError):
                 await asyncio.wait_for(communicate_capped(proc, cap_bytes=1024 * 1024), timeout=1.0)
             proc.kill()
-            await proc.wait()
+            await asyncio.wait_for(proc.wait(), timeout=30)
 
         asyncio.run(_run())
 
@@ -153,7 +153,7 @@ class TestBoundedOutput:
             proc = await asyncio.create_subprocess_exec(
                 sys.executable, "-c", "print('hello')", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
             )
-            out, _err = await communicate_capped(proc, cap_bytes=1024 * 1024)
+            out, _err = await asyncio.wait_for(communicate_capped(proc, cap_bytes=1024 * 1024), timeout=30)
             assert b"hello" in out
 
         asyncio.run(_run())
