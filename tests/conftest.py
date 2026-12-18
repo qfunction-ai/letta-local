@@ -46,6 +46,38 @@ from letta.services.user_manager import UserManager
 TEST_ENCRYPTION_KEY = "letta-test-suite-encryption-key-0123456789abcdef"
 
 
+# ---------------------------------------------------------------------------
+# Resource-limit guard: the sandbox wrapper sets RLIMIT_CORE/NOFILE/FSIZE/CPU
+# on the process that runs it. Tests drive the wrapper's main() in-process
+# with apply_rlimits stubbed out; if a driver ever forgets the stub, these
+# limits land on the pytest process itself and silently break later tests
+# (a 65 MiB sparse write failing with EFBIG was the first symptom). Record
+# at session start, fail at teardown naming the change.
+# ---------------------------------------------------------------------------
+@pytest.fixture(scope="session", autouse=True)
+def _rlimit_guard():
+    import resource
+
+    names = {
+        resource.RLIMIT_CORE: "RLIMIT_CORE",
+        resource.RLIMIT_NOFILE: "RLIMIT_NOFILE",
+        resource.RLIMIT_CPU: "RLIMIT_CPU",
+        resource.RLIMIT_FSIZE: "RLIMIT_FSIZE",
+    }
+    before = {res: resource.getrlimit(res) for res in names}
+    yield
+    after = {res: resource.getrlimit(res) for res in names}
+    changed = {
+        names[res]: (before[res], after[res])
+        for res in names
+        if before[res] != after[res]
+    }
+    assert not changed, (
+        "The test run changed process resource limits — an in-process "
+        f"wrapper main() driver is missing its apply_rlimits stub: {changed}"
+    )
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _suite_encryption_key():
     """Every test runs with a fixed encryption key, set through both the

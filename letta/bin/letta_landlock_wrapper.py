@@ -44,6 +44,7 @@ def main():
     # Apply sandbox restrictions
     apply_landlock(config)
     apply_seccomp(config)
+    apply_rlimits(config)
 
     # Replace this process with the tool script
     if tool_env is None:
@@ -353,7 +354,37 @@ def apply_seccomp(config):
             blocked.append(_name)
     block_fork = config.get("block_fork", True)
     allow_network = config.get("allow_tcp_connect", False)
-    apply_seccomp_filter(blocked, block_fork=block_fork, allow_network=allow_network)
+    # The wrapper's own pid is the tool's pid: execve keeps the pid, so
+    # self-signals keep working while signals to any other process are
+    # refused. NOTE: with block_fork false a tool can create children,
+    # but it cannot SIGNAL them (their pids differ from this pid) —
+    # child signalling is out of scope for this boundary.
+    apply_seccomp_filter(
+        blocked, block_fork=block_fork, allow_network=allow_network, tool_pid=os.getpid()
+    )
+
+
+def apply_rlimits(config):
+    """Resource limits, set before exec (unprivileged, every mode).
+
+    Values come from the server config (operator settings, shown in admin
+    posture). RLIMIT_AS is unset by default (an operator opt-in via
+    rlimit_as_bytes; it interacts badly with some allocators). RLIMIT_NPROC
+    is deliberately NOT set: it is per uid, and in the reduced-isolation
+    mode the same uid runs the server — the tool could consume the
+    server's process budget."""
+    import resource
+
+    def _set(which, value):
+        resource.setrlimit(which, (value, value))
+
+    _set(resource.RLIMIT_CORE, config.get("rlimit_core", 0))
+    _set(resource.RLIMIT_NOFILE, config.get("rlimit_nofile", 256))
+    _set(resource.RLIMIT_FSIZE, config.get("rlimit_fsize", 64 * 1024 * 1024))
+    _set(resource.RLIMIT_CPU, config.get("rlimit_cpu_seconds", 185))
+    _as = config.get("rlimit_as_bytes")
+    if _as:
+        _set(resource.RLIMIT_AS, int(_as))
 
 
 if __name__ == "__main__":

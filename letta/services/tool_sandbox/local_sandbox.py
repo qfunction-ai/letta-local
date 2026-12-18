@@ -232,7 +232,12 @@ class AsyncToolSandboxLocal(AsyncToolSandboxBase):
             )
 
             try:
-                stdout_bytes, stderr_bytes = await asyncio.wait_for(process.communicate(), timeout=tool_settings.tool_sandbox_timeout)
+                from letta.services.tool_sandbox.output_limits import communicate_capped
+
+                stdout_bytes, stderr_bytes = await asyncio.wait_for(
+                    communicate_capped(process, tool_settings.tool_output_max_stream_bytes),
+                    timeout=tool_settings.tool_sandbox_timeout,
+                )
             except asyncio.TimeoutError:
                 # Terminate the process on timeout
                 if process.returncode is None:

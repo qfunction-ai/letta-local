@@ -539,6 +539,22 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                 "block_fork": landlock_config.block_fork,
             }
 
+            # rlimits (operator settings, shown in admin posture) ride the
+            # wrapper config: the wrapper sets them unprivileged before
+            # exec, in every identity mode. RLIMIT_CPU is the tool timeout
+            # plus a grace margin — the kernel kills CPU-bound tools even
+            # if the wall-clock timeout handling is delayed.
+            from letta.settings import tool_settings as _rl_ts
+
+            wrapper_config["rlimit_core"] = _rl_ts.tool_rlimit_core
+            wrapper_config["rlimit_nofile"] = _rl_ts.tool_rlimit_nofile
+            wrapper_config["rlimit_fsize"] = _rl_ts.tool_rlimit_fsize
+            wrapper_config["rlimit_cpu_seconds"] = int(landlock_config.timeout) + int(_rl_ts.tool_rlimit_cpu_grace_seconds)
+            # the address-space cap is opt-in: pass it whenever the
+            # operator set it (the wrapper applies only non-None values)
+            if _rl_ts.tool_rlimit_as_bytes:
+                wrapper_config["rlimit_as_bytes"] = _rl_ts.tool_rlimit_as_bytes
+
             # Find wrapper binary
             wrapper_path = os.path.join(
                 os.path.dirname(os.path.abspath(__file__)),
@@ -855,9 +871,18 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                 **_exec_switch_kwargs,
             )
 
+            # The tool env goes to the wrapper's stdin before execve; the
+            # capped reader bounds each captured stream (a runaway tool
+            # cannot buffer unboundedly in the server's memory).
+            process.stdin.write(tool_env_payload)
+            await process.stdin.drain()
+            process.stdin.close()
             try:
+                from letta.services.tool_sandbox.output_limits import communicate_capped
+                from letta.settings import tool_settings as _ts
+
                 stdout_bytes, stderr_bytes = await asyncio.wait_for(
-                    process.communicate(input=tool_env_payload), timeout=timeout
+                    communicate_capped(process, _ts.tool_output_max_stream_bytes), timeout=timeout
                 )
             except asyncio.TimeoutError:
                 # Terminate the process on timeout

@@ -32,6 +32,7 @@ def _drive(config: dict, monkeypatch):
 
     monkeypatch.setattr(LC, "landlock_add_net_rule", fake_add_net)
     monkeypatch.setattr(W, "apply_seccomp", lambda cfg: None)
+    monkeypatch.setattr(W, "apply_rlimits", lambda cfg: None)
     monkeypatch.setattr(W.os, "close", lambda fd: None)
 
     def fake_execvp(path, args):

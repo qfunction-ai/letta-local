@@ -279,10 +279,11 @@ def landlock_restrict_self(ruleset_fd):
 _SCMP_CMP_EQ = 4        # equal comparator
 _SCMP_CMP_GE = 5        # greater-or-equal comparator
 _SCMP_CMP_GT = 6        # greater-than comparator
+_SCMP_CMP_LT = 2        # less-than comparator
 _SCMP_CMP_MASKED_EQ = 7  # (arg & datum_a) == datum_b — for masked type fields
 
 
-def apply_seccomp_filter(blocked_syscalls, block_fork=True, allow_network=False):
+def apply_seccomp_filter(blocked_syscalls, block_fork=True, allow_network=False, tool_pid=None):
     """Install a seccomp filter via libseccomp.so.2.
 
     Uses libseccomp's high-level API instead of raw BPF construction.
@@ -409,6 +410,37 @@ def apply_seccomp_filter(blocked_syscalls, block_fork=True, allow_network=False)
             "bpf", "perf_event_open", "userfaultfd",
         ):
             _block_syscall(ctx, name)
+
+        # Signal scope to OTHER processes (ABI 4-5 kernels have no
+        # Landlock signal scope, so seccomp is the only bound): the tool
+        # may signal itself, not siblings or other uids' processes.
+        # kill/tgkill take the target first (pid/tgid); rt_sigqueueinfo/
+        # rt_tgsigqueueinfo take it second. One comparator per rule.
+        if tool_pid is not None:
+            _pid = int(tool_pid)
+
+            def _refuse_when_arg0_not_own_pid(name, arg_index=0):
+                nr = libseccomp.seccomp_syscall_resolve_name(name.encode("ascii"))
+                if nr < 0:
+                    return  # syscall doesn't exist on this arch
+                for op in (_SCMP_CMP_GT, _SCMP_CMP_LT):
+                    _rule = (_ScmpArgCmp * 1)(
+                        _ScmpArgCmp(arg=arg_index, op=op, datum_a=_pid, datum_b=0)
+                    )
+                    ret = libseccomp.seccomp_rule_add_array(
+                        ctx, SCMP_ACT_ERRNO | 13, nr, 1, _rule
+                    )
+                    if ret != 0:
+                        raise OSError(ctypes.get_errno(), f"seccomp {name} scope rule failed")
+
+            _refuse_when_arg0_not_own_pid("kill")
+            _refuse_when_arg0_not_own_pid("tgkill")
+            _refuse_when_arg0_not_own_pid("rt_sigqueueinfo", arg_index=1)
+            _refuse_when_arg0_not_own_pid("rt_tgsigqueueinfo", arg_index=1)
+            # these two name their target first and have no self-signal
+            # use: refused outright
+            _block_syscall(ctx, "tkill")
+            _block_syscall(ctx, "pidfd_send_signal")
 
         # Block additional syscalls
         for name in blocked_syscalls:

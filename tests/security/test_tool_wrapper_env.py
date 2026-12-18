@@ -58,6 +58,8 @@ def _drive(monkeypatch, capsys, config, *, abi, stdin_bytes=None):
     monkeypatch.setattr(LC, "landlock_add_net_rule", fake_add_net)
     monkeypatch.setattr(LC, "landlock_restrict_self", lambda fd: calls.__setitem__("restrict", calls["restrict"] + 1))
     monkeypatch.setattr(W, "apply_seccomp", lambda cfg: None)
+    # rlimits must not be applied to the pytest process itself
+    monkeypatch.setattr(W, "apply_rlimits", lambda cfg: None)
     # v2: patch a proxy `os` seen ONLY by the wrapper module. v1 patched the
     # real os.close/os.dup2, which broke pytest's fd capture (progress output
     # was lost from the logs).
@@ -165,8 +167,24 @@ def _launch(monkeypatch, server_opt_in=None):
         monkeypatch.setenv("LETTA_ALLOW_UNSANDBOXED", server_opt_in)
     seen = {}
 
+    class FakeStdin:
+        def __init__(self, seen):
+            self._seen = seen
+
+        def write(self, data):
+            self._seen["stdin_payload"] = data
+
+        async def drain(self):
+            return None
+
+        def close(self):
+            return None
+
     class FakeProc:
         returncode = 0
+
+        def __init__(self, seen):
+            self.stdin = FakeStdin(seen)
 
         async def communicate(self, input=None):
             seen["input"] = input
@@ -177,7 +195,7 @@ def _launch(monkeypatch, server_opt_in=None):
 
     async def fake_exec(*args, **kwargs):
         seen["args"], seen["kwargs"] = list(args), kwargs
-        return FakeProc()
+        return FakeProc(seen)
 
     monkeypatch.setattr(mod.asyncio, "create_subprocess_exec", fake_exec)
     sbx = object.__new__(mod.AsyncToolSandboxLandlock)
@@ -204,7 +222,9 @@ def test_sf1_wrapper_launched_isolated(monkeypatch):
         assert k not in env, f"tool env var {k} reached the wrapper's own environment"
     assert env.get("LETTA_SANDBOXED_TOOL_EXECUTION") == "1" and env.get("HOME") == "/tmp/exec-x"
     assert kwargs.get("stdin") == asyncio.subprocess.PIPE
-    assert json.loads(seen["input"].decode()) == TOOL_ENV, "the tool env must be sent unchanged on stdin"
+    # the env is written to stdin directly (bounded-output read on the
+    # output side), so the mocked process's stdin received it unchanged
+    assert json.loads(seen["stdin_payload"].decode()) == TOOL_ENV, "the tool env must be sent unchanged on stdin"
     cfg = json.loads(args[args.index("--config") + 1])
     assert cfg["env_from_stdin"] is True
     assert str(cfg.get("allow_unsandboxed") or "").lower() != "true"

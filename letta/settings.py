@@ -39,6 +39,15 @@ class ToolSettings(BaseSettings):
     # Local Sandbox configurations
     tool_exec_dir: Optional[str] = None
     tool_sandbox_timeout: float = 180
+    tool_output_max_stream_bytes: int = Field(
+        default=1 * 1024 * 1024,
+        description="Maximum bytes captured per tool output stream (stdout/stderr). Past the cap the tool is killed.",
+    )
+    tool_rlimit_core: int = Field(default=0, description="Tool RLIMIT_CORE (bytes); 0 disables core dumps.")
+    tool_rlimit_nofile: int = Field(default=256, description="Tool RLIMIT_NOFILE (open file descriptors).")
+    tool_rlimit_fsize: int = Field(default=64 * 1024 * 1024, description="Tool RLIMIT_FSIZE (max written file size, bytes).")
+    tool_rlimit_cpu_grace_seconds: int = Field(default=5, description="Grace added to the tool timeout for RLIMIT_CPU.")
+    tool_rlimit_as_bytes: int = Field(default=0, description="Tool RLIMIT_AS (address space bytes); 0 = unset (opt-in).")
     tool_exec_venv_name: Optional[str] = None
     tool_exec_autoreload_venv: bool = True
 

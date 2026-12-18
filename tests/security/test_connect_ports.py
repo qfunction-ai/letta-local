@@ -103,6 +103,7 @@ def _drive_wrapper(monkeypatch, capsys, config):
     monkeypatch.setattr(LC, "landlock_add_net_rule", lambda fd, right, port=0: calls["net_rules"].append((right, port)))
     monkeypatch.setattr(LC, "landlock_restrict_self", lambda fd: calls.__setitem__("restrict", calls["restrict"] + 1))
     monkeypatch.setattr(W, "apply_seccomp", lambda cfg: None)
+    monkeypatch.setattr(W, "apply_rlimits", lambda cfg: None)
     monkeypatch.setattr(
         W,
         "os",

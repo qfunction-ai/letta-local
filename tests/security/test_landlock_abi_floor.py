@@ -53,6 +53,7 @@ def _drive(monkeypatch, capsys, config, abi):
     monkeypatch.setattr(LC, "landlock_add_net_rule", fake_add_net)
     monkeypatch.setattr(LC, "landlock_restrict_self", lambda fd: calls.__setitem__("restrict", calls["restrict"] + 1))
     monkeypatch.setattr(W, "apply_seccomp", lambda cfg: None)
+    monkeypatch.setattr(W, "apply_rlimits", lambda cfg: None)
     monkeypatch.setattr(
         W,
         "os",

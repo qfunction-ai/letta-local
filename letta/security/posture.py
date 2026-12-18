@@ -115,4 +115,12 @@ async def build_posture() -> dict:
         "db_password_is_default": db_password_is_legacy_default(),
         "server_uid_matches_sandbox": bool(sandbox["server_uid_matches_sandbox"]) if "server_uid_matches_sandbox" in sandbox else None,
         "deployment_id": await get_deployment_id_async(),
+        # the tool-output cap and the per-tool resource limits (each an
+        # operator setting; RLIMIT_AS is unset unless opted in)
+        "tool_output_max_stream_bytes": tool_settings.tool_output_max_stream_bytes,
+        "tool_rlimit_core": tool_settings.tool_rlimit_core,
+        "tool_rlimit_nofile": tool_settings.tool_rlimit_nofile,
+        "tool_rlimit_fsize": tool_settings.tool_rlimit_fsize,
+        "tool_rlimit_cpu_grace_seconds": tool_settings.tool_rlimit_cpu_grace_seconds,
+        "tool_rlimit_as_bytes": tool_settings.tool_rlimit_as_bytes,
     }

@@ -35,6 +35,7 @@ def _drive(config: dict, net_supported: bool, monkeypatch, capsys):
     monkeypatch.setattr(LC, "landlock_add_path_rule", lambda *a, **k: None)
     monkeypatch.setattr(LC, "landlock_add_net_rule", lambda *a, **k: None)
     monkeypatch.setattr(W, "apply_seccomp", lambda cfg: None)
+    monkeypatch.setattr(W, "apply_rlimits", lambda cfg: None)
     # the mocked ruleset fd is not a real fd — os.close(7) at teardown hits EBADF
     monkeypatch.setattr(W.os, "close", lambda fd: None)
 

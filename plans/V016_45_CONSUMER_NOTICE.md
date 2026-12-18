@@ -67,6 +67,14 @@ On x86_64 hosts, 0.16.44 refused sandboxed tools because Landlock wasn't detecte
 
 A run stopped by the wall-clock budget (default 900 seconds) now reports the stop reason `max_wall_clock_exceeded` instead of `max_tokens_exceeded`; the run status stays failed. Strict clients must accept unknown stop reasons (treat any unrecognized value as a failed run).
 
+### Tool output capture limit
+
+Each tool's captured stdout and stderr stream is capped at 1 MiB by default (operator setting `tool_output_max_stream_bytes`); a tool exceeding the cap is terminated with a clear error instead of buffering without bound.
+
+### Tool resource limits
+
+Sandboxed tools run under resource limits set before exec: no core dumps (`RLIMIT_CORE` 0), 256 open file descriptors, a 64 MiB per-file write cap, and a CPU-time ceiling (the tool timeout plus a grace margin). Each is an operator setting; the address-space limit stays unset unless opted in.
+
 ### The context-ratio stop and compaction
 
 This replaces the 0.16.44 known limit on the context ratio. On the default agent loop (v3), runs now compact at the 90% trigger instead of stopping at 70%: the context-ratio stop fires only when compaction cannot bring the context under the limit, or immediately when an app explicitly set a lower `token_budget_context_ratio` (the value stays capped at 0.7). The v1 and v2 loops keep the 70% cap (they have no compaction).
