@@ -14,11 +14,12 @@ from pydantic import BaseModel, Field, field_validator
 
 from letta.constants import CORE_MEMORY_BLOCK_CHAR_LIMIT, CORE_MEMORY_LINE_NUMBER_WARNING
 from letta.otel.tracing import trace_method
-from letta.security.message_labelling import label_file_content, labels_enabled
 from letta.schemas.block import Block, FileBlock
 from letta.schemas.enums import AgentType
 from letta.schemas.file import FileStatus
 from letta.schemas.message import Message
+from letta.security.block_text import escape_block_text, sanitise_tag_name, sanitise_tag_segments
+from letta.security.message_labelling import label_file_content, labels_enabled
 
 
 class ContextWindowOverview(BaseModel):
@@ -148,16 +149,31 @@ class Memory(BaseModel, validate_assignment=True):
             return
 
         s.write("<memory_blocks>\nThe following memory blocks are currently engaged in your core memory unit:\n\n")
+        _sanitised = [sanitise_tag_name(b.label or "block") for b in renderable]
+        _tag_counts: dict[str, int] = {}
+        for _t in _sanitised:
+            _tag_counts[_t] = _tag_counts.get(_t, 0) + 1
+        _emitted: set[str] = set()
+        _resolved_tags: list[str] = []
+        for _t in _sanitised:
+            if _tag_counts[_t] > 1 or _t in _emitted:
+                _n = 2
+                while f"{_t}-{_n}" in _emitted or _tag_counts.get(f"{_t}-{_n}", 0) > 0:
+                    _n += 1
+                _t = f"{_t}-{_n}"
+            _emitted.add(_t)
+            _resolved_tags.append(_t)
+
         for idx, block in enumerate(renderable):
-            label = self._display_label(block.label or "block")
             value = block.value or ""
             desc = block.description or ""
             chars_current = len(value)
             limit = block.limit if block.limit is not None else 0
+            _tag = _resolved_tags[idx]
 
-            s.write(f"<{label}>\n")
+            s.write(f"<{_tag}>\n")
             s.write("<description>\n")
-            s.write(f"{desc}\n")
+            s.write(f"{escape_block_text(desc)}\n")
             s.write("</description>\n")
             s.write("<metadata>")
             if getattr(block, "read_only", False):
@@ -166,9 +182,9 @@ class Memory(BaseModel, validate_assignment=True):
             s.write(f"\n- chars_limit={limit}\n")
             s.write("</metadata>\n")
             s.write("<value>\n")
-            s.write(f"{value}\n")
+            s.write(f"{escape_block_text(value)}\n")
             s.write("</value>\n")
-            s.write(f"</{label}>\n")
+            s.write(f"</{_tag}>\n")
             if idx != len(renderable) - 1:
                 s.write("\n")
         s.write("\n</memory_blocks>")
@@ -176,15 +192,30 @@ class Memory(BaseModel, validate_assignment=True):
     def _render_memory_blocks_line_numbered(self, s: StringIO):
         renderable = self._get_renderable_blocks()
         s.write("<memory_blocks>\nThe following memory blocks are currently engaged in your core memory unit:\n\n")
+        _sanitised = [sanitise_tag_name(b.label or "block") for b in renderable]
+        _tag_counts: dict[str, int] = {}
+        for _t in _sanitised:
+            _tag_counts[_t] = _tag_counts.get(_t, 0) + 1
+        _emitted: set[str] = set()
+        _resolved_tags: list[str] = []
+        for _t in _sanitised:
+            if _tag_counts[_t] > 1 or _t in _emitted:
+                _n = 2
+                while f"{_t}-{_n}" in _emitted or _tag_counts.get(f"{_t}-{_n}", 0) > 0:
+                    _n += 1
+                _t = f"{_t}-{_n}"
+            _emitted.add(_t)
+            _resolved_tags.append(_t)
+
         for idx, block in enumerate(renderable):
-            label = self._display_label(block.label or "block")
             value = block.value or ""
             desc = block.description or ""
             limit = block.limit if block.limit is not None else 0
+            _tag = _resolved_tags[idx]
 
-            s.write(f"<{label}>\n")
+            s.write(f"<{_tag}>\n")
             s.write("<description>\n")
-            s.write(f"{desc}\n")
+            s.write(f"{escape_block_text(desc)}\n")
             s.write("</description>\n")
             s.write("<metadata>")
             if getattr(block, "read_only", False):
@@ -195,10 +226,10 @@ class Memory(BaseModel, validate_assignment=True):
             s.write(f"<warning>\n{CORE_MEMORY_LINE_NUMBER_WARNING}\n</warning>\n")
             s.write("<value>\n")
             if value:
-                for i, line in enumerate(value.split("\n"), start=1):
+                for i, line in enumerate(escape_block_text(value).split("\n"), start=1):
                     s.write(f"{i}→ {line}\n")
             s.write("</value>\n")
-            s.write(f"</{label}>\n")
+            s.write(f"</{_tag}>\n")
             if idx != len(renderable) - 1:
                 s.write("\n")
         s.write("\n</memory_blocks>")
@@ -224,7 +255,7 @@ class Memory(BaseModel, validate_assignment=True):
         if persona_block is not None:
             s.write("\n\n<self>\n")
             s.write("<projection>$MEMORY_DIR/system/persona.md</projection>\n")
-            s.write((persona_block.value or "").rstrip("\n"))
+            s.write(escape_block_text((persona_block.value or "").rstrip("\n")))
             s.write("\n</self>")
 
         # 2) Render all other system/* blocks as nested tags under <memory>
@@ -250,7 +281,7 @@ class Memory(BaseModel, validate_assignment=True):
                         continue
                     label = label.removeprefix(strip_prefix)
 
-                parts = [p for p in label.split("/") if p]
+                parts = sanitise_tag_segments(label)
                 if not parts:
                     continue
 
@@ -294,13 +325,13 @@ class Memory(BaseModel, validate_assignment=True):
                 if isinstance(child, dict):
                     if LEAF_KEY in child:
                         projection_path = "/".join(child_parts)
-                        s.write(f"{pad}  <projection>$MEMORY_DIR/system/{projection_path}.md</projection>\n")
+                        s.write(f"{pad}  <projection>$MEMORY_DIR/system/{escape_block_text(projection_path)}.md</projection>\n")
 
-                    desc = str(child.get(LEAF_DESC_KEY) or "").rstrip("\n")
+                    desc = escape_block_text(str(child.get(LEAF_DESC_KEY) or "").rstrip("\n"))
                     if desc:
                         s.write(f"{pad}  <description>{desc}</description>\n")
                     if LEAF_KEY in child:
-                        value = str(child[LEAF_KEY] or "").rstrip("\n")
+                        value = escape_block_text(str(child[LEAF_KEY] or "").rstrip("\n"))
                         if value:
                             s.write(f"{pad}  {value}\n")
                     _render_nested(child, indent + 1, child_parts)
@@ -318,8 +349,7 @@ class Memory(BaseModel, validate_assignment=True):
                 label = (block.label or "").strip()
                 if not label:
                     continue
-
-                parts = [p for p in label.split("/") if p]
+                parts = sanitise_tag_segments(label)
                 if not parts:
                     continue
 
@@ -507,8 +537,8 @@ class Memory(BaseModel, validate_assignment=True):
                 continue
 
             seen_skill_names.add(skill_name)
-            desc = (getattr(block, "description", None) or "").strip().split("\n")[0].strip()
-            location = f"${{MEMORY_DIR}}/skills/{skill_name}/SKILL.md"
+            desc = escape_block_text((getattr(block, "description", None) or "").strip().split("\n")[0].strip())
+            location = f"${{MEMORY_DIR}}/skills/{escape_block_text(skill_name)}/SKILL.md"
             all_skill_entries.append((skill_name, desc, location))
 
         # Client-provided skills.
@@ -519,8 +549,9 @@ class Memory(BaseModel, validate_assignment=True):
                     continue
 
                 seen_skill_names.add(name)
-                desc = (cs.description or "").strip().split("\n")[0].strip()
-                location = (cs.location or "").strip() or f"${{MEMORY_DIR}}/skills/{name}/SKILL.md"
+                name = escape_block_text(name)
+                desc = escape_block_text((cs.description or "").strip().split("\n")[0].strip())
+                location = escape_block_text((cs.location or "").strip()) or f"${{MEMORY_DIR}}/skills/{name}/SKILL.md"
                 all_skill_entries.append((name, desc, location))
 
         if not all_skill_entries:

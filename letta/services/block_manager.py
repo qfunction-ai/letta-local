@@ -135,6 +135,10 @@ class BlockManager:
         self, block: PydanticBlock, actor: PydanticUser, attribution=None
     ) -> PydanticBlock:
         """Create a new block based on the Block schema."""
+        from letta.security.block_text import validate_block_label
+
+        if block.label:
+            validate_block_label(block.label)
         # the block VALUE is normalized at the manager — both the
         # /v1/blocks routes and the agents' core-memory block routes
         # write through here
@@ -240,7 +244,11 @@ class BlockManager:
         self, block_id: str, block_update: BlockUpdate, actor: PydanticUser, attribution=None
     ) -> PydanticBlock:
         """Update a block by its ID with the given BlockUpdate object."""
+        from letta.security.block_text import validate_block_label
         from letta.security.hidden_unicode import normalize_and_audit
+
+        if block_update.label:
+            validate_block_label(block_update.label)
 
         if block_update.value:
             block_update.value = await normalize_and_audit(

@@ -601,7 +601,8 @@ async def check_policy(
         from letta.security import audit_helpers as _ah
         from letta.security.secret_scanner import SecretPatternChecker
         from letta.security.content_validator import ContentValidator
-        tool_args = tool_args or {}
+        from letta.security.block_text import decode_memory_tool_args
+        tool_args = decode_memory_tool_args(tool_name, tool_args or {})
 
         # Determine the label for the audit event
         label = "unknown"

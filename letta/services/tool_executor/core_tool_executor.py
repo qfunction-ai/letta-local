@@ -9,7 +9,6 @@ from letta.constants import (
     RETRIEVAL_QUERY_DEFAULT_PAGE_SIZE,
 )
 from letta.log import get_logger
-from letta.security.block_guard import check_read_only_update
 from letta.orm.errors import NoResultFound
 from letta.schemas.agent import AgentState
 from letta.schemas.block import BlockUpdate
@@ -18,6 +17,8 @@ from letta.schemas.sandbox_config import SandboxConfig
 from letta.schemas.tool import Tool
 from letta.schemas.tool_execution_result import ToolExecutionResult
 from letta.schemas.user import User
+from letta.security.block_guard import check_read_only_update
+from letta.security.block_text import decode_block_text, escape_block_text, validate_block_label
 from letta.services.agent_manager import AgentManager
 from letta.services.block_manager import BlockManager
 from letta.services.message_manager import MessageManager
@@ -339,11 +340,12 @@ class LettaCoreToolExecutor(ToolExecutor):
     async def core_memory_append(self, agent_state: AgentState, actor: User, label: str, content: str) -> str:
         if agent_state.memory.get_block(label).read_only:
             raise ValueError(f"{READ_ONLY_BLOCK_EDIT_ERROR}")
+        content = decode_block_text(content)
         current_value = str(agent_state.memory.get_block(label).value)
         new_value = current_value + "\n" + str(content)
         agent_state.memory.update_block_value(label=label, value=new_value)
         await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution, trusted_memory=agent_state.memory)
-        return new_value
+        return escape_block_text(new_value)
 
     async def core_memory_replace(
         self,
@@ -355,13 +357,15 @@ class LettaCoreToolExecutor(ToolExecutor):
     ) -> str:
         if agent_state.memory.get_block(label).read_only:
             raise ValueError(f"{READ_ONLY_BLOCK_EDIT_ERROR}")
+        old_content = decode_block_text(old_content)
+        new_content = decode_block_text(new_content)
         current_value = str(agent_state.memory.get_block(label).value)
         if old_content not in current_value:
-            raise ValueError(f"Old content '{old_content}' not found in memory block '{label}'")
+            raise ValueError(f"Old content '{escape_block_text(old_content)}' not found in memory block '{escape_block_text(label)}'")
         new_value = current_value.replace(str(old_content), str(new_content))
         agent_state.memory.update_block_value(label=label, value=new_value)
         await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution, trusted_memory=agent_state.memory)
-        return new_value
+        return escape_block_text(new_value)
 
     async def memory_replace(
         self,
@@ -393,15 +397,15 @@ class LettaCoreToolExecutor(ToolExecutor):
                 "numbers are for display purposes only)."
             )
 
-        old_string = str(old_string).expandtabs()
-        new_string = str(new_string).expandtabs()
+        old_string = decode_block_text(str(old_string)).expandtabs()
+        new_string = decode_block_text(str(new_string)).expandtabs()
         current_value = str(agent_state.memory.get_block(label).value).expandtabs()
 
         # Check if old_string is unique in the block
         occurences = current_value.count(old_string)
         if occurences == 0:
             raise ValueError(
-                f"No replacement was performed, old_string `{old_string}` did not appear verbatim in memory block with label `{label}`."
+                f"No replacement was performed, old_string `{escape_block_text(old_string)}` did not appear verbatim in memory block with label `{escape_block_text(label)}`."
             )
         elif occurences > 1:
             content_value_lines = current_value.split("\n")
@@ -418,7 +422,7 @@ class LettaCoreToolExecutor(ToolExecutor):
 
         await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution, trusted_memory=agent_state.memory)
 
-        return new_value
+        return escape_block_text(new_value)
 
     async def memory_apply_patch(self, agent_state: AgentState, actor: User, label: str, patch: str) -> str:
         """Apply a simplified unified-diff style patch to one or more memory blocks.
@@ -442,7 +446,7 @@ class LettaCoreToolExecutor(ToolExecutor):
         if CORE_MEMORY_LINE_NUMBER_WARNING in (patch or ""):
             raise ValueError("Patch contains the line number warning banner, which is not allowed. Provide only the text to edit.")
 
-        patch = str(patch).expandtabs()
+        patch = decode_block_text(str(patch)).expandtabs()
 
         def normalize_label_to_path(lbl: str) -> str:
             # Keep consistent with other memory tool path parsing
@@ -554,7 +558,7 @@ class LettaCoreToolExecutor(ToolExecutor):
             agent_state.memory.update_block_value(label=label, value=new_value)
             await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution, trusted_memory=agent_state.memory)
 
-            return new_value
+            return escape_block_text(new_value)
 
         # Extended mode: parse codex-like patch operations for memory blocks
         lines = patch.splitlines()
@@ -758,11 +762,12 @@ class LettaCoreToolExecutor(ToolExecutor):
 
         await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution, trusted_memory=agent_state.memory)
 
-        return new_value
+        return escape_block_text(new_value)
 
     async def memory_rethink(self, agent_state: AgentState, actor: User, label: str, new_memory: str) -> str:
         if agent_state.memory.get_block(label).read_only:
             raise ValueError(f"{READ_ONLY_BLOCK_EDIT_ERROR}")
+        new_memory = decode_block_text(new_memory)
 
         if bool(MEMORY_TOOLS_LINE_NUMBER_PREFIX_REGEX.search(new_memory)):
             raise ValueError(
@@ -790,7 +795,7 @@ class LettaCoreToolExecutor(ToolExecutor):
 
         await self.agent_manager.update_memory_if_changed_async(agent_id=agent_state.id, new_memory=agent_state.memory, actor=actor, attribution=self.attribution, trusted_memory=agent_state.memory)
 
-        return new_memory
+        return escape_block_text(new_memory)
 
     async def memory_finish_edits(self, agent_state: AgentState, actor: User) -> None:
         return None
@@ -826,10 +831,11 @@ class LettaCoreToolExecutor(ToolExecutor):
             # Catch the specific error and re-raise with human-readable names
             raise ValueError(f"Memory block '{label}' is not attached to agent '{agent_state.name}'")
         except Exception as e:
-            return f"Error performing delete: {str(e)}"
+            return f"Error performing delete: {escape_block_text(str(e))}"
 
     async def memory_update_description(self, agent_state: AgentState, actor: User, path: str, description: str) -> str:
         """Update the description of a memory block."""
+        description = decode_block_text(description)
         label = path.removeprefix("/memories/").removeprefix("/").replace("/", "_")
 
         try:
@@ -864,6 +870,12 @@ class LettaCoreToolExecutor(ToolExecutor):
         # Extract memory block labels from paths
         old_label = old_path.removeprefix("/memories/").removeprefix("/").replace("/", "_")
         new_label = new_path.removeprefix("/memories/").removeprefix("/").replace("/", "_")
+        from letta.security.block_text import assert_no_tag_collision
+
+        assert_no_tag_collision(
+            new_label,
+            [b.label for b in agent_state.memory.blocks if b.label != old_label],
+        )
 
         try:
             # Check if old memory block exists
@@ -897,6 +909,12 @@ class LettaCoreToolExecutor(ToolExecutor):
         from letta.schemas.block import Block
 
         label = path.removeprefix("/memories/").removeprefix("/")
+        from letta.security.block_text import assert_no_tag_collision, validate_block_label
+
+        validate_block_label(label)
+        assert_no_tag_collision(label, [b.label for b in agent_state.memory.blocks])
+        description = decode_block_text(description)
+        file_text = decode_block_text(file_text) if file_text is not None else None
 
         # Create a new block and persist it to the database
         new_block = Block(label=label, value=file_text if file_text else "", description=description)
@@ -951,15 +969,15 @@ class LettaCoreToolExecutor(ToolExecutor):
                 "numbers are for display purposes only)."
             )
 
-        old_string = str(old_string).expandtabs()
-        new_string = str(new_string).expandtabs()
+        old_string = decode_block_text(str(old_string)).expandtabs()
+        new_string = decode_block_text(str(new_string)).expandtabs()
         current_value = str(memory_block.value).expandtabs()
 
         # Check if old_string is unique in the block
         occurences = current_value.count(old_string)
         if occurences == 0:
             raise ValueError(
-                f"No replacement was performed, old_string `{old_string}` did not appear verbatim in memory block with label `{label}`."
+                f"No replacement was performed, old_string `{escape_block_text(old_string)}` did not appear verbatim in memory block with label `{escape_block_text(label)}`."
             )
         elif occurences > 1:
             content_value_lines = current_value.split("\n")
@@ -979,10 +997,11 @@ class LettaCoreToolExecutor(ToolExecutor):
 
         await self.agent_manager.rebuild_system_prompt_async(agent_id=agent_state.id, actor=actor, force=True)
 
-        return new_value
+        return escape_block_text(new_value)
 
     async def memory_str_insert(self, agent_state: AgentState, actor: User, path: str, insert_text: str, insert_line: int = -1) -> str:
         """Insert text into a memory block at a specific line."""
+        insert_text = decode_block_text(insert_text)
         label = path.removeprefix("/memories/").removeprefix("/").replace("/", "_")
 
         memory_block = agent_state.memory.get_block(label)
@@ -1042,7 +1061,7 @@ class LettaCoreToolExecutor(ToolExecutor):
 
         await self.agent_manager.rebuild_system_prompt_async(agent_id=agent_state.id, actor=actor, force=True)
 
-        return new_value
+        return escape_block_text(new_value)
 
     async def memory(
         self,
@@ -1064,6 +1083,7 @@ class LettaCoreToolExecutor(ToolExecutor):
                 raise ValueError("Error: path is required for create command")
             if description is None:
                 raise ValueError("Error: description is required for create command")
+            validate_block_label(path)
             return await self.memory_create(agent_state, actor, path, description, file_text)
 
         elif command == "str_replace":
@@ -1088,6 +1108,18 @@ class LettaCoreToolExecutor(ToolExecutor):
             return await self.memory_delete(agent_state, actor, path)
 
         elif command == "rename":
+            if old_path and new_path:
+                new_label = new_path.removeprefix("/memories/").removeprefix("/")
+                old_label = old_path.removeprefix("/memories/").removeprefix("/")
+                validate_block_label(new_label)
+                # the collision is per-agent: the caller's own block set is
+                # in agent_state.memory
+                from letta.security.block_text import assert_no_tag_collision
+
+                assert_no_tag_collision(
+                    new_label,
+                    [b.label for b in agent_state.memory.blocks if b.label != old_label],
+                )
             if path and description:
                 return await self.memory_update_description(agent_state, actor, path, description)
             elif old_path and new_path:

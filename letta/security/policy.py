@@ -458,7 +458,11 @@ def _evaluate_condition(condition: PolicyCondition, context: Dict[str, Any], rul
         # Check all tool_args values for prompt injection patterns
         # Recursively walk nested dicts/lists to find injection at any depth
         from letta.security.content_validator import ContentValidator
-        tool_args = context.get("tool_args", {})
+        tool_name = context.get("tool_name", "")
+        from letta.security.block_text import decode_memory_tool_args
+        # memory-tool arguments are escaped in the prompt: decode BEFORE the
+        # injection patterns run, so "&lt;&lt;SYS&gt;&gt;" is caught as "<<SYS>>"
+        tool_args = decode_memory_tool_args(tool_name, context.get("tool_args", {}))
 
         def _collect_injection_strings(obj):
             if isinstance(obj, str):

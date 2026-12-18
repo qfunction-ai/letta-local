@@ -66,7 +66,7 @@ from letta.schemas.group import Group as PydanticGroup, ManagerType
 from letta.schemas.letta_stop_reason import StopReasonType
 from letta.schemas.llm_config import LLMConfig
 from letta.schemas.memory import ContextWindowOverview, Memory
-from letta.schemas.message import Message, Message as PydanticMessage, MessageCreate, MessageUpdate
+from letta.schemas.message import Message, Message as PydanticMessage, MessageCreate, MessageUpdate, stored_system_text
 from letta.schemas.passage import Passage as PydanticPassage
 from letta.schemas.secret import Secret
 from letta.schemas.source import Source as PydanticSource
@@ -107,7 +107,6 @@ from letta.services.passage_manager import PassageManager
 from letta.services.source_manager import SourceManager
 from letta.services.tool_manager import ToolManager
 from letta.settings import DatabaseChoice, settings
-from letta.schemas.message import stored_system_text
 from letta.utils import (
     bounded_gather,
     calculate_file_defaults_based_on_context_window,
@@ -545,10 +544,11 @@ class AgentManager:
                     # an unknown custom name, a typo — re-raises with no
                     # write: a bad request can never rewrite the base
                     # rows or churn their updated-at attribution.
-                    from letta.orm.tool import Tool as ToolModel
-                    from letta.services.tool_manager import ToolManager, base_tool_names
                     from sqlalchemy import select as sa_select
                     from sqlalchemy.exc import IntegrityError
+
+                    from letta.orm.tool import Tool as ToolModel
+                    from letta.services.tool_manager import ToolManager, base_tool_names
 
                     tool_manager = ToolManager()
                     found_names = set(
@@ -2067,6 +2067,27 @@ class AgentManager:
             modified (bool): whether the memory was updated
         """
         agent_state = await self.get_agent_by_id_async(agent_id=agent_id, actor=actor, include_relationships=["memory", "sources"])
+
+        # the tag-collision check only covers labels that are NEW or CHANGED
+        # in this save — an agent whose stored memory already contains a
+        # colliding pair (legacy data) is not locked out of writes; existing
+        # collisions render with the deterministic suffix instead.
+        from letta.security.block_text import sanitise_tag_name
+
+        _prior = {b.label or "": (b.value or "") for b in agent_state.memory.blocks}
+        _new_tags: dict[str, str] = {}
+        for _block in new_memory.blocks:
+            _label = _block.label or ""
+            _prior_value = _prior.get(_label)
+            if _prior_value is not None and _prior_value == (_block.value or ""):
+                continue  # unchanged label: not introduced by this save
+            _tag = sanitise_tag_name(_label)
+            _other = _new_tags.get(_tag)
+            if _other is not None and _other != _label:
+                raise ValueError(
+                    f"Invalid block label '{_label}': it renders as the same tag as existing label '{_other}'."
+                )
+            _new_tags.setdefault(_tag, _label)
         system_message = await self.message_manager.get_message_by_id_async(message_id=agent_state.message_ids[0], actor=actor)
         temp_tool_rules_solver = ToolRulesSolver(agent_state.tool_rules)
         new_memory_str = new_memory.compile(
@@ -2427,6 +2448,10 @@ class AgentManager:
         attribution=None,
     ) -> PydanticBlock:
         """Modifies a block attached to an agent by its label."""
+        from letta.security.block_text import validate_block_label
+
+        if block_update.label:
+            validate_block_label(block_update.label)
 
         block_id_for_custom_manager: str | None = None
 
@@ -2439,6 +2464,14 @@ class AgentManager:
                     break
             if not matched_block:
                 raise NoResultFound(f"No block with label '{block_label}' found for agent '{agent_id}'")
+
+            if block_update.label and block_update.label != block_label:
+                from letta.security.block_text import assert_no_tag_collision
+
+                assert_no_tag_collision(
+                    block_update.label,
+                    [b.label for b in agent.core_memory if b.label != block_label],
+                )
 
             update_data = block_update.model_dump(to_orm=True, exclude_unset=True, exclude_none=True)
 

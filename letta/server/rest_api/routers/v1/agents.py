@@ -16,6 +16,7 @@ from letta.agents.letta_agent_v3 import LettaAgentV3
 from letta.constants import DEFAULT_MAX_STEPS, DEFAULT_MESSAGE_TOOL, DEFAULT_MESSAGE_TOOL_KWARG, REDIS_RUN_ID_PREFIX
 from letta.data_sources.redis_client import get_redis_client
 from letta.errors import (
+    AgentFileImportError,
     HandleNotFoundError,
     LLMError,
     NoActiveRunsToCancelError,
@@ -71,7 +72,6 @@ from letta.services.summarizer.summarizer_config import CompactionSettings
 from letta.settings import settings
 from letta.utils import is_1_0_sdk_version, safe_create_shielded_task, safe_create_task, truncate_file_visible_content
 from letta.validators import AgentId, BlockId, FileId, MessageId, SourceId, ToolId
-from letta.errors import AgentFileImportError
 
 # These can be forward refs, but because Fastapi needs them at runtime the must be imported normally
 
@@ -1435,9 +1435,13 @@ async def modify_block_for_agent(
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
 
-    block = await server.agent_manager.modify_block_by_label_async(
-        agent_id=agent_id, block_label=block_label, block_update=block_update, actor=actor, attribution=getattr(headers, "attribution", None)
-    )
+    try:
+        block = await server.agent_manager.modify_block_by_label_async(
+            agent_id=agent_id, block_label=block_label, block_update=block_update, actor=actor, attribution=getattr(headers, "attribution", None)
+        )
+    except ValueError as exc:
+        # label validation + collision refusals are client errors
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # This should also trigger a system prompt change in the agent
     await server.agent_manager.rebuild_system_prompt_async(agent_id=agent_id, actor=actor, force=True, update_timestamp=False)

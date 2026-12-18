@@ -2498,3 +2498,58 @@ def test_the_verified_identity_boundary_on_the_cross_app_world(world, suite_app)
     assert codes["own"] == 200, codes
     assert codes["foreign_a"] in (401, 403, 404), codes
     assert codes["foreign_b_header"] in (401, 403, 404), codes
+
+
+def test_core_memory_patch_refuses_reserved_and_out_of_set_labels(world, suite_app, factory):
+    """PATCHing a block's label to a reserved structural name or an
+    out-of-set label is refused (400) and the stored label is unchanged.
+    RED on the docstring-scoped-check tree: the validation never runs and
+    both patches succeed."""
+    async def body_fn(http):
+        headers = _headers(world, "a")
+        # provision a fresh openai provider and pin the handle to it:
+        # the path-id case may have deleted the org's provider, and a
+        # second live provider makes handle-less resolution ambiguous
+        rr = await http.post(
+            "/v1/providers/",
+            json={
+                "name": f"provider-label-red-{uuid.uuid4().hex[:6]}",
+                "provider_type": "openai",
+                "api_key": f"sk-label-red-{uuid.uuid4().hex[:6]}",
+                "base_url": _loopback_url(),
+            },
+            headers=headers,
+        )
+        assert rr.status_code in (200, 201), rr.text
+        provider_name = rr.json().get("name")
+        await _await_provider_models_async(world, suite_app, "a")
+        rr = await http.post(
+            "/v1/agents/",
+            json={
+                "name": f"agent-label-red-{uuid.uuid4().hex[:6]}",
+                "include_base_tool_rules": False,
+                "include_default_source": False,
+                "memory_blocks": [{"label": "probe-a", "value": "probe block"}],
+                "llm_config": _llm_config(provider_name=provider_name),
+            },
+            headers=headers,
+        )
+        assert rr.status_code in (200, 201), rr.text
+        agent_id = rr.json()["id"]
+        label = "probe-a"
+
+        for bad in ("value", "has space"):
+            rr = await http.patch(
+                f"/v1/agents/{agent_id}/core-memory/blocks/{label}",
+                json={"label": bad},
+                headers=headers,
+            )
+            assert rr.status_code >= 400, (bad, rr.status_code, rr.text)
+        rr = await http.get(
+            f"/v1/agents/{agent_id}/core-memory/blocks/{label}",
+            headers=headers,
+        )
+        assert rr.status_code == 200, rr.text
+        assert rr.json()["label"] == label
+
+    _run(_wrapped(suite_app, body_fn))

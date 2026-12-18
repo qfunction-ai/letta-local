@@ -41,6 +41,7 @@ from letta.services.passage_manager import PassageManager
 from letta.services.sandbox_config_manager import SandboxConfigManager
 from letta.services.tool_executor.tool_execution_manager import ToolExecutionManager
 from letta.settings import tool_settings
+from letta.security.block_text import decode_block_text
 
 logger = get_logger(__name__)
 
@@ -558,6 +559,21 @@ class LettaAgentBatch(BaseAgent):
 
     @trace_method
     async def _bulk_rethink_memory_async(self, params: List[ToolExecutionParams]) -> Sequence[tuple[str, ToolExecutionResult]]:
+        # the batch path bypasses the tool executor: decode block-text
+        # arguments here so the stored values are the decoded form
+        params = [
+            ToolExecutionParams(
+                agent_id=param.agent_id,
+                tool_call_name=param.tool_call_name,
+                tool_args={k: decode_block_text(v) if isinstance(v, str) else v for k, v in (param.tool_args or {}).items()},
+                agent_state=param.agent_state,
+                actor=param.actor,
+                sbx_config=param.sbx_config,
+                sbx_env_vars=param.sbx_env_vars,
+                attribution=param.attribution,
+            )
+            for param in params
+        ]
         updates = {}
         queued_positions = {}
         result = []
