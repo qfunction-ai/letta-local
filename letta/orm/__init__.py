@@ -32,6 +32,7 @@ from letta.orm.provider import Provider as Provider
 from letta.orm.provider_model import ProviderModel as ProviderModel
 from letta.orm.provider_trace import ProviderTrace as ProviderTrace
 from letta.orm.provider_trace_metadata import ProviderTraceMetadata as ProviderTraceMetadata
+from letta.orm.provider_trace_retention_lock import ProviderTraceRetentionLock as ProviderTraceRetentionLock
 from letta.orm.run import Run as Run
 from letta.orm.run_metrics import RunMetrics as RunMetrics
 from letta.orm.sandbox_config import (

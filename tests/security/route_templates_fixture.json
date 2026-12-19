@@ -1,6 +1,6 @@
 {
  "recorded_at_head": "b84e7e48f12f1c064e88f1122cb9c82649eaac88",
- "route_count": 556,
+ "route_count": 554,
  "routes": [
   {
    "methods": [
@@ -1453,12 +1453,6 @@
     "GET"
    ],
    "template": "/latest/tags/"
-  },
-  {
-   "methods": [
-    "GET"
-   ],
-   "template": "/latest/telemetry/{step_id}"
   },
   {
    "methods": [
@@ -3203,12 +3197,6 @@
     "GET"
    ],
    "template": "/v1/tags/"
-  },
-  {
-   "methods": [
-    "GET"
-   ],
-   "template": "/v1/telemetry/{step_id}"
   },
   {
    "methods": [

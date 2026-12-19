@@ -3363,6 +3363,400 @@ def test_pg_run_code_does_not_inject_the_multi_agent_tools_source(fresh_pg):
     assert "def x(): ..." in injected, "the ordinary tool's source was not injected"
 
 
+# ---------------------------------------------------------------------------
+# Provider trace capture is off by default.
+# ---------------------------------------------------------------------------
+
+
+def test_pg_the_retention_deletes_the_old_traces_and_keeps_the_fresh_ones(fresh_pg):
+    """The retention: a trace older than the window is deleted, a fresh
+    one is not, the metadata row goes with it, and the counts-only event
+    is written."""
+    import datetime
+
+    engine, factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
+
+    async def _body():
+        from sqlalchemy import select
+
+        from letta.jobs.provider_trace_retention import purge_expired_provider_traces_async
+        from letta.orm.provider_trace import ProviderTrace
+        from letta.orm.provider_trace_metadata import ProviderTraceMetadata
+
+        org_id = await _pg_seed_org_user(factory)
+        now = datetime.datetime.now(datetime.timezone.utc)
+        old = now - datetime.timedelta(days=30)
+        fresh = now - datetime.timedelta(days=1)
+
+        old_id = f"provider_trace-{uuid.uuid4()}"
+        fresh_id = f"provider_trace-{uuid.uuid4()}"
+        meta_old = f"provider_trace-{uuid.uuid4()}"
+        async with factory() as session:
+            session.add(
+                ProviderTrace(
+                    id=old_id,
+                    request_json={"prompt": "old"},
+                    response_json={"completion": "old"},
+                    step_id="step-1",
+                    created_at=old,
+                    organization_id=org_id,
+                )
+            )
+            session.add(
+                ProviderTrace(
+                    id=fresh_id,
+                    request_json={"prompt": "fresh"},
+                    response_json={"completion": "fresh"},
+                    step_id="step-2",
+                    created_at=fresh,
+                    organization_id=org_id,
+                )
+            )
+            session.add(
+                ProviderTraceMetadata(
+                    id=meta_old,
+                    step_id="step-1",
+                    agent_id="agent-1",
+                    created_at=old,
+                    organization_id=org_id,
+                )
+            )
+            await session.commit()
+
+        counts = await purge_expired_provider_traces_async(factory, now=now)
+
+        async def _read():
+            async with factory() as session:
+                traces = (await session.execute(select(ProviderTrace))).scalars().all()
+                metas = (await session.execute(select(ProviderTraceMetadata))).scalars().all()
+                return [t.id for t in traces], [m.id for m in metas]
+
+        remaining, remaining_meta = await _read()
+        return counts, old_id, fresh_id, meta_old, remaining, remaining_meta
+
+    counts, old_id, fresh_id, meta_old, remaining, remaining_meta = asyncio.run(_body())
+    assert old_id not in remaining, "the expired trace was not deleted"
+    assert fresh_id in remaining, "the fresh trace was deleted"
+    assert meta_old not in remaining_meta, "the expired metadata row was not deleted"
+    assert counts["traces_deleted"] >= 1, f"the counts are wrong: {counts}"
+    assert counts["metadata_deleted"] >= 1, f"the counts are wrong: {counts}"
+    assert counts["retention_days"] == 7, f"the retention window is wrong: {counts}"
+
+
+def test_pg_the_trace_is_not_written_when_the_capture_is_off(fresh_pg):
+    """With the capture off, the manager writes NOTHING — the check
+    lives inside the manager, so every producer inherits it."""
+    engine, factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
+
+    async def _body():
+        from sqlalchemy import select
+
+        from letta.orm.provider_trace import ProviderTrace as ProviderTraceOrm
+        from letta.schemas.provider_trace import ProviderTrace
+        from letta.services.telemetry_manager import TelemetryManager
+
+        org_id = await _pg_seed_org_user(factory)
+        actor = await _pg_actor_for(factory, org_id)
+
+        manager = TelemetryManager()
+        result = await manager.create_provider_trace_async(
+            actor=actor,
+            provider_trace=ProviderTrace(
+                id="provider_trace-0123abcd",
+                request_json={"prompt": "the prompt"},
+                response_json={"completion": "the completion"},
+                step_id="step-1",
+            ),
+        )
+
+        async with factory() as session:
+            rows = (await session.execute(select(ProviderTraceOrm))).scalars().all()
+            return result, len(rows)
+
+    result, count = asyncio.run(_body())
+    assert count == 0, f"a trace row was written with the capture off: {count}"
+    assert result is None, f"the manager returned a trace with the capture off: {result}"
+
+
+def test_pg_the_trace_routes_are_admin_only(fresh_pg):
+    """The two trace routes are admin-scoped now: the scope table says
+    admin, and the deprecated telemetry route is gone."""
+    engine, _factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
+
+    from letta.server.rest_api.route_scopes import SCOPE_ADMIN, classify
+
+    assert classify("/v1/steps/{step_id}/trace") == SCOPE_ADMIN, "the step trace route is not admin-scoped"
+    assert classify("/v1/runs/{run_id}/trace") == SCOPE_ADMIN, "the run trace route is not admin-scoped"
+    assert classify("/v1/telemetry/{step_id}") is None, "the telemetry route is still classified"
+
+
+def test_pg_the_admin_scope_refusal_writes_the_event(fresh_pg):
+    """A refused admin-scope request writes the auth_request_denied
+    event in the existing shape, with NO subject."""
+    engine, factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
+
+    async def _body():
+        from sqlalchemy import select
+
+        from letta.orm.security_event import SecurityEvent
+        from letta.server.rest_api.principal import _write_admin_scope_denied_event
+
+        class _Principal:
+            kind = "app"
+            app_id = "app-1"
+
+        await _write_admin_scope_denied_event(_Principal(), "/v1/steps/{step_id}/trace")
+
+        async with factory() as session:
+            rows = (
+                await session.execute(select(SecurityEvent).where(SecurityEvent.event_type == "auth_request_denied"))
+            ).scalars().all()
+            return rows
+
+    rows = asyncio.run(_body())
+    assert rows, "the refusal event was not written"
+    data = rows[-1].event_data
+    assert data.get("route") == "/v1/steps/{step_id}/trace", f"the route is wrong: {data}"
+    assert data.get("reason") == "admin_scope_required", f"the reason is wrong: {data}"
+    # no subject
+    for key in ("idp_subject", "subject", "user_id", "token", "headers"):
+        assert key not in data, f"the event carries {key}: {data}"
+
+
+def test_pg_the_shipped_config_does_not_override_the_operator_file():
+    """The shipped conf.yaml does NOT set the capture key, so an
+    operator's own file (which the loader reads FIRST and the project
+    file LAST — the last file wins) is not overridden by the image."""
+    import pathlib as _pathlib
+
+    shipped = (_pathlib.Path(__file__).resolve().parents[2] / "conf.yaml").read_text()
+    for line in shipped.splitlines():
+        stripped = line.strip()
+        assert not stripped.startswith("track_provider_trace:"), f"the shipped config sets the capture key: {stripped}"
+        assert not stripped.startswith("llm_api_logging:"), f"the shipped config sets the unread logging key: {stripped}"
+
+
+def test_pg_the_retention_leader_election_works_inside_a_running_loop(fresh_pg):
+    """The retention's leader election runs INSIDE the running event
+    loop (the startup awaits it), ON POSTGRES.
+
+    The earlier implementation called `run_until_complete` from inside
+    the running loop, which always raises "This event loop is already
+    running"; the failure was swallowed, no process ever became the
+    leader, and the purge never ran.
+
+    This drives `start_retention_scheduler` inside a running loop and
+    asserts that the job IS registered. It does NOT run a purge — the
+    purge is the job body's own test.
+
+    The module-global database engine is pointed at the fresh Postgres
+    for the duration, so the lock attempt takes the POSTGRES branch
+    (the advisory lock), not the SQLite lock-row branch.
+    """
+    engine, factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
+
+    from letta.server import db as db_module
+
+    saved_engine = db_module.engine
+    saved_factory = db_module.async_session_factory
+    db_module.engine = engine
+    db_module.async_session_factory = factory
+
+    async def _body():
+        from sqlalchemy import text
+
+        from letta.jobs.provider_trace_retention import (
+            RETENTION_ADVISORY_LOCK_KEY,
+            start_retention_scheduler,
+        )
+        from letta.jobs.scheduler import scheduler
+
+        # the engine must be the Postgres one, or the advisory-lock
+        # branch is never taken
+        assert db_module.engine.dialect.name == "postgresql", (
+            f"the engine is {db_module.engine.dialect.name}, not postgresql — the advisory-lock branch is not tested"
+        )
+
+        # the job must not be registered before the call
+        before = scheduler.get_job("purge_provider_traces")
+        assert before is None, "the purge job was already registered before the leader election"
+
+        leader = await start_retention_scheduler(server=None)
+
+        # the job IS registered after the call
+        after = scheduler.get_job("purge_provider_traces")
+        assert after is not None, "the purge job was not registered — the leader election failed silently"
+        assert leader is True, f"the process did not become the leader (leader={leader})"
+
+        # the advisory lock is HELD on a session that stays open
+        from letta.jobs import provider_trace_retention as retention
+
+        held = retention._retention_lock_connection
+        assert held is not None, "the advisory lock was not held on a dedicated connection"
+        # the connection must still be usable — a closed one would have
+        # released the advisory lock
+        probe = await held.execute(text("SELECT 1"))
+        assert probe.scalar() == 1, "the connection holding the advisory lock is not usable"
+
+        # a SECOND session cannot take the same lock while the first
+        # holds it
+        async with factory() as second:
+            got = await second.execute(
+                text("SELECT pg_try_advisory_lock(CAST(:lock_key AS bigint))"),
+                {"lock_key": RETENTION_ADVISORY_LOCK_KEY},
+            )
+            assert got.scalar() is False, "a second session took the advisory lock while the first held it"
+        return True
+
+    try:
+        assert asyncio.run(_body()) is True
+    finally:
+        _retention_reset()
+        db_module.engine = saved_engine
+        db_module.async_session_factory = saved_factory
+
+
+def _retention_reset():
+    """Reset the retention's module state and drop its job.
+
+    The leader flag, the lock session and the retry task are
+    process-global; a test that leaves them set would make the next
+    test believe it is the leader (and would keep a session open).
+    """
+    from letta.jobs import provider_trace_retention as retention
+    from letta.jobs.scheduler import scheduler
+
+    retention._retention_leader = False
+    retention._retention_lock_connection = None
+    retention._retention_retry_task = None
+    try:
+        job = scheduler.get_job("purge_provider_traces")
+        if job is not None:
+            job.remove()
+    except Exception:
+        pass
+
+
+
+def test_pg_the_retention_lock_row_is_not_taken_by_a_second_worker(fresh_pg):
+    """The lock row carries a HOLDER, and it is renewed only by its
+    holder.
+
+    Without the holder, a second worker's retry loop would delete the
+    expired row and lead too, while the first still believes it leads
+    — two leaders, duplicate purges and duplicate audit events. So the
+    row records the holder, the leader renews its own row, and a worker
+    that lost it gives up the leadership and skips the run.
+    """
+    engine, factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
+
+    from letta.server import db as db_module
+
+    saved_engine = db_module.engine
+    saved_factory = db_module.async_session_factory
+    db_module.engine = engine
+    db_module.async_session_factory = factory
+
+    async def _body():
+        import datetime
+
+        from sqlalchemy import text
+
+        from letta.jobs import provider_trace_retention as retention
+
+        now = datetime.datetime.now(datetime.timezone.utc)
+        expired = now - datetime.timedelta(minutes=retention.RETENTION_LOCK_TTL_MINUTES + 1)
+
+        # worker ONE holds the row, and it has EXPIRED (its clock is
+        # past the TTL)
+        async with factory() as session:
+            await session.execute(
+                text(
+                    "INSERT INTO provider_trace_retention_lock (id, acquired_at, expires_at, holder) "
+                    "VALUES (:id, :acquired_at, :expires_at, :holder)"
+                ),
+                {
+                    "id": retention.RETENTION_LOCK_ROW_ID,
+                    "acquired_at": now,
+                    "expires_at": expired,
+                    "holder": "worker-one",
+                },
+            )
+            await session.commit()
+
+        # the holder itself can renew its own row
+        retention._RETENTION_HOLDER = "worker-one"
+        assert await retention._renew_sqlite_lock_row() is True, "the holder could not renew its own row"
+
+        # a DIFFERENT worker cannot renew it
+        retention._RETENTION_HOLDER = "worker-two"
+        assert await retention._renew_sqlite_lock_row() is False, "a second worker renewed a row it does not hold"
+
+        # and the row's holder is unchanged
+        async with factory() as session:
+            got = (
+                await session.execute(
+                    text("SELECT holder FROM provider_trace_retention_lock WHERE id = :id"),
+                    {"id": retention.RETENTION_LOCK_ROW_ID},
+                )
+            ).scalar()
+        assert got == "worker-one", f"the row's holder changed: {got}"
+        return True
+
+    try:
+        assert asyncio.run(_body()) is True
+    finally:
+        _retention_reset()
+        db_module.engine = saved_engine
+        db_module.async_session_factory = saved_factory
+
+
+def test_pg_the_retention_purge_runs_and_deletes_the_old_rows(fresh_pg):
+    """The purge itself: the job body deletes the old rows (it is what
+    the schedule calls), and the counts-only event is written."""
+    engine, factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
+
+    async def _body():
+        import datetime
+
+        from sqlalchemy import select
+
+        from letta.jobs.provider_trace_retention import _run_retention
+        from letta.orm.provider_trace import ProviderTrace
+
+        org_id = await _pg_seed_org_user(factory)
+        now = datetime.datetime.now(datetime.timezone.utc)
+        old_id = "provider_trace-0000aaaa-0000-0000-0000-000000000001"
+        async with factory() as session:
+            session.add(
+                ProviderTrace(
+                    id=old_id,
+                    request_json={"prompt": "old"},
+                    response_json={"completion": "old"},
+                    step_id="step-old",
+                    created_at=now - datetime.timedelta(days=30),
+                    organization_id=org_id,
+                )
+            )
+            await session.commit()
+
+        await _run_retention(server=None)
+
+        async with factory() as session:
+            rows = (await session.execute(select(ProviderTrace))).scalars().all()
+            return [r.id for r in rows]
+
+    remaining = asyncio.run(_body())
+    assert "provider_trace-0000aaaa-0000-0000-0000-000000000001" not in remaining, f"the old trace survived the purge: {remaining}"
+
+
 def test_pg_owner_columns_exist_and_guard_refuses_cross_agent_write(fresh_pg):
     """On Postgres: the ownership columns exist, the guard refuses a
     foreign agent's write (block unchanged, tool_denied recorded), and

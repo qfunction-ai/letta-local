@@ -698,6 +698,23 @@ def setup_tracing(
         app.exception_handler(Exception)(_trace_error_handler)
 
 
+def _payload_capture_enabled() -> bool:
+    """Whether the payload parameters may be recorded on a span.
+
+    Provider trace capture is off by default; with it off, the request,
+    the tool arguments and the tool result are not recorded. The check
+    is lazy (the settings object is imported on first use) so importing
+    this module does not pull the settings in.
+    """
+    try:
+        from letta.settings import settings
+
+        return bool(settings.track_provider_trace)
+    except Exception:
+        # fail closed: no payload is recorded if the state is unknown
+        return False
+
+
 def trace_method(func):
     """Decorator that traces function execution with OpenTelemetry"""
 
@@ -743,6 +760,16 @@ def trace_method(func):
 
             # Priority parameters that should ALWAYS be logged (exempt from opt-out)
             NEVER_SKIP_PARAMS = {"request_data"}
+
+            # The payload parameters — the provider request (the whole
+            # prompt), the tool arguments and the tool result — are
+            # recorded ONLY when provider trace capture is on. With the
+            # capture off, the span keeps the non-payload facts (the
+            # timing, the tool names, the token counts) and none of the
+            # content. Without this, the prompt, the memory and any
+            # canary would land on a span whatever the switch said.
+            if not _payload_capture_enabled():
+                SKIP_PARAMS = SKIP_PARAMS | {"request_data", "function_args", "args", "tool_result", "tool_args"}
 
             # Max size for parameter value strings
             MAX_PARAM_SIZE = 1024 * 1024 * 2  # 2MB (supports ~500k tokens)
@@ -960,12 +987,40 @@ def safe_json_dumps(data) -> str:
         return json.dumps({"error": f"Serialization failed: {str(e)}", "type": str(type(data))})
 
 
+# the span attributes that carry a payload (the provider request, the
+# provider response, the reasoning, the tool arguments and the tool
+# result). They are recorded only when provider trace capture is on.
+_PAYLOAD_ATTRIBUTES = {
+    "request_data",
+    "response_data",
+    "prompt",
+    "completion",
+    "reasoning.content",
+    "tool_args",
+    "tool_result",
+    "function_args",
+}
+
+
 def log_attributes(attributes: Dict[str, Any]) -> None:
     current_span = trace.get_current_span()
     if current_span:
         from letta.otel.redact import REDACTED, is_secret_name  # v0.16.42
 
+        if not _payload_capture_enabled():
+            # the payload attributes are dropped with the capture off —
+            # the span keeps the non-payload facts
+            attributes = {k: v for k, v in attributes.items() if k not in _PAYLOAD_ATTRIBUTES}
         current_span.set_attributes({k: (REDACTED if is_secret_name(k) else v) for k, v in attributes.items()})
+
+
+# the span EVENTS that carry a payload. The event itself still fires
+# (the step happened); its payload attributes do not.
+_PAYLOAD_EVENTS = {
+    "llm_request_sent",
+    "llm_response_received",
+    "reasoning.captured",
+}
 
 
 def log_event(name: str, attributes: Optional[Dict[str, Any]] = None, timestamp: Optional[int] = None) -> None:
@@ -980,6 +1035,11 @@ def log_event(name: str, attributes: Optional[Dict[str, Any]] = None, timestamp:
             return str(v)
 
         from letta.otel.redact import redact_param  # v0.16.42
+
+        if attributes and not _payload_capture_enabled():
+            # a payload event with the capture off keeps only the
+            # non-payload facts
+            attributes = {k: v for k, v in attributes.items() if k not in _PAYLOAD_ATTRIBUTES}
 
         attributes = {k: _safe_convert(redact_param(k, v)) for k, v in attributes.items()} if attributes else None
         current_span.add_event(name=name, attributes=attributes, timestamp=timestamp)

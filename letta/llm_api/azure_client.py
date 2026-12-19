@@ -19,6 +19,24 @@ from letta.settings import model_settings
 
 logger = get_logger(__name__)
 
+def _request_excerpt(request_data: dict) -> str:
+    """A size-bounded excerpt of the provider request for an error log.
+
+    The full request carries the whole prompt, so it is NOT logged. The
+    excerpt is recorded only when provider trace capture is on (the same
+    switch that governs the trace), and it is bounded either way.
+    """
+    from letta.otel.tracing import _payload_capture_enabled
+
+    if not _payload_capture_enabled():
+        return "<request data withheld: provider trace capture is off>"
+    try:
+        text = json.dumps(request_data)
+    except Exception:
+        return "<request data unavailable>"
+    return text[:2000]
+
+
 
 class AzureClient(OpenAIClient):
     @staticmethod
@@ -134,7 +152,7 @@ class AzureClient(OpenAIClient):
                     stream=True,
                 )
             except Exception as e:
-                logger.error(f"Error streaming Azure Responses request: {e} with request data: {json.dumps(request_data)}")
+                logger.error(f"Error streaming Azure Responses request: {e} with request data: {_request_excerpt(request_data)}")
                 raise e
         else:
             try:
@@ -144,7 +162,7 @@ class AzureClient(OpenAIClient):
                     stream_options={"include_usage": True},
                 )
             except Exception as e:
-                logger.error(f"Error streaming Azure Chat Completions request: {e} with request data: {json.dumps(request_data)}")
+                logger.error(f"Error streaming Azure Chat Completions request: {e} with request data: {_request_excerpt(request_data)}")
                 raise e
         return response_stream
 

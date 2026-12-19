@@ -38,7 +38,7 @@ from letta.security import audit_helpers as _ah
 from letta.security import output_filter as _outf
 from letta.observability import step_recorder_integration as _sri
 from letta.orm.errors import NoResultFound
-from letta.otel.tracing import log_event, trace_method, tracer
+from letta.otel.tracing import _payload_capture_enabled, log_event, trace_method, tracer
 from letta.prompts.prompt_generator import PromptGenerator
 from letta.schemas.agent import AgentState, UpdateAgent
 from letta.schemas.enums import AgentType, LLMCallType, MessageStreamStatus, RunStatus, StepStatus
@@ -1736,7 +1736,13 @@ class LettaAgentV2(BaseAgentV2):
             attribution=self.attribution,
         )
         # TODO: Integrate sandbox result
-        log_event(name=f"start_{tool_name}_execution", attributes=tool_args)
+        # the tool arguments are a payload: they are recorded only when
+        # provider trace capture is on. With it off, the event carries
+        # the tool's NAME only.
+        if _payload_capture_enabled():
+            log_event(name=f"start_{tool_name}_execution", attributes=tool_args)
+        else:
+            log_event(name=f"start_{tool_name}_execution", attributes={"tool_name": tool_name})
         tool_execution_result = await tool_execution_manager.execute_tool_async(
             function_name=tool_name,
             function_args=tool_args,
@@ -1755,7 +1761,19 @@ class LettaAgentV2(BaseAgentV2):
                     "tool_id": target_tool.id,
                 },
             )
-        log_event(name=f"finish_{tool_name}_execution", attributes=tool_execution_result.model_dump())
+        # the tool RESULT is a payload (it can carry whatever the tool
+        # returned): recorded only when provider trace capture is on.
+        if _payload_capture_enabled():
+            log_event(name=f"finish_{tool_name}_execution", attributes=tool_execution_result.model_dump())
+        else:
+            log_event(
+                name=f"finish_{tool_name}_execution",
+                attributes={
+                    "tool_name": tool_name,
+                    "success": tool_execution_result.success_flag,
+                    "status": tool_execution_result.status,
+                },
+            )
         return tool_execution_result
 
     @trace_method

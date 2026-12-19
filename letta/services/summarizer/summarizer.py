@@ -573,7 +573,7 @@ async def simple_summary(
                 messages,
                 tool_return_truncation_chars=TOOL_RETURN_TRUNCATION_CHARS,
             )
-            logger.info(f"Full summarization payload: {request_data}")
+            logger.debug(f"Full summarization payload: {request_data}")
 
             if include_ack:
                 logger.info(f"Fallback summarization with ACK for model {llm_config.model}")
@@ -603,7 +603,7 @@ async def simple_summary(
                 # Fallback B: hard-truncate the user transcript to fit a conservative byte budget.
                 # We use bytes (not chars) to be more applicable across languages.
                 logger.warning(f"Clamped tool returns still overflowed ({fallback_error_a}). Falling back to transcript truncation.")
-                logger.info(f"Full fallback summarization payload: {request_data}")
+                logger.debug(f"Full fallback summarization payload: {request_data}")
 
                 # Compute a conservative byte budget for the transcript based on context window
                 try:
@@ -643,7 +643,7 @@ async def simple_summary(
                     )
                 except Exception as fallback_error_b:
                     logger.error(f"Transcript truncation fallback also failed: {fallback_error_b}. Propagating error.")
-                    logger.info(f"Full fallback summarization payload: {request_data}")
+                    logger.debug(f"Full fallback summarization payload: {request_data}")
                     raise llm_client.handle_llm_error(fallback_error_b, llm_config=llm_config)
 
     logger.info(f"Summarized {len(messages)}: {summary}")

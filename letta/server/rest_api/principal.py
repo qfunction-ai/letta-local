@@ -24,7 +24,7 @@ class Principal:
       callback), listed by exact path in the middleware.
     """
 
-    __slots__ = ("kind", "app_id", "credential_id", "insecure")
+    __slots__ = ("app_id", "credential_id", "insecure", "kind")
 
     def __init__(
         self,
@@ -77,6 +77,31 @@ def principal_storage_id(request: Request) -> Optional[str]:
     return None
 
 
+async def _write_admin_scope_denied_event(principal, path: str) -> None:
+    """Record an admin-scope refusal.
+
+    The event reuses the per-app rate limit the other denials use (so a
+    flood of refusals is capped and summarized), and it records NO
+    subject: the route, the reason and the principal's kind only.
+    """
+    try:
+        from letta.server.rest_api import dependencies as _deps
+
+        app_id = getattr(principal, "app_id", None) or getattr(principal, "id", None)
+        if app_id is None:
+            return
+        await _deps._write_auth_denial_event(
+            str(app_id),
+            "admin_scope_required",
+            path,
+            None,
+            _deps._denial_windows,
+        )
+    except Exception:
+        # the refusal must never be masked by an audit failure
+        pass
+
+
 async def enforce_principal(request: Request) -> Principal:
     """App-level guard (a global dependency): the route must not run
     without a principal, and the matched route's scope decides who may
@@ -104,9 +129,7 @@ async def enforce_principal(request: Request) -> Principal:
     # user_id header, on a data-plane route (get_headers re-checks on the
     # routes that carry it; this gate also covers routes without it)
     if request.headers.get("x-letta-organization") is not None:
-        from letta.server.rest_api.route_scopes import SCOPE_APP, SCOPE_APP_NO_USER, classify
-
-        from letta.server.rest_api.route_scopes import request_route_template
+        from letta.server.rest_api.route_scopes import SCOPE_APP, SCOPE_APP_NO_USER, classify, request_route_template
 
         path = request_route_template(request)
         on_data_plane = classify(path) in (SCOPE_APP, SCOPE_APP_NO_USER)
@@ -116,9 +139,7 @@ async def enforce_principal(request: Request) -> Principal:
                 detail="X-Letta-Organization is only accepted on an app request without a user_id header, on a data-plane route",
             )
 
-    from letta.server.rest_api.route_scopes import classify
-
-    from letta.server.rest_api.route_scopes import request_route_template
+    from letta.server.rest_api.route_scopes import classify, request_route_template
 
     path = request_route_template(request)
 
@@ -129,6 +150,12 @@ async def enforce_principal(request: Request) -> Principal:
         return principal
     if scope_kind == "admin":
         if principal.kind != "admin":
+            # The admin credential is deployment-wide, so an admin from
+            # another organization is not a case here: the refusal is
+            # "this principal is not the admin". The event records the
+            # route, the reason and the principal's kind — NO subject
+            # (no user id, no token, no headers).
+            await _write_admin_scope_denied_event(principal, path)
             raise HTTPException(status_code=403, detail="admin credential required")
         return principal
     # app / app_no_user: admin and app principals pass; the data-plane

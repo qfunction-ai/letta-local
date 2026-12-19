@@ -17,7 +17,13 @@ class ProviderTrace(SqlalchemyBase, OrganizationMixin):
 
     __tablename__ = "provider_traces"
     __pydantic_model__ = PydanticProviderTrace
-    __table_args__ = (Index("ix_step_id", "step_id"),)
+    __table_args__ = (
+        Index("ix_step_id", "step_id"),
+        # the provider-trace retention filters on created_at
+        # (the column comes from the base ORM); without this index every
+        # run scans the whole table
+        Index("ix_provider_traces_created_at", "created_at"),
+    )
 
     id: Mapped[str] = mapped_column(
         primary_key=True, doc="Unique provider trace identifier", default=lambda: f"provider_trace-{uuid.uuid4()}"
@@ -25,6 +31,7 @@ class ProviderTrace(SqlalchemyBase, OrganizationMixin):
     request_json: Mapped[dict] = mapped_column(JSON, doc="JSON content of the provider request")
     response_json: Mapped[dict] = mapped_column(JSON, doc="JSON content of the provider response")
     step_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, doc="ID of the step that this trace is associated with")
+
 
     # Telemetry context fields
     agent_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, doc="ID of the agent that generated this trace")

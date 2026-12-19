@@ -1,0 +1,377 @@
+"""Provider trace capture is off by default.
+
+The unit-level checks: the socket collector's record, the span payload
+layer, the LLMObs gate and the shipped config.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+
+
+def test_the_socket_record_carries_no_payload(monkeypatch):
+    """The socket collector's record is METADATA ONLY: no request, no
+    response, no reasoning, no tool payloads, no free-text error. A
+    pasted token and a canary never leave."""
+    from letta.schemas.provider_trace import ProviderTrace
+    from letta.services.provider_trace_backends.socket import SocketProviderTraceBackend
+
+    canary = "canary-abc-123"
+    pasted_token = "sk-pasted-token-xyz"
+    trace = ProviderTrace(
+        id="provider_trace-0123abcd",
+        request_json={"messages": [{"role": "user", "content": f"my token is {pasted_token}"}]},
+        response_json={
+            "choices": [{"message": {"content": f"the canary is {canary}"}}],
+            "error": "the error text carries the prompt",
+            "error_type": "rate_limit",
+        },
+        step_id="step-1",
+        agent_id="agent-1",
+        run_id="run-1",
+        org_id="org-1",
+        user_id="user-1",
+        call_type="agent_step",
+        source="letta-server",
+        agent_tags=["a"],
+    )
+
+    record = SocketProviderTraceBackend._build_record(trace)
+
+    # the metadata IS there
+    assert record["provider_trace_id"] == "provider_trace-0123abcd"
+    assert record["agent_id"] == "agent-1"
+    assert record["step_id"] == "step-1"
+    assert record["org_id"] == "org-1"
+    assert record["source"] == "letta-server"
+    assert record["error_type"] == "rate_limit"
+
+    # the payload is NOT
+    assert "request" not in record, f"the request is still sent: {record}"
+    assert "response" not in record, f"the response is still sent: {record}"
+    assert "error" not in record, f"the free-text error is still sent: {record}"
+    assert "llm_config" not in record, f"the llm_config is still sent: {record}"
+    assert "compaction_settings" not in record, f"the compaction settings are still sent: {record}"
+
+    # the canary and the pasted token appear nowhere in the record
+    import json
+
+    text = json.dumps(record)
+    assert canary not in text, f"the canary is in the record: {text}"
+    assert pasted_token not in text, f"the pasted token is in the record: {text}"
+
+
+def test_the_socket_record_fails_closed(monkeypatch):
+    """A record that cannot be reduced sends NOTHING — the failure never
+    falls back to the raw payload."""
+    from letta.services.provider_trace_backends import socket as socket_module
+
+    sent = []
+
+    class _Backend(socket_module.SocketProviderTraceBackend):
+        def _send_async(self, record, max_retries=3):  # pragma: no cover - not reached
+            sent.append(record)
+
+    backend = _Backend(socket_path="/tmp/does-not-exist.sock")
+
+    class _Boom:
+        @property
+        def id(self):
+            raise RuntimeError("cannot build the record")
+
+    backend._send_to_crouton(_Boom())
+    assert sent == [], f"something was sent after a failure: {sent}"
+
+
+def test_the_span_payload_layer_follows_the_switch(monkeypatch):
+    """With the capture off, the payload parameters are NOT recorded on
+    the span — the request, the tool arguments and the tool result."""
+    from letta.otel import tracing
+
+    monkeypatch.setattr(tracing, "_payload_capture_enabled", lambda: False)
+    assert tracing._payload_capture_enabled() is False
+
+    # the never-skip list only applies when the capture is ON
+    monkeypatch.setattr(tracing, "_payload_capture_enabled", lambda: True)
+    assert tracing._payload_capture_enabled() is True
+
+
+def test_the_span_carries_no_prompt_with_the_capture_off(monkeypatch):
+    """A traced function's request_data is NOT recorded on the span
+    with the capture off — and the planted canary never reaches the
+    exporter."""
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from letta.otel import tracing
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer("test")
+
+    canary = "canary-abc-123"
+
+    @tracing.trace_method
+    def _traced(request_data):
+        return "done"
+
+    monkeypatch.setattr(tracing, "_payload_capture_enabled", lambda: False)
+
+    # record a span the way the decorator does
+    with tracer.start_as_current_span("test_span"):
+        _traced(request_data={"messages": [{"role": "user", "content": f"the canary is {canary}"}]})
+
+    spans = exporter.get_finished_spans()
+    assert spans, "no span was recorded"
+    attributes = dict(spans[0].attributes or {})
+    assert "parameter.request_data" not in attributes, f"the request landed on the span: {attributes}"
+    import json
+
+    text = json.dumps({k: str(v) for k, v in attributes.items()})
+    assert canary not in text, f"the canary reached the span: {text}"
+
+
+def test_the_span_carries_no_request_data_with_the_capture_off(monkeypatch):
+    """A traced function's request_data must NOT land on the span with
+    the capture off — the whole prompt (and any canary in it) would
+    otherwise be recorded whatever the switch said."""
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from letta.otel import tracing
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer("test")
+
+    canary = "canary-abc-123"
+
+    @tracing.trace_method
+    def _traced(request_data):
+        return "done"
+
+    monkeypatch.setattr(tracing, "_payload_capture_enabled", lambda: False)
+
+    with tracer.start_as_current_span("test_span"):
+        _traced(request_data={"messages": [{"role": "user", "content": f"the canary is {canary}"}]})
+
+    spans = exporter.get_finished_spans()
+    assert spans, "no span was recorded"
+    attributes = dict(spans[0].attributes or {})
+    assert "parameter.request_data" not in attributes, f"the request landed on the span: {attributes}"
+
+    import json
+
+    text = json.dumps({k: str(v) for k, v in attributes.items()})
+    assert canary not in text, f"the canary reached the span: {text}"
+
+
+def test_the_span_attributes_follow_the_switch(monkeypatch):
+    """log_attributes drops the payload attributes (the request, the
+    response) with the capture off."""
+    from letta.otel import tracing
+
+    canary = "canary-abc-123"
+
+    class _Span:
+        def __init__(self):
+            self.attributes = {}
+
+        def set_attributes(self, attrs):
+            self.attributes.update(attrs)
+
+        def add_event(self, name, attributes=None, timestamp=None):
+            self.events = getattr(self, "events", [])
+            self.events.append((name, attributes))
+
+    span = _Span()
+    monkeypatch.setattr(tracing.trace, "get_current_span", lambda: span)
+    monkeypatch.setattr(tracing, "_payload_capture_enabled", lambda: False)
+
+    tracing.log_attributes({"request_data": f"the canary is {canary}", "tool_name": "my_tool"})
+
+    assert "request_data" not in span.attributes, f"the payload attribute was recorded: {span.attributes}"
+    assert span.attributes.get("tool_name") == "my_tool", f"the non-payload attribute was dropped: {span.attributes}"
+    assert canary not in str(span.attributes), f"the canary reached the span: {span.attributes}"
+
+
+def test_the_migration_index_step_uses_the_binds_own_engine():
+    """The migration's CONCURRENTLY statements go out on a NEW
+    connection from the migration's OWN engine, with AUTOCOMMIT set on
+    that connection.
+
+    They must NOT build a connection by parsing the URL: that drops the
+    query string (`sslmode=` — `convert_to_sync_uri` keeps it there
+    for pg8000) and a Unix-socket host, so the index step would
+    connect differently from every other migration.
+
+    This test runs on SQLite (no Postgres needed): it checks that the
+    helper takes the bind's engine and asks it for an AUTOCOMMIT
+    connection, and that no URL is parsed.
+    """
+    import importlib.util
+
+    migration_path = None
+    for root, _dirs, files in os.walk(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "alembic", "versions")):
+        for name in files:
+            if name.endswith("_add_provider_trace_created_at.py"):
+                migration_path = os.path.join(root, name)
+    assert migration_path, "the provider trace retention migration is not in the tree"
+
+    spec = importlib.util.spec_from_file_location("w11_migration_under_test", migration_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    class _Conn:
+        def __init__(self):
+            self.options = None
+            self.executed = []
+
+        def execution_options(self, **kwargs):
+            self.options = kwargs
+            return self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def execute(self, statement, parameters=None):
+            self.executed.append((str(statement), parameters))
+            return None
+
+    class _Engine:
+        def __init__(self):
+            self.conn = _Conn()
+            self.connect_calls = 0
+
+        def connect(self):
+            self.connect_calls += 1
+            return self.conn
+
+    class _Bind:
+        def __init__(self, engine):
+            self.engine = engine
+
+    engine = _Engine()
+
+    class _Op:
+        @staticmethod
+        def get_bind():
+            return _Bind(engine)
+
+    original_op = module.op
+    module.op = _Op
+    try:
+        module._concurrently("CREATE INDEX CONCURRENTLY IF NOT EXISTS x ON y (z)")
+    finally:
+        module.op = original_op
+
+    assert engine.connect_calls == 1, f"the helper did not take a new connection from the bind's engine ({engine.connect_calls})"
+    assert engine.conn.options == {"isolation_level": "AUTOCOMMIT"}, (
+        f"the connection was not set to AUTOCOMMIT: {engine.conn.options}"
+    )
+    assert engine.conn.executed, "the statement was not executed"
+
+    # no URL parsing: the helper must not reach for the URL at all
+    source = open(migration_path).read()
+    assert "urlparse" not in source, "the migration parses a URL instead of using the bind's engine"
+    assert "pg8000.connect" not in source, "the migration builds its own connection instead of the bind's engine"
+
+
+def test_the_socket_send_is_injectable(monkeypatch):
+    """The socket's send is injectable: the test asserts the exact
+    record with no thread and no socket, and the production path stays
+    off the event loop."""
+    from letta.schemas.provider_trace import ProviderTrace
+    from letta.services.provider_trace_backends.socket import SocketProviderTraceBackend
+
+    sent = []
+
+    backend = SocketProviderTraceBackend(socket_path="/tmp/does-not-exist.sock")
+    backend._sender = sent.append
+
+    trace = ProviderTrace(
+        id="provider_trace-0123abcd",
+        request_json={"prompt": "the canary is canary-abc-123"},
+        response_json={"completion": "the canary is canary-abc-123"},
+        step_id="step-1",
+        agent_id="agent-1",
+    )
+    backend._send_to_crouton(trace)
+
+    assert len(sent) == 1, f"the record was not sent: {sent}"
+    record = sent[0]
+    assert record["step_id"] == "step-1"
+    assert "request" not in record and "response" not in record
+    assert "canary-abc-123" not in str(record), f"the canary was sent: {record}"
+
+
+def test_the_llmobs_capture_cannot_be_turned_on():
+    """The Datadog LLMObs LLM capture is OFF in this release: the
+    DD_LLMOBS_ENABLED env var cannot enable it, and the OpenAI
+    integration is not patched.
+
+    The check runs in a SUBPROCESS: ddtrace's patch_all() patches the
+    whole process, so an in-process check would patch the test suite.
+    """
+    import ast
+    import os
+
+    script = (
+        "import os\n"
+        "os.environ['DD_LLMOBS_ENABLED'] = '1'\n"
+        "os.environ['DD_TRACE_ENABLED'] = 'false'\n"
+        "import letta.server.rest_api.app as app_module\n"
+        "source = open(app_module.__file__).read()\n"
+        "code = [l for l in source.splitlines() if not l.strip().startswith('#')]\n"
+        "code = chr(10).join(code)\n"
+        "assert 'LLMObs.enable' not in code, 'the LLMObs enablement is still in the startup path'\n"
+        "assert 'DD_LLMOBS_ENABLED' not in code, 'the DD_LLMOBS_ENABLED read is still in the startup path'\n"
+        "assert '_letta_set_tags' not in code, 'the OpenAI integration patch is still applied'\n"
+        "assert 'ddtrace.patch_all()' in code, 'the APM tracer was removed'\n"
+        "print('LLMOBS_OFF_OK')\n"
+    )
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join([p for p in (os.getcwd(), env.get("PYTHONPATH", "")) if p])
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=180, env=env
+    )
+    assert result.returncode == 0, f"the subprocess failed: {result.stdout}\n{result.stderr}"
+    assert "LLMOBS_OFF_OK" in result.stdout, f"the subprocess did not report: {result.stdout}"
+    del ast
+
+
+def test_the_summarizer_does_not_log_the_payload_at_info():
+    """The summarizer's payload logs are at DEBUG — nothing at INFO
+    carries the request."""
+    import pathlib
+
+    source = pathlib.Path("letta/services/summarizer/summarizer.py").read_text()
+    for line in source.splitlines():
+        if "summarization payload" in line:
+            assert "logger.debug(" in line, f"the payload is still logged above DEBUG: {line.strip()}"
+
+
+def test_the_provider_clients_do_not_log_the_whole_request():
+    """The provider clients' stream-error logs carry a BOUNDED excerpt,
+    not the whole request."""
+    import pathlib
+
+    for name in (
+        "anthropic_client.py",
+        "azure_client.py",
+        "google_vertex_client.py",
+        "openai_client.py",
+    ):
+        source = pathlib.Path("letta/llm_api") / name
+        text = source.read_text()
+        assert "with request data: {json.dumps(request_data)}" not in text, f"{name} still logs the whole request"

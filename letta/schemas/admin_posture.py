@@ -32,6 +32,9 @@ class AdminPosture(BaseModel):
     max_steps_ceiling: int = Field(description="The upper bound on requested agent step counts.")
     loop_stop_enabled: bool = Field(description="Whether the agent loop breaker is enabled.")
     tool_network_grants: int = Field(description="How many network grants are on the books (counts only, fail-open).")
+    provider_trace_capture: bool = Field(
+        description="Whether the raw provider request and response is recorded for each step. OFF by default.",
+    )
     db_password_is_default: bool = Field(description="Whether the database password is the known compose default. The value and its length are never reported.")
     server_uid_matches_sandbox: bool | None = Field(None, description="The same-uid gate: the server uid equals the sandbox uid.")
 

@@ -84,6 +84,7 @@ async def build_posture() -> dict:
         executor = None
         detection_error = str(exc)
     _, key_source = settings.resolved_encryption_key()
+    provider_trace_capture = bool(settings.track_provider_trace)
 
     grants = 0
     try:
@@ -112,6 +113,9 @@ async def build_posture() -> dict:
         "max_steps_ceiling": settings.max_steps_ceiling,
         "loop_stop_enabled": bool(loop_cfg.get("enabled", True)),
         "tool_network_grants": grants,
+        # whether the raw provider request and response is
+        # recorded for each step (OFF by default)
+        "provider_trace_capture": provider_trace_capture,
         "db_password_is_default": db_password_is_legacy_default(),
         "server_uid_matches_sandbox": bool(sandbox["server_uid_matches_sandbox"]) if "server_uid_matches_sandbox" in sandbox else None,
         "deployment_id": await get_deployment_id_async(),

@@ -33,6 +33,7 @@ ALLOWLIST = {
     "identities_blocks": "pure join table; both parents carry their own organization",
     "sources_agents": "pure join table; both parents carry their own organization",
     "tools_agents": "pure join table; both parents carry their own organization",
+    "provider_trace_retention_lock": "the retention's deployment-wide lock row (one row for the whole deployment)",
 }
 
 

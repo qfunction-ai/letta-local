@@ -398,6 +398,14 @@ upg_psql() {  # SQL on stdin, inside the letta container. 0.16.41+: the generate
   compose exec -T letta sh -c 'PGPASSWORD=$(cat "${LETTA_DIR:-/data/letta}/pg_password" 2>/dev/null || printf %s "${POSTGRES_PASSWORD:-letta}") exec psql -h localhost -U letta -d letta -tA -v ON_ERROR_STOP=1'
 }
 
+upg44_psql() {  # SQL on stdin, inside the 0.16.44 SINGLE-mode container.
+  # The same form as upg_psql: the password is read INSIDE the container
+  # (from the persisted password file) and never appears in argv, so
+  # nothing that can list the container's processes can see it.
+  # $1 = the container's name.
+  docker exec -i "$1" sh -c 'PGPASSWORD=$(cat "${LETTA_DIR:-/data/letta}/pg_password" 2>/dev/null || printf %s "${POSTGRES_PASSWORD:-letta}") exec psql -h localhost -U letta -d letta -tA -v ON_ERROR_STOP=1'
+}
+
 echo "== ledger =="
 echo "  OLD_IMAGE=${OLD_IMAGE} id=$(docker image inspect --format '{{.Id}}' "${OLD_IMAGE}" 2>/dev/null || echo MISSING)"
 echo "  NEW_IMAGE=${NEW_IMAGE} id=$(docker image inspect --format '{{.Id}}' "${NEW_IMAGE}" 2>/dev/null || echo MISSING)"
@@ -725,9 +733,14 @@ run_44_witness() {
   LETTA44="${PROJ44}-letta"
   W44_PW="upg45pg-$(openssl rand -hex 12)"
   ORIG_TRAP="$(trap -p EXIT)"
+  # where the USER's config file lives in the container: LETTA_DIR (the
+  # .41+ layout puts it under /data/letta), with the pre-.41 path as
+  # the fallback
+  LETTA44_DIR="/data/letta"
   cleanup44() {
     if [ "${UPG_MODE}" = "compose" ]; then
       docker compose --project-directory "${W44}" --env-file "${W44}/.env" -f "${W44}/compose.gen2.yml" -p "${PROJ44}" down -v >/dev/null 2>&1 || true
+      docker volume rm -f "${PROJ44}-data" >/dev/null 2>&1 || true
     else
       docker rm -f "${LETTA44}" >/dev/null 2>&1 || true
       docker volume rm -f "${PROJ44}-data" >/dev/null 2>&1 || true
@@ -740,7 +753,7 @@ run_44_witness() {
 
   up44() {  # $1 image, $2 compose file to use (compose mode only)
     if [ "${UPG_MODE}" = "compose" ]; then
-      docker compose --project-directory "${W44}" --env-file "${W44}/.env" -f "${W44}/$2" -f "${W44}/ovr-ports.yml" -f "${W44}/ovr-img.yml" -p "${PROJ44}" up -d >/dev/null
+      docker compose --project-directory "${W44}" --env-file "${W44}/.env" -f "${W44}/$2" -f "${W44}/ovr-ports.yml" -f "${W44}/ovr-vol.yml" -f "${W44}/ovr-img.yml" -p "${PROJ44}" up -d >/dev/null
     else
       docker rm -f "${LETTA44}" >/dev/null 2>&1 || true
       docker run -d --name "${LETTA44}" -p "127.0.0.1:${PORT}:8283" \
@@ -875,6 +888,11 @@ PY44M
     printf '%s=%s\n' OLLAMA_BASE_URL http://host.docker.internal:11434/v1 >> "${W44}/.env"
     chmod 600 "${W44}/.env"
     printf 'services:\n  letta_server:\n    ports: !override ["127.0.0.1:%s:8283"]\n  letta_db:\n    ports: !override ["127.0.0.1:55434:5432"]\n  letta_nginx:\n    ports: !override ["127.0.0.1:8182:80"]\n' "${PORT}" > "${W44}/ovr-ports.yml"
+    # the operator's own state directory, on a named volume so it
+    # survives the generation swap (the container is recreated for gen
+    # 2; the shipped compose stack has no /data/letta mount, so a
+    # planted conf.yaml would be lost with the container)
+    printf 'services:\n  letta_server:\n    volumes:\n      - %s-data:/data/letta\nvolumes:\n  %s-data:\n' "${PROJ44}" "${PROJ44}" > "${W44}/ovr-vol.yml"
     printf 'services:\n  letta_server:\n    image: %s\n' "${OLD_IMAGE}" > "${W44}/ovr-img.yml"
   else
     printf '%s=%s\n' LETTA_SERVER_SECURE true > "${W44}/single.env"
@@ -969,6 +987,94 @@ except Exception: print("")' 2>/dev/null <<< "${G1_RUN}" || true)"
     ok "44 plant: the gen-1 secret sits encrypted for the agent (the probe tool returns the value to its app under the gen-1 key)"
   else
     inv "44 plant: the planted secret did not take (the probe returned: ${G1_RET:-nothing})"; exit 3
+  fi
+
+  # ---- the .45 telemetry plants (the seeded cases from the plan) ----
+  # (a) old provider-trace rows, written straight into the database, so
+  #     the gen-2 retention job has something to purge. The rows are
+  #     created_at 30 days old: past the 7-day window.
+  if [ "${UPG_MODE}" = "compose" ]; then
+    up44 "${OLD_IMAGE}" compose.gen1.yml || { inv "44 telemetry plant: gen 1 did not come back up"; exit 3; }
+  else
+    up44 "${OLD_IMAGE}" || { inv "44 telemetry plant: gen 1 did not come back up"; exit 3; }
+  fi
+  if ! wait44; then inv "44 telemetry plant: gen 1 did not become healthy"; exit 3; fi
+  # the app's OWN organization (the app creation auto-attaches a
+  # dedicated one): the admin app route carries it
+  TRACE_ORG="$(curl -s "${H[@]}" "${BASE}/v1/admin/apps/${APP1_ID}" | python3 -c 'import sys, json
+try:
+    d = json.load(sys.stdin)
+    orgs = d.get("organizations") or []
+    print(orgs[0].get("organization_id","") if orgs else "")
+except Exception: print("")' 2>/dev/null || true)"
+  if [ -n "${TRACE_ORG}" ]; then
+    if [ "${UPG_MODE}" = "compose" ]; then
+      TRACE_PSQL="docker compose --project-directory ${W44} --env-file ${W44}/.env -f ${W44}/compose.cur.yml -p ${PROJ44} exec -T letta_db psql -U letta -d letta -tA -v ON_ERROR_STOP=1"
+    else
+      TRACE_PSQL="upg44_psql ${LETTA44}"
+    fi
+    for _i in 1 2; do
+      eval "${TRACE_PSQL}" <<< "INSERT INTO provider_traces (id, request_json, response_json, step_id, created_at, organization_id) VALUES ('provider_trace-0000${_i}000-0000-0000-00000000000${_i}', '{\"prompt\": \"old\"}', '{\"completion\": \"old\"}', 'step-old-${_i}', NOW() - INTERVAL '30 days', '${TRACE_ORG}') ON CONFLICT (id) DO NOTHING;" >/dev/null 2>&1 || true
+    done
+    TRACE_PLANTED="$(eval "${TRACE_PSQL}" <<< "SELECT count(*) FROM provider_traces WHERE id LIKE 'provider_trace-0000%';" 2>/dev/null | tr -d '[:space:]' || true)"
+    case "${TRACE_PLANTED}" in
+      2) ok "44 telemetry plant: two old provider-trace rows are in the database (created_at 30 days old, past the 7-day window)" ;;
+      *) inv "44 telemetry plant: the old provider-trace rows did not take (count ${TRACE_PLANTED:-none})" ;;
+    esac
+  else
+    inv "44 telemetry plant: no organization to plant the old provider-trace rows in"; exit 3
+  fi
+
+  # (b) the explicit True, in the SERVER's environment: the operator set
+  #     it on purpose, so the capture must stay ON across the upgrade
+  #     UPG_NEG_NO_TRACE=1 omits it (the negative control: that check
+  #     must then fail).
+  if [ "${UPG_NEG_NO_TRACE:-0}" != "1" ]; then
+    if [ "${UPG_MODE}" = "compose" ]; then
+      printf '%s=%s\n' LETTA_TRACK_PROVIDER_TRACE true >> "${W44}/.env"
+    else
+      printf '%s=%s\n' LETTA_TRACK_PROVIDER_TRACE true >> "${W44}/single.env"
+    fi
+    ok "44 telemetry plant: the explicit LETTA_TRACK_PROVIDER_TRACE=true is set for the upgraded generation"
+  else
+    ok "44 telemetry plant (negative): the explicit LETTA_TRACK_PROVIDER_TRACE=true is NOT set"
+  fi
+
+  # (b2) the retention window: UPG_NEG_LONG_RETENTION=1 makes it 3650
+  #      days, so the old rows are never old enough and the purge check
+  #      must fail.
+  if [ "${UPG_NEG_LONG_RETENTION:-0}" = "1" ]; then
+    if [ "${UPG_MODE}" = "compose" ]; then
+      printf '%s=%s\n' LETTA_TELEMETRY_PROVIDER_TRACE_RETENTION_DAYS 3650 >> "${W44}/.env"
+    else
+      printf '%s=%s\n' LETTA_TELEMETRY_PROVIDER_TRACE_RETENTION_DAYS 3650 >> "${W44}/single.env"
+    fi
+    ok "44 telemetry plant (negative): the retention window is 3650 days, so the old rows are never old enough"
+  fi
+
+  # (c) a user conf.yaml with track_provider_trace: true — the operator's
+  #     OWN file must not be overridden by the shipped /app/conf.yaml.
+  #     UPG_NEG_NO_TRACE=1 omits it too (the negative control: with
+  #     neither the env var nor the operator's file setting the key, the
+  #     capture is off, so the explicit-True check must fail).
+  if [ "${UPG_NEG_NO_TRACE:-0}" != "1" ]; then
+    printf 'letta:\n  track_provider_trace: true\n' > "${W44}/user-conf.yaml"
+  else
+    # the negative control: the operator's file does NOT set the key.
+    # It is still planted, so a file left over from an earlier run on
+    # the shared volume cannot enable the capture behind the control's
+    # back.
+    printf 'letta:\n  track_provider_trace: false\n' > "${W44}/user-conf.yaml"
+  fi
+  if [ "${UPG_MODE}" = "compose" ]; then
+    docker compose --project-directory "${W44}" --env-file "${W44}/.env" -f "${W44}/compose.cur.yml" -p "${PROJ44}" cp "${W44}/user-conf.yaml" "letta_server:${LETTA44_DIR}/conf.yaml" >/dev/null 2>&1 || true
+  else
+    docker cp "${W44}/user-conf.yaml" "${LETTA44}:${LETTA44_DIR}/conf.yaml" >/dev/null 2>&1 || true
+  fi
+  if [ "${UPG_NEG_NO_TRACE:-0}" != "1" ]; then
+    ok "44 telemetry plant: the operator's own conf.yaml (track_provider_trace: true) is planted"
+  else
+    ok "44 telemetry plant (negative): the operator's own conf.yaml does NOT set the key"
   fi
 
   stop44
@@ -1108,6 +1214,73 @@ except Exception: print("")' 2>/dev/null <<< "${G2_RUN}" || true)"
   ALEMBIC_RC="$?"
   verdict_upg_alembic "${ALEMBIC_RC}" "${ALEMBIC_OUT}"
   unset ALEMBIC_OUT
+
+  # ---- the .45 telemetry verdicts ----
+  # (a) the retention purged the old rows the first run after the
+  #     upgrade: the rows are 30 days old and the window is 7 days
+  if [ -n "${TRACE_ORG}" ]; then
+    if [ "${UPG_MODE}" = "compose" ]; then
+      TRACE_PSQL="docker compose --project-directory ${W44} --env-file ${W44}/.env -f ${W44}/compose.cur.yml -p ${PROJ44} exec -T letta_db psql -U letta -d letta -tA -v ON_ERROR_STOP=1"
+    else
+      TRACE_PSQL="docker exec -i ${LETTA44} sh -c 'P=\$(cat \"${LETTA_DIR:-/data/letta}/pg_password\" 2>/dev/null); E=\$(printf \"%s\" \"\$P\" | sed \"s/[^A-Za-z0-9]/%%25\&/g\"); H=\"postgresql://\"; U=\"letta\"; psql \"\${H}\${U}:\${E}@localhost:5432/letta\" -tA -v ON_ERROR_STOP=1'"
+    fi
+    # the retention runs on its own schedule: give it a moment to fire
+    # (the job's first run is scheduled, not awaited at startup)
+    PURGED="unknown"
+    for _try in 1 2 3 4 5 6 7 8 9 10 11 12; do
+      PURGED="$(eval "${TRACE_PSQL}" <<< "SELECT count(*) FROM provider_traces WHERE id LIKE 'provider_trace-0000%';" 2>/dev/null | tr -d '[:space:]' || true)"
+      [ "${PURGED}" = "0" ] && break
+      sleep 5
+    done
+    case "${PURGED}" in
+      0) ok "44 telemetry: the retention purged the old provider-trace rows (the first run after the upgrade)" ;;
+      *) bad "44 telemetry: the old provider-trace rows survived the retention (${PURGED} left)" ;;
+    esac
+    # the index the retention filters on exists
+    IDX="$(eval "${TRACE_PSQL}" <<< "SELECT count(*) FROM pg_indexes WHERE indexname IN ('ix_provider_traces_created_at','ix_provider_trace_metadata_created_at');" 2>/dev/null | tr -d '[:space:]' || true)"
+    case "${IDX}" in
+      2) ok "44 telemetry: the retention's created_at indexes exist on both trace tables" ;;
+      *) bad "44 telemetry: the created_at indexes are missing (${IDX} of 2)" ;;
+    esac
+  fi
+
+  # (b) the explicit True stays on: the posture reports the capture on
+  P_BODY="$(curl -s "${H[@]}" "${BASE}/v1/admin/posture" 2>/dev/null || true)"
+  P_CAPTURE="$(python3 -c 'import json, sys
+try: print(str(json.load(sys.stdin).get("provider_trace_capture")).lower())
+except Exception: print("")' 2>/dev/null <<< "${P_BODY}" || true)"
+  case "${P_CAPTURE}" in
+    true) ok "44 telemetry: the explicit LETTA_TRACK_PROVIDER_TRACE=true stays on across the upgrade (the posture reports it)" ;;
+    *)    bad "44 telemetry: the explicit capture flag did not survive the upgrade (the posture says ${P_CAPTURE:-nothing})" ;;
+  esac
+
+  # (b2) the NEGATIVE control for the explicit True: without the
+  #      planted flag the capture is off, so the check above must fail
+  if [ "${UPG_NEG_NO_TRACE:-0}" = "1" ]; then
+    case "${P_CAPTURE}" in
+      true) bad "44 telemetry (negative): the capture is ON without the planted flag" ;;
+      *)    ok "44 telemetry (negative): the capture is off without the planted flag (the explicit-True check above failed)" ;;
+    esac
+  fi
+
+  # (c) the operator's own conf.yaml is not overridden by the shipped
+  #     /app/conf.yaml: the shipped file must not set the key at all
+  SHIPPED_KEY="$(exec44 sh -c "grep -cE '^[[:space:]]*track_provider_trace:' /app/conf.yaml 2>/dev/null" | tr -d '[:space:]' || true)"
+  case "${SHIPPED_KEY}" in
+    ""|0) ok "44 telemetry: the shipped /app/conf.yaml does not set track_provider_trace (it cannot override the operator's file)" ;;
+    *)    bad "44 telemetry: the shipped /app/conf.yaml sets track_provider_trace (${SHIPPED_KEY} line(s))" ;;
+  esac
+  if [ "${UPG_NEG_NO_TRACE:-0}" = "1" ]; then
+    # the negative control: there is no operator file with the key, so
+    # that check is not part of this run's contract
+    ok "44 telemetry (negative): the operator's conf.yaml check does not apply here"
+  else
+    USER_KEY="$(exec44 sh -c "grep -cE '^[[:space:]]*track_provider_trace:[[:space:]]*true' ${LETTA44_DIR}/conf.yaml 2>/dev/null" | tr -d '[:space:]' || true)"
+    case "${USER_KEY}" in
+      1) ok "44 telemetry: the operator's own conf.yaml still says track_provider_trace: true" ;;
+      *) bad "44 telemetry: the operator's conf.yaml was changed (${USER_KEY:-none} matching line(s))" ;;
+    esac
+  fi
 
   case "${NEG}" in
     1) NEG_TAG=", negative control" ;;

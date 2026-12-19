@@ -307,6 +307,28 @@ async def lifespan(app_: FastAPI):
     except Exception as e:
         logger.error(f"[Worker {worker_id}] Scheduler initialization failed: {e}", exc_info=True)
 
+    # The provider-trace retention has its OWN schedule and its OWN
+    # leader lock, independent of the batch-polling scheduler (which
+    # returns immediately unless batch polling is enabled — a default
+    # deployment would never run a job housed there). The first purge is
+    # SCHEDULED, not awaited: startup does not wait for it, and a
+    # transient lock error never fails startup.
+    try:
+        from letta.jobs.provider_trace_retention import start_retention_scheduler
+
+        await start_retention_scheduler(server)
+        logger.info(f"[Worker {worker_id}] Provider trace retention initialized")
+    except Exception as e:
+        logger.error(f"[Worker {worker_id}] Provider trace retention initialization failed: {e}", exc_info=True)
+
+    # provider trace capture is OFF by default. Say so, loudly,
+    # when it is ON: the raw provider request and response are recorded.
+    if settings.track_provider_trace:
+        logger.warning(
+            "[Worker %s] Provider trace capture is ON: the raw provider request and response are recorded for every step.",
+            worker_id,
+        )
+
     # Initialize EcoLogits for emissions tracking (optional dependency)
     try:
         from letta.emissions.ecologits_bridge import init_ecologits
@@ -439,47 +461,15 @@ def create_application() -> "FastAPI":
 
             ddtrace.patch_all()  # Auto-instrument FastAPI, HTTP, DB, etc.
 
-            llmobs_flag = os.getenv("DD_LLMOBS_ENABLED", "")
-            from ddtrace.llmobs import LLMObs
-
-            try:
-                from ddtrace.llmobs._constants import MODEL_PROVIDER
-                from ddtrace.llmobs._integrations.openai import OpenAIIntegration
-
-                if not getattr(OpenAIIntegration, "_letta_provider_patch_done", False):
-                    original_set_tags = OpenAIIntegration._llmobs_set_tags
-
-                    def _letta_set_tags(self, span, args, kwargs, response=None, operation=""):
-                        original_set_tags(self, span, args, kwargs, response=response, operation=operation)
-
-                        base_url = span.get_tag("openai.api_base")
-                        if not base_url:
-                            try:
-                                client = getattr(self, "_client", None)
-                                base_url = str(getattr(client, "_base_url", "") or "")
-                            except Exception:
-                                base_url = ""
-
-                        u = (base_url or "").lower()
-                        provider = None
-                        if "openrouter" in u:
-                            provider = "openrouter"
-                        elif "groq" in u:
-                            provider = "groq"
-
-                        if provider:
-                            span._set_ctx_item(MODEL_PROVIDER, provider)
-                            span._set_tag_str("openai.request.provider", provider)
-
-                    OpenAIIntegration._llmobs_set_tags = _letta_set_tags
-                    OpenAIIntegration._letta_provider_patch_done = True
-            except Exception:
-                logger.exception("Failed to patch ddtrace OpenAI LLMObs provider detection")
-
-            if llmobs_flag:
-                LLMObs.enable(
-                    ml_app=os.getenv("DD_LLMOBS_ML_APP") or telemetry_settings.datadog_service_name,
-                )
+            # the LLMObs LLM capture is OFF in this release.
+            # It recorded the model's prompt and completion on the
+            # OpenAI integration, and it was enabled by an ENVIRONMENT
+            # VARIABLE (DD_LLMOBS_ENABLED) — so it sat outside every
+            # Letta setting, and DD_LLMOBS_ENABLED=false turned it ON
+            # (only a non-empty string was checked). The LLM capture is
+            # now off with no setting to turn it on; the APM tracer
+            # above stays. The Datadog provider detection patch goes
+            # with it (it only existed for the LLM capture).
 
             logger.info(
                 f"Datadog tracer initialized: env={dd_env}, "

@@ -7,7 +7,7 @@ from letta.otel.tracing import trace_method
 from letta.schemas.provider_trace import ProviderTrace
 from letta.schemas.user import User as PydanticUser
 from letta.services.provider_trace_backends import get_provider_trace_backend, get_provider_trace_backends
-from letta.settings import telemetry_settings
+from letta.settings import settings, telemetry_settings
 from letta.utils import enforce_types
 
 logger = get_logger(__name__)
@@ -53,6 +53,12 @@ class TelemetryManager:
         actor: PydanticUser,
         provider_trace: ProviderTrace,
     ) -> ProviderTrace:
+        # Provider trace capture is OFF by default. The check lives HERE,
+        # in the manager, so every producer inherits it — including the
+        # ones that never looked at the switch.
+        if not settings.track_provider_trace:
+            return None
+
         # Set source if not already set (use LETTA_TELEMETRY_SOURCE, fallback to DD_SERVICE)
         if provider_trace.source is None:
             source = telemetry_settings.source or os.environ.get("DD_SERVICE")
@@ -85,6 +91,10 @@ class TelemetryManager:
         provider_trace: ProviderTrace,
     ) -> ProviderTrace | None:
         """Synchronous version - writes to all backends."""
+        # the switch lives here too (see create_provider_trace_async)
+        if not settings.track_provider_trace:
+            return None
+
         # Set source if not already set (use LETTA_TELEMETRY_SOURCE, fallback to DD_SERVICE)
         if provider_trace.source is None:
             source = telemetry_settings.source or os.environ.get("DD_SERVICE")

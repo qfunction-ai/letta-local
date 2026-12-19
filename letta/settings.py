@@ -668,12 +668,14 @@ class Settings(BaseSettings):
         default=1, ge=0, le=2, description="Exported metric temporality. {0: UNSPECIFIED, 1: DELTA, 2: CUMULATIVE}"
     )
     disable_tracing: bool = Field(default=False, description="Disable OTEL Tracing")
-    llm_api_logging: bool = Field(default=True, description="Enable LLM API logging at each step")
     track_last_agent_run: bool = Field(default=False, description="Update last agent run metrics")
     track_errored_messages: bool = Field(default=True, description="Enable tracking for errored messages")
     track_stop_reason: bool = Field(default=True, description="Enable tracking stop reason on steps.")
     track_agent_run: bool = Field(default=True, description="Enable tracking agent run with cancellation support")
-    track_provider_trace: bool = Field(default=True, description="Enable tracking raw llm request and response at each step")
+    track_provider_trace: bool = Field(
+        default=False,
+        description="Enable tracking raw llm request and response at each step. OFF by default: the trace carries the raw provider request and response.",
+    )
 
     # LLM trace storage for analytics (direct ClickHouse, bypasses OTEL for large payloads)
     # TTL is configured in the ClickHouse DDL (default 90 days)
@@ -942,6 +944,16 @@ class TelemetrySettings(BaseSettings):
     )
 
     # Provider trace backend selection (comma-separated for multi-backend support)
+    provider_trace_retention_days: int = Field(
+        default=7,
+        ge=1,
+        description="How long provider traces are kept before the retention job deletes them (days).",
+    )
+    provider_trace_retention_interval_minutes: int = Field(
+        default=60,
+        ge=1,
+        description="How often the provider trace retention job runs (minutes).",
+    )
     provider_trace_backend: str = Field(
         default="postgres",
         description="Provider trace storage backends (comma-separated): 'postgres', 'clickhouse', 'socket'. Example: 'postgres,socket' for dual-write.",

@@ -61,6 +61,24 @@ DUMMY_FIRST_USER_MESSAGE = "User initializing bootup sequence."
 
 logger = get_logger(__name__)
 
+def _request_excerpt(request_data: dict) -> str:
+    """A size-bounded excerpt of the provider request for an error log.
+
+    The full request carries the whole prompt, so it is NOT logged. The
+    excerpt is recorded only when provider trace capture is on (the same
+    switch that governs the trace), and it is bounded either way.
+    """
+    from letta.otel.tracing import _payload_capture_enabled
+
+    if not _payload_capture_enabled():
+        return "<request data withheld: provider trace capture is off>"
+    try:
+        text = json.dumps(request_data)
+    except Exception:
+        return "<request data unavailable>"
+    return text[:2000]
+
+
 
 def _batch_request_params(params: dict) -> dict:
     """Batch requests build typed params from the shared request builder.
@@ -381,7 +399,7 @@ class AnthropicClient(LLMClientBase):
         try:
             return await client.beta.messages.create(**request_data, betas=betas)
         except Exception as e:
-            logger.error(f"Error streaming Anthropic request: {e} with request data: {json.dumps(request_data)}")
+            logger.error(f"Error streaming Anthropic request: {e} with request data: {_request_excerpt(request_data)}")
             raise e
 
     @trace_method

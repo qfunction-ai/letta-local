@@ -33,7 +33,7 @@ from letta.local_llm.constants import INNER_THOUGHTS_KWARG
 from letta.log import get_logger
 from letta.otel.context import get_ctx_attributes
 from letta.otel.metric_registry import MetricRegistry
-from letta.otel.tracing import log_event, trace_method, tracer
+from letta.otel.tracing import _payload_capture_enabled, log_event, trace_method, tracer
 from letta.schemas.agent import AgentState, UpdateAgent
 from letta.schemas.enums import JobStatus, LLMCallType, ProviderType, StepStatus, ToolType
 from letta.schemas.letta_message import MessageType
@@ -2280,7 +2280,13 @@ class LettaAgent(BaseAgent):
             attribution=self.attribution,
         )
         # TODO: Integrate sandbox result
-        log_event(name=f"start_{tool_name}_execution", attributes=tool_args)
+        # the tool arguments are a payload: they are recorded only when
+        # provider trace capture is on. With it off, the event carries
+        # the tool's NAME only.
+        if _payload_capture_enabled():
+            log_event(name=f"start_{tool_name}_execution", attributes=tool_args)
+        else:
+            log_event(name=f"start_{tool_name}_execution", attributes={"tool_name": tool_name})
         tool_execution_result = await tool_execution_manager.execute_tool_async(
             function_name=tool_name,
             function_args=tool_args,
@@ -2299,5 +2305,17 @@ class LettaAgent(BaseAgent):
                     "tool_id": target_tool.id,
                 },
             )
-        log_event(name=f"finish_{tool_name}_execution", attributes=tool_execution_result.model_dump())
+        # the tool RESULT is a payload (it can carry whatever the tool
+        # returned): recorded only when provider trace capture is on.
+        if _payload_capture_enabled():
+            log_event(name=f"finish_{tool_name}_execution", attributes=tool_execution_result.model_dump())
+        else:
+            log_event(
+                name=f"finish_{tool_name}_execution",
+                attributes={
+                    "tool_name": tool_name,
+                    "success": tool_execution_result.success_flag,
+                    "status": tool_execution_result.status,
+                },
+            )
         return tool_execution_result

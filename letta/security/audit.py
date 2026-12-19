@@ -41,6 +41,9 @@ class SecurityEventType(str, Enum):
     # Tool execution events
     TOOL_EXECUTED = "tool_executed"
     TOOL_DENIED = "tool_denied"
+    # the provider-trace retention job's event — counts only
+    # (the rows deleted, the cutoff, the window). No ids, no content.
+    PROVIDER_TRACE_RETENTION = "provider_trace_retention"
     TOOL_APPROVAL_REQUESTED = "tool_approval_requested"
 
     # Canary events

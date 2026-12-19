@@ -95,6 +95,38 @@ This replaces the 0.16.44 known limit on the context ratio. On the default agent
 
 On Postgres, agent creates that race in a fresh organization now both succeed: before, one of the two could fail with "Tools not found by name" while the other's repair was still committing. SQLite is unchanged.
 
+### Provider trace capture is off by default
+
+The provider trace holds the **raw** provider request and response — the whole prompt and the whole completion. In this release it is **off by default**: nothing is recorded for a step, and the OpenTelemetry span for a step carries the non-payload facts (the timing, the tool names, the token counts) but not the request, the completion, the reasoning or the tool arguments and results.
+
+An operator who wants the traces sets `track_provider_trace: true` in their own `~/.letta/conf.yaml` (or `LETTA_TRACK_PROVIDER_TRACE=true`). **An explicit True stays on.** The server logs a warning at startup when the capture is on, and `GET /v1/admin/posture` reports it as `provider_trace_capture`.
+
+Note for upgrades: an operator's `conf.yaml` copied from the old template keeps `track_provider_trace: true`, and that explicit True stays on. The shipped `conf.yaml` no longer sets the key at all, so it cannot override an operator's own file.
+
+The trace routes now need the **admin** credential:
+
+- `GET /v1/steps/{step_id}/trace` and `GET /v1/runs/{run_id}/trace` are **admin-only**. A client that read a trace before now gets an error; that is a behaviour change.
+- The deprecated `GET /v1/telemetry/{step_id}` route is **removed**; use `GET /v1/steps/{step_id}/trace`.
+- A refused request is recorded as an `auth_request_denied` audit event, with the route and the reason and no subject.
+
+### Provider traces are deleted after seven days
+
+Traces are kept for **seven days** (`letta_telemetry_provider_trace_retention_days`) and then deleted by a retention job that runs on its own schedule, with its own leader lock. **The first purge after the upgrade deletes the traces already stored** — their real age is not knowable, so they are treated as expired. The purge writes an audit event with the counts only (the rows deleted, the cutoff, the window).
+
+The Postgres copy is kept for seven days. The ClickHouse copy is kept by ClickHouse's own TTL (90 days) — two different windows, and the ClickHouse table is not managed by this release's migrations.
+
+### What the telemetry socket sends now
+
+The socket collector's record changed shape: it now carries the **metadata only** — the ids, the tags, the type, the source, the timestamp and the error type. The provider request, the response, the reasoning, the tool arguments and results and the free-text error are **no longer sent**; the record is bounded and non-content-bearing. If a record cannot be reduced, **nothing is sent**.
+
+### The Datadog LLM capture is off
+
+The Datadog LLMObs LLM capture (which recorded the model's prompt and completion) is **off** in this release, with no setting to turn it on; the environment variable that used to enable it no longer does. The Datadog **APM** tracer and the profiler are unchanged.
+
+### Model output is not validated
+
+Nothing validates what a model produces. The provider trace is the raw provider request and response — a tool's output or a document that reached the prompt is in it verbatim. That is why the trace routes are admin-only.
+
 ### Agent-to-agent messaging is disabled in this release
 
 The three multi-agent tools (`send_message_to_agent_and_wait_for_reply`, `send_message_to_agent_async`, `send_message_to_agents_matching_tags`) are disabled: they are not offered to the model, and a call is refused with a named reason before the tool runs. Creating an agent with these tools, or attaching them, now returns an error that clients will see.

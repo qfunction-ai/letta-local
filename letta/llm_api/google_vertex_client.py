@@ -50,6 +50,24 @@ from letta.utils import get_tool_call_id
 
 logger = get_logger(__name__)
 
+def _request_excerpt(request_data: dict) -> str:
+    """A size-bounded excerpt of the provider request for an error log.
+
+    The full request carries the whole prompt, so it is NOT logged. The
+    excerpt is recorded only when provider trace capture is on (the same
+    switch that governs the trace), and it is bounded either way.
+    """
+    from letta.otel.tracing import _payload_capture_enabled
+
+    if not _payload_capture_enabled():
+        return "<request data withheld: provider trace capture is off>"
+    try:
+        text = json.dumps(request_data)
+    except Exception:
+        return "<request data unavailable>"
+    return text[:2000]
+
+
 
 class GoogleVertexClient(LLMClientBase):
     MAX_RETRIES = model_settings.gemini_max_retries
@@ -243,7 +261,7 @@ class GoogleVertexClient(LLMClientBase):
         except errors.APIError as e:
             raise self.handle_llm_error(e)
         except Exception as e:
-            logger.error(f"Error streaming {self._provider_name()} request: {e} with request data: {json.dumps(request_data)}")
+            logger.error(f"Error streaming {self._provider_name()} request: {e} with request data: {_request_excerpt(request_data)}")
             raise e
         # Direct yield - keeps response alive in generator's local scope throughout iteration
         # This is required because the SDK's connection lifecycle is tied to the response object

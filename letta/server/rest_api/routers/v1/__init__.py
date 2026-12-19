@@ -30,7 +30,6 @@ from letta.server.rest_api.routers.v1.security import router as security_router
 from letta.server.rest_api.routers.v1.sources import router as sources_router
 from letta.server.rest_api.routers.v1.steps import router as steps_router
 from letta.server.rest_api.routers.v1.tags import router as tags_router
-from letta.server.rest_api.routers.v1.telemetry import router as telemetry_router
 from letta.server.rest_api.routers.v1.tools import router as tools_router
 from letta.server.rest_api.routers.v1.voice import router as voice_router
 from letta.server.rest_api.routers.v1.zai import router as zai_router
@@ -65,7 +64,6 @@ ROUTERS = [
     runs_router,
     steps_router,
     tags_router,
-    telemetry_router,
     messages_router,
     passages_router,
     voice_router,
