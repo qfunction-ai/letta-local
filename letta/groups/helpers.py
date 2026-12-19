@@ -86,36 +86,59 @@ def load_multi_agent(
             raise ValueError(f"Type {group.manager_type} is not supported.")
 
 
-def stringify_message(message: Message, use_assistant_name: bool = False) -> str | None:
-    assistant_name = message.name or "assistant" if use_assistant_name else "assistant"
+from letta.security.block_text import escape_block_text
+
+
+def _escape_transcript_text(text: str) -> str:
+    """Make transcript text inert: a forged "</turn>" inside content
+    must not close a turn, and a forged "role:" line inside content
+    must not open a fake turn. Entity escaping is owned by
+    escape_block_text (the single escaper for &, <, >); on top of it
+    embedded newlines are escaped so one content blob cannot add
+    lines."""
+    escaped = escape_block_text(str(text))
+    return escaped.replace("\r\n", "\\n").replace("\n", "\\n").replace("\r", "\\r")
+
+
+def _transcript_turn(role_label: str, text: str) -> str:
+    """One turn = ONE line: <turn role="...">escaped content</turn>."""
+    return f'<turn role="{role_label}">{_escape_transcript_text(text)}</turn>'
+
+
+def stringify_message(message: Message) -> str | None:
+    # The label comes from the message's ROLE only — never from
+    # message.name, which a client controls (a name containing quotes
+    # or angle brackets must not become structure). The content is
+    # escaped so forged turn delimiters and forged role lines inside
+    # content stay inert text.
 
     if message.role == "user":
         try:
             messages = []
             for content in message.content:
                 if isinstance(content, TextContent):
-                    messages.append(f"{message.name or 'user'}: {content.text}")
+                    messages.append(_transcript_turn("user", content.text))
                 elif isinstance(content, ImageContent):
-                    messages.append(f"{message.name or 'user'}: [Image Here]")
+                    messages.append(_transcript_turn("user", "[Image Here]"))
             return "\n".join(messages)
         except Exception:
             if message.content and len(message.content) > 0:
-                return f"{message.name or 'user'}: {message.content[0].text}"
+                return _transcript_turn("user", message.content[0].text)
             return None
     elif message.role == "assistant":
         messages = []
         if message.content:
             for content in message.content:
                 if isinstance(content, TextContent):
-                    messages.append(f"{assistant_name}: {content.text}")
+                    messages.append(_transcript_turn("assistant", content.text))
                 elif isinstance(content, ReasoningContent):
-                    messages.append(f"{assistant_name}: <thinking>{content.reasoning}</thinking>")
+                    messages.append(_transcript_turn("assistant", f"<thinking>{content.reasoning}</thinking>"))
         if message.tool_calls:
             for tool_call in message.tool_calls:
                 if tool_call.function.name == "send_message":
-                    messages.append(f"{assistant_name}: {json.loads(tool_call.function.arguments)['message']}")
+                    messages.append(_transcript_turn("assistant", json.loads(tool_call.function.arguments)["message"]))
                 else:
-                    messages.append(f"{assistant_name}: Calling tool {tool_call.function.name}")
+                    messages.append(_transcript_turn("assistant", f"Calling tool {tool_call.function.name}"))
         return "\n".join(messages) if messages else None
     elif message.role == "approval":
         # role == "approval" has two cases:
@@ -129,27 +152,27 @@ def stringify_message(message: Message, use_assistant_name: bool = False) -> str
             if message.content:
                 for content in message.content:
                     if isinstance(content, TextContent):
-                        messages.append(f"{assistant_name}: {content.text}")
+                        messages.append(_transcript_turn("assistant", content.text))
                     elif isinstance(content, ReasoningContent):
-                        messages.append(f"{assistant_name}: <thinking>{content.reasoning}</thinking>")
+                        messages.append(_transcript_turn("assistant", f"<thinking>{content.reasoning}</thinking>"))
             for tool_call in message.tool_calls:
                 if tool_call.function.name == "send_message":
-                    messages.append(f"{assistant_name}: {json.loads(tool_call.function.arguments)['message']}")
+                    messages.append(_transcript_turn("assistant", json.loads(tool_call.function.arguments)["message"]))
                 else:
-                    messages.append(f"{assistant_name}: Calling tool {tool_call.function.name}")
+                    messages.append(_transcript_turn("assistant", f"Calling tool {tool_call.function.name}"))
             return "\n".join(messages) if messages else None
         else:
             # Approval response - user approved/rejected
             if hasattr(message, "approve") and message.approve is not None:
                 status = "approved" if message.approve else "rejected"
                 reason = f": {message.denial_reason}" if hasattr(message, "denial_reason") and message.denial_reason else ""
-                return f"[User {status}{reason}]"
+                return _transcript_turn("user", f"[User {status}{reason}]")
             return None
     elif message.role == "tool":
         if message.content:
             content = json.loads(message.content[0].text)
             if str(content["message"]) != "None":
-                return f"{assistant_name}: Tool call returned {content['message']}"
+                return _transcript_turn("tool", f"Tool call returned {content['message']}")
         return None
     elif message.role == "system":
         return None
@@ -158,9 +181,9 @@ def stringify_message(message: Message, use_assistant_name: bool = False) -> str
             # Handle different content types
             content_item = message.content[0]
             if isinstance(content_item, TextContent):
-                return f"{message.name or 'user'}: {content_item.text}"
+                return _transcript_turn("user", content_item.text)
             elif isinstance(content_item, ReasoningContent):
-                return f"{message.name or 'user'}: <thinking>{content_item.reasoning}</thinking>"
+                return _transcript_turn("user", f"<thinking>{content_item.reasoning}</thinking>")
             elif isinstance(content_item, ImageContent):
-                return f"{message.name or 'user'}: [Image Here]"
+                return _transcript_turn("user", "[Image Here]")
         return None

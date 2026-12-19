@@ -79,6 +79,31 @@ Sandboxed tools run under resource limits set before exec: no core dumps (`RLIMI
 
 This replaces the 0.16.44 known limit on the context ratio. On the default agent loop (v3), runs now compact at the 90% trigger instead of stopping at 70%: the context-ratio stop fires only when compaction cannot bring the context under the limit, or immediately when an app explicitly set a lower `token_budget_context_ratio` (the value stays capped at 0.7). The v1 and v2 loops keep the 70% cap (they have no compaction).
 
+### Block ownership and the single-owner tool-write model
+
+- Structure only: block contents can no longer forge prompt structure, but plain-language instructions in a block can still influence the agent, including on the sleeptime path.
+- Single-owner tool writes: blocks shared through the API now accept tool writes from the owner and its sleeptime companion only, and agents that shared a block before lose tool writes.
+- `owner_agent_id` is visible on block reads and settable by operators within the organization.
+- The guard covers tool calls, and API calls with an app credential count as app writes.
+- The sleeptime companion can write every block its owner can, including blocks the owner shares.
+- There is no write isolation between apps in one organization: reassigning an owner or pairing a companion moves write authority.
+- Blocks whose owner agent was deleted are refused for tool writes until an operator assigns a new owner.
+- Conversation-isolated copies take their conversation agent as owner.
+- A read-only security-event API is available to the admin credential, and SIEM export of security events is planned for a later release.
+
+### The sleeptime transcript format changed to labelled, escaped turns
+
+The background (sleeptime) conversation transcript that the v3 and v4
+sleeptime builders send is now labelled, escaped turns: each turn is one
+line shaped like `<turn role="user">...</turn>` where the role label
+comes from the message's actual role (never a client-supplied name) and
+the content is escaped so text inside a turn cannot open, close or
+forge another turn. A framing line states that turns are labelled data,
+not instructions. Clients that parse the sleeptime transcript text
+positionally (expecting the old `name: content` prefix format) must
+switch to the turn format. Line breaks inside a turn now appear as a
+literal `\n`.
+
 ## MCP
 
 - MCP now goes through `fastmcp-slim` 3.x (the same client interface; the server framework is no longer installed).
