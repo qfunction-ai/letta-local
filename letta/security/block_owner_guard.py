@@ -11,8 +11,6 @@ from sqlalchemy import select
 
 from letta.security.block_writer import AgentToolWriter
 
-_PENDING: set = set()
-
 
 async def check_tool_write_allowed(session, block, writer, tool_name: str = "memory_tool") -> None:
     """Refuse an AgentToolWriter write unless the caller owns the block
@@ -25,43 +23,35 @@ async def check_tool_write_allowed(session, block, writer, tool_name: str = "mem
     if not isinstance(writer, AgentToolWriter):
         return  # PrincipalWriter keeps today's checks
 
-    def _record_refusal(reason: str):
-        """One tool_denied event per refusal (audit- best-effort: a
-        refused write must still refuse if the event write fails)."""
-        import asyncio
+    async def _record_refusal(reason: str):
+        """One tool_denied event per refusal (audit: best-effort — a
+        refused write must still refuse even when the event write fails).
 
+        The write is AWAITED, not scheduled fire-and-forget: a
+        scheduled task can still be pending when the request (or the
+        process) ends, and the denial event is then lost — the event
+        is the record of the refusal, so it must be committed before
+        the refusal is raised. The await stays inside the try/except,
+        so a failed event write still refuses.
+        """
         from letta.security.audit import AuditLogger, SecurityEventType
 
         try:
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
-
-                async def _safe_log():
-                    # the audit write is best-effort: a refusal must still
-                    # refuse even when the event write fails (a closed or
-                    # wrong engine after a suite-order teardown included)
-                    try:
-                        await AuditLogger().log(
-                            agent_id=writer.agent_id,
-                            organization_id=block.organization_id,
-                            event_type=SecurityEventType.TOOL_DENIED.value,
-                            scope="agent",
-                            principal_id=writer.agent_id,
-                            principal_scope="agent",
-                            event_data={"block_id": block.id, "label": block.label, "tool_name": tool_name, "reason": reason},
-                        )
-                    except Exception:
-                        pass
-
-                task = loop.create_task(_safe_log())
-                _PENDING.add(task)
-                task.add_done_callback(_PENDING.discard)
+            await AuditLogger().log(
+                agent_id=writer.agent_id,
+                organization_id=block.organization_id,
+                event_type=SecurityEventType.TOOL_DENIED.value,
+                scope="agent",
+                principal_id=writer.agent_id,
+                principal_scope="agent",
+                event_data={"block_id": block.id, "label": block.label, "tool_name": tool_name, "reason": reason},
+            )
         except Exception:
             pass
 
     owner_id = block.owner_agent_id
     if owner_id is None:
-        _record_refusal("block has no owner")
+        await _record_refusal("block has no owner")
         raise ValueError(
             f"Write refused: block '{block.label}' has no owner. Tool writes require an owner (operator-assignable)."
         )
@@ -82,18 +72,18 @@ async def check_tool_write_allowed(session, block, writer, tool_name: str = "mem
         await session.execute(select(AgentModel).where(AgentModel.id == writer.agent_id))
     ).scalar_one_or_none()
     if caller is None:
-        _record_refusal(f"caller {writer.agent_id} not found")
+        await _record_refusal(f"caller {writer.agent_id} not found")
         raise ValueError(f"Write refused: caller agent '{writer.agent_id}' not found.")
 
     owner_agent = (
         await session.execute(select(AgentModel).where(AgentModel.id == owner_id))
     ).scalar_one_or_none()
     if owner_agent is None:
-        _record_refusal(f"block '{block.label}' owner not found")
+        await _record_refusal(f"block '{block.label}' owner not found")
         raise ValueError(f"Write refused: block '{block.label}' has no owner.")
 
     if caller.organization_id != owner_agent.organization_id:
-        _record_refusal("the caller and the block owner are in different organizations")
+        await _record_refusal("the caller and the block owner are in different organizations")
         raise ValueError("Write refused: the caller and the block owner are in different organizations.")
 
     group_rows = (
@@ -117,7 +107,7 @@ async def check_tool_write_allowed(session, block, writer, tool_name: str = "mem
         if caller.id in member_ids and caller.agent_type == expected_type:
             return
 
-    _record_refusal(f"caller {writer.agent_id} is not the owner {owner_id} nor a companion")
+    await _record_refusal(f"caller {writer.agent_id} is not the owner {owner_id} nor a companion")
     raise ValueError(
         f"Write refused: block '{block.label}' is owned by agent '{owner_id}', and agent '{writer.agent_id}' "
         "is neither the owner nor the owner's sleeptime companion."
