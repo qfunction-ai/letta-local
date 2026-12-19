@@ -1056,8 +1056,14 @@ class LettaAgentV2(BaseAgentV2):
             last_function_response=self.last_function_response,
             error_on_empty=False,  # Return empty list instead of raising error
         ) or list(set(t.name for t in tools))
+        # agent-to-agent messaging is disabled: the multi-agent tools
+        # are never offered to the model
+        from letta.security.agent_to_agent_gate import is_multi_agent_tool_name
+
         allowed_tools = [
-            enable_strict_mode(t.json_schema, strict=self.agent_state.llm_config.strict) for t in tools if t.name in set(valid_tool_names)
+            enable_strict_mode(t.json_schema, strict=self.agent_state.llm_config.strict)
+            for t in tools
+            if t.name in set(valid_tool_names) and not is_multi_agent_tool_name(t.name)
         ]
 
         # Apply small-model constraints: simplify schemas and limit tool count

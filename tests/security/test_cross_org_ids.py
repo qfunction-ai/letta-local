@@ -2417,14 +2417,14 @@ def _pg_maker(uri):
     return engine, async_sessionmaker(engine, expire_on_commit=False)
 
 
-async def _pg_seed_org_user(factory):
+async def _pg_seed_org_user(factory, user_id="user-x"):
     from letta.orm.organization import Organization
     from letta.orm.user import User
 
     org_id = f"org-{uuid.uuid4()}"
     async with factory() as session:
         session.add(Organization(id=org_id, name="the org", privileged_tools=False))
-        session.add(User(id="user-x", name="op", organization_id=org_id))
+        session.add(User(id=user_id, name="op", organization_id=org_id))
         await session.commit()
     return org_id
 
@@ -2496,6 +2496,871 @@ def _pg_create_schema(engine):
             await conn.run_sync(Base.metadata.create_all, tables=Base.metadata.sorted_tables)
 
     asyncio.run(_create())
+
+
+# ---------------------------------------------------------------------------
+# Agent-to-agent messaging is disabled in this release.
+# ---------------------------------------------------------------------------
+
+
+def _offered_tool_names(schemas):
+    """The names of the tools whose schemas the builder offered. The
+    schema is the tool's FUNCTION schema (no name inside), so the name
+    is read from the marker property the seed writes into it."""
+    names = []
+    for sc in schemas:
+        marker = (sc.get("properties") or {}).get("only_for") or {}
+        const = marker.get("const")
+        if const:
+            names.append(const)
+    return names
+
+
+def _pg_agent_state(agent_id, org_id, name, tools=None):
+    """A minimal AgentState (the required fields the schema demands)."""
+    from letta.schemas.agent import AgentState
+    from letta.schemas.block import Block
+    from letta.schemas.embedding_config import EmbeddingConfig
+    from letta.schemas.enums import AgentType
+    from letta.schemas.llm_config import LLMConfig
+    from letta.schemas.memory import Memory
+
+    return AgentState(
+        id=agent_id,
+        name=name,
+        agent_type=AgentType.letta_v1_agent,
+        llm_config=LLMConfig(
+            model="gpt-4o-mini",
+            model_endpoint_type="openai",
+            model_endpoint="https://api.openai.com/v1",
+            context_window=8192,
+            handle="openai/gpt-4o-mini",
+        ),
+        embedding_config=EmbeddingConfig.default_config(provider="openai"),
+        tags=[],
+        memory=Memory(agent_type=AgentType.letta_v1_agent, blocks=[Block(label="persona", value="p", limit=500)]),
+        system="sys",
+        tools=list(tools or []),
+        sources=[],
+        blocks=[],
+        message_ids=[f"message-{uuid.uuid4()}"],
+    )
+
+
+async def _pg_make_multi_agent_tool(factory, org_id, name="send_message_to_agent_async", tool_type=None):
+    """A tool row in the organization. The description and the parameter
+    set are DISTINCT per tool name, so a test can tell which tools the
+    builder offered by their schemas."""
+    from letta.orm.tool import Tool as ToolModel
+    from letta.schemas.enums import ToolType
+
+    tool_id = f"tool-{uuid.uuid4()}"
+    async with factory() as session:
+        session.add(
+            ToolModel(
+                id=tool_id,
+                name=name,
+                description=f"the tool {name}",
+                source_code="def x(): ...",
+                json_schema={"type": "object", "properties": {"only_for": {"type": "string", "const": name}}},
+                default_requires_approval=False,
+                tags=[],
+                return_char_limit=10000,
+                tool_type=tool_type or ToolType.LETTA_MULTI_AGENT_CORE,
+                organization_id=org_id,
+            )
+        )
+        await session.commit()
+    return tool_id
+
+
+async def _pg_attach(factory, agent_id, tool_id):
+    from letta.orm.tools_agents import ToolsAgents
+
+    async with factory() as session:
+        session.add(ToolsAgents(agent_id=agent_id, tool_id=tool_id))
+        await session.commit()
+
+
+async def _pg_agent_tool_names(factory, agent_id):
+    from sqlalchemy import select
+
+    from letta.orm.tool import Tool as ToolModel
+    from letta.orm.tools_agents import ToolsAgents
+
+    async with factory() as session:
+        rows = (
+            await session.execute(
+                select(ToolModel.name)
+                .join(ToolsAgents, ToolsAgents.tool_id == ToolModel.id)
+                .where(ToolsAgents.agent_id == agent_id)
+            )
+        ).scalars().all()
+        return list(rows)
+
+
+async def _pg_event_rows(factory, event_type):
+    from sqlalchemy import select
+
+    from letta.orm.security_event import SecurityEvent
+
+    async with factory() as session:
+        rows = (await session.execute(select(SecurityEvent).where(SecurityEvent.event_type == event_type))).scalars().all()
+        return list(rows)
+
+
+def test_pg_a_multi_agent_tool_call_is_refused_with_the_reason_code(fresh_pg):
+    """The execution refusal: a multi-agent tool call is refused
+    IN-PROCESS, before the tool runs, with the fixed reason code — and
+    the sandbox executor is never called."""
+
+    from letta.services.tool_executor.tool_execution_manager import ToolExecutionManager
+
+    engine, factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
+
+    async def _body():
+
+        org_id = await _pg_seed_org_user(factory)
+        agent_id = await _pg_make_agent(factory, org_id, "the sender")
+        tool_id = await _pg_make_multi_agent_tool(factory, org_id)
+        await _pg_attach(factory, agent_id, tool_id)
+        actor = await _pg_actor_for(factory, org_id)
+
+        from sqlalchemy import select
+
+        from letta.orm.tool import Tool as ToolModel
+
+        async with factory() as session:
+            tool = (await session.execute(select(ToolModel).where(ToolModel.id == tool_id))).scalar_one()
+
+
+        agent_state = _pg_agent_state(agent_id, org_id, "the sender")
+        from letta.security.audit import Attribution
+
+        manager = ToolExecutionManager(
+            agent_state=agent_state,
+            message_manager=None,
+            agent_manager=None,
+            block_manager=None,
+            run_manager=None,
+            passage_manager=None,
+            actor=actor,
+            attribution=Attribution(principal_id="user-x", idp_issuer=None, idp_subject=None, principal_scope="user"),
+        )
+
+        # a spy: the executor must never be reached
+        from letta.services.tool_executor.tool_execution_manager import ToolExecutorFactory
+
+        called = []
+
+        class _Spy:
+            async def execute(self, *args, **kwargs):
+                called.append(args)
+                raise AssertionError("the executor was reached")
+
+        original = ToolExecutorFactory.get_executor
+        ToolExecutorFactory.get_executor = staticmethod(lambda *a, **k: _Spy())
+        try:
+            result = await manager.execute_tool_async(
+                function_name="send_message_to_agent_async",
+                function_args={"message": "hi", "other_agent_id": "agent-x"},
+                tool=tool,
+            )
+        finally:
+            ToolExecutorFactory.get_executor = original
+        return result, called, org_id, factory
+
+    result, called, _org_id, factory = asyncio.run(_body())
+    assert not called, "the tool executor was reached despite the refusal"
+    assert result.status == "error", f"the refusal did not come back as an error: {result.status}"
+    from letta.security.agent_to_agent_gate import REFUSAL_MESSAGE, REFUSAL_REASON_CODE
+
+    assert result.func_return == REFUSAL_MESSAGE, f"the refusal message differs: {result.func_return!r}"
+    assert getattr(result, "_refusal_reason", None) == REFUSAL_MESSAGE
+
+    events = asyncio.run(_pg_event_rows(factory, "tool_denied"))
+    assert events, "no tool_denied event was recorded"
+    event = events[-1]
+    assert event.event_data.get("reason") == REFUSAL_REASON_CODE, f"the reason code differs: {event.event_data}"
+    assert event.event_data.get("tool_name") == "send_message_to_agent_async"
+    # metadata only: no message content, no target id
+    assert "message" not in event.event_data, f"the event carries message content: {event.event_data}"
+    assert "other_agent_id" not in event.event_data, f"the event carries the target id: {event.event_data}"
+
+
+def test_pg_the_refusal_is_identical_across_organizations(fresh_pg):
+    """The refusal is the SAME for a target in this organization, a
+    target in another organization and a nonexistent one — the response
+    cannot be used to probe for agent ids — and the event lands only in
+    the sender's organization."""
+    engine, factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
+
+    async def _body():
+
+        org_id = await _pg_seed_org_user(factory)
+        await _pg_seed_org_user(factory, user_id="user-y")
+        agent_id = await _pg_make_agent(factory, org_id, "the sender")
+        tool_id = await _pg_make_multi_agent_tool(factory, org_id)
+        await _pg_attach(factory, agent_id, tool_id)
+        actor = await _pg_actor_for(factory, org_id)
+
+        from sqlalchemy import select
+
+        from letta.orm.tool import Tool as ToolModel
+        from letta.services.tool_executor.tool_execution_manager import ToolExecutionManager
+
+        async with factory() as session:
+            tool = (await session.execute(select(ToolModel).where(ToolModel.id == tool_id))).scalar_one()
+
+        from letta.security.audit import Attribution
+
+        manager = ToolExecutionManager(
+            agent_state=_pg_agent_state(agent_id, org_id, "the sender"),
+            message_manager=None,
+            agent_manager=None,
+            block_manager=None,
+            run_manager=None,
+            passage_manager=None,
+            actor=actor,
+            attribution=Attribution(principal_id="user-x", idp_issuer=None, idp_subject=None, principal_scope="user"),
+        )
+
+        from letta.schemas.tool import Tool as PydanticTool
+
+        returns = []
+        for target in (agent_id, "agent-does-not-exist"):
+            result = await manager.execute_tool_async(
+                function_name="send_message_to_agent_async",
+                function_args={"message": "hi", "other_agent_id": target},
+                tool=tool,
+            )
+            returns.append(result.func_return)
+        assert PydanticTool is not None
+        return returns, org_id, factory
+
+    returns, org_id, factory = asyncio.run(_body())
+    assert returns[0] == returns[1], f"the refusal differs by target: {returns}"
+
+    events = asyncio.run(_pg_event_rows(factory, "tool_denied"))
+    assert events, "no tool_denied event was recorded"
+    for event in events:
+        assert event.organization_id == org_id, f"the event landed in another organization: {event.organization_id}"
+
+
+def test_pg_attaching_a_multi_agent_tool_is_refused(fresh_pg):
+    """The attach refusals: by name, by id, through the attach route and
+    through the bulk attach path."""
+    engine, factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
+
+    async def _body():
+        from letta.services.agent_manager import AgentManager
+
+        org_id = await _pg_seed_org_user(factory)
+        agent_id = await _pg_make_agent(factory, org_id, "the agent")
+        tool_id = await _pg_make_multi_agent_tool(factory, org_id)
+        actor = await _pg_actor_for(factory, org_id)
+
+        manager = AgentManager()
+        raised = []
+        try:
+            await manager.attach_tool_async(agent_id, tool_id, actor)
+        except Exception as exc:
+            raised.append(("attach", str(exc)))
+        try:
+            await manager.bulk_attach_tools_async(agent_id, [tool_id], actor)
+        except Exception as exc:
+            raised.append(("bulk", str(exc)))
+        return raised, agent_id, tool_id, factory
+
+    raised, agent_id, _tool_id, factory = asyncio.run(_body())
+    assert len(raised) == 2, f"an attach was not refused: {raised}"
+    for where, message in raised:
+        assert "disabled" in message.lower(), f"the refusal message differs ({where}): {message}"
+
+    # the tool was not attached
+    names = asyncio.run(_pg_agent_tool_names(factory, agent_id))
+    assert "send_message_to_agent_async" not in names, f"the refused tool was attached anyway: {names}"
+
+
+def test_pg_creating_an_agent_with_the_multi_agent_tools_is_refused(fresh_pg):
+    """The create refusal: a create that asks for the multi-agent tools
+    is refused, and nothing is written."""
+    engine, factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
+
+    async def _body():
+        from letta.orm.provider import Provider as ProviderOrm
+        from letta.orm.provider_model import ProviderModel as ProviderModelOrm
+        from letta.schemas.agent import CreateAgent
+        from letta.schemas.llm_config import LLMConfig
+        from letta.services.agent_manager import AgentManager
+
+        org_id = await _pg_seed_org_user(factory)
+        actor = await _pg_actor_for(factory, org_id)
+
+        # the org-scoped byok provider model the create resolves
+        provider_id = f"provider-{uuid.uuid4()}"
+        async with factory() as session:
+            session.add(
+                ProviderOrm(
+                    id=provider_id,
+                    name="ollama",
+                    provider_type="ollama",
+                    provider_category="byok",
+                    base_url="http://host.invalid/v1",
+                    organization_id=org_id,
+                )
+            )
+            session.add(
+                ProviderModelOrm(
+                    id=f"model-{uuid.uuid4()}",
+                    provider_id=provider_id,
+                    handle="ollama/nemotron-3-nano:4b",
+                    display_name="nemotron-3-nano:4b",
+                    name="nemotron-3-nano:4b",
+                    model_type="llm",
+                    model_endpoint_type="ollama",
+                    max_context_window=8192,
+                    supports_tool_calling=True,
+                    organization_id=org_id,
+                )
+            )
+            await session.commit()
+
+        manager = AgentManager()
+        raised = None
+        try:
+            await manager.create_agent_async(
+                agent_create=CreateAgent(
+                    name="the agent",
+                    llm_config=LLMConfig(
+                        model="nemotron-3-nano:4b",
+                        model_endpoint_type="ollama",
+                        model_endpoint="http://host.invalid/v1",
+                        context_window=8192,
+                        handle="ollama/nemotron-3-nano:4b",
+                    ),
+                    include_multi_agent_tools=True,
+                ),
+                actor=actor,
+            )
+        except Exception as exc:
+            raised = str(exc)
+        return raised, org_id, factory
+
+    raised, org_id, factory = asyncio.run(_body())
+    assert raised is not None, "the create with the multi-agent tools was accepted"
+    assert "disabled" in raised.lower(), f"the refusal message differs: {raised}"
+
+    from sqlalchemy import select
+
+    from letta.orm.agent import Agent as AgentModel
+
+    async def _count():
+        async with factory() as session:
+            return len((await session.execute(select(AgentModel).where(AgentModel.organization_id == org_id))).scalars().all())
+
+    assert asyncio.run(_count()) == 0, "the refused create wrote an agent row"
+
+
+def test_pg_the_multi_agent_tools_are_not_offered_to_the_model(fresh_pg):
+    """The schema exclusion: the multi-agent tools are never in the tool
+    list the model is given — and a CUSTOM copy imported under a
+    multi-agent NAME is excluded too (the type filter alone would let it
+    through)."""
+    engine, factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
+
+    async def _body():
+        from letta.agents.letta_agent_batch import LettaAgentBatch
+        from letta.helpers.tool_rule_solver import ToolRulesSolver
+        from letta.schemas.enums import ToolType
+
+        org_id = await _pg_seed_org_user(factory)
+        agent_id = await _pg_make_agent(factory, org_id, "the agent")
+        # the real multi-agent tool (its type already excludes it from
+        # the batch builder's type filter)
+        real_id = await _pg_make_multi_agent_tool(factory, org_id, name="send_message_to_agent_async")
+        # a CUSTOM copy imported under a multi-agent name: the type
+        # filter lets it through, only the name check catches it
+        copy_id = await _pg_make_multi_agent_tool(
+            factory, org_id, name="send_message_to_agent_and_wait_for_reply", tool_type=ToolType.CUSTOM
+        )
+        # an ordinary custom tool: it MUST still be offered, or the test
+        # would pass for the wrong reason
+        # an ordinary CUSTOM tool: its SOURCE is pasted into the sandbox
+        # (the CUSTOM path), so the tool is still callable there
+        ordinary_id = await _pg_make_multi_agent_tool(factory, org_id, name="my_own_tool", tool_type=ToolType.CUSTOM)
+        for _tid in (real_id, copy_id, ordinary_id):
+            await _pg_attach(factory, agent_id, _tid)
+
+        from sqlalchemy import select
+
+        from letta.orm.tool import Tool as ToolModel
+        from letta.schemas.tool import Tool as PydanticTool
+
+        async with factory() as session:
+            rows = (await session.execute(select(ToolModel).where(ToolModel.organization_id == org_id))).scalars().all()
+        # the schema builder reads the Pydantic Tool's json_schema and
+        # the tool's NAME (the ORM row's json_schema is the function
+        # schema; the name is the tool's own field)
+        tools = [
+            PydanticTool(
+                name=row.name,
+                tool_type=row.tool_type,
+                description=row.description,
+                source_code=row.source_code,
+                json_schema=row.json_schema,
+                tags=list(row.tags or []),
+                return_char_limit=row.return_char_limit,
+                default_requires_approval=row.default_requires_approval,
+            )
+            for row in rows
+        ]
+
+        agent_state = _pg_agent_state(agent_id, org_id, "the agent", tools=list(tools))
+
+        # a solver that ALLOWS every tool: the builder's OWN name check
+        # is what must exclude the multi-agent names here (the real
+        # solver drops them too — that is the other check, with its own
+        # test below)
+        class _AllowAllSolver:
+            def get_allowed_tool_names(self, available_tools=None, error_on_empty=True, last_function_response=None):
+                return list(available_tools or [])
+
+        schemas = LettaAgentBatch._prepare_tools_per_agent(agent_state, _AllowAllSolver())
+        offered = _offered_tool_names(schemas)
+        assert ToolRulesSolver is not None
+        return offered, len(schemas)
+
+    names, count = asyncio.run(_body())
+    assert "my_own_tool" in names, f"the ordinary custom tool was not offered: {names}"
+    assert count == 1, f"more tools were offered than expected: {names}"
+    assert "send_message_to_agent_async" not in names, f"the multi-agent tool was offered to the model: {names}"
+    assert "send_message_to_agent_and_wait_for_reply" not in names, f"the custom copy under a multi-agent name was offered: {names}"
+
+
+def test_pg_the_run_route_refuses_a_multi_agent_tool(fresh_pg):
+    """The direct tool-run route refuses the three names: the refusal
+    happens in the shared evaluator, before the sandbox executor runs."""
+    engine, factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
+
+    async def _body():
+
+        org_id = await _pg_seed_org_user(factory)
+        agent_id = await _pg_make_agent(factory, org_id, "the agent")
+        tool_id = await _pg_make_multi_agent_tool(factory, org_id)
+        await _pg_attach(factory, agent_id, tool_id)
+        actor = await _pg_actor_for(factory, org_id)
+
+        from sqlalchemy import select
+
+        from letta.orm.tool import Tool as ToolModel
+
+        async with factory() as session:
+            tool = (await session.execute(select(ToolModel).where(ToolModel.id == tool_id))).scalar_one()
+
+        # the shared choke point refuses the name — the call the run
+        # route makes before it executes the tool
+        from letta.security.audit import Attribution
+        from letta.services.tool_executor.tool_execution_manager import ToolExecutionManager
+
+        agent_state = _pg_agent_state(agent_id, org_id, "the agent", tools=[tool])
+        manager = ToolExecutionManager(
+            agent_state=agent_state,
+            message_manager=None,
+            agent_manager=None,
+            block_manager=None,
+            run_manager=None,
+            passage_manager=None,
+            actor=actor,
+            attribution=Attribution(principal_id="user-x", idp_issuer=None, idp_subject=None, principal_scope="user"),
+        )
+
+        from letta.services.tool_executor.tool_execution_manager import ToolExecutorFactory
+
+        called = []
+
+        class _Spy:
+            async def execute(self, *args, **kwargs):
+                called.append(args)
+                raise AssertionError("the executor was reached")
+
+        original = ToolExecutorFactory.get_executor
+        ToolExecutorFactory.get_executor = staticmethod(lambda *a, **k: _Spy())
+        try:
+            result = await manager.execute_tool_async(function_name=tool.name, function_args={}, tool=tool)
+        finally:
+            ToolExecutorFactory.get_executor = original
+        return result, called
+
+    result, called = asyncio.run(_body())
+    assert not called, "the tool executor was reached despite the refusal"
+    assert result.status == "error", f"the refusal did not come back as an error: {result.status}"
+    from letta.security.agent_to_agent_gate import REFUSAL_MESSAGE
+
+    assert result.func_return == REFUSAL_MESSAGE, f"the refusal message differs: {result.func_return!r}"
+    # the route turns the named refusal into a 403
+    assert getattr(result, "_refusal_reason", None) == REFUSAL_MESSAGE
+
+
+def test_pg_the_tool_rule_solver_drops_the_multi_agent_names(fresh_pg):
+    """An existing agent whose tool rules name a multi-agent tool does
+    not stall: the names are removed from the solver's allowed set."""
+    engine, factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
+
+    async def _body():
+        from letta.helpers.tool_rule_solver import ToolRulesSolver
+        from letta.schemas.tool_rule import ChildToolRule
+
+        org_id = await _pg_seed_org_user(factory)
+        await _pg_make_agent(factory, org_id, "the agent")
+
+        solver = ToolRulesSolver(tool_rules=[ChildToolRule(tool_name="send_message_to_agent_async", children=[])])
+        allowed = solver.get_allowed_tool_names(
+            available_tools={"send_message_to_agent_async", "my_own_tool"}, error_on_empty=False
+        )
+        return allowed
+
+    allowed = asyncio.run(_body())
+    assert "send_message_to_agent_async" not in allowed, f"the multi-agent tool stayed in the allowed set: {allowed}"
+
+
+def test_pg_the_refusal_event_carries_no_message_content(fresh_pg):
+    """The event shape: the exact key set — the tool name, the reason
+    code and the tool category — and NOTHING about the message."""
+    engine, factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
+
+    async def _body():
+        from letta.security.audit import Attribution
+        from letta.services.tool_executor.tool_execution_manager import ToolExecutionManager
+
+        org_id = await _pg_seed_org_user(factory)
+        agent_id = await _pg_make_agent(factory, org_id, "the sender")
+        tool_id = await _pg_make_multi_agent_tool(factory, org_id)
+        await _pg_attach(factory, agent_id, tool_id)
+        actor = await _pg_actor_for(factory, org_id)
+
+        from sqlalchemy import select
+
+        from letta.orm.tool import Tool as ToolModel
+
+        async with factory() as session:
+            tool = (await session.execute(select(ToolModel).where(ToolModel.id == tool_id))).scalar_one()
+
+
+        manager = ToolExecutionManager(
+            agent_state=_pg_agent_state(agent_id, org_id, "the sender", tools=[tool]),
+            message_manager=None,
+            agent_manager=None,
+            block_manager=None,
+            run_manager=None,
+            passage_manager=None,
+            actor=actor,
+            attribution=Attribution(principal_id="user-x", idp_issuer=None, idp_subject=None, principal_scope="user"),
+        )
+        await manager.execute_tool_async(
+            function_name="send_message_to_agent_async",
+            function_args={"message": "the secret message", "other_agent_id": "agent-target"},
+            tool=tool,
+        )
+        return await _pg_event_rows(factory, "tool_denied")
+
+    events = asyncio.run(_body())
+    assert events, "no tool_denied event was recorded"
+    data = events[-1].event_data
+    assert set(data.keys()) <= {"tool_name", "reason", "tool_category"}, f"the event carries extra keys: {data}"
+    assert data.get("reason") == "agent_to_agent_messaging_disabled"
+    for key in ("message", "other_agent_id", "args", "content", "text"):
+        assert key not in data, f"the event carries {key}: {data}"
+
+
+def test_pg_an_agent_file_listing_a_multi_agent_tool_is_refused(fresh_pg):
+    """The agent-file import: a file whose tool list holds a multi-agent
+    tool is refused, and NOTHING is written (no agent row, no tool row)."""
+    engine, factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
+
+    async def _body():
+        from letta.schemas.agent_file import AgentFileSchema, AgentSchema, ToolSchema
+
+        org_id = await _pg_seed_org_user(factory)
+        actor = await _pg_actor_for(factory, org_id)
+
+        tool_schema = ToolSchema(
+            id="tool-1",
+            name="send_message_to_agent_async",
+            description="the multi-agent tool",
+            source_code="def send_message_to_agent_async(): ...",
+            source_type="python",
+            json_schema={"type": "object", "properties": {}},
+            tags=[],
+            return_char_limit=10000,
+        )
+        schema = AgentFileSchema(
+            agents=[
+                AgentSchema(
+                    id="agent-1",
+                    name="the imported agent",
+                    tags=[],
+                    tools=[tool_schema.id],
+                )
+            ],
+            groups=[],
+            blocks=[],
+            files=[],
+            sources=[],
+            tools=[tool_schema],
+            mcp_servers=[],
+        )
+
+        from letta.services.agent_serialization_manager import AgentSerializationManager
+
+        manager = AgentSerializationManager(
+            agent_manager=None,
+            tool_manager=None,
+            source_manager=None,
+            block_manager=None,
+            group_manager=None,
+            mcp_manager=None,
+            file_manager=None,
+            file_agent_manager=None,
+            message_manager=None,
+        )
+        raised = None
+        try:
+            await manager.import_file(schema=schema, actor=actor, caller_kind="admin")
+        except Exception as exc:
+            raised = str(exc)
+        return raised, org_id, factory
+
+    raised, org_id, factory = asyncio.run(_body())
+    assert raised is not None, "the agent file with a multi-agent tool was imported"
+    assert "disabled" in raised.lower(), f"the refusal message differs: {raised}"
+
+    from sqlalchemy import select
+
+    from letta.orm.agent import Agent as AgentModel
+    from letta.orm.tool import Tool as ToolModel
+
+    async def _counts():
+        async with factory() as session:
+            agents = (
+                await session.execute(select(AgentModel).where(AgentModel.organization_id == org_id))
+            ).scalars().all()
+            tools = (
+                await session.execute(select(ToolModel).where(ToolModel.organization_id == org_id))
+            ).scalars().all()
+            return len(agents), len(tools)
+
+    agent_count, tool_count = asyncio.run(_counts())
+    assert agent_count == 0, f"the refused import wrote {agent_count} agent rows"
+    assert tool_count == 0, f"the refused import wrote {tool_count} tool rows"
+
+
+def test_pg_an_approved_call_to_a_multi_agent_tool_is_still_refused(fresh_pg):
+    """An approval cannot lift the refusal: with
+    default_requires_approval=True on the tool, the approved call is
+    still refused with the reason code, and the sandbox executor is
+    never called."""
+    engine, factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
+
+    async def _body():
+        from letta.security.audit import Attribution
+
+        org_id = await _pg_seed_org_user(factory)
+        agent_id = await _pg_make_agent(factory, org_id, "the sender")
+        tool_id = await _pg_make_multi_agent_tool(factory, org_id)
+        await _pg_attach(factory, agent_id, tool_id)
+        actor = await _pg_actor_for(factory, org_id)
+
+        from sqlalchemy import select
+
+        from letta.orm.tool import Tool as ToolModel
+
+        async with factory() as session:
+            tool = (await session.execute(select(ToolModel).where(ToolModel.id == tool_id))).scalar_one()
+            # the tool requires approval
+            tool.default_requires_approval = True
+            await session.commit()
+            await session.refresh(tool)
+
+        from letta.services.tool_executor.tool_execution_manager import ToolExecutionManager
+
+        manager = ToolExecutionManager(
+            agent_state=_pg_agent_state(agent_id, org_id, "the sender", tools=[tool]),
+            message_manager=None,
+            agent_manager=None,
+            block_manager=None,
+            run_manager=None,
+            passage_manager=None,
+            actor=actor,
+            attribution=Attribution(principal_id="user-x", idp_issuer=None, idp_subject=None, principal_scope="user"),
+        )
+
+        from letta.services.tool_executor.tool_execution_manager import ToolExecutorFactory
+
+        called = []
+
+        class _Spy:
+            async def execute(self, *args, **kwargs):
+                called.append(args)
+                raise AssertionError("the executor was reached")
+
+        original = ToolExecutorFactory.get_executor
+        ToolExecutorFactory.get_executor = staticmethod(lambda *a, **k: _Spy())
+        try:
+            # the approval is granted (the loop's waive_approval path)
+            result = await manager.execute_tool_async(
+                function_name=tool.name,
+                function_args={"message": "hi", "other_agent_id": "agent-x"},
+                tool=tool,
+            )
+        finally:
+            ToolExecutorFactory.get_executor = original
+        return result, called, tool
+
+    result, called, tool = asyncio.run(_body())
+    assert not called, "the tool executor was reached despite the refusal"
+    assert tool.default_requires_approval is True, "the tool does not require approval in this test"
+    from letta.security.agent_to_agent_gate import REFUSAL_MESSAGE
+
+    assert result.status == "error", f"the refusal did not come back as an error: {result.status}"
+    assert result.func_return == REFUSAL_MESSAGE, f"the refusal message differs: {result.func_return!r}"
+
+
+def test_pg_run_code_with_tools_generates_no_wrapper_for_the_multi_agent_tools(fresh_pg):
+    """The sandbox wrapper set: no wrapper is generated for the three
+    multi-agent names, and an ordinary tool's wrapper IS still there."""
+    engine, factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
+
+    async def _body():
+        from letta.schemas.enums import ToolType
+
+        org_id = await _pg_seed_org_user(factory)
+        agent_id = await _pg_make_agent(factory, org_id, "the agent")
+        multi_id = await _pg_make_multi_agent_tool(factory, org_id)
+        ordinary_id = await _pg_make_multi_agent_tool(factory, org_id, name="my_own_tool", tool_type=ToolType.CUSTOM)
+        await _pg_attach(factory, agent_id, multi_id)
+        await _pg_attach(factory, agent_id, ordinary_id)
+        actor = await _pg_actor_for(factory, org_id)
+
+        from sqlalchemy import select
+
+        from letta.orm.tool import Tool as ToolModel
+
+        async with factory() as session:
+            tools = (
+                await session.execute(select(ToolModel).where(ToolModel.organization_id == org_id))
+            ).scalars().all()
+
+        from letta.schemas.tool import Tool as PydanticTool
+
+        pydantic_tools = [
+            PydanticTool(
+                name=row.name,
+                tool_type=row.tool_type,
+                description=row.description,
+                source_code=row.source_code,
+                source_type=row.source_type,
+                json_schema=row.json_schema,
+                tags=list(row.tags or []),
+                return_char_limit=row.return_char_limit,
+                default_requires_approval=row.default_requires_approval,
+            )
+            for row in tools
+        ]
+
+        from letta.security.audit import Attribution
+        from letta.services.tool_executor.builtin_tool_executor import LettaBuiltinToolExecutor
+
+        executor = LettaBuiltinToolExecutor(
+            message_manager=None,
+            agent_manager=None,
+            block_manager=None,
+            run_manager=None,
+            passage_manager=None,
+            actor=actor,
+            attribution=Attribution(principal_id="user-x", idp_issuer=None, idp_subject=None, principal_scope="user"),
+        )
+        agent_state = _pg_agent_state(agent_id, org_id, "the agent", tools=pydantic_tools)
+        source = LettaBuiltinToolExecutor._build_tool_wrappers(agent_state)
+        assert executor is not None
+        return source, [t.name for t in pydantic_tools]
+
+    source, names = asyncio.run(_body())
+    assert "send_message_to_agent_async" not in source, "the multi-agent tool got a sandbox wrapper"
+    assert "send_message_to_agent_and_wait_for_reply" not in source, "the multi-agent tool got a sandbox wrapper"
+    assert "send_message_to_agents_matching_tags" not in source, "the multi-agent tool got a sandbox wrapper"
+    # the ordinary tool is still there: a CUSTOM tool's source is pasted
+    assert "my_own_tool" in names, "the ordinary tool is missing from the agent"
+    assert "def x(): ..." in source, "the ordinary tool lost its sandbox source"
+
+
+def test_pg_run_code_does_not_inject_the_multi_agent_tools_source(fresh_pg):
+    """run_code (the second builtin) prepends every attached tool's
+    source_code to the sandbox code. The multi-agent tools must be
+    skipped there too: their function body must not reach the sandbox,
+    where the model's code could call it. An ordinary tool's source is
+    still injected."""
+    engine, factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
+
+    async def _body():
+        from letta.schemas.enums import ToolType
+
+        org_id = await _pg_seed_org_user(factory)
+        agent_id = await _pg_make_agent(factory, org_id, "the agent")
+        multi_id = await _pg_make_multi_agent_tool(factory, org_id)
+        copy_id = await _pg_make_multi_agent_tool(
+            factory, org_id, name="send_message_to_agents_matching_tags", tool_type=ToolType.CUSTOM
+        )
+        ordinary_id = await _pg_make_multi_agent_tool(factory, org_id, name="my_own_tool", tool_type=ToolType.CUSTOM)
+        for _tid in (multi_id, copy_id, ordinary_id):
+            await _pg_attach(factory, agent_id, _tid)
+
+        from sqlalchemy import select
+
+        from letta.orm.tool import Tool as ToolModel
+        from letta.schemas.tool import Tool as PydanticTool
+
+        async with factory() as session:
+            rows = (await session.execute(select(ToolModel).where(ToolModel.organization_id == org_id))).scalars().all()
+
+        tools = [
+            PydanticTool(
+                name=row.name,
+                tool_type=row.tool_type,
+                description=row.description,
+                source_code=row.source_code,
+                source_type=row.source_type,
+                json_schema=row.json_schema,
+                tags=list(row.tags or []),
+                return_char_limit=row.return_char_limit,
+                default_requires_approval=row.default_requires_approval,
+            )
+            for row in rows
+        ]
+
+        from letta.services.tool_executor.builtin_tool_executor import LettaBuiltinToolExecutor
+
+        agent_state = _pg_agent_state(agent_id, org_id, "the agent", tools=tools)
+        injected = LettaBuiltinToolExecutor._inject_tool_source("result = 1", agent_state)
+        return injected
+
+    injected = asyncio.run(_body())
+    assert "send_message_to_agent_async" not in injected, "the multi-agent tool's source was injected into the sandbox"
+    assert "send_message_to_agents_matching_tags" not in injected, "the custom copy under a multi-agent name was injected"
+    # the ordinary tool's source is still there
+    assert "def x(): ..." in injected, "the ordinary tool's source was not injected"
 
 
 def test_pg_owner_columns_exist_and_guard_refuses_cross_agent_write(fresh_pg):

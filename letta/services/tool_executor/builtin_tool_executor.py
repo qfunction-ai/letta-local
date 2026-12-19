@@ -183,6 +183,49 @@ class LettaBuiltinToolExecutor(ToolExecutor):
             agent_state=agent_state,
         )
 
+    @staticmethod
+    def _build_tool_wrappers(agent_state: "AgentState") -> str:
+        """The sandbox wrapper set for the agent's tools.
+
+        Agent-to-agent messaging is disabled: the multi-agent tools get NO
+        wrapper, so the sandbox cannot call them at all (not even through
+        the per-agent run endpoint). An ordinary tool's wrapper is
+        unchanged.
+
+        A helper so the wrapper set is testable without the E2B sandbox.
+        """
+        from letta.schemas.enums import ToolType
+        from letta.security.agent_to_agent_gate import is_multi_agent_tool
+
+        source = ""
+        if not (agent_state and agent_state.tools):
+            return source
+
+        for tool in agent_state.tools:
+            if is_multi_agent_tool(tool.name, tool.tool_type):
+                continue
+            if tool.tool_type == ToolType.CUSTOM and tool.source_code:
+                # simply append the source code of the tool
+                # TODO: can get rid of this option
+                source += tool.source_code + "\n\n"
+            else:
+                # invoke the tool through the client
+                # raises an error if LETTA_API_KEY or other envs not set
+                tool_lines = [
+                    f"def {tool.name}(**kwargs):",
+                    "    if not os.getenv('LETTA_API_KEY'):",
+                    "        raise ValueError('LETTA_API_KEY is not set')",
+                    "    if not os.getenv('LETTA_AGENT_ID'):",
+                    "        raise ValueError('LETTA_AGENT_ID is not set')",
+                    f"    result = client.agents.tools.run(agent_id=os.getenv('LETTA_AGENT_ID'), tool_name='{tool.name}', args=kwargs)",
+                    "    if result.status == 'success':",
+                    "        return result.func_return",
+                    "    else:",
+                    "        raise ValueError(result.stderr)",
+                ]
+                source += "\n".join(tool_lines) + "\n\n"
+        return source
+
     async def run_code_with_tools(self, agent_state: "AgentState", code: str) -> ToolExecutionResult:
         # The gate runs FIRST — before anything touches the E2B dependency —
         # so a restrictive-policy agent gets the named refusal and its
@@ -283,30 +326,7 @@ class LettaBuiltinToolExecutor(ToolExecutor):
         # Inject source code from agent's tools to enable programmatic tool calling
         # This allows Claude to compose tools in a single code execution, e.g.:
         #   run_code("result = add(multiply(4, 5), 6)")
-        from letta.schemas.enums import ToolType
-
-        if agent_state and agent_state.tools:
-            for tool in agent_state.tools:
-                if tool.tool_type == ToolType.CUSTOM and tool.source_code:
-                    # simply append the source code of the tool
-                    # TODO: can get rid of this option
-                    tool_source_code += tool.source_code + "\n\n"
-                else:
-                    # invoke the tool through the client
-                    # raises an error if LETTA_API_KEY or other envs not set
-                    tool_lines = [
-                        f"def {tool.name}(**kwargs):",
-                        "    if not os.getenv('LETTA_API_KEY'):",
-                        "        raise ValueError('LETTA_API_KEY is not set')",
-                        "    if not os.getenv('LETTA_AGENT_ID'):",
-                        "        raise ValueError('LETTA_AGENT_ID is not set')",
-                        f"    result = client.agents.tools.run(agent_id=os.getenv('LETTA_AGENT_ID'), tool_name='{tool.name}', args=kwargs)",
-                        "    if result.status == 'success':",
-                        "        return result.func_return",
-                        "    else:",
-                        "        raise ValueError(result.stderr)",
-                    ]
-                    tool_source_code += "\n".join(tool_lines) + "\n\n"
+        tool_source_code += self._build_tool_wrappers(agent_state)
 
         params = {"code": tool_source_code + code}
 
@@ -332,6 +352,33 @@ class LettaBuiltinToolExecutor(ToolExecutor):
             },
             ensure_ascii=False,
         )
+
+    @staticmethod
+    def _inject_tool_source(code: str, agent_state: "AgentState") -> str:
+        """Prepend the agent's tools' source to the sandbox code.
+
+        Agent-to-agent messaging is disabled: the multi-agent tools'
+        source is NOT injected, so the sandbox code cannot call them at
+        all (not even by name). An ordinary tool's source is injected
+        unchanged.
+
+        A helper so the injected source is testable without the E2B
+        sandbox.
+        """
+        if not (agent_state and agent_state.tools):
+            return code
+
+        from letta.security.agent_to_agent_gate import is_multi_agent_tool
+
+        tool_source_code = ""
+        for tool in agent_state.tools:
+            if is_multi_agent_tool(tool.name, tool.tool_type):
+                continue
+            if tool.source_code:
+                tool_source_code += tool.source_code + "\n\n"
+        if tool_source_code:
+            return tool_source_code + code
+        return code
 
     async def run_code(self, agent_state: "AgentState", code: str, language: Literal["python", "js", "ts", "r", "java"]) -> str:
         # The no-injection decision runs FIRST — before anything touches the
@@ -408,13 +455,8 @@ class LettaBuiltinToolExecutor(ToolExecutor):
         #   run_code_with_tools("result = add(multiply(4, 5), 6)")
         # Skipped when the agent's tool policy restricts tool calls: no
         # tool source enters the sandbox on that path.
-        if inject_tools and language == "python" and agent_state and agent_state.tools:
-            tool_source_code = ""
-            for tool in agent_state.tools:
-                if tool.source_code:
-                    tool_source_code += tool.source_code + "\n\n"
-            if tool_source_code:
-                code = tool_source_code + code
+        if inject_tools and language == "python":
+            code = self._inject_tool_source(code, agent_state)
 
         params = {"code": code}
         if language != "python":

@@ -354,6 +354,10 @@ class VoiceAgent(BaseAgent):
         return openai_request
 
     def _build_tool_schemas(self, agent_state: AgentState, external_tools_only=True) -> List[Tool]:
+        # agent-to-agent messaging is disabled: the multi-agent tools are
+        # never offered to the model
+        from letta.security.agent_to_agent_gate import is_multi_agent_tool_name
+
         if external_tools_only:
             tools = [
                 t
@@ -362,6 +366,7 @@ class VoiceAgent(BaseAgent):
             ]
         else:
             tools = agent_state.tools
+        tools = [t for t in tools if not is_multi_agent_tool_name(t.name)]
 
         # Special tool state
         search_memory_utterance_description = (

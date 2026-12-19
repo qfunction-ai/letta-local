@@ -705,6 +705,19 @@ class AgentSerializationManager:
                 from letta.services.tool_manager import check_import_tool_overwrites
                 check_import_tool_overwrites(pydantic_tools, _existing_by_name)
 
+                # agent-to-agent messaging is disabled: an agent FILE
+                # that lists a multi-agent tool is refused BEFORE the
+                # bulk upsert, so nothing is written (no tool row, no
+                # agent row).
+                from letta.security.agent_to_agent_gate import is_multi_agent_tool
+
+                for _pt in pydantic_tools:
+                    if is_multi_agent_tool(_pt.name, _pt.tool_type):
+                        raise ValueError(
+                            "Agent-to-agent messaging is disabled in this release: the agent file lists a "
+                            f"multi-agent tool ({_pt.name})."
+                        )
+
                 # bulk upsert all tools at once
                 created_tools = await self.tool_manager.bulk_upsert_tools_async(
                     pydantic_tools, actor, override_existing_tools=override_existing_tools, attribution=attribution
@@ -1004,6 +1017,30 @@ class AgentSerializationManager:
                 # Remap tool_ids from file IDs to database IDs
                 if agent_data.get("tool_ids"):
                     agent_data["tool_ids"] = [file_to_db_ids[file_id] for file_id in agent_data["tool_ids"]]
+                    # agent-to-agent messaging is disabled: an agent
+                    # FILE that lists a multi-agent tool is refused, even
+                    # though include_multi_agent_tools is False.
+                    from sqlalchemy import select as _sa_select
+
+                    from letta.security.agent_to_agent_gate import is_multi_agent_tool
+
+                    for _tid in agent_data["tool_ids"]:
+                        # the lookup is scoped to the actor's organization:
+                        # the ids are remapped to this import's own rows,
+                        # but the lookup must not trust that
+                        _row = (
+                            await session.execute(
+                                _sa_select(ToolModel.name, ToolModel.tool_type).where(
+                                    ToolModel.id == _tid,
+                                    ToolModel.organization_id == actor.organization_id,
+                                )
+                            )
+                        ).first()
+                        if _row is not None and is_multi_agent_tool(_row[0], _row[1]):
+                            raise ValueError(
+                                "Agent-to-agent messaging is disabled in this release: the agent file lists a "
+                                f"multi-agent tool ({_row[0]})."
+                            )
 
                 # Remap block_ids from file IDs to database IDs
                 if agent_data.get("block_ids"):

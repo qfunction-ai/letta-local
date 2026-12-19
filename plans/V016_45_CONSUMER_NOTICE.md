@@ -95,6 +95,20 @@ This replaces the 0.16.44 known limit on the context ratio. On the default agent
 
 On Postgres, agent creates that race in a fresh organization now both succeed: before, one of the two could fail with "Tools not found by name" while the other's repair was still committing. SQLite is unchanged.
 
+### Agent-to-agent messaging is disabled in this release
+
+The three multi-agent tools (`send_message_to_agent_and_wait_for_reply`, `send_message_to_agent_async`, `send_message_to_agents_matching_tags`) are disabled: they are not offered to the model, and a call is refused with a named reason before the tool runs. Creating an agent with these tools, or attaching them, now returns an error that clients will see.
+
+What this changes in practice:
+
+- Secure-mode deployments already saw these calls fail (the server password is deliberately absent from tool environments). Insecure (loopback) deployments lose working delivery.
+- Messages already in agents' histories stay as they are — earlier cross-agent messages remain `role=system` and start with `[Incoming message from agent with ID`; `reset-messages` clears them.
+- In insecure loopback mode every request is admin, so a custom tool can still post a `role=system` message to another agent in the default organization. That is the stated limit.
+- Shared memory blocks still carry another agent's output into the system prompt, including a sleeptime companion editing the primary agent's blocks. Block text is escaped at render, so it cannot forge prompt structure, but it can still influence the agent as ordinary content.
+- Model output is not validated: a disabled tool is refused, but nothing validates what a model produces in general.
+
+Agent-to-agent messaging with server-side delivery and opt-in is planned for a later release.
+
 ### The sleeptime transcript format changed to labelled, escaped turns
 
 The background (sleeptime) conversation transcript that the v3 and v4

@@ -92,7 +92,6 @@ from letta.services.helpers.agent_manager_helper import (
     build_passage_query,
     build_source_passage_query,
     calculate_base_tools,
-    calculate_multi_agent_tools,
     check_supports_structured_output,
     compile_system_message,
     derive_system_message,
@@ -496,7 +495,11 @@ class AgentManager:
             else:
                 tool_names |= calculate_base_tools(is_v2=False)
         if agent_create.include_multi_agent_tools:
-            tool_names |= calculate_multi_agent_tools()
+            # agent-to-agent messaging is disabled in this release: a
+            # create that asks for the multi-agent tools is refused.
+            raise ValueError(
+                "Agent-to-agent messaging is disabled in this release: the multi-agent tools cannot be requested."
+            )
 
         supplied_ids = set(agent_create.tool_ids or [])
 
@@ -647,6 +650,12 @@ class AgentManager:
                     )
 
                 tool_ids = set(name_to_id.values()) | set(id_to_name.keys())
+
+                # agent-to-agent messaging is disabled: a create that
+                # asks for a multi-agent tool (by name or by id) is
+                # refused before any tool row or pivot row is written.
+                for _tname in list(name_to_id.keys()) + list(id_to_name.keys()):
+                    self._assert_tool_attachable(_tname, None)
                 tool_names = set(name_to_id.keys())  # now canonical
                 tool_rules = list(agent_create.tool_rules or [])
 
@@ -1003,6 +1012,16 @@ class AgentManager:
 
             if agent_update.tool_ids is not None and new_tools:
                 await assert_ids_in_organization_async(session, ToolModel, list(new_tools), actor.organization_id, "tool")
+                # agent-to-agent messaging is disabled: refuse attaching
+                # a multi-agent tool (by name or by type) in an update
+                if new_tools:
+                    _rows = (
+                        await session.execute(
+                            select(ToolModel.name, ToolModel.tool_type).where(ToolModel.id.in_(list(new_tools)))
+                        )
+                    ).fetchall()
+                    for _name, _type in _rows:
+                        self._assert_tool_attachable(_name, _type)
             if (agent_update.folder_ids is not None or agent_update.source_ids is not None) and new_sources:
                 await assert_ids_in_organization_async(session, SourceModel, list(new_sources), actor.organization_id, "source")
             if agent_update.block_ids is not None and new_blocks:
@@ -3328,6 +3347,24 @@ class AgentManager:
     # ======================================================================================================================
     # Tool Management
     # ======================================================================================================================
+    @staticmethod
+    def _assert_tool_attachable(tool_name: Optional[str], tool_type: Optional[str] = None) -> None:
+        """Refuse attaching a multi-agent tool.
+
+        Agent-to-agent messaging is disabled in this release: attaching
+        one of the three multi-agent tools (by name, or by its type — a
+        custom copy imported under another name keeps the type) is
+        refused here, on every attach path, so the refusal does not
+        depend on which path the caller used.
+        """
+        from letta.security.agent_to_agent_gate import is_multi_agent_tool
+
+        if is_multi_agent_tool(tool_name, tool_type):
+            raise ValueError(
+                "Agent-to-agent messaging is disabled in this release: the multi-agent tools "
+                f"cannot be attached (tool: {tool_name})."
+            )
+
     @enforce_types
     @raise_on_invalid_id(param_name="agent_id", expected_prefix=PrimitiveType.AGENT)
     @raise_on_invalid_id(param_name="tool_id", expected_prefix=PrimitiveType.TOOL)
@@ -3353,15 +3390,18 @@ class AgentManager:
 
             # verify tool exists and belongs to organization in a single query with the insert
             # first, check if tool exists with correct organization
-            tool_check_query = select(ToolModel.name, ToolModel.default_requires_approval).where(
+            tool_check_query = select(ToolModel.name, ToolModel.default_requires_approval, ToolModel.tool_type).where(
                 ToolModel.id == tool_id, ToolModel.organization_id == actor.organization_id
             )
             result = await session.execute(tool_check_query)
             tool_rows = result.fetchall()
+            # agent-to-agent messaging is disabled: refuse the attach
+            for _row in tool_rows:
+                self._assert_tool_attachable(_row[0], _row[2])
 
             if len(tool_rows) == 0:
                 raise NoResultFound(f"Tool with id={tool_id} not found in organization={actor.organization_id}")
-            tool_name, default_requires_approval = tool_rows[0]
+            tool_name, default_requires_approval = tool_rows[0][0], tool_rows[0][1]
 
             # use postgresql on conflict or mysql on duplicate key update for atomic operation
             if settings.letta_pg_uri_no_default:
@@ -3421,6 +3461,18 @@ class AgentManager:
         async with db_registry.async_session() as session:
             # Verify the agent exists and user has permission to access it
             await validate_agent_exists_async(session, agent_id, actor)
+
+            # agent-to-agent messaging is disabled: refuse attaching a
+            # multi-agent tool (by name or by type) in a bulk attach
+            _rows = (
+                await session.execute(
+                    select(ToolModel.name, ToolModel.tool_type).where(
+                        ToolModel.id.in_(tool_ids), ToolModel.organization_id == actor.organization_id
+                    )
+                )
+            ).fetchall()
+            for _name, _type in _rows:
+                self._assert_tool_attachable(_name, _type)
 
             # verify all tools exist and belong to organization in a single query
             tool_check_query = select(func.count(ToolModel.id)).where(

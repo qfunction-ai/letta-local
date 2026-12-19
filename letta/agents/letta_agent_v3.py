@@ -2989,10 +2989,14 @@ class LettaAgentV3(LettaAgentV2):
         client_tool_names = {ct.name for ct in self.client_tools} if self.client_tools else set()
 
         # Build allowed tools from server tools, excluding those overridden by client tools
+        # agent-to-agent messaging is disabled: the multi-agent tools
+        # are never offered to the model
+        from letta.security.agent_to_agent_gate import is_multi_agent_tool_name
+
         allowed_tools = [
             enable_strict_mode(t.json_schema, strict=self.agent_state.llm_config.strict)
             for t in tools
-            if t.name in set(valid_tool_names) and t.name not in client_tool_names
+            if t.name in set(valid_tool_names) and t.name not in client_tool_names and not is_multi_agent_tool_name(t.name)
         ]
 
         # Merge client-side tools (use flat format matching enable_strict_mode output)
