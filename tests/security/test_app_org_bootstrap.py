@@ -22,7 +22,6 @@ import asyncio
 import contextlib
 import json
 import os
-import pathlib
 import unittest.mock
 import uuid
 
@@ -30,7 +29,7 @@ import httpx
 import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ec import generate_private_key, SECP256R1
+from cryptography.hazmat.primitives.asymmetric.ec import SECP256R1, generate_private_key
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 PASSWORD = "unit-test-password-" + uuid.uuid4().hex
@@ -42,7 +41,6 @@ class _FakeRegistry:
     was imported last. The instance carries its own factory."""
 
     def __init__(self, engine):
-        from sqlalchemy.ext.asyncio import async_sessionmaker
 
         self._factory = async_sessionmaker(engine, expire_on_commit=False)
 
@@ -62,8 +60,7 @@ async def _make_engine():
     # the agent-creation route reads provider_models, and in a suite order
     # where no earlier test had imported that model the table was missing
     import letta.orm  # noqa: F401
-
-    from letta.orm.base import Base  # noqa: F401
+    from letta.orm.base import Base
 
     engine = create_async_engine("sqlite+aiosqlite://", connect_args={"check_same_thread": False})
     async with engine.begin() as conn:
@@ -108,6 +105,7 @@ def registry(monkeypatch):
 
 def _make_app():
     from fastapi import FastAPI
+
     from letta.server.rest_api.middleware.auth import AuthMiddleware
     from letta.server.rest_api.routers.v1.admin import router as admin_router
     from letta.server.rest_api.routers.v1.agents import router as agents_router
@@ -197,8 +195,8 @@ async def _setup_app(http):
     provider_id = f"provider-{uuid.uuid4()}"
     model_id = f"model-{uuid.uuid4()}"
     async with db_registry.async_session() as session:
-        from letta.orm.provider_model import ProviderModel as ProviderModelOrm
         from letta.orm.provider import Provider as ProviderOrm
+        from letta.orm.provider_model import ProviderModel as ProviderModelOrm
 
         session.add(
             ProviderOrm(
@@ -258,9 +256,10 @@ def test_first_agent_creation_in_a_fresh_app_organization_succeeds_and_seeds_the
     the organization carries the base tools afterwards."""
 
     async def body(http):
-        from letta.server.db import db_registry
-        from letta.orm.tool import Tool as ToolModel
         from sqlalchemy import select
+
+        from letta.orm.tool import Tool as ToolModel
+        from letta.server.db import db_registry
 
         app_id, app_key, pem, org_id = await _setup_app(http)
         deployment_id = None
@@ -320,9 +319,10 @@ def test_the_repair_never_materializes_a_non_base_tool(registry):
     the unknown name into the organization."""
 
     async def body(http):
+        from sqlalchemy import select
+
         from letta.orm.tool import Tool as ToolModel
         from letta.server.db import db_registry
-        from sqlalchemy import select
 
         app_id, app_key, pem, org_id = await _setup_app(http)
         deployment_id = None
@@ -373,9 +373,10 @@ def test_two_concurrent_creates_stay_idempotent(registry):
     exactly one copy of each base tool."""
 
     async def body(http):
+        from sqlalchemy import select
+
         from letta.orm.tool import Tool as ToolModel
         from letta.server.db import db_registry
-        from sqlalchemy import select
 
         app_id, app_key, pem, org_id = await _setup_app(http)
         deployment_id = None
@@ -471,18 +472,131 @@ def _gate_llm_config():
     )
 
 
+def test_the_gate_interleaving_does_not_re_raise_the_stale_error(registry, monkeypatch):
+    """The race: a competing create's repair commits the base tools
+    between this create's failed resolve and its gate. The gate then
+    finds nothing missing — and the stale code re-raised the original
+    "Tools not found by name" error instead of resolving again.
+
+    The interleaving is forced by a hook (not by timing): right after
+    the first failed resolve, the REAL base-tool repair runs for the
+    organization and commits, and then the create continues. On the
+    tree before the fix this fails by assertion with "Tools not found
+    by name"; with the fix the create resolves again and succeeds.
+
+    This is the same interleaving as the Postgres case in
+    test_deployment_preflight.py, exercised on the sqlite rig so it
+    runs in tests/security on every commit.
+    """
+
+    async def body():
+        from letta.schemas.agent import CreateAgent
+        from letta.services.agent_manager import AgentManager
+        from letta.services.tool_manager import ToolManager
+
+        actor = await _seed_org_with_actor("org-gate-interleaved")
+        manager = AgentManager()
+
+        original_resolve = AgentManager._resolve_tools_async
+        original_upsert = ToolManager.upsert_base_tools_async
+        state = {"resolved": 0}
+
+        async def patched_resolve(session, names, ids, org_id, ignore_invalid_tools=False):
+            # _resolve_tools_async is a staticmethod: the patch keeps
+            # its exact signature (no self), or the call fails with a
+            # TypeError instead of the assertion under test.
+            try:
+                result = await original_resolve(session, names, ids, org_id, ignore_invalid_tools=ignore_invalid_tools)
+            except ValueError:
+                # the FIRST resolve failed (the organization has no base
+                # tools): the competing create's repair commits right
+                # here, between the failed resolve and the gate.
+                state["resolved"] += 1
+                if state["resolved"] == 1:
+                    await original_upsert(ToolManager(), actor=actor, insert_only=True)
+                raise
+            state["resolved"] += 1
+            return result
+
+        AgentManager._resolve_tools_async = staticmethod(patched_resolve)
+        try:
+            raised = None
+            created = None
+            try:
+                created = await manager.create_agent_async(
+                    agent_create=CreateAgent(name="boot-agent-interleaved", llm_config=_gate_llm_config()),
+                    actor=actor,
+                )
+            except ValueError as e:
+                raised = str(e)
+        finally:
+            # the restore must put the STATICMETHOD back: assigning the
+            # plain function would make it an instance method for the
+            # next test in the file
+            AgentManager._resolve_tools_async = staticmethod(original_resolve)
+
+        return created, raised, state
+
+    created, raised, state = asyncio.run(body())
+    assert raised is None, f"the create raised the stale error: {raised}"
+    assert created is not None, "the create produced no agent"
+    assert state["resolved"] >= 2, f"the resolution was not retried: {state}"
+
+
+def test_a_competitor_committing_between_the_gate_and_the_repair_still_creates(registry, monkeypatch):
+    """The ordering guard: the gate finds the base tools missing, and a
+    competitor commits them BEFORE this create's repair runs. The
+    repair then finds the rows already there, and the create resolves
+    and succeeds. This ordering worked before the fix and must keep
+    working (it is a guard, not a RED)."""
+
+    async def body():
+        from letta.schemas.agent import CreateAgent
+        from letta.services.agent_manager import AgentManager
+        from letta.services.tool_manager import ToolManager
+
+        actor = await _seed_org_with_actor("org-gate-competitor")
+        manager = AgentManager()
+
+        original_upsert = ToolManager.upsert_base_tools_async
+        state = {"competitor_committed": False}
+
+        async def patched_upsert(self, actor=None, allowed_types=None, insert_only=False):
+            if not state["competitor_committed"]:
+                state["competitor_committed"] = True
+                # the competitor's repair commits first
+                await original_upsert(self, actor=actor, insert_only=True)
+            # then this create's own repair runs (the rows are there)
+            return await original_upsert(self, actor=actor, insert_only=True)
+
+        ToolManager.upsert_base_tools_async = patched_upsert
+        try:
+            created = await manager.create_agent_async(
+                agent_create=CreateAgent(name="boot-agent-competitor", llm_config=_gate_llm_config()),
+                actor=actor,
+            )
+        finally:
+            ToolManager.upsert_base_tools_async = original_upsert
+        return created, state
+
+    created, state = asyncio.run(body())
+    assert created is not None, "the create produced no agent"
+    assert state["competitor_committed"], "the competitor's repair never ran"
+
+
 def test_an_unknown_name_in_a_fresh_org_triggers_no_repair(registry, monkeypatch):
     """The gate: a bad request must never write. A fresh organization
     plus one unknown custom name gets today's error with zero repair
     upserts and zero tool rows written."""
 
     async def body():
+        from sqlalchemy import select
+
         from letta.orm.tool import Tool as ToolModel
         from letta.schemas.agent import CreateAgent
         from letta.server.db import db_registry
         from letta.services.agent_manager import AgentManager
         from letta.services.tool_manager import ToolManager
-        from sqlalchemy import select
 
         original = ToolManager.upsert_base_tools_async
 
@@ -520,12 +634,13 @@ def test_an_unknown_name_in_a_seeded_org_triggers_no_repair(registry, monkeypatc
     attribution churn."""
 
     async def body():
+        from sqlalchemy import select
+
         from letta.orm.tool import Tool as ToolModel
         from letta.schemas.agent import CreateAgent
         from letta.server.db import db_registry
         from letta.services.agent_manager import AgentManager
         from letta.services.tool_manager import ToolManager
-        from sqlalchemy import select
 
         actor = await _seed_org_with_actor("org-gate-seeded")
         manager = AgentManager()
@@ -582,12 +697,13 @@ def test_a_mix_of_base_and_unknown_names_triggers_no_repair(registry, monkeypatc
     never write on behalf of an unknown name."""
 
     async def body():
+        from sqlalchemy import select
+
         from letta.orm.tool import Tool as ToolModel
         from letta.schemas.agent import CreateAgent
         from letta.server.db import db_registry
         from letta.services.agent_manager import AgentManager
         from letta.services.tool_manager import ToolManager
-        from sqlalchemy import select
 
         original = ToolManager.upsert_base_tools_async
 

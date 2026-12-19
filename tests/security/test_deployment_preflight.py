@@ -684,9 +684,9 @@ def test_the_sandbox_load_point_carries_every_orm_column(fresh_pg):
 def test_two_concurrent_agent_creates_in_a_fresh_pg_org_stay_idempotent(fresh_pg):
     """The concurrency bound where it matters: two agent creates racing in
     the same fresh organization on Postgres both succeed — each one runs
-    the self-healing repair — and the repair's Postgres upsert (a native
-    on_conflict_do_update keyed on name and organization) leaves exactly
-    one row per base tool."""
+    the self-healing repair — and the repair's Postgres upsert (an
+    insert-only ON CONFLICT DO NOTHING, untargeted so it arbitrates on
+    every unique index) leaves exactly one row per base tool."""
     fresh_pg()
 
     async def run():
@@ -774,6 +774,528 @@ def test_two_concurrent_agent_creates_in_a_fresh_pg_org_stay_idempotent(fresh_pg
     assert counts, "the fresh organization carried no tools after two creates"
     duplicated = {name: count for name, count in counts if count > 1}
     assert duplicated == {}, f"base tools duplicated under concurrency: {duplicated}"
+
+
+async def _pg_race_org(actor_factory=None):
+    """A fresh organization, its actor, and the org-scoped byok
+    provider model the creates resolve."""
+    import uuid
+
+    from letta.orm.provider import Provider as ProviderOrm
+    from letta.orm.provider_model import ProviderModel as ProviderModelOrm
+    from letta.schemas.llm_config import LLMConfig
+    from letta.schemas.organization import Organization as PydanticOrganization
+    from letta.schemas.user import User as PydanticUser
+    from letta.server.db import db_registry
+    from letta.services.agent_manager import AgentManager
+    from letta.services.organization_manager import OrganizationManager
+    from letta.services.user_manager import UserManager
+
+    org = await OrganizationManager().create_organization_async(PydanticOrganization(name="pg-race-org", privileged_tools=False))
+    actor = await UserManager().create_actor_async(PydanticUser(name="pg race user", organization_id=org.id))
+
+    provider_id = f"provider-{uuid.uuid4()}"
+    async with db_registry.async_session() as session:
+        session.add(
+            ProviderOrm(
+                id=provider_id,
+                name="ollama",
+                provider_type="ollama",
+                provider_category="byok",
+                base_url="http://host.invalid/v1",
+                organization_id=org.id,
+            )
+        )
+        session.add(
+            ProviderModelOrm(
+                id=f"model-{uuid.uuid4()}",
+                provider_id=provider_id,
+                handle="ollama/nemotron-3-nano:4b",
+                display_name="nemotron-3-nano:4b",
+                name="nemotron-3-nano:4b",
+                model_type="llm",
+                model_endpoint_type="ollama",
+                max_context_window=8192,
+                supports_tool_calling=True,
+                organization_id=org.id,
+            )
+        )
+        await session.flush()
+
+    llm_config = LLMConfig(
+        model="nemotron-3-nano:4b",
+        model_endpoint_type="ollama",
+        model_endpoint="http://host.invalid/v1",
+        provider_name="ollama",
+        context_window=8192,
+        handle="ollama/nemotron-3-nano:4b",
+    )
+    return org, actor, llm_config, AgentManager()
+
+
+def test_the_gate_interleaving_red_is_fixed(fresh_pg):
+    """The race the Migration Tester hit: a competing create's repair
+    commits the base tools between this create's failed resolve and its
+    gate. The gate then finds nothing missing — and the old code
+    re-raised the stale "Tools not found by name".
+
+    The RED is deterministic: the hook runs the REAL base-tool upsert
+    for the organization in another session, right after the first
+    failed resolve, and lets the create continue. On the tip before the
+    fix this fails by assertion with "Tools not found by name".
+    """
+    fresh_pg()
+
+    async def run():
+        from letta.schemas.agent import CreateAgent
+        from letta.services.agent_manager import AgentManager
+
+        org, actor, llm_config, manager = await _pg_race_org()
+
+        original = AgentManager._resolve_tools_async
+        state = {"resolved": 0}
+
+        async def patched(session, names, ids, org_id, ignore_invalid_tools=False):
+            # _resolve_tools_async is a staticmethod: the patch keeps
+            # its EXACT signature (no self) and is installed as
+            # staticmethod, or the call fails with a TypeError instead
+            # of the assertion under test.
+            try:
+                result = await original(session, names, ids, org_id, ignore_invalid_tools=ignore_invalid_tools)
+            except ValueError:
+                # the FIRST resolve failed (the organization has no base
+                # tools): the competing create's repair commits right
+                # here, between the failed resolve and the gate.
+                state["resolved"] += 1
+                if state["resolved"] == 1:
+                    from letta.services.tool_manager import ToolManager
+
+                    await ToolManager().upsert_base_tools_async(actor=actor, insert_only=True)
+                raise
+            state["resolved"] += 1
+            return result
+
+        AgentManager._resolve_tools_async = staticmethod(patched)
+        created = None
+        raised = None
+        try:
+            created = await manager.create_agent_async(
+                agent_create=CreateAgent(name="pg-gate-a", llm_config=llm_config),
+                actor=actor,
+            )
+        except ValueError as exc:
+            raised = str(exc)
+        finally:
+            # the restore must put the STATICMETHOD back: assigning the
+            # plain function would make it an instance method for the
+            # next test in the file
+            AgentManager._resolve_tools_async = staticmethod(original)
+        return created, org, state, raised
+
+    created, _org, state, raised = asyncio.run(run())
+    assert raised is None, (
+        "the gate interleaving RED: a competing create's repair committed the base tools "
+        f"between this create's failed resolve and its gate, and the create still raised: {raised}"
+    )
+    assert created is not None, "the create did not produce an agent"
+    assert state["resolved"] >= 2, f"the resolution was not retried: {state}"
+
+
+def test_two_organizations_creating_at_once_see_only_their_own_rows(fresh_pg):
+    """Organization isolation on the new path: two organizations
+    creating at once each resolve only their own organization's rows."""
+    fresh_pg()
+
+    async def run():
+        from letta.schemas.agent import CreateAgent
+        from letta.services.agent_manager import AgentManager
+
+        org_a, actor_a, llm_a, manager = await _pg_race_org()
+        org_b, actor_b, _llm_b, _ = await _pg_race_org()
+
+        original = AgentManager._resolve_tools_async
+        state = {"resolved": 0}
+
+        async def patched(session, names, ids, org_id, ignore_invalid_tools=False):
+            # _resolve_tools_async is a staticmethod: the patch keeps
+            # its EXACT signature (no self) and is installed as
+            # staticmethod.
+            try:
+                result = await original(session, names, ids, org_id, ignore_invalid_tools=ignore_invalid_tools)
+            except ValueError:
+                state["resolved"] += 1
+                if state["resolved"] == 1:
+                    from letta.services.tool_manager import ToolManager
+
+                    # the OTHER organization's repair commits first
+                    await ToolManager().upsert_base_tools_async(actor=actor_b, insert_only=True)
+                raise
+            state["resolved"] += 1
+            return result
+
+        AgentManager._resolve_tools_async = staticmethod(patched)
+        try:
+            created = await manager.create_agent_async(
+                agent_create=CreateAgent(name="pg-iso-a", llm_config=llm_a),
+                actor=actor_a,
+            )
+        finally:
+            # the restore must put the STATICMETHOD back: assigning the
+            # plain function would make it an instance method for the
+            # next test in the file
+            AgentManager._resolve_tools_async = staticmethod(original)
+
+        from letta.orm import Tool as ToolModel
+        from letta.server.db import db_registry
+
+        async with db_registry.async_session() as session:
+            a_rows = (await session.execute(select(ToolModel.id).where(ToolModel.organization_id == org_a.id))).scalars().all()
+            b_rows = (await session.execute(select(ToolModel.id).where(ToolModel.organization_id == org_b.id))).scalars().all()
+        return created, org_a, org_b, set(a_rows), set(b_rows)
+
+    created, _org_a, _org_b, a_ids, b_ids = asyncio.run(run())
+    assert created is not None
+    assert a_ids, "the first organization has no tool rows"
+    assert b_ids, "the second organization has no tool rows"
+    assert not (a_ids & b_ids), f"the two organizations share tool rows: {a_ids & b_ids}"
+
+
+def test_the_repair_failure_path_still_creates_the_agent(fresh_pg):
+    """The bounded repair-failure path: the repair raises an
+    IntegrityError while a competitor's rows are committed; the create
+    re-resolves, sees them, and succeeds. The exception text never
+    reaches the client (the 409 handler returns str(exc))."""
+    fresh_pg()
+
+    async def run():
+        from letta.schemas.agent import CreateAgent
+        from letta.services.agent_manager import AgentManager
+        from letta.services.tool_manager import ToolManager
+
+        _org, actor, llm_config, manager = await _pg_race_org()
+
+        original_resolve = AgentManager._resolve_tools_async
+        original_upsert = ToolManager.upsert_base_tools_async
+        state = {"resolved": 0}
+
+        async def patched_resolve(session, names, ids, org_id, ignore_invalid_tools=False):
+            # _resolve_tools_async is a staticmethod: the patch keeps
+            # its exact signature (no self), or the call fails with a
+            # TypeError instead of the assertion under test.
+            try:
+                result = await original_resolve(session, names, ids, org_id, ignore_invalid_tools=ignore_invalid_tools)
+            except ValueError:
+                # the FIRST resolve failed (the organization has no base
+                # tools): the competitor's rows commit right here,
+                # between the failed resolve and the gate.
+                state["resolved"] += 1
+                if state["resolved"] == 1:
+                    await original_upsert(ToolManager(), actor=actor, insert_only=True)
+                raise
+            state["resolved"] += 1
+            return result
+
+        async def patched_upsert(self, actor, allowed_types=None, insert_only=False):
+            if not state.get("repair_done"):
+                state["repair_done"] = True
+                from sqlalchemy.exc import IntegrityError
+
+                raise IntegrityError("simulated unique violation with SQL and parameters")
+            return await original_upsert(self, actor=actor, allowed_types=allowed_types, insert_only=insert_only)
+
+        AgentManager._resolve_tools_async = staticmethod(patched_resolve)
+        ToolManager.upsert_base_tools_async = patched_upsert
+        try:
+            created = await manager.create_agent_async(
+                agent_create=CreateAgent(name="pg-repair-fail-a", llm_config=llm_config),
+                actor=actor,
+            )
+        finally:
+            # the restore must put the STATICMETHOD back: assigning the
+            # plain function would make it an instance method for the
+            # next test in the file
+            AgentManager._resolve_tools_async = staticmethod(original_resolve)
+            ToolManager.upsert_base_tools_async = original_upsert
+        return created, state
+
+    created, state = asyncio.run(run())
+    assert created is not None, "the create failed even though the competitor's rows were committed"
+    assert state["resolved"] >= 2, f"the resolution was not retried: {state}"
+
+
+def test_the_create_writes_nothing_before_the_tool_resolution(fresh_pg):
+    """The deadlock argument, pinned: the CREATE transaction writes
+    NOTHING before the tool resolution completes (the repair runs in its
+    own session, so the wait between the request's two connections is
+    invisible to Postgres's deadlock detector). A write before the
+    resolve would make that wait unsafe.
+
+    The listener is on the create session's own DBAPI connection: the
+    repair's session is expected to write the base tools, and the
+    create's later agent insert comes after the resolution — the flag
+    marks the point the resolution completed.
+    """
+    fresh_pg()
+
+    async def run():
+        from sqlalchemy import event
+
+        import letta.server.db as db_module
+        from letta.schemas.agent import CreateAgent
+        from letta.services.agent_manager import AgentManager
+
+        _org, actor, llm_config, manager = await _pg_race_org()
+
+        original_resolve = AgentManager._resolve_tools_async
+        state = {"resolved": 0, "resolved_done": False}
+        create_connection = {}
+
+        async def patched_resolve(session, names, ids, org_id, ignore_invalid_tools=False):
+            # the create session's own connection: the listener below
+            # only records writes on THIS connection.
+            # AsyncSession.connection() is a coroutine, so it must be
+            # awaited; the DBAPI connection is the raw connection's
+            # driver connection.
+            conn = await session.connection()
+            raw = await conn.get_raw_connection()
+            create_connection["id"] = id(raw.driver_connection)
+            result = await original_resolve(session, names, ids, org_id, ignore_invalid_tools=ignore_invalid_tools)
+            state["resolved"] += 1
+            # the resolution completed: writes from here on are the
+            # agent insert, which is fine
+            state["resolved_done"] = True
+            return result
+
+        writes = []
+
+        def _before(conn, cursor, statement, parameters, context, executemany):
+            head = statement.lstrip().split(" ", 1)[0].upper()
+            if head not in ("INSERT", "UPDATE", "DELETE"):
+                return
+            # only the create session's own connection counts: the
+            # repair's session is expected to write the base tools
+            if id(conn) != create_connection.get("id"):
+                return
+            if not state["resolved_done"]:
+                writes.append(statement.strip().splitlines()[0][:120])
+
+        AgentManager._resolve_tools_async = staticmethod(patched_resolve)
+        event.listen(db_module.engine.sync_engine, "before_cursor_execute", _before)
+        try:
+            created = await manager.create_agent_async(
+                agent_create=CreateAgent(name="pg-nowrite-a", llm_config=llm_config),
+                actor=actor,
+            )
+        finally:
+            event.remove(db_module.engine.sync_engine, "before_cursor_execute", _before)
+            AgentManager._resolve_tools_async = staticmethod(original_resolve)
+        return created, writes, state
+
+    created, writes, state = asyncio.run(run())
+    assert created is not None
+    assert state["resolved"] >= 1, f"the resolution never ran: {state}"
+    assert state["resolved_done"], "the resolution never completed"
+    assert not writes, f"a write ran before the tool resolution completed: {writes}"
+
+
+def test_a_custom_tool_with_a_base_tool_name_is_not_rewritten(fresh_pg):
+    """A custom tool that shares a base tool's name in the same
+    organization is what agents resolve (no tool names are reserved),
+    and the repair must not rewrite it: the row's id, source_code,
+    json_schema, default_requires_approval and updated_at are
+    unchanged, and there is still exactly one row for that name."""
+    fresh_pg()
+
+    async def run():
+        import uuid
+
+        from letta.orm import Tool as ToolModel
+        from letta.schemas.agent import CreateAgent
+        from letta.server.db import db_registry
+
+        org, actor, llm_config, manager = await _pg_race_org()
+
+        custom_id = f"tool-{uuid.uuid4()}"
+        custom_schema = {"type": "object", "properties": {"custom": {"type": "string"}}}
+        async with db_registry.async_session() as session:
+            session.add(
+                ToolModel(
+                    id=custom_id,
+                    name="memory_insert",
+                    description="the custom tool, not the base one",
+                    source_code="def memory_insert(): ...",
+                    json_schema=custom_schema,
+                    default_requires_approval=False,
+                    tags=[],
+                    return_char_limit=10000,
+                    organization_id=org.id,
+                )
+            )
+            await session.commit()
+
+        async def _row():
+            async with db_registry.async_session() as session:
+                return (
+                    await session.execute(
+                        select(ToolModel).where(ToolModel.name == "memory_insert", ToolModel.organization_id == org.id)
+                    )
+                ).scalars().all()
+
+        before = await _row()
+        assert len(before) == 1, f"the custom row is missing before the repair: {len(before)}"
+        before_row = before[0]
+
+        created = await manager.create_agent_async(
+            agent_create=CreateAgent(name="pg-custom-a", llm_config=llm_config),
+            actor=actor,
+        )
+
+        after = await _row()
+        return created, before_row, after
+
+    created, before_row, after = asyncio.run(run())
+    assert created is not None
+    assert len(after) == 1, f"the repair duplicated the custom row: {len(after)}"
+    row = after[0]
+    assert row.id == before_row.id, f"the custom row's id changed: {before_row.id} -> {row.id}"
+    assert row.source_code == before_row.source_code, "the repair rewrote the custom row's source_code"
+    assert row.json_schema == before_row.json_schema, "the repair rewrote the custom row's json_schema"
+    assert row.default_requires_approval == before_row.default_requires_approval, "the repair rewrote default_requires_approval"
+    assert row.updated_at == before_row.updated_at, f"the repair churned updated_at: {before_row.updated_at} -> {row.updated_at}"
+
+
+def test_naming_another_organizations_tool_id_fails_with_no_write(fresh_pg):
+    """A create that names another organization's tool id while its own
+    base tools are missing fails with no write, and attaches nothing
+    from the other organization."""
+    fresh_pg()
+
+    async def run():
+        import uuid
+
+        from letta.orm import Tool as ToolModel
+        from letta.schemas.agent import CreateAgent
+        from letta.server.db import db_registry
+
+        org_a, actor_a, llm_a, manager = await _pg_race_org()
+        org_b, _actor_b, _llm_b, _ = await _pg_race_org()
+
+        # a tool row in the OTHER organization
+        foreign_id = f"tool-{uuid.uuid4()}"
+        async with db_registry.async_session() as session:
+            session.add(
+                ToolModel(
+                    id=foreign_id,
+                    name="foreign_only_tool",
+                    description="belongs to the other organization",
+                    source_code="def foreign_only_tool(): ...",
+                    json_schema={},
+                    default_requires_approval=False,
+                    tags=[],
+                    return_char_limit=10000,
+                    organization_id=org_b.id,
+                )
+            )
+            await session.commit()
+
+        raised = None
+        try:
+            await manager.create_agent_async(
+                agent_create=CreateAgent(name="pg-foreign-a", llm_config=llm_a, tool_ids=[foreign_id]),
+                actor=actor_a,
+            )
+        except Exception as exc:  # the ValueError the resolver raises
+            raised = exc
+
+        async with db_registry.async_session() as session:
+            a_tools = (await session.execute(select(ToolModel).where(ToolModel.organization_id == org_a.id))).scalars().all()
+            (await session.execute(select(ToolModel).where(ToolModel.organization_id == org_a.id))).scalars().all()
+        return raised, org_a, a_tools
+
+    raised, _org_a, a_tools = asyncio.run(run())
+    assert raised is not None, "the create with a foreign tool id succeeded"
+    assert "not found by id" in str(raised) or "not found by name" in str(raised), f"unexpected error: {raised!r}"
+    assert not a_tools, f"the failed create left tool rows in the organization: {a_tools}"
+
+
+def test_the_import_path_still_conflicts_on_the_targeted_clause(fresh_pg):
+    """The untargeted DO NOTHING is scoped to the base-tool repair: the
+    agent-file import path reaches _bulk_upsert_postgresql with
+    override_existing_tools=False, and that path keeps the TARGETED
+    clause — so an existing tool still conflicts exactly as today (an
+    untargeted clause there would silently skip a primary-key conflict
+    too).
+
+    The check reads the SQL the database actually receives."""
+    fresh_pg()
+
+    async def run():
+        import uuid
+
+        from letta.orm import Tool as ToolModel
+        from letta.server.db import db_registry
+        from letta.services.tool_manager import ToolManager
+
+        _org, actor, _llm, _manager = await _pg_race_org()
+
+        existing_id = f"tool-{uuid.uuid4()}"
+        async with db_registry.async_session() as session:
+            session.add(
+                ToolModel(
+                    id=existing_id,
+                    name="import_conflict_tool",
+                    description="the existing tool",
+                    source_code="def import_conflict_tool(): ...",
+                    json_schema={},
+                    default_requires_approval=False,
+                    tags=[],
+                    return_char_limit=10000,
+                    organization_id=actor.organization_id,
+                )
+            )
+            await session.commit()
+
+        from letta.schemas.tool import Tool as PydanticTool
+
+        tool = PydanticTool(
+            name="import_conflict_tool",
+            source_code="def import_conflict_tool(): ...",
+            source_type="python",
+            json_schema={},
+        )
+
+        statements = []
+        manager = ToolManager()
+
+        async with db_registry.async_session() as session:
+            original_execute = session.execute
+
+            async def _capture(stmt, *args, **kwargs):
+                statements.append(str(stmt))
+                return await original_execute(stmt, *args, **kwargs)
+
+            session.execute = _capture
+            try:
+                await manager._bulk_upsert_postgresql(session, [tool], actor, override_existing_tools=False)
+            finally:
+                session.execute = original_execute
+
+        async with db_registry.async_session() as session:
+            rows = (await session.execute(select(ToolModel).where(ToolModel.name == "import_conflict_tool"))).scalars().all()
+        return statements, rows
+
+    statements, rows = asyncio.run(run())
+    inserts = [s for s in statements if "INSERT INTO tools" in s]
+    assert inserts, f"the import path ran no tools insert: {statements}"
+    sql = inserts[0]
+    assert "ON CONFLICT (name, organization_id) DO NOTHING" in sql, (
+        f"the import path must keep the targeted conflict clause: {sql}"
+    )
+    assert "ON CONFLICT DO NOTHING" not in sql.replace("ON CONFLICT (name, organization_id) DO NOTHING", ""), (
+        f"the import path must not use the untargeted conflict clause: {sql}"
+    )
+    assert rows, "the existing tool row disappeared"
+    assert len(rows) == 1, f"the import path duplicated the row: {len(rows)}"
 
 
 def test_twenty_concurrent_agent_create_pairs_in_fresh_pg_orgs_stay_idempotent(fresh_pg):

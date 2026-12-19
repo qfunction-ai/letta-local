@@ -547,47 +547,97 @@ class AgentManager:
                     from sqlalchemy import select as sa_select
                     from sqlalchemy.exc import IntegrityError
 
+                    from letta.orm.errors import UniqueConstraintViolationError
                     from letta.orm.tool import Tool as ToolModel
                     from letta.services.tool_manager import ToolManager, base_tool_names
 
                     tool_manager = ToolManager()
-                    found_names = set(
-                        (
-                            await session.execute(
-                                sa_select(ToolModel.name).where(
-                                    ToolModel.name.in_(tool_names),
-                                    ToolModel.organization_id == actor.organization_id,
+
+                    async def _missing_base_names() -> set:
+                        """The gate: which requested names are missing from
+                        THIS organization right now. Only a name the
+                        repair itself would write may trigger a repair (the
+                        gate reads the same function-set source the upsert
+                        iterates)."""
+                        found = set(
+                            (
+                                await session.execute(
+                                    sa_select(ToolModel.name).where(
+                                        ToolModel.name.in_(tool_names),
+                                        ToolModel.organization_id == actor.organization_id,
+                                    )
                                 )
-                            )
-                        ).scalars()
-                    )
-                    missing_names = set(tool_names) - found_names
-                    if not missing_names or not missing_names <= base_tool_names():
+                            ).scalars()
+                        )
+                        return set(tool_names) - found
+
+                    async def _missing_ids() -> set:
+                        """The ids this organization does not have. A
+                        supplied id that is missing (another
+                        organization's id, a deleted tool) fails at
+                        once with no write — the repair must never run
+                        for a request that names a tool this
+                        organization cannot see."""
+                        if not supplied_ids:
+                            return set()
+                        found = set(
+                            (
+                                await session.execute(
+                                    sa_select(ToolModel.id).where(
+                                        ToolModel.id.in_(supplied_ids),
+                                        ToolModel.organization_id == actor.organization_id,
+                                    )
+                                )
+                            ).scalars()
+                        )
+                        return set(supplied_ids) - found
+
+                    missing_ids = await _missing_ids()
+                    if missing_ids:
+                        # a missing id is never a base-tool gap: re-raise
+                        # with no write (the resolver's own message).
+                        raise ValueError(f"Tools not found by id:   {missing_ids}")
+
+                    missing_names = await _missing_base_names()
+                    if not missing_names:
+                        # A competing create's repair committed the base
+                        # tools between this create's failed resolve and
+                        # this gate — nothing is missing any more, so the
+                        # resolution is simply retried below instead of
+                        # re-raising the stale error. (This is the race
+                        # the Migration Tester hit.)
+                        pass
+                    elif missing_names <= base_tool_names():
+                        # The organization is missing base tools: repair
+                        # them (insert-only) in their own session and
+                        # resolve again below.
+                        try:
+                            # insert-only: the repair fills missing rows
+                            # and never rewrites existing ones — a DO
+                            # UPDATE here locks base-tool rows another
+                            # concurrent create's foreign-key check holds
+                            # KEY SHARE locks on, and the two
+                            # transactions deadlock (a concurrent create
+                            # deadlocked in CI)
+                            await tool_manager.upsert_base_tools_async(actor=actor, insert_only=True)
+                        except (IntegrityError, UniqueConstraintViolationError) as exc:
+                            # The repair lost a unique-constraint race with
+                            # a competing create's repair. The competing
+                            # transaction's rows are committed by the time
+                            # the violation surfaces, so the re-resolve
+                            # below sees them. Only the exception TYPE is
+                            # logged: the 409 handler returns str(exc), and
+                            # the SQL and its parameters must not reach the
+                            # client.
+                            logger.warning("base-tool repair lost a unique-constraint race: %s", type(exc).__name__)
+                    else:
+                        # A missing name that is not a base tool (a typo, an
+                        # unknown custom name) or a missing id: re-raise
+                        # with no write. A bad request can never rewrite
+                        # the base rows or churn their updated-at
+                        # attribution.
                         raise
 
-                    try:
-                        # insert-only: the repair fills missing rows and
-                        # never rewrites existing ones — a DO UPDATE here
-                        # locks base-tool rows another concurrent create's
-                        # foreign-key check holds KEY SHARE locks on, and
-                        # the two transactions deadlock (a concurrent
-                        # create deadlocked in CI)
-                        await tool_manager.upsert_base_tools_async(actor=actor, insert_only=True)
-                    except IntegrityError:
-                        # The upsert races another create's repair: the
-                        # loser is stopped by one of the tools table's
-                        # OTHER unique constraints (the on-conflict
-                        # arbiter names only (name, organization_id);
-                        # (organization_id, project_id, name) with nulls
-                        # not distinct is the one that fires). A unique
-                        # violation surfaces only once the competing
-                        # transaction has committed the same rows, so the
-                        # single resolution retry below — in this
-                        # session's READ COMMITTED snapshot — sees them.
-                        # The race itself predates this repair: the
-                        # startup seeding and list_tools_async's lazy
-                        # upsert share the same bulk path.
-                        pass
                     name_to_id, id_to_name, requires_approval = await self._resolve_tools_async(
                         session,
                         tool_names,

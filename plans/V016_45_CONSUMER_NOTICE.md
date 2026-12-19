@@ -91,6 +91,10 @@ This replaces the 0.16.44 known limit on the context ratio. On the default agent
 - Conversation-isolated copies take their conversation agent as owner.
 - A read-only security-event API is available to the admin credential, and SIEM export of security events is planned for a later release.
 
+### Agent creates that race in a fresh organization now both succeed
+
+On Postgres, agent creates that race in a fresh organization now both succeed: before, one of the two could fail with "Tools not found by name" while the other's repair was still committing. SQLite is unchanged.
+
 ### The sleeptime transcript format changed to labelled, escaped turns
 
 The background (sleeptime) conversation transcript that the v3 and v4

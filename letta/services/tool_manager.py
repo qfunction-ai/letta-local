@@ -1499,9 +1499,11 @@ class ToolManager:
         Optimized bulk implementation using single database session and batch operations.
 
         insert_only=True (the repair paths) never rewrites a base-tool row
-        that already exists: ON CONFLICT DO NOTHING in Postgres, a
-        fetch-existing skip in the sqlite fallback. The DO UPDATE refresh
-        stays for startup seeding and the explicit admin route.
+        that already exists: an UNTARGETED ON CONFLICT DO NOTHING in
+        Postgres (it arbitrates on every unique index, so a concurrent
+        create's identical row can no longer raise a spurious violation),
+        a fetch-existing skip in the sqlite fallback. The DO UPDATE
+        refresh stays for startup seeding and the explicit admin route.
         """
 
         tool_types = _base_tool_types()
@@ -1540,7 +1542,12 @@ class ToolManager:
                 # boot seeding is not a caller-attributed request: it
                 # creates fresh rows and runs no grant pass
                 upserted, _pre = await self._bulk_upsert_postgresql(
-                    session, tool_data_list, actor, override_existing_tools=override, attribution=None
+                    session,
+                    tool_data_list,
+                    actor,
+                    override_existing_tools=override,
+                    attribution=None,
+                    untargeted_do_nothing=insert_only,
                 )
                 return upserted
         else:
@@ -1550,7 +1557,13 @@ class ToolManager:
 
     @trace_method
     async def _bulk_upsert_postgresql(
-        self, session, tool_data_list: List[PydanticTool], actor: PydanticUser, override_existing_tools: bool = True, attribution=None
+        self,
+        session,
+        tool_data_list: List[PydanticTool],
+        actor: PydanticUser,
+        override_existing_tools: bool = True,
+        attribution=None,
+        untargeted_do_nothing: bool = False,
     ) -> List[PydanticTool]:
         """hyper-optimized postgresql bulk upsert using on_conflict_do_update or on_conflict_do_nothing."""
         from sqlalchemy import func, select
@@ -1613,6 +1626,16 @@ class ToolManager:
                     else:
                         update_dict[col.name] = excluded[col.name]
             upsert_stmt = stmt.on_conflict_do_update(index_elements=["name", "organization_id"], set_=update_dict)
+        elif untargeted_do_nothing:
+            # The base-tool repair only (untargeted_do_nothing=True): an
+            # untargeted DO NOTHING arbitrates on EVERY unique index, so
+            # the tools table's second constraint
+            # (organization_id, project_id, name) can no longer raise a
+            # spurious unique violation against a concurrent create's
+            # identical row. The import path keeps the targeted clause
+            # below: an untargeted DO NOTHING there would silently skip
+            # a primary-key conflict too.
+            upsert_stmt = stmt.on_conflict_do_nothing()
         else:
             upsert_stmt = stmt.on_conflict_do_nothing(index_elements=["name", "organization_id"])
 
