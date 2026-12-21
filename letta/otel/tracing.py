@@ -650,7 +650,9 @@ def setup_tracing(
     if settings.sqlalchemy_tracing:
         from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
 
-        from letta.server.db import db_registry
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
 
         # For OpenTelemetry SQLAlchemy instrumentation, we need to use the sync_engine
         async_engine = db_registry.get_async_engine()

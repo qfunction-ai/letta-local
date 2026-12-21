@@ -61,12 +61,12 @@ from letta.schemas.letta_message_content import (
     ToolReturnContent,
     get_letta_message_content_union_str_json_schema,
 )
-from letta.system import unpack_message
 from letta.security.message_labelling import (
     apply_data_notice,
     label_tool_result,
     labels_enabled,
 )
+from letta.system import unpack_message
 from letta.utils import parse_json, parse_json_or_wrap_raw, sanitize_tool_call_id, validate_function_response
 
 

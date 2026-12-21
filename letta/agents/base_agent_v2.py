@@ -1,5 +1,4 @@
 from abc import ABC, abstractmethod
-
 from typing import TYPE_CHECKING, AsyncGenerator
 
 from letta.constants import DEFAULT_MAX_STEPS

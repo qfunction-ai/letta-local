@@ -2,9 +2,9 @@ import os
 import platform
 import re
 import stat
-import threading
-import tempfile
 import subprocess
+import tempfile
+import threading
 import venv
 from typing import TYPE_CHECKING, Dict, Optional
 

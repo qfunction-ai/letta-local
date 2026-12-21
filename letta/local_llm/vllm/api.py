@@ -8,11 +8,10 @@ WEBUI_API_SUFFIX = "/completions"
 
 def get_vllm_completion(endpoint, auth_type, auth_key, model, prompt, context_window, user, grammar=None):
     """https://github.com/vllm-project/vllm/blob/main/examples/api_client.py"""
-    from letta.utils import printd
-
     # Approximate token count: bytes / 4 (pre-call estimate)
     # Corrected by model-family factor for local models
     from letta.local_llm.token_correction import get_token_correction
+    from letta.utils import printd
 
     raw_bytes4_estimate = len(prompt.encode("utf-8")) // 4
     prompt_tokens = int(raw_bytes4_estimate * get_token_correction(model))

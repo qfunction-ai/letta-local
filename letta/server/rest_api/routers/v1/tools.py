@@ -467,7 +467,9 @@ async def _mcp_server_is_stdio(server, actor, mcp_server_name: str) -> bool:
     from sqlalchemy import select
 
     from letta.orm.mcp_server import MCPServer as MCPServerModel
-    from letta.server.db import db_registry
+    from letta.server import db as _db_module
+
+    db_registry = _db_module.db_registry
 
     async with db_registry.async_session() as session:
         row = (
@@ -484,7 +486,9 @@ async def _mcp_server_in_org(server, actor, mcp_server_name: str) -> None:
     from sqlalchemy import select
 
     from letta.orm.mcp_server import MCPServer as MCPServerModel
-    from letta.server.db import db_registry
+    from letta.server import db as _db_module
+
+    db_registry = _db_module.db_registry
 
     async with db_registry.async_session() as session:
         row = (

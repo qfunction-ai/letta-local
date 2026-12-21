@@ -8,10 +8,9 @@ Ideal for self-hosted OSS deployments.
 import os
 import shutil
 from pathlib import Path
-
-from letta.constants import LETTA_DIR as LETTA_DIR_CONST
 from typing import List, Optional
 
+from letta.constants import LETTA_DIR as LETTA_DIR_CONST
 from letta.log import get_logger
 from letta.services.memory_repo.storage.base import StorageBackend
 

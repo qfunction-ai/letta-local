@@ -754,7 +754,9 @@ class RunManager:
                 from letta.agents.agent_loop import AgentLoop
                 from letta.orm.user import User as UserModel
                 from letta.security.principal_resume import attribution_for_resume
-                from letta.server.db import db_registry
+                from letta.server import db as _db_module
+
+                db_registry = _db_module.db_registry
 
                 _run_user_row = None
                 try:

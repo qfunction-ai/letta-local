@@ -410,7 +410,9 @@ def setup_sqlalchemy_sync_instrumentation(
             engines = []
             # Try to find engines from the database registry
             try:
-                from letta.server.db import db_registry
+                from letta.server import db as _db_module
+
+                db_registry = _db_module.db_registry
 
                 if hasattr(db_registry, "_async_engines"):
                     engines.extend(db_registry._async_engines.values())

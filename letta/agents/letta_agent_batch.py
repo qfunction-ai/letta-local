@@ -572,7 +572,9 @@ class LettaAgentBatch(BaseAgent):
         from letta.security.block_writer import AgentToolWriter
 
         writer = AgentToolWriter(agent_id=agent_id)
-        from letta.server.db import db_registry
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
 
         try:
             async with db_registry.async_session() as session:

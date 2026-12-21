@@ -9,12 +9,12 @@ from letta.schemas.sandbox_config import SandboxConfig
 from letta.schemas.tool import Tool
 from letta.schemas.tool_execution_result import ToolExecutionResult
 from letta.schemas.user import User
-from letta.services.tool_executor.tool_executor_base import ToolExecutor
 from letta.services.agent_manager import AgentManager
 from letta.services.block_manager import BlockManager
 from letta.services.message_manager import MessageManager
 from letta.services.passage_manager import PassageManager
 from letta.services.run_manager import RunManager
+from letta.services.tool_executor.tool_executor_base import ToolExecutor
 from letta.settings import tool_settings
 
 logger = get_logger(__name__)
@@ -84,7 +84,7 @@ def _make_pinned_adapter(pinned_ip, orig_host, scheme, http_adapter_cls):
     The HTTPS pool dials pinned_ip (via _dns_host) but keeps orig_host for
     SNI + certificate hostname checking (server_hostname). The HTTP pool
     dials pinned_ip too. Per-request — no global state."""
-    from urllib3.connection import HTTPSConnection, HTTPConnection
+    from urllib3.connection import HTTPConnection, HTTPSConnection
 
     class _HTTPSConn(HTTPSConnection):
         _pinned_ip_addr = pinned_ip
@@ -284,8 +284,8 @@ class LettaBuiltinToolExecutor(ToolExecutor):
         # credential variable names are stripped from every layer here —
         # agent env vars could carry rows written before the write-time
         # refusal existed.
-        from letta.security.server_credentials import strip_credential_env_names
         from letta.security.interpreter_env import credential_env_dropped_keys
+        from letta.security.server_credentials import strip_credential_env_names
 
         env = strip_credential_env_names(env)
         for _k in credential_env_dropped_keys(env):

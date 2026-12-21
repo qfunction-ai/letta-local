@@ -10,6 +10,7 @@ from sqlalchemy import delete, desc, null, select
 from starlette.requests import Request
 
 import letta.constants as constants
+from letta.errors import LettaMCPConnectionError
 from letta.functions.mcp_client.types import (
     MCPServerType,
     MCPTool,
@@ -21,7 +22,6 @@ from letta.functions.mcp_client.types import (
 from letta.functions.schema_generator import normalize_mcp_schema
 from letta.functions.schema_validator import validate_complete_json_schema
 from letta.helpers.url_validation import validate_mcp_server_url
-from letta.errors import LettaMCPConnectionError
 from letta.log import get_logger
 from letta.orm.errors import NoResultFound
 from letta.orm.mcp_oauth import MCPOAuth, OAuthSessionStatus

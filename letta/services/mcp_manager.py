@@ -11,6 +11,7 @@ from sqlalchemy import delete, desc, select
 from starlette.requests import Request
 
 import letta.constants as constants
+from letta.errors import LettaMCPConnectionError
 from letta.functions.mcp_client.types import (
     MCPServerType,
     MCPTool,
@@ -22,7 +23,6 @@ from letta.functions.mcp_client.types import (
 from letta.functions.schema_generator import normalize_mcp_schema
 from letta.functions.schema_validator import validate_complete_json_schema
 from letta.helpers.url_validation import validate_mcp_server_url
-from letta.errors import LettaMCPConnectionError
 from letta.log import get_logger
 from letta.orm.errors import NoResultFound
 from letta.orm.mcp_oauth import MCPOAuth, OAuthSessionStatus
@@ -49,13 +49,11 @@ from letta.services.mcp.fastmcp_client import AsyncFastMCPSSEClient, AsyncFastMC
 from letta.services.mcp.server_side_oauth import ServerSideOAuth
 from letta.services.mcp.sse_client import MCP_CONFIG_TOPLEVEL_KEY
 from letta.services.mcp.stdio_client import AsyncStdioMCPClient
+from letta.services.mcp_server_manager import MCPStdioConnectError, stdio_command_missing
 from letta.services.tool_manager import ToolManager
 from letta.settings import tool_settings
 from letta.utils import enforce_types, printd, safe_create_task_with_return
 from letta.validators import raise_on_invalid_id
-
-from letta.services.mcp_server_manager import MCPStdioConnectError, stdio_command_missing
-
 
 logger = get_logger(__name__)
 

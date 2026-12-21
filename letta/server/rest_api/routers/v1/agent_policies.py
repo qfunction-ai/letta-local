@@ -407,7 +407,9 @@ async def _load_policy(agent_id: str, actor) -> ToolCallPolicy:
     from sqlalchemy import select
 
     from letta.orm.tool_call_policy import ToolCallPolicyModel
-    from letta.server.db import db_registry
+    from letta.server import db as _db_module
+
+    db_registry = _db_module.db_registry
 
     _org_id = actor.organization_id
 
@@ -439,7 +441,9 @@ async def _save_policy(agent_id: str, actor, policy: ToolCallPolicy, method: str
     from sqlalchemy.exc import IntegrityError
 
     from letta.orm.tool_call_policy import ToolCallPolicyModel
-    from letta.server.db import db_registry
+    from letta.server import db as _db_module
+
+    db_registry = _db_module.db_registry
 
     _org_id = actor.organization_id
     policy_dict = policy.model_dump()
@@ -509,7 +513,9 @@ async def _resolve_agent_at_deployment_scope(agent_id: str) -> str:
     from sqlalchemy import select
 
     from letta.orm.agent import Agent as AgentModel
-    from letta.server.db import db_registry
+    from letta.server import db as _db_module
+
+    db_registry = _db_module.db_registry
 
     async with db_registry.async_session() as session:
         row = (await session.execute(select(AgentModel).where(AgentModel.id == agent_id))).scalar_one_or_none()
@@ -528,7 +534,9 @@ async def _set_stored_loop_detection(agent_id: str, agent_org_id: str, enabled: 
 
     from letta.orm.tool_call_policy import ToolCallPolicyModel
     from letta.security.policy import LoopDetectionConfig, ToolCallPolicy
-    from letta.server.db import db_registry
+    from letta.server import db as _db_module
+
+    db_registry = _db_module.db_registry
 
     async with db_registry.async_session() as session:
         # agent_id is the unique key (uq_tool_call_policies_agent_id):
@@ -732,7 +740,9 @@ async def delete_tool_call_policy(
     from sqlalchemy import select
 
     from letta.orm.tool_call_policy import ToolCallPolicyModel
-    from letta.server.db import db_registry
+    from letta.server import db as _db_module
+
+    db_registry = _db_module.db_registry
 
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     await _verify_agent_access(agent_id, server, actor)
