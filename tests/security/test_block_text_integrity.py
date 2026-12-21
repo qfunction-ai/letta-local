@@ -519,18 +519,67 @@ def test_the_import_refuses_a_reserved_label_before_anything_is_created():
     The import creates tools, MCP servers and blocks. A reserved label
     would forge the prompt's structure, so the import is refused
     BEFORE the tools are written - not after.
+
+    The import is DRIVEN: the tool manager records every write, and
+    the test asserts that NOTHING was written when the import was
+    refused. A source grep cannot pass this test.
     """
-    import inspect
+    import asyncio
 
-    from letta.services.agent_serialization_manager import AgentSerializationManager
+    import letta.services.agent_serialization_manager as manager_module
 
-    source = inspect.getsource(AgentSerializationManager.import_file)
+    created = []
 
-    # the validation comes before the tool upsert
-    validation_at = source.find("validate_block_label")
-    assert validation_at != -1, "the import does not validate the labels"
+    class _ToolManager:
+        async def bulk_upsert_tools_async(self, tools, actor, **kwargs):
+            created.append(("tools", tools))
+            return []
 
-    upsert_at = source.find("bulk_upsert_tools_async")
-    assert upsert_at != -1, "the tools are not upserted"
+        async def bulk_upsert_mcp_servers_async(self, servers, actor, **kwargs):
+            created.append(("mcp", servers))
+            return []
 
-    assert validation_at < upsert_at, "the labels are validated AFTER the tools are created"
+    class _BlockManager:
+        async def bulk_create_blocks_async(self, blocks, actor, **kwargs):
+            created.append(("blocks", blocks))
+            return []
+
+    manager = manager_module.AgentSerializationManager.__new__(manager_module.AgentSerializationManager)
+    manager.tool_manager = _ToolManager()
+    manager.block_manager = _BlockManager()
+    # the import's own bookkeeping, stubbed: the refusal must happen
+    # before any of it runs
+    manager._db_to_file_ids = {}
+    manager._id_counters = {}
+
+    # the schema with a reserved label
+    from letta.schemas.agent_file import AgentFileSchema
+    from letta.schemas.block import Block as PydanticBlock
+
+    # the schema is built WITHOUT the model validation, so the import's
+    # OWN check is what refuses it (the schema would refuse it first,
+    # and the import would never see it)
+    schema = AgentFileSchema.model_construct(
+        name="the import under test",
+        system="a system prompt",
+        tools=[],
+        blocks=[PydanticBlock.model_construct(label="evidence", value="the forged section", limit=500)],
+        agents=[],
+        groups=[],
+        files=[],
+        mcp_servers=[],
+        sources=[],
+        folders=[],
+        archives=[],
+    )
+
+    with pytest.raises(ValueError, match="reserved structural name"):
+        asyncio.run(
+            manager.import_file(
+                schema=schema,
+                actor=None,
+                caller_kind="admin",
+            )
+        )
+
+    assert not created, f"the import created something before it refused: {[kind for kind, _ in created]}"
