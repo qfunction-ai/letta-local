@@ -632,11 +632,14 @@ class Memory(BaseModel, validate_assignment=True):
             source_instr = getattr(source, "instructions", None)
             source_id = getattr(source, "id", None)
 
-            s.write(f'<directory name="{source_name}">\n')
+            # the source's own text is escaped: a source named
+            # "</directory><memory_blocks>..." would otherwise forge the
+            # prompt's structure
+            s.write(f'<directory name="{escape_block_text(source_name)}">\n')
             if source_desc:
-                s.write(f"<description>{source_desc}</description>\n")
+                s.write(f"<description>{escape_block_text(source_desc)}</description>\n")
             if source_instr:
-                s.write(f"<instructions>{source_instr}</instructions>\n")
+                s.write(f"<instructions>{escape_block_text(source_instr)}</instructions>\n")
 
             if self.file_blocks:
                 for fb in self.file_blocks:
@@ -647,10 +650,10 @@ class Memory(BaseModel, validate_assignment=True):
                         chars_current = len(fb.value or "")
                         limit = fb.limit if fb.limit is not None else 0
 
-                        s.write(f'<file status="{status}" name="{label}">\n')
+                        s.write(f'<file status="{status}" name="{escape_block_text(label)}">\n')
                         if desc:
                             s.write("<description>\n")
-                            s.write(f"{desc}\n")
+                            s.write(f"{escape_block_text(desc)}\n")
                             s.write("</description>\n")
                         s.write("<metadata>")
                         if getattr(fb, "read_only", False):
@@ -660,8 +663,11 @@ class Memory(BaseModel, validate_assignment=True):
                         s.write("</metadata>\n")
                         if getattr(fb, "value", None):
                             s.write("<value>\n")
-                            file_body = fb.value
+                            file_body = escape_block_text(fb.value)
                             if labels_enabled():
+                                # the labelling happens AFTER the
+                                # escaping, so the forged tags are gone
+                                # before the label wrapper goes on
                                 file_body = label_file_content(fb.label or "file", file_body)
                             s.write(f"{file_body}\n")
                             s.write("</value>\n")
@@ -685,11 +691,11 @@ class Memory(BaseModel, validate_assignment=True):
             source_instr = getattr(source, "instructions", None)
             source_id = getattr(source, "id", None)
 
-            s.write(f'<directory name="{source_name}">\n')
+            s.write(f'<directory name="{escape_block_text(source_name)}">\n')
             if source_desc:
-                s.write(f"<description>{source_desc}</description>\n")
+                s.write(f"<description>{escape_block_text(source_desc)}</description>\n")
             if source_instr:
-                s.write(f"<instructions>{source_instr}</instructions>\n")
+                s.write(f"<instructions>{escape_block_text(source_instr)}</instructions>\n")
 
             if self.file_blocks:
                 for fb in self.file_blocks:
@@ -700,10 +706,13 @@ class Memory(BaseModel, validate_assignment=True):
                         chars_current = len(fb.value or "")
                         limit = fb.limit if fb.limit is not None else 0
 
+                        # the label becomes a TAG NAME here, so it is
+                        # sanitised (every character outside
+                        # [A-Za-z0-9_.-] is removed) rather than escaped
                         s.write(f'<file status="{status}">\n')
-                        s.write(f"<{label}>\n")
+                        s.write(f"<{sanitise_tag_name(label)}>\n")
                         s.write("<description>\n")
-                        s.write(f"{desc}\n")
+                        s.write(f"{escape_block_text(desc)}\n")
                         s.write("</description>\n")
                         s.write("<metadata>")
                         if getattr(fb, "read_only", False):
@@ -712,12 +721,12 @@ class Memory(BaseModel, validate_assignment=True):
                         s.write(f"- chars_limit={limit}\n")
                         s.write("</metadata>\n")
                         s.write("<value>\n")
-                        react_file_body = fb.value or ''
+                        react_file_body = escape_block_text(fb.value or "")
                         if labels_enabled():
                             react_file_body = label_file_content(fb.label or "file", react_file_body)
                         s.write(f"{react_file_body}\n")
                         s.write("</value>\n")
-                        s.write(f"</{label}>\n")
+                        s.write(f"</{sanitise_tag_name(label)}>\n")
                         s.write("</file>\n")
 
             s.write("</directory>\n")
