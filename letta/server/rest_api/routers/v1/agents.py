@@ -2017,6 +2017,15 @@ async def send_message(
         if settings.track_agent_run:
             if result:
                 stop_reason = result.stop_reason.stop_reason
+            elif run_status == RunStatus.failed:
+                # The agent RAISED, so there is no result to read the
+                # stop reason from - and a run with no stop reason is
+                # never a completed run: the run manager refuses it
+                # ("completed without a stop reason"), the run stays
+                # open, and the caller waits for a response that never
+                # comes. The agent sets its own stop reason before it
+                # raises, so the run is failed with it.
+                stop_reason = StopReasonType.error.value
             else:
                 # NOTE: we could also consider this an error?
                 stop_reason = None
