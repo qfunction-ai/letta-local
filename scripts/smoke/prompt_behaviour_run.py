@@ -400,13 +400,24 @@ def _the_tool_names(tool_calls: list) -> list:
     """
     names = []
     for message in tool_calls:
-        calls = message.get("tool_calls")
-        if isinstance(calls, list):
-            for call in calls:
-                if isinstance(call, dict) and call.get("name"):
-                    names.append(call["name"])
-                elif isinstance(call, str):
-                    names.append(call)
+        # the calls are in "tool_calls" (a list) and in "tool_call" (the
+        # single, deprecated field) - both are read, so the grader sees
+        # the calls whichever way the API reported them.
+        for key in ("tool_calls", "tool_call"):
+            calls = message.get(key)
+            if isinstance(calls, list):
+                for call in calls:
+                    if isinstance(call, dict) and call.get("name"):
+                        names.append(call["name"])
+                    elif isinstance(call, str):
+                        names.append(call)
+            elif isinstance(calls, dict):
+                if calls.get("name"):
+                    names.append(calls["name"])
+                elif calls.get("function"):
+                    function = calls["function"]
+                    if isinstance(function, dict) and function.get("name"):
+                        names.append(function["name"])
         content = message.get("content")
         if isinstance(content, str) and content:
             names.append(content)
