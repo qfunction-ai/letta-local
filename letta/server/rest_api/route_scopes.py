@@ -255,7 +255,15 @@ def _the_matched_template(request, app, m: dict) -> "str | None":
             # move on to a later candidate and answer with a route
             # that did not run.
             inner_match, _child_scope, route, context = inner(scope)
-            if inner_match == Match.FULL and route is not None:
+            if inner_match == Match.FULL:
+                if route is None:
+                    # a FULL match with NO route object: the router
+                    # selected something, and the walk cannot name it.
+                    # It REFUSES - it does not skip to a later
+                    # candidate and answer with a route that did not
+                    # run.
+                    logger.warning("a route matched fully but has no route object; failing closed")
+                    return None
                 return _the_map_template(m, getattr(context, "path", None), route)
             continue
 

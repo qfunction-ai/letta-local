@@ -495,9 +495,8 @@ def test_an_app_credential_is_refused_on_the_admin_routes_through_the_real_app()
     scope, and the refusal.
 
     The path that merely RESEMBLES these routes ("/v1/tools/{tool_id}")
-    is the app scope, and the review's point is exactly that: the
-    first route that matches decides, and a FULL match checks the
-    method.
+    is the app scope: the first route that matches decides, and a
+    FULL match checks the method.
     """
     import asyncio
 
@@ -608,17 +607,37 @@ def test_the_included_routers_match_shape_is_pinned():
     included = [r for r in app.routes if type(r).__name__ == "_IncludedRouter"]
     assert included, "the included routers are not nested any more: the dispatch must be rewritten"
 
-    router = included[0]
-    assert hasattr(router, "_match"), "the included router has no _match: the dispatch must be rewritten"
+    assert all(hasattr(router, "_match") for router in included), "an included router has no _match: the dispatch must be rewritten"
 
     scope = {
         "type": "http",
         "method": "GET",
-        "path": "/v1/agents",
+        "path": "/v1/agents/",
         "headers": [],
         "app": app,
         "root_path": "",
     }
-    result = router._match(scope)
+
+    # the router that serves the path: the shape is pinned on one that
+    # really dispatches
+    result = None
+    for router in included:
+        candidate = router._match(scope)
+        if candidate[2] is not None:
+            result = candidate
+            break
+    assert result is not None, "no included router serves the path"
     assert isinstance(result, tuple), f"the match is not a tuple any more: {type(result).__name__}"
     assert len(result) == 4, f"the match is not a FOUR-tuple any more: {len(result)} elements"
+
+    # the ELEMENTS too: the walk reads the match, the child scope, the
+    # route and the effective context - a change of any of them would
+    # make the walk read the wrong value
+    match, child_scope, route, context = result
+    assert match is not None, "the match is None"
+    assert hasattr(match, "name"), f"the match is not a match value any more: {type(match).__name__}"
+    assert isinstance(child_scope, dict), f"the child scope is not a dict any more: {type(child_scope).__name__}"
+    assert route is not None, "the route is None"
+    assert hasattr(route, "path"), f"the route has no path any more: {type(route).__name__}"
+    assert context is not None, "the effective context is None"
+    assert hasattr(context, "path"), f"the effective context has no path any more: {type(context).__name__}"

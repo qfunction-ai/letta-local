@@ -535,8 +535,13 @@ class AgentSerializationManager:
         # already written.
         from letta.security.block_text import validate_block_label
 
+        # every block the import would create: the file's own blocks
+        # and the INLINE memory blocks of the agents it carries
         for _block_schema in getattr(schema, "blocks", None) or []:
             validate_block_label(_block_schema.label)
+        for _agent_schema in getattr(schema, "agents", None) or []:
+            for _block_schema in getattr(_agent_schema, "memory_blocks", None) or []:
+                validate_block_label(_block_schema.label)
 
         try:
             self._reset_state()
