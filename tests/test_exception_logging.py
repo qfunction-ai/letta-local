@@ -385,3 +385,40 @@ def test_the_default_formatter_writes_no_exception_message():
         assert marker not in written, f"the {formatter_name} formatter wrote the message: {written[-300:]}"
         assert chained_marker not in written, f"the {formatter_name} formatter wrote the chained message: {written[-300:]}"
         assert "RuntimeError" in written, f"the {formatter_name} formatter wrote no type: {written[-300:]}"
+
+
+def test_the_error_handlers_write_no_exception_message():
+    """The error handlers are covered by the one rule.
+
+    The handler logs the exception's TYPE in the message and passes the
+    exception itself, so the traceback would be written with it - but
+    the rule is on the handler, so the type and the frames are what is
+    written, and the message is not.
+    """
+    import io
+    import logging
+
+    from letta.log import DEVELOPMENT_LOGGING, _TheExceptionFilter
+
+    marker = "MARKER-THE-HANDLER-MESSAGE-MUST-NOT-REACH-THE-LOG"
+
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(logging.Formatter(DEVELOPMENT_LOGGING["formatters"]["no_datetime"]["format"]))
+    handler.addFilter(_TheExceptionFilter())
+
+    logger = logging.getLogger("the-error-handler-test")
+    logger.handlers = [handler]
+    logger.propagate = False
+    logger.setLevel(logging.INFO)
+
+    try:
+        raise ValueError(marker)
+    except ValueError as exc:
+        # what the handler does: the type in the message, the
+        # exception itself
+        logger.error(f"{type(exc).__name__}", exc_info=exc)
+
+    written = stream.getvalue()
+    assert marker not in written, f"the handler wrote the message: {written[-300:]}"
+    assert "ValueError" in written, f"the handler wrote no type: {written[-300:]}"
