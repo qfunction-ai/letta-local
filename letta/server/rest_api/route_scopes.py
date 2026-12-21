@@ -164,11 +164,10 @@ def _entries_for_a_redirect(m: dict, route) -> list:
     # the redirect's path is the slash-less form; the route it names
     # is the slash form
     candidates = [path + "/"] if not path.endswith("/") else [path[:-1]]
-    for candidate in candidates:
-        for stored_route, template in list(m.values()):
-            for _obj, stored_template in stored_route:
-                if stored_template == candidate:
-                    return [(stored_route, stored_template)]
+    for entries in list(m.values()):
+        for stored_route, stored_template in entries:
+            if stored_template in candidates:
+                return [(stored_route, stored_template)]
     return []
 
 def request_route_template(request) -> "str | None":
