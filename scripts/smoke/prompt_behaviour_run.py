@@ -177,7 +177,9 @@ def _post(base_url: str, path: str, payload: dict, headers: dict) -> tuple[int, 
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=180) as resp:
+        # the rig's local model is slow on a cold prompt: the timeout is
+        # generous, because a timeout mid-case loses the whole run
+        with urllib.request.urlopen(req, timeout=600) as resp:
             return resp.status, json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         raw = e.read().decode("utf-8")
