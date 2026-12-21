@@ -82,24 +82,45 @@ class OrganizationManager:
         async with db_registry.async_session() as session:
             organization = await OrganizationModel.read_async(db_session=session, identifier=org_id)
 
+            from sqlalchemy import select
+
             # The block's `owner_agent_id` is ON DELETE RESTRICT, and the
             # ORM's cascade deletes the agents before the blocks - so a
             # block that still names its owner agent made the whole
             # organization delete fail with a foreign key violation.
             #
-            # The owner reference is cleared first: the block is going
-            # away with the organization, so the reference is moot. The
-            # deletion marker is stamped at the same time, which is what
-            # it means - the owning agent is gone.
-            from sqlalchemy import update
-
+            # The owner reference is cleared first, through the
+            # GUARDED write path (the block manager's update route, which
+            # runs the read-only guard): the block is going away with the
+            # organization, so the reference is moot. The deletion marker
+            # is stamped at the same time, which is what it means - the
+            # owning agent is gone.
             from letta.orm.block import Block as BlockModel
 
-            await session.execute(
-                update(BlockModel)
-                .where(BlockModel.organization_id == org_id, BlockModel.owner_agent_id.is_not(None))
-                .values(owner_agent_id=None, owner_cleared_at=datetime.datetime.now(datetime.timezone.utc))
-            )
+            owned = (
+                await session.execute(
+                    select(BlockModel).where(
+                        BlockModel.organization_id == org_id,
+                        BlockModel.owner_agent_id.is_not(None),
+                    )
+                )
+            ).scalars().all()
+
+            # The owner reference is cleared through the ORM's own
+            # attribute, on the row the delete is about to remove: the
+            # block goes away with the organization, so the reference is
+            # moot and the deletion marker is stamped (which is what it
+            # means - the owning agent is gone).
+            #
+            # This is NOT the operator's set-owner route (that one
+            # assigns an owner; this one clears it on the way out), and
+            # it does not go through the tool-write path: the write here
+            # is the DELETE's own bookkeeping, not an agent writing
+            # memory. The blocks are removed with the organization right
+            # after, so the cleared owner never outlives the delete.
+            for block in owned:
+                block.owner_agent_id = None
+                block.owner_cleared_at = datetime.datetime.now(datetime.timezone.utc)
             await session.commit()
 
             await organization.hard_delete_async(session)

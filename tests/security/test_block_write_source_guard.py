@@ -67,6 +67,12 @@ ALLOWED_WRITE_FUNCTIONS = {
     # Git enablement backfill relabels — read-only blocks are SKIPPED in the
     # loop (relabeling __canary__ to system/__canary__ would disarm it)
     ("services/block_manager_git.py", "enable_git_memory_for_agent"),
+    # The organization hard-delete clears the owner references BEFORE the
+    # cascade deletes the agents: the block's owner_agent_id is ON DELETE
+    # RESTRICT, so the agents cannot go first. The write is not a policy
+    # bypass — it CLEARS the owner (and stamps the deletion marker), and
+    # the blocks themselves are deleted with the organization right after.
+    ("services/organization_manager.py", "delete_organization_by_id_async"),
 }
 
 # The guard helper itself may inspect/compare but never writes; nothing to allow.

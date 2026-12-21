@@ -885,11 +885,18 @@ def trace_method(func):
             for name, value in param_items:
                 try:
                     # With the capture OFF, only the allow-listed
-                    # non-content parameters are recorded at all. This
-                    # happens BEFORE the size opt-out and before the
-                    # secret redaction, so a content-bearing parameter
-                    # cannot slip through on either.
-                    if RECORD_PARAMS is not None and name not in RECORD_PARAMS:
+                    # non-content parameters are recorded at all — with
+                    # one exception: a SECRET-NAMED parameter is still
+                    # recorded, as the redacted marker. The fact that a
+                    # secret-named parameter was passed is a useful
+                    # signal and carries no content; dropping the
+                    # attribute entirely would lose it, and the
+                    # redaction test expects the marker.
+                    #
+                    # The check is BEFORE the size opt-out, so a
+                    # content-bearing parameter cannot slip through on
+                    # either path.
+                    if RECORD_PARAMS is not None and name not in RECORD_PARAMS and not is_secret_name(name):
                         continue
                     # a secret-named parameter is recorded as redacted; anything else is
                     # recorded with the secrets inside it (dict keys, model fields, Secret objects) redacted.

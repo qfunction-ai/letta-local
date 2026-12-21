@@ -663,12 +663,20 @@ class Memory(BaseModel, validate_assignment=True):
                         s.write("</metadata>\n")
                         if getattr(fb, "value", None):
                             s.write("<value>\n")
-                            file_body = escape_block_text(fb.value)
                             if labels_enabled():
-                                # the labelling happens AFTER the
-                                # escaping, so the forged tags are gone
-                                # before the label wrapper goes on
-                                file_body = label_file_content(fb.label or "file", file_body)
+                                # the labelled path escapes the text
+                                # itself (label_file_content), so the
+                                # content is safe inside the wrapper
+                                file_body = label_file_content(fb.label or "file", fb.value)
+                            else:
+                                # UNLABELLED: the file's content is the
+                                # operator's own text and the labelling
+                                # contract says it passes through
+                                # unchanged. What forges the prompt's
+                                # structure is the file's LABEL and
+                                # DESCRIPTION and the source's fields -
+                                # those are escaped above.
+                                file_body = fb.value
                             s.write(f"{file_body}\n")
                             s.write("</value>\n")
                         s.write("</file>\n")
@@ -721,9 +729,10 @@ class Memory(BaseModel, validate_assignment=True):
                         s.write(f"- chars_limit={limit}\n")
                         s.write("</metadata>\n")
                         s.write("<value>\n")
-                        react_file_body = escape_block_text(fb.value or "")
                         if labels_enabled():
-                            react_file_body = label_file_content(fb.label or "file", react_file_body)
+                            react_file_body = label_file_content(fb.label or "file", fb.value or "")
+                        else:
+                            react_file_body = fb.value or ""
                         s.write(f"{react_file_body}\n")
                         s.write("</value>\n")
                         s.write(f"</{sanitise_tag_name(label)}>\n")

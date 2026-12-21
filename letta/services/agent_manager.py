@@ -2226,7 +2226,9 @@ class AgentManager:
                 # pre-execution in-memory state, including the
                 # conversation-isolated overrides).
                 _id_source = trusted_memory if trusted_memory is not None else agent_state.memory
-                _trusted_block = _id_source.get_block(_label)
+                # the lookup must not raise: the label may be absent
+                # from the trusted state (a label the sandbox invented)
+                _trusted_block = next((b for b in _id_source.blocks if (b.label or "") == _label), None)
                 _row = None
                 if _trusted_block is not None:
                     _row = (

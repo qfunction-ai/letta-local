@@ -161,3 +161,49 @@ literal `\n`.
 - MCP now goes through `fastmcp-slim` 3.x (the same client interface; the server framework is no longer installed).
 - Existing MCP OAuth connections must be authorised again once, after which they're bound to their authorization server.
 - An MCP server whose authorization server publishes no OAuth metadata can no longer be connected with OAuth.
+
+## Known limits
+
+These are the limits this release is known to carry. Each one is stated
+so an operator can decide whether it affects their deployment.
+
+### SQLite is not a supported database for a fresh install
+
+- **A fresh SQLite database cannot be brought up by the migrations in
+  this release.** `alembic upgrade head` on an empty SQLite database
+  already failed at an earlier migration before this release, so this is
+  not new — but it means the two migrations this release adds (the
+  block-owner columns and the provider-trace retention lock table) have
+  no working SQLite upgrade path either. They are Postgres migrations.
+- **What this affects:** the single-container install and the compose
+  stack both use Postgres, so neither is affected. A deployment that
+  points Letta at a SQLite file does not get the block-owner columns or
+  the retention lock table from the migrations.
+- **The single-container install retires in the next product line.**
+  It is the last supported configuration that carries these limits, and
+  the next product line drops it — so the SQLite limits do not have to be
+  fixed, only carried until then.
+- **What to do:** run on Postgres. The compose stack's Postgres is 17.
+
+### The retention's SQLite lock is a best-effort guard
+
+- On SQLite the retention's leader guard is a **row** with a unique key
+  and a 30-minute expiry, not an advisory lock (SQLite has no advisory
+  locks). The row's expiry is shorter than the retention's 60-minute run
+  interval, and a worker whose renewal fails does not re-acquire — so if
+  the leader exits, the retention stops until the server restarts. On
+  Postgres the guard is a real advisory lock on a held connection, with
+  none of this. Both are fixed in the next product line.
+
+### The four accepted limits from the checkpoint review
+
+- The **Datadog APM tracer** does not tag the model's prompt or
+  completion (the LLMObs capture that did is gone); no prompt sample
+  leaves through it.
+- The **provider trace routes are admin-only** and the deprecated
+  telemetry route is removed.
+- **Model output is not validated** — a disabled tool is refused, but
+  nothing validates what a model produces in general.
+- **Agent-to-agent messaging is disabled** in this release; the
+  multi-agent tools are not offered and a call is refused with a named
+  reason.
