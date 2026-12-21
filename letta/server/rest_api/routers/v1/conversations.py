@@ -847,11 +847,19 @@ async def retrieve_conversation_stream(
     # Retry with backoff: the mapping may not be stored yet if the request
     # that created the run is still inside _create_run() (DB insert).
     elif request and request.otid:
+        # The scope the mapping was WRITTEN under: the conversation's
+        # id on the conversation path, and the AGENT's id on the
+        # agent-direct path (the "default" + agent_id form). Reading it
+        # under "default" found nothing, because no writer used
+        # "default".
+        the_otid_scope = (
+            str(stream_resolved_agent_id) if stream_resolved_agent_id else str(conversation_id)
+        )
         for _attempt in range(3):
             run_id = await redis_client.get_run_id_by_otid(
                 request.otid,
                 organization_id=actor.organization_id,
-                conversation_id=conversation_id,
+                conversation_id=the_otid_scope,
                 principal_id=_the_principal_scope(getattr(headers, "principal_id", None)),
                 namespace="raw",
             )

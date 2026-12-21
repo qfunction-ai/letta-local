@@ -143,6 +143,22 @@ async def _the_run_belongs_to_the_caller(
         return False
 
 
+def _the_agent_direct_scope(agent_id: str, conversation_id: Optional[str] = None) -> str:
+    """The scope of an AGENT-DIRECT run's mapping.
+
+    ONE rule, used by every writer and every reader: on the
+    agent-direct path the scope is the AGENT's id, whatever the
+    conversation was. The writers used the conversation (which is None
+    on that path, and was stored as "-") and the readers fell back to
+    the lock key (the agent id), so a write and its read were in
+    DIFFERENT scopes and the recovery never found the run.
+
+    The conversation path is not affected: there the scope is the
+    conversation's id, and this helper is not used.
+    """
+    return str(agent_id or conversation_id or "-")
+
+
 async def try_recover_duplicate_request(
     redis_client: "AsyncRedisClient",
     request_token: str,
@@ -170,10 +186,15 @@ async def try_recover_duplicate_request(
     # the conversation on the conversation path and the AGENT on the
     # agent-direct path, so reading the lock key would look in a
     # different scope than the write
+    # the scope is the ONE rule's: on the agent-direct path it is the
+    # agent's id, and on the conversation path the conversation's id.
+    # The writers use the same rule, so a write and its read are in
+    # the same scope.
+    the_scope = _the_agent_direct_scope(lock_key, conversation_id) if conversation_id is None else str(conversation_id)
     existing_run_id = await redis_client.get_run_id_by_otid(
         request_token,
         organization_id=organization_id,
-        conversation_id=conversation_id if conversation_id is not None else lock_key,
+        conversation_id=the_scope,
         principal_id=principal_id,
         namespace="request",
     )
@@ -463,7 +484,8 @@ class StreamingService:
                     e,
                     organization_id=actor.organization_id,
                     principal_id=principal_id,
-                    conversation_id=lock_key,
+                    # the same scope the writers use
+                    conversation_id=(str(conversation_id) if conversation_id is not None else _the_agent_direct_scope(lock_key)),
                 )
             finally:
                 # v0.16.33 path-first enumeration: this finally is METRIC-ONLY
@@ -512,12 +534,17 @@ class StreamingService:
 
                 # Store request_token -> run_id mapping for duplicate request recovery
                 # This allows detecting exact retry vs different request
+                # the scope is the ONE rule's: the conversation's id on
+                # the conversation path, and the agent's id on the
+                # agent-direct path (where the conversation is None).
+                # The readers use the same rule.
+                the_scope = str(conversation_id) if conversation_id is not None else _the_agent_direct_scope(lock_key)
                 if request_token:
                     await redis_client.set_otid_run_mapping(
                         request_token,
                         run.id,
                         organization_id=actor.organization_id,
-                        conversation_id=conversation_id,
+                        conversation_id=the_scope,
                         principal_id=principal_id,
                         namespace="request",
                     )
@@ -529,7 +556,7 @@ class StreamingService:
                         otid,
                         run.id,
                         organization_id=actor.organization_id,
-                        conversation_id=conversation_id,
+                        conversation_id=the_scope,
                         principal_id=principal_id,
                         namespace="raw",
                     )
