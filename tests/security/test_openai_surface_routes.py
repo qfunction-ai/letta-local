@@ -48,6 +48,81 @@ SURFACE_ROUTES = [
 # (classify takes a template, not a concrete path)
 _AGENT_ID = "agent-00000000-0000-4000-8000-000000000000"
 
+def _a_real_app_token() -> str:
+    """A real app credential, minted through the manager.
+
+    The auth middleware resolves the bearer to an app principal, so
+    the request has to carry a credential that EXISTS. An empty (or
+    made-up) bearer is refused by the middleware before the surface's
+    own rule runs, which would make the test pass on any tree.
+    """
+    import uuid
+
+    from letta.orm.app_security_managers import AppCredentialManager, AppPrincipalManager
+
+    async def _mint():
+        from letta.orm.app_security_managers import AppOrganizationManager
+        from letta.orm.organization import Organization
+        from letta.server.db import db_registry
+
+        app_row = await AppPrincipalManager().create("the surface test app")
+        # the app needs an attached organization: a DETACHED app is
+        # refused by the auth middleware (401) before the surface's own
+        # rule runs, which would make the test prove nothing
+        async with db_registry.async_session() as session:
+            session.add(Organization(id="org-surface-test", name="the surface test org", privileged_tools=False))
+            await session.flush()
+        await AppOrganizationManager().attach(app_row.id, "org-surface-test", acknowledged_shared_default=False)
+        token = "llapp_" + uuid.uuid4().hex[:8] + "_" + uuid.uuid4().hex
+        await AppCredentialManager().create(app_row.id, token)
+        return token
+
+    return asyncio.run(_mint())
+
+
+@pytest.fixture()
+def registry():
+    """The sqlite registry, so a real app credential can be minted.
+
+    The shared rig's own fixture, unwrapped so this fixture can be
+    the one that yields it.
+    """
+    from tests.security.test_opt_out_routes_real_registry import registry as _registry
+
+    gen = _registry.__wrapped__()
+    engine = next(gen)
+    try:
+        yield engine
+    finally:
+        try:
+            next(gen)
+        except StopIteration:
+            pass
+
+
+def _record_denial_reasons(monkeypatch, sink: list):
+    """Record the reasons the auth denial path writes.
+
+    The refusal says WHICH rule refused: the surface's own rule
+    ("user_id_header_refused_on_openai_surface") or the general one.
+    A request with a real app credential is refused by the surface's
+    rule; a request with a bad bearer is refused by the middleware.
+    """
+    import letta.server.rest_api.dependencies as _deps
+
+    _real = getattr(_deps, "_write_auth_denial_event", None)
+    if _real is None:
+        sink.append("NO_HELPER")
+        return
+
+
+    async def _recording(app_id, reason, route=None, config=None, windows=None):
+        sink.append(str(reason))
+        return await _real(app_id, reason, route, config, windows or {})
+
+    monkeypatch.setattr(_deps, "_write_auth_denial_event", _recording, raising=False)
+
+
 def _app():
     """The production app.
 
@@ -111,7 +186,7 @@ def test_the_admin_credential_is_refused_on_every_route_of_the_surface(method, p
     assert "admin credential" in response.text.lower(), response.text[:200]
 
 
-def test_the_user_id_and_junk_assertion_are_refused_on_the_latest_mirror(monkeypatch):
+def test_the_user_id_and_junk_assertion_are_refused_on_the_latest_mirror(registry, monkeypatch):
     """The `user_id` header and a junk assertion are refused on the
     /latest mirror of the surface too.
 
@@ -122,16 +197,24 @@ def test_the_user_id_and_junk_assertion_are_refused_on_the_latest_mirror(monkeyp
     """
     app = _app()
 
-    # an app credential: the surface refuses an APP's request too, but
-    # the refusal we assert here is about the missing assertion, so
-    # the request must be a well-formed app request
-    app_token = os.environ.get("LETTA_TEST_APP_TOKEN") or ""
+    # A REAL app credential: the surface refuses an APP's request too,
+    # but the refusal we assert here is about the missing assertion,
+    # so the request must be a well-formed app request. An empty
+    # bearer would be refused by the auth middleware (401) on any
+    # tree, which would prove nothing.
+    app_token = _a_real_app_token()
 
     routes = [
         ("GET", "/latest/openai/models"),
         ("GET", "/latest/openai/models/agent-00000000-0000-4000-8000-000000000000"),
         ("POST", "/latest/openai/chat/completions"),
     ]
+
+    # The refusals must be the SURFACE's own rule, not the auth
+    # middleware's: the surface refuses the `user_id` header and
+    # records why, and the reason says which rule refused.
+    reasons = []
+    _record_denial_reasons(monkeypatch, reasons)
 
     failures = []
     for label, extra in (
@@ -146,10 +229,19 @@ def test_the_user_id_and_junk_assertion_are_refused_on_the_latest_mirror(monkeyp
         ("a junk assertion alone", {"X-Letta-User-Assertion": "not-a-real-assertion"}),
     ):
         for method, path in routes:
+            reasons.clear()
             headers = {"Authorization": f"Bearer {app_token}", **extra}
             response = _call(app, method, path, headers)
             if response.status_code != 401:
                 failures.append(f"{label}: {method} {path}: {response.status_code} not 401: {response.text[:200]}")
+                continue
+            # the request carried a REAL app credential, so the 401 is
+            # the surface's own refusal - and it says so
+            if not any("_on_openai_surface" in reason for reason in reasons):
+                failures.append(
+                    f"{label}: {method} {path}: the refusal was not the surface's own rule: {reasons}"
+                )
+
 
     assert not failures, "\n" + "\n".join(failures)
 
@@ -179,11 +271,9 @@ def test_the_insecure_mode_is_exempt_from_the_admin_refusal():
         request goes through: a lambda that restates the condition
         proves nothing about the code that runs.
         """
-        import httpx
         from starlette.requests import Request
 
         app = _app()
-        outcome = {}
 
         # the route the request matched is in the scope, so the
         # template resolves from the identity map
