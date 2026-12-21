@@ -127,6 +127,16 @@ export LETTA_ENCRYPTION_KEY=""
 # point), so it is emptied HERE, between gen 0 and gen 1, and kept
 # from gen 1 to gen 2.
 compose down -v 2>/dev/null || true
+# the volumes take a moment to go: a `compose up` that starts before
+# they are released finds them still there, and the database comes
+# back with gen 0's key in it - so the preflight refuses to start and
+# the health wait times out.
+for i in $(seq 1 30); do
+  if ! docker volume ls --format '{{.Name}}' | grep -q "e1-smoke_e1-pgdata"; then
+    break
+  fi
+  sleep 1
+done
 compose up -d letta
 wait_health
 
