@@ -315,29 +315,95 @@ def test_the_model_wrapping_integrations_are_off_in_code():
     prompt and the completion. The others (google_genai, botocore,
     langchain, mistralai, langgraph, mcp) wrap the model clients and
     the agent frameworks, so they can carry the same text into a span.
-    They are switched off in the same patch_all call, and the test
-    drives that call - so a library added to the list later cannot
-    slip through.
+
+    The REAL call is driven: the application module is IMPORTED
+    against a stub ddtrace that records the patch_all arguments. So a
+    library added to the list later cannot slip through - and a source
+    grep cannot pass this test.
     """
-    import ast
-    import pathlib
+    script = r"""
+import os
+import sys
+import types
+import importlib.abc
+import importlib.machinery
 
-    source = pathlib.Path("letta/server/rest_api/app.py").read_text()
-    tree = ast.parse(source)
+recorded = {}
 
-    switched_off = set()
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        func = node.func
-        if not (isinstance(func, ast.Attribute) and func.attr == "patch_all"):
-            continue
-        for keyword in node.keywords:
-            if keyword.arg and isinstance(keyword.value, ast.Constant) and keyword.value.value is False:
-                switched_off.add(keyword.arg)
+# the datadog branch of the startup runs
+os.environ["DD_TRACE_ENABLED"] = "true"
+os.environ["DD_AGENT_HOST"] = "127.0.0.1"
+os.environ["DD_SERVICE"] = "letta"
+os.environ["DD_ENV"] = "test"
+os.environ["DD_VERSION"] = "0.0.0"
 
+# the server's own settings: the datadog branch is on
+from letta.settings import telemetry_settings
+telemetry_settings.enable_datadog = True
+from letta.settings import settings as _settings
+_settings.debug = False
+
+
+class _StubLoader(importlib.abc.Loader):
+    def create_module(self, spec):
+        stub = types.ModuleType("ddtrace")
+
+        def _patch_all(**kwargs):
+            recorded["patch_all"] = kwargs
+
+        stub.patch_all = _patch_all
+        stub.tracer = types.SimpleNamespace()
+        stub.profiling = types.SimpleNamespace(Profiler=lambda **kwargs: None)
+        stub.__getattr__ = lambda name: None
+        return stub
+
+    def exec_module(self, module):
+        pass
+
+
+class _StubFinder(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "ddtrace" or fullname.startswith("ddtrace."):
+            return importlib.machinery.ModuleSpec(fullname, _StubLoader())
+        return None
+
+
+sys.meta_path.insert(0, _StubFinder())
+
+import letta.server.rest_api.app  # noqa: F401
+
+print("RECORDED:" + repr(recorded))
+"""
+
+    import subprocess
+
+    # the SAME python that runs the test, so the server's packages are
+    # importable
+    import sys
+
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=180,
+        cwd=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+        env={**os.environ, "PYTHONPATH": os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))},
+    )
+
+    recorded = {}
+    for line in (result.stdout or "").splitlines():
+        if line.startswith("RECORDED:"):
+            import ast
+
+            recorded = ast.literal_eval(line[len("RECORDED:"):])
+
+    assert recorded, f"the startup did not patch ddtrace: {result.stdout[-400:]} {result.stderr[-400:]}"
+
+    patched = recorded.get("patch_all") or {}
+    switched_off = {name for name, value in patched.items() if value is False}
     for name in ("openai", "anthropic", "google_genai", "botocore", "langchain", "mistralai", "langgraph", "mcp"):
         assert name in switched_off, f"the {name} integration is not switched off: {sorted(switched_off)}"
+
 
 
 def test_the_datadog_llm_capture_is_off_in_code():
