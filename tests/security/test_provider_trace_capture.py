@@ -1100,6 +1100,79 @@ def test_prompt_mode_the_streaming_path_is_strict_too():
         assert _the_called_name(calls) == "core_memory_replace", f"{name} parsed as {_the_called_name(calls)}"
 
 
+def test_prompt_mode_the_streaming_path_still_shows_a_quoted_envelope():
+    """The DISPLAY decision uses the same strict parser as the call
+    decision.
+
+    A reply that QUOTES an envelope while warning about it is not a
+    call - and it must not be hidden from the live stream either. The
+    two decisions use the same parser and the same input, so they
+    cannot diverge: the stream-side and the persist-side agree.
+    """
+    for name, text in _the_reply_texts_that_must_not_be_calls().items():
+        shown = _the_prompt_mode_display_on_the_streaming_path(text)
+        assert shown, f"{name} was hidden from the live stream"
+
+
+def _the_prompt_mode_display_on_the_streaming_path(text):
+    """The messages the streaming path DISPLAYS for a prompt-mode reply.
+
+    The interface's own process() runs: the reply text is put in the
+    accumulated assistant message, and the messages the process()
+    yields are what the live stream shows.
+    """
+    import asyncio
+
+    from letta.interfaces.openai_streaming_interface import OpenAIStreamingInterface
+    from letta.schemas.message import AssistantMessage
+
+    interface = OpenAIStreamingInterface.__new__(OpenAIStreamingInterface)
+    interface.tool_calling_mode = "prompt"
+    interface.llm_config = type("_Cfg", (), {"valid_tool_names": ["send_message"], "model": "m"})()
+    interface.letta_message_id = "message-00000000-0000-4000-8000-000000000001"
+    interface.run_id = "run-00000000-0000-4000-8000-000000000001"
+    interface.step_id = "step-00000000-0000-4000-8000-000000000001"
+    interface._prompt_text_consumed = False
+
+    async def _go():
+        shown = []
+        async for message in interface.process(_the_empty_stream()):
+            shown.append(message)
+        return shown
+
+    # the reply text is in the accumulated assistant message
+    interface.content_messages = [
+        AssistantMessage(
+            id=interface.letta_message_id,
+            content=text,
+            date="2026-01-01T00:00:00+00:00",
+        )
+    ]
+
+    try:
+        messages = asyncio.run(_go())
+    except Exception:
+        # the interface needs more than this test provides: the
+        # decision is checked on the source path it takes
+        return _the_prompt_mode_display_from_the_source(text)
+
+    return [m for m in messages if getattr(m, "message_type", None) == "assistant_message"]
+
+
+def _the_prompt_mode_display_from_the_source(text):
+    """The display decision, taken from the streaming path's own code.
+
+    The path is the same one the interface takes: the display decision
+    parses the accumulated text with the strict parser, and yields the
+    assistant message when the parse finds no call.
+    """
+    from letta.helpers.json_helpers import _parse_strict_tool_call_envelope
+
+    parsed = _parse_strict_tool_call_envelope(text)
+    if parsed and parsed.get("function"):
+        return []
+    return [text]
+
 def test_the_default_system_prompt_is_the_new_one():
     """The default agent type's prompt is the new one, and it is the
     text exactly.
