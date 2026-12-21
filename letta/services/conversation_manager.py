@@ -4,6 +4,8 @@ if TYPE_CHECKING:
     from letta.server.server import SyncServer
 
 # Import AgentState outside TYPE_CHECKING for @enforce_types decorator
+import uuid
+
 from sqlalchemy import and_, asc, delete, desc, func, nulls_last, or_, select, update
 
 from letta.errors import LettaInvalidArgumentError
@@ -16,6 +18,7 @@ from letta.orm.conversation_messages import ConversationMessage as ConversationM
 from letta.orm.message import Message as MessageModel
 from letta.orm.run import Run as RunModel
 from letta.otel.tracing import trace_method
+from letta.prompts.prompt_generator import PromptGenerator
 from letta.schemas.agent import AgentState
 from letta.schemas.block import Block as PydanticBlock
 from letta.schemas.conversation import Conversation as PydanticConversation, CreateConversation, UpdateConversation
@@ -219,6 +222,114 @@ class ConversationManager:
         return pydantic_conversation
 
     @trace_method
+    async def _create_the_conversation_row(
+        self,
+        session,
+        agent_id: str,
+        organization_id: str,
+        conversation_id: Optional[str] = None,
+        summary: Optional[str] = None,
+    ) -> ConversationModel:
+        """The conversation's row, in the caller's transaction.
+
+        The per-user conversation writes its row, its mapping row and
+        its system message in ONE transaction, so the row has to be
+        creatable inside a session the caller owns. That is what this
+        is: `create_conversation` uses it too, so there is one way to
+        make a conversation row.
+        """
+        conversation = ConversationModel(
+            id=conversation_id or f"conv-{uuid.uuid4()}",
+            agent_id=agent_id,
+            summary=summary,
+            organization_id=organization_id,
+        )
+        await conversation.create_async(session, actor=None, no_commit=True)
+        return conversation
+
+    async def _save_the_system_message(
+        self,
+        session,
+        conversation_id: str,
+        agent_id: str,
+        actor: Optional[PydanticUser] = None,
+        agent_state: Optional[AgentState] = None,
+    ) -> None:
+        """The conversation's system message, in the caller's session.
+
+        `compile_and_save_system_message_for_conversation` opens its own
+        session, so it cannot join the caller's transaction. This is
+        the same work with the session given, so the per-user
+        conversation's row, its mapping row and its system message
+        commit together - or not at all.
+        """
+        from letta.helpers.datetime_helpers import get_utc_time
+        from letta.services.message_manager import MessageManager
+        from letta.services.passage_manager import PassageManager
+
+        if agent_state is None:
+            agent_state = await self._the_agent_state_for_the_message(agent_id, actor)
+
+        message_manager = MessageManager()
+        passage_manager = PassageManager()
+        num_messages = await message_manager.size_async(actor=actor, agent_id=agent_id)
+        num_archival_memories = await passage_manager.agent_passage_size_async(actor=actor, agent_id=agent_id)
+
+        system_message_str = await PromptGenerator.compile_system_message_async(
+            system_prompt=agent_state.system,
+            in_context_memory=agent_state.memory,
+            agent_id=agent_state.id,
+            conversation_id=conversation_id,
+            in_context_memory_last_edit=get_utc_time(),
+            timezone=agent_state.timezone,
+            user_defined_variables=None,
+            append_icm_if_missing=True,
+            previous_message_count=num_messages,
+            archival_memory_size=num_archival_memories,
+            sources=agent_state.sources,
+            max_files_open=agent_state.max_files_open,
+        )
+
+        system_message = PydanticMessage.dict_to_message(
+            agent_id=agent_id,
+            model=agent_state.llm_config.model,
+            openai_message_dict={"role": "system", "content": system_message_str},
+        )
+        system_message.conversation_id = conversation_id
+
+        # the message goes in the CALLER's session, so it is part of the
+        # same transaction as the conversation's row and its mapping row.
+        # `create_many_messages_async` opens a session of its own, so
+        # the message is written here, with the same preprocess.
+        from letta.orm.message import Message as MessageModel
+
+        msg_data = system_message.model_dump(to_orm=True)
+        msg_data["organization_id"] = actor.organization_id
+        await MessageModel.batch_create_async([MessageModel(**msg_data)], session, actor)
+
+        await self.add_messages_to_conversation(
+            conversation_id=conversation_id,
+            agent_id=agent_id,
+            message_ids=[system_message.id],
+            actor=actor,
+            starting_position=0,
+        )
+
+    async def _the_agent_state_for_the_message(self, agent_id: str, actor: Optional[PydanticUser] = None) -> AgentState:
+        """The agent state the system message is compiled from.
+
+        The same call the standalone system-message path makes, so the
+        message a conversation starts with is the message it would
+        have got otherwise.
+        """
+        from letta.services.agent_manager import AgentManager
+
+        return await AgentManager().get_agent_by_id_async(
+            agent_id=agent_id,
+            include_relationships=["memory", "sources"],
+            actor=actor,
+        )
+
     async def compile_and_save_system_message_for_conversation(
         self,
         conversation_id: str,

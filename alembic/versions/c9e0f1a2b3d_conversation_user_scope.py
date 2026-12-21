@@ -49,10 +49,14 @@ def upgrade() -> None:
         sa.Column("organization_id", sa.String(), nullable=False),
         sa.Column("user_id", sa.String(), nullable=False),
         sa.Column("is_default", sa.Boolean(), nullable=False, server_default=sa.text("true")),
+        # the base mixin's columns (created_at, updated_at, is_deleted,
+        # created_by_id, last_updated_by_id) - is_deleted is the soft
+        # delete's flag
+        sa.Column("is_deleted", sa.Boolean(), nullable=False, server_default=sa.text("false")),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False),
-        sa.Column("created_by_id", sa.String(), nullable=True),
-        sa.Column("last_updated_by_id", sa.String(), nullable=True),
+        sa.Column("_created_by_id", sa.String(), nullable=True),
+        sa.Column("_last_updated_by_id", sa.String(), nullable=True),
         sa.ForeignKeyConstraint(["conversation_id"], ["conversations.id"], ondelete="CASCADE"),
         sa.ForeignKeyConstraint(["agent_id"], ["agents.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),

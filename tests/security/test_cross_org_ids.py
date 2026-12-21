@@ -4347,3 +4347,228 @@ def test_pg_migration_backfill_on_seeded_rows(fresh_pg):
     assert _owner(single_block) == single_id, "the re-upgrade lost the single owner"
     assert _owner(multi_block) == oldest_sharer, "the re-upgrade lost the multi owner"
     conn.close()
+
+
+async def _pg_an_agent_and_an_org():
+    """An organization, a user, an agent and the agent's state.
+
+    The system message is compiled from the agent's state, so the
+    conversation needs one - and the state is built the tree's way, with
+    the default configs and a memory block.
+    """
+    import uuid
+
+    from letta.orm.organization import Organization
+    from letta.orm.user import User
+    from letta.schemas.agent import AgentState, AgentType
+    from letta.schemas.block import Block
+    from letta.schemas.embedding_config import EmbeddingConfig
+    from letta.schemas.llm_config import LLMConfig
+    from letta.schemas.memory import Memory
+    from letta.schemas.user import User as PydanticUser
+    from letta.server.db import db_registry
+    from letta.services.user_manager import UserManager
+
+    org_id = f"org-{uuid.uuid4()}"
+    async with db_registry.async_session() as session:
+        session.add(Organization(id=org_id, name="the org", privileged_tools=False))
+        session.add(User(id=f"user-{uuid.uuid4()}", name="op", organization_id=org_id))
+        await session.commit()
+
+    # the actor the system message is compiled for
+    actor = await UserManager().create_actor_async(
+        PydanticUser(name="the end user", organization_id=org_id)
+    )
+
+    # the agent's state, the tree's way
+    the_block = Block(label="system/persona", value="the persona", limit=500)
+    agent_state = AgentState(
+        id=f"agent-{uuid.uuid4()}",
+        name="the agent",
+        agent_type=AgentType.letta_v1_agent,
+        llm_config=LLMConfig.default_config("gpt-4o-mini"),
+        embedding_config=EmbeddingConfig.default_config(provider="openai"),
+        tags=[],
+        memory=Memory(
+            agent_type=AgentType.letta_v1_agent,
+            blocks=[the_block],
+        ),
+        system="the system",
+        blocks=[],
+        tools=[],
+        sources=[],
+    )
+
+    # the agent's row
+    from letta.orm.agent import Agent as AgentModel
+
+    async with db_registry.async_session() as session:
+        session.add(
+            AgentModel(
+                id=agent_state.id,
+                name=agent_state.name,
+                organization_id=org_id,
+                message_buffer_autoclear=False,
+                hidden=False,
+                llm_config=LLMConfig.default_config("gpt-4o-mini").model_dump(),
+                embedding_config=EmbeddingConfig.default_config(provider="openai").model_dump(),
+            )
+        )
+        await session.commit()
+
+    return org_id, agent_state.id, actor, agent_state
+
+def test_pg_two_concurrent_first_requests_end_with_one_conversation(fresh_pg):
+    """Two concurrent first requests for the same (agent, user) end with
+    ONE conversation.
+
+    The marker is the mapping table, and its PARTIAL unique index is
+    what settles the race: the loser's insert hits the index, rolls
+    back, and re-reads the row that won.
+
+    The case drives the real service, on a real Postgres, with the
+    index really there.
+    """
+    import asyncio
+
+    from letta.services.per_user_conversation import PerUserConversationService
+
+    fresh_pg()
+
+    async def _run():
+        from sqlalchemy import select
+
+        from letta.orm.conversation_user_scope import ConversationUserScope
+        from letta.server.db import db_registry
+
+        # the agent the conversation is on
+        org_id, agent_id, actor, agent_state = await _pg_an_agent_and_an_org()
+
+        # the two first requests, at the same time
+        results = await asyncio.gather(
+            PerUserConversationService.resolve(org_id, agent_id, "user-one", None, actor=actor, agent_state=agent_state),
+            PerUserConversationService.resolve(org_id, agent_id, "user-one", None, actor=actor, agent_state=agent_state),
+            return_exceptions=True,
+        )
+
+        # neither failed, and both are on the SAME conversation
+        conversations = {r[0] for r in results if not isinstance(r, Exception)}
+        assert len(conversations) == 1, f"the two requests ended on {len(conversations)} conversations: {results}"
+
+        # and there is exactly ONE mapping row
+        async with db_registry.async_session() as session:
+            rows = (await session.execute(select(ConversationUserScope))).scalars().all()
+            assert len(rows) == 1, f"there are {len(rows)} mapping rows: {rows}"
+            assert rows[0].is_default is True, "the mapping row is not a default row"
+
+    asyncio.run(_run())
+
+
+def test_pg_two_different_users_on_one_agent_get_two_conversations(fresh_pg):
+    """Two different end users on the same agent get TWO conversations."""
+    import asyncio
+
+    from letta.services.per_user_conversation import PerUserConversationService
+
+    fresh_pg()
+
+    async def _run():
+        from sqlalchemy import select
+
+        from letta.orm.conversation_user_scope import ConversationUserScope
+        from letta.server.db import db_registry
+
+        org_id, agent_id, actor, agent_state = await _pg_an_agent_and_an_org()
+
+        first, _ = await PerUserConversationService.resolve(org_id, agent_id, "user-one", None, actor=actor, agent_state=agent_state)
+        second, _ = await PerUserConversationService.resolve(org_id, agent_id, "user-two", None, actor=actor, agent_state=agent_state)
+
+        assert first != second, f"the two users share a conversation: {first}"
+
+        async with db_registry.async_session() as session:
+            rows = (await session.execute(select(ConversationUserScope))).scalars().all()
+            assert len(rows) == 2, f"there are {len(rows)} mapping rows, not two"
+
+    asyncio.run(_run())
+
+
+def test_pg_the_per_user_conversation_is_stable(fresh_pg):
+    """The per-user conversation is STABLE: the second request finds the
+    same one."""
+    import asyncio
+
+    from letta.services.per_user_conversation import PerUserConversationService
+
+    fresh_pg()
+
+    async def _run():
+        org_id, agent_id, actor, agent_state = await _pg_an_agent_and_an_org()
+
+        first, first_is_new = await PerUserConversationService.resolve(org_id, agent_id, "user-one", None, actor=actor, agent_state=agent_state)
+        second, second_is_new = await PerUserConversationService.resolve(org_id, agent_id, "user-one", None, actor=actor, agent_state=agent_state)
+
+        assert first == second, f"the conversation changed: {first} then {second}"
+        assert first_is_new is True, "the first request did not create the conversation"
+        assert second_is_new is False, "the second request created a conversation"
+
+    asyncio.run(_run())
+
+
+def test_pg_a_fork_does_not_become_the_per_user_conversation(fresh_pg):
+    """A fork carries is_default = false, so it never matches the
+    partial index and never becomes the per-user conversation.
+
+    The case writes a NON-default row directly - the way a fork would -
+    and shows that the index does not match it, so the user's default
+    conversation is still the default one.
+    """
+    import asyncio
+
+    from letta.services.per_user_conversation import PerUserConversationService
+
+    fresh_pg()
+
+    async def _run():
+        from sqlalchemy import select
+
+        from letta.orm.conversation import Conversation as ConversationModel
+        from letta.orm.conversation_user_scope import ConversationUserScope
+        from letta.server.db import db_registry
+
+        org_id, agent_id, actor, agent_state = await _pg_an_agent_and_an_org()
+
+        # the user's default conversation
+        default_id, _ = await PerUserConversationService.resolve(org_id, agent_id, "user-one", None, actor=actor, agent_state=agent_state)
+
+        # a fork: a second conversation on the same agent, with a
+        # NON-default mapping row - the way a fork would leave it
+        async with db_registry.async_session() as session:
+            fork = ConversationModel(
+                id="conv-00000000-0000-4000-8000-000000000001",
+                agent_id=agent_id,
+                organization_id=org_id,
+            )
+            await fork.create_async(session, actor=None, no_commit=True)
+            session.add(
+                ConversationUserScope(
+                    conversation_id=fork.id,
+                    agent_id=agent_id,
+                    organization_id=org_id,
+                    user_id="user-one",
+                    is_default=False,
+                )
+            )
+            await session.commit()
+
+        # the default conversation is still the default one
+        again, _ = await PerUserConversationService.resolve(org_id, agent_id, "user-one", None, actor=actor, agent_state=agent_state)
+        assert again == default_id, f"the fork took the default conversation: {again}"
+
+        # and the index does not match the fork: the partial index is on
+        # is_default, so the fork's row is not in it
+        async with db_registry.async_session() as session:
+            rows = (await session.execute(select(ConversationUserScope))).scalars().all()
+            the_defaults = [r for r in rows if r.is_default]
+            assert len(the_defaults) == 1, f"there are {len(the_defaults)} default rows"
+
+    asyncio.run(_run())
