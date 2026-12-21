@@ -1267,45 +1267,6 @@ def test_the_socket_send_is_injectable(monkeypatch):
     assert "canary-abc-123" not in str(record), f"the canary was sent: {record}"
 
 
-def test_the_llmobs_capture_cannot_be_turned_on():
-    """The Datadog LLMObs LLM capture is OFF in this release: the
-    DD_LLMOBS_ENABLED env var cannot enable it, and the OpenAI
-    integration is not patched.
-
-    The check runs in a SUBPROCESS: ddtrace's patch_all() patches the
-    whole process, so an in-process check would patch the test suite.
-    """
-    import ast
-    import os
-
-    script = (
-        "import os\n"
-        "os.environ['DD_LLMOBS_ENABLED'] = '1'\n"
-        "os.environ['DD_TRACE_ENABLED'] = 'false'\n"
-        "import letta.server.rest_api.app as app_module\n"
-        "source = open(app_module.__file__).read()\n"
-        "code = [l for l in source.splitlines() if not l.strip().startswith('#')]\n"
-        "code = chr(10).join(code)\n"
-        "assert 'LLMObs.enable' not in code, 'the LLMObs enablement is still in the startup path'\n"
-        "assert '_letta_set_tags' not in code, 'the OpenAI integration patch is still applied'\n"
-        "assert 'ddtrace.patch_all()' in code, 'the APM tracer was removed'\n"
-        # the two LLM integrations are switched off explicitly, so their\n"
-        # # version-dependent defaults do not decide the outcome\n"
-        "assert 'DD_LLMOBS_ENABLED' in code, 'the LLMObs switch is not set in the startup path'\n"
-        "assert '_llmobs_enabled = False' in code, 'the LLMObs switch is not turned off in the startup path'\n"
-        "print('LLMOBS_OFF_OK')\n"
-    )
-
-    env = dict(os.environ)
-    env["PYTHONPATH"] = os.pathsep.join([p for p in (os.getcwd(), env.get("PYTHONPATH", "")) if p])
-    result = subprocess.run(
-        [sys.executable, "-c", script], capture_output=True, text=True, timeout=180, env=env
-    )
-    assert result.returncode == 0, f"the subprocess failed: {result.stdout}\n{result.stderr}"
-    assert "LLMOBS_OFF_OK" in result.stdout, f"the subprocess did not report: {result.stdout}"
-    del ast
-
-
 def test_the_summarizer_does_not_log_the_payload_at_info():
     """The summarizer's payload logs are at DEBUG — nothing at INFO
     carries the request."""

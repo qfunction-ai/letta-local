@@ -146,6 +146,31 @@ def is_openai_surface_route(path_template: "str | None") -> bool:
     return normalised in OPENAI_SURFACE_KEPT_ROUTES
 
 
+
+
+def _entries_for_a_redirect(m: dict, route) -> list:
+    """The map's entries for the route a REDIRECT points at.
+
+    Starlette registers a redirect for the slash-less form of a route
+    ("/v1/agents" -> "/v1/agents/"). The redirect is not a registered
+    API route, so the map has no entry for it - but the route it
+    redirects to IS in the map, and the request runs that route. So
+    the redirect resolves to it, and the request is classified by the
+    route it will run.
+    """
+    path = getattr(route, "path", None)
+    if not path:
+        return []
+    # the redirect's path is the slash-less form; the route it names
+    # is the slash form
+    candidates = [path + "/"] if not path.endswith("/") else [path[:-1]]
+    for candidate in candidates:
+        for stored_route, template in list(m.values()):
+            for _obj, stored_template in stored_route:
+                if stored_template == candidate:
+                    return [(stored_route, stored_template)]
+    return []
+
 def request_route_template(request) -> "str | None":
     """The full template of the route that matched THIS request, from
     the app's identity map. None means the route is unknown to the map:
@@ -177,6 +202,18 @@ def request_route_template(request) -> "str | None":
         logger.warning(f"no identity map could be built for route {type(route).__name__}; failing closed")
         return None
     entries = m.get(id(route))
+    if not entries:
+        # A REDIRECT route is not in the map: Starlette registers a
+        # redirect for the slash-less form of a route ("/v1/agents" ->
+        # "/v1/agents/"), and that redirect is not a registered API
+        # route, so the map has no entry for it. The request it
+        # redirects to IS in the map, so the redirect resolves to it -
+        # and the request is classified by the route it will run.
+        #
+        # Without this the redirect's request fails closed, and a
+        # request to the slash-less form of any route is refused
+        # before it ever reaches the route it names.
+        entries = _entries_for_a_redirect(m, route)
     if not entries:
         # the route exists but the map does not know it: refuse
         logger.warning(f"route {type(route).__name__} is not in the identity map; failing closed")
