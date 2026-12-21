@@ -453,6 +453,10 @@ async def _trace_request_middleware(request: Request, call_next):
     with tracer.start_as_current_span(
         initial_span_name,
         kind=trace.SpanKind.SERVER,
+        # the exception's MESSAGE must not reach the span: the status
+        # description is 'ExcType: <message>' by default
+        record_exception=_payload_capture_enabled(),
+        set_status_on_exception=_payload_capture_enabled(),
     ) as span:
         # Record when we entered the application (useful for detecting worker queuing)
         span.set_attribute("entry.timestamp_ms", int(entry_time * 1000))
@@ -731,6 +735,17 @@ def _record_exception_type(span, exc: Exception) -> None:
     set_attribute = getattr(span, "set_attribute", None)
     if callable(set_attribute):
         set_attribute("exception.type", exc_type)
+        # The status carries the TYPE only: the API's default status
+        # description is 'ExcType: <message>', and the message embeds
+        # the model's output or the tool's text.
+        set_status = getattr(span, "set_status", None)
+        if callable(set_status):
+            try:
+                from opentelemetry.trace import Status, StatusCode
+
+                set_status(Status(StatusCode.ERROR, exc_type))
+            except Exception:
+                pass
         return
     add_event = getattr(span, "add_event", None)
     if callable(add_event):
@@ -1063,7 +1078,11 @@ def trace_method(func):
         # wrapper opens the span with record_exception off and records
         # the type itself: with the capture off, the message must
         # reach no span.
-        with tracer.start_as_current_span(_get_span_name(func, args), record_exception=_payload_capture_enabled()) as span:
+        with tracer.start_as_current_span(
+            _get_span_name(func, args),
+            record_exception=_payload_capture_enabled(),
+            set_status_on_exception=_payload_capture_enabled(),
+        ) as span:
             _add_parameters_to_span(span, func, args, kwargs)
 
             try:
@@ -1125,7 +1144,11 @@ def trace_method(func):
         # wrapper opens the span with record_exception off and records
         # the type itself: with the capture off, the message must
         # reach no span.
-        with tracer.start_as_current_span(_get_span_name(func, args), record_exception=_payload_capture_enabled()) as span:
+        with tracer.start_as_current_span(
+            _get_span_name(func, args),
+            record_exception=_payload_capture_enabled(),
+            set_status_on_exception=_payload_capture_enabled(),
+        ) as span:
             _add_parameters_to_span(span, func, args, kwargs)
 
             try:

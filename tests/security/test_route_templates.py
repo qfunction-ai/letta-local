@@ -866,6 +866,16 @@ def test_tracing_dependency_runs_on_a_real_v1_request_and_skips_excluded(monkeyp
     # mounts it (setup_tracing did not run, so it did not mount it)
     app.middleware("http")(tracing_mod._trace_request_middleware)
 
+    # The app's identity map is built lazily, and a map left for this
+    # app by an earlier moment (or by another test) can be stale: the
+    # lookup then answers None for a route the app serves, and the
+    # rename never happens. So the map is built for THIS app, from
+    # THIS app's routes, right before the request.
+    from letta.server.rest_api import route_scopes as _route_scopes
+
+    _route_scopes._ROUTE_IDENTITY_MAPS.pop(app, None)
+    _route_scopes.build_route_identity_map(app)
+
     # under 0.137+ nesting the include-time dependencies are not visible
     # on route.dependencies of the flattened routes (FastAPI keeps them
     # on the nested structure) — the proof is behavioral: the request
