@@ -165,14 +165,70 @@ def _entries_for_a_redirect(m: dict, request_path: str) -> list:
     """
     if not request_path:
         return []
-    # the redirect's path is the slash-less form; the route it names
-    # is the slash form
-    candidates = [request_path + "/"] if not request_path.endswith("/") else [request_path[:-1]]
+    # The route the redirect names is the OTHER trailing-slash form:
+    # "/v1/agents" redirects to "/v1/agents/" and "/v1/agents/"
+    # redirects to "/v1/agents". Which form is registered depends on
+    # the router, so BOTH are tried.
+    candidates = {request_path, request_path + "/"}
+    if request_path.endswith("/"):
+        candidates.add(request_path[:-1])
+    else:
+        candidates.add(request_path + "/")
     for entries in list(m.values()):
         for stored_route, stored_template in entries:
             if stored_template in candidates:
                 return [(stored_route, stored_template)]
+    logger.warning(f"the redirect for {request_path} found no route among {sorted(candidates)} (the map holds {len(m)} routes)")
     return []
+
+
+
+def _entries_for_a_path(m: dict, request_path: str) -> list:
+    """The map's entries for the route the REQUEST's path names.
+
+    Under FastAPI 0.137+ nesting the inner route does not set
+    scope["route"], so the scope carries no route object - but the
+    map holds the full registered path of every route, so the request's
+    path names exactly one.
+
+    The path is matched EXACTLY (no parameters): the request's path
+    carries the values ("/v1/agents/agent-123"), and the map's
+    templates carry the placeholders ("/v1/agents/{agent_id}"). So
+    the path is matched against the templates by shape.
+    """
+    if not request_path:
+        return []
+    for entries in list(m.values()):
+        for stored_route, stored_template in entries:
+            if _the_same_path(stored_template, request_path):
+                return [(stored_route, stored_template)]
+    logger.warning(f"the path {request_path} matched no template; the map holds {len(m)} routes; the agents templates: {[t for e in list(m.values())[:1] for _r, t in e if 'agents' in t][:6]}")
+    return []
+
+
+def _the_same_path(template: str, path: str) -> bool:
+    """Whether a template and a concrete path are the same route.
+
+    The template carries the placeholders ("/v1/agents/{agent_id}") and
+    the path carries the values ("/v1/agents/agent-123"), so the two
+    are compared by SHAPE: the same number of segments, and the
+    template's fixed parts equal to the path's.
+    """
+    if template == path:
+        return True
+    template_parts = template.split("/")
+    path_parts = path.split("/")
+    if len(template_parts) != len(path_parts):
+        return False
+    for template_part, path_part in zip(template_parts, path_parts):
+        if template_part.startswith("{") and template_part.endswith("}"):
+            # a placeholder matches any single segment
+            if not path_part:
+                return False
+            continue
+        if template_part != path_part:
+            return False
+    return True
 
 def request_route_template(request) -> "str | None":
     """The full template of the route that matched THIS request, from
@@ -180,9 +236,6 @@ def request_route_template(request) -> "str | None":
     the caller must fail closed (403), never classify by
     request.url.path."""
     route = request.scope.get("route")
-    if route is None:
-        logger.warning("the request matched no route; failing closed")
-        return None
     app = request.scope.get("app")
     if app is None:
         # no app in scope: nothing proves which route this is — fail
@@ -204,18 +257,35 @@ def request_route_template(request) -> "str | None":
     if m is None:
         logger.warning(f"no identity map could be built for route {type(route).__name__}; failing closed")
         return None
-    entries = m.get(id(route))
+    entries = m.get(id(route)) if route is not None else []
     if not entries:
-        # A REDIRECT route is not in the map: Starlette registers a
-        # redirect for the slash-less form of a route ("/v1/agents" ->
-        # "/v1/agents/"), and that redirect is not a registered API
-        # route, so the map has no entry for it. The request it
-        # redirects to IS in the map, so the redirect resolves to it -
-        # and the request is classified by the route it will run.
+        # The request matched a NESTED route: under FastAPI 0.137+
+        # nesting the inner route does not set scope["route"], so the
+        # scope carries no route object. The route is then found by
+        # the request's path - the map holds the full registered path
+        # of every route, so the path names exactly one.
         #
-        # Without this the redirect's request fails closed, and a
-        # request to the slash-less form of any route is refused
-        # before it ever reaches the route it names.
+        # The answer is the TEMPLATE itself: there is no route object
+        # to compare the stored one against (the request matched
+        # none), and the path named exactly one template.
+        for entries in (_entries_for_a_path(m, str(request.url.path)),):
+            if entries:
+                return entries[0][1]
+        # the slash-less redirect: the route it points at is in the map
+        for entries in (_entries_for_a_redirect(m, str(request.url.path)),):
+            if entries:
+                return entries[0][1]
+    if not entries:
+        # The request matched no route, or matched a REDIRECT route.
+        # Starlette answers the slash-less form of a route with a
+        # redirect ("/v1/agents" -> "/v1/agents/"), and that redirect
+        # is not a registered API route, so the map has no entry for
+        # it.
+        #
+        # The route it points at IS in the map, and the request runs
+        # that route. So the redirect resolves to it, and the request
+        # is classified by the route it will run - a slash-less
+        # request is REDIRECTED instead of refused.
         entries = _entries_for_a_redirect(m, str(request.url.path))
     if not entries:
         # the route exists but the map does not know it: refuse

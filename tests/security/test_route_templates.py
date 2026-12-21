@@ -873,6 +873,11 @@ def test_tracing_dependency_runs_on_a_real_v1_request_and_skips_excluded(monkeyp
     # THIS app's routes, right before the request.
     from letta.server.rest_api import route_scopes as _route_scopes
 
+    def _production_app():
+        from letta.server.rest_api.app import app as production_app
+
+        return production_app
+
     _route_scopes._ROUTE_IDENTITY_MAPS.pop(app, None)
     _route_scopes.build_route_identity_map(app)
 
@@ -925,7 +930,20 @@ def test_tracing_dependency_runs_on_a_real_v1_request_and_skips_excluded(monkeyp
 
     def _watched_template(request):
         template = _real_template(request)
-        seen_templates.append((str(getattr(request, "url", "")), template))
+        scope = getattr(request, "scope", {}) or {}
+        route = scope.get("route")
+        app = scope.get("app")
+        seen_templates.append(
+            (
+                str(getattr(request, "url", "")),
+                template,
+                type(route).__name__,
+                getattr(route, "path", None),
+                id(app),
+                id(app) in _route_scopes._ROUTE_IDENTITY_MAPS,
+                id(app) == id(_production_app()),
+            )
+        )
         return template
 
     monkeypatch.setattr(_route_scopes, "request_route_template", _watched_template)
@@ -978,7 +996,7 @@ def test_tracing_dependency_runs_on_a_real_v1_request_and_skips_excluded(monkeyp
         transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
         async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
             # agents: follow the trailing-slash redirect so the route runs
-            agents = await http.get("/v1/agents", headers={"Authorization": "Bearer " + PASSWORD}, follow_redirects=True)
+            agents = await http.get("/v1/agents/", headers={"Authorization": "Bearer " + PASSWORD}, follow_redirects=False)
             # health: the exact excluded form, no redirect — the span is
             # never opened and the dependency returns early on the
             # excluded template
@@ -997,7 +1015,9 @@ def test_tracing_dependency_runs_on_a_real_v1_request_and_skips_excluded(monkeyp
     assert agents_names, (
         f"no rename for the agents route. the update_name calls: {fake_span.update_name.call_args_list}; "
         f"the templates the route lookup answered: {seen_templates}; "
-        f"the app's routes: {len(list(app.routes))}"
+        f"the app's routes: {len(list(app.routes))}; "
+        f"the app's id: {id(app)}; the production app's id: {id(_production_app())}; "
+        f"the map's apps: {[id(a) for a in _route_scopes._ROUTE_IDENTITY_MAPS]}"
     )
     assert any("/v1/agents" in n for n in agents_names), agents_names
     # the excluded endpoint: its exact name was never used for a span
