@@ -113,7 +113,7 @@ The trace routes now need the **admin** credential:
 
 ### Provider traces are deleted after seven days
 
-Traces are kept for **seven days** (`letta_telemetry_provider_trace_retention_days`) and then deleted by a retention job that runs on its own schedule, with its own leader lock. **The first purge after the upgrade deletes the traces already stored** — their real age is not knowable, so they are treated as expired. The purge writes an audit event with the counts only (the rows deleted, the cutoff, the window).
+Traces are kept for **seven days** (`letta_telemetry_provider_trace_retention_days`) and then deleted by a retention job that runs on its own schedule, with its own leader lock. The purge deletes by each row's **stored** `created_at`, so the traces stored before the upgrade are deleted once they are older than the window — not all at once on the first run. A row whose `created_at` is empty has no knowable age, so it is **kept** and counted in the purge event. The purge writes an audit event with the counts only (the rows deleted, the cutoff, the window).
 
 The Postgres copy is kept for seven days. The ClickHouse copy is kept by ClickHouse's own TTL (90 days) — two different windows, and the ClickHouse table is not managed by this release's migrations.
 

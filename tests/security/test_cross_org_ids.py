@@ -3643,6 +3643,63 @@ def _retention_reset():
 
 
 
+def test_pg_the_retention_purges_the_metadata_rows_on_their_own(fresh_pg):
+    """The metadata purge must not depend on a full trace having
+    expired.
+
+    The metadata purge used to sit inside the trace purge's loop, after
+    its break — so it only ran when a full trace row had expired. A
+    database holding only metadata rows (the common case: the trace
+    rows go first and the metadata rows are what is left) never purged
+    them.
+    """
+    engine, factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
+
+    async def _body():
+        import datetime
+
+        from sqlalchemy import select
+
+        from letta.jobs.provider_trace_retention import purge_expired_provider_traces_async
+        from letta.orm.provider_trace_metadata import ProviderTraceMetadata
+
+        org_id = await _pg_seed_org_user(factory)
+        now = datetime.datetime.now(datetime.timezone.utc)
+        old = now - datetime.timedelta(days=30)
+
+        # ONLY metadata rows, no trace rows at all
+        meta_ids = []
+        async with factory() as session:
+            for i in range(3):
+                mid = f"provider_trace-0000meta-0000-0000-0000-00000000000{i}"
+                meta_ids.append(mid)
+                session.add(
+                    ProviderTraceMetadata(
+                        id=mid,
+                        step_id=f"step-{i}",
+                        agent_id="agent-1",
+                        call_type="agent_step",
+                        created_at=old,
+                        organization_id=org_id,
+                    )
+                )
+            await session.commit()
+
+        counts = await purge_expired_provider_traces_async(factory)
+
+        assert counts.get("metadata_deleted") == 3, f"the metadata rows were not purged: {counts}"
+
+        async with factory() as session:
+            rows = (await session.execute(select(ProviderTraceMetadata))).scalars().all()
+        assert not rows, f"the metadata rows survived: {[r.id for r in rows]}"
+
+    try:
+        asyncio.run(_body())
+    finally:
+        asyncio.run(engine.dispose())
+
+
 def test_pg_the_retention_lock_row_is_not_taken_by_a_second_worker(fresh_pg):
     """The lock row carries a HOLDER, and it is renewed only by its
     holder.

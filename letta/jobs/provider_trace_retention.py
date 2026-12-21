@@ -76,6 +76,11 @@ async def purge_expired_provider_traces_async(
     traces_deleted = 0
     metadata_deleted = 0
 
+    # The two purges are INDEPENDENT. The metadata purge used to sit
+    # inside the trace purge's loop, after its break - so it only ran
+    # when a full trace had expired. A database holding only metadata
+    # rows (the common case: the trace rows go first, and the metadata
+    # rows are what is left) never purged them.
     while True:
         async with session_factory() as session:
             ids = (
@@ -97,26 +102,26 @@ async def purge_expired_provider_traces_async(
             traces_deleted += deleted or 0
             await session.commit()
 
-        while True:
-            async with session_factory() as session:
-                ids = (
-                    (
-                        await session.execute(
-                            select(ProviderTraceMetadata.id)
-                            .where(ProviderTraceMetadata.created_at < cutoff)
-                            .limit(batch_size)
-                        )
+    while True:
+        async with session_factory() as session:
+            ids = (
+                (
+                    await session.execute(
+                        select(ProviderTraceMetadata.id)
+                        .where(ProviderTraceMetadata.created_at < cutoff)
+                        .limit(batch_size)
                     )
-                    .scalars()
-                    .all()
                 )
-                if not ids:
-                    break
-                deleted = (
-                    await session.execute(delete(ProviderTraceMetadata).where(ProviderTraceMetadata.id.in_(ids)))
-                ).rowcount
-                metadata_deleted += deleted or 0
-                await session.commit()
+                .scalars()
+                .all()
+            )
+            if not ids:
+                break
+            deleted = (
+                await session.execute(delete(ProviderTraceMetadata).where(ProviderTraceMetadata.id.in_(ids)))
+            ).rowcount
+            metadata_deleted += deleted or 0
+            await session.commit()
 
     # The rows with an EMPTY created_at: their age is unknown, so they
     # are NOT deleted by age — the purge does not delete what it cannot
