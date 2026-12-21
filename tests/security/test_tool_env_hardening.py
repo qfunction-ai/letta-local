@@ -96,18 +96,66 @@ class TestCredentialEnvRefusalOnUpdate:
 
     def test_the_update_path_refuses_a_credential_name(self):
         """The real update path: renaming a variable to a credential name
-        is refused."""
-        import inspect
+        is refused.
+
+        The REAL method is driven: it is called with a rename to a
+        credential name, and the refusal is what comes back. The refusal
+        happens BEFORE the write, so the database is never reached - and
+        a source grep cannot pass this test.
+        """
+        import asyncio
 
         from letta.schemas.environment_variables import SandboxEnvironmentVariableUpdate
         from letta.services.sandbox_config_manager import SandboxConfigManager
 
-        source = inspect.getsource(SandboxConfigManager.update_sandbox_env_var_async)
-        # the refusal must be keyed by the variable NAME, not by the
-        # update dict's own keys
-        assert 'refuse_credential_env_names({env_var_update.key' in source or (
-            'refuse_credential_env_names({_update_dict["key"]' in source
-        ), f"the update path does not key the refusal by the variable name: {source[source.find('refuse_credential_env_names') - 200:][:400]}"
+        manager = SandboxConfigManager.__new__(SandboxConfigManager)
+
+        from letta.schemas.user import User
+
+        actor = User(id="user-00000000", organization_id="org-1", name="the tester")
+
+        with pytest.raises(ValueError, match="server credentials"):
+            asyncio.run(
+                manager.update_sandbox_env_var_async(
+                    env_var_id="env-var-00000000-0000-4000-8000-000000000001",
+                    env_var_update=SandboxEnvironmentVariableUpdate(
+                        key="LETTA_API_KEY",
+                        value="sentinel-key-material",
+                    ),
+                    actor=actor,
+                )
+            )
+
+    def test_the_update_path_refuses_a_code_loading_name(self):
+        """The update path refuses a name that loads code.
+
+        The same path refuses the code-loading names, so a variable
+        cannot be renamed to one after it was created.
+        """
+        import asyncio
+
+        from letta.schemas.environment_variables import SandboxEnvironmentVariableUpdate
+        from letta.services.sandbox_config_manager import SandboxConfigManager
+
+        manager = SandboxConfigManager.__new__(SandboxConfigManager)
+
+        from letta.schemas.user import User
+
+        actor = User(id="user-00000000", organization_id="org-1", name="the tester")
+
+        from letta.security.interpreter_env import InterpreterEnvKeyRefusedError
+
+        with pytest.raises(InterpreterEnvKeyRefusedError):
+            asyncio.run(
+                manager.update_sandbox_env_var_async(
+                    env_var_id="env-var-00000000-0000-4000-8000-000000000001",
+                    env_var_update=SandboxEnvironmentVariableUpdate(
+                        key="NODE_OPTIONS",
+                        value="sentinel-value",
+                    ),
+                    actor=actor,
+                )
+            )
 
 
 
