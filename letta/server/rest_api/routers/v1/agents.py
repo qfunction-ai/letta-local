@@ -1833,7 +1833,7 @@ async def modify_message(
 
 
 # noinspection PyInconsistentReturns
-async def _finalize_a_failed_run(
+async def _finalize_a_run(
     server,
     run,
     actor,
@@ -2070,7 +2070,7 @@ async def send_message(
         raise
     finally:
         if settings.track_agent_run:
-            await _finalize_a_failed_run(
+            await _finalize_a_run(
                 server=server,
                 run=run,
                 actor=actor,

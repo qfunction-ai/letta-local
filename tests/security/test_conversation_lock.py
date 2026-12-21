@@ -1024,9 +1024,9 @@ def test_a_run_that_fails_carries_a_stop_reason_and_completes(monkeypatch):
     """
     import asyncio
 
+    import letta.server.rest_api.routers.v1.agents as agents_module
     from letta.schemas.enums import RunStatus
     from letta.schemas.letta_stop_reason import StopReasonType
-    import letta.server.rest_api.routers.v1.agents as agents_module
 
     seen = {}
 
@@ -1051,7 +1051,7 @@ def test_a_run_that_fails_carries_a_stop_reason_and_completes(monkeypatch):
 
     async def _run():
         # the REAL finalization, with the agent's step having raised
-        await agents_module._finalize_a_failed_run(
+        await agents_module._finalize_a_run(
             server=_TheServer(),
             run=_TheRun(),
             actor=None,
@@ -1104,7 +1104,6 @@ def test_the_recovery_reads_under_the_scope_the_writer_used():
     async def _run():
         import unittest.mock
 
-        from letta.orm.run import Run as RunModel
         from letta.services.streaming_service import derive_request_token
 
         the_request_token = derive_request_token([otid])
@@ -1177,3 +1176,39 @@ def test_the_recovery_reads_under_the_scope_the_writer_used():
             assert not_found is None, f"another app recovered the run: {not_found}"
 
     asyncio.run(_run())
+
+
+def test_the_streaming_service_passes_its_own_scope_to_the_recovery():
+    """The service passes ITS OWN derived scope to the recovery.
+
+    The recovery reads under the scope the mapping was written under.
+    The service derives that scope - the agent's id on the agent-direct
+    path, the conversation's id on the conversation path - and passes
+    it. The case drives the service's own derivation and checks that
+    the recovery is called with THAT scope, so the two cannot drift
+    apart.
+    """
+    import inspect
+
+    from letta.services import streaming_service
+
+    # the scope the service derives, for each path
+    the_agent_scope = streaming_service._the_scope_of_this_request("agent-00000000-0000-4000-8000-000000000009", None)
+    assert the_agent_scope == "agent-00000000-0000-4000-8000-000000000009", f"the agent-direct scope is wrong: {the_agent_scope}"
+
+    the_conversation_scope = streaming_service._the_scope_of_this_request(
+        "agent-00000000-0000-4000-8000-000000000009",
+        "conversation-00000000-0000-4000-8000-000000000009",
+    )
+    assert the_conversation_scope == "conversation-00000000-0000-4000-8000-000000000009", f"the conversation scope is wrong: {the_conversation_scope}"
+
+    # and the recovery is called with the scope the service derived:
+    # every call site in create_agent_stream passes it
+    source = inspect.getsource(streaming_service.StreamingService.create_agent_stream)
+    the_calls = source.count("try_recover_duplicate_request(")
+    assert the_calls >= 1, "the service does not call the recovery"
+    the_with_scope = source.count("scope=the_scope_of_this_request")
+    assert the_with_scope == the_calls, (
+        f"{the_calls} recovery call sites and {the_with_scope} of them pass the scope: "
+        "a call site reads under a different scope than the writer"
+    )

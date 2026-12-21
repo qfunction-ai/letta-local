@@ -205,26 +205,13 @@ async def try_recover_duplicate_request(
     Returns:
         StreamingResponse if recovery succeeded, None otherwise
     """
-    # the conversation the mapping was WRITTEN under: the lock key is
-    # the conversation on the conversation path and the AGENT on the
-    # agent-direct path, so reading the lock key would look in a
-    # different scope than the write
-    # the scope is the ONE rule's: on the agent-direct path it is the
-    # agent's id, and on the conversation path the conversation's id.
-    # The writers use the same rule, so a write and its read are in
-    # the same scope.
-    # The scope is the ONE rule's: the conversation's id on the
-    # conversation path, and the AGENT's id on the agent-direct path.
-    # The lock key is NOT the scope: the agent-direct routes do not
-    # lock, so their lock key is None - and a scope derived from it
-    # was the fallback "-", while the writers used the agent id. So
-    # the mapping was written under "-" and read under the agent id.
-    # The SCOPE the mapping was written under. The caller knows it -
-    # it is the ONE rule's - and the lock key is NOT it: the
-    # agent-direct routes do not lock, so their lock key is None, and
-    # a scope derived from it was the fallback "-", while the writers
-    # used the agent's id. So the mapping was written under the agent
-    # id and read under "-", and the recovery never found it.
+    # The scope the mapping was written under. The caller knows it -
+    # it is the ONE rule's: the conversation's id on the conversation
+    # path, and the AGENT's id on the agent-direct path. The lock key
+    # is NOT the scope: the agent-direct routes do not lock, so their
+    # lock key is None, and a scope derived from it was the fallback
+    # "-", while the writers used the agent id. So the mapping was
+    # written under "-" and read under the agent id.
     the_scope = scope if scope is not None else _the_scope_of_this_request(lock_key, conversation_id)
     existing_run_id = await redis_client.get_run_id_by_otid(
         request_token,
