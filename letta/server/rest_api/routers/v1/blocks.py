@@ -1,6 +1,6 @@
 from typing import TYPE_CHECKING, List, Literal, Optional
 
-from fastapi import APIRouter, Body, Depends, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
 from letta.orm.block import Block as BlockModel
 from letta.orm.errors import NoResultFound
@@ -28,13 +28,12 @@ router = APIRouter(prefix="/blocks", tags=["blocks"])
 
 
 
-def _refuse_a_reserved_label(exc: ValueError) -> "HTTPException":
+def _refuse_a_reserved_label(exc: ValueError) -> HTTPException:
     """A reserved label is a client error: answer 422, not 500.
 
     The check raises a ValueError naming the reserved label; letting it
     escape the route makes it a 500, which reads as a server fault.
     """
-    from fastapi import HTTPException
 
     return HTTPException(status_code=422, detail=str(exc))
 
