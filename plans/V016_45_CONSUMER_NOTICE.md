@@ -226,7 +226,7 @@ so an operator can decide whether it affects their deployment.
 ### The other known limits
 
 - The **SQLAlchemy instrumentation** writes its own span status, and OpenTelemetry's default status description carries the exception's message. The instrumentation is the library's own, so its status text is not rewritten here: with the provider capture off, a **SQL statement that fails** can still carry the driver's message on the span. The server's own spans (the traced methods, the request middleware, the streaming interfaces) carry the type only.
-- The **other ddtrace integrations** — google_genai, botocore, langchain and mistralai — stay patched. The two that can sample the model's prompt and completion (the OpenAI and Anthropic ones) are switched off; the others are HTTP and client libraries that carry no model output by themselves.
+- The **other ddtrace integrations** — google_genai, botocore, langchain and mistralai — are switched off too, in the same `patch_all` call. They wrap the model clients, so a library that samples the prompt or the completion is not left on by default.
 - An **unlimited run's lock** lives for the default TTL (960 s) and is not renewed: a run with no wall-clock limit can outlive its lock, and a second request could then take the same conversation lock. A run with a limit keeps its lock for the limit plus a margin.
 
 - The **provider trace routes are admin-only** and the deprecated

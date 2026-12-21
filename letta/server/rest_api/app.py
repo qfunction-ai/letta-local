@@ -510,7 +510,20 @@ def create_application() -> "FastAPI":
                 # environment variable above is the switch
                 pass
 
-            ddtrace.patch_all(openai=False, anthropic=False)  # Auto-instrument FastAPI, HTTP, DB, etc.
+            # The integrations that can carry the model's prompt or
+            # completion are switched off: openai and anthropic (the
+            # LLM capture), and google_genai, botocore, langchain and
+            # mistralai - they wrap the model clients too, and an
+            # operator who has not turned the capture on must not get
+            # the prompt in a span through a different library.
+            ddtrace.patch_all(  # Auto-instrument FastAPI, HTTP, DB, etc.
+                openai=False,
+                anthropic=False,
+                google_genai=False,
+                botocore=False,
+                langchain=False,
+                mistralai=False,
+            )
 
             logger.info(
                 f"Datadog tracer initialized: env={dd_env}, "
