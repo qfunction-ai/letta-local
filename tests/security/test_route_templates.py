@@ -759,6 +759,54 @@ def _shutdown_the_exporter():
                 shutdown()
     except Exception:
         pass
+    try:
+        from opentelemetry.instrumentation.requests import RequestsInstrumentor
+
+        # The tracing setup INSTRUMENTS the requests library, and the
+        # instrumentor stays instrumented: a later test that
+        # instruments it again is refused ("already instrumented"), so
+        # it keeps the old hook and the old provider - and it sees no
+        # spans of its own.
+        RequestsInstrumentor().uninstrument()
+    except Exception:
+        pass
+    try:
+        from opentelemetry import trace as _trace
+
+        # The tracing setup also SETS the process's tracer provider -
+        # and set_tracer_provider only works ONCE, so a provider a
+        # later test sets is silently refused. The test that follows
+        # would then read the spans of an exporter that points at a
+        # collector that is not there, and see none.
+        #
+        # So the provider is given back: the next test's provider can
+        # be set again, and the next test sees its own spans.
+        _trace._TRACER_PROVIDER = None
+        # the Once() gate is what makes set_tracer_provider a one-shot:
+        # it is given back too, so the next test's provider is set
+        once = getattr(_trace, "_TRACER_PROVIDER_SET_ONCE", None)
+        if once is not None and hasattr(once, "_done"):
+            once._done = False
+    except Exception:
+        pass
+    try:
+        # The middleware and the dependency take the CURRENT span from
+        # the trace module, so the span that carries the attributes is
+        # the global one - not the tracer the test patched. The global
+        # span belongs to the provider the tracing setup installed, and
+        # that provider exports to a collector that is not here: the
+        # attributes go nowhere.
+        #
+        # So the provider the setup installed is given back, and the
+        # next test's provider takes its place.
+        from opentelemetry import trace as _trace
+
+        _trace._TRACER_PROVIDER = None
+        once = getattr(_trace, "_TRACER_PROVIDER_SET_ONCE", None)
+        if once is not None and hasattr(once, "_done"):
+            once._done = False
+    except Exception:
+        pass
 
 
 def test_tracing_dependency_runs_on_a_real_v1_request_and_skips_excluded(monkeypatch):
@@ -907,12 +955,7 @@ def test_tracing_dependency_runs_on_a_real_v1_request_and_skips_excluded(monkeyp
     finally:
         for p in patches:
             p.stop()
-        # The tracing setup starts a BatchSpanProcessor, and its
-        # background thread pool outlives the test: the next test's app
-        # then runs against a loop those threads hold (the stdio MCP
-        # test's app gets "No response returned"). The exporter is shut
-        # down here.
-        _shutdown_the_exporter()
+        # no exporter was started, so there is nothing to shut down
     # the middleware and the dependency both rename through the identity
     # map's template: the FULL registered template (redirect included)
     agents_names = [str(c) for c in fake_span.update_name.call_args_list if "agents" in str(c)]
