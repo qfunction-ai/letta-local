@@ -831,6 +831,17 @@ async def retrieve_conversation_stream(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Run {run_id} not found.",
             )
+        # The PRINCIPAL check: the run is read by its id, and that id
+        # is org-scoped only - so an app in the same organization that
+        # LEARNS another app's run_id would read that run's stream. The
+        # run's own principal and the caller's must be the same.
+        run_principal = getattr(run, "principal_id", None)
+        caller_principal = getattr(headers, "principal_id", None)
+        if run_principal and caller_principal and run_principal != caller_principal:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Run {run_id} not found.",
+            )
 
     # Priority 2: OTID provided (look up run_id from Redis)
     # Retry with backoff: the mapping may not be stored yet if the request
