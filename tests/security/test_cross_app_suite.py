@@ -2908,15 +2908,34 @@ def test_creating_a_block_with_a_reserved_label_is_refused(world, suite_app, fac
         assert rr.status_code in (200, 201), rr.text
         agent_id = rr.json()["id"]
 
-        # a reserved structural name is refused on CREATE
+        # a reserved structural name is refused on CREATE - on the
+        # REAL create paths: the blocks route (POST /v1/blocks) and the
+        # agent create (memory_blocks). (The agent's core-memory route
+        # is GET only, so a POST there is a 405 on any tree and proves
+        # nothing.)
         for reserved in ("memory_blocks", "value", "description", "metadata"):
             rr = await http.post(
-                f"/v1/agents/{agent_id}/core-memory/blocks",
+                "/v1/blocks/",
                 json={"label": reserved, "value": "the forged block"},
                 headers=headers,
             )
             assert rr.status_code >= 400, (
-                f"the reserved label {reserved} was accepted on create: {rr.status_code} {rr.text[:200]}"
+                f"the reserved label {reserved} was accepted on the blocks route: {rr.status_code} {rr.text[:200]}"
+            )
+
+            rr = await http.post(
+                "/v1/agents/",
+                json={
+                    "name": f"agent-reserved-{uuid.uuid4().hex[:6]}",
+                    "include_base_tool_rules": False,
+                    "include_default_source": False,
+                    "memory_blocks": [{"label": reserved, "value": "the forged block"}],
+                    "llm_config": _llm_config(provider_name=provider_name),
+                },
+                headers=headers,
+            )
+            assert rr.status_code >= 400, (
+                f"the reserved label {reserved} was accepted on the agent create: {rr.status_code} {rr.text[:200]}"
             )
 
         # and the agent's blocks carry none of them

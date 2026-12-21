@@ -440,6 +440,13 @@ class AgentManager:
         # blocks
         block_ids = list(agent_create.block_ids or [])
         if agent_create.memory_blocks:
+            # a reserved structural label is refused here too: the
+            # create path is where a block is born, and a reserved label
+            # would forge the prompt's structure
+            from letta.security.block_text import validate_block_label
+
+            for _block in agent_create.memory_blocks:
+                validate_block_label(_block.label)
             pydantic_blocks = [PydanticBlock(**b.model_dump(to_orm=True)) for b in agent_create.memory_blocks]
 
             # Inject a description for the default blocks if the user didn't specify them

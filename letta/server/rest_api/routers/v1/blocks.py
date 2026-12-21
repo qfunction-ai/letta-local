@@ -26,6 +26,18 @@ if TYPE_CHECKING:
 router = APIRouter(prefix="/blocks", tags=["blocks"])
 
 
+
+
+def _refuse_a_reserved_label(exc: ValueError) -> "HTTPException":
+    """A reserved label is a client error: answer 422, not 500.
+
+    The check raises a ValueError naming the reserved label; letting it
+    escape the route makes it a 500, which reads as a server fault.
+    """
+    from fastapi import HTTPException
+
+    return HTTPException(status_code=422, detail=str(exc))
+
 @router.get("/", response_model=List[BlockResponse], operation_id="list_blocks")
 async def list_blocks(
     # query parameters
@@ -155,9 +167,13 @@ async def create_block(
     block = Block(**create_block.model_dump())
     from letta.security.block_writer import PrincipalWriter
 
-    return await server.block_manager.create_or_update_block_async(
-        actor=actor, block=block, attribution=getattr(headers, "attribution", None), writer=PrincipalWriter(actor_id=actor.id)
-    )
+    try:
+        return await server.block_manager.create_or_update_block_async(
+            actor=actor, block=block, attribution=getattr(headers, "attribution", None), writer=PrincipalWriter(actor_id=actor.id)
+        )
+    except ValueError as exc:
+        # a reserved label is a client error, not a server fault
+        raise _refuse_a_reserved_label(exc) from exc
 
 
 @router.patch("/{block_id}", response_model=BlockResponse, operation_id="modify_block")
@@ -170,13 +186,17 @@ async def modify_block(
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     from letta.security.block_writer import PrincipalWriter
 
-    return await server.block_manager.update_block_async(
-        block_id=block_id,
-        block_update=block_update,
-        actor=actor,
-        attribution=getattr(headers, "attribution", None),
-        writer=PrincipalWriter(actor_id=actor.id),
-    )
+    try:
+        return await server.block_manager.update_block_async(
+            block_id=block_id,
+            block_update=block_update,
+            actor=actor,
+            attribution=getattr(headers, "attribution", None),
+            writer=PrincipalWriter(actor_id=actor.id),
+        )
+    except ValueError as exc:
+        # a reserved label is a client error, not a server fault
+        raise _refuse_a_reserved_label(exc) from exc
 
 
 @router.delete("/{block_id}", operation_id="delete_block")

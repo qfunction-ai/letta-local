@@ -686,7 +686,12 @@ async def create_agent(
     # validate_llm_config_routing (agent_manager), so a caller-supplied
     # endpoint never survives to an outbound call. The provider
     # base_url routes keep their checks — that value IS contacted.
-    created = await server.create_agent_async(agent, actor=actor)
+    try:
+        created = await server.create_agent_async(agent, actor=actor)
+    except ValueError as e:
+        # a reserved structural label (or any other client error in
+        # the create) is a 400, not a server fault
+        raise HTTPException(status_code=400, detail=str(e))
     if http_request is not None and agent.metadata and "enable_content_validation" in agent.metadata:
         from letta.server.rest_api.principal import principal_storage_id
         from letta.server.rest_api.routers.v1.agent_policies import record_validation_opt_out
