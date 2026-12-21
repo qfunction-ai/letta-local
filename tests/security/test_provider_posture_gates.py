@@ -888,25 +888,40 @@ def test_the_embedding_update_stores_the_gated_config():
 
     The update rebuilds the embedding config from its handle, and that
     rebuild is what lands in the row. The rebuild happens in the
-    validator, which gates it - so the stored config is a permitted
-    provider's.
+    resolver the update calls, which gates it - so the stored config
+    is a permitted provider's.
 
-    The validator is DRIVEN, not read: a disabled provider is refused
-    by the path the update takes.
+    The UPDATE'S OWN RESOLVER is driven, not the validator: the
+    resolver the update calls is the one that rebuilds the config
+    from the handle, and it is the one that refuses a disabled
+    provider. The test before this one drives the validator, so this
+    one has to drive something else.
     """
     import asyncio
 
     from letta.errors import LettaInvalidArgumentError
+    from letta.schemas.embedding_config import EmbeddingConfig
     from letta.services.provider_manager import ProviderManager
+
+    current = EmbeddingConfig(
+        handle="openai/text-embedding-3-small",
+        embedding_endpoint_type="openai",
+        embedding_endpoint="https://api.openai.com/v1",
+        embedding_model="text-embedding-3-small",
+        embedding_dim=1536,
+    )
 
     class _TheManager(ProviderManager):
         async def get_embedding_config_from_handle(self, handle, actor=None):
+            # the handle resolves to a DISABLED provider
             return _the_disabled_embedding_config()
 
     async def _run():
         try:
-            await _TheManager().validate_embedding_config_routing(
-                _the_disabled_embedding_config(),
+            await _TheManager().embedding_config_for_update(
+                current=current,
+                handle="openai/text-embedding-3-small",
+                embedding_config=None,
                 actor=None,
             )
         except LettaInvalidArgumentError:

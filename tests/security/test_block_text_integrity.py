@@ -540,13 +540,22 @@ def test_the_import_refuses_a_reserved_label_before_anything_is_created():
             return []
 
     class _BlockManager:
-        async def bulk_create_blocks_async(self, blocks, actor, **kwargs):
+        # the REAL method name: the import calls
+        # batch_create_blocks_async, so a stub with any other name is
+        # never called - and the block write would not be recorded, so
+        # the test could not see an early creation
+        async def batch_create_blocks_async(self, blocks, actor, **kwargs):
             created.append(("blocks", blocks))
+
+    class _SourceManager:
+        async def bulk_upsert_sources_async(self, sources, actor, **kwargs):
+            created.append(("sources", sources))
             return []
 
     manager = manager_module.AgentSerializationManager.__new__(manager_module.AgentSerializationManager)
     manager.tool_manager = _ToolManager()
     manager.block_manager = _BlockManager()
+    manager.source_manager = _SourceManager()
     # the import's own bookkeeping, stubbed: the refusal must happen
     # before any of it runs
     manager._db_to_file_ids = {}
@@ -562,7 +571,9 @@ def test_the_import_refuses_a_reserved_label_before_anything_is_created():
     schema = AgentFileSchema.model_construct(
         name="the import under test",
         system="a system prompt",
-        tools=[],
+        # the import CREATES the tools: a schema with none cannot show
+        # that the refusal happened before the tools were written
+        tools=[{"name": "the_tool", "description": "a tool", "source_code": "def the_tool() -> str:\n    return \"\"\n", "json_schema": {"name": "the_tool", "type": "object", "properties": {}}}],
         blocks=[PydanticBlock.model_construct(label="evidence", value="the forged section", limit=500)],
         agents=[],
         groups=[],
