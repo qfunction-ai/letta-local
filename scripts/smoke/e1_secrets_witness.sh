@@ -67,8 +67,8 @@ CTR0=$(compose ps -q letta)
 if [ -n "$CTR0" ]; then
   docker exec -i "$CTR0" sh -c 'PGPASSWORD=$(cat /data/letta/pg_password) psql -h localhost -U letta -d letta' <<'SQL' >/dev/null
 INSERT INTO providers (id, name, provider_type, provider_category, base_url, organization_id) VALUES ('provider-11111111-1111-4111-8111-111111111111', 'ollama', 'ollama', 'base', 'http://host.docker.internal:11434/v1', 'org-00000000-0000-4000-8000-000000000000') ON CONFLICT (id) DO NOTHING;
-INSERT INTO provider_models (handle, display_name, name, provider_id, organization_id, model_type, model_endpoint_type, id) VALUES ('ollama/nemotron-3-nano:4b', 'nemotron-3-nano:4b', 'ollama/nemotron-3-nano:4b', 'provider-11111111-1111-4111-8111-111111111111', 'org-00000000-0000-4000-8000-000000000000', 'llm', 'ollama', 'model-22222222-2222-4222-8222-222222222222') ON CONFLICT (id) DO NOTHING;
-INSERT INTO provider_models (handle, display_name, name, provider_id, organization_id, model_type, model_endpoint_type, id) VALUES ('ollama/embeddinggemma:latest', 'embeddinggemma:latest', 'ollama/embeddinggemma:latest', 'provider-11111111-1111-4111-8111-111111111111', 'org-00000000-0000-4000-8000-000000000000', 'embedding', 'ollama', 'model-33333333-3333-4333-8333-333333333333') ON CONFLICT (id) DO NOTHING;
+INSERT INTO provider_models (handle, display_name, name, provider_id, organization_id, model_type, model_endpoint_type, id) VALUES ('ollama/nemotron-3-nano:4b', 'nemotron-3-nano:4b', 'ollama/nemotron-3-nano:4b', 'provider-11111111-1111-4111-8111-111111111111', 'org-00000000-0000-4000-8000-000000000000', 'llm', 'openai', 'model-22222222-2222-4222-8222-222222222222') ON CONFLICT (id) DO NOTHING;
+INSERT INTO provider_models (handle, display_name, name, provider_id, organization_id, model_type, model_endpoint_type, id) VALUES ('ollama/embeddinggemma:latest', 'embeddinggemma:latest', 'ollama/embeddinggemma:latest', 'provider-11111111-1111-4111-8111-111111111111', 'org-00000000-0000-4000-8000-000000000000', 'embedding', 'openai', 'model-33333333-3333-4333-8333-333333333333') ON CONFLICT (id) DO NOTHING;
 SQL
 fi
 AGENT_JSON=$(cat <<EOF2
