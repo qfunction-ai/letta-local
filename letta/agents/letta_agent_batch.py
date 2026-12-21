@@ -807,9 +807,30 @@ class LettaAgentBatch(BaseAgent):
         # write the owner is entitled to.
         if updates:
             try:
+                # the refusals are ASKED FOR here too: the real bulk
+                # update skips a refused entry and returns normally, so
+                # a refusal would be invisible to the caller
+                refused_updates: dict = {}
                 await self.block_manager.bulk_update_block_values_async(
-                    updates=updates, actor=self.actor, entry_writers=entry_writers
+                    updates=updates,
+                    actor=self.actor,
+                    entry_writers=entry_writers,
+                    refused=refused_updates,
                 )
+                if refused_updates:
+                    # the entries the guard refused report the refusal
+                    for block_id in refused_updates:
+                        position = queued_positions.get(block_id)
+                        if position is None:
+                            continue
+                        agent_id, _res = result[position]
+                        result[position] = (
+                            agent_id,
+                            ToolExecutionResult(
+                                func_return="The memory update could not be saved.", status="error"
+                            ),
+                        )
+                    logger.error(f"Bulk memory update refused for {len(refused_updates)} block(s)")
             except Exception as e:
                 # Every queued update failed together: log server-side and
                 # give each queued call a neutral error result. Return
@@ -848,11 +869,25 @@ class LettaAgentBatch(BaseAgent):
         # after the owner's write.
         for block_id, new_value, agent_id, position in unknown_writes:
             try:
+                # The refusal is ASKED FOR: the real bulk update skips a
+                # refused entry and returns normally, so without this
+                # the entry would report "success" for a write the
+                # guard refused.
+                refused: dict = {}
                 await self.block_manager.bulk_update_block_values_async(
                     updates={block_id: new_value},
                     actor=self.actor,
                     entry_writers={block_id: AgentToolWriter(agent_id=agent_id)},
+                    refused=refused,
                 )
+                if block_id in refused:
+                    # the guard refused this write
+                    logger.error(f"Memory update for block {block_id} was refused: the ownership check refused it")
+                    result[position] = (
+                        agent_id,
+                        ToolExecutionResult(func_return="The memory update could not be saved.", status="error"),
+                    )
+                    continue
                 # the guard accepted this write
                 result[position] = (agent_id, ToolExecutionResult(status="success"))
             except Exception as e:

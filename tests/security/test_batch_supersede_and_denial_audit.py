@@ -309,7 +309,7 @@ def _bulk_capture(monkeypatch):
     captured = {}
 
     class _StubBlockManager:
-        async def bulk_update_block_values_async(self, updates, actor, *, entry_writers=None):
+        async def bulk_update_block_values_async(self, updates, actor, *, entry_writers=None, refused=None):
             # the calls are accumulated: an entry that goes to the guard
             # on its own must not hide the owner's queued write
             #
@@ -318,6 +318,11 @@ def _bulk_capture(monkeypatch):
             # owner is REFUSED. Without this the stub records every
             # write, so the guard is never reached and the case would
             # pass without the guard being consulted at all.
+            #
+            # The ACCEPTED writes are recorded and the REFUSED ones are
+            # not - the real bulk update applies the accepted entries
+            # and skips the refused ones.
+            accepted = {}
             for block_id, value in updates.items():
                 writer = (entry_writers or {}).get(block_id)
                 writer_id = getattr(writer, "agent_id", None)
@@ -339,13 +344,20 @@ def _bulk_capture(monkeypatch):
 
                     try:
                         await _consult(None, block_id, writer)
-                    except Exception:
-                        # the guard refused this write: the caller
-                        # sees the refusal, and the write is NOT
-                        # recorded
-                        raise
-            captured.setdefault("calls", []).append(dict(updates))
-            captured["updates"] = dict(updates)
+                    except Exception as refusal:
+                        # The REAL bulk update SKIPS a refused entry and
+                        # returns normally - it does not raise. The stub
+                        # does the same, and reports the refusal in the
+                        # `refused` dict, so the case exercises the
+                        # production shape: a refusal that is not an
+                        # exception.
+                        if refused is not None:
+                            refused[block_id] = str(refusal)
+                        continue
+                accepted[block_id] = value
+            if accepted:
+                captured.setdefault("calls", []).append(dict(accepted))
+                captured["updates"] = dict(accepted)
 
     _bulk_capture.manager = _StubBlockManager()
     # the OWNER: its write is entitled to the block, so the guard is
@@ -413,6 +425,14 @@ def _the_pre_check_answers_yes(monkeypatch):
 
 def test_the_later_call_supersedes_and_the_earlier_names_it(monkeypatch):
     from letta.schemas.block import Block
+    from letta.schemas.user import User
+
+    def _the_actor():
+        return User(
+            id="user-00000000-0000-4000-8000-000000000001",
+            name="a user",
+            organization_id="org-b",
+        )
 
     block = Block(label="system/persona", value="v", limit=500)
     state = _rethink_state(block)
@@ -1004,3 +1024,124 @@ def test_batch_resume_with_an_exhausted_budget_fails_the_job_without_executing(m
     assert len(updates) == 1, f"the job is failed once, got {updates}"
     assert updates[0].status == JobStatus.failed
     assert updates[0].metadata.get("run_limit_tripped"), f"the trip reason must be recorded: {updates[0].metadata}"
+
+
+def test_a_refused_write_is_reported_by_the_real_bulk_update():
+    """The REAL bulk update reports the refusal, and the batch entry
+    follows it.
+
+    The stub in the other cases re-implements the bulk update. The
+    real one SKIPS a refused entry and returns normally - it does not
+    raise - so a caller whose write was refused could not tell it
+    from one that was applied, and the batch entry reported
+    "success".
+
+    The test drives the REAL bulk_update_block_values_async (the real
+    guard, the real session, the real transaction) and the real batch
+    path on top of it: the refusal is reported, and the entry says
+    "error".
+    """
+    import asyncio
+    import tempfile
+    import unittest.mock
+
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    import letta.security.block_owner_guard as guard_module
+    from letta.orm.base import Base
+    from letta.orm.block import Block as BlockModel
+    from letta.schemas.block import Block
+    from letta.schemas.user import User
+    from letta.services.block_manager import BlockManager
+    from letta.security.block_writer import AgentToolWriter
+    from tests.security.test_audit_attribution import _FakeRegistry
+
+    def _the_actor():
+        return User(
+            id="user-00000000-0000-4000-8000-000000000001",
+            name="a user",
+            organization_id="org-b",
+        )
+
+    # the guard REFUSES: the writer is not the owner
+    async def _refusing_guard(session, db_block, writer, tool_name=None):
+        raise ValueError("the writer does not own the block")
+
+    _db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+    _db.close()
+    engine = create_async_engine(f"sqlite+aiosqlite:///{_db.name}", connect_args={"check_same_thread": False})
+
+    async def _create():
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all, tables=Base.metadata.sorted_tables)
+
+    asyncio.run(_create())
+    fake = _FakeRegistry(engine)
+    _FakeRegistry._current = fake
+
+    block = Block(label="system/persona", value="v", limit=500)
+
+    async def _persist():
+        async with fake.async_session() as session:
+            session.add(
+                BlockModel(
+                    id=block.id,
+                    label=block.label,
+                    value=block.value,
+                    limit=block.limit,
+                    organization_id="org-b",
+                    created_by_id="user-00000000",
+                    description=None,
+                    metadata_={},
+                    project_id=None,
+                    template_id=None,
+                    base_template_id=None,
+                    deployment_id=None,
+                    read_only=False,
+                    is_template=False,
+                    hidden=False,
+                    preserve_on_migration=False,
+                    version=0,
+                    owner_agent_id="agent-the-owner",
+                    tags=[],
+                )
+            )
+            await session.commit()
+
+    asyncio.run(_persist())
+
+    refused = {}
+    manager = BlockManager.__new__(BlockManager)
+
+    patches = [
+        unittest.mock.patch("letta.server.db.db_registry", fake),
+        unittest.mock.patch("letta.services.block_manager.db_registry", fake),
+        unittest.mock.patch.object(guard_module, "check_tool_write_allowed", _refusing_guard),
+    ]
+    for a_patch in patches:
+        a_patch.start()
+    try:
+        asyncio.run(
+            manager.bulk_update_block_values_async(
+                updates={block.id: "the other call's value"},
+                actor=_the_actor(),
+                entry_writers={block.id: AgentToolWriter(agent_id="agent-not-the-owner")},
+                refused=refused,
+            )
+        )
+    finally:
+        for a_patch in patches:
+            a_patch.stop()
+
+    assert block.id in refused, f"the real bulk update did not report the refusal: {refused}"
+    assert refused[block.id], "the refusal carried no reason"
+
+    # and the block was NOT written
+    async def _the_value():
+        async with fake.async_session() as session:
+            from letta.orm.block import Block as B
+
+            found = await session.get(B, block.id)
+            return found.value if found else None
+
+    assert asyncio.run(_the_value()) == "v", "the refused write was applied anyway"

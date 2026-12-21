@@ -927,9 +927,17 @@ class BlockManager:
         return_hydrated: bool = False,
         *,
         entry_writers: Optional[Dict],
+        refused: Optional[Dict[str, str]] = None,
     ) -> Optional[List[PydanticBlock]]:
         """
         Bulk-update the `value` field for multiple blocks in one transaction.
+
+        A REFUSED entry is reported to the caller: the `refused` dict,
+        when it is given, is filled with the block id and the reason for
+        every entry the ownership guard refused. Without it the refusal
+        was swallowed - the write was skipped and the call returned
+        normally, so a caller whose write was refused could not tell
+        it from one that was applied.
 
         A batch run mixes agents, so the writer is carried PER ENTRY:
         entry_writers maps block_id -> AgentToolWriter, and each entry is
@@ -982,8 +990,10 @@ class BlockManager:
 
                     try:
                         await check_tool_write_allowed(session, block, entry_writers[block.id], tool_name="bulk_update")
-                    except ValueError:
+                    except ValueError as refusal:
                         refused_ids.add(block.id)
+                        if refused is not None:
+                            refused[block.id] = str(refusal)
 
             found_ids = {b.id for b in blocks}
             missing = set(updates.keys()) - found_ids
