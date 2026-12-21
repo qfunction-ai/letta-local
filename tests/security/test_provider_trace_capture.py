@@ -1057,6 +1057,32 @@ def test_prompt_mode_a_reply_is_a_tool_call_only_when_it_is_the_call_alone():
         assert _the_called_name(calls) == "core_memory_replace", f"{name} parsed as {_the_called_name(calls)}"
 
 
+def test_the_envelope_shape_is_checked():
+    """The envelope's SHAPE is checked: "function" is a string and
+    "params" is an object.
+
+    An envelope with a "function" that is not a string, or a "params"
+    that is not an object, is not a tool call: the caller would fail on
+    it later, and the decision has to be made where the envelope is
+    read.
+    """
+    from letta.helpers.json_helpers import _parse_strict_tool_call_envelope
+
+    # the well-formed envelope
+    parsed = _parse_strict_tool_call_envelope('{"function": "core_memory_replace", "params": {"label": "human"}}')
+    assert parsed is not None, parsed
+    assert parsed["function"] == "core_memory_replace"
+
+    # the shapes that are not calls
+    for name, text in {
+        "a function that is not a string": '{"function": 123, "params": {}}',
+        "a function that is empty": '{"function": "   ", "params": {}}',
+        "a params that is not an object": '{"function": "core_memory_replace", "params": "text"}',
+        "a params that is a list": '{"function": "core_memory_replace", "params": [1, 2]}',
+    }.items():
+        assert _parse_strict_tool_call_envelope(text) is None, f"{name} was parsed as a call"
+
+
 def test_prompt_mode_the_streaming_path_is_strict_too():
     """PROMPT MODE IS STRICT on the STREAMING path too.
 

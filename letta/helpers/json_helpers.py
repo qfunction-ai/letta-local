@@ -200,9 +200,20 @@ def _parse_strict_tool_call_envelope(text: str) -> dict | None:
         candidate = json.loads(candidate_text, strict=False)
     except (json.JSONDecodeError, ValueError):
         return None
-    if isinstance(candidate, dict) and "function" in candidate and "params" in candidate:
-        return candidate
-    return None
+    if not isinstance(candidate, dict):
+        return None
+    if "function" not in candidate or "params" not in candidate:
+        return None
+    # the envelope's shape: "function" is the call's NAME (a string) and
+    # "params" is the call's ARGUMENTS (an object). A "function" that
+    # is not a string, or a "params" that is not an object, is not a
+    # tool call - the caller's code would fail on it later, and the
+    # decision must be made HERE, where the envelope is read.
+    if not isinstance(candidate.get("function"), str) or not candidate["function"].strip():
+        return None
+    if not isinstance(candidate.get("params"), dict):
+        return None
+    return candidate
 
 
 def safe_load_tool_call_str(tool_call_args_str: str, llm_config=None) -> dict:
