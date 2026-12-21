@@ -742,6 +742,25 @@ def test_the_multipart_upload_smoke_answers_through_the_real_app():
     assert upload_status >= 100, upload_status
 
 
+def _shutdown_the_exporter():
+    """Shut the tracing exporter's background threads down.
+
+    setup_tracing starts a BatchSpanProcessor, and its thread pool
+    outlives the test that started it: the next test's app then runs
+    against a loop those threads hold.
+    """
+    try:
+        from opentelemetry import trace as _trace
+
+        provider = _trace.get_tracer_provider()
+        for processor in list(getattr(provider, "_active_span_processor", None) and provider._active_span_processor._span_processors or []):
+            shutdown = getattr(processor, "shutdown", None)
+            if callable(shutdown):
+                shutdown()
+    except Exception:
+        pass
+
+
 def test_tracing_dependency_runs_on_a_real_v1_request_and_skips_excluded(monkeypatch):
     """The tracing attributes now ride the include: include_router
     carries them for the /v1 and /latest mounts (the source-router
@@ -888,6 +907,12 @@ def test_tracing_dependency_runs_on_a_real_v1_request_and_skips_excluded(monkeyp
     finally:
         for p in patches:
             p.stop()
+        # The tracing setup starts a BatchSpanProcessor, and its
+        # background thread pool outlives the test: the next test's app
+        # then runs against a loop those threads hold (the stdio MCP
+        # test's app gets "No response returned"). The exporter is shut
+        # down here.
+        _shutdown_the_exporter()
     # the middleware and the dependency both rename through the identity
     # map's template: the FULL registered template (redirect included)
     agents_names = [str(c) for c in fake_span.update_name.call_args_list if "agents" in str(c)]
