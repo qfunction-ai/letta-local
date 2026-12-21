@@ -128,7 +128,9 @@ compose down 2>/dev/null || true
 
 echo "== gen 1: NO encryption key — seed a secret (stored plaintext) =="
 export E1_ENCRYPTION_KEY=""
-export LETTA_ENCRYPTION_KEY=""
+# the key is UNSET, not set to an empty value: an empty value is a
+# value, and the compose passes it through
+unset LETTA_ENCRYPTION_KEY
 # Gen 1 runs with NO key, so it needs a database that was NOT
 # encrypted with gen 0's key: the server's preflight refuses to start
 # on a database whose key it does not have. The gen-0 database is
