@@ -222,13 +222,45 @@ def test_a_block_that_already_carries_a_reserved_label_still_renders():
 
 def test_reserved_names_are_refused():
     bt = _bt()
-    for reserved in ("memory_blocks", "value", "description", "metadata", "self", "memory", "projection", "warning"):
+    # the labels that were reserved before, AND the ones this release
+    # added: the sections of the default system prompt. A memory block
+    # labelled like one of them could render a look-alike section.
+    for reserved in (
+        "memory_blocks",
+        "value",
+        "description",
+        "metadata",
+        "self",
+        "memory",
+        "projection",
+        "warning",
+        "base_instructions",
+        "instructions_and_data",
+        "evidence",
+        "actions",
+        "sensitive_data",
+    ):
         with pytest.raises(ValueError):
             bt.validate_block_label(reserved)
         # and as any "/"-segment of a git label
         if reserved not in ("memory_blocks", "metadata", "warning"):
             with pytest.raises(ValueError):
                 bt.validate_block_label(f"system/{reserved}")
+
+
+def test_the_newly_reserved_names_are_refused():
+    """The labels this release added are refused.
+
+    They were NOT reserved on the base, so a test that only used the
+    old names would pass on the base tree - and would not notice if
+    the new ones stopped being refused.
+    """
+    bt = _bt()
+    for newly_reserved in ("base_instructions", "instructions_and_data", "evidence", "actions", "sensitive_data"):
+        with pytest.raises(ValueError):
+            bt.validate_block_label(newly_reserved)
+        with pytest.raises(ValueError):
+            bt.validate_block_label(f"system/{newly_reserved}")
 
 
 def test_git_namespace_labels_are_valid():
