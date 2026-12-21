@@ -358,8 +358,28 @@ DEVELOPMENT_LOGGING = {
             "level": logging.DEBUG if settings.debug else logging.INFO,
             "propagate": True,  # Let logs bubble up to root
         },
+        # uvicorn's own lines: the startup banner and the error
+        # lines are wanted, so the level is INFO - and they go through
+        # the ONE handler, which carries the exception rule, so an
+        # ASGI exception is written as its type and its frames and
+        # never as its message.
+        #
+        # The level was CRITICAL, which muted every uvicorn line:
+        # the startup banner was gone (and with it the image
+        # witnesses' "the server started" check), and an ASGI
+        # exception was logged as nothing at all.
         "uvicorn": {
-            "level": "CRITICAL",
+            "level": "INFO",
+            "handlers": ["console"],
+            "propagate": True,
+        },
+        "uvicorn.error": {
+            "level": "INFO",
+            "handlers": ["console"],
+            "propagate": True,
+        },
+        "uvicorn.access": {
+            "level": "INFO",
             "handlers": ["console"],
             "propagate": True,
         },
