@@ -987,9 +987,13 @@ class SimpleOpenAIStreamingInterface:
                                 text_parts.append(msg.content)
                     text = "".join(text_parts).strip()
                     if text:
-                        from letta.agents.helpers import _safe_load_tool_call_str
+                        # The SAME parser as the call decision: a reply
+                        # that quotes an envelope while warning about it
+                        # is not a call, and it must not be hidden from
+                        # the live stream either.
+                        from letta.helpers.json_helpers import _parse_strict_tool_call_envelope
 
-                        parsed = _safe_load_tool_call_str(text, llm_config=self.llm_config)
+                        parsed = _parse_strict_tool_call_envelope(text)
                         if not (parsed and parsed.get("function")):
                             if prev_message_type and prev_message_type != "assistant_message":
                                 message_index += 1

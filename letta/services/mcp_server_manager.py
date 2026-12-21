@@ -284,7 +284,9 @@ class MCPServerManager:
 
             # call tool
             result, success = await mcp_client.execute_tool(tool_name, tool_args)
-            logger.info(f"MCP Result: {result}, Success: {success}")
+            # the result carries the tool's output, so it is NOT
+            # logged: only the outcome is
+            logger.info(f"MCP tool call finished: success={success}")
             return result, success
         finally:
             if mcp_client:
