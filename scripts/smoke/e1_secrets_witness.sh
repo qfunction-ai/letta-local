@@ -63,6 +63,9 @@ wait_health() {
 }
 
 echo "== gen 0: key from the START — seed UNMARKED ciphertext (the v0.16.39-style install / the orchestrator consumer's upgrade path) =="
+# The compose reads the key from THIS variable, so each generation
+# sets it: the key for gen 0 and gen 2, and nothing for gen 1.
+export E1_ENCRYPTION_KEY="${KEY}"
 export LETTA_ENCRYPTION_KEY="${KEY}"
 compose up -d letta
 wait_health
@@ -112,6 +115,7 @@ docker logs "$(compose ps -q letta)" > /tmp/e1_logs_gen0.txt 2>&1
 compose down 2>/dev/null || true
 
 echo "== gen 1: NO encryption key — seed a secret (stored plaintext) =="
+export E1_ENCRYPTION_KEY=""
 export LETTA_ENCRYPTION_KEY=""
 compose up -d letta
 # The container's key FILE has to go as well: the server reads it when
@@ -153,6 +157,7 @@ echo "== gen 2: restart WITH encryption key =="
 # Q-1: same as gen 0 — the plaintext secret was submitted in THIS container.
 docker logs "$(compose ps -q letta)" > /tmp/e1_logs_gen1.txt 2>&1
 compose down 2>/dev/null || true
+export E1_ENCRYPTION_KEY="${KEY}"
 export LETTA_ENCRYPTION_KEY="${KEY}"
 compose up -d letta
 # NOTE: this wait used to be `docker logs | grep -q ... && break` — under

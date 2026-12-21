@@ -8,6 +8,14 @@ services:
     volumes:
       - smoke-data:/root/.letta
       - e1-pgdata:/var/lib/postgresql/data
+    environment:
+      # The encryption key is a VARIABLE here, not a fixed value: the
+      # witness's generations need it to be present (gen 0 and gen 2)
+      # and absent (gen 1). The base compose's fixed value would give
+      # every generation the same key - so gen 1's server would read a
+      # key that does not match what the database was encrypted with,
+      # and the preflight would refuse to start.
+      - LETTA_ENCRYPTION_KEY=${E1_ENCRYPTION_KEY:-}}
 
 volumes:
   e1-pgdata:
