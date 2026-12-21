@@ -115,6 +115,17 @@ echo "== gen 1: NO encryption key — seed a secret (stored plaintext) =="
 export LETTA_ENCRYPTION_KEY=""
 compose up -d letta
 wait_health
+# The container's key FILE has to go as well: the server reads it when
+# the environment carries no key, and a key that does not match what
+# the database was encrypted with makes the preflight refuse to
+# start. The volume is the witness's own, so the file is removed
+# before the server is asked to start again.
+CTR1=$(compose ps -q letta)
+if [ -n "$CTR1" ]; then
+  docker exec "$CTR1" sh -c 'rm -f /root/.letta/keys/encryption_key' >/dev/null 2>&1 || true
+  compose restart letta >/dev/null 2>&1 || true
+  wait_health
+fi
 
 AGENT_JSON=$(cat <<EOF
 {
