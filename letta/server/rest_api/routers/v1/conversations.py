@@ -270,24 +270,18 @@ async def list_conversation_messages(
     )
 
 
-def _the_principal_scope(actor, principal_id: str | None = None) -> str | None:
+def _the_principal_scope(principal_id: str | None = None) -> str | None:
     """The principal the mapping is scoped to.
 
     The mapping is written and looked up with the SAME scope, so a
     client that knows another user's otid cannot read that user's
-    run.
+    run - and a writer and its reader cannot disagree about it.
 
-    The request's principal is the scope when it has one ('admin' or
-    'app:<app_id>'); otherwise the actor is (the actor's id).
+    The scope is the REQUEST's principal ('admin', 'app:<app_id>' or
+    None). The actor is NOT the scope: the actor is a user inside the
+    app, and two apps' users would share the scope that way.
     """
-    if principal_id:
-        return principal_id
-    if actor is None:
-        return None
-    actor_id = getattr(actor, "id", None)
-    if not actor_id:
-        return None
-    return f"actor:{actor_id}"
+    return principal_id or None
 
 
 async def _send_agent_direct_message(
@@ -379,10 +373,20 @@ async def _send_agent_direct_message(
             await redis_client.acquire_conversation_lock(
                 conversation_id=agent_id,
                 token=lock_token,
+                # the request token travels WITH the lock: it is what
+                # recognises the holder as the SAME request, so the
+                # 409 can carry the holder's run_id
+                otid_hash=request_token,
             )
 
         except ConversationBusyError as e:
-            raise await enrich_conversation_busy_error(redis_client, e)
+            raise await enrich_conversation_busy_error(
+                redis_client,
+                e,
+                organization_id=actor.organization_id,
+                principal_id=principal_id,
+                conversation_id=agent_id,
+            )
 
     try:
         # Create a run for execution tracking
@@ -424,7 +428,7 @@ async def _send_agent_direct_message(
                     run.id,
                     organization_id=actor.organization_id,
                     conversation_id=agent_id,
-                    principal_id=_the_principal_scope(actor),
+                    principal_id=_the_principal_scope(principal_id),
                     namespace="request",
                 )
             for otid in message_otids:
@@ -433,7 +437,7 @@ async def _send_agent_direct_message(
                     run.id,
                     organization_id=actor.organization_id,
                     conversation_id=agent_id,
-                    principal_id=_the_principal_scope(actor, principal_id),
+                    principal_id=_the_principal_scope(principal_id),
                     namespace="raw",
                 )
 
@@ -837,7 +841,7 @@ async def retrieve_conversation_stream(
                 request.otid,
                 organization_id=actor.organization_id,
                 conversation_id=conversation_id,
-                principal_id=_the_principal_scope(actor),
+                principal_id=_the_principal_scope(getattr(headers, "principal_id", None)),
                 namespace="raw",
             )
             if run_id:

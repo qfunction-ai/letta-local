@@ -113,6 +113,21 @@ class ExperimentalParams(BaseModel):
     openai_responses_websocket: Optional[bool] = None
 
 
+def principal_storage_id_of(principal) -> Optional[str]:
+    """The principal's storage id: "admin", "app:<app_id>" or None.
+
+    It is the id the run's own principal_id carries, so a route that
+    builds a mapping's scope and a route that reads it back agree.
+    """
+    if principal is None:
+        return None
+    if principal.kind == "admin":
+        return "admin"
+    if principal.kind == "app":
+        return f"app:{principal.app_id}"
+    return None
+
+
 class HeaderParams(BaseModel):
     """Common header parameters used across REST API endpoints.
 
@@ -128,6 +143,11 @@ class HeaderParams(BaseModel):
     # resolved ONCE by get_headers; routes that gate on the caller kind
     # read this instead of reaching back into the request
     principal_kind: Optional[str] = None
+    # the principal's STORAGE id ("admin", "app:<app_id>" or None),
+    # resolved ONCE by get_headers. The scope of a run mapping is
+    # built from it, so the writers and the readers must agree on it -
+    # and every route reads it from here, not from the request.
+    principal_id: Optional[str] = None
     # the resolved actor (a User in production; typed loosely so tests can
     # supply a stand-in) — resolved ONCE by get_headers
     actor: Optional[Any] = None
@@ -504,6 +524,7 @@ async def get_headers(
             actor_id=actor.id if actor is not None else actor_id,
             actor=actor,
             principal_kind=(principal.kind if principal is not None else None),
+            principal_id=(principal_storage_id_of(principal)),
             attribution=attribution,
             user_agent=user_agent,
             project_id=project_id,

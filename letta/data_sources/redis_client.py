@@ -78,6 +78,29 @@ def conversation_lock_ttl_seconds() -> int:
     return max(300, run_wall_clock) + 60
 
 
+def the_scope_of(
+    organization_id: Optional[str] = None,
+    conversation_id: Optional[str] = None,
+    principal_id: Optional[str] = None,
+) -> str:
+    """The scope of a mapping, from the REQUEST.
+
+    EVERY writer and EVERY reader builds the scope with this one
+    function, so a write and its read cannot disagree - which is what
+    happens when each side builds its own scope string.
+
+    The principal is the REQUEST's principal ('admin', 'app:<id>' or
+    None), and the conversation is the conversation the request is on.
+    """
+    return "|".join(
+        [
+            str(organization_id or "-"),
+            str(conversation_id or "-"),
+            str(principal_id or "-"),
+        ]
+    )
+
+
 def _the_otid_run_key(
     otid: str,
     organization_id: Optional[str] = None,
@@ -97,14 +120,7 @@ def _the_otid_run_key(
     (a uuid, an id and a hash are hex and dashes), so one tenant's
     parts cannot be crafted to look like another's.
     """
-    scope = "|".join(
-        [
-            str(organization_id or "-"),
-            str(conversation_id or "-"),
-            str(principal_id or "-"),
-            str(namespace or "raw"),
-        ]
-    )
+    scope = "|".join([the_scope_of(organization_id, conversation_id, principal_id), str(namespace or "raw")])
     return f"{OTID_RUN_PREFIX}{scope}|{otid}"
 
 

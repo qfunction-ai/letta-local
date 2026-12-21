@@ -150,6 +150,7 @@ async def try_recover_duplicate_request(
     include_pings: bool = False,
     organization_id: Optional[str] = None,
     principal_id: Optional[str] = None,
+    conversation_id: Optional[str] = None,
 ) -> Optional[StreamingResponse]:
     """
     Check if an existing run already exists for this request token (same otid retry).
@@ -165,10 +166,14 @@ async def try_recover_duplicate_request(
     Returns:
         StreamingResponse if recovery succeeded, None otherwise
     """
+    # the conversation the mapping was WRITTEN under: the lock key is
+    # the conversation on the conversation path and the AGENT on the
+    # agent-direct path, so reading the lock key would look in a
+    # different scope than the write
     existing_run_id = await redis_client.get_run_id_by_otid(
         request_token,
         organization_id=organization_id,
-        conversation_id=lock_key,
+        conversation_id=conversation_id if conversation_id is not None else lock_key,
         principal_id=principal_id,
         namespace="request",
     )
@@ -418,6 +423,7 @@ class StreamingService:
                     include_pings=request.include_pings,
                     organization_id=actor.organization_id,
                     principal_id=principal_id,
+                    conversation_id=conversation_id,
                 )
                 if recovery_response:
                     return None, recovery_response
@@ -447,6 +453,7 @@ class StreamingService:
                             include_pings=request.include_pings,
                             organization_id=actor.organization_id,
                             principal_id=principal_id,
+                            conversation_id=conversation_id,
                         )
                         if recovery_response:
                             return None, recovery_response
