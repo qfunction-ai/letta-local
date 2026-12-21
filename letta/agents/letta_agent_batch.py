@@ -559,6 +559,41 @@ class LettaAgentBatch(BaseAgent):
         return results
 
     @trace_method
+    async def _batch_writer_may_write(self, block, agent_id: str) -> bool:
+        """Whether this agent may write the block.
+
+        The SAME guard the non-batch path uses (the owner check against
+        the DB-loaded block), so a batch and a single write agree on who
+        may write what. The guard raises on refusal; here the refusal is
+        turned into the caller's error result, and the denial event is
+        recorded by the guard itself.
+        """
+        from letta.security.block_owner_guard import check_tool_write_allowed
+        from letta.security.block_writer import AgentToolWriter
+
+        writer = AgentToolWriter(agent_id=agent_id)
+        from letta.server.db import db_registry
+
+        try:
+            async with db_registry.async_session() as session:
+                from sqlalchemy import select
+
+                from letta.orm.block import Block as BlockModel
+
+                db_block = (
+                    await session.execute(select(BlockModel).where(BlockModel.id == block.id))
+                ).scalar_one_or_none()
+                if db_block is None:
+                    return False
+                await check_tool_write_allowed(session, db_block, writer, tool_name="batch_update")
+        except ValueError:
+            return False
+        except Exception:
+            # an unexpected failure is not a permission: let the write
+            # proceed and let the bulk update's own guard decide
+            return True
+        return True
+
     async def _bulk_rethink_memory_async(self, params: List[ToolExecutionParams]) -> Sequence[tuple[str, ToolExecutionResult]]:
         # the batch path bypasses the tool executor: decode block-text
         # arguments here so the stored values are the decoded form
@@ -657,6 +692,29 @@ class LettaAgentBatch(BaseAgent):
                 continue
 
             block_id = target_block.id
+
+            # The OWNER check runs BEFORE the supersede step. A caller
+            # that may not write the block cannot supersede the owner's
+            # queued update either: "the last call to a block wins" is a
+            # statement about permitted writers, not about whoever
+            # called last. Without this, a later non-owner call marks
+            # the owner's queued update as superseded (an error) while
+            # its own write is refused in the bulk update - the owner's
+            # write is lost and the non-owner sees "success".
+            if not await self._batch_writer_may_write(target_block, param.agent_id):
+                result.append(
+                    (
+                        param.agent_id,
+                        ToolExecutionResult(
+                            func_return=(
+                                f"Write refused: agent {param.agent_id} does not own the block "
+                                f"'{target_block.label}' and is not its sleeptime companion."
+                            ),
+                            status="error",
+                        ),
+                    )
+                )
+                continue
 
             # The last call to a block in this resume wins. An earlier
             # queued call for the same block is refused, naming the call

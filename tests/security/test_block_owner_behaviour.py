@@ -831,6 +831,95 @@ def test_batch_rethink_refuses_b_over_a_shared_block(monkeypatch):
     assert events, "the write was allowed: the batch write landed without an owner check and no tool_denied event"
 
 
+def test_batch_rethink_does_not_let_a_non_owner_supersede_the_owner(monkeypatch):
+    """The batch path: a non-owner call must NOT cancel the owner's
+    queued update, in either arrival order.
+
+    "The last call to a block wins" is a statement about PERMITTED
+    writers, not about whoever called last. The owner check runs before
+    the supersede step, so a later non-owner call cannot mark the
+    owner's queued update as superseded; and the non-owner's own result
+    is the refusal, not a success.
+    """
+    org_id, owner, other, block_id, b_state = _shared_setup(monkeypatch)
+    from letta.agents.letta_agent_batch import LettaAgentBatch
+    from letta.agents.letta_agent_batch import ToolExecutionParams
+    from letta.schemas.tool import Tool
+
+    agent = LettaAgentBatch.__new__(LettaAgentBatch)
+    agent.actor = _run(_actor_for(org_id))
+    agent.block_manager = __import__("letta.services.block_manager", fromlist=["BlockManager"]).BlockManager()
+
+    rethink_tool = Tool(
+        name="rethink_memory",
+        description="rewrite a memory block",
+        tool_type="custom",
+        args_json_schema={
+            "type": "object",
+            "properties": {"new_memory": {"type": "string"}, "target_block_label": {"type": "string"}},
+            "required": ["new_memory", "target_block_label"],
+        },
+    )
+
+    def _state_for(agent_id):
+        state = b_state.model_construct(id=agent_id, memory=b_state.memory, tools=[rethink_tool])
+        return state
+
+    batch_actor = _run(_actor_for(org_id))
+
+    for order in ("owner_first", "non_owner_first"):
+        # reset the block through the owner (the owner's own write is
+        # always permitted)
+        from letta.schemas.block import BlockUpdate
+        from letta.services.block_manager import BlockManager
+
+        _run(
+            BlockManager().update_block_async(
+                block_id, BlockUpdate(value="original"), _run(_actor_for(org_id)), writer=_tool_writer(owner)
+            )
+        )
+
+        calls = [(owner, "owner edit"), (other, "other edit")]
+        if order == "non_owner_first":
+            calls.reverse()
+
+        params = [
+            ToolExecutionParams(
+                agent_id=agent_id,
+                tool_call_name="rethink_memory",
+                tool_args={"new_memory": value, "target_block_label": "persona"},
+                agent_state=_state_for(agent_id),
+                actor=batch_actor,
+                sbx_config=None,
+                sbx_env_vars={},
+            )
+            for agent_id, value in calls
+        ]
+
+        async def _call_and_settle():
+            import asyncio
+
+            results = await agent._bulk_rethink_memory_async(params)
+            await asyncio.sleep(0.05)
+            return results
+
+        results = _run(_call_and_settle())
+
+        # the OWNER's write lands
+        row = _run(_read_block(block_id))
+        assert row.value == "owner edit", f"{order}: the owner's write did not land: {row.value!r}"
+
+        # the non-owner's result is the REFUSAL, not a success
+        non_owner_results = [r for agent_id, r in results if agent_id == other]
+        assert non_owner_results, f"{order}: no result for the non-owner"
+        assert non_owner_results[0].status == "error", (
+            f"{order}: the non-owner's call reported success: {non_owner_results[0]}"
+        )
+        assert "refused" in (non_owner_results[0].func_return or "").lower(), (
+            f"{order}: the non-owner's result is not a refusal: {non_owner_results[0].func_return!r}"
+        )
+
+
 # --- the git-enabled update (outcome-only; the calling convention
 # adapts to the tree) ---
 
