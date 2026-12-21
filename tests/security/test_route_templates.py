@@ -755,6 +755,12 @@ def test_tracing_dependency_runs_on_a_real_v1_request_and_skips_excluded(monkeyp
     from letta.otel import tracing as tracing_mod
     from letta.settings import settings as _settings
 
+    # the request must SUCCEED for the rename to be recorded: the
+    # dependency raises the admin refusal BEFORE it reaches the rename,
+    # and the middleware's exception branch does not rename either. The
+    # admin credential is refused on the data routes by default, so
+    # the request needs the admin on the data plane.
+    monkeypatch.setattr(_settings, "admin_data_plane", "allow", raising=False)
     # the OTLP endpoint must be set BEFORE the app is created:
     # create_application calls setup_tracing before the routers are
     # included, which is the only order in which the append landed (it
@@ -770,13 +776,19 @@ def test_tracing_dependency_runs_on_a_real_v1_request_and_skips_excluded(monkeyp
     # is the only place setup runs in the production include order
     from letta.server.rest_api.app import create_application
 
-    app = create_application()
-
     # the request reads the database, so the registry is this file's
     # own gate rig: the conftest restores every module's registry after
     # every test (a rig must not leak into the next one), so the
     # tracing test can no longer inherit the previous test's rig
+    #
+    # the rig comes FIRST: the app's routes hold the registry's name
+    # at include time, so a rig created after the app leaves the
+    # routes pointing at the real registry while the handlers read
+    # the rig's - and the request fails with a 500, which is the
+    # middleware's exception branch (no rename).
     engine, patches, _token = _gate_registry_fixture()
+
+    app = create_application()
 
     # under 0.137+ nesting the include-time dependencies are not visible
     # on route.dependencies of the flattened routes (FastAPI keeps them
@@ -784,19 +796,77 @@ def test_tracing_dependency_runs_on_a_real_v1_request_and_skips_excluded(monkeyp
     # below runs the dependency (update_name with the template) and the
     # excluded endpoint never gets a rename
 
-    fake_span = MagicMock()
+    class _FakeSpanContext:
+        """A span context with a REAL trace id.
+
+        The error handler formats the trace id
+        (`format(span.get_span_context().trace_id, "032x")`), and a
+        MagicMock's trace id is not formattable - so the request's
+        refusal became a 500 and the middleware never renamed the span.
+        """
+
+        trace_id = 0x0123456789ABCDEF0123456789ABCDEF
+        span_id = 0x0123456789ABCDEF
+
+    class _FakeSpan:
+        """The span the test asserts on."""
+
+        def __init__(self):
+            self.update_name = MagicMock()
+            self.set_attribute = MagicMock()
+            self.set_attributes = MagicMock()
+            self.set_status = MagicMock()
+            self.add_event = MagicMock()
+            self.record_exception = MagicMock()
+
+        def get_span_context(self):
+            return _FakeSpanContext()
+
+        def is_recording(self):
+            return True
+
+    fake_span = _FakeSpan()
     monkeypatch.setattr(tracing_mod, "_is_tracing_initialized", True)
-    monkeypatch.setattr(tracing_mod.trace, "get_current_span", lambda: fake_span)
+    # The span the test asserts on is the one the TRACER opens, so the
+    # tracer is the seam.
+    #
+    # The module's `get_current_span` is left ALONE: `tracing_mod.trace`
+    # is the opentelemetry.trace MODULE, so patching that function also
+    # changes what OpenTelemetry's own code calls -
+    # `Tracer.start_as_current_span` calls `get_current_span(context)`
+    # with an argument, and a lambda that takes none raises a TypeError,
+    # which the request turns into a 500 (and the middleware never
+    # renames the span).
     # the dependency re-enters a nested span for the attribute work: the
     # fake span must survive that nesting too; the middleware's outer
     # span is the same fake
     import contextlib
 
-    monkeypatch.setattr(
-        tracing_mod.tracer,
-        "start_as_current_span",
-        lambda *_a, **_k: contextlib.nullcontext(fake_span),
-    )
+    class _FakeTracer:
+        """A tracer that opens the test's span and nothing else.
+
+        Every other attribute is the real tracer's: the code under
+        test uses the tracer for more than opening a span, and a
+        stand-in that answers nothing else would change what the test
+        measures.
+        """
+
+        def __init__(self, real):
+            self._real = real
+
+        def start_as_current_span(self, *_a, **_k):
+            # the span the test asserts on: the one the tracer opens
+            return contextlib.nullcontext(fake_span)
+
+        def __getattr__(self, name):
+            return getattr(self._real, name)
+
+    # the patch is on the MODULE GLOBAL, not on the method of the
+    # object the global happens to hold: the code reads the global, so
+    # a test that replaced the global (and leaked it) would otherwise
+    # leave the code using a tracer the test never patched - and no
+    # span would ever be the fake, so no rename would be recorded
+    monkeypatch.setattr(tracing_mod, "tracer", _FakeTracer(tracing_mod.tracer))
 
     import asyncio
 
