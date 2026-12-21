@@ -286,6 +286,163 @@ def test_the_migration_index_step_uses_the_binds_own_engine():
     assert "pg8000.connect" not in source, "the migration builds its own connection instead of the bind's engine"
 
 
+def tracer_span():
+    """A context manager that opens a span on the module's real tracer,
+    so a traced function lands in a span the exporter can see."""
+    from contextlib import contextmanager
+
+    from letta.otel import tracing as tracing_module
+
+    @contextmanager
+    def _cm():
+        with tracing_module.tracer.start_as_current_span("test_span"):
+            yield
+
+    return _cm()
+
+
+def _traced_spans_and_events():
+    """The module's REAL tracer with an in-memory exporter.
+
+    The earlier capture-off tests never initialised tracing, so no span
+    existed and they passed whatever the code did. These tests drive the
+    real decorated functions and read the exported spans.
+    """
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from letta.otel import tracing as tracing_module
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+
+    # the module binds its tracer at import time (tracing.py:31), so the
+    # patch is on the module's own global
+    tracer = provider.get_tracer("test")
+    original_tracer = tracing_module.tracer
+    original_init = tracing_module._is_tracing_initialized
+    tracing_module.tracer = tracer
+    # the decorator does nothing until tracing is initialised
+    # (tracing.py:431) — so the test turns it on
+    tracing_module._is_tracing_initialized = True
+
+    def _restore():
+        tracing_module.tracer = original_tracer
+        tracing_module._is_tracing_initialized = original_init
+
+    return exporter, _restore
+
+
+def _all_span_text(spans):
+    """Everything the exporter holds: the attribute values and the event
+    attribute values."""
+    import json
+
+    parts = []
+    for span in spans:
+        parts.append(json.dumps({k: str(v) for k, v in (span.attributes or {}).items()}, default=str))
+        for event in span.events or []:
+            parts.append(json.dumps({k: str(v) for k, v in (event.attributes or {}).items()}, default=str))
+    return "\n".join(parts)
+
+
+def test_no_canary_reaches_a_span_with_the_capture_off(monkeypatch):
+    """With the capture OFF, no content leaves on a span or an event.
+
+    The canaries go into the four places that carry content: a provider
+    request, the agent's input messages, a block update and a tool call.
+    The real decorated functions run, so the span exists.
+    """
+    from letta.otel import tracing as tracing_module
+
+    canary = "canary-payload-abc-123"
+
+    exporter, restore = _traced_spans_and_events()
+    monkeypatch.setattr(tracing_module, "_payload_capture_enabled", lambda: False)
+    try:
+        @tracing_module.trace_method
+        def _provider_call(request_data):
+            return "ok"
+
+        @tracing_module.trace_method
+        def _agent_step(input_messages):
+            return "ok"
+
+        @tracing_module.trace_method
+        def _block_update(block_value):
+            return "ok"
+
+        @tracing_module.trace_method
+        def _tool_call(tool_args):
+            return "ok"
+
+        with tracer_span():
+            _provider_call(request_data={"messages": [{"role": "user", "content": canary}]})
+            _agent_step(input_messages=[{"role": "user", "content": canary}])
+            _block_update(block_value=canary)
+            _tool_call(tool_args={"query": canary})
+
+        spans = exporter.get_finished_spans()
+        assert spans, "no span was exported — the test proves nothing"
+        text = _all_span_text(spans)
+        assert canary not in text, f"a canary reached a span with the capture off: {text}"
+    finally:
+        restore()
+
+
+def test_the_canaries_are_recorded_with_the_capture_on(monkeypatch):
+    """With the capture ON, the content is recorded — the allow-list is
+    a switch, not a deletion."""
+    from letta.otel import tracing as tracing_module
+
+    canary = "canary-payload-abc-123"
+
+    exporter, restore = _traced_spans_and_events()
+    monkeypatch.setattr(tracing_module, "_payload_capture_enabled", lambda: True)
+    try:
+        @tracing_module.trace_method
+        def _provider_call(request_data):
+            return "ok"
+
+        with tracer_span():
+            _provider_call(request_data={"messages": [{"role": "user", "content": canary}]})
+
+        spans = exporter.get_finished_spans()
+        assert spans, "no span was exported — the test proves nothing"
+        text = _all_span_text(spans)
+        assert canary in text, f"the capture-on path lost the content: {text}"
+    finally:
+        restore()
+
+
+def test_the_non_content_parameters_survive_the_capture_off(monkeypatch):
+    """The allow-list keeps the FACTS: the ids, the counts and the model
+    names are still on the span with the capture off."""
+    from letta.otel import tracing as tracing_module
+
+    exporter, restore = _traced_spans_and_events()
+    monkeypatch.setattr(tracing_module, "_payload_capture_enabled", lambda: False)
+    try:
+        @tracing_module.trace_method
+        def _provider_call(request_data, agent_id="agent-1", model="gpt-test", count=3):
+            return "ok"
+
+        with tracer_span():
+            _provider_call(request_data={"content": "secret"}, agent_id="agent-1", model="gpt-test", count=3)
+
+        spans = exporter.get_finished_spans()
+        assert spans, "no span was exported — the test proves nothing"
+        attributes = {k: str(v) for k, v in (spans[0].attributes or {}).items()}
+        assert attributes.get("parameter.agent_id") == "agent-1", f"the agent id was dropped: {attributes}"
+        assert attributes.get("parameter.model") == "gpt-test", f"the model was dropped: {attributes}"
+        assert attributes.get("parameter.count") == "3", f"the count was dropped: {attributes}"
+        assert "parameter.request_data" not in attributes, f"the request was recorded: {attributes}"
+    finally:
+        restore()
+
+
 def test_the_socket_send_is_injectable(monkeypatch):
     """The socket's send is injectable: the test asserts the exact
     record with no thread and no socket, and the production path stays

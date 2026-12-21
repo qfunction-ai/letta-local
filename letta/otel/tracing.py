@@ -715,6 +715,97 @@ def _payload_capture_enabled() -> bool:
         return False
 
 
+# The parameters whose values are CONTENT — the provider request (the
+# whole prompt), the input messages, the response, the block updates, the
+# passage text, the summarizer prompts, the tool calls and their results.
+# With provider trace capture OFF these are never recorded.
+_CONTENT_PARAM_NAMES = {
+    "request_data",
+    "response_data",
+    "input_messages",
+    "messages",
+    "function_args",
+    "args",
+    "kwargs",
+    "tool_result",
+    "tool_args",
+    "tool_call",
+    "tool_calls",
+    "blocks",
+    "block_value",
+    "block_values",
+    "passages",
+    "passage_text",
+    "source_text",
+    "file_content",
+    "file_value",
+    "file_text",
+    "summary",
+    "summarizer_prompt",
+    "prompt",
+    "content",
+    "text",
+}
+
+
+# The parameters that are known to be NON-content: ids, counts, flags,
+# model names and sizes. With provider trace capture OFF only these are
+# recorded. A parameter that is not on this list is not recorded — the
+# allow-list fails closed.
+_NON_CONTENT_PARAM_NAMES = {
+    "agent_id",
+    "agent_ids",
+    "run_id",
+    "run_ids",
+    "step_id",
+    "step_ids",
+    "conversation_id",
+    "block_id",
+    "block_ids",
+    "message_id",
+    "message_ids",
+    "tool_id",
+    "tool_ids",
+    "organization_id",
+    "project_id",
+    "user_id",
+    "app_id",
+    "credential_id",
+    "principal_id",
+    "model",
+    "model_handle",
+    "model_name",
+    "provider",
+    "provider_type",
+    "count",
+    "counts",
+    "total",
+    "size",
+    "max_steps",
+    "max_tokens",
+    "temperature",
+    "top_p",
+    "stream",
+    "streaming",
+    "background",
+    "include_reasoning",
+    "return_logprobs",
+    "stop_reason",
+    "status",
+    "code",
+    "page",
+    "limit",
+    "offset",
+    "label",
+    "name",
+    "kind",
+    "type",
+    "version",
+    "created_at",
+    "updated_at",
+}
+
+
 def trace_method(func):
     """Decorator that traces function execution with OpenTelemetry"""
 
@@ -761,15 +852,27 @@ def trace_method(func):
             # Priority parameters that should ALWAYS be logged (exempt from opt-out)
             NEVER_SKIP_PARAMS = {"request_data"}
 
-            # The payload parameters — the provider request (the whole
-            # prompt), the tool arguments and the tool result — are
-            # recorded ONLY when provider trace capture is on. With the
-            # capture off, the span keeps the non-payload facts (the
-            # timing, the tool names, the token counts) and none of the
-            # content. Without this, the prompt, the memory and any
-            # canary would land on a span whatever the switch said.
+            # With provider trace capture OFF, the span records ONLY the
+            # parameters whose names are known to be non-content: ids,
+            # counts, flags, model names and sizes. Everything else is
+            # dropped — the provider request (the whole prompt), the
+            # input messages, the response, the block updates, the
+            # passage text, the summarizer prompts and the tool calls.
+            #
+            # This is an ALLOW-list, not a deny-list: a deny-list only
+            # knows about the names someone thought of, so a new
+            # content-bearing parameter (or one that already existed and
+            # was never on the list) would leak by default. An
+            # allow-list fails closed — a parameter nobody has thought
+            # about is not recorded.
+            #
+            # With capture ON, today's behaviour stays: everything that
+            # is not on the size opt-out list is recorded.
             if not _payload_capture_enabled():
-                SKIP_PARAMS = SKIP_PARAMS | {"request_data", "function_args", "args", "tool_result", "tool_args"}
+                SKIP_PARAMS = SKIP_PARAMS | _CONTENT_PARAM_NAMES
+                RECORD_PARAMS = _NON_CONTENT_PARAM_NAMES
+            else:
+                RECORD_PARAMS = None
 
             # Max size for parameter value strings
             MAX_PARAM_SIZE = 1024 * 1024 * 2  # 2MB (supports ~500k tokens)
@@ -781,6 +884,13 @@ def trace_method(func):
 
             for name, value in param_items:
                 try:
+                    # With the capture OFF, only the allow-listed
+                    # non-content parameters are recorded at all. This
+                    # happens BEFORE the size opt-out and before the
+                    # secret redaction, so a content-bearing parameter
+                    # cannot slip through on either.
+                    if RECORD_PARAMS is not None and name not in RECORD_PARAMS:
+                        continue
                     # a secret-named parameter is recorded as redacted; anything else is
                     # recorded with the secrets inside it (dict keys, model fields, Secret objects) redacted.
                     if is_secret_name(name):
@@ -1023,6 +1133,55 @@ _PAYLOAD_EVENTS = {
 }
 
 
+# the event attributes that are known to be NON-content. With provider
+# trace capture OFF, only these are recorded on an event; everything
+# else is dropped. The allow-list fails closed.
+_NON_CONTENT_EVENT_ATTRIBUTES = {
+    "agent_id",
+    "run_id",
+    "step_id",
+    "conversation_id",
+    "block_id",
+    "message_id",
+    "tool_id",
+    "organization_id",
+    "model",
+    "model_name",
+    "provider",
+    "provider_type",
+    "count",
+    "counts",
+    "total",
+    "size",
+    "max_steps",
+    "max_tokens",
+    "temperature",
+    "top_p",
+    "stream",
+    "streaming",
+    "background",
+    "include_reasoning",
+    "stop_reason",
+    "status",
+    "code",
+    "label",
+    "name",
+    "kind",
+    "type",
+    "version",
+    "created_at",
+    "updated_at",
+    "tool_name",
+    "tool_call_name",
+    "duration_ms",
+    "elapsed_ms",
+    "tokens",
+    "prompt_tokens",
+    "completion_tokens",
+    "total_tokens",
+}
+
+
 def log_event(name: str, attributes: Optional[Dict[str, Any]] = None, timestamp: Optional[int] = None) -> None:
     current_span = trace.get_current_span()
     if current_span:
@@ -1038,8 +1197,10 @@ def log_event(name: str, attributes: Optional[Dict[str, Any]] = None, timestamp:
 
         if attributes and not _payload_capture_enabled():
             # a payload event with the capture off keeps only the
-            # non-payload facts
-            attributes = {k: v for k, v in attributes.items() if k not in _PAYLOAD_ATTRIBUTES}
+            # non-payload facts. This is an ALLOW-list, like the span
+            # parameters: an attribute nobody has classified is not
+            # recorded.
+            attributes = {k: v for k, v in attributes.items() if k in _NON_CONTENT_EVENT_ATTRIBUTES}
 
         attributes = {k: _safe_convert(redact_param(k, v)) for k, v in attributes.items()} if attributes else None
         current_span.add_event(name=name, attributes=attributes, timestamp=timestamp)
