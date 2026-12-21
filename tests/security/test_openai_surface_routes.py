@@ -111,6 +111,49 @@ def test_the_admin_credential_is_refused_on_every_route_of_the_surface(method, p
     assert "admin credential" in response.text.lower(), response.text[:200]
 
 
+def test_the_user_id_and_junk_assertion_are_refused_on_the_latest_mirror(monkeypatch):
+    """The `user_id` header and a junk assertion are refused on the
+    /latest mirror of the surface too.
+
+    The surface's actor comes from a VERIFIED delegated assertion.
+    The migration `user_id` header cannot produce one, so it is
+    refused outright - on the /v1 paths AND on the /latest mirror -
+    and a junk assertion header rides along with it to no effect.
+    """
+    app = _app()
+
+    # an app credential: the surface refuses an APP's request too, but
+    # the refusal we assert here is about the missing assertion, so
+    # the request must be a well-formed app request
+    app_token = os.environ.get("LETTA_TEST_APP_TOKEN") or ""
+
+    routes = [
+        ("GET", "/latest/openai/models"),
+        ("GET", "/latest/openai/models/agent-00000000-0000-4000-8000-000000000000"),
+        ("POST", "/latest/openai/chat/completions"),
+    ]
+
+    failures = []
+    for label, extra in (
+        ("the user_id header alone", {"user_id": "user-00000000-0000-4000-8000-000000000000"}),
+        (
+            "the user_id header with a junk assertion",
+            {
+                "user_id": "user-00000000-0000-4000-8000-000000000000",
+                "X-Letta-User-Assertion": "not-a-real-assertion",
+            },
+        ),
+        ("a junk assertion alone", {"X-Letta-User-Assertion": "not-a-real-assertion"}),
+    ):
+        for method, path in routes:
+            headers = {"Authorization": f"Bearer {app_token}", **extra}
+            response = _call(app, method, path, headers)
+            if response.status_code != 401:
+                failures.append(f"{label}: {method} {path}: {response.status_code} not 401: {response.text[:200]}")
+
+    assert not failures, "\n" + "\n".join(failures)
+
+
 def test_the_insecure_mode_is_exempt_from_the_admin_refusal():
     """INSECURE loopback mode (LETTA_SERVER_SECURE=false) is exempt
     from the surface's admin refusal.
