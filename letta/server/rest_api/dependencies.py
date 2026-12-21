@@ -307,6 +307,23 @@ async def get_headers(
 
             actor = await UserManager().get_actor_or_default_async(actor_id=actor_id)
         elif principal is not None and principal.kind == "app":
+            # The OpenAI-compatible surface REQUIRES the delegated
+            # assertion. Without it the actor would be resolved
+            # WITHOUT the app's assertion - either the synthetic
+            # app-context actor or, through the migration `user_id`
+            # header, an unverified one. The surface is app scope WITH
+            # delegated identity (D3), the models list included, so
+            # the check comes FIRST: before the migration header
+            # branch and before the app-context actor.
+            #
+            # The admin credential is not this branch: it is refused on
+            # the surface by enforce_principal, with a 403.
+            if (
+                request.headers.get("X-Letta-User-Assertion") is None
+                and _is_openai_surface_template(path_template)
+            ):
+                await _auth_denial_event("assertion_required_on_openai_surface")
+                raise HTTPException(status_code=401, detail="Unauthorized")
             # : the trusted client `user_id` header is ENDED for
             # apps. A header on an app request is 401 — whether or not
             # the app has identity_config — unless the operator enabled
@@ -351,17 +368,6 @@ async def get_headers(
                 # is app scope with delegated identity (D3), the models
                 # list included. So the assertion is required here, and
                 # a request without it is refused with a 401.
-                if (
-                    assertion is None
-                    and _is_openai_surface_template(path_template)
-                    and not (principal is not None and principal.kind == "admin" and not getattr(principal, "insecure", False))
-                ):
-                    # the admin credential is refused on the surface by
-                    # enforce_principal, with a 403 - the surface's own
-                    # refusal. This rule is about the APP principal
-                    # without an assertion.
-                    await _auth_denial_event("assertion_required_on_openai_surface")
-                    raise HTTPException(status_code=401, detail="Unauthorized")
 
                 identity_config_raw = None
                 if assertion is not None:

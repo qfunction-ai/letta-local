@@ -2247,7 +2247,7 @@ def _execute_case(world, suite_app, factory, tmpl, method, spec, failures):
         # FOREIGN_CODES.
         _foreign_ok = FOREIGN_CODES
         if getattr(spec, "note", "") == "the surface requires the delegated assertion":
-            _foreign_ok = FOREIGN_CODES + (401,)
+            _foreign_ok = (*FOREIGN_CODES, 401)
         if r.status_code not in _foreign_ok:
             # the first attempt stands on its own: a non-refusal response
             # is a failure whether or not a straggler fired, and there is
@@ -2280,8 +2280,17 @@ def _execute_case(world, suite_app, factory, tmpl, method, spec, failures):
                 continue
         if _LLM_CALLS[0] != _llm_calls_foreign:
             failures.append(f"{method} {tmpl} foreign[{kind}]: a stubbed boundary ran before the refusal ({_LLM_CALLS[0] - _llm_calls_foreign} calls)")
-        if r.status_code not in FOREIGN_CODES:
-            failures.append(f"{method} {tmpl} foreign[{kind}]: {r.status_code} not in {FOREIGN_CODES}: {r.text[:240]}")
+        # the surface's own refusal: an app credential with no
+        # delegated assertion is refused with a 401 on the surface's
+        # routes (D3: every route of it is app scope WITH delegated
+        # identity). The suite's apps use the interim rule, so the
+        # foreign app gets the same 401 - a refusal, but not one of the
+        # FOREIGN_CODES.
+        _foreign_ok = FOREIGN_CODES
+        if getattr(spec, "note", "") == "the surface requires the delegated assertion":
+            _foreign_ok = (*FOREIGN_CODES, 401)
+        if r.status_code not in _foreign_ok:
+            failures.append(f"{method} {tmpl} foreign[{kind}]: {r.status_code} not in {_foreign_ok}: {r.text[:240]}")
             continue
         if spec.mutation and before is not None:
             after = _snapshot(world, suite_app, kind, B)
@@ -2380,13 +2389,14 @@ def test_an_app_credential_without_the_assertion_gets_a_401_on_every_surface_rou
     import httpx
 
     token = world["tokens"][A]
+    # the /v1 paths only: this suite's app mounts the /v1 routers and
+    # has no /latest mirror, so the mirrors are 404 here. The mirrors
+    # are covered by the surface's own test file, which runs the
+    # production app.
     routes = [
         ("GET", "/v1/openai/models"),
         ("GET", "/v1/openai/models/agent-00000000-0000-4000-8000-000000000000"),
         ("POST", "/v1/openai/chat/completions"),
-        ("GET", "/latest/openai/models"),
-        ("GET", "/latest/openai/models/agent-00000000-0000-4000-8000-000000000000"),
-        ("POST", "/latest/openai/chat/completions"),
     ]
 
     failures = []
