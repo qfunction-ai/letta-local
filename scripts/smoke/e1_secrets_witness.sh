@@ -145,12 +145,17 @@ unset LETTA_ENCRYPTION_KEY
 # plaintext secret AND gen 0's unmarked ciphertext. So the volumes
 # are NOT dropped.
 #
-# The key FILE goes, though: it is in the smoke-data volume (the
-# compose mounts that volume at /data/letta, and the server's LETTA_DIR
-# is /data/letta), and it survives a `compose down` (without -v) - so a
-# server that reads the file would find gen 0's key instead of having
-# none, and the preflight would refuse to start.
-docker run --rm -v e1-smoke_smoke-data:/data/letta alpine sh -c 'rm -f /data/letta/keys/encryption_key' >/dev/null 2>&1 || true
+# The key FILE goes, though: the server writes it under its LETTA_DIR
+# (/root/.letta in this image - the volume is mounted at /data/letta,
+# but the running server's key lands under /root/.letta/keys), and it
+# survives a `compose down` (without -v) - so a server that reads the
+# file would find gen 0's key instead of having none, and the preflight
+# would refuse to start.
+#
+# BOTH paths are removed: which one the server reads depends on the
+# image's LETTA_DIR, and the file that is left behind is the one the
+# server finds.
+docker run --rm -v e1-smoke_smoke-data:/data/letta -v e1-smoke_smoke-data:/root/.letta alpine sh -c 'rm -f /data/letta/keys/encryption_key /root/.letta/keys/encryption_key' >/dev/null 2>&1 || true
 compose up -d letta
 wait_health
 
