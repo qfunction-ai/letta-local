@@ -51,6 +51,43 @@ def _modules_that_bind_the_registry():
 
 
 @pytest.fixture(autouse=True)
+def _the_tracing_globals_do_not_outlive_the_test():
+    """The tracing globals do not outlive the test that set them.
+
+    `letta.otel.tracing` keeps a module-global tracer and an
+    "is tracing initialized" flag, and `letta.server.rest_api.
+    dependencies` keeps its own name for the tracer. A test that
+    initializes tracing, or that replaces the tracer, leaves those
+    globals set for the rest of the session - so the next test's app
+    inherits them (a tracing middleware that was mounted on another
+    app's singleton, a tracer that is not the one the test patched).
+
+    The globals are restored after every test, so a test that touches
+    them does not decide what the next one sees.
+    """
+    import importlib
+
+    saved = {}
+    for name in ("letta.otel.tracing", "letta.server.rest_api.dependencies"):
+        try:
+            module = importlib.import_module(name)
+        except Exception:
+            continue
+        for attr in ("tracer", "_is_tracing_initialized"):
+            if hasattr(module, attr):
+                saved[(name, attr)] = getattr(module, attr)
+
+    yield
+
+    for (name, attr), value in saved.items():
+        try:
+            module = importlib.import_module(name)
+            setattr(module, attr, value)
+        except Exception:
+            pass
+
+
+@pytest.fixture(autouse=True)
 def _the_registry_does_not_outlive_the_test():
     """The registry does not outlive the test that set it.
 
