@@ -154,7 +154,7 @@ done
 # to go too - a server that reads the file would find gen 0's key and
 # the preflight would refuse to start. The file is removed through a
 # helper container on the volume, BEFORE the server's container starts.
-docker run --rm -v e1-smoke_smoke-data:/data alpine sh -c 'rm -f /data/keys/encryption_key' >/dev/null 2>&1 || true
+docker run --rm -v e1-smoke_smoke-data:/root/.letta alpine sh -c 'rm -f /root/.letta/keys/encryption_key' >/dev/null 2>&1 || true
 compose up -d letta
 wait_health
 
