@@ -1144,3 +1144,76 @@ def test_a_refused_write_is_reported_by_the_real_bulk_update():
             return found.value if found else None
 
     assert asyncio.run(_the_value()) == "v", "the refused write was applied anyway"
+
+
+def test_a_block_that_is_not_there_is_reported_as_not_written():
+    """A block the bulk update cannot find is REPORTED, not silently
+    skipped.
+
+    The write was skipped and only LOGGED, so the caller reported
+    success for a write that never happened.
+
+    The case drives the REAL bulk_update_block_values_async (the real
+    session, the real transaction) with a block id that is not in the
+    database.
+    """
+    import asyncio
+    import tempfile
+
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from letta.orm.base import Base
+    from letta.orm.block import Block as BlockModel
+    from letta.schemas.user import User
+    from letta.security.block_writer import AgentToolWriter
+    from letta.services.block_manager import BlockManager
+    from tests.security.test_audit_attribution import _FakeRegistry
+
+    def _the_actor():
+        return User(
+            id="user-00000000-0000-4000-8000-000000000001",
+            name="a user",
+            organization_id="org-b",
+        )
+
+    _db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+    _db.close()
+    engine = create_async_engine(f"sqlite+aiosqlite:///{_db.name}", connect_args={"check_same_thread": False})
+
+    async def _create():
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all, tables=Base.metadata.sorted_tables)
+
+    asyncio.run(_create())
+    fake = _FakeRegistry(engine)
+    _FakeRegistry._current = fake
+
+    manager = BlockManager.__new__(BlockManager)
+
+    import unittest.mock
+
+    patches = [
+        unittest.mock.patch("letta.server.db.db_registry", fake),
+        unittest.mock.patch("letta.services.block_manager.db_registry", fake),
+    ]
+    for a_patch in patches:
+        a_patch.start()
+
+    async def _run():
+        # the block id is NOT in the database
+        refused: dict = {}
+        await manager.bulk_update_block_values_async(
+            updates={"block-00000000-0000-4000-8000-0000000000ff": "the new value"},
+            actor=_the_actor(),
+            entry_writers={"block-00000000-0000-4000-8000-0000000000ff": AgentToolWriter(agent_id="agent-00000000-0000-4000-8000-000000000001")},
+            refused=refused,
+        )
+
+        assert "block-00000000-0000-4000-8000-0000000000ff" in refused, f"the missing block was not reported: {refused}"
+        assert "not found" in refused["block-00000000-0000-4000-8000-0000000000ff"], f"the reason is not said: {refused}"
+
+    try:
+        asyncio.run(_run())
+    finally:
+        for a_patch in patches:
+            a_patch.stop()

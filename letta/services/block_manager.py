@@ -998,7 +998,18 @@ class BlockManager:
             found_ids = {b.id for b in blocks}
             missing = set(updates.keys()) - found_ids
             if missing:
+                # A block that is NOT there is not written, and the
+                # caller has to be TOLD so: without this the write
+                # silently did not happen and the caller reported
+                # success for it.
+                #
+                # The refusals and the missing ids are reported in the
+                # SAME dict, so a caller has one thing to look at: the
+                # value is why the entry was not written.
                 logger.warning(f"Block IDs not found or inaccessible, skipping during bulk update: {missing!r}")
+                if refused is not None:
+                    for block_id in missing:
+                        refused.setdefault(block_id, "the block was not found or is not accessible")
 
             for block in blocks:
                 if block.id in refused_ids:
