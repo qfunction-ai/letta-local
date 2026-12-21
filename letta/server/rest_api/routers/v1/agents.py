@@ -2019,12 +2019,19 @@ async def send_message(
                 stop_reason = result.stop_reason.stop_reason
             elif run_status == RunStatus.failed:
                 # The agent RAISED, so there is no result to read the
-                # stop reason from - and a run with no stop reason is
-                # never a completed run: the run manager refuses it
-                # ("completed without a stop reason"), the run stays
-                # open, and the caller waits for a response that never
-                # comes. The agent sets its own stop reason before it
-                # raises, so the run is failed with it.
+                # stop reason from.
+                #
+                # The run manager does NOT refuse the update - it
+                # logs "completed without a stop reason" and applies
+                # it anyway (run_manager.py:373-377), so the run does
+                # complete. What was missing is the stop reason
+                # ITSELF: a failed run with an empty stop reason is
+                # not a terminal signal a caller can act on - the
+                # agent's own stop reason is the error's.
+                #
+                # The agent sets that stop reason before it raises
+                # (letta_agent_v3.py:1970), so the run is failed with
+                # it.
                 stop_reason = StopReasonType.error.value
             else:
                 # NOTE: we could also consider this an error?
