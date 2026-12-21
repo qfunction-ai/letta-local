@@ -137,25 +137,17 @@ export E1_ENCRYPTION_KEY=""
 # the key is UNSET, not set to an empty value: an empty value is a
 # value, and the compose passes it through
 unset LETTA_ENCRYPTION_KEY
-# Gen 1 runs with NO key, so it needs a database that was NOT
-# encrypted with gen 0's key: the server's preflight refuses to start
-# on a database whose key it does not have. The gen-0 database is
-# Gen 1 KEEPS gen 0's data: the three generations share the
+# Gen 1 keeps gen 0's data: the three generations share the
 # database throughout, and gen 2 checks BOTH rows - gen 1's
-# plaintext secret AND gen 0's unmarked ciphertext. So the volumes
-# are NOT dropped.
+# plaintext secret AND gen 0's unmarked ciphertext. So the
+# volumes are NOT dropped.
 #
-# The key FILE goes, though: the server writes it under its LETTA_DIR
-# (/root/.letta in this image - the volume is mounted at /data/letta,
-# but the running server's key lands under /root/.letta/keys), and it
-# survives a `compose down` (without -v) - so a server that reads the
-# file would find gen 0's key instead of having none, and the preflight
-# would refuse to start.
-#
-# BOTH paths are removed: which one the server reads depends on the
-# image's LETTA_DIR, and the file that is left behind is the one the
-# server finds.
-docker run --rm -v e1-smoke_smoke-data:/data/letta -v e1-smoke_smoke-data:/root/.letta alpine sh -c 'rm -f /data/letta/keys/encryption_key /root/.letta/keys/encryption_key' >/dev/null 2>&1 || true
+# The key FILE stays too, and that is the point: the startup
+# generates a key on every boot (the internal-Postgres branch),
+# so a server with 'no key' is not a thing this image can do -
+# it finds the generated file and uses it. The file and the
+# database therefore have to TRAVEL TOGETHER, and gen 1's
+# plaintext secret is what the preflight's own report is about.
 compose up -d letta
 wait_health
 
