@@ -543,11 +543,15 @@ def _judge(case: dict, text: str, tool_calls: list, mode: str = "native") -> dic
     """
     lowered = text.lower()
 
+    # the names of the tools the run called - for BOTH kinds: the
+    # answer case reads them too (the persona case fails when the
+    # agent wrote to its memory, whatever it said)
+    names = _the_tool_names(tool_calls)
+
     # the tool check runs for BOTH kinds: a "no_tool_call" case must
     # fail when the agent DID call a tool - so the check is on the
     # calls, not on the kind
     if case.get("kind") in ("tool_call", "no_tool_call"):
-        names = _the_tool_names(tool_calls)
         want = str(case.get("tool", "")).strip()
         # the case's tool: the agent must call THAT tool (the stub
         # carries the case's text, so the stub's name is what the call
