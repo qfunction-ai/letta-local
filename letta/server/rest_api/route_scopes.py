@@ -178,57 +178,84 @@ def _entries_for_a_redirect(m: dict, request_path: str) -> list:
         for stored_route, stored_template in entries:
             if stored_template in candidates:
                 return [(stored_route, stored_template)]
-    logger.warning(f"the redirect for {request_path} found no route among {sorted(candidates)} (the map holds {len(m)} routes)")
     return []
 
 
 
-def _entries_for_a_path(m: dict, request_path: str) -> list:
-    """The map's entries for the route the REQUEST's path names.
+def _the_matched_template(request, app, m: dict) -> "str | None":
+    """The template of the route the request will RUN.
 
-    Under FastAPI 0.137+ nesting the inner route does not set
-    scope["route"], so the scope carries no route object - but the
-    map holds the full registered path of every route, so the request's
-    path names exactly one.
+    Starlette dispatches by walking the router's routes IN ORDER and
+    taking the first route whose match is FULL - and a FULL match
+    checks the METHOD too. So the route that runs is not the one the
+    path most resembles: "POST /v1/tools/run" runs the admin handler,
+    even though "DELETE /v1/tools/{tool_id}" is registered first and
+    the path resembles it.
 
-    The path is matched EXACTLY (no parameters): the request's path
-    carries the values ("/v1/agents/agent-123"), and the map's
-    templates carry the placeholders ("/v1/agents/{agent_id}"). So
-    the path is matched against the templates by shape.
+    FastAPI 0.137+ nests the included routers in an `_IncludedRouter`,
+    and THAT is what dispatches: its own match walks the candidates in
+    order and picks the first FULL match. So the walk below asks each
+    included router which route it selects, and takes the template
+    from the effective context it hands back - the context's path is
+    the FULL registered path ("/v1/agents/{agent_id}").
+
+    Never the request's path: the path does not name the route - the
+    first route that matches does.
+
+    The template must be in the identity map: a route the map does
+    not know is refused, even when another template resembles it.
+
+    None means no route matched FULL, or the map does not hold it:
+    the request is refused.
     """
-    if not request_path:
-        return []
-    for entries in list(m.values()):
-        for stored_route, stored_template in entries:
-            if _the_same_path(stored_template, request_path):
-                return [(stored_route, stored_template)]
-    logger.warning(f"the path {request_path} matched no template; the map holds {len(m)} routes; the agents templates: {[t for e in list(m.values())[:1] for _r, t in e if 'agents' in t][:6]}")
-    return []
+    from starlette.routing import Match
 
+    scope = request.scope
 
-def _the_same_path(template: str, path: str) -> bool:
-    """Whether a template and a concrete path are the same route.
-
-    The template carries the placeholders ("/v1/agents/{agent_id}") and
-    the path carries the values ("/v1/agents/agent-123"), so the two
-    are compared by SHAPE: the same number of segments, and the
-    template's fixed parts equal to the path's.
-    """
-    if template == path:
-        return True
-    template_parts = template.split("/")
-    path_parts = path.split("/")
-    if len(template_parts) != len(path_parts):
-        return False
-    for template_part, path_part in zip(template_parts, path_parts):
-        if template_part.startswith("{") and template_part.endswith("}"):
-            # a placeholder matches any single segment
-            if not path_part:
-                return False
+    for candidate in getattr(app, "routes", []) or []:
+        # an INCLUDED router (FastAPI 0.137+ nests the included routers
+        # in one): it dispatches to the route inside it, so its own
+        # match is asked which route it selects
+        inner = getattr(candidate, "_match", None)
+        if inner is not None:
+            try:
+                inner_match, _child_scope, route, context = inner(scope)
+            except Exception:
+                continue
+            if inner_match == Match.FULL and route is not None:
+                return _the_map_template(m, getattr(context, "path", None), route)
             continue
-        if template_part != path_part:
-            return False
-    return True
+
+        # a plain route
+        try:
+            match, _child_scope = candidate.matches(scope)
+        except Exception:
+            continue
+        if match == Match.FULL:
+            return _the_map_template(m, getattr(candidate, "path", None), candidate)
+
+    return None
+
+
+def _the_map_template(m: dict, template, route) -> "str | None":
+    """The map's template for a dispatched route.
+
+    The map holds the FULL registered path of every route, and one
+    route object can serve several mounts (/v1 and /latest), so an
+    entry is a LIST of (route, template) pairs. The dispatched route
+    is the ORIGINAL route object; the map's key is the route the
+    identity map was built from. So the template is found by the
+    template the dispatch reports, and the map must hold it - a route
+    the map does not know is refused.
+    """
+    if not template:
+        return None
+    for entries in m.values():
+        for _stored_route, stored_template in entries:
+            if stored_template == template:
+                return stored_template
+    return None
+
 
 def request_route_template(request) -> "str | None":
     """The full template of the route that matched THIS request, from
@@ -261,20 +288,19 @@ def request_route_template(request) -> "str | None":
     if not entries:
         # The request matched a NESTED route: under FastAPI 0.137+
         # nesting the inner route does not set scope["route"], so the
-        # scope carries no route object. The route is then found by
-        # the request's path - the map holds the full registered path
-        # of every route, so the path names exactly one.
+        # scope carries no route object.
         #
-        # The answer is the TEMPLATE itself: there is no route object
-        # to compare the stored one against (the request matched
-        # none), and the path named exactly one template.
-        for entries in (_entries_for_a_path(m, str(request.url.path)),):
-            if entries:
-                return entries[0][1]
-        # the slash-less redirect: the route it points at is in the map
-        for entries in (_entries_for_a_redirect(m, str(request.url.path)),):
-            if entries:
-                return entries[0][1]
+        # The route is then resolved the way Starlette DISPATCHES it:
+        # the router's routes are walked IN ORDER, recursing into the
+        # mounts, and the first route whose match is FULL (which
+        # checks the METHOD too) is the route that will run. Its map
+        # entry is the answer. Never the request's path: the path does
+        # not name the route - the first route that matches does, and
+        # "POST /v1/tools/run" matches the ADMIN handler while
+        # "DELETE /v1/tools/{tool_id}" is registered first.
+        template = _the_matched_template(request, app, m)
+        if template is not None:
+            return template
     if not entries:
         # The request matched no route, or matched a REDIRECT route.
         # Starlette answers the slash-less form of a route with a

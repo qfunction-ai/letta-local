@@ -350,3 +350,111 @@ def test_the_admin_org_and_user_routes_serve_the_admin_and_refuse_an_app(registr
     # an app credential is refused on both
     assert codes["app_orgs"] == 403, codes
     assert codes["app_users"] == 403, codes
+
+
+def test_a_route_is_classified_by_the_route_that_runs_not_by_the_path():
+    """The route is resolved the way Starlette DISPATCHES it.
+
+    The path does not name the route: the FIRST route that matches
+    does, and a FULL match checks the method too. "POST /v1/tools/run"
+    runs the ADMIN handler, even though "DELETE /v1/tools/{tool_id}"
+    is registered first and the path resembles it.
+
+    So an app credential on those routes is refused - the scope is the
+    admin route's, not the app route that merely resembles the path.
+    """
+    import asyncio
+
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from letta.server.rest_api.route_scopes import build_route_identity_map, request_route_template
+
+    # the real routers, in the real order
+    from letta.server.rest_api.routers.v1 import providers as providers_router
+    from letta.server.rest_api.routers.v1 import tools as tools_router
+
+    # a FRESH app: the routers are mounted with their prefixes, and
+    # the scope the request carries is the one the app dispatches on
+    from letta.server.rest_api.app import create_application
+
+    app = create_application()
+
+    build_route_identity_map(app)
+
+    from starlette.requests import Request
+
+    async def _template(method, path):
+        scope = {"type": "http", "method": method, "path": path, "headers": [], "app": app, "root_path": ""}
+        from letta.server.rest_api import route_scopes as rs
+
+        return request_route_template(Request(scope))
+
+    # the admin routes are classified as the admin routes
+    for method, path, expected in (
+        ("POST", "/v1/tools/run", "/v1/tools/run"),
+        ("POST", "/v1/providers/check", "/v1/providers/check"),
+    ):
+        template = asyncio.run(_template(method, path))
+        assert template == expected, f"{method} {path} was classified as {template}, not {expected}"
+
+    # and the app route that RESEMBLES them is not what they resolve to
+    template = asyncio.run(_template("DELETE", "/v1/tools/some-tool-id"))
+    assert template == "/v1/tools/{tool_id}", template
+
+
+def test_a_path_that_matches_no_route_is_refused_even_when_a_lookalike_exists():
+    """A template removed from the map is REFUSED, not classified by a
+    lookalike template.
+
+    The path is never the classifier: a path that no route serves has
+    no template, and the closest template in the map is not it.
+    """
+    import asyncio
+
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from letta.server.rest_api import route_scopes
+    from letta.server.rest_api.routers.v1 import agents as agents_router
+
+    # a FRESH app: the routers are mounted with their prefixes, and
+    # the scope the request carries is the one the app dispatches on
+    from letta.server.rest_api.app import create_application
+
+    app = create_application()
+    route_scopes.build_route_identity_map(app)
+
+    from starlette.requests import Request
+
+    async def _template(method, path):
+        scope = {"type": "http", "method": method, "path": path, "headers": [], "app": app, "root_path": ""}
+        return route_scopes.request_route_template(Request(scope))
+
+    # the real route resolves
+    template = asyncio.run(_template("GET", "/v1/agents/agent-00000000-0000-4000-8000-000000000000"))
+    if template != "/v1/agents/{agent_id}":
+        from letta.server.rest_api import route_scopes as rs
+        from starlette.routing import Match
+        scope = {"type": "http", "method": "GET", "path": "/v1/agents/agent-00000000-0000-4000-8000-000000000000", "headers": [], "app": app, "root_path": ""}
+        for candidate in app.routes:
+            inner = getattr(candidate, "_match", None)
+            if inner is None:
+                continue
+            mm, _cs, rr, cc = inner(scope)
+            if mm == Match.FULL:
+                print("   the dispatched route:", type(rr).__name__, getattr(rr, "path", None), id(rr))
+                print("   the dispatched context's path:", getattr(cc, "path", None))
+                print("   the dispatched route in the map:", id(rr) in m)
+                for k, entries in list(m.items())[:400]:
+                    for sr, st in entries:
+                        if st == "/v1/agents/{agent_id}":
+                            print("   the map's route for that template:", type(sr).__name__, getattr(sr, "path", None), id(sr))
+    assert template == "/v1/agents/{agent_id}", template
+
+    # a path that no route serves is refused - even though
+    # "/v1/agents/{agent_id}" would match its shape
+    assert asyncio.run(_template("GET", "/v1/agents/a/b")) is None, "a path no route serves was classified"
+
+    # and a method no route serves is refused
+    assert asyncio.run(_template("DELETE", "/v1/agents")) is None, "a method no route serves was classified"
