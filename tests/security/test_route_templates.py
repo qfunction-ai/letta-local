@@ -787,6 +787,12 @@ def test_tracing_dependency_runs_on_a_real_v1_request_and_skips_excluded(monkeyp
     fake_span = MagicMock()
     monkeypatch.setattr(tracing_mod, "_is_tracing_initialized", True)
     monkeypatch.setattr(tracing_mod.trace, "get_current_span", lambda: fake_span)
+    # The tracing middleware is mounted INSIDE setup_tracing, and
+    # setup_tracing returns early under pytest (tracing.py:620-621), so
+    # the fresh app has NO tracing middleware. The test mounts it here,
+    # so the span it asserts on does not depend on what another test in
+    # the session did first.
+    app.middleware("http")(tracing_mod._trace_request_middleware)
     # the dependency re-enters a nested span for the attribute work: the
     # fake span must survive that nesting too; the middleware's outer
     # span is the same fake
