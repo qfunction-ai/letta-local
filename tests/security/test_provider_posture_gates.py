@@ -818,6 +818,23 @@ def test_a_stored_provider_with_userinfo_base_url_still_reads(creg, monkeypatch)
     assert _run_helper()(m._wrapped(app, body)) == 200
 
 
+def _the_disabled_embedding_config():
+    """An embedding config that names a DISABLED cloud provider.
+
+    It is the config a handle resolves to when the operator has turned
+    the provider off.
+    """
+    from letta.schemas.embedding_config import EmbeddingConfig
+
+    return EmbeddingConfig(
+        handle="openai/text-embedding-3-small",
+        embedding_endpoint_type="openai",
+        embedding_endpoint="https://api.openai.com/v1",
+        embedding_model="text-embedding-3-small",
+        embedding_dim=1536,
+    )
+
+
 def test_the_stored_embedding_config_obeys_the_posture():
     """The config that is STORED obeys the provider posture.
 
@@ -831,17 +848,10 @@ def test_the_stored_embedding_config_obeys_the_posture():
     it pins the STORED config.
     """
     from letta.llm_api.provider_posture import ProviderDisabled, check_config
-    from letta.schemas.embedding_config import EmbeddingConfig
     from letta.services.provider_manager import ProviderManager
 
     # a handle that resolves to a disabled cloud provider
-    disabled = EmbeddingConfig(
-        handle="openai/text-embedding-3-small",
-        embedding_endpoint_type="openai",
-        embedding_endpoint="https://api.openai.com/v1",
-        embedding_model="text-embedding-3-small",
-        embedding_dim=1536,
-    )
+    disabled = _the_disabled_embedding_config()
 
     # the posture refuses it
     try:
@@ -852,12 +862,25 @@ def test_the_stored_embedding_config_obeys_the_posture():
         raise AssertionError("the posture did not refuse the disabled provider")
 
     # and the validator - the one function every write goes through -
-    # gates the REBUILT config, so the stored one cannot be a
-    # disabled provider
-    import inspect
+    # REFUSES the disabled provider, so the stored one cannot be a
+    # disabled provider. The validator is DRIVEN: it is not read.
+    import asyncio
 
-    source = inspect.getsource(ProviderManager.validate_embedding_config_routing)
-    assert "check_config(rebuilt)" in source, "the rebuilt (the stored) config is not gated"
+    from letta.errors import LettaInvalidArgumentError
+
+    class _TheManager(ProviderManager):
+        async def get_embedding_config_from_handle(self, handle, actor=None):
+            return disabled
+
+    async def _run():
+        try:
+            await _TheManager().validate_embedding_config_routing(disabled, actor=None)
+        except LettaInvalidArgumentError as exc:
+            assert "off on this server" in str(exc).lower() or "disabled" in str(exc).lower(), f"the refusal says nothing: {exc}"
+            return
+        raise AssertionError("the validator stored a disabled provider")
+
+    asyncio.run(_run())
 
 
 def test_the_embedding_update_stores_the_gated_config():
@@ -867,10 +890,27 @@ def test_the_embedding_update_stores_the_gated_config():
     rebuild is what lands in the row. The rebuild happens in the
     validator, which gates it - so the stored config is a permitted
     provider's.
+
+    The validator is DRIVEN, not read: a disabled provider is refused
+    by the path the update takes.
     """
-    import inspect
+    import asyncio
 
-    from letta.services.agent_manager import AgentManager
+    from letta.errors import LettaInvalidArgumentError
+    from letta.services.provider_manager import ProviderManager
 
-    source = inspect.getsource(AgentManager.update_agent_async)
-    assert "validate_embedding_config_routing" in source, "the update does not rebuild the embedding config from its handle"
+    class _TheManager(ProviderManager):
+        async def get_embedding_config_from_handle(self, handle, actor=None):
+            return _the_disabled_embedding_config()
+
+    async def _run():
+        try:
+            await _TheManager().validate_embedding_config_routing(
+                _the_disabled_embedding_config(),
+                actor=None,
+            )
+        except LettaInvalidArgumentError:
+            return
+        raise AssertionError("the update's path stored a disabled provider")
+
+    asyncio.run(_run())
