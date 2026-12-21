@@ -768,6 +768,12 @@ class LettaAgentBatch(BaseAgent):
             result.append((param.agent_id, ToolExecutionResult(status="success")))
 
             if may_write is None:
+                # The pre-check could NOT decide (it raised), so
+                # THIS entry's result is NOT decided here: it is
+                # decided by the bulk guard, which runs below. The
+                # placeholder is a FAILURE until the guard says
+                # otherwise - a caller whose write was refused must
+                # not see "success".
                 # The pre-check could NOT decide (it raised). The
                 # owner's queued update must survive: overwriting
                 # updates[block_id] and entry_writers[block_id] here
@@ -781,6 +787,15 @@ class LettaAgentBatch(BaseAgent):
                 # ownership and refuses this write if it must. The
                 # guard's answer decides this entry's result.
                 unknown_writes.append((block_id, new_value, param.agent_id, position))
+                # the guard has not decided this entry yet, so the
+                # entry's result is NOT "success"
+                result[position] = (
+                    param.agent_id,
+                    ToolExecutionResult(
+                        func_return="The memory update could not be saved.",
+                        status="error",
+                    ),
+                )
             else:
                 queued_positions[block_id] = position
                 updates[block_id] = new_value

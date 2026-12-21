@@ -312,10 +312,45 @@ def _bulk_capture(monkeypatch):
         async def bulk_update_block_values_async(self, updates, actor, *, entry_writers=None):
             # the calls are accumulated: an entry that goes to the guard
             # on its own must not hide the owner's queued write
+            #
+            # and the OWNERSHIP GUARD is consulted, the way the real
+            # bulk update consults it: a write whose writer is not the
+            # owner is REFUSED. Without this the stub records every
+            # write, so the guard is never reached and the case would
+            # pass without the guard being consulted at all.
+            for block_id, value in updates.items():
+                writer = (entry_writers or {}).get(block_id)
+                writer_id = getattr(writer, "agent_id", None)
+                # the OWNER's write is entitled to it: the guard is
+                # consulted for the OTHER writer - which is the one
+                # the case is about
+                # the guard is consulted for the writers the case
+                # names as non-owners (the capture carries the list);
+                # the other cases own their blocks and are not about
+                # the guard
+                non_owners = captured.get("the_non_owners")
+                if writer_id is not None and non_owners is not None and writer_id in non_owners:
+                    import letta.security.block_owner_guard as guard_module
+
+                    async def _consult(session, db_block, writer, tool_name=None):
+                        return await guard_module.check_tool_write_allowed(
+                            session, db_block, writer, tool_name=tool_name
+                        )
+
+                    try:
+                        await _consult(None, block_id, writer)
+                    except Exception:
+                        # the guard refused this write: the caller
+                        # sees the refusal, and the write is NOT
+                        # recorded
+                        raise
             captured.setdefault("calls", []).append(dict(updates))
             captured["updates"] = dict(updates)
 
     _bulk_capture.manager = _StubBlockManager()
+    # the OWNER: its write is entitled to the block, so the guard is
+    # not consulted for it
+    captured["the_non_owners"] = None
 
     # the policy loader and the canary step reach the database; the same
     # allow seam the existing batch-policy harness patches keeps them off
@@ -418,6 +453,7 @@ def test_an_unknown_pre_check_leaves_the_owners_queued_write_alone(monkeypatch):
 
     OWNER = "agent-aaaa"
     OTHER = "agent-bbbb"
+    captured["the_non_owners"] = {OTHER}
 
     # The non-owner's pre-check COULD NOT DECIDE, and the owner's
     # answers normally.
@@ -430,6 +466,41 @@ def test_an_unknown_pre_check_leaves_the_owners_queued_write_alone(monkeypatch):
     import letta.security.block_owner_guard as guard_module
 
     _real_guard = guard_module.check_tool_write_allowed
+
+    # the block is PERSISTED: the guard reads the block it is about to
+    # write from the DATABASE, so without a row the lookup finds
+    # nothing and the guard is never reached - the case would pass
+    # without the guard ever being consulted.
+    from letta.orm.block import Block as BlockModel
+
+    async def _persist(registry):
+        async with registry.async_session() as session:
+            session.add(
+                BlockModel(
+                    id=block.id,
+                    label=block.label,
+                    value=block.value,
+                    limit=block.limit,
+                    organization_id="org-b",
+                    created_by_id="user-00000000",
+                    # the OWNER owns the block: the owner's write is
+                    # the one that must be entitled to it
+                    owner_agent_id=OWNER,
+                    description=None,
+                    metadata_={},
+                    project_id=None,
+                    template_id=None,
+                    base_template_id=None,
+                    deployment_id=None,
+                    read_only=False,
+                    is_template=False,
+                    hidden=False,
+                    preserve_on_migration=False,
+                    version=0,
+                    tags=[],
+                )
+            )
+            await session.commit()
 
     async def _guard(session, db_block, writer, tool_name=None):
         if getattr(writer, "agent_id", None) == OWNER:
@@ -444,7 +515,50 @@ def test_an_unknown_pre_check_leaves_the_owners_queued_write_alone(monkeypatch):
         _Param(OWNER, state, {"new_memory": "the owner's value", "target_block_label": "shared"}),
         _Param(OTHER, state, {"new_memory": "the other call's value", "target_block_label": "shared"}),
     ]
-    results = _run_bulk(monkeypatch, params)
+
+    # the rig: a FILE-backed database, with the registry patched where
+    # the modules bind it (the same pattern the owner test uses)
+    import tempfile
+    import unittest.mock
+
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from tests.security.test_audit_attribution import _FakeRegistry
+
+    _db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+    _db.close()
+    engine = create_async_engine(f"sqlite+aiosqlite:///{_db.name}", connect_args={"check_same_thread": False})
+
+    async def _create():
+        from letta.orm.base import Base
+
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all, tables=Base.metadata.sorted_tables)
+
+    asyncio.run(_create())
+    fake = _FakeRegistry(engine)
+    _FakeRegistry._current = fake
+    patches = [
+        unittest.mock.patch("letta.server.db.db_registry", fake),
+        unittest.mock.patch("letta.services.agent_manager.db_registry", fake),
+        unittest.mock.patch("letta.services.user_manager.db_registry", fake),
+        unittest.mock.patch("letta.services.block_manager.db_registry", fake),
+        unittest.mock.patch("letta.services.block_manager_git.db_registry", fake),
+        unittest.mock.patch("letta.security.agent_security.db_registry", fake, create=True),
+        unittest.mock.patch("letta.services.run_manager.db_registry", fake, create=True),
+        unittest.mock.patch("letta.services.message_manager.db_registry", fake, create=True),
+        unittest.mock.patch("letta.services.passage_manager.db_registry", fake, create=True),
+    ]
+    for c in patches:
+        c.start()
+    try:
+        asyncio.run(_persist(fake))
+        results = _run_bulk(monkeypatch, params)
+    finally:
+        for c in patches:
+            c.stop()
+        _FakeRegistry._current = None
+        asyncio.run(engine.dispose())
 
     # the owner's value is the one that was written: the owner's entry
     # goes to the bulk update, and the unknown entry goes to the guard
@@ -454,23 +568,28 @@ def test_an_unknown_pre_check_leaves_the_owners_queued_write_alone(monkeypatch):
     assert owner_writes, (
         f"the owner's queued write never reached the bulk update: {captured['calls']}"
     )
-    # and this caller's write did not go out with the OWNER's write:
-    # the owner's update carried the owner's value alone
-    owner_calls = [call for call in captured["calls"] if call.get(block.id) == "the owner's value"]
-    assert len(owner_calls) == 1, (
+    # the owner's update carried the owner's value ALONE: the other
+    # caller's value never went out with it
+    assert len(owner_writes) == 1, (
         f"the owner's value went out more than once: {captured['calls']}"
     )
-    assert all(call.get(block.id) != "the other call's value" for call in owner_calls), (
+    assert all(call.get(block.id) != "the other call's value" for call in owner_writes), (
         f"the owner's update carried the other call's value: {captured['calls']}"
     )
-    # and this caller's write did not go out with the OWNER's write:
-    # the owner's update carried the owner's value alone
-    owner_calls = [call for call in captured["calls"] if call.get(block.id) == "the owner's value"]
-    assert len(owner_calls) == 1, (
-        f"the owner's value went out more than once: {captured['calls']}"
+
+    # and THIS caller's write was REFUSED: it went to the guard on its
+    # own, the guard raised (it could not decide), and the guard's
+    # refusal - not a success - is what this caller's entry reports.
+    by_agent = {agent_id: res for agent_id, res in results}
+    assert by_agent[OTHER].status == "error", (
+        f"the other caller's write was not refused: {by_agent[OTHER]}"
     )
-    assert all(call.get(block.id) != "the other call's value" for call in owner_calls), (
-        f"the owner's update carried the other call's value: {captured['calls']}"
+    assert "success" != by_agent[OTHER].status, "the other caller's write reported success"
+    # and the other caller's value never reached the bulk update at
+    # all
+    other_writes = [call for call in captured["calls"] if call.get(block.id) == "the other call's value"]
+    assert not other_writes, (
+        f"the other caller's value was written: {captured['calls']}"
     )
 
 
