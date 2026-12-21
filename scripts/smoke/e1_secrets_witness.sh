@@ -61,6 +61,13 @@ wait_health() {
     if curl -sfL -H "Authorization: Bearer ${PASSWORD}" "$BASE/v1/health" >/dev/null 2>&1; then
       return 0
     fi
+    # the container's own log, so a server that refuses to start says
+    # why instead of the witness just timing out
+    if [ "$(docker inspect -f '{{.State.Status}}' e1-smoke-letta-1 2>/dev/null)" = "exited" ]; then
+      echo "FAIL: the server exited with $(docker inspect -f '{{.State.ExitCode}}' e1-smoke-letta-1 2>/dev/null)"
+      docker logs e1-smoke-letta-1 2>&1 | tail -20
+      return 1
+    fi
     sleep 2
   done
   echo "FAIL: server never became healthy"
