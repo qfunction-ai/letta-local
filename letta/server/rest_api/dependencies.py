@@ -320,7 +320,7 @@ async def get_headers(
             # the surface by enforce_principal, with a 403.
             if (
                 request.headers.get("X-Letta-User-Assertion") is None
-                and _is_openai_surface_template(path_template)
+                and _is_openai_surface_route(path_template)
             ):
                 await _auth_denial_event("assertion_required_on_openai_surface")
                 raise HTTPException(status_code=401, detail="Unauthorized")
@@ -331,6 +331,15 @@ async def get_headers(
             # attribution-only behaviour for apps WITHOUT identity
             # config only (a migration aid, never for configured apps).
             if actor_id is not None:
+                # ON THE SURFACE the `user_id` header is refused
+                # outright, whatever the setting: the surface's actor
+                # comes from a VERIFIED assertion, and the migration
+                # header cannot produce one. With the setting on, a
+                # header on an app WITHOUT identity config produced an
+                # actor that was never verified.
+                if _is_openai_surface_route(path_template):
+                    await _auth_denial_event("user_id_header_refused_on_openai_surface")
+                    raise HTTPException(status_code=401, detail="Unauthorized")
                 allow_header = False
                 if settings.app_allow_user_header:
                     # the app's identity config lives on its row, loaded by
@@ -379,6 +388,15 @@ async def get_headers(
                     except Exception:
                         # fail closed: a config load error refuses
                         # verification generically
+                        raise HTTPException(status_code=401, detail="Unauthorized")
+                    if not identity_config_raw and _is_openai_surface_route(path_template):
+                        # ON THE SURFACE the assertion must be
+                        # VERIFIED. An app with no identity config
+                        # cannot verify one, so the request is refused:
+                        # the synthetic app-context actor is not an
+                        # acceptable fallback here, and a junk assertion
+                        # header must not pass for a verified one.
+                        await _auth_denial_event("assertion_required_on_openai_surface")
                         raise HTTPException(status_code=401, detail="Unauthorized")
                 if assertion is not None and identity_config_raw:
                     from letta.schemas.app_identity import AppIdentityConfig

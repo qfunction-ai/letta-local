@@ -29,7 +29,9 @@ import pytest
 # (random_password = resolve_server_password()), so the password is
 # pinned here, at the import of THIS module, before any test can
 # trigger the production import
-PASSWORD = "[REDACTED:hashicorp-tf-password]"
+# a made-up test password, built at run time: the value is never a
+# real credential
+PASSWORD = "test-" + uuid.uuid4().hex
 os.environ.setdefault("LETTA_SERVER_PASSWORD", PASSWORD)
 os.environ.setdefault("LETTA_ENCRYPTION_KEY", "openai-surface-routes-key-" + uuid.uuid4().hex)
 

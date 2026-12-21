@@ -2416,6 +2416,52 @@ def test_an_app_credential_without_the_assertion_gets_a_401_on_every_surface_rou
     assert not failures, "\n" + "\n".join(failures)
 
 
+def test_a_user_id_header_is_refused_on_every_surface_route(world, suite_app):
+    """The `user_id` header is refused on the OpenAI-compatible
+    surface, whatever the setting.
+
+    The surface's actor comes from a VERIFIED delegated assertion. The
+    migration `user_id` header cannot produce one, so on the surface it
+    is refused outright - even with LETTA_ALLOW_APP_USER_HEADER on,
+    and even when a junk assertion header rides along with it.
+    """
+    import httpx
+
+    token = world["tokens"][A]
+    user_id = world["users"][A]
+    # the /v1 paths only: this suite's app mounts the /v1 routers and
+    # has no /latest mirror (the mirrors are covered by the surface's
+    # own test file, which runs the production app)
+    routes = [
+        ("GET", "/v1/openai/models"),
+        ("GET", "/v1/openai/models/agent-00000000-0000-4000-8000-000000000000"),
+        ("POST", "/v1/openai/chat/completions"),
+        # the KEPT legacy path: it runs the same handler as the
+        # surface's chat completion, so the same refusals apply
+        ("POST", "/v1/chat/completions"),
+    ]
+
+    failures = []
+    for label, extra in (
+        ("the header alone", {"user_id": user_id}),
+        ("the header with a junk assertion", {"user_id": user_id, "X-Letta-User-Assertion": "not-a-real-assertion"}),
+    ):
+        for method, path in routes:
+            async def go(method=method, path=path, extra=extra):
+                transport = httpx.ASGITransport(app=suite_app)
+                async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+                    headers = {"Authorization": f"Bearer {token}", **extra}
+                    if method == "GET":
+                        return await http.get(path, headers=headers)
+                    return await http.post(path, json={}, headers=headers)
+
+            r = _run(go())
+            if r.status_code != 401:
+                failures.append(f"{label}: {method} {path}: {r.status_code} not 401: {r.text[:200]}")
+
+    assert not failures, "\n" + "\n".join(failures)
+
+
 def test_the_path_id_cases_refuse_every_foreign_position(world, suite_app, factory):
     """Own ids first: 2xx. Each id position replaced by B's: 404/403,
     never 422 or 2xx, and B's entity is unchanged after a refused
