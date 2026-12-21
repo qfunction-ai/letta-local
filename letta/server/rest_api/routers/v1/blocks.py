@@ -338,8 +338,12 @@ async def set_block_owner(
             # owner change is applied directly here (the schemas never
             # carry the field), then audited
             block.owner_agent_id = owner_agent_id
-            if owner_agent_id is None:
-                block.owner_cleared_at = None  # an operator assign clears the deletion marker
+            if owner_agent_id is not None:
+                # an operator ASSIGN clears the deletion marker: the
+                # marker records that the owning agent was deleted and
+                # the block was left ownerless. A new owner is a new
+                # grant, so the marker goes.
+                block.owner_cleared_at = None
             await session.commit()
 
             await AuditLogger().log(

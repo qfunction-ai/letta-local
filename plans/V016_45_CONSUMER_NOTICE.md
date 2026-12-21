@@ -83,11 +83,11 @@ This replaces the 0.16.44 known limit on the context ratio. On the default agent
 
 - Structure only: block contents can no longer forge prompt structure, but plain-language instructions in a block can still influence the agent, including on the sleeptime path.
 - Single-owner tool writes: blocks shared through the API now accept tool writes from the owner and its sleeptime companion only, and agents that shared a block before lose tool writes.
-- `owner_agent_id` is visible on block reads and settable by operators within the organization.
+- `owner_agent_id` is visible on block reads. It is set through `PATCH /v1/blocks/{block_id}/owner`, which now needs the **admin** credential (it was app-scoped before): assigning an owner moves the write authority, so it is an operator action, not an app action. The assignment is organization-checked and audited.
 - The guard covers tool calls, and API calls with an app credential count as app writes.
 - The sleeptime companion can write every block its owner can, including blocks the owner shares.
 - There is no write isolation between apps in one organization: reassigning an owner or pairing a companion moves write authority.
-- Blocks whose owner agent was deleted are refused for tool writes until an operator assigns a new owner.
+- Blocks whose owner agent was deleted are refused for tool writes until an operator assigns a new owner. The assignment clears the deletion marker, because a new owner is a new grant.
 - Conversation-isolated copies take their conversation agent as owner.
 - A read-only security-event API is available to the admin credential, and SIEM export of security events is planned for a later release.
 

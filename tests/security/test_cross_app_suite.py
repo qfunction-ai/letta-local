@@ -1104,7 +1104,6 @@ case_family("/v1/agents/{agent_id}/core-memory/blocks", {"GET": S("agent", mutat
 case_family("/v1/agents/{agent_id}/core-memory/blocks/attach/{block_id}", {"PATCH": S("agent", "block")})
 case_family("/v1/agents/{agent_id}/core-memory/blocks/detach/{block_id}", {"PATCH": S("agent", "block", mutation=False)})
 case_family("/v1/agents/{agent_id}/core-memory/blocks/{block_label}", {"GET": S("agent", "block_label", mutation=False, status=(200, 201)), "PATCH": S("agent", "block_label", body=lambda ids: {"value": "patched-label"}, status=(200, 201))})
-case_family("/v1/blocks/{block_id}/owner", {"PATCH": S("block", "block", body=lambda ids: {"owner_agent_id": None})})
 case_family("/v1/agents/{agent_id}/export", {"GET": S("agent", mutation=False), "POST": S("agent", mutation=False)})
 case_family("/v1/agents/{agent_id}/files", {"GET": S("agent", mutation=False)})
 case("/v1/agents/{agent_id}/files/close-all", "PATCH", S("agent"))

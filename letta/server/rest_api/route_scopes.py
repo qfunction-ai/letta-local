@@ -6,11 +6,13 @@ their /v1 entry, so they inherit the scope). Scopes:
 - public: any principal, including none (exactly the middleware's
   PUBLIC_PATHS routes: health, ready, the MCP OAuth callback);
 - admin: the admin principal only (an app principal gets 403);
-- app and app_no_user: the admin principal passes in this round, and an
-  app principal still gets 403 (app access is not enabled yet) - the
-  next round opens these to apps through get_headers. app_no_user routes
-  must be GET/HEAD only (a non-GET method there is a registry error the
-  completeness test catches);
+- app and app_no_user: an app principal passes, and the actor is
+  resolved through get_headers (the app's own user, or the app-context
+  actor for an app_no_user route without a user header). The admin
+  principal passes too, but the server password is refused on a
+  data-plane route unless LETTA_ADMIN_DATA_PLANE says otherwise.
+  app_no_user routes must be GET/HEAD only (a non-GET method there is
+  a registry error the completeness test catches);
 - unclassified (no entry): 403 for everyone, admin included - fail
   closed so a new router cannot silently inherit an access level.
 
@@ -19,17 +21,14 @@ stay admin-only in the enforcement dependency.
 """
 
 
-from typing import Dict
-
 # ---- the one derivation: every reader of a route template goes through here ----
 #
 # route_templates() is OUR wrapper (FastAPI's own iter_route_contexts()
 # arrives with the 0.137+ bump and takes over inside it). On FastAPI
 # <=0.136 the included routers merge prefixes, so each APIRoute's own
 # path IS the full template the registry is keyed by.
-
 import logging
-
+from typing import Dict
 from weakref import WeakKeyDictionary
 
 logger = logging.getLogger(__name__)
@@ -265,7 +264,7 @@ ROUTE_SCOPES: Dict[str, str] = {
     "/v1/blocks/count": "app",
     "/v1/blocks/{block_id}": "app",
     "/v1/blocks/{block_id}/agents": "app",
-    "/v1/blocks/{block_id}/owner": "app",
+    "/v1/blocks/{block_id}/owner": "admin",
     "/v1/blocks/{block_id}/identities/attach/{identity_id}": "app",
     "/v1/blocks/{block_id}/identities/detach/{identity_id}": "app",
     "/v1/chat/completions": "app",

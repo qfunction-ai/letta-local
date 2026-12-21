@@ -3859,6 +3859,77 @@ def test_pg_owner_columns_exist_and_guard_refuses_cross_agent_write(fresh_pg):
         asyncio.run(engine.dispose())
 
 
+def test_pg_the_set_owner_route_clears_the_deletion_marker(fresh_pg):
+    """On Postgres: the set-owner route clears the deletion marker when
+    an operator ASSIGNS an owner.
+
+    The marker records that the owning agent was deleted and the block
+    was left ownerless; a new owner is a new grant, so the marker goes.
+    The route had it backwards - it cleared the marker when the owner
+    was UNSET, which left a deleted owner's block looking owned again.
+
+    The route's own handler runs: the test drives the real endpoint
+    function, so the test proves the behaviour and not the shape of
+    the source.
+    """
+    import datetime
+
+    engine, factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
+
+    async def _body():
+        from sqlalchemy import select
+
+        from letta.orm.block import Block as BlockModel
+
+        org_id = await _pg_seed_org_user(factory)
+        owner = await _pg_make_agent(factory, org_id, "the owner")
+        new_owner = await _pg_make_agent(factory, org_id, "the new owner")
+        block_id = await _pg_make_block(factory, org_id, "persona", "original", owner_agent_id=owner)
+        actor = await _pg_actor_for(factory, org_id)
+
+        # stamp the deletion marker (the owning agent was deleted)
+        async with factory() as session:
+            row = (await session.execute(select(BlockModel).where(BlockModel.id == block_id))).scalar_one()
+            row.owner_cleared_at = datetime.datetime.now(datetime.timezone.utc)
+            await session.commit()
+
+        # the route's handler, called the way the route calls it
+        from letta.server.rest_api.routers.v1.blocks import set_block_owner
+
+        class _Users:
+            async def get_actor_or_default_async(self, actor_id=None):
+                return actor
+
+        from letta.services.block_manager import BlockManager
+
+        class _Server:
+            user_manager = _Users()
+            block_manager = BlockManager()
+
+        class _Headers:
+            actor_id = actor.id
+
+        await set_block_owner(
+            block_id=block_id,
+            owner_agent_id=new_owner,
+            server=_Server(),
+            headers=_Headers(),
+        )
+
+        async with factory() as session:
+            row = (await session.execute(select(BlockModel).where(BlockModel.id == block_id))).scalar_one()
+            assert row.owner_agent_id == new_owner, "the owner was not assigned"
+            assert row.owner_cleared_at is None, (
+                f"the deletion marker survived an operator assignment: {row.owner_cleared_at}"
+            )
+
+    try:
+        asyncio.run(_body())
+    finally:
+        asyncio.run(engine.dispose())
+
+
 def test_pg_set_owner_operation_in_org_and_cross_org_refused(fresh_pg):
     """On Postgres: an in-organization owner assignment works and a
     cross-organization target is refused (NoResultFound → 404). The
