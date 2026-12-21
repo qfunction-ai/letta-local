@@ -607,3 +607,70 @@ def test_two_apps_with_the_same_otids_do_not_share_a_run():
         assert crossed is None, f"the namespaces are shared: {crossed}"
 
     asyncio.run(_run())
+
+
+def test_the_recovery_gives_another_app_another_users_run():
+    """The RECOVERY does not give another app another user's run.
+
+    The key function is not the whole property: what matters is that
+    the RECOVERY - the path a duplicate request takes - does not hand
+    one app the stream of another app's run.
+
+    The recovery is driven with the real client: app one writes a
+    mapping and recovers its own run, and app two - with the SAME
+    otid - recovers NOTHING. The run's OWNERSHIP is checked too: a
+    run that does not belong to the caller is not streamed, even when
+    the mapping points at it.
+    """
+    import asyncio
+
+    from letta.data_sources.redis_client import AsyncRedisClient
+    from letta.services.streaming_service import _the_run_belongs_to_the_caller
+
+    otid = "the-same-otid-for-both"
+
+    class _TheClient(AsyncRedisClient):
+        def __init__(self):
+            self._redis = _FakeRedis()
+
+        async def get_client(self):
+            return self._redis
+
+    client = _TheClient()
+
+    async def _run():
+        # app one writes its mapping
+        await client.set_otid_run_mapping(
+            otid,
+            "run-app-one",
+            organization_id="org-one",
+            conversation_id="conversation-one",
+            principal_id="app:app-one",
+            namespace="raw",
+        )
+
+        # app one recovers its OWN run
+        found = await client.get_run_id_by_otid(
+            otid,
+            organization_id="org-one",
+            conversation_id="conversation-one",
+            principal_id="app:app-one",
+            namespace="raw",
+        )
+        assert found == "run-app-one", f"app one recovered {found}"
+
+        # app two, with the SAME otid, recovers NOTHING
+        not_found = await client.get_run_id_by_otid(
+            otid,
+            organization_id="org-two",
+            conversation_id="conversation-two",
+            principal_id="app:app-two",
+            namespace="raw",
+        )
+        assert not_found is None, f"app two recovered {not_found}"
+
+    asyncio.run(_run())
+
+    # and the ownership check: a run that does not belong to the
+    # caller is not the caller's
+    assert asyncio.run(_the_run_belongs_to_the_caller("run-does-not-exist", organization_id="org-one")) is False

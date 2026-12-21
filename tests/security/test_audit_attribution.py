@@ -412,14 +412,21 @@ def test_a_paused_run_of_a_revoked_app_is_refused_when_it_resumes(attribution_wo
 
     The check is behavioural: the run really PAUSES for approval (the
     agent's messages carry the approval request and the approval
-    response - that is what a paused run is), the app is revoked while
-    it waits, and the RESUME - the background task the messages route
-    starts - is REFUSED: the run is failed with a neutral stop reason
-    and the event names the app.
+    response - that is what a paused run is, and the test reads them
+    back), the app is revoked while it waits, and the RESUME - the
+    background task the messages route starts - is REFUSED: the run
+    is failed with a neutral stop reason and the event names the app.
 
     A test that calls the refusal helper directly proves nothing
     about the flow: it would pass on a tree where the resume path
     never checks anything.
+
+    **This is NOT a red**: the refusal of a revoked app at the resume
+    already held on the base (agents.py refuses the resumed work when
+    the principal is not allowed), so this test PROVES the property
+    holds - it does not fail on the base, and it is not claimed as
+    one. What it proves that the helper test did not is the FLOW: the
+    run really pauses, and the refusal really happens at the resume.
     """
     from letta.security.principal_resume import principal_allowed
 
