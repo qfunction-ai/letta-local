@@ -218,6 +218,7 @@ class StreamingService:
         billing_context: "BillingContext | None" = None,
         openai_responses_websocket: bool = False,
         attribution=None,
+        principal_id: Optional[str] = None,
     ) -> tuple[Optional[PydanticRun], Union[StreamingResponse, LettaResponse]]:
         """
         Create a streaming response for an agent.
@@ -229,6 +230,15 @@ class StreamingService:
             run_type: Type of run for tracking
             conversation_id: Optional conversation ID for conversation-scoped messaging
             should_lock: If True and conversation_id is None, use agent_id as lock key
+
+        Args:
+            principal_id: the storage form of the request's principal
+                ('admin', 'app:<app_id>', or None). The native
+                non-streaming path records it on the run, so the
+                resumed work can be checked against a revoked or
+                detached app. Without it the resume builds
+                NO_API_PRINCIPAL and the revoked-app checks are
+                skipped.
 
         Returns:
             Tuple of (run object or None, streaming response)
@@ -355,7 +365,9 @@ class StreamingService:
 
         try:
             if settings.track_agent_run:
-                run = await self._create_run(agent_id, request, run_type, actor, conversation_id=conversation_id)
+                run = await self._create_run(
+                    agent_id, request, run_type, actor, conversation_id=conversation_id, principal_id=principal_id
+                )
                 await redis_client.set(f"{REDIS_RUN_ID_PREFIX}:{agent_id}", run.id if run else None)
 
                 # Store request_token -> run_id mapping for duplicate request recovery
@@ -496,6 +508,8 @@ class StreamingService:
         actor: User,
         request: LettaStreamingRequest,
         billing_context: "BillingContext | None" = None,
+        attribution=None,
+        principal_id: Optional[str] = None,
     ) -> StreamingResponse:
         """
         Create OpenAI-compatible chat completions streaming response.
@@ -522,6 +536,8 @@ class StreamingService:
             request=request,
             run_type="openai_chat_completions",
             billing_context=billing_context,
+            attribution=attribution,
+            principal_id=principal_id,
         )
 
         # extract the stream iterator from the response
@@ -955,9 +971,21 @@ class StreamingService:
         return instrumented_stream()
 
     async def _create_run(
-        self, agent_id: str, request: LettaStreamingRequest, run_type: str, actor: User, conversation_id: Optional[str] = None
+        self,
+        agent_id: str,
+        request: LettaStreamingRequest,
+        run_type: str,
+        actor: User,
+        conversation_id: Optional[str] = None,
+        principal_id: Optional[str] = None,
     ) -> PydanticRun:
-        """Create a run for tracking execution."""
+        """Create a run for tracking execution.
+
+        The run carries the request's principal, exactly as the native
+        non-streaming path does: without it, resumed work builds
+        NO_API_PRINCIPAL and the revoked-app checks are skipped on
+        resume.
+        """
         run = await self.runs_manager.create_run(
             pydantic_run=PydanticRun(
                 agent_id=agent_id,
@@ -967,6 +995,7 @@ class StreamingService:
                     "run_type": run_type,
                 },
                 request_config=LettaRequestConfig.from_letta_request(request),
+                principal_id=principal_id,
             ),
             actor=actor,
         )

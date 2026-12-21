@@ -1906,6 +1906,9 @@ async def send_message(
             billing_context=headers.billing_context,
             openai_responses_websocket=bool(headers.experimental_params and headers.experimental_params.openai_responses_websocket),
             attribution=getattr(headers, "attribution", None),
+            # the run carries the request's principal, so resumed work
+            # is checked against a revoked or detached app
+            principal_id=principal_storage_id(request_obj),
         )
         return result
 
@@ -2079,6 +2082,9 @@ async def send_message_streaming(
         billing_context=headers.billing_context,
         openai_responses_websocket=bool(headers.experimental_params and headers.experimental_params.openai_responses_websocket),
         attribution=getattr(headers, "attribution", None),
+        # the run carries the request's principal, so resumed work is
+        # checked against a revoked or detached app
+        principal_id=principal_storage_id(request_obj),
     )
 
     return result

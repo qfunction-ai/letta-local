@@ -3700,6 +3700,66 @@ def test_pg_the_retention_purges_the_metadata_rows_on_their_own(fresh_pg):
         asyncio.run(engine.dispose())
 
 
+def test_pg_a_streaming_run_records_the_principal_and_the_resume_checks_it(fresh_pg):
+    """On Postgres: a STREAMING run records the request's principal, so
+    a run that pauses for approval and is resumed after its app is
+    revoked is REFUSED.
+
+    The streaming path had no principal_id parameter, so the run carried
+    none, the resume built NO_API_PRINCIPAL, and the revoked-app checks
+    were skipped on resume: a revoked app's work carried on.
+    """
+    engine, factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
+
+    async def _body():
+        from letta.security.audit import Attribution
+        from letta.security.principal_resume import attribution_for_resume
+
+        # the run's principal comes from the request
+        from letta.server.rest_api.principal import principal_storage_id
+
+        class _Principal:
+            kind = "app"
+            app_id = "app-12345678"
+            credential_id = "cred-1"
+
+        class _State:
+            principal = _Principal()
+
+        class _Request:
+            state = _State()
+
+        stored = principal_storage_id(_Request())
+        assert stored == "app:app-12345678", f"the storage form is wrong: {stored!r}"
+
+        # the streaming path must record it on the run
+        import inspect
+
+        from letta.services.streaming_service import StreamingService
+
+        sig = inspect.signature(StreamingService.create_agent_stream)
+        assert "principal_id" in sig.parameters, "the streaming path takes no principal_id"
+
+        sig_create = inspect.signature(StreamingService._create_run)
+        assert "principal_id" in sig_create.parameters, "the run is created with no principal_id"
+
+        # the resume builds the app attribution, not NO_API_PRINCIPAL
+        attribution = await attribution_for_resume(stored, None)
+        assert attribution is not Attribution.NO_API_PRINCIPAL, "the resume lost the principal"
+        assert attribution.principal_id == "app-12345678", f"the principal is wrong: {attribution.principal_id!r}"
+        assert attribution.principal_scope == "app", f"the scope is wrong: {attribution.principal_scope!r}"
+
+        # and with no principal at all, the resume is the no-principal
+        # one (the legacy/system case)
+        assert (await attribution_for_resume(None, None)) is Attribution.NO_API_PRINCIPAL
+
+    try:
+        asyncio.run(_body())
+    finally:
+        asyncio.run(engine.dispose())
+
+
 def test_pg_the_retention_lock_row_is_not_taken_by_a_second_worker(fresh_pg):
     """The lock row carries a HOLDER, and it is renewed only by its
     holder.

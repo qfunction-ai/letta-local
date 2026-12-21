@@ -1,6 +1,6 @@
 from typing import Optional, Union
 
-from fastapi import APIRouter, Body, Depends
+from fastapi import APIRouter, Body, Depends, Request
 from fastapi.responses import StreamingResponse
 from openai.types.chat import ChatCompletion
 from openai.types.chat.chat_completion_message_param import ChatCompletionMessageParam
@@ -12,6 +12,7 @@ from letta.schemas.enums import MessageRole
 from letta.schemas.letta_request import LettaStreamingRequest
 from letta.schemas.message import MessageCreate
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
+from letta.server.rest_api.principal import principal_storage_id
 from letta.server.server import SyncServer
 from letta.services.streaming_service import StreamingService
 
@@ -42,6 +43,7 @@ async def _handle_chat_completion(
     request: ChatCompletionRequest,
     server: SyncServer,
     headers: HeaderParams,
+    raw_request: Request | None = None,
 ) -> Union[ChatCompletion, StreamingResponse]:
     """
     Internal handler for chat completion logic.
@@ -105,6 +107,10 @@ async def _handle_chat_completion(
             actor=actor,
             request=letta_request,
             billing_context=headers.billing_context,
+            # the run carries the request's principal, so resumed work is
+            # checked against a revoked or detached app
+            attribution=getattr(headers, "attribution", None),
+            principal_id=principal_storage_id(raw_request) if raw_request is not None else None,
         )
     else:
         raise LettaInvalidArgumentError(
@@ -128,6 +134,7 @@ async def _handle_chat_completion(
     operation_id="create_chat_completion",
 )
 async def create_chat_completion(
+    raw_request: Request,
     request: ChatCompletionRequest = Body(...),
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
@@ -141,4 +148,4 @@ async def create_chat_completion(
     When streaming is enabled (stream=true), the response will be Server-Sent Events
     with ChatCompletionChunk objects.
     """
-    return await _handle_chat_completion(request, server, headers)
+    return await _handle_chat_completion(request, server, headers, raw_request)

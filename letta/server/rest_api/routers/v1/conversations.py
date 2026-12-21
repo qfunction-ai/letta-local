@@ -2,7 +2,7 @@ import asyncio
 from datetime import timedelta
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from starlette.responses import StreamingResponse
 
@@ -23,6 +23,7 @@ from letta.schemas.letta_response import LettaResponse
 from letta.schemas.provider_trace import BillingContext
 from letta.schemas.run import Run as PydanticRun
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
+from letta.server.rest_api.principal import principal_storage_id
 from letta.server.rest_api.redis_stream_manager import redis_sse_stream_generator
 from letta.server.rest_api.streaming_response import (
     StreamingResponseWithStatusCode,
@@ -276,6 +277,7 @@ async def _send_agent_direct_message(
     billing_context: "BillingContext | None" = None,
     openai_responses_websocket: bool = False,
     attribution=None,
+    principal_id: str | None = None,
 ) -> StreamingResponse | LettaResponse:
     """
     Handle agent-direct messaging with locking but without conversation features.
@@ -314,6 +316,9 @@ async def _send_agent_direct_message(
             billing_context=billing_context,
             openai_responses_websocket=openai_responses_websocket,
             attribution=attribution,
+            # the run carries the request's principal, so resumed work is
+            # checked against a revoked or detached app
+            principal_id=principal_id,
         )
         return result
 
@@ -414,6 +419,7 @@ async def _send_agent_direct_message(
     },
 )
 async def send_conversation_message(
+    request_obj: Request,
     conversation_id: ConversationIdOrDefault,
     request: ConversationMessageRequest = Body(...),
     server: SyncServer = Depends(get_letta_server),
@@ -454,6 +460,9 @@ async def send_conversation_message(
             billing_context=headers.billing_context,
             openai_responses_websocket=bool(headers.experimental_params and headers.experimental_params.openai_responses_websocket),
             attribution=getattr(headers, "attribution", None),
+            # the run carries the request's principal, so resumed work is
+            # checked against a revoked or detached app
+            principal_id=principal_storage_id(request_obj),
         )
 
     # Normal conversation mode
@@ -498,6 +507,9 @@ async def send_conversation_message(
             billing_context=headers.billing_context,
             openai_responses_websocket=bool(headers.experimental_params and headers.experimental_params.openai_responses_websocket),
             attribution=getattr(headers, "attribution", None),
+            # the run carries the request's principal, so resumed work is
+            # checked against a revoked or detached app
+            principal_id=principal_storage_id(request_obj),
         )
         return result
 
