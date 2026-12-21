@@ -206,6 +206,9 @@ async def try_recover_duplicate_request(
 async def enrich_conversation_busy_error(
     redis_client: "AsyncRedisClient",
     error: ConversationBusyError,
+    organization_id: Optional[str] = None,
+    principal_id: Optional[str] = None,
+    conversation_id: Optional[str] = None,
 ) -> ConversationBusyError:
     """
     Enrich a ConversationBusyError with the run_id of the lock holder if available.
@@ -213,6 +216,9 @@ async def enrich_conversation_busy_error(
     Args:
         redis_client: The Redis client
         error: The original ConversationBusyError
+        organization_id: the caller's organization (the mapping is scoped)
+        principal_id: the caller's principal
+        conversation_id: the conversation the request is on
 
     Returns:
         A new ConversationBusyError with run_id populated if found
@@ -224,7 +230,13 @@ async def enrich_conversation_busy_error(
         # is looked up
         otid_hash = _the_otid_hash_of(error.lock_holder_token)
         if otid_hash:
-            existing_run_id = await redis_client.get_run_id_by_otid(otid_hash)
+            existing_run_id = await redis_client.get_run_id_by_otid(
+                otid_hash,
+                organization_id=organization_id,
+                conversation_id=conversation_id,
+                principal_id=principal_id,
+                namespace="request",
+            )
     return ConversationBusyError(
         conversation_id=error.conversation_id,
         lock_holder_token=error.lock_holder_token,
@@ -439,7 +451,13 @@ class StreamingService:
                         if recovery_response:
                             return None, recovery_response
                         await asyncio.sleep(0.25 * (2**_attempt))  # 250ms, 500ms, 1s
-                raise await enrich_conversation_busy_error(redis_client, e)
+                raise await enrich_conversation_busy_error(
+                    redis_client,
+                    e,
+                    organization_id=actor.organization_id,
+                    principal_id=principal_id,
+                    conversation_id=lock_key,
+                )
             finally:
                 # v0.16.33 path-first enumeration: this finally is METRIC-ONLY
                 # (admission-wait histogram) — NOT a run-finalization site;

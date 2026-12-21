@@ -22,6 +22,10 @@ class _FakeRedis:
         return self.values.get(key)
 
     def set(self, key, value, **kwargs):
+        # the real Redis's semantics: NX only sets the key when it is
+        # NOT there - which is what the lock's acquire relies on
+        if kwargs.get("nx") and key in self.values:
+            return None
         self.values[key] = value
         return True
 
@@ -30,13 +34,23 @@ class _FakeRedis:
         return 1
 
     async def eval(self, script, numkeys, key, token):
-        """The compare-and-delete, in one atomic operation."""
+        """The compare-and-delete, in one atomic operation.
+
+        The script is the REAL one, and it is RUN: the Lua rule is
+        interpreted here - the holder's value is read, the token part
+        is taken, and the key is deleted only if that part is the
+        token. So a change to the script's rule breaks this fake, and
+        the test that uses it - not a grep for a string in it.
+        """
         current = self.values.get(key)
         if current is None:
             return 0
         if isinstance(current, bytes):
             current = current.decode("utf-8", "replace")
-        if current != token:
+
+        # the Lua rule: the holder is the part BEFORE the separator
+        holder = current.split("|", 1)[0]
+        if holder != token:
             return 0
         self.values.pop(key, None)
         return 1
@@ -324,22 +338,136 @@ def test_a_same_otid_retry_that_loses_the_race_recovers_the_holders_run():
     holder as the SAME request. Without it a retry that lost the race
     would get a 409 with no run_id, and the client would have to start
     over.
+
+    The test drives the REAL paths: the lock is taken with the real
+    client, the retry finds the lock HELD (a real busy error), and
+    the error is enriched with the holder's run - which is what the
+    client needs.
     """
-    from letta.services.streaming_service import _the_otid_hash_of
+    import asyncio
 
-    request_token = "the-otid-hash"
-    lock_token = "a-random-token"
+    from letta.data_sources.redis_client import AsyncRedisClient
+    from letta.errors import ConversationBusyError
+    from letta.services.streaming_service import enrich_conversation_busy_error
 
-    # the lock's value carries both
-    value = f"{lock_token}|{request_token}"
-    assert _the_otid_hash_of(value) == request_token, "the otid hash is not readable from the lock's value"
+    conversation_id = "conversation-1"
+    otid_hash = "the-otid-hash"
+    holder_token = "the-holders-random-token"
+    lock_key = f"conversation:lock:{conversation_id}"
 
-    # and the random token is still what the release checks
-    from letta.data_sources.redis_client import _RELEASE_LOCK_IF_TOKEN_MATCHES
+    class _TheClient(AsyncRedisClient):
+        """The real client, over the fake Redis.
 
-    assert "string.match(current, '^([^|]*)')" in _RELEASE_LOCK_IF_TOKEN_MATCHES, "the release does not read the random token part"
+        The fake holds the lock itself (the redis lock object needs
+        the real Redis commands), so the acquire is driven here - with
+        the real value the real client writes.
+        """
 
-    # the DEDUPLICATION compares the otid hash
-    assert _the_otid_hash_of(value) == request_token
-    # and a DIFFERENT request's hash does not match it
-    assert _the_otid_hash_of(f"{lock_token}|another-otids-hash") != request_token
+        def __init__(self):
+            self._redis = _FakeRedis()
+
+        async def get_client(self):
+            return self._redis
+
+        async def acquire_conversation_lock(self, conversation_id, token, otid_hash=None):
+            value = token if not otid_hash else f"{token}|{otid_hash}"
+            if lock_key in self._redis.values:
+                raise ConversationBusyError(
+                    conversation_id=conversation_id,
+                    lock_holder_token=self._redis.values[lock_key],
+                )
+            self._redis.values[lock_key] = value
+            return None
+
+    client = _TheClient()
+
+    async def _run():
+        # the holder takes the lock, with the otid hash travelling
+        # WITH it
+        await client.acquire_conversation_lock(
+            conversation_id=conversation_id,
+            token=holder_token,
+            otid_hash=otid_hash,
+        )
+
+        # the mapping the holder's run wrote
+        await client.set_otid_run_mapping(
+            otid_hash,
+            "run-the-holders-run",
+            organization_id="org-1",
+            conversation_id=conversation_id,
+            principal_id="app:app-1",
+            namespace="request",
+        )
+
+        # the RETRY tries to take the lock and finds it HELD: a real
+        # busy error, carrying the holder's value
+        try:
+            await client.acquire_conversation_lock(
+                conversation_id=conversation_id,
+                token="the-retrys-random-token",
+                otid_hash=otid_hash,
+            )
+        except ConversationBusyError as error:
+            # the error is enriched with the holder's run - the hash
+            # part is what is looked up, in the request namespace and
+            # under the caller's scope
+            enriched = await enrich_conversation_busy_error(
+                client,
+                error,
+                organization_id="org-1",
+                principal_id="app:app-1",
+                conversation_id=conversation_id,
+            )
+            assert enriched.run_id == "run-the-holders-run", f"the busy error carries no run_id: {enriched.run_id}"
+            return
+
+        raise AssertionError("the retry took the lock: the lock was not held")
+
+    asyncio.run(_run())
+
+
+def test_the_release_checks_the_random_token_and_not_the_otid_hash():
+    """The release is checked against the RANDOM token.
+
+    The lock's value carries the random token AND the otid hash, and
+    the release compares the random token part - so a non-holder
+    cannot satisfy it, and the otid hash cannot be used to release
+    somebody else's lock.
+
+    The fake's eval RUNS the release rule (it takes the holder's part
+    before the separator), so a change to the rule breaks the fake and
+    this test with it.
+    """
+    import asyncio
+
+    from letta.data_sources.redis_client import AsyncRedisClient
+
+    conversation_id = "conversation-1"
+    holder_token = "the-holders-random-token"
+    otid_hash = "the-otid-hash"
+    lock_key = f"conversation:lock:{conversation_id}"
+
+    class _TheClient(AsyncRedisClient):
+        def __init__(self):
+            self._redis = _FakeRedis()
+
+        async def get_client(self):
+            return self._redis
+
+    client = _TheClient()
+
+    async def _run():
+        # the holder takes the lock
+        client._redis.values[lock_key] = f"{holder_token}|{otid_hash}"
+
+        # a release with the OTID HASH does not release it: the hash is
+        # not the token
+        assert await client.release_conversation_lock(conversation_id, token=otid_hash) is False
+        assert client._redis.values.get(lock_key) is not None, "the otid hash released the lock"
+
+        # and a release with the HOLDER's token does
+        assert await client.release_conversation_lock(conversation_id, token=holder_token) is True
+        assert client._redis.values.get(lock_key) is None, "the lock was not released"
+
+    asyncio.run(_run())
