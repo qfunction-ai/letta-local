@@ -254,7 +254,6 @@ def _rethink_state(block):
     from uuid import uuid4
 
     from letta.schemas.agent import AgentState, AgentType
-    from letta.schemas.block import Block
     from letta.schemas.embedding_config import EmbeddingConfig
     from letta.schemas.llm_config import LLMConfig
     from letta.schemas.memory import Memory
@@ -1052,8 +1051,8 @@ def test_a_refused_write_is_reported_by_the_real_bulk_update():
     from letta.orm.block import Block as BlockModel
     from letta.schemas.block import Block
     from letta.schemas.user import User
-    from letta.services.block_manager import BlockManager
     from letta.security.block_writer import AgentToolWriter
+    from letta.services.block_manager import BlockManager
     from tests.security.test_audit_attribution import _FakeRegistry
 
     def _the_actor():
