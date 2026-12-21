@@ -45,7 +45,7 @@ services:
       # (backup_witness.sh's env-key mode and gen 3's K2,
       # upg_witness.sh) need their key to REACH the container. A fixed
       # value here would silently give them a different key.
-      - LETTA_ENCRYPTION_KEY=${- LETTA_ENCRYPTION_KEY:-}
+      - LETTA_ENCRYPTION_KEY=${LETTA_ENCRYPTION_KEY:-}
       - VLLM_API_BASE=http://vllm-unreachable.invalid:9/v1
       - VLLM_API_KEY=${N3_CANARY:?N3_CANARY must be set by the rig (runtime-generated canary)}
     extra_hosts:
