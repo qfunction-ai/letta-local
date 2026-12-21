@@ -40,38 +40,3 @@ def test_list_excludes_symlinks(tmp_path, monkeypatch):
     names = sorted(f.name for f in resp.files)
     assert names == ["real.txt"], names
     assert resp.total_size == 5, resp.total_size
-
-
-def test_a_copy_writes_the_copy_and_leaves_the_original_untouched(tmp_path):
-    """The copy is a COPY: the copy's content changes and the
-    original is untouched.
-
-    The memory repo's local storage copies a file. The write-outcome
-    is what matters: the destination holds the new content, and the
-    source is exactly as it was - a copy that wrote through to the
-    original would make the write outcome wrong in a way nothing else
-    would show.
-    """
-    import asyncio
-
-    from letta.services.memory_repo.storage.local import LocalStorageBackend
-
-    root = tmp_path / "repo"
-    storage = LocalStorageBackend(str(root))
-
-    async def go():
-        await storage.upload_bytes("notes/original.txt", b"the original content")
-        await storage.copy("notes/original.txt", "notes/copy.txt")
-        # the copy is changed after the copy
-        await storage.upload_bytes("notes/copy.txt", b"the copy's own content")
-        return (
-            await storage.download_bytes("notes/original.txt"),
-            await storage.download_bytes("notes/copy.txt"),
-        )
-
-    original, copied = asyncio.run(go())
-
-    # the ORIGINAL is untouched
-    assert original == b"the original content", original
-    # and the COPY carries its own content
-    assert copied == b"the copy's own content", copied

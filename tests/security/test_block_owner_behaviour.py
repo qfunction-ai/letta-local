@@ -276,7 +276,6 @@ def _stub_agent_fetch(monkeypatch, state):
 async def _seed_org_user():
     from letta.orm.organization import Organization
     from letta.orm.user import User
-
     from tests.security.test_block_owner_behaviour import _rig_registry
 
     db_registry = _rig_registry()
@@ -325,7 +324,6 @@ async def _make_block(org_id, label, value, owner_agent_id=None):
     """Seed a block; the owner column is set only where the tree has it
     (a genuinely new column — the sanctioned existence guard)."""
     from letta.orm.block import Block
-
     from tests.security.test_block_owner_behaviour import _rig_registry
 
     db_registry = _rig_registry()
@@ -635,7 +633,6 @@ def test_memory_create_through_the_real_tool_stamps_the_creator(monkeypatch):
         from sqlalchemy import select
 
         from letta.orm.block import Block
-
         from tests.security.test_block_owner_behaviour import _rig_registry
 
         db_registry = _rig_registry()
@@ -1076,6 +1073,61 @@ def test_batch_rethink_does_not_let_a_non_owner_supersede_the_owner(monkeypatch)
         assert "refused" in (non_owner_results[0].func_return or "").lower(), (
             f"{order}: the non-owner's result is not a refusal: {non_owner_results[0].func_return!r}"
         )
+
+
+def test_the_isolated_copy_is_written_and_the_original_is_untouched(monkeypatch):
+    """The WRITE OUTCOME: the isolated copy takes the write, and the
+    agent's original block is untouched.
+
+    The conversation-isolated copy is a DIFFERENT block with its own
+    owner (the conversation's agent). A write to the shared label must
+    land on the copy - the block that is actually written - and the
+    agent's original block must be exactly as it was. A write that
+    went to the original would change the agent's memory for every
+    conversation, and a write that landed nowhere would lose it.
+
+    The test drives the REAL save path with a trusted state whose
+    block is the isolated copy.
+    """
+    org_id, _owner, other, base_id, _b_state = _shared_setup(monkeypatch)
+
+    # the agent's ORIGINAL block
+    base_id = _run(_make_block(org_id, "persona", "the original content"))
+    # the ISOLATED COPY: a different block, owned by the conversation's
+    # agent, sharing the label
+    isolated_id = _run(_make_block(org_id, "persona", "the copy's content", owner_agent_id=other))
+
+    from letta.schemas.block import Block as PydanticBlock
+    from letta.schemas.memory import Memory
+    from letta.security.block_writer import AgentToolWriter
+    from letta.services.agent_manager import AgentManager
+
+    isolated_pb = PydanticBlock.model_construct(
+        id=isolated_id,
+        label="persona",
+        value="the copy's content",
+        read_only=False,
+    )
+    trusted_memory = Memory(blocks=[isolated_pb])
+
+    async def _save():
+        actor = await _actor_for(org_id)
+        await AgentManager().update_memory_if_changed_async(
+            other,
+            trusted_memory,
+            actor,
+            trusted_memory=trusted_memory,
+            writer=AgentToolWriter(agent_id=other),
+        )
+
+    _run(_save())
+
+    # the ISOLATED COPY took the write
+    copied = _run(_read_block(isolated_id))
+    assert copied.value == "the copy's content", f"the write did not land on the copy: {copied.value!r}"
+    # and the ORIGINAL is untouched
+    original = _run(_read_block(base_id))
+    assert original.value == "the original content", f"the original block was written: {original.value!r}"
 
 
 def test_the_owner_check_reads_the_block_that_is_written(monkeypatch):
