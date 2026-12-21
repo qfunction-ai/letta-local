@@ -33,6 +33,16 @@ export N3_CANARY
 
 compose() { docker compose -f scripts/smoke/docker-compose.smoke.yml -f scripts/smoke/docker-compose.e1-override.yml -p e1-smoke "$@"; }
 
+# The psql helper: the database's password comes from the server's own
+# file (the server sets scram-sha-256 with a generated password, so a
+# psql without one is refused). The other witnesses read it the same
+# way.
+lettac_psql() {
+  local ctr="$1"
+  docker exec -i "$ctr" sh -c 'PGPASSWORD=$(cat "${LETTA_DIR:-/data/letta}/pg_password" 2>/dev/null || printf %s "${POSTGRES_PASSWORD:-letta}") psql -h localhost -U letta -d letta' 2>/dev/null
+}
+
+
 cleanup() {
   compose down -v 2>/dev/null || true
 }
@@ -84,8 +94,13 @@ AGENT_ENC_ID=$(python3 -c "import json; print(json.load(open('/tmp/e1_agent_enc.
 echo "enc agent: ${AGENT_ENC_ID}"
 # strip the marker: the row is now exactly a .39-style write
 CTR=$(compose ps -q letta)
-docker exec "$CTR" psql -U letta -d letta -tAc "UPDATE agent_environment_variables SET value_enc = SUBSTRING(value_enc FROM 8) WHERE key='WITNESS_ENC'" >/dev/null
-UNMARKED0=$(docker exec "$CTR" psql -U letta -d letta -tAc "SELECT LEFT(value_enc, 8) FROM agent_environment_variables WHERE key='WITNESS_ENC'")
+lettac_psql "$CTR" <<'SQL' >/dev/null
+UPDATE agent_environment_variables SET value_enc = SUBSTRING(value_enc FROM 8) WHERE key='WITNESS_ENC';
+SQL
+UNMARKED0=$(lettac_psql "$CTR" <<'SQL'
+SELECT LEFT(value_enc, 8) FROM agent_environment_variables WHERE key='WITNESS_ENC';
+SQL
+)
 case "$UNMARKED0" in
   enc:v1:*) echo "FAIL: marker strip failed"; exit 1 ;;
   *) echo "PASS: gen-0 row is unmarked ciphertext (the orchestrator consumer's path)" ;;
@@ -114,8 +129,9 @@ AGENT_ID=$(python3 -c "import json; print(json.load(open('/tmp/e1_agent.json'))[
 echo "agent: ${AGENT_ID}"
 
 # verify stored PLAINTEXT in the DB (psql inside the container)
-STORED=$(docker exec "$(compose ps -q letta)" psql -U letta -d letta -tAc \
-  "SELECT value_enc FROM agent_environment_variables WHERE key='WITNESS_SECRET'")
+STORED=$(lettac_psql "$(compose ps -q letta)" <<SQL
+SELECT value_enc FROM agent_environment_variables WHERE key='WITNESS_SECRET'
+SQL)
 if [ "$STORED" != "witness-plaintext-value" ]; then
   echo "FAIL: gen-1 storage is not plaintext (got: ${STORED:0:12}...)"
   exit 1
@@ -163,8 +179,9 @@ grep -q "apply complete" <<<"$APPLY" || { echo "FAIL: apply did not complete"; e
 echo "PASS: apply completed"
 
 # stored value now MARKED
-STORED2=$(docker exec "$(compose ps -q letta)" psql -U letta -d letta -tAc \
-  "SELECT value_enc FROM agent_environment_variables WHERE key='WITNESS_SECRET'")
+STORED2=$(lettac_psql "$(compose ps -q letta)" <<SQL
+SELECT value_enc FROM agent_environment_variables WHERE key='WITNESS_SECRET'
+SQL)
 case "$STORED2" in
   enc:v1:*) echo "PASS: stored value is marked ciphertext" ;;
   *) echo "FAIL: stored value not marked (got: ${STORED2:0:12}...)"; exit 1 ;;
@@ -178,8 +195,9 @@ echo "PASS: second apply is a no-op (idempotent)"
 # the value SURVIVED: read it back through the API (agents endpoint returns
 # secrets as names, so verify via capture of the tool env instead — simplest
 # observable: the startup report went quiet)
-UNMARKED=$(docker exec "$(compose ps -q letta)" psql -U letta -d letta -tAc \
-  "SELECT COUNT(*) FROM agent_environment_variables WHERE value_enc IS NOT NULL AND value_enc NOT LIKE 'enc:v1:%'")
+UNMARKED=$(lettac_psql "$(compose ps -q letta)" <<SQL
+SELECT COUNT(*) FROM agent_environment_variables WHERE value_enc IS NOT NULL AND value_enc NOT LIKE 'enc:v1:%'
+SQL)
 if [ "$UNMARKED" = "0" ]; then
   echo "PASS: unmarked count is zero after apply"
 else
@@ -188,8 +206,9 @@ else
 fi
 
 # the gen-0 row (the orchestrator consumer's path): unmarked ciphertext -> marked + readable
-ENC_STORED=$(docker exec "$(compose ps -q letta)" psql -U letta -d letta -tAc \
-  "SELECT value_enc FROM agent_environment_variables WHERE key='WITNESS_ENC'")
+ENC_STORED=$(lettac_psql "$(compose ps -q letta)" <<SQL
+SELECT value_enc FROM agent_environment_variables WHERE key='WITNESS_ENC'
+SQL)
 case "$ENC_STORED" in
   enc:v1:*) echo "PASS: gen-0 unmarked-encrypted row is now marked" ;;
   *) echo "FAIL: gen-0 row not marked (got: ${ENC_STORED:0:12})"; exit 1 ;;
