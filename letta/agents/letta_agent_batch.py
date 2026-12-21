@@ -586,7 +586,15 @@ class LettaAgentBatch(BaseAgent):
                     await session.execute(select(BlockModel).where(BlockModel.id == block.id))
                 ).scalar_one_or_none()
                 if db_block is None:
-                    return False
+                    # The block is NOT in the database - so the
+                    # pre-check cannot see it, and it cannot say
+                    # anything about who may write it. That is the
+                    # UNKNOWN case, not a refusal: the bulk update's
+                    # own guard is the authority, and it re-checks
+                    # every write. Refusing here would refuse a
+                    # write the authority would have allowed.
+                    logger.warning("The batch write pre-check could not find the block; the bulk update's guard decides")
+                    return None
                 await check_tool_write_allowed(session, db_block, writer, tool_name="batch_update")
         except ValueError:
             # the guard refused: this writer may not write this block

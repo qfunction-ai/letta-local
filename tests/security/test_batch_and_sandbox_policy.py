@@ -132,9 +132,10 @@ class _RecordingBlockManager:
         self.updates = None
         self.entry_writers = None
 
-    async def bulk_update_block_values_async(self, updates=None, actor=None, *, entry_writers=None):
+    async def bulk_update_block_values_async(self, updates=None, actor=None, *, entry_writers=None, refused=None):
         self.updates = updates
         self.entry_writers = entry_writers
+        self.refused = refused
 
 
 def _make_batch_agent(block_manager):
