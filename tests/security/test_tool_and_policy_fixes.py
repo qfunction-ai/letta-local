@@ -1181,8 +1181,96 @@ def test_the_modal_secrets_get_the_code_loading_strip():
     assert "TICKET" not in scrubbed
     assert scrubbed.get("NOTES") == "see https://docs"
 
-    src = pathlib.Path("letta/services/tool_manager.py").read_text()
-    # the strip AND the value scrub happen BEFORE the secrets update,
-    # inside the Modal deploy helper
-    assert src.index("code_loading_env_dropped_keys") < src.index("secrets_dict.update")
-    assert src.index("scrub_sensitive_env(sandbox_env_vars)") < src.index("secrets_dict.update")
+    # The strip AND the value scrub happen BEFORE the secrets update:
+    # BEHAVIOURALLY, by driving the Modal deploy helper and reading
+    # what it puts in the Secret. A source grep proves nothing about
+    # the code that runs.
+    import sys
+    import types
+
+    captured = {}
+
+    class _FakeSecret:
+        @staticmethod
+        def from_dict(values):
+            captured["secret"] = dict(values)
+            return "the-secret"
+
+    class _FakeModalModule:
+        class App:  # noqa: N801 - the Modal API's name
+            def __init__(self, name):
+                captured["app_name"] = name
+
+            def function(self, **kwargs):
+                captured["function_kwargs"] = kwargs
+
+                def _decorator(fn):
+                    captured["function"] = fn
+                    return fn
+
+                return _decorator
+
+        Secret = _FakeSecret
+
+        class _Image:
+            def pip_install(self, packages):
+                captured["packages"] = list(packages)
+                return self
+
+        class Image:  # noqa: N801 - the Modal API's name
+            @staticmethod
+            def debian_slim(**kwargs):
+                return _FakeModalModule._Image()
+
+            @staticmethod
+            def from_registry(*args, **kwargs):
+                return _FakeModalModule._Image()
+
+    # the modal package is not installed here, so a stand-in stands in
+    # for it: the deploy helper builds the Secret through it, and it
+    # imports the package INSIDE the helper - so the stand-in is in
+    # sys.modules when the helper RUNS
+    fake_modal_module = types.ModuleType("modal")
+    for _name in ("App", "Secret", "Image"):
+        setattr(fake_modal_module, _name, getattr(_FakeModalModule, _name))
+
+    from letta.services import tool_manager as _tool_manager
+
+    class _Tool:
+        id = "tool-1"
+        name = "the-tool"
+        description = "the description"
+        pip_requirements = []
+        source_code = ""
+
+    class _Actor:
+        id = "user-1"
+        organization_id = "org-1"
+
+    sandbox_env = {
+        "PYTHONSTARTUP": "x.py",
+        "LD_PRELOAD": "/tmp/evil.so",
+        "HTTPS_PROXY": "http://proxy:8080",
+        "TICKET": "bearer llapp_deadbeef token",
+        "NOTES": "see https://docs",
+    }
+
+    original_modal_module = sys.modules.get("modal")
+    sys.modules["modal"] = fake_modal_module
+    try:
+        _tool_manager.modal_tool_wrapper(_Tool(), _Actor(), sandbox_env)
+    finally:
+        if original_modal_module is None:
+            sys.modules.pop("modal", None)
+        else:
+            sys.modules["modal"] = original_modal_module
+
+    # the Secret carries neither the code-loading keys nor a value with
+    # a token, and it keeps the ordinary keys
+    secret = captured.get("secret")
+    assert secret is not None, f"the Modal function was built without a Secret: {sorted(captured)}"
+    assert "PYTHONSTARTUP" not in secret, f"the code-loading key reached the Secret: {sorted(secret)}"
+    assert "LD_PRELOAD" not in secret, f"the code-loading key reached the Secret: {sorted(secret)}"
+    assert "NOTES" in secret, f"an ordinary key was dropped: {sorted(secret)}"
+    assert "HTTPS_PROXY" in secret, f"an ordinary key was dropped: {sorted(secret)}"
+    assert "TICKET" not in secret, f"a value carrying a token reached the Secret: {sorted(secret)}"
