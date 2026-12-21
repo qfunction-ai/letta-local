@@ -955,20 +955,21 @@ def test_the_owner_check_reads_the_block_that_is_written(monkeypatch):
     from letta.security.block_writer import AgentToolWriter
     from letta.services.agent_manager import AgentManager
 
-    # the actor is built on its own loop (the helper opens a session)
-    batch_actor = _run(_actor_for(org_id))
-
-    # the save runs in its own coroutine, the same shape the other
-    # tests in this file use (one coroutine, one loop)
-    _run(
-        AgentManager().update_memory_if_changed_async(
+    # The actor and the save run in ONE coroutine: the rig's sqlite
+    # connections are bound to the loop that opened them, so a second
+    # asyncio.run() for the actor invalidates them and the save fails
+    # with a DBAPIError.
+    async def _save():
+        batch_actor = await _actor_for(org_id)
+        await AgentManager().update_memory_if_changed_async(
             other,
             trusted_memory,
             batch_actor,
             trusted_memory=trusted_memory,
             writer=AgentToolWriter(agent_id=other),
         )
-    )
+
+    _run(_save())
 
     # the isolated copy took the write
     row = _run(_read_block(isolated_id))
