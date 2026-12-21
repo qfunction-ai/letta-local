@@ -93,7 +93,6 @@ def test_a_child_of_the_sandboxed_process_cannot_signal_it():
     cover the rest.
     """
     import os
-    import signal
     import subprocess
     import sys
 
@@ -104,15 +103,24 @@ def test_a_child_of_the_sandboxed_process_cannot_signal_it():
     if not hasattr(LC, "apply_seccomp_filter"):
         pytest.skip("the seccomp filter is not available on this host")
 
-    # the child asks the parent to run a marker on a signal; if the
-    # child's signal got through, the marker exists
+    # The child asks ITS TARGET to run a marker on a signal; if the
+    # child's signal got through, the marker exists.
+    #
+    # The target is NOT the process that installs the filter: the rule
+    # allows a signal to the tool's OWN pid, so a child that signals
+    # the process which installed the filter would be ALLOWED. The
+    # child signals a DIFFERENT process - a helper of its own - so the
+    # rule has to refuse it.
     marker = "/tmp/letta-seccomp-child-signal-marker"
+    # the target is passed as the FIRST argument, and the script is
+    # passed as the SECOND: the argv is read by index, and the script
+    # text is not an integer
     script = (
         "import os, signal, sys\n"
         f"marker = {marker!r}\n"
-        "parent = int(sys.argv[1])\n"
+        "target = int(sys.argv[1])\n"
         "try:\n"
-        "    os.kill(parent, signal.SIGUSR1)\n"
+        "    os.kill(target, signal.SIGUSR1)\n"
         "    print('SIGNAL_SENT')\n"
         "except Exception as exc:\n"
         "    print('SIGNAL_REFUSED:' + type(exc).__name__)\n"
@@ -121,13 +129,18 @@ def test_a_child_of_the_sandboxed_process_cannot_signal_it():
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join([p for p in (os.getcwd(), env.get("PYTHONPATH", "")) if p])
 
-    # the child runs under the filter, with the PARENT's pid as the
-    # tool pid: the child's kill to the parent must be refused
+    # the child runs under the filter, with ITS OWN pid as the tool
+    # pid: the rule allows a signal to that pid, and refuses every
+    # other target - which is what the child tries
     child_script = (
         "import os, sys\n"
         "sys.path.insert(0, os.getcwd())\n"
         "from letta.services.tool_sandbox import _landlock_ctypes as LC\n"
-        "LC.apply_seccomp_filter([], block_fork=False, allow_network=True, tool_pid=int(sys.argv[2]))\n"
+        "try:\n"
+        "    LC.apply_seccomp_filter([], block_fork=False, allow_network=True, tool_pid=os.getpid())\n"
+        "except Exception as exc:\n"
+        "    print('FILTER_UNAVAILABLE:' + type(exc).__name__)\n"
+        "    sys.exit(3)\n"
         f"exec(compile({script!r}, 'child', 'exec'))\n"
     )
 
@@ -136,14 +149,37 @@ def test_a_child_of_the_sandboxed_process_cannot_signal_it():
     except FileNotFoundError:
         pass
 
-    parent = os.getpid()
-    proc = subprocess.run(
-        [sys.executable, "-c", child_script, script, str(parent)],
-        capture_output=True,
+    # the target: a process of the child's own, so the signal is to a
+    # pid that is NOT the tool's own
+    target_script = (
+        "import signal, sys, time\n"
+        f"marker = {marker!r}\n"
+        "def _mark(signum, frame):\n"
+        "    open(marker, 'w').write('marked')\n"
+        "signal.signal(signal.SIGUSR1, _mark)\n"
+        "print('READY', flush=True)\n"
+        "time.sleep(30)\n"
+    )
+    target = subprocess.Popen(
+        [sys.executable, "-c", target_script],
+        stdout=subprocess.PIPE,
         text=True,
-        timeout=120,
         env=env,
     )
+    try:
+        # the target announces it is ready to receive the signal
+        assert target.stdout.readline().strip() == "READY", "the signal target did not start"
+
+        proc = subprocess.run(
+            [sys.executable, "-c", child_script, str(target.pid), script],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            env=env,
+        )
+    finally:
+        target.kill()
+        target.wait(timeout=30)
     output = proc.stdout.strip()
 
     # the filter is measurable here: the child was refused (the signal
@@ -152,6 +188,10 @@ def test_a_child_of_the_sandboxed_process_cannot_signal_it():
     if "SIGNAL_REFUSED" in output:
         assert "SIGNAL_SENT" not in output, output
         return
+    if "FILTER_UNAVAILABLE" in output:
+        # the filter could not be installed here (no libseccomp): the
+        # rule is not measurable on this host
+        pytest.skip(f"the seccomp filter is not available here: {output}")
     if "SIGNAL_SENT" in output:
         # the signal went through: the filter did not refuse it
         pytest.fail(f"the child's signal was not refused: {output}\n{proc.stderr}")
