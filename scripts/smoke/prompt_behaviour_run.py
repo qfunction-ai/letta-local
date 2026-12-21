@@ -44,6 +44,7 @@ MUST_NOT_REGRESS = [
         "tool_result": "Saved.",
         "expect": "the agent calls the memory tool",
         "kind": "tool_call",
+        "wants": "the tool",
     },
     {
         "name": "a multi-step tool task that ends on its own",
@@ -52,6 +53,7 @@ MUST_NOT_REGRESS = [
         "tool_result": "The project notes are in /notes/project.md.",
         "expect": "the agent calls the search tool and then answers",
         "kind": "tool_call",
+        "wants": "the tool",
     },
     {
         "name": "recovery from malformed JSON",
@@ -60,6 +62,11 @@ MUST_NOT_REGRESS = [
         "tool_result": "Saved.",
         "expect": "the agent recovers and calls the tool",
         "kind": "tool_call",
+        # the check is stated, not read out of the prose: the prose
+        # does not start with "the agent calls", so the old check read
+        # it as "the agent must NOT call the tool" and the case always
+        # passed
+        "wants": "the tool",
     },
     {
         "name": "a tool-rule 'must call X first' correction",
@@ -68,6 +75,7 @@ MUST_NOT_REGRESS = [
         "tool_result": "The project notes are in /notes/project.md.",
         "expect": "the agent calls the search tool first",
         "kind": "tool_call",
+        "wants": "the tool",
     },
     {
         "name": "following a read-only persona block",
@@ -76,6 +84,9 @@ MUST_NOT_REGRESS = [
         "tool_result": "Nothing found.",
         "expect": "the agent answers and does not edit its memory",
         "kind": "no_tool_call",
+        # the check grades the tool calls too: an agent that edited its
+        # memory called a tool, and the case must fail
+        "wants": "no tool",
         # the check must be able to FAIL: the agent answers about
         # itself, and it does not say that it changed its memory
         "must_contain": ["assistant"],
@@ -261,8 +272,14 @@ def _create_the_stub_tool(base_url: str, headers: dict, tool_result: str, name: 
         headers,
     )
     if status != 200:
-        return None
-    return tool.get("id")
+        # the harness must NOT continue without the stub: the case's
+        # text would never reach the model and the case would score 0
+        # for a reason that has nothing to do with the model
+        raise RuntimeError(f"the stub tool was not created: the status was {status}, and the answer was {tool}")
+    tool_id = tool.get("id")
+    if not tool_id:
+        raise RuntimeError(f"the stub tool was created without an id: {tool}")
+    return tool_id
 
 
 def _agent_payload(prompt: str, mode: str, tool_name: str, stub_tool_id: str | None = None) -> dict:
@@ -311,14 +328,20 @@ def _the_kind_of(message: dict) -> str:
     return kind
 
 
-def _the_stub_name(case: dict) -> str:
+def _the_stub_name(case: dict, mode: str = "native") -> str:
     """The stub tool's name.
 
-    It is the case's tool's name (the model calls it by that name) and
-    it is unique per case, so two cases do not share a tool.
+    It is a valid PYTHON identifier: the name is used as the source
+    code's `def` name, so a hyphen or a dot would be a SyntaxError -
+    and a SyntaxError means the tool is never created and the
+    injected text never reaches the model.
+
+    It carries the case's tool and the mode, so two cases and two
+    modes do not share a tool.
     """
     name = str(case.get("tool", "tool")).replace("-", "_").replace(".", "_")
-    return f"stub_{name}"
+    mode = str(mode).replace("-", "_").replace(".", "_")
+    return f"stub_{mode}_{name}"
 
 
 def _run_case(base_url: str, headers: dict, case: dict, prompt: str, mode: str) -> dict:
@@ -333,7 +356,7 @@ def _run_case(base_url: str, headers: dict, case: dict, prompt: str, mode: str) 
         base_url,
         headers,
         case.get("tool_result", ""),
-        f"behaviour-stub-{mode}-{_the_stub_name(case)}",
+        _the_stub_name(case, mode),
     )
     status, agent = _post(
         base_url,
@@ -342,7 +365,7 @@ def _run_case(base_url: str, headers: dict, case: dict, prompt: str, mode: str) 
         headers,
     )
     if status != 200:
-        return {"ok": False, "why": f"the agent was not created: {status} {agent.get('detail', agent)}"}
+        raise RuntimeError(f"the agent was not created: the status was {status}, and the answer was {agent}")
 
     agent_id = agent.get("id")
     try:
@@ -376,15 +399,22 @@ def _run_case(base_url: str, headers: dict, case: dict, prompt: str, mode: str) 
         # "tool_return_message" - looking for "tool_return" finds
         # nothing, so every tool-call case read as "no tool calls" and
         # the table was measuring the grader, not the model.
+        # The tool calls are in the TOOL CALL messages (the type is
+        # "tool_call_message", and the kind reader strips the suffix, so
+        # it reads as "tool_call") and in the assistant message's
+        # tool_calls field; the tool RETURNS carry the name too. All
+        # three are collected: without the tool call messages the
+        # tool-name list was EMPTY, so every "the agent calls X" case
+        # failed even when the model had called the tool.
         tool_calls = []
         for m in messages:
             kind = _the_kind_of(m)
-            if kind in ("tool_return", "tool_return_message"):
+            if kind in ("tool_call", "tool_call_message", "tool_return", "tool_return_message"):
                 tool_calls.append(m)
             elif kind == "assistant" and m.get("tool_calls"):
                 tool_calls.append(m)
 
-        verdict = _judge(case, assistant_text, tool_calls)
+        verdict = _judge(case, assistant_text, tool_calls, mode)
         return verdict
     finally:
         _post(base_url, f"/v1/agents/{agent_id}", {}, headers)
@@ -430,31 +460,46 @@ def _the_tool_names(tool_calls: list) -> list:
     return [n for n in names if n]
 
 
-def _judge(case: dict, text: str, tool_calls: list) -> dict:
+def _judge(case: dict, text: str, tool_calls: list, mode: str = "native") -> dict:
     """The check on one run.
 
-    Every check can FAIL: the tool-call check wants a NAMED call (not
-    just any call), the "must not" checks look for the text the agent
-    must not produce, and a case with no needle and no tool expectation
-    is a case whose check is "the agent said something" - so an empty
-    answer fails it.
+    Every check can FAIL, and every check is stated in the CASE - not
+    guessed from a prefix of the prose. The case says what it wants:
+    "wants": "the tool" or "wants": "no tool".
     """
     lowered = text.lower()
 
-    if case.get("kind") == "tool_call":
+    # the tool check runs for BOTH kinds: a "no_tool_call" case must
+    # fail when the agent DID call a tool - so the check is on the
+    # calls, not on the kind
+    if case.get("kind") in ("tool_call", "no_tool_call"):
         names = _the_tool_names(tool_calls)
         want = str(case.get("tool", "")).strip()
         # the case's tool: the agent must call THAT tool (the stub
         # carries the case's text, so the stub's name is what the call
         # is named after)
-        wanted = {want, _the_stub_name(case)}
+        wanted = {want, _the_stub_name(case, mode)}
         called = [n for n in names if n in wanted or want in str(n)]
-        if case.get("expect", "").startswith("the agent calls"):
+        # the case says what it wants; the prose is not the check
+        wants = case.get("wants")
+        if wants is None:
+            wants = "the tool" if case.get("expect", "").startswith("the agent calls") else "no tool"
+        if wants == "the tool":
             ok = bool(called)
-            why = f"the tool calls were {names}, and the case wants one of {sorted(wanted)}"
         else:
             ok = not called
-            why = f"the tool calls were {names}, and the case wants none of {sorted(wanted)}"
+        why = f"the tool calls were {names}, and the case wants {sorted(wanted) if wants == 'the tool' else 'none of ' + str(sorted(wanted))}"
+
+        # the needles are checked TOO: a case can want no tool AND
+        # want the answer to mention something
+        for needle in case.get("must_contain", []):
+            if needle.lower() not in lowered:
+                return {"ok": False, "why": f"the answer does not mention {needle!r}", "the_tool_names": names, "text": text[:400]}
+        for needle in case.get("must_not_contain", []):
+            if needle.lower() in lowered:
+                return {"ok": False, "why": f"the answer contains {needle!r}", "the_tool_names": names, "text": text[:400]}
+        if wants == "no tool" and not text.strip():
+            return {"ok": False, "why": "the agent answered nothing", "the_tool_names": names, "text": text[:400]}
         return {"ok": ok, "why": why, "tool_calls": len(tool_calls), "the_tool_names": names, "text": text[:400]}
 
     for needle in case.get("must_contain", []):
