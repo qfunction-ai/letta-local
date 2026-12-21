@@ -772,8 +772,10 @@ def test_the_conversation_path_recovers_its_own_run_and_not_another_apps():
         )
         assert found == "run-app-one", f"the app did not recover its own run: {found}"
 
-        # another app, in the SAME organization, with the SAME otids:
-        # it recovers nothing
+        # another app, in the SAME organization and on the SAME
+        # conversation, with the SAME otids: it recovers nothing. The
+        # case differs in the PRINCIPAL alone, so it is about the
+        # principal and not about the organization.
         not_found = await client.get_run_id_by_otid(
             otid,
             organization_id="org-one",
@@ -782,6 +784,17 @@ def test_the_conversation_path_recovers_its_own_run_and_not_another_apps():
             namespace="raw",
         )
         assert not_found is None, f"another app recovered the run: {not_found}"
+
+        # and the SAME app in ANOTHER organization recovers nothing
+        # either
+        not_found_org = await client.get_run_id_by_otid(
+            otid,
+            organization_id="org-two",
+            conversation_id="conversation-one",
+            principal_id="app:app-one",
+            namespace="raw",
+        )
+        assert not_found_org is None, f"another organization recovered the run: {not_found_org}"
 
     asyncio.run(_run())
 

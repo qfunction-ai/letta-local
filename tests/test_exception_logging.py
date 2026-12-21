@@ -522,7 +522,7 @@ def test_the_stock_server_does_not_install_uvicorns_own_handler():
     # 1. the server's own calls: uvicorn's own logging is off
     source = inspect.getsource(app_module)
     calls = [block for block in source.split("uvicorn.run(")[1:]]
-    assert len(calls) >= 2, f"the server has {len(calls)} uvicorn.run calls, and the reviewer counted two"
+    assert len(calls) >= 2, f"the server has {len(calls)} uvicorn.run calls, and there are two of them"
     for block in calls:
         head = block[: block.find(")")] if ")" in block else block[:400]
         assert "log_config=None" in block[:1200], "an uvicorn.run call does not turn uvicorn's own logging off"

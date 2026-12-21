@@ -901,6 +901,7 @@ def test_the_embedding_update_stores_the_gated_config():
 
     from letta.errors import LettaInvalidArgumentError
     from letta.schemas.embedding_config import EmbeddingConfig
+    from letta.services.agent_manager import AgentManager
     from letta.services.provider_manager import ProviderManager
 
     current = EmbeddingConfig(
@@ -911,21 +912,102 @@ def test_the_embedding_update_stores_the_gated_config():
         embedding_dim=1536,
     )
 
-    class _TheManager(ProviderManager):
+    class _TheProviderManager(ProviderManager):
         async def get_embedding_config_from_handle(self, handle, actor=None):
             # the handle resolves to a DISABLED provider
             return _the_disabled_embedding_config()
 
     async def _run():
+        import unittest.mock
+
+        import letta.services.agent_manager as agent_manager_module
+        from letta.orm.base import Base
+        from sqlalchemy.ext.asyncio import create_async_engine
+        from tests.security.test_audit_attribution import _FakeRegistry
+        import tempfile
+
+        # the update's gate runs INSIDE the transaction, so the case
+        # needs a database: the same file-backed sqlite the other
+        # cases use
+        _db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+        _db.close()
+        engine = create_async_engine(f"sqlite+aiosqlite:///{_db.name}", connect_args={"check_same_thread": False})
+
+        async def _create():
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all, tables=Base.metadata.sorted_tables)
+
+        await _create()
+        fake = _FakeRegistry(engine)
+        _FakeRegistry._current = fake
+
+        # the update's gate calls ProviderManager, which it imports
+        # INSIDE the function - so the class is patched where it is
+        # defined, and the import inside the function picks it up.
+        import letta.services.provider_manager as provider_manager_module
+
+        _real_provider_manager = provider_manager_module.ProviderManager
+        provider_manager_module.ProviderManager = _TheProviderManager
         try:
-            await _TheManager().embedding_config_for_update(
-                current=current,
-                handle="openai/text-embedding-3-small",
-                embedding_config=None,
-                actor=None,
+            # the AGENT UPDATE path: the update's embedding config
+            # goes through the gate, and a disabled provider is
+            # refused - so the update cannot store one.
+            manager = AgentManager.__new__(AgentManager)
+            manager.server = None
+
+            # the registry the update's transaction uses
+            import letta.services.agent_manager as _am
+
+            # the update object: the REAL UpdateAgent, carrying the
+            # embedding config the update is asked to store
+            from letta.schemas.agent import UpdateAgent
+
+            the_update = UpdateAgent(embedding_config=current)
+
+            async def _the_update(manager):
+                await manager.update_agent_async(
+                    agent_id="agent-00000000-0000-4000-8000-000000000001",
+                    agent_update=the_update,
+                    actor=the_actor,
+                )
+
+            from letta.schemas.user import User
+
+            the_actor = User(
+                id="user-00000000-0000-4000-8000-000000000001",
+                name="a user",
+                organization_id="org-a",
             )
-        except LettaInvalidArgumentError:
-            return
-        raise AssertionError("the update's path stored a disabled provider")
+
+            # the agent the update is for: the update reads it before
+            # it gates the config
+            from letta.orm.agent import Agent as AgentModel
+
+            async def _persist():
+                async with fake.async_session() as session:
+                    session.add(
+                        AgentModel(
+                            id="agent-00000000-0000-4000-8000-000000000001",
+                            name="the agent under test",
+                            agent_type="letta_v1_agent",
+                            created_by_id=the_actor.id,
+                            organization_id="org-a",
+                            message_buffer_autoclear=True,
+                        )
+                    )
+                    await session.commit()
+
+            await _persist()
+
+            with unittest.mock.patch.object(_am, "db_registry", fake, create=True):
+                try:
+                    await _the_update(manager)
+                except LettaInvalidArgumentError:
+                    return
+            raise AssertionError("the agent update stored a disabled provider")
+        finally:
+            provider_manager_module.ProviderManager = _real_provider_manager
+            _FakeRegistry._current = None
+            await engine.dispose()
 
     asyncio.run(_run())
