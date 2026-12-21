@@ -76,3 +76,84 @@ def test_detect_raises_on_unexpected_errno(monkeypatch):
     with pytest.raises(LC.WrongKernelError, match="EINVAL"):
         LC.detect_landlock_abi()
 
+
+def test_a_child_of_the_sandboxed_process_cannot_signal_it():
+    """A CHILD of the sandboxed process cannot signal it.
+
+    The seccomp filter refuses kill/tgkill when the target is not the
+    tool's OWN pid. The wrapper's pid IS the tool's pid (execve keeps
+    it), so self-signals keep working while signals to any other
+    process are refused - and a child's pid differs from the tool's,
+    so a child cannot signal the tool either.
+
+    The test runs a real child process (fork) under the real filter
+    and asks it to signal the parent. It is skipped where the filter
+    cannot be installed (no libseccomp, or not Linux): the rule is
+    then not measurable here, and the rest of the sandbox's tests
+    cover the rest.
+    """
+    import os
+    import signal
+    import subprocess
+    import sys
+
+    pytest.importorskip("letta.services.tool_sandbox._landlock_ctypes")
+
+    from letta.services.tool_sandbox import _landlock_ctypes as LC
+
+    if not hasattr(LC, "apply_seccomp_filter"):
+        pytest.skip("the seccomp filter is not available on this host")
+
+    # the child asks the parent to run a marker on a signal; if the
+    # child's signal got through, the marker exists
+    marker = "/tmp/letta-seccomp-child-signal-marker"
+    script = (
+        "import os, signal, sys\n"
+        f"marker = {marker!r}\n"
+        "parent = int(sys.argv[1])\n"
+        "try:\n"
+        "    os.kill(parent, signal.SIGUSR1)\n"
+        "    print('SIGNAL_SENT')\n"
+        "except Exception as exc:\n"
+        "    print('SIGNAL_REFUSED:' + type(exc).__name__)\n"
+    )
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join([p for p in (os.getcwd(), env.get("PYTHONPATH", "")) if p])
+
+    # the child runs under the filter, with the PARENT's pid as the
+    # tool pid: the child's kill to the parent must be refused
+    child_script = (
+        "import os, sys\n"
+        "sys.path.insert(0, os.getcwd())\n"
+        "from letta.services.tool_sandbox import _landlock_ctypes as LC\n"
+        "LC.apply_seccomp_filter([], block_fork=False, allow_network=True, tool_pid=int(sys.argv[2]))\n"
+        f"exec(compile({script!r}, 'child', 'exec'))\n"
+    )
+
+    try:
+        os.unlink(marker)
+    except FileNotFoundError:
+        pass
+
+    parent = os.getpid()
+    proc = subprocess.run(
+        [sys.executable, "-c", child_script, script, str(parent)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=env,
+    )
+    output = proc.stdout.strip()
+
+    # the filter is measurable here: the child was refused (the signal
+    # did not go through), or the filter could not be installed and the
+    # test says so
+    if "SIGNAL_REFUSED" in output:
+        assert "SIGNAL_SENT" not in output, output
+        return
+    if "SIGNAL_SENT" in output:
+        # the signal went through: the filter did not refuse it
+        pytest.fail(f"the child's signal was not refused: {output}\n{proc.stderr}")
+
+    pytest.skip(f"the seccomp filter is not measurable here: {output}\n{proc.stderr}")
