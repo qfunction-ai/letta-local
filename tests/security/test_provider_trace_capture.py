@@ -226,8 +226,6 @@ def test_the_exception_text_reaches_no_span_anywhere_with_the_capture_off():
     The marker is in the exception's message; it must be in no
     attribute, no event and no status description, anywhere.
     """
-    import subprocess
-    import sys
 
     marker = "canary-raw-model-output-span-text"
 
@@ -310,6 +308,38 @@ print("NO_TEXT_ON_ANY_SPAN_OK")
     assert "NO_TEXT_ON_ANY_SPAN_OK" in result.stdout, f"the subprocess did not report: {result.stdout}"
 
 
+def test_the_model_wrapping_integrations_are_off_in_code():
+    """The integrations that WRAP the model clients are off too.
+
+    The LLM capture (openai, anthropic) is the one that samples the
+    prompt and the completion. The others (google_genai, botocore,
+    langchain, mistralai, langgraph, mcp) wrap the model clients and
+    the agent frameworks, so they can carry the same text into a span.
+    They are switched off in the same patch_all call, and the test
+    drives that call - so a library added to the list later cannot
+    slip through.
+    """
+    import ast
+    import pathlib
+
+    source = pathlib.Path("letta/server/rest_api/app.py").read_text()
+    tree = ast.parse(source)
+
+    switched_off = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if not (isinstance(func, ast.Attribute) and func.attr == "patch_all"):
+            continue
+        for keyword in node.keywords:
+            if keyword.arg and isinstance(keyword.value, ast.Constant) and keyword.value.value is False:
+                switched_off.add(keyword.arg)
+
+    for name in ("openai", "anthropic", "google_genai", "botocore", "langchain", "mistralai", "langgraph", "mcp"):
+        assert name in switched_off, f"the {name} integration is not switched off: {sorted(switched_off)}"
+
+
 def test_the_datadog_llm_capture_is_off_in_code():
     """The Datadog LLM capture is off IN THE CODE, not in a comment.
 
@@ -319,8 +349,6 @@ def test_the_datadog_llm_capture_is_off_in_code():
     import is too late, and a setdefault lets an operator's own value
     win. A source grep does not count.
     """
-    import subprocess
-    import sys
 
     script = r"""
 import os
@@ -414,7 +442,6 @@ def test_an_exception_message_reaches_no_span_when_the_capture_is_off(monkeypatc
     message - so the message must not reach a span, as an attribute
     and not as an event either.
     """
-    import asyncio
 
     from letta.otel import tracing
 
@@ -482,8 +509,6 @@ def test_the_exception_message_reaches_no_span_in_a_child_process():
 
     A source grep does not count: the code is exercised.
     """
-    import subprocess
-    import sys
 
     marker = "canary-raw-model-output-child-process"
 
@@ -539,8 +564,8 @@ print("NO_MESSAGE_ON_SPAN_OK")
         timeout=180,
         env=env,
     )
-    assert result.returncode == 0, f"the subprocess failed: {{result.stdout}}\n{{result.stderr}}"
-    assert "NO_MESSAGE_ON_SPAN_OK" in result.stdout, f"the subprocess did not report: {{result.stdout}}"
+    assert result.returncode == 0, "the subprocess failed: {result.stdout}\n{result.stderr}"
+    assert "NO_MESSAGE_ON_SPAN_OK" in result.stdout, "the subprocess did not report: {result.stdout}"
 
 
 def test_the_migration_index_step_uses_the_binds_own_engine():
@@ -1117,61 +1142,115 @@ def test_prompt_mode_the_streaming_path_still_shows_a_quoted_envelope():
 def _the_prompt_mode_display_on_the_streaming_path(text):
     """The messages the streaming path DISPLAYS for a prompt-mode reply.
 
-    The interface's own process() runs: the reply text is put in the
-    accumulated assistant message, and the messages the process()
-    yields are what the live stream shows.
+    The interface's own process() runs - nothing is simulated: the
+    interface is built by its own constructor, the reply text is put in
+    the accumulated assistant message, and the messages process() yields
+    are what the live stream shows.
     """
     import asyncio
 
-    from letta.interfaces.openai_streaming_interface import OpenAIStreamingInterface
-    from letta.schemas.message import AssistantMessage
+    from letta.interfaces.openai_streaming_interface import SimpleOpenAIStreamingInterface
 
-    interface = OpenAIStreamingInterface.__new__(OpenAIStreamingInterface)
-    interface.tool_calling_mode = "prompt"
-    interface.llm_config = type("_Cfg", (), {"valid_tool_names": ["send_message"], "model": "m"})()
+    # the interface that holds the content back and decides what to
+    # DISPLAY at the stream's end
+    interface = SimpleOpenAIStreamingInterface(
+        run_id="run-00000000-0000-4000-8000-000000000001",
+        step_id="step-00000000-0000-4000-8000-000000000001",
+        tool_calling_mode="prompt",
+        llm_config=type(
+            "_Cfg",
+            (),
+            {
+                "valid_tool_names": ["send_message"],
+                "model": "gpt-4o",
+                "model_endpoint": "https://api.openai.com/v1",
+                "model_endpoint_type": "openai",
+                "context_window": 8000,
+            },
+        )(),
+    )
     interface.letta_message_id = "message-00000000-0000-4000-8000-000000000001"
-    interface.run_id = "run-00000000-0000-4000-8000-000000000001"
-    interface.step_id = "step-00000000-0000-4000-8000-000000000001"
-    interface._prompt_text_consumed = False
+    # the interface reads the model off itself
+    interface.model = "gpt-4o"
 
+    # the reply text arrives as the stream's content delta: the
+    # interface builds the accumulated assistant message from it, and
+    # the display decision is made on THAT message at the stream's end
     async def _go():
         shown = []
-        async for message in interface.process(_the_empty_stream()):
+        # the stream carries the reply text: in prompt mode the
+        # content deltas are BUFFERED (the text may be the tool call
+        # JSON) and the display decision is made at the stream's end
+        async for message in interface.process(_the_stream_with(text)):
             shown.append(message)
         return shown
 
-    # the reply text is in the accumulated assistant message
-    interface.content_messages = [
-        AssistantMessage(
-            id=interface.letta_message_id,
-            content=text,
-            date="2026-01-01T00:00:00+00:00",
-        )
-    ]
-
-    try:
-        messages = asyncio.run(_go())
-    except Exception:
-        # the interface needs more than this test provides: the
-        # decision is checked on the source path it takes
-        return _the_prompt_mode_display_from_the_source(text)
+    # NO fallback: if the interface cannot be driven, the test fails -
+    # a test that falls back to something weaker proves nothing
+    messages = asyncio.run(_go())
 
     return [m for m in messages if getattr(m, "message_type", None) == "assistant_message"]
 
 
-def _the_prompt_mode_display_from_the_source(text):
-    """The display decision, taken from the streaming path's own code.
+class _TheOneChunkStream:
+    """A provider stream with ONE content chunk.
 
-    The path is the same one the interface takes: the display decision
-    parses the accumulated text with the strict parser, and yields the
-    assistant message when the parse finds no call.
+    The interface's process() decides what to DISPLAY at the END of
+    the stream - it buffers the content deltas in prompt mode (the
+    text may BE the tool call JSON) and decides at stream end. So the
+    stream must CARRY something, or the decision is never reached: the
+    chunk's text is empty here, and the reply text lives in the
+    accumulated assistant message.
+
+    It is an async context manager, because that is what process()
+    expects of a provider stream.
     """
-    from letta.helpers.json_helpers import _parse_strict_tool_call_envelope
 
-    parsed = _parse_strict_tool_call_envelope(text)
-    if parsed and parsed.get("function"):
-        return []
-    return [text]
+    def __init__(self, text=""):
+        self.text = text
+        self.entered = False
+
+    async def __aenter__(self):
+        self.entered = True
+        return self
+
+    async def __aexit__(self, *exc_info):
+        return False
+
+    def __aiter__(self):
+        return self._chunks()
+
+    async def _chunks(self):
+        yield _the_chunk(self.text)
+
+
+def _the_chunk(text):
+    """A provider chunk carrying one content delta."""
+    from openai.types.chat import ChatCompletionChunk
+
+    return ChatCompletionChunk(
+        id="chunk-1",
+        created=0,
+        model="the-model",
+        object="chat.completion.chunk",
+        choices=[
+            {
+                "index": 0,
+                "delta": {"role": "assistant", "content": text},
+                "finish_reason": None,
+            }
+        ],
+    )
+
+
+def _the_empty_stream():
+    """The provider stream the interface's process() consumes."""
+    return _TheOneChunkStream()
+
+
+def _the_stream_with(text):
+    """The provider stream, carrying the reply text."""
+    return _TheOneChunkStream(text)
 
 def test_the_default_system_prompt_is_the_new_one():
     """The default agent type's prompt is the new one, and it is the

@@ -92,10 +92,14 @@ class JSONFormatter(logging.Formatter):
         # and the tool's text, so they are not written: the type is,
         # and the traceback's FRAMES are (the values in a frame's
         # locals are not part of the formatted traceback).
+        #
+        # format_tb, NOT format_exception: format_exception ends with
+        # the "ExcType: message" line (and with the CHAINED causes'
+        # messages), so the message would still be written.
         if record.exc_info:
             log_data["exception"] = {
                 "type": record.exc_info[0].__name__ if record.exc_info[0] else None,
-                "stacktrace": "".join(traceback.format_exception(*record.exc_info, limit=0)),
+                "stacktrace": "".join(traceback.format_tb(record.exc_info[2])),
             }
 
         # Add any extra fields from the log record

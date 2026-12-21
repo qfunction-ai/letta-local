@@ -209,7 +209,10 @@ def _instrument_loader_strategies() -> None:
                     return result
                 except Exception as e:
                     if span:
-                        span.set_status(Status(StatusCode.ERROR, str(e)))
+                        # the TYPE, not the message: the message
+                        # carries the bound SQL parameters, and those
+                        # are the values the query was about
+                        span.set_status(Status(StatusCode.ERROR, type(e).__name__))
                     raise
                 finally:
                     if span:
@@ -290,7 +293,10 @@ def _instrument_loading_functions() -> None:
                     return result
                 except Exception as e:
                     if span:
-                        span.set_status(Status(StatusCode.ERROR, str(e)))
+                        # the TYPE, not the message: the message
+                        # carries the bound SQL parameters, and those
+                        # are the values the query was about
+                        span.set_status(Status(StatusCode.ERROR, type(e).__name__))
                     raise
                 finally:
                     if span:

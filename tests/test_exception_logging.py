@@ -54,14 +54,15 @@ def test_exception_middleware_logs_basic_exception(app_with_exception_middleware
         assert mock_logger.error.called
         call_args = mock_logger.error.call_args
 
-        # Check the message
+        # The message carries the exception's TYPE and not its text:
+        # the text may carry the model's output and the tool's text
         assert "ValueError" in call_args[0][0]
-        assert "Test error message" in call_args[0][0]
+        assert "Test error message" not in call_args[0][0]
 
         # Check the extra context
         extra = call_args[1]["extra"]
         assert extra["exception_type"] == "ValueError"
-        assert extra["exception_message"] == "Test error message"
+        assert "exception_message" not in extra
         assert "request" in extra
         assert extra["request"]["method"] == "GET"
         assert "/test-error" in extra["request"]["path"]
@@ -237,8 +238,91 @@ def test_exception_middleware_preserves_traceback(app_with_exception_middleware)
         # Check that exc_info was passed (enables traceback)
         assert call_args[1]["exc_info"] is True
 
-        # Check that traceback is in extra
+        # The traceback is NOT in the extras: the formatted frames are
+        # what the record carries, and the exception's MESSAGE is not
+        # written anywhere
         extra = call_args[1]["extra"]
-        assert "traceback" in extra
-        assert "ValueError" in extra["traceback"]
-        assert "test_error" in extra["traceback"]
+        assert "traceback" not in extra
+        assert extra["exception_type"] == "ValueError"
+        assert "Test error message" not in call_args[0][0]
+
+
+def test_the_formatted_record_carries_no_exception_message():
+    """The formatted record carries the type and the frames, and not
+    the message.
+
+    The message may carry the model's output and the tool's text, so
+    it is not written - not by the middleware, and not by the
+    formatter: format_exception ends with the "ExcType: message" line
+    (and with the chained causes' messages), so the frames are
+    formatted on their own.
+    """
+    import io
+    import json
+    import logging
+    import traceback
+
+    from letta.log import JSONFormatter
+
+    marker = "MARKER-THE-MESSAGE-MUST-NOT-REACH-THE-RECORD"
+
+    try:
+        raise ValueError(marker)
+    except ValueError as exc:
+        exc_info = (type(exc), exc, exc.__traceback__)
+
+    record = logging.LogRecord(
+        name="letta.test",
+        level=logging.ERROR,
+        pathname=__file__,
+        lineno=1,
+        msg="something failed",
+        args=(),
+        exc_info=exc_info,
+    )
+
+    formatted = JSONFormatter().format(record)
+    data = json.loads(formatted)
+
+    assert data["exception"]["type"] == "ValueError", data["exception"]
+    assert marker not in formatted, "the exception's message reached the formatted record"
+    assert marker not in data["exception"]["stacktrace"], "the exception's message reached the stacktrace"
+    # the frames are still there: the traceback is useful without the
+    # message
+    assert "File" in data["exception"]["stacktrace"], data["exception"]
+
+
+def test_the_chained_cause_message_reaches_no_record():
+    """A CHAINED cause's message is not written either.
+
+    format_exception writes the chain's messages too, so the frames
+    are formatted on their own.
+    """
+    import json
+    import logging
+
+    from letta.log import JSONFormatter
+
+    marker = "MARKER-THE-CHAINED-MESSAGE"
+
+    try:
+        try:
+            raise KeyError(marker)
+        except KeyError as inner:
+            raise RuntimeError("the outer one") from inner
+    except RuntimeError as exc:
+        exc_info = (type(exc), exc, exc.__traceback__)
+
+    record = logging.LogRecord(
+        name="letta.test",
+        level=logging.ERROR,
+        pathname=__file__,
+        lineno=1,
+        msg="something failed",
+        args=(),
+        exc_info=exc_info,
+    )
+
+    formatted = JSONFormatter().format(record)
+    assert marker not in formatted, "the chained cause's message reached the formatted record"
+    assert json.loads(formatted)["exception"]["type"] == "RuntimeError"

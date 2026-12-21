@@ -178,12 +178,13 @@ class LoggingMiddleware(BaseHTTPMiddleware):
             # frames, not the values).
             logger.error(
                 f"Unhandled exception in request: {exc.__class__.__name__}",
+                exc_info=True,
                 extra={
                     "exception_type": exc.__class__.__name__,
                     "exception_module": exc.__class__.__module__,
                     "request": request_context,
                     "user": user_context,
-                        "custom_context": custom_context,
+                    "custom_context": custom_context,
                 },
             )
 

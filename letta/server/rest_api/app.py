@@ -237,7 +237,7 @@ async def lifespan(app_: FastAPI):
         start_watchdog(loop, check_interval=5.0, timeout_threshold=15.0)
         logger.info(f"[Worker {worker_id}] Event loop watchdog started")
     except Exception as e:
-        logger.warning(f"[Worker {worker_id}] Failed to start watchdog: {e}")
+        logger.warning(f"[Worker {worker_id}] Failed to start watchdog: {type(e).__name__}")
 
     # Pre-download NLTK data to avoid blocking during requests (fallback if Docker build failed)
     try:
@@ -249,7 +249,7 @@ async def lifespan(app_: FastAPI):
         await asyncio.to_thread(nltk.download, "punkt_tab", quiet=True)
         logger.info(f"[Worker {worker_id}] NLTK data ready")
     except Exception as e:
-        logger.warning(f"[Worker {worker_id}] Failed to download NLTK data: {e}")
+        logger.warning(f"[Worker {worker_id}] Failed to download NLTK data: {type(e).__name__}")
 
     # Log effective database timeout settings for debugging
     try:
@@ -267,7 +267,7 @@ async def lifespan(app_: FastAPI):
             statement_timeout = result.scalar()
             logger.warning(f"[Worker {worker_id}] PostgreSQL statement_timeout: {statement_timeout}")
     except Exception as e:
-        logger.warning(f"[Worker {worker_id}] Failed to query statement_timeout: {e}")
+        logger.warning(f"[Worker {worker_id}] Failed to query statement_timeout: {type(e).__name__}")
 
     if should_use_pinecone():
         if settings.upsert_pinecone_indices:
@@ -298,13 +298,13 @@ async def lifespan(app_: FastAPI):
         set_server_instance(server)
         logger.info(f"[Worker {worker_id}] Git HTTP server instance set")
     except Exception as e:
-        logger.warning(f"[Worker {worker_id}] Failed to set git HTTP server instance: {e}")
+        logger.warning(f"[Worker {worker_id}] Failed to set git HTTP server instance: {type(e).__name__}")
 
     try:
         await start_scheduler_with_leader_election(server)
         logger.info(f"[Worker {worker_id}] Scheduler initialization completed")
     except Exception as e:
-        logger.error(f"[Worker {worker_id}] Scheduler initialization failed: {e}", exc_info=True)
+        logger.error(f"[Worker {worker_id}] Scheduler initialization failed: {type(e).__name__}", exc_info=True)
 
     # The provider-trace retention has its OWN schedule and its OWN
     # leader lock, independent of the batch-polling scheduler (which
@@ -318,7 +318,7 @@ async def lifespan(app_: FastAPI):
         await start_retention_scheduler(server)
         logger.info(f"[Worker {worker_id}] Provider trace retention initialized")
     except Exception as e:
-        logger.error(f"[Worker {worker_id}] Provider trace retention initialization failed: {e}", exc_info=True)
+        logger.error(f"[Worker {worker_id}] Provider trace retention initialization failed: {type(e).__name__}", exc_info=True)
 
     # provider trace capture is OFF by default. Say so, loudly,
     # when it is ON: the raw provider request and response are recorded.
@@ -338,7 +338,7 @@ async def lifespan(app_: FastAPI):
         else:
             logger.info(f"[Worker {worker_id}] EcoLogits not available, falling back to size-class estimator")
     except Exception as e:
-        logger.warning(f"[Worker {worker_id}] EcoLogits initialization failed: {e}")
+        logger.warning(f"[Worker {worker_id}] EcoLogits initialization failed: {type(e).__name__}")
 
     # v0.16.40: report-only count of unmarked secret rows (legacy
     # plaintext / pre-.40 ciphertext), gated on a configured key. Runs HERE —
@@ -349,7 +349,7 @@ async def lifespan(app_: FastAPI):
 
         report_unmarked_secret_rows()
     except Exception as e:
-        logger.warning(f"[Worker {worker_id}] unmarked-secret-row report failed: {e}")
+        logger.warning(f"[Worker {worker_id}] unmarked-secret-row report failed: {type(e).__name__}")
 
     # v0.16.42: report-only count of stored configs whose endpoint isn't server-configured
     # (they are refused by the key binding until repaired). Logs ids, never endpoints.
@@ -377,7 +377,7 @@ async def lifespan(app_: FastAPI):
             scan_stored_values_for_secrets(), name="stored-secret-scan"
         )
     except Exception as e:
-        logger.warning(f"[Worker {worker_id}] stored-secret scan could not be scheduled: {e}")
+        logger.warning(f"[Worker {worker_id}] stored-secret scan could not be scheduled: {type(e).__name__}")
 
     set_readiness_state(reason="ready", source="lifespan_startup_complete")
     logger.info(f"[Worker {worker_id}] Lifespan startup completed")
@@ -398,7 +398,7 @@ async def lifespan(app_: FastAPI):
         stop_watchdog()
         logger.info(f"[Worker {worker_id}] Event loop watchdog stopped")
     except Exception as e:
-        logger.warning(f"[Worker {worker_id}] Failed to stop watchdog: {e}")
+        logger.warning(f"[Worker {worker_id}] Failed to stop watchdog: {type(e).__name__}")
 
     try:
         from letta.jobs.scheduler import shutdown_scheduler_and_release_lock
@@ -406,7 +406,7 @@ async def lifespan(app_: FastAPI):
         await shutdown_scheduler_and_release_lock()
         logger.info(f"[Worker {worker_id}] Scheduler shutdown completed")
     except Exception as e:
-        logger.error(f"[Worker {worker_id}] Scheduler shutdown failed: {e}", exc_info=True)
+        logger.error(f"[Worker {worker_id}] Scheduler shutdown failed: {type(e).__name__}", exc_info=True)
 
     # Cleanup SQLAlchemy instrumentation
     if not settings.disable_tracing and settings.sqlalchemy_tracing:
@@ -416,7 +416,7 @@ async def lifespan(app_: FastAPI):
             teardown_letta_db_instrumentation()
             logger.info(f"[Worker {worker_id}] SQLAlchemy instrumentation shutdown completed")
         except Exception as e:
-            logger.warning(f"[Worker {worker_id}] SQLAlchemy instrumentation shutdown failed: {e}")
+            logger.warning(f"[Worker {worker_id}] SQLAlchemy instrumentation shutdown failed: {type(e).__name__}")
 
     logger.info(f"[Worker {worker_id}] Lifespan shutdown completed")
 
@@ -512,10 +512,11 @@ def create_application() -> "FastAPI":
 
             # The integrations that can carry the model's prompt or
             # completion are switched off: openai and anthropic (the
-            # LLM capture), and google_genai, botocore, langchain and
-            # mistralai - they wrap the model clients too, and an
-            # operator who has not turned the capture on must not get
-            # the prompt in a span through a different library.
+            # LLM capture), and google_genai, botocore, langchain,
+            # mistralai, langgraph and mcp - they wrap the model
+            # clients and the agent frameworks too, and an operator
+            # who has not turned the capture on must not get the
+            # prompt in a span through a different library.
             ddtrace.patch_all(  # Auto-instrument FastAPI, HTTP, DB, etc.
                 openai=False,
                 anthropic=False,
@@ -523,6 +524,8 @@ def create_application() -> "FastAPI":
                 botocore=False,
                 langchain=False,
                 mistralai=False,
+                langgraph=False,
+                mcp=False,
             )
 
             logger.info(
@@ -555,7 +558,7 @@ def create_application() -> "FastAPI":
                     f"agent={telemetry_settings.datadog_agent_host}:{telemetry_settings.datadog_agent_port}{git_info}"
                 )
         except Exception as e:
-            logger.error(f"Failed to initialize Datadog tracing/profiling: {e}", exc_info=True)
+            logger.error(f"Failed to initialize Datadog tracing/profiling: {type(e).__name__}", exc_info=True)
             if SENTRY_ENABLED:
                 sentry_sdk.capture_exception(e)
             # Don't fail application startup if Datadog initialization fails
@@ -782,7 +785,7 @@ def create_application() -> "FastAPI":
 
     @app.exception_handler(DatabaseLockNotAvailableError)
     async def database_lock_not_available_handler(request: Request, exc: DatabaseLockNotAvailableError):
-        logger.warning(f"Lock not available: {exc}. Original exception: {exc.original_exception}")
+        logger.warning(f"Lock not available: {type(exc).__name__}. Original exception: {exc.original_exception}")
         return JSONResponse(
             status_code=409,
             content={"detail": "The resource is currently locked by another operation. Please retry shortly."},
@@ -791,7 +794,7 @@ def create_application() -> "FastAPI":
 
     @app.exception_handler(DatabaseDeadlockError)
     async def database_deadlock_error_handler(request: Request, exc: DatabaseDeadlockError):
-        logger.error(f"Deadlock detected: {exc}. Original exception: {exc.original_exception}")
+        logger.error(f"Deadlock detected: {type(exc).__name__}. Original exception: {exc.original_exception}")
         return JSONResponse(
             status_code=409,
             content={"detail": "A database deadlock was detected. Please retry your request."},
@@ -803,14 +806,16 @@ def create_application() -> "FastAPI":
         from asyncpg.exceptions import DeadlockDetectedError
 
         if isinstance(exc.orig, DeadlockDetectedError):
-            logger.error(f"Deadlock detected (DBAPIError wrapper): {exc}")
+            logger.error(f"Deadlock detected (DBAPIError wrapper): {type(exc).__name__}")
             return JSONResponse(
                 status_code=409,
                 content={"detail": "A database deadlock was detected. Please retry your request."},
                 headers={"Retry-After": "1"},
             )
 
-        logger.error(f"Unhandled DBAPIError: {exc}", exc_info=True)
+        # the type, not the message: the message carries the bound
+        # SQL parameters, and those are the values the query was about
+        logger.error(f"Unhandled DBAPIError: {type(exc).__name__}", exc_info=True)
         if SENTRY_ENABLED:
             sentry_sdk.capture_exception(exc)
         return JSONResponse(
@@ -835,7 +840,7 @@ def create_application() -> "FastAPI":
 
     @app.exception_handler(DatabaseTimeoutError)
     async def database_timeout_error_handler(request: Request, exc: DatabaseTimeoutError):
-        logger.error(f"Timeout occurred: {exc}. Original exception: {exc.original_exception}")
+        logger.error(f"Timeout occurred: {type(exc).__name__}. Original exception: {exc.original_exception}")
         if SENTRY_ENABLED:
             sentry_sdk.capture_exception(exc)
 
@@ -1081,7 +1086,7 @@ def create_application() -> "FastAPI":
                 )
                 print("▶ SQLAlchemy synchronous operation instrumentation enabled")
             except Exception as e:
-                logger.warning(f"Failed to setup SQLAlchemy instrumentation: {e}")
+                logger.warning(f"Failed to setup SQLAlchemy instrumentation: {type(e).__name__}")
                 # Don't fail startup if instrumentation fails
 
         # Ensure our validation handler overrides tracing's handler when tracing is enabled
