@@ -528,6 +528,16 @@ class AgentSerializationManager:
         Raises:
             AgentFileImportError: If import fails
         """
+        # The reserved labels are refused BEFORE anything is created.
+        # The import creates tools, MCP servers and blocks; a reserved
+        # label would forge the prompt's structure, so the import is
+        # refused before any of that happens - not after the tools are
+        # already written.
+        from letta.security.block_text import validate_block_label
+
+        for _block_schema in getattr(schema, "blocks", None) or []:
+            validate_block_label(_block_schema.label)
+
         try:
             self._reset_state()
 

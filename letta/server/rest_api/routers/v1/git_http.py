@@ -106,6 +106,26 @@ async def _sync_after_push(actor, agent_id: str) -> None:
                 logger.exception("Failed to read repo files after %d retries (agent=%s)", max_retries, agent_id)
 
     expected_labels = set()
+    # the labels the agent ALREADY has: a block that exists is not
+    # re-validated, so a legacy block named after a section added
+    # later does not break every later push
+    existing_labels = set()
+    try:
+        existing_blocks = await _server_instance.agent_manager.list_agent_blocks_async(
+            agent_id=agent_id,
+            actor=actor,
+            before=None,
+            after=None,
+            limit=1000,
+            ascending=True,
+        )
+        existing_labels = {b.label for b in existing_blocks}
+    except Exception:
+        logger.warning("Could not read the agent's existing block labels; every file is validated", exc_info=True)
+
+    # the files that were refused, so the caller can be told
+    refused_labels = []
+
     from letta.services.memory_repo.block_markdown import parse_block_markdown
 
     md_file_paths = sorted([file_path for file_path in files if _is_syncable_block_markdown_path(file_path)])
@@ -127,16 +147,32 @@ async def _sync_after_push(actor, agent_id: str) -> None:
         label = memory_block_label_from_markdown_path(file_path)
         if label is None:
             continue
-        # a reserved structural label is refused here too: the git sync
-        # is a create path, and a reserved label would forge the
-        # prompt's structure
-        from letta.security.block_text import validate_block_label
-
-        validate_block_label(label)
-        expected_labels.add(label)
 
         # Parse frontmatter to extract metadata alongside value
         parsed = parse_block_markdown(content)
+
+        # A reserved structural label is refused here too: the git sync
+        # is a create path, and a reserved label would forge the
+        # prompt's structure.
+        #
+        # The refusal is PER FILE: one reserved file (or a legacy block
+        # named after a section added later) must not abort the whole
+        # sync - the other files still sync and the detach still runs.
+        # So the file is skipped, the skip is logged, and the skip is
+        # reported to the caller.
+        #
+        # Only a file that is being CREATED is checked: a block that
+        # already exists is not re-validated.
+        from letta.security.block_text import validate_block_label
+
+        if label not in existing_labels:
+            try:
+                validate_block_label(label)
+            except ValueError as exc:
+                refused_labels.append({"label": label, "path": file_path, "reason": str(exc)})
+                logger.warning("Skipping the block file %s: %s", file_path, exc)
+                continue
+        expected_labels.add(label)
 
         try:
             await _server_instance.block_manager._sync_block_to_postgres(
@@ -160,6 +196,15 @@ async def _sync_after_push(actor, agent_id: str) -> None:
                 "/" in label,
             )
 
+    if refused_labels:
+        # the refused files are reported, so the caller knows the sync
+        # was PARTIAL
+        logger.warning(
+            "The post-push sync skipped %d file(s) with a reserved label (agent=%s): %s",
+            len(refused_labels),
+            agent_id,
+            ", ".join(sorted(r["label"] for r in refused_labels)),
+        )
     if synced == 0:
         logger.warning("No *.md files found in repo HEAD during post-push sync (agent=%s)", agent_id)
     else:

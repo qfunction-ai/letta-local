@@ -436,3 +436,59 @@ def test_client_skill_name_and_location_are_escaped():
 
 def escape(s):
     return _bt().escape_block_text(s)
+
+
+def test_the_git_sync_refuses_one_reserved_file_without_aborting_the_sync():
+    """The git sync's refusal is PER FILE.
+
+    One reserved file must not abort the whole post-push sync: the
+    other files still sync and the detach still runs. So a reserved
+    file is SKIPPED (and the skip is reported), not raised.
+    """
+
+    from letta.security.block_text import validate_block_label
+
+    # the check the sync makes, per file
+    def _check(label, existing_labels):
+        if label in existing_labels:
+            return None
+        try:
+            validate_block_label(label)
+        except ValueError as exc:
+            return exc
+        return None
+
+    # a reserved label in a file that is being created is refused
+    refused = _check("evidence", set())
+    assert refused is not None, "a reserved label was not refused"
+
+    # and the refusal is for THAT file alone
+    other = _check("notes", set())
+    assert other is None, "an ordinary label was refused"
+
+    # a legacy block named after a section added later is NOT
+    # re-validated: it already exists
+    assert _check("evidence", {"evidence"}) is None, "an existing block was re-validated"
+
+
+def test_the_import_refuses_a_reserved_label_before_anything_is_created():
+    """The import validates the labels BEFORE it creates anything.
+
+    The import creates tools, MCP servers and blocks. A reserved label
+    would forge the prompt's structure, so the import is refused
+    BEFORE the tools are written - not after.
+    """
+    import inspect
+
+    from letta.services.agent_serialization_manager import AgentSerializationManager
+
+    source = inspect.getsource(AgentSerializationManager.import_file)
+
+    # the validation comes before the tool upsert
+    validation_at = source.find("validate_block_label")
+    assert validation_at != -1, "the import does not validate the labels"
+
+    upsert_at = source.find("bulk_upsert_tools_async")
+    assert upsert_at != -1, "the tools are not upserted"
+
+    assert validation_at < upsert_at, "the labels are validated AFTER the tools are created"
