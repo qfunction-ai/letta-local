@@ -1089,23 +1089,30 @@ def test_the_isolated_copy_is_written_and_the_original_is_untouched(monkeypatch)
     The test drives the REAL save path with a trusted state whose
     block is the isolated copy.
     """
-    org_id, _owner, other, base_id, _b_state = _shared_setup(monkeypatch)
+    org_id, owner, other, base_id, _b_state = _shared_setup(monkeypatch)
 
-    # the agent's ORIGINAL block
-    base_id = _run(_make_block(org_id, "persona", "the original content"))
+    # the agent's ORIGINAL block: the one the agent holds, with ITS own
+    # content. The write below must not touch it.
+    original_value = "the original content"
+    base_id = _run(_make_block(org_id, "persona", original_value, owner_agent_id=owner))
     # the ISOLATED COPY: a different block, owned by the conversation's
     # agent, sharing the label
-    isolated_id = _run(_make_block(org_id, "persona", "the copy's content", owner_agent_id=other))
+    isolated_id = _run(_make_block(org_id, "persona", "the copy's original content", owner_agent_id=other))
 
     from letta.schemas.block import Block as PydanticBlock
     from letta.schemas.memory import Memory
     from letta.security.block_writer import AgentToolWriter
     from letta.services.agent_manager import AgentManager
 
+    # the write's value is DIFFERENT from the one the copy was seeded
+    # with: a write that writes the seeded value would leave the copy
+    # looking untouched, and the test would prove nothing
+    written_value = "the copy's NEW content"
+
     isolated_pb = PydanticBlock.model_construct(
         id=isolated_id,
         label="persona",
-        value="the copy's content",
+        value=written_value,
         read_only=False,
     )
     trusted_memory = Memory(blocks=[isolated_pb])
@@ -1124,10 +1131,10 @@ def test_the_isolated_copy_is_written_and_the_original_is_untouched(monkeypatch)
 
     # the ISOLATED COPY took the write
     copied = _run(_read_block(isolated_id))
-    assert copied.value == "the copy's content", f"the write did not land on the copy: {copied.value!r}"
-    # and the ORIGINAL is untouched
+    assert copied.value == written_value, f"the write did not land on the copy: {copied.value!r}"
+    # and the agent's OWN block is untouched
     original = _run(_read_block(base_id))
-    assert original.value == "the original content", f"the original block was written: {original.value!r}"
+    assert original.value == original_value, f"the original block was written: {original.value!r}"
 
 
 def test_the_owner_check_reads_the_block_that_is_written(monkeypatch):

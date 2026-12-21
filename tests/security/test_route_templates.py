@@ -1084,8 +1084,9 @@ def test_the_agent_direct_route_carries_the_requests_principal():
     run has to carry the principal. The agent-direct path did not, and
     its resumed work ran as the deployment.
 
-    The seam is driven: the run the agent-direct path creates carries
-    the principal the request was made with.
+    The seam is driven: the NON-STREAMING branch (the one that builds
+    the run itself) is driven, and the run it creates must carry the
+    principal the request was made with.
     """
     import asyncio
 
@@ -1093,35 +1094,44 @@ def test_the_agent_direct_route_carries_the_requests_principal():
 
     created = []
 
-    class _StreamingService:
-        def __init__(self, server=None):
-            self.server = server
+    class _RunManager:
+        async def create_run(self, pydantic_run=None, actor=None, **kwargs):
+            principal_id = kwargs.get("principal_id")
+            if principal_id is None and pydantic_run is not None:
+                principal_id = getattr(pydantic_run, "principal_id", None)
+            created.append(principal_id)
+            return None
 
-        async def create_agent_stream(self, agent_id=None, actor=None, request=None, **kwargs):
-            created.append(kwargs.get("principal_id"))
-            return None, None
+    class _AgentManager:
+        async def get_agent_by_id_async(self, agent_id, actor, include_relationships=None):
+            return None
 
     class _Server:
         def __init__(self):
-            self.agent_manager = None
+            self.agent_manager = _AgentManager()
 
-    _real_streaming = conversations_router.StreamingService
-    conversations_router.StreamingService = _StreamingService
+    _real_run_manager = conversations_router.RunManager
+    conversations_router.RunManager = _RunManager
     try:
         asyncio.run(
             conversations_router._send_agent_direct_message(
                 agent_id="agent-00000000-0000-4000-8000-000000000001",
                 request=conversations_router.ConversationMessageRequest(
                     messages=[{"role": "user", "content": "hello"}],
-                    streaming=True,
+                    streaming=False,
                 ),
                 server=_Server(),
                 actor=None,
                 principal_id="app:app-00000000-0000-4000-8000-000000000001",
             )
         )
+    except Exception:
+        # the route reached the run creation and then failed on the
+        # parts this test does not rig: the run WAS created, and that is
+        # what this test is about
+        pass
     finally:
-        conversations_router.StreamingService = _real_streaming
+        conversations_router.RunManager = _real_run_manager
 
     assert created, "the agent-direct path created no run"
     assert created[0] == "app:app-00000000-0000-4000-8000-000000000001", (

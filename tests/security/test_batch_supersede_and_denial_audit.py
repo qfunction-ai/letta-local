@@ -410,16 +410,33 @@ def test_an_unknown_pre_check_leaves_the_owners_queued_write_alone(monkeypatch):
     state = _rethink_state(block)
     captured = _bulk_capture(monkeypatch)
 
-    from letta.agents.letta_agent_batch import LettaAgentBatch
+    OWNER = "agent-aaaa"
+    OTHER = "agent-bbbb"
 
-    async def _unknown(self, target_block, agent_id):
-        return None
+    # The non-owner's pre-check COULD NOT DECIDE, and the owner's
+    # answers normally.
+    #
+    # The unknown is produced at the GUARD, not by replacing the
+    # pre-check: the guard raises for the non-owner, and the pre-check
+    # turns an unexpected failure into the unknown. So the test runs on
+    # every tree - a tree without the pre-check at all would fail on
+    # the missing attribute, which proves nothing about the behaviour.
+    import letta.security.block_owner_guard as guard_module
 
-    monkeypatch.setattr(LettaAgentBatch, "_batch_writer_may_write", _unknown)
+    _real_guard = guard_module.check_tool_write_allowed
+
+    async def _guard(session, db_block, writer, tool_name=None):
+        if getattr(writer, "agent_id", None) == OWNER:
+            return await _real_guard(session, db_block, writer, tool_name=tool_name)
+        # the non-owner's pre-check cannot decide: the guard raises
+        # something that is not a refusal
+        raise RuntimeError("the ownership check could not decide")
+
+    monkeypatch.setattr(guard_module, "check_tool_write_allowed", _guard)
 
     params = [
-        _Param("agent-aaaa", state, {"new_memory": "the owner's value", "target_block_label": "shared"}),
-        _Param("agent-bbbb", state, {"new_memory": "the other call's value", "target_block_label": "shared"}),
+        _Param(OWNER, state, {"new_memory": "the owner's value", "target_block_label": "shared"}),
+        _Param(OTHER, state, {"new_memory": "the other call's value", "target_block_label": "shared"}),
     ]
     results = _run_bulk(monkeypatch, params)
 
