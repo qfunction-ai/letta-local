@@ -400,11 +400,20 @@ class RunManager:
             # context manager now handles commits
             # await session.commit()
 
-        # Release conversation lock if conversation_id was provided
+        # Release conversation lock if conversation_id was provided.
+        #
+        # The release carries the HOLDER's token. When the caller did
+        # not pass it (the status update, the cancel), the run's own
+        # metadata carries it - the run was created with the token it
+        # acquired the lock with. A release with no token never
+        # deletes a held lock: the lock is left to expire.
         if is_terminal_update and conversation_id:
+            release_token = lock_token
+            if release_token is None:
+                release_token = (run.metadata_ or {}).get("conversation_lock_token") if isinstance(run.metadata_, dict) else None
             try:
                 redis_client = await get_redis_client()
-                await redis_client.release_conversation_lock(conversation_id, token=lock_token)
+                await redis_client.release_conversation_lock(conversation_id, token=release_token)
             except Exception as lock_error:
                 logger.warning(f"Failed to release conversation lock for conversation {conversation_id}: {lock_error}")
 

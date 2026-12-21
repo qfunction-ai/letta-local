@@ -376,6 +376,17 @@ class StreamingService:
                 )
                 await redis_client.set(f"{REDIS_RUN_ID_PREFIX}:{agent_id}", run.id if run else None)
 
+                # the lock token rides in the run's metadata, so every
+                # terminal path (the generator's final update, the
+                # status update, the cancel) can read it back and
+                # release the lock with it
+                if run is not None and request_token:
+                    await self.runs_manager.update_run_by_id_async(
+                        run_id=run.id,
+                        update=RunUpdate(metadata={"conversation_lock_token": request_token}),
+                        actor=actor,
+                    )
+
                 # Store request_token -> run_id mapping for duplicate request recovery
                 # This allows detecting exact retry vs different request
                 if request_token:
@@ -403,6 +414,7 @@ class StreamingService:
                 provider_name=agent.llm_config.model_endpoint_type,
                 conversation_id=conversation_id,
                 lock_key=lock_key,  # For lock release (may differ from conversation_id)
+                lock_token=request_token,
                 client_tools=request.client_tools,
                 client_skills=request.client_skills,
                 override_system=request.override_system,
@@ -590,6 +602,9 @@ class StreamingService:
         provider_name: str,
         conversation_id: Optional[str] = None,
         lock_key: Optional[str] = None,
+        # the holder's lock token: the terminal update releases the
+        # lock with it
+        lock_token: Optional[str] = None,
         client_tools: Optional[list[ClientToolSchema]] = None,
         client_skills=None,
         override_system: str | None = None,
@@ -605,6 +620,9 @@ class StreamingService:
         Returns:
             Async iterator that yields chunks with proper error handling
         """
+
+        # the lock token, captured for the generator's terminal update
+        lock_release_token = lock_token
 
         async def error_aware_stream():
             """Stream that handles early LLM errors gracefully in streaming format."""
@@ -861,6 +879,10 @@ class StreamingService:
                             RunUpdate(status=run_status, stop_reason=stop_reason_value, metadata=error_data), agent_loop
                         ),
                         actor=actor,
+                        # the holder's token: without it the release
+                        # would be skipped, and the lock would sit
+                        # until it expired
+                        lock_token=lock_release_token,
                     )
 
                 in_flight_counter.add(-1, attributes=in_flight_attrs)

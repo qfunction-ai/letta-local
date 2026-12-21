@@ -4,7 +4,6 @@ from typing import Any, Dict, List, Optional, Set, Union
 
 from letta.constants import (
     CONVERSATION_LOCK_PREFIX,
-    CONVERSATION_LOCK_TTL_SECONDS,
     MEMORY_REPO_LOCK_PREFIX,
     MEMORY_REPO_LOCK_TTL_SECONDS,
     OTID_RUN_PREFIX,
@@ -31,6 +30,41 @@ except ImportError:
 logger = get_logger(__name__)
 
 _client_instance = None
+
+
+# The compare-and-delete, in ONE atomic Redis operation: a GET
+# followed by a DELETE leaves a window in which another run takes the
+# lock, and the DELETE then removes THAT run's lock.
+_RELEASE_LOCK_IF_TOKEN_MATCHES = """
+local current = redis.call('GET', KEYS[1])
+if current == false then
+    return 0
+end
+if current == ARGV[1] then
+    redis.call('DEL', KEYS[1])
+    return 1
+end
+return 0
+"""
+
+
+def conversation_lock_ttl_seconds() -> int:
+    """The conversation lock's TTL: the run wall clock plus a margin.
+
+    Read from the settings AT THE TIME THE LOCK IS TAKEN, so the lock
+    always outlasts the run that holds it even when the settings were
+    not loaded when the constants module was imported. The default
+    (900 s run wall clock) gives a 960 s TTL.
+    """
+    try:
+        from letta.settings import settings as _settings
+
+        run_wall_clock = int(getattr(_settings, "run_wall_clock_seconds", 900))
+    except Exception:
+        run_wall_clock = 900
+    # the margin covers the connection setup and the teardown around
+    # the run itself
+    return max(300, run_wall_clock) + 60
 
 
 class AsyncRedisClient:
@@ -213,7 +247,7 @@ class AsyncRedisClient:
         lock = Lock(
             client,
             lock_key,
-            timeout=CONVERSATION_LOCK_TTL_SECONDS,
+            timeout=conversation_lock_ttl_seconds(),
             blocking=False,
             thread_local=False,  # We manage token explicitly
             raise_on_release_error=False,  # We handle release errors ourselves
@@ -251,25 +285,39 @@ class AsyncRedisClient:
         try:
             client = await self.get_client()
             lock_key = f"{CONVERSATION_LOCK_PREFIX}{conversation_id}"
-            if token is not None:
-                # the compare-and-delete: only the holder deletes
+            if token is None:
+                # A release with no token NEVER deletes a lock that is
+                # held: without the holder's token there is no way to
+                # tell whether the lock is still ours. Deleting it
+                # would free the conversation for a third run while
+                # the holder is still running. The lock is left to
+                # expire.
                 current = await client.get(lock_key)
                 if current is None:
                     # the lock is already gone (expired, or released)
                     return False
-                if isinstance(current, bytes):
-                    current = current.decode("utf-8", "replace")
-                if current != token:
-                    # someone else holds it now: leave it alone
-                    logger.warning(
-                        "Not releasing the conversation lock for conversation %s: it is held by another run",
-                        conversation_id,
-                    )
-                    return False
-                await client.delete(lock_key)
+                logger.warning(
+                    "Not releasing the conversation lock for conversation %s: no holder token was given, so the lock is left to expire",
+                    conversation_id,
+                )
+                return False
+            # the compare-and-delete, in ONE atomic operation: between
+            # a GET and a DELETE another run could take the lock, and
+            # the DELETE would then remove THAT run's lock
+            deleted = await client.eval(
+                _RELEASE_LOCK_IF_TOKEN_MATCHES,
+                1,
+                lock_key,
+                token,
+            )
+            if deleted:
                 return True
-            await client.delete(lock_key)
-            return True
+            # the lock was gone, or another run holds it now
+            logger.warning(
+                "Not releasing the conversation lock for conversation %s: it is not held by this run",
+                conversation_id,
+            )
+            return False
         except Exception as e:
             logger.warning(f"Failed to release conversation lock for conversation {conversation_id}: {e}")
             return False
