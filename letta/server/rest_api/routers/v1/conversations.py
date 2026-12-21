@@ -1,6 +1,7 @@
 import asyncio
 from datetime import timedelta
 from typing import Annotated, Any, Dict, List, Literal, Optional
+from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
@@ -345,12 +346,19 @@ async def _send_agent_direct_message(
 
     request_token = derive_request_token(message_otids)
 
-    # Acquire lock using agent_id as lock key
+    # Acquire lock using agent_id as lock key.
+    #
+    # The lock's token is SERVER-RANDOM: it proves the caller holds
+    # the lock, so it must be unique per acquisition. The request
+    # token (the hash of the client's otids) is for DEDUPLICATION and
+    # is not unique - two acquisitions with the same otids share it,
+    # and one holder's release could then delete another's lock.
+    lock_token = str(uuid4())
     if not isinstance(redis_client, NoopAsyncRedisClient):
         try:
             await redis_client.acquire_conversation_lock(
                 conversation_id=agent_id,
-                token=request_token,
+                token=lock_token,
             )
 
         except ConversationBusyError as e:
@@ -408,7 +416,7 @@ async def _send_agent_direct_message(
     finally:
         # Release lock - the token-checked release: this request only
         # frees the lock if it still holds it
-        await redis_client.release_conversation_lock(agent_id, token=request_token)
+        await redis_client.release_conversation_lock(agent_id, token=lock_token)
 
 
 @router.post(
