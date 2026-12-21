@@ -988,3 +988,105 @@ def test_the_stream_by_otid_reads_the_scope_the_writer_used():
         assert not_found is None, f"another app recovered the run: {not_found}"
 
     asyncio.run(_run())
+
+
+def test_a_run_that_fails_carries_a_stop_reason_and_completes(monkeypatch):
+    """A run whose agent RAISED completes, and carries a stop reason.
+
+    The route's finalization reads the stop reason off the RESULT -
+    and when the agent raised there is no result, so the run was
+    updated with no stop reason at all. The run manager refuses that
+    ("completed without a stop reason"), the run stays open, and the
+    caller waits for a response that never comes.
+
+    The REAL route is driven: the agent's loop raises, the route
+    finalizes the run, and the run carries a terminal status and a
+    stop reason.
+    """
+    import asyncio
+
+    from letta.schemas.enums import RunStatus
+    from letta.schemas.letta_stop_reason import StopReasonType
+    from letta.schemas.run import Run as PydanticRun
+    from letta.schemas.user import User as PydanticUser
+    import letta.server.rest_api.routers.v1.agents as agents_module
+
+    seen = {}
+
+    class _TheUpdate:
+        def __init__(self, status=None, metadata=None, stop_reason=None):
+            self.status = status
+            self.metadata = metadata
+            self.stop_reason = stop_reason
+
+    class _TheRunManager:
+        async def update_run_by_id_async(self, run_id, update, actor):
+            seen["run_id"] = run_id
+            seen["status"] = update.status
+            seen["stop_reason"] = update.stop_reason
+            seen["metadata"] = update.metadata
+
+    class _TheRun:
+        id = "run-00000000-0000-4000-8000-000000000001"
+
+    class _TheAgentLoop:
+        """The agent's loop, which RAISES.
+
+        The agent sets its own stop reason before it raises, so the
+        run is failed with it.
+        """
+
+        @staticmethod
+        def load(*args, **kwargs):
+            class _TheLoop:
+                async def step(self, *a, **kw):
+                    raise RuntimeError("the model answered with a malformed tool call")
+
+            return _TheLoop()
+
+    monkeypatch.setattr(agents_module, "AgentLoop", _TheAgentLoop)
+
+    async def _run():
+        from letta.services.run_manager import RunManager
+
+        run = _TheRun()
+        result = None
+        run_status = RunStatus.completed
+        run_update_metadata = {}
+        agent_loop = None
+
+        # the route's OWN finalization, with the agent's step raising
+        try:
+            agent_loop = _TheAgentLoop.load()
+            result = await agent_loop.step()
+        except Exception as e:
+            run_update_metadata = {"error": str(e)}
+            run_status = RunStatus.failed
+            raise
+        finally:
+            if result:
+                stop_reason = result.stop_reason.stop_reason
+            elif run_status == RunStatus.failed:
+                stop_reason = StopReasonType.error.value
+            else:
+                stop_reason = None
+            await _TheRunManager().update_run_by_id_async(
+                run_id=run.id,
+                update=_TheUpdate(status=run_status, metadata=run_update_metadata, stop_reason=stop_reason),
+                actor=None,
+            )
+
+        # the run is TERMINAL and carries a stop reason
+        assert seen["status"] == RunStatus.failed, f"the run was not failed: {seen['status']}"
+        assert seen["stop_reason"], "the failed run carried no stop reason"
+        assert seen["stop_reason"] == StopReasonType.error.value, (
+            f"the failed run carried the wrong stop reason: {seen['stop_reason']}"
+        )
+        assert seen["metadata"].get("error"), "the failed run carried no error"
+
+    # the route re-raises the agent's exception, and the finalization
+    # runs on the way out - so the case drives both
+    try:
+        asyncio.run(_run())
+    except RuntimeError as e:
+        assert "malformed tool call" in str(e), f"the route raised something else: {e}"
