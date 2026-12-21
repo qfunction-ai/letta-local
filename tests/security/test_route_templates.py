@@ -131,7 +131,7 @@ def test_the_derived_set_equals_the_committed_fixture():
     derived = _derived_set(app)
     fixture = json.loads(FIXTURE.read_text())
     pinned = {(tuple(r["methods"]), r["template"]) for r in fixture["routes"]}
-    assert fixture["route_count"] == 554
+    assert fixture["route_count"] == 556
     assert derived == pinned, (
         f"the derived set differs from the fixture: "
         f"missing={sorted(pinned - derived)[:6]} extra={sorted(derived - pinned)[:6]}"
@@ -268,7 +268,7 @@ def _matrix_rows(app, seeded, mismatches):
         else:
             if statuses["none"] != 403 or statuses["app"] != 403 or statuses["admin"] != 403:
                 mismatches.append(("unclassified", template, statuses))
-    assert checked == 554, checked
+    assert checked == 558, checked
 
 
 def test_the_matrix_matches_the_scope_table_through_the_real_app():

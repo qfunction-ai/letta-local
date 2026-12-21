@@ -4,7 +4,10 @@ from letta.server.rest_api.routers.v1.agents import router as agents_router
 from letta.server.rest_api.routers.v1.anthropic import router as anthropic_router
 from letta.server.rest_api.routers.v1.archives import router as archives_router
 from letta.server.rest_api.routers.v1.blocks import router as blocks_router
-from letta.server.rest_api.routers.v1.chat_completions import router as chat_completions_router, router as openai_chat_completions_router
+from letta.server.rest_api.routers.v1.chat_completions import (
+    legacy_router as chat_completions_legacy_router,
+    router as chat_completions_router,
+)
 from letta.server.rest_api.routers.v1.conversations import router as conversations_router
 from letta.server.rest_api.routers.v1.embeddings import router as embeddings_router
 from letta.server.rest_api.routers.v1.folders import router as folders_router
@@ -22,6 +25,7 @@ from letta.server.rest_api.routers.v1.llms import router as llm_router
 from letta.server.rest_api.routers.v1.mcp_servers import router as mcp_servers_router
 from letta.server.rest_api.routers.v1.messages import router as messages_router
 from letta.server.rest_api.routers.v1.observability import router as observability_router
+from letta.server.rest_api.routers.v1.openai_models import router as openai_models_router
 from letta.server.rest_api.routers.v1.passages import router as passages_router
 from letta.server.rest_api.routers.v1.providers import router as providers_router
 from letta.server.rest_api.routers.v1.runs import router as runs_router
@@ -45,7 +49,9 @@ ROUTERS = [
     agent_files_router,
     agent_policies_router,
     conversations_router,
+    chat_completions_legacy_router,
     chat_completions_router,
+    openai_models_router,
     git_http_router,
     groups_router,
     identities_router,
@@ -68,7 +74,6 @@ ROUTERS = [
     passages_router,
     voice_router,
     embeddings_router,
-    openai_chat_completions_router,
     security_router,
     observability_router,
 ]

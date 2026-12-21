@@ -1161,6 +1161,11 @@ case_family("/v1/blocks/{block_id}/identities/detach/{identity_id}", {"PATCH": S
 # ---- chat completions -------------------------------------------------------
 
 case("/v1/chat/completions", "POST", S(body=lambda ids: {"model": "letta/auto", "messages": [{"role": "user", "content": "hi"}], "agent_id": ids["agent_a"]}, handler="chat"))
+# the OpenAI-compatible surface (S1): the models list and the chat
+# completion, both app-scoped
+case("/v1/openai/models", "GET", S(handler="llm", mutation=False))
+case("/v1/openai/models/{agent_id}", "GET", S("agent", handler="llm", mutation=False))
+case("/v1/openai/chat/completions", "POST", S(body=lambda ids: {"model": "letta/auto", "messages": [{"role": "user", "content": "hi"}], "agent_id": ids["agent_a"]}, handler="chat"))
 
 # ---- conversations ----------------------------------------------------------
 

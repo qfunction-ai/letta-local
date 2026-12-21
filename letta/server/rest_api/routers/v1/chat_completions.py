@@ -18,7 +18,18 @@ from letta.services.streaming_service import StreamingService
 
 logger = get_logger(__name__)
 
-router = APIRouter(tags=["chat"])
+# The OpenAI-compatible surface. The router carries the "/openai" prefix
+# and the routes inside it carry the "/v1/..." segment themselves, the
+# same shape as the anthropic router (APIRouter(prefix="/anthropic")
+# + "/v1/messages"): the full path is /v1/openai/chat/completions.
+#
+# The LEGACY path /v1/chat/completions is kept and served by the SAME
+# handler: an existing client keeps working, and the two paths cannot
+# drift because they are one function.
+router = APIRouter(prefix="/openai", tags=["chat"])
+
+# the legacy mount: the same handler under the old path
+legacy_router = APIRouter(tags=["chat"])
 
 
 class ChatCompletionRequest(BaseModel):
@@ -132,6 +143,15 @@ async def _handle_chat_completion(
         }
     },
     operation_id="create_chat_completion",
+)
+# The legacy path: the SAME handler, registered on the legacy router, so
+# an existing client keeps working. It is out of the OpenAPI schema (the
+# new path is the documented one) but it is a real, classified route.
+@legacy_router.post(
+    "/chat/completions",
+    response_model=ChatCompletion,
+    include_in_schema=False,
+    operation_id="create_chat_completion_legacy",
 )
 async def create_chat_completion(
     raw_request: Request,

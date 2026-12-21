@@ -1,6 +1,6 @@
 {
  "recorded_at_head": "b84e7e48f12f1c064e88f1122cb9c82649eaac88",
- "route_count": 554,
+ "route_count": 556,
  "routes": [
   {
    "methods": [
@@ -249,12 +249,6 @@
     "POST"
    ],
    "template": "/latest/agents/{agent_id}/export"
-  },
-  {
-   "methods": [
-    "GET"
-   ],
-   "template": "/latest/agents/{agent_id}/files"
   },
   {
    "methods": [
@@ -618,19 +612,13 @@
    "methods": [
     "PATCH"
    ],
-   "template": "/latest/blocks/{block_id}/owner"
+   "template": "/latest/blocks/{block_id}/identities/detach/{identity_id}"
   },
   {
    "methods": [
     "PATCH"
    ],
-   "template": "/latest/blocks/{block_id}/identities/detach/{identity_id}"
-  },
-  {
-   "methods": [
-    "POST"
-   ],
-   "template": "/latest/chat/completions"
+   "template": "/latest/blocks/{block_id}/owner"
   },
   {
    "methods": [
@@ -1111,6 +1099,24 @@
     "GET"
    ],
    "template": "/latest/observability/tool-calls"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/openai/chat/completions"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/openai/models"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/openai/models/{agent_id}"
   },
   {
    "methods": [
@@ -2002,12 +2008,6 @@
   },
   {
    "methods": [
-    "GET"
-   ],
-   "template": "/v1/agents/{agent_id}/files"
-  },
-  {
-   "methods": [
     "PATCH"
    ],
    "template": "/v1/agents/{agent_id}/files/close-all"
@@ -2362,19 +2362,13 @@
    "methods": [
     "PATCH"
    ],
-   "template": "/v1/blocks/{block_id}/owner"
+   "template": "/v1/blocks/{block_id}/identities/detach/{identity_id}"
   },
   {
    "methods": [
     "PATCH"
    ],
-   "template": "/v1/blocks/{block_id}/identities/detach/{identity_id}"
-  },
-  {
-   "methods": [
-    "POST"
-   ],
-   "template": "/v1/chat/completions"
+   "template": "/v1/blocks/{block_id}/owner"
   },
   {
    "methods": [
@@ -2855,6 +2849,24 @@
     "GET"
    ],
    "template": "/v1/observability/tool-calls"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/openai/chat/completions"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/openai/models"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/openai/models/{agent_id}"
   },
   {
    "methods": [

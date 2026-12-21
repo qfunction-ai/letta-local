@@ -268,6 +268,11 @@ ROUTE_SCOPES: Dict[str, str] = {
     "/v1/blocks/{block_id}/identities/attach/{identity_id}": "app",
     "/v1/blocks/{block_id}/identities/detach/{identity_id}": "app",
     "/v1/chat/completions": "app",
+    # the OpenAI-compatible surface (D1: /v1/openai/..., and its
+    # /latest/openai/... mirror)
+    "/v1/openai/chat/completions": "app",
+    "/v1/openai/models": "app",
+    "/v1/openai/models/{agent_id}": "app",
     "/v1/conversations/": "app",
     "/v1/conversations/{conversation_id}": "app",
     "/v1/conversations/{conversation_id}/cancel": "app",

@@ -55,6 +55,10 @@ def _rig(monkeypatch):
         unittest.mock.patch("letta.services.group_manager.db_registry", fake),
         unittest.mock.patch("letta.services.block_manager_git.db_registry", fake),
         unittest.mock.patch("letta.security.agent_security.db_registry", fake, create=True),
+        # the run manager binds the registry at IMPORT time
+        # (run_manager.py:24), so patching letta.server.db.db_registry
+        # is not enough - the module's own name has to be patched
+        unittest.mock.patch("letta.services.run_manager.db_registry", fake, create=True),
     )
     for c in ctx:
         c.start()
