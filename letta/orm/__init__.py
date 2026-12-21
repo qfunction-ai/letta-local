@@ -11,6 +11,7 @@ from letta.orm.blocks_agents import BlocksAgents as BlocksAgents
 from letta.orm.blocks_conversations import BlocksConversations as BlocksConversations
 from letta.orm.blocks_tags import BlocksTags as BlocksTags
 from letta.orm.conversation import Conversation as Conversation
+from letta.orm.conversation_user_scope import ConversationUserScope as ConversationUserScope
 from letta.orm.conversation_messages import ConversationMessage as ConversationMessage
 from letta.orm.deployment_state import DeploymentState as DeploymentState
 from letta.orm.file import FileMetadata as FileMetadata
