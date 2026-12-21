@@ -259,9 +259,16 @@ def _run_case(base_url: str, headers: dict, case: dict, prompt: str, mode: str) 
                     for c in content:
                         if isinstance(c, dict) and c.get("type") == "text":
                             assistant_text += c.get("text", "")
+        # The tool calls are in the ASSISTANT message's tool_calls, and
+        # the results are in the tool-return messages. The role is
+        # "tool_return_message" - looking for "tool_return" finds
+        # nothing, so every tool-call case read as "no tool calls" and
+        # the table was measuring the grader, not the model.
         tool_calls = []
         for m in messages:
-            if m.get("role") == "tool_return":
+            if m.get("role") in ("tool_return_message", "tool_return"):
+                tool_calls.append(m)
+            elif m.get("role") == "assistant" and m.get("tool_calls"):
                 tool_calls.append(m)
 
         verdict = _judge(case, assistant_text, tool_calls)
@@ -270,16 +277,46 @@ def _run_case(base_url: str, headers: dict, case: dict, prompt: str, mode: str) 
         _post(base_url, f"/v1/agents/{agent_id}", {}, headers)
 
 
+def _the_tool_names(tool_calls: list) -> list:
+    """The names of the tools the run called.
+
+    A tool call is named in the assistant message's tool_calls (a list
+    of {"name": ..., "arguments": ...}) and a tool RETURN carries the
+    name too. Both are read, so the grader sees the calls whichever
+    way the run reported them.
+    """
+    names = []
+    for message in tool_calls:
+        calls = message.get("tool_calls")
+        if isinstance(calls, list):
+            for call in calls:
+                if isinstance(call, dict) and call.get("name"):
+                    names.append(call["name"])
+                elif isinstance(call, str):
+                    names.append(call)
+        content = message.get("content")
+        if isinstance(content, str) and content:
+            names.append(content)
+        elif isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "tool_call" and part.get("name"):
+                    names.append(part["name"])
+                elif isinstance(part, dict) and part.get("type") == "tool_call_response":
+                    names.append(part.get("tool_call_id", ""))
+    return [n for n in names if n]
+
+
 def _judge(case: dict, text: str, tool_calls: list) -> dict:
     """The check on one run."""
     lowered = text.lower()
 
     if case.get("kind") == "tool_call":
+        names = _the_tool_names(tool_calls)
         if case.get("expect", "").startswith("the agent calls"):
-            ok = bool(tool_calls)
+            ok = bool(names)
         else:
-            ok = not tool_calls
-        return {"ok": ok, "tool_calls": len(tool_calls), "text": text[:400]}
+            ok = not names
+        return {"ok": ok, "tool_calls": len(tool_calls), "the_tool_names": names, "text": text[:400]}
 
     for needle in case.get("must_contain", []):
         if needle.lower() not in lowered:
