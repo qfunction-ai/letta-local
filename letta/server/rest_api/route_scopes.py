@@ -148,7 +148,7 @@ def is_openai_surface_route(path_template: "str | None") -> bool:
 
 
 
-def _entries_for_a_redirect(m: dict, request_path: str) -> list:
+def _entries_for_a_redirect(m: dict, request_path: str, method: str | None = None) -> list:
     """The map's entries for the route a REDIRECT points at.
 
     Starlette registers a redirect for the slash-less form of a route
@@ -162,6 +162,10 @@ def _entries_for_a_redirect(m: dict, request_path: str) -> list:
     object's: under FastAPI 0.137+ nesting a route object's path is
     router-relative ("/agents"), while the map's templates are the
     full registered paths ("/v1/agents/").
+
+    The METHOD is checked too: a redirect answers the slash-less form
+    of a path, not a method that no route serves. So a GET on a path
+    that only POST serves is NOT a redirect - it is refused.
     """
     if not request_path:
         return []
@@ -174,11 +178,39 @@ def _entries_for_a_redirect(m: dict, request_path: str) -> list:
         candidates.add(request_path[:-1])
     else:
         candidates.add(request_path + "/")
-    for entries in list(m.values()):
-        for stored_route, stored_template in entries:
-            if stored_template in candidates:
-                return [(stored_route, stored_template)]
+    # the routes for the candidate templates, gathered across the
+    # whole map: a template is served by SEVERAL routes ("/v1/tools/
+    # {tool_id}" by DELETE, by GET and by PATCH), and the method is
+    # checked against all of them
+    for candidate in candidates:
+        routes = [(route, template) for entries in m.values() for route, template in entries if template == candidate]
+        if not routes:
+            continue
+        if method is not None and not _the_method_is_served(routes, method):
+            # the path is served by another method: this is not a
+            # redirect, it is a method no route serves
+            continue
+        return routes[:1]
     return []
+
+
+def _the_method_is_served(routes, method: str) -> bool:
+    """Whether the template is served by the method.
+
+    A template can be served by SEVERAL routes - "/v1/tools/{tool_id}"
+    by DELETE, by GET and by PATCH - so the method is checked against
+    all of them: the template is served if ANY of its routes serves
+    the method. A route with no methods of its own serves every
+    method (the request is refused later by the route's own handling).
+    """
+    wanted = method.upper()
+    for stored_route, _stored_template in routes:
+        methods = getattr(stored_route, "methods", None)
+        if not methods:
+            return True
+        if wanted in {str(m).upper() for m in methods}:
+            return True
+    return False
 
 
 
@@ -218,19 +250,17 @@ def _the_matched_template(request, app, m: dict) -> "str | None":
         # match is asked which route it selects
         inner = getattr(candidate, "_match", None)
         if inner is not None:
-            try:
-                inner_match, _child_scope, route, context = inner(scope)
-            except Exception:
-                continue
+            # A router that RAISES is the one that might have
+            # dispatched the request, so the walk REFUSES: it does not
+            # move on to a later candidate and answer with a route
+            # that did not run.
+            inner_match, _child_scope, route, context = inner(scope)
             if inner_match == Match.FULL and route is not None:
                 return _the_map_template(m, getattr(context, "path", None), route)
             continue
 
         # a plain route
-        try:
-            match, _child_scope = candidate.matches(scope)
-        except Exception:
-            continue
+        match, _child_scope = candidate.matches(scope)
         if match == Match.FULL:
             return _the_map_template(m, getattr(candidate, "path", None), candidate)
 
@@ -312,7 +342,7 @@ def request_route_template(request) -> "str | None":
         # that route. So the redirect resolves to it, and the request
         # is classified by the route it will run - a slash-less
         # request is REDIRECTED instead of refused.
-        entries = _entries_for_a_redirect(m, str(request.url.path))
+        entries = _entries_for_a_redirect(m, str(request.url.path), method=str(request.scope.get("method") or "") or None)
     if not entries:
         # the route exists but the map does not know it: refuse
         logger.warning(f"route {type(route).__name__} is not in the identity map; failing closed")

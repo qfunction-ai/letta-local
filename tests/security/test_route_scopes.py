@@ -20,7 +20,7 @@ import httpx
 import pytest
 from fastapi import Depends, FastAPI
 
-from letta.server.rest_api.middleware.auth import AuthMiddleware, PUBLIC_PATHS
+from letta.server.rest_api.middleware.auth import PUBLIC_PATHS, AuthMiddleware
 from letta.server.rest_api.principal import enforce_principal
 from letta.server.rest_api.route_scopes import ROUTE_SCOPES, classify
 
@@ -62,8 +62,8 @@ def registry(monkeypatch):
 
     from sqlalchemy.ext.asyncio import create_async_engine
 
-    from letta.orm.base import Base
     import letta.server.db as dbmod
+    from letta.orm.base import Base
 
     engine = create_async_engine("sqlite+aiosqlite://", connect_args={"check_same_thread": False})
 
@@ -365,18 +365,12 @@ def test_a_route_is_classified_by_the_route_that_runs_not_by_the_path():
     """
     import asyncio
 
-    from fastapi import FastAPI
-    from httpx import ASGITransport, AsyncClient
-
-    from letta.server.rest_api.route_scopes import build_route_identity_map, request_route_template
-
-    # the real routers, in the real order
-    from letta.server.rest_api.routers.v1 import providers as providers_router
-    from letta.server.rest_api.routers.v1 import tools as tools_router
-
     # a FRESH app: the routers are mounted with their prefixes, and
     # the scope the request carries is the one the app dispatches on
     from letta.server.rest_api.app import create_application
+    from letta.server.rest_api.route_scopes import build_route_identity_map, request_route_template
+
+    # the real routers, in the real order
 
     app = create_application()
 
@@ -386,7 +380,6 @@ def test_a_route_is_classified_by_the_route_that_runs_not_by_the_path():
 
     async def _template(method, path):
         scope = {"type": "http", "method": method, "path": path, "headers": [], "app": app, "root_path": ""}
-        from letta.server.rest_api import route_scopes as rs
 
         return request_route_template(Request(scope))
 
@@ -412,11 +405,7 @@ def test_a_path_that_matches_no_route_is_refused_even_when_a_lookalike_exists():
     """
     import asyncio
 
-    from fastapi import FastAPI
-    from httpx import ASGITransport, AsyncClient
-
     from letta.server.rest_api import route_scopes
-    from letta.server.rest_api.routers.v1 import agents as agents_router
 
     # a FRESH app: the routers are mounted with their prefixes, and
     # the scope the request carries is the one the app dispatches on
@@ -433,23 +422,6 @@ def test_a_path_that_matches_no_route_is_refused_even_when_a_lookalike_exists():
 
     # the real route resolves
     template = asyncio.run(_template("GET", "/v1/agents/agent-00000000-0000-4000-8000-000000000000"))
-    if template != "/v1/agents/{agent_id}":
-        from letta.server.rest_api import route_scopes as rs
-        from starlette.routing import Match
-        scope = {"type": "http", "method": "GET", "path": "/v1/agents/agent-00000000-0000-4000-8000-000000000000", "headers": [], "app": app, "root_path": ""}
-        for candidate in app.routes:
-            inner = getattr(candidate, "_match", None)
-            if inner is None:
-                continue
-            mm, _cs, rr, cc = inner(scope)
-            if mm == Match.FULL:
-                print("   the dispatched route:", type(rr).__name__, getattr(rr, "path", None), id(rr))
-                print("   the dispatched context's path:", getattr(cc, "path", None))
-                print("   the dispatched route in the map:", id(rr) in m)
-                for k, entries in list(m.items())[:400]:
-                    for sr, st in entries:
-                        if st == "/v1/agents/{agent_id}":
-                            print("   the map's route for that template:", type(sr).__name__, getattr(sr, "path", None), id(sr))
     assert template == "/v1/agents/{agent_id}", template
 
     # a path that no route serves is refused - even though
@@ -458,3 +430,195 @@ def test_a_path_that_matches_no_route_is_refused_even_when_a_lookalike_exists():
 
     # and a method no route serves is refused
     assert asyncio.run(_template("DELETE", "/v1/agents")) is None, "a method no route serves was classified"
+
+
+class _TheRig:
+    """The sqlite registry, as a context manager.
+
+    The app's own routes read the registry, so the app runs on the rig
+    for this test - and the credential is minted on the same one. It is
+    a context manager (not a fixture) so the OTHER tests in this file
+    keep the real registry.
+    """
+
+    def __enter__(self):
+        from tests.security.test_openai_surface_routes import registry as _registry
+
+        self._gen = _registry.__wrapped__()
+        self.engine = next(self._gen)
+        return self.engine
+
+    def __exit__(self, *exc_info):
+        try:
+            next(self._gen)
+        except StopIteration:
+            pass
+        return False
+
+
+def _a_real_app_token():
+    """A real app credential, minted on the sqlite rig.
+
+    The auth middleware resolves the bearer to an app principal, so
+    the request has to carry a credential that EXISTS. A made-up bearer
+    is refused by the MIDDLEWARE (401) before the route's own scope
+    runs, and the test would prove nothing.
+    """
+    import asyncio
+
+    async def _mint():
+        import uuid
+
+        from letta.orm.app_security_managers import AppCredentialManager, AppOrganizationManager, AppPrincipalManager
+        from letta.orm.organization import Organization
+        from letta.server.db import db_registry
+
+        app_row = await AppPrincipalManager().create("the route test app")
+        async with db_registry.async_session() as session:
+            session.add(Organization(id="org-route-test", name="the route test org", privileged_tools=False))
+            await session.flush()
+        await AppOrganizationManager().attach(app_row.id, "org-route-test", acknowledged_shared_default=False)
+        token = "llapp_" + uuid.uuid4().hex[:8] + "_" + uuid.uuid4().hex
+        await AppCredentialManager().create(app_row.id, token)
+        return token
+
+    return asyncio.run(_mint())
+
+
+def test_an_app_credential_is_refused_on_the_admin_routes_through_the_real_app():
+    """An APP credential is refused on the admin routes.
+
+    The route is resolved by the dispatch, so the scope that answers
+    the request is the ADMIN route's - and the admin route refuses an
+    app's request. The request goes through the REAL app (the
+    production one), so the whole chain runs: the route lookup, the
+    scope, and the refusal.
+
+    The path that merely RESEMBLES these routes ("/v1/tools/{tool_id}")
+    is the app scope, and the review's point is exactly that: the
+    first route that matches decides, and a FULL match checks the
+    method.
+    """
+    import asyncio
+
+    import httpx
+    from starlette.requests import Request
+
+    from letta.server.rest_api.app import app as production_app
+    from letta.server.rest_api.route_scopes import build_route_identity_map, request_route_template
+
+    build_route_identity_map(production_app)
+
+    async def _call(method, path, app_token):
+        transport = httpx.ASGITransport(app=production_app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            return await http.request(method, path, headers={"Authorization": f"Bearer {app_token}"})
+
+    with _TheRig():
+        # a REAL app credential: the auth middleware resolves the
+        # bearer to an app principal, so a made-up bearer would be
+        # refused by the MIDDLEWARE (401) before the route's own scope
+        # runs, and the test would prove nothing. The credential is
+        # minted on the rig, which the app's own routes use here too.
+        app_token = _a_real_app_token()
+
+        failures = []
+        for method, path in (
+            ("POST", "/v1/tools/run"),
+            ("POST", "/v1/providers/check"),
+            ("POST", "/latest/tools/run"),
+            ("POST", "/latest/providers/check"),
+        ):
+            response = asyncio.run(_call(method, path, app_token))
+            if response.status_code != 403:
+                failures.append(f"{method} {path}: {response.status_code} not 403: {response.text[:200]}")
+            elif "admin credential" not in response.text.lower():
+                failures.append(f"{method} {path}: the refusal is not the admin rule: {response.text[:200]}")
+        assert not failures, "\n" + "\n".join(failures)
+
+    # and the route lookup answers the ADMIN template for them
+    for method, path, expected in (
+        ("POST", "/v1/tools/run", "/v1/tools/run"),
+        ("POST", "/v1/providers/check", "/v1/providers/check"),
+        ("POST", "/latest/tools/run", "/latest/tools/run"),
+        ("POST", "/latest/providers/check", "/latest/providers/check"),
+    ):
+        scope = {
+            "type": "http",
+            "method": method,
+            "path": path,
+            "headers": [],
+            "app": production_app,
+            "root_path": "",
+        }
+        template = request_route_template(Request(scope))
+        assert template == expected, f"{method} {path}: the template was {template}, not {expected}"
+
+
+def test_a_method_that_no_route_serves_is_refused_on_a_path_another_method_serves():
+    """A METHOD that no route serves is refused, even though the PATH
+    is served by other methods.
+
+    "/v1/agents/" is served by GET and by POST: a DELETE on it
+    matches no route, so the request is refused. The path's
+    resemblance to a route says nothing - the method is part of the
+    match, and only a FULL match counts.
+    """
+    from starlette.requests import Request
+
+    from letta.server.rest_api.app import app as production_app
+    from letta.server.rest_api.route_scopes import build_route_identity_map, request_route_template
+
+    build_route_identity_map(production_app)
+
+    def _template(method, path):
+        scope = {
+            "type": "http",
+            "method": method,
+            "path": path,
+            "headers": [],
+            "app": production_app,
+            "root_path": "",
+        }
+        return request_route_template(Request(scope))
+
+    # the path IS served - by GET and by POST
+    assert _template("GET", "/v1/agents/") == "/v1/agents/", "the path is served by GET"
+    assert _template("POST", "/v1/agents/") == "/v1/agents/", "the path is served by POST"
+
+    # but the METHOD is not served
+    assert _template("DELETE", "/v1/agents/") is None, "a method no route serves was classified"
+
+
+def test_the_included_routers_match_shape_is_pinned():
+    """The dispatch relies on the included router's match shape.
+
+    FastAPI 0.137+ nests the included routers in an `_IncludedRouter`,
+    and its `_match(scope)` returns a FOUR-tuple: the match, the child
+    scope, the route and the effective context. If a FastAPI version
+    changes that shape, the walk would read the wrong values and
+    classify a request under a route that did not run.
+
+    So the shape is pinned here, and the test FAILS LOUDLY if it
+    changes - a silent change would be a silent misclassification.
+    """
+    from letta.server.rest_api.app import create_application
+
+    app = create_application()
+    included = [r for r in app.routes if type(r).__name__ == "_IncludedRouter"]
+    assert included, "the included routers are not nested any more: the dispatch must be rewritten"
+
+    router = included[0]
+    assert hasattr(router, "_match"), "the included router has no _match: the dispatch must be rewritten"
+
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/v1/agents",
+        "headers": [],
+        "app": app,
+        "root_path": "",
+    }
+    result = router._match(scope)
+    assert isinstance(result, tuple), f"the match is not a tuple any more: {type(result).__name__}"
+    assert len(result) == 4, f"the match is not a FOUR-tuple any more: {len(result)} elements"
