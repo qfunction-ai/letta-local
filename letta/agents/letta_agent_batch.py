@@ -591,9 +591,13 @@ class LettaAgentBatch(BaseAgent):
         except ValueError:
             return False
         except Exception:
-            # an unexpected failure is not a permission: let the write
-            # proceed and let the bulk update's own guard decide
-            return True
+            # an unexpected failure is NOT a permission, but it is also
+            # not a proof of one: the check fails CLOSED. The write is
+            # refused, and the refusal is logged, so the operator sees
+            # why. Letting the write proceed on an unknown failure would
+            # make the guard's verdict depend on what went wrong.
+            logger.exception("The batch write pre-check failed; the write is refused")
+            return False
         return True
 
     async def _bulk_rethink_memory_async(self, params: List[ToolExecutionParams]) -> Sequence[tuple[str, ToolExecutionResult]]:
