@@ -229,7 +229,10 @@ def _post(base_url: str, path: str, payload: dict, headers: dict) -> tuple[int, 
 def _get(base_url: str, path: str, headers: dict) -> tuple[int, dict]:
     req = urllib.request.Request(f"{base_url}{path}", headers=headers, method="GET")
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        # 600s: the messages read waits for the agent's turn to finish,
+        # and a big local model can take minutes on a cold prompt. A
+        # 60s timeout lost the whole run on a 26B model.
+        with urllib.request.urlopen(req, timeout=600) as resp:
             return resp.status, json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         raw = e.read().decode("utf-8")
