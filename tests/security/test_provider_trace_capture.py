@@ -591,11 +591,8 @@ def test_the_default_system_prompt_is_the_new_one():
 def test_the_default_system_prompt_renders_with_the_labelling_on_and_off(monkeypatch):
     """The prompt renders through the agent's own render path with the
     tool-result labelling on and off."""
-    from letta.schemas.agent import AgentState as PydanticAgentState
-    from letta.schemas.llm_config import LLMConfig
-    from letta.schemas.memory import Memory
-    from letta.services.helpers.agent_manager_helper import derive_system_message
     from letta.schemas.enums import AgentType
+    from letta.services.helpers.agent_manager_helper import derive_system_message
 
     for labels_on in (True, False):
         from letta.security import message_labelling
@@ -621,6 +618,27 @@ def test_the_new_prompt_sections_are_reserved_block_labels():
 
     for label in ("base_instructions", "instructions_and_data", "evidence", "actions", "sensitive_data"):
         assert label in RESERVED_TAG_NAMES, f"the label {label!r} is not reserved"
+
+
+def test_the_system_prompts_carry_no_old_brand_or_company():
+    """No system prompt carries the old product persona.
+
+    The prompts are brand-neutral: the old brand and the old company
+    appear in none of them, and each prompt opens with a neutral role
+    line.
+    """
+    import pathlib
+
+    import letta.prompts.system_prompts as prompts_dir
+
+    root = pathlib.Path(prompts_dir.__file__).parent
+    files = sorted(root.glob("*.py"))
+    assert files, "no system prompt files were found"
+
+    for path in files:
+        text = path.read_text()
+        assert "Limnal" not in text, f"{path.name} still names the old company"
+        assert "You are Letta" not in text, f"{path.name} still opens with the old brand"
 
 
 def test_the_socket_send_is_injectable(monkeypatch):

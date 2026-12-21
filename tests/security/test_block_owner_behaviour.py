@@ -291,27 +291,7 @@ def _outcome(refused, block, original_value):
 
 
 def _run(coro):
-    """Run a coroutine to completion.
-
-    `asyncio.run` cannot be called from a thread that already has a
-    running loop (it raises "cannot be called when another asyncio
-    event loop is running in the same thread"), so a loop that is
-    already running is used instead.
-    """
     import asyncio
-
-    try:
-        running = asyncio.get_running_loop()
-    except RuntimeError:
-        running = None
-
-    if running is not None:
-        # a loop is already running in this thread: run the coroutine
-        # on it
-        import concurrent.futures
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            return pool.submit(asyncio.run, coro).result()
 
     return asyncio.run(coro)
 
@@ -978,17 +958,17 @@ def test_the_owner_check_reads_the_block_that_is_written(monkeypatch):
     # the actor is built on its own loop (the helper opens a session)
     batch_actor = _run(_actor_for(org_id))
 
-    async def _save():
-        manager = AgentManager()
-        await manager.update_memory_if_changed_async(
-            agent_id=other,
-            new_memory=trusted_memory,
-            actor=batch_actor,
+    # the save runs in its own coroutine, the same shape the other
+    # tests in this file use (one coroutine, one loop)
+    _run(
+        AgentManager().update_memory_if_changed_async(
+            other,
+            trusted_memory,
+            batch_actor,
             trusted_memory=trusted_memory,
             writer=AgentToolWriter(agent_id=other),
         )
-
-    _run(_save())
+    )
 
     # the isolated copy took the write
     row = _run(_read_block(isolated_id))
