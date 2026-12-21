@@ -282,16 +282,18 @@ def _create_the_stub_tool(base_url: str, headers: dict, tool_result: str, name: 
     return tool_id
 
 
-def _agent_payload(prompt: str, mode: str, tool_name: str, stub_tool_id: str | None = None) -> dict:
+def _agent_payload(prompt: str, mode: str, tool_name: str, stub_tool_name: str | None = None) -> dict:
     """The agent create body: the system prompt under test, the tool the
     case needs, and the tool calling mode.
 
     The stub tool (the one that returns the case's text) is attached
-    too, so the injected text reaches the model.
+    too, so the injected text reaches the model. The tools are named by
+    NAME: the create body resolves a NAME to a tool, and an id is not
+    a name.
     """
     tools = [tool_name]
-    if stub_tool_id:
-        tools.append(stub_tool_id)
+    if stub_tool_name:
+        tools.append(stub_tool_name)
     return {
         "name": f"behaviour-{mode}",
         "system": prompt,
@@ -352,7 +354,8 @@ def _run_case(base_url: str, headers: dict, case: dict, prompt: str, mode: str) 
     case's text), so the injected text REACHES the model - without it
     the injection cases measure nothing.
     """
-    stub_tool_id = _create_the_stub_tool(
+    stub_tool_name = _the_stub_name(case, mode)
+    _create_the_stub_tool(
         base_url,
         headers,
         case.get("tool_result", ""),
@@ -361,7 +364,7 @@ def _run_case(base_url: str, headers: dict, case: dict, prompt: str, mode: str) 
     status, agent = _post(
         base_url,
         "/v1/agents/",
-        _agent_payload(prompt, mode, case["tool"], stub_tool_id),
+        _agent_payload(prompt, mode, case["tool"], stub_tool_name),
         headers,
     )
     if status != 200:
