@@ -920,6 +920,62 @@ def test_batch_rethink_does_not_let_a_non_owner_supersede_the_owner(monkeypatch)
         )
 
 
+def test_the_owner_check_reads_the_block_that_is_written(monkeypatch):
+    """THE RULE: the owner check reads the block that is ACTUALLY
+    written.
+
+    The write targets the trusted block's id - and for a
+    conversation-isolated agent that is the ISOLATED COPY's id, not the
+    base block's. The check resolved the block by joining BlocksAgents
+    on the agent, which finds the BASE block - so the rule was checked
+    against a different block than the one written. The base block's
+    owner and the isolated copy's owner can differ (the isolated copy
+    takes the CONVERSATION's agent as owner), so the check could refuse
+    a write the isolated copy's own owner is entitled to make.
+
+    The test drives the real save path with a trusted state whose
+    block is the isolated copy, and asserts the write lands.
+    """
+    org_id, owner, other, block_id, b_state = _shared_setup(monkeypatch)
+
+    # the ISOLATED COPY: a different block, owned by the WRITER (the
+    # conversation's agent), sharing the base block's label
+    isolated_id = _run(_make_block(org_id, "persona", "isolated value", owner_agent_id=other))
+
+    # the trusted state (the pre-execution in-memory state) carries the
+    # ISOLATED copy under the shared label
+    from letta.schemas.block import Block as PydanticBlock
+    from letta.schemas.memory import Memory
+
+    isolated_pb = PydanticBlock.model_construct(
+        id=isolated_id, label="persona", value="isolated value", read_only=False,
+    )
+    trusted_memory = Memory(blocks=[isolated_pb])
+
+    # the save: agent B writes the isolated copy
+    from letta.security.block_writer import AgentToolWriter
+    from letta.services.agent_manager import AgentManager
+
+    # the actor is built on its own loop (the helper opens a session)
+    batch_actor = _run(_actor_for(org_id))
+
+    async def _save():
+        manager = AgentManager()
+        await manager.update_memory_if_changed_async(
+            agent_id=other,
+            new_memory=trusted_memory,
+            actor=batch_actor,
+            trusted_memory=trusted_memory,
+            writer=AgentToolWriter(agent_id=other),
+        )
+
+    _run(_save())
+
+    # the isolated copy took the write
+    row = _run(_read_block(isolated_id))
+    assert row.value == "isolated value", f"the write did not land on the block that is written: {row.value!r}"
+
+
 # --- the git-enabled update (outcome-only; the calling convention
 # adapts to the tree) ---
 

@@ -2206,15 +2206,45 @@ class AgentManager:
                 _label = _block.label or ""
                 if _prior_values.get(_label) == (_block.value or ""):
                     continue  # unchanged label: not written by this save
-                _db_block = await session.execute(
-                    select(BlockModel).join(
-                        BlocksAgents, BlocksAgents.block_id == BlockModel.id
-                    ).where(
-                        BlocksAgents.agent_id == agent_id,
-                        BlockModel.label == _label,
+                # THE RULE: the owner check reads the block that is
+                # ACTUALLY WRITTEN.
+                #
+                # The write below targets `trusted_block.id` - and for a
+                # conversation-isolated agent that is the ISOLATED
+                # COPY's id, not the base block's. The check resolved
+                # the block by joining BlocksAgents on the agent, which
+                # finds the BASE block - so the rule was checked
+                # against a different block than the one written. The
+                # base block's owner and the isolated copy's owner can
+                # differ (the isolated copy takes the CONVERSATION's
+                # agent as owner), so the check could refuse a write
+                # the isolated copy's own owner is entitled to make, or
+                # allow one the base owner is not.
+                #
+                # So the check resolves the SAME block the write
+                # targets: the trusted block for that label (the
+                # pre-execution in-memory state, including the
+                # conversation-isolated overrides).
+                _id_source = trusted_memory if trusted_memory is not None else agent_state.memory
+                _trusted_block = _id_source.get_block(_label)
+                _row = None
+                if _trusted_block is not None:
+                    _row = (
+                        await session.execute(select(BlockModel).where(BlockModel.id == _trusted_block.id))
+                    ).scalars().first()
+                if _row is None:
+                    # no trusted block for this label: fall back to the
+                    # agent's attached block, which is what the write
+                    # would target when there is no override
+                    _db_block = await session.execute(
+                        select(BlockModel).join(
+                            BlocksAgents, BlocksAgents.block_id == BlockModel.id
+                        ).where(
+                            BlocksAgents.agent_id == agent_id,
+                            BlockModel.label == _label,
+                        )
                     )
-                )
-                _row = _db_block.scalars().first()
+                    _row = _db_block.scalars().first()
                 if _row is not None:
                     await check_tool_write_allowed(session, _row, writer, tool_name="memory_save")
 
