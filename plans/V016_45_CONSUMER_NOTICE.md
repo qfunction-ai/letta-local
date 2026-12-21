@@ -220,12 +220,10 @@ so an operator can decide whether it affects their deployment.
 
 ### The other known limits
 
-- The **run streams by run_id** are still **organization**-scoped: `/v1/runs/{run_id}/stream` and the conversation route's active-run fallback read the run under the organization, not under the principal that started it. The conversations stream route is principal-scoped; these two are not, so a run in one app's organization can be read by another app in the same organization. The **admin** credential is refused on one of them and allowed on the other.
+- The **run routes by run_id** are still **organization**-scoped: `/v1/runs/{run_id}/stream`, `/v1/runs/{run_id}`, `/v1/runs/{run_id}/messages`, and the abort and delete routes read the run under the organization, not under the principal that started it. The conversations stream route is principal-scoped; these are not, so a run in one app's organization can be read, aborted or deleted by another app in the same organization. The **admin** credential is refused on one of them and allowed on the other.
 - The **recovery and the run ownership are scoped to the APP**, not to the end user inside it: two users of one app share the scope, so a user who learns another user's otids can recover that user's run. Scoping to the user would mean the app's own service identities, and it is not done here.
-- The **batch's order** is the owner's queued write first, and then the entries whose pre-check could not decide - one at a time, in their arrival order. An unknown entry for a block is written after the owner's write to that block, so the last arrival for a block wins.
+- The **batch's order** is the owner's queued write first, and then the entries whose pre-check could not decide - one at a time, in their arrival order. An unknown entry for a block is written after the owner's write to that block, so for a block the LAST unknown entry to arrive is the one that lands; the owner's own write to that block is applied before all of them.
 - A record that puts the exception's **message** into its own **text** is not covered by the rule: the rule covers the records that CARRY the exception (the ones logged with `exc_info`, or with the exception passed on), and it rewrites those to the type and the frames. A line that writes `{e}` into its own text is a line of its own - there are several hundred of them in the tree, and they are a known limit. The paths this release touches - the SQL handlers, the batch paths, the HTTP handlers, uvicorn's logger - are covered.
-- The **recovery and the run ownership are scoped to the APP**, not to the end user inside it: two users of one app share the scope, so a user who learns another user's otids can recover that user's run. Scoping to the user would mean the app's own service identities, and it is not done here.
-- The **batch's order** is the owner's queued write first, and then the entries whose pre-check could not decide - one at a time, in their arrival order. An unknown entry for a block is written after the owner's write to that block, so the last arrival for a block wins.
 - The **Redis cache span** test is a source check: the span's attributes are read from the span object in some cases and the cache span's shape is checked in the code in others.
 
 - The **SQLAlchemy instrumentation** is the server's own, so its span status is rewritten too: with the provider capture off, a **SQL statement that fails** carries the driver's **type** and not its message - the message carries the bound SQL parameters, and those are the values the query was about.
@@ -240,11 +238,40 @@ so an operator can decide whether it affects their deployment.
   provider serving the entry, and an agent another app created is
   still served through the caller's surface. The agent's creator is
   not exposed there.
-- **A block that already carries a newly reserved label still
-  renders.** The reserved labels are refused on CREATE, UPDATE and
-  RENAME, but a block that was created before the label was reserved
-  keeps its label: the renderer sanitises the label into a tag name
-  and the block still appears. The label is refused for new writes.
+- **A block that already carries a reserved label still renders.**
+  The reserved labels are refused on CREATE, UPDATE and RENAME, but a
+  block that was created before the label was reserved keeps its
+  label: the renderer sanitises the label into a tag name and the block
+  still appears. The label is refused for new writes. The change in
+  this release is that agent create, import and git sync now refuse
+  the EXISTING reserved labels.
+- **uvicorn's own lifespan-failure text is written with its message.** The
+  rule covers the records that CARRY an exception; uvicorn's
+  lifespan-failure line writes its message into its own text, so that
+  text is a known limit. Letta's own lines - the ones it raises and
+  logs - carry the type and the frames.
+- **A run with no principal passes the ownership check.** The ownership
+  check compares the run's organization and its principal, and a run
+  with neither is not refused by it.
+- **`str(e)` is kept in the run's metadata.** A failed run's metadata
+  carries the error's string form, which can carry the model's output
+  and the tool's text.
+- **The lock's token is kept in the run's metadata and served on
+  `GET /v1/runs/{id}`.** It is a server-random token, not the otid
+  hash, and the release does not hide it from the run's own reader.
+- **In insecure loopback mode the surface uses the default user or
+  any `user_id`.** The refusal of a user id needs the secure mode's
+  verified assertion.
+- **A 409 constraint body can carry the failed statement.** The
+  constraint error's body is the database's own text, and the SQL
+  handlers' rule does not reach a body the database writes.
+- **Eight other system prompts had their old persona text removed.** The
+  eight prompts that named the old company and the old agent role now
+  carry a neutral role line ("you are a ReAct agent: you reason step by
+  step and call one tool at a time"), and the old brand and company
+  names are gone from the prompt files. The DEFAULT agent's prompt is
+  unchanged in this release.
+
 - **Model output is not validated** — a disabled tool is refused, but
   nothing validates what a model produces in general.
 - **Agent-to-agent messaging is disabled** in this release; the
