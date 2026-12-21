@@ -36,9 +36,7 @@ from letta.otel.tracing import trace_method, tracer
 from letta.schemas.enums import PrimitiveType, SandboxType, ToolType
 from letta.schemas.tool import Tool as PydanticTool, ToolCreate, ToolUpdate, validate_tool_identifier_name
 from letta.schemas.user import User as PydanticUser
-from letta.server import db as _db_module
-
-db_registry = _db_module.db_registry
+from letta.server.db import db_registry
 from letta.services.helpers.agent_manager_helper import calculate_multi_agent_tools
 from letta.services.mcp.types import SSEServerConfig, StdioServerConfig
 from letta.services.tool_schema_generator import generate_schema_for_tool_creation, generate_schema_for_tool_update

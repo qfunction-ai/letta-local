@@ -26,9 +26,7 @@ import typer
 
 from letta.helpers.crypto_utils import ENCRYPTION_MARKER, CryptoUtils
 from letta.log import get_logger
-from letta.server import db as _db_module
-
-db_registry = _db_module.db_registry
+from letta.server.db import db_registry
 
 logger = get_logger(__name__)
 

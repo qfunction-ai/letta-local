@@ -22,9 +22,7 @@ from letta.schemas.agent import AgentState as PydanticAgentState
 from letta.schemas.block import Block as PydanticBlock, BlockUpdate
 from letta.schemas.enums import ActorType, PrimitiveType
 from letta.schemas.user import User as PydanticUser
-from letta.server import db as _db_module
-
-db_registry = _db_module.db_registry
+from letta.server.db import db_registry
 from letta.settings import DatabaseChoice, settings
 from letta.utils import bounded_gather, decrypt_agent_secrets, enforce_types
 from letta.validators import raise_on_invalid_id

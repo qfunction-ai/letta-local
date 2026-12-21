@@ -46,6 +46,35 @@ def _modules_that_bind_the_registry():
     return found
 
 
+def _modules_that_import_the_registry_inside_a_function():
+    """The modules that import the registry INSIDE a function.
+
+    `from letta.server.db import db_registry` in a function body
+    re-imports the real registry on every call, so the module's own
+    name for it (which the rig patches) is never consulted. The rig
+    creates that name here, so the function-local import finds it.
+    """
+    import pathlib as _pathlib
+    import re
+
+    root = _pathlib.Path(__file__).resolve().parents[2] / "letta"
+    # an INDENTED import: the module-level one is handled above
+    pattern = re.compile(r"^\s+from letta\.server\.db import .*\bdb_registry\b", re.M)
+    found = []
+    for path in sorted(root.rglob("*.py")):
+        if "__pycache__" in str(path):
+            continue
+        try:
+            text = path.read_text()
+        except Exception:
+            continue
+        if not pattern.search(text):
+            continue
+        rel = path.relative_to(root.parent).with_suffix("")
+        found.append(".".join(rel.parts))
+    return found
+
+
 def _rig(monkeypatch):
     """A fresh sqlite database + the real registry (the shared rig)."""
     import asyncio
@@ -98,6 +127,15 @@ def _rig(monkeypatch):
     ctx += tuple(
         unittest.mock.patch(f"{mod}.db_registry", fake, create=True)
         for mod in _modules_that_bind_the_registry()
+    )
+    # A module that imports the registry INSIDE a function re-imports
+    # it on every call, so patching the module's own attribute is what
+    # makes that import return the rig's registry. The attribute is
+    # created (create=True) because such a module has no module-level
+    # name for it.
+    ctx += tuple(
+        unittest.mock.patch(f"{mod}.db_registry", fake, create=True)
+        for mod in _modules_that_import_the_registry_inside_a_function()
     )
     for c in ctx:
         c.start()

@@ -5,9 +5,7 @@ from letta.orm.provider_trace import ProviderTrace as ProviderTraceModel
 from letta.orm.provider_trace_metadata import ProviderTraceMetadata as ProviderTraceMetadataModel
 from letta.schemas.provider_trace import ProviderTrace, ProviderTraceMetadata
 from letta.schemas.user import User
-from letta.server import db as _db_module
-
-db_registry = _db_module.db_registry
+from letta.server.db import db_registry
 from letta.services.provider_trace_backends.base import ProviderTraceBackendClient
 from letta.settings import telemetry_settings
 

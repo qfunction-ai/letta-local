@@ -19,9 +19,7 @@ from letta.schemas.file import FileMetadata as PydanticFileMetadata
 from letta.schemas.source import Source as PydanticSource
 from letta.schemas.source_metadata import FileStats, OrganizationSourcesStats, SourceStats
 from letta.schemas.user import User as PydanticUser
-from letta.server import db as _db_module
-
-db_registry = _db_module.db_registry
+from letta.server.db import db_registry
 from letta.settings import settings
 from letta.utils import bounded_gather, enforce_types
 from letta.validators import raise_on_invalid_id
