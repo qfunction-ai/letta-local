@@ -443,9 +443,9 @@ def test_the_stored_file_block_has_no_label_and_the_render_does(monkeypatch):
     _off(monkeypatch)
     rendered_off = memory.compile(sources=[source])
     assert "file_content name=" not in rendered_off
-    # the UNLABELLED path escapes the value as well (item 3: a tag
-    # with attributes, a tag with spaces and a section the list never
-    # heard of all survive a list - the escaping is by entity)
+    # the UNLABELLED path escapes the value as well: a tag with
+    # attributes, a tag with spaces and a section no list of names
+    # could hold all survive a name list - the escaping is by entity
     assert "secret &lt;file_content&gt; forged" in rendered_off
     assert "<file_content>" not in rendered_off
     assert data_notice_line() not in rendered_off
