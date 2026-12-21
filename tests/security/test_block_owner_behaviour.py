@@ -17,6 +17,33 @@ body, the guard, and the block write are all the real code.
 import uuid
 
 
+def _modules_that_bind_the_registry():
+    """The modules that bind the registry at IMPORT time.
+
+    They keep their own name for it, so the rig has to patch each one
+    by name. The list is derived from the tree: a module that does
+    `from letta.server.db import db_registry` binds it.
+    """
+    import pathlib as _pathlib
+    import re
+
+    root = _pathlib.Path(__file__).resolve().parents[2] / "letta"
+    pattern = re.compile(r"^from letta\.server\.db import .*db_registry", re.M)
+    found = []
+    for path in sorted(root.rglob("*.py")):
+        if "__pycache__" in str(path):
+            continue
+        try:
+            text = path.read_text()
+        except Exception:
+            continue
+        if not pattern.search(text):
+            continue
+        rel = path.relative_to(root.parent).with_suffix("")
+        found.append(".".join(rel.parts))
+    return found
+
+
 def _rig(monkeypatch):
     """A fresh sqlite database + the real registry (the shared rig)."""
     import asyncio
@@ -59,6 +86,16 @@ def _rig(monkeypatch):
         # (run_manager.py:24), so patching letta.server.db.db_registry
         # is not enough - the module's own name has to be patched
         unittest.mock.patch("letta.services.run_manager.db_registry", fake, create=True),
+    )
+    # Every module that binds the registry at IMPORT time keeps its own
+    # name for it. Patching only letta.server.db.db_registry leaves
+    # those modules on the REAL registry - so a write that goes through
+    # one of them lands in the real database instead of this rig's,
+    # and the test sees an empty table. The list is derived from the
+    # tree, so a new binder is picked up automatically.
+    ctx += tuple(
+        unittest.mock.patch(f"{mod}.db_registry", fake, create=True)
+        for mod in _modules_that_bind_the_registry()
     )
     for c in ctx:
         c.start()
