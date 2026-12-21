@@ -132,12 +132,6 @@ The same rule the spans follow applies to the server's own log lines, where a li
 
 The socket collector's record changed shape: it now carries the **metadata only** — the ids, the tags, the type, the source, the timestamp and the error type. The provider request, the response, the reasoning, the tool arguments and results and the free-text error are **no longer sent**; the record is bounded and non-content-bearing. If a record cannot be reduced, **nothing is sent**.
 
-### The default system prompt changed
-
-The default agent type's system prompt changed in this release. It is **guidance, not a security control**: it tells the model how to behave, and nothing in the server depends on the model following it. The old prompt's "file system" section is **removed** — the file list is rendered by the server, in the data labels, and the prompt no longer describes it.
-
-An operator who wants the old behaviour passes their own `system` when they create the agent: the server uses the agent's own system message and does not append the default one.
-
 ### The Datadog LLM capture is off
 
 The Datadog LLMObs LLM capture (which recorded the model's prompt and completion) is **off** in this release, with no setting to turn it on; the environment variable that used to enable it no longer does, and the OpenAI-integration patch that fed it is gone.

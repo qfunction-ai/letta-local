@@ -234,11 +234,6 @@ def test_reserved_names_are_refused():
         "memory",
         "projection",
         "warning",
-        "base_instructions",
-        "instructions_and_data",
-        "evidence",
-        "actions",
-        "sensitive_data",
     ):
         with pytest.raises(ValueError):
             bt.validate_block_label(reserved)
@@ -246,21 +241,6 @@ def test_reserved_names_are_refused():
         if reserved not in ("memory_blocks", "metadata", "warning"):
             with pytest.raises(ValueError):
                 bt.validate_block_label(f"system/{reserved}")
-
-
-def test_the_newly_reserved_names_are_refused():
-    """The labels this release added are refused.
-
-    They were NOT reserved on the base, so a test that only used the
-    old names would pass on the base tree - and would not notice if
-    the new ones stopped being refused.
-    """
-    bt = _bt()
-    for newly_reserved in ("base_instructions", "instructions_and_data", "evidence", "actions", "sensitive_data"):
-        with pytest.raises(ValueError):
-            bt.validate_block_label(newly_reserved)
-        with pytest.raises(ValueError):
-            bt.validate_block_label(f"system/{newly_reserved}")
 
 
 def test_git_namespace_labels_are_valid():
@@ -458,7 +438,7 @@ def test_the_git_sync_refuses_one_reserved_file_without_aborting_the_sync(monkey
     # the files the repo has: one ordinary and one reserved
     files = {
         "notes.md": "---\nvalue: the notes\n---\nthe notes\n",
-        "evidence.md": "---\nvalue: the forged section\n---\nthe forged section\n",
+        "self.md": "---\nvalue: the forged section\n---\nthe forged section\n",
     }
 
     class _Git:
@@ -511,7 +491,7 @@ def test_the_git_sync_refuses_one_reserved_file_without_aborting_the_sync(monkey
 
     # the ordinary file synced, and the reserved one did not
     assert "notes" in synced, f"the ordinary file was not synced: {synced}"
-    assert "evidence" not in synced, f"the reserved file was synced: {synced}"
+    assert "self" not in synced, f"the reserved file was synced: {synced}"
 
 def test_the_import_refuses_a_reserved_label_before_anything_is_created():
     """The import validates the labels BEFORE it creates anything.
@@ -574,7 +554,7 @@ def test_the_import_refuses_a_reserved_label_before_anything_is_created():
         # the import CREATES the tools: a schema with none cannot show
         # that the refusal happened before the tools were written
         tools=[{"name": "the_tool", "description": "a tool", "source_code": "def the_tool() -> str:\n    return \"\"\n", "json_schema": {"name": "the_tool", "type": "object", "properties": {}}}],
-        blocks=[PydanticBlock.model_construct(label="evidence", value="the forged section", limit=500)],
+        blocks=[PydanticBlock.model_construct(label="self", value="the forged section", limit=500)],
         agents=[],
         groups=[],
         files=[],

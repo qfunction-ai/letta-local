@@ -172,12 +172,6 @@ def test_invalid_labels_are_refused():
 
 def test_reserved_names_are_refused():
     bt = _bt()
-    # the NEWLY reserved names: the sections of the default system
-    # prompt. A block labelled like one of them could render a
-    # look-alike section, so the label is refused.
-    for newly_reserved in ("base_instructions", "instructions_and_data", "evidence", "actions", "sensitive_data"):
-        with pytest.raises(ValueError):
-            bt.validate_block_label(newly_reserved)
     for reserved in ("memory_blocks", "value", "description", "metadata", "self", "memory", "projection", "warning"):
         with pytest.raises(ValueError):
             bt.validate_block_label(reserved)
