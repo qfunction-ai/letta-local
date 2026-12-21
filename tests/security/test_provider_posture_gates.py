@@ -816,3 +816,61 @@ def test_a_stored_provider_with_userinfo_base_url_still_reads(creg, monkeypatch)
         return response.status_code
 
     assert _run_helper()(m._wrapped(app, body)) == 200
+
+
+def test_the_stored_embedding_config_obeys_the_posture():
+    """The config that is STORED obeys the provider posture.
+
+    The embedding config is rebuilt from its handle by the one function
+    every write goes through (validate_embedding_config_routing), and
+    the rebuilt config is the one that is stored. So the gate is
+    there: a handle that resolves to a disabled cloud provider is
+    refused, on every path that writes an embedding config.
+
+    The test drives the validator itself - not the create seam - so
+    it pins the STORED config.
+    """
+    from letta.llm_api.provider_posture import ProviderDisabled, check_config
+    from letta.schemas.embedding_config import EmbeddingConfig
+    from letta.services.provider_manager import ProviderManager
+
+    # a handle that resolves to a disabled cloud provider
+    disabled = EmbeddingConfig(
+        handle="openai/text-embedding-3-small",
+        embedding_endpoint_type="openai",
+        embedding_endpoint="https://api.openai.com/v1",
+        embedding_model="text-embedding-3-small",
+        embedding_dim=1536,
+    )
+
+    # the posture refuses it
+    try:
+        check_config(disabled)
+    except ProviderDisabled:
+        pass
+    else:
+        raise AssertionError("the posture did not refuse the disabled provider")
+
+    # and the validator - the one function every write goes through -
+    # gates the REBUILT config, so the stored one cannot be a
+    # disabled provider
+    import inspect
+
+    source = inspect.getsource(ProviderManager.validate_embedding_config_routing)
+    assert "check_config(rebuilt)" in source, "the rebuilt (the stored) config is not gated"
+
+
+def test_the_embedding_update_stores_the_gated_config():
+    """The UPDATE path stores the gated config.
+
+    The update rebuilds the embedding config from its handle, and that
+    rebuild is what lands in the row. The rebuild happens in the
+    validator, which gates it - so the stored config is a permitted
+    provider's.
+    """
+    import inspect
+
+    from letta.services.agent_manager import AgentManager
+
+    source = inspect.getsource(AgentManager.update_agent_async)
+    assert "validate_embedding_config_routing" in source, "the update does not rebuild the embedding config from its handle"

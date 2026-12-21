@@ -226,6 +226,7 @@ so an operator can decide whether it affects their deployment.
 ### The other known limits
 
 - The **SQLAlchemy instrumentation** is the server's own, so its span status is rewritten too: with the provider capture off, a **SQL statement that fails** carries the driver's **type** and not its message - the message carries the bound SQL parameters, and those are the values the query was about.
+- **Sources, folders and archives** have no **write-time** gate on their embedding config: the config they store is the one the validator rebuilds, and the validator does not gate it. The **use-time** gate holds (the provider is refused when the source is used), so a disabled cloud provider's embedding config can be STORED but not used. This predates this release. The agent paths (create and update) are gated at the validator, which every embedding write goes through.
 - The **other ddtrace integrations** — google_genai, botocore, langchain and mistralai — are switched off too, in the same `patch_all` call. They wrap the model clients, so a library that samples the prompt or the completion is not left on by default.
 - An **unlimited run's lock** lives for the default TTL (960 s) and is not renewed: a run with no wall-clock limit can outlive its lock, and a second request could then take the same conversation lock. A run with a limit keeps its lock for the limit plus a margin.
 

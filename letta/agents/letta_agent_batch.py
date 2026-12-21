@@ -627,9 +627,6 @@ class LettaAgentBatch(BaseAgent):
         # the entries whose pre-check could NOT decide: they go to the
         # bulk guard on their own, so the owner's queued write survives
         unknown_writes = []
-        # the result positions whose pre-check could not decide: the
-        # guard's answer sets them
-        undecided = []
         result = []
         for param in params:
             # The memory-write path applies the agent's tool-call policy
@@ -755,9 +752,6 @@ class LettaAgentBatch(BaseAgent):
             if may_write is not False and may_write is not None and block_id in queued_positions:
                 earlier_position = queued_positions[block_id]
                 earlier_agent_id, _earlier = result[earlier_position]
-                # the earlier entry is decided now (it is superseded)
-                if earlier_position in undecided:
-                    undecided.remove(earlier_position)
                 result[earlier_position] = (
                     earlier_agent_id,
                     ToolExecutionResult(
@@ -787,7 +781,6 @@ class LettaAgentBatch(BaseAgent):
                 # ownership and refuses this write if it must. The
                 # guard's answer decides this entry's result.
                 unknown_writes.append((block_id, new_value, param.agent_id, position))
-                undecided.append(position)
             else:
                 queued_positions[block_id] = position
                 updates[block_id] = new_value
@@ -814,6 +807,15 @@ class LettaAgentBatch(BaseAgent):
                         agent_id,
                         ToolExecutionResult(func_return="The memory update could not be saved.", status="error"),
                     )
+                # the entries whose pre-check could not decide report
+                # an error too: their writes never happened, so leaving
+                # them as "success" would claim a write that was not
+                # made
+                for _block_id, _new_value, agent_id, position in unknown_writes:
+                    result[position] = (
+                        agent_id,
+                        ToolExecutionResult(func_return="The memory update could not be saved.", status="error"),
+                    )
                 return result
 
         # The entries whose pre-check could NOT decide go to the bulk
@@ -824,10 +826,6 @@ class LettaAgentBatch(BaseAgent):
         # allowed (the guard says this caller may write) - but never
         # silently replaced in the same call.
         for block_id, new_value, agent_id, position in unknown_writes:
-            if position not in undecided:
-                # a later call superseded this one: its result is
-                # already decided
-                continue
             try:
                 await self.block_manager.bulk_update_block_values_async(
                     updates={block_id: new_value},

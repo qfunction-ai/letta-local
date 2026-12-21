@@ -1161,6 +1161,19 @@ class ProviderManager:
                 f"Embedding config refused: the server cannot resolve it to a configured embedding model ({exc}).",
                 argument_name="embedding_config",
             ) from None
+        # The POSTURE gate: the config that is about to be STORED
+        # obeys the provider posture. This is the one function every
+        # write of an embedding config goes through (agents
+        # create/PATCH, sources and folders create/PATCH, archives
+        # create), so gating here gates every path - and the config
+        # gated is the REBUILT one, which is the one that is stored.
+        from letta.llm_api.provider_posture import ProviderDisabled, check_config
+
+        try:
+            check_config(rebuilt)
+        except ProviderDisabled as exc:
+            raise LettaInvalidArgumentError(str(exc), argument_name="embedding_config") from None
+
         updates = {
             field: getattr(embedding_config, field)
             for field in _EMBEDDING_USER_FIELDS

@@ -833,13 +833,16 @@ class SyncServer(object):
         # v0.16.44: the same posture gate at update — a handle
         # resolving to a disabled cloud provider is refused.
         #
-        # The RESOLVED config is what is gated: the request carries the
+        # The RESOLVED config is gated here: the request carries the
         # HANDLE, and the handle resolves to the config that names the
-        # provider. Gating the request's own field would gate nothing
-        # (the field is never set on an update), so the resolved config
-        # is gated here - and the request's field is set to it, so the
-        # update that follows uses the gated config.
-        if request.embedding is not None or request.embedding_config is not None:
+        # provider.
+        #
+        # This is the CREATE path. The UPDATE path stores a config
+        # rebuilt from its handle in the validator
+        # (validate_embedding_config_routing), and THAT is where the
+        # gate is - it is the one function every write of an embedding
+        # config goes through.
+        if request.embedding_config is not None:
             from letta.llm_api.provider_posture import ProviderDisabled, check_config
 
             try:
