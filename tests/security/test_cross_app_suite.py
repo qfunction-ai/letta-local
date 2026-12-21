@@ -2416,6 +2416,65 @@ def test_an_app_credential_without_the_assertion_gets_a_401_on_every_surface_rou
     assert not failures, "\n" + "\n".join(failures)
 
 
+def test_the_admin_credential_is_refused_on_the_kept_chat_completions(world, suite_app, monkeypatch):
+    """The admin credential is refused on the KEPT /v1/chat/completions.
+
+    The kept path is the ordinary chat-completions route (not the
+    OpenAI-compatible surface), and it is a DATA route: the admin
+    credential is refused on it by default (LETTA_ADMIN_DATA_PLANE
+    defaults to deny). The setting is set to "allow" here, so the
+    refusal has to come from the route's own rule - otherwise the test
+    would pass whether or not the rule is there.
+    """
+    import httpx
+
+    from letta.settings import settings
+
+    monkeypatch.setattr(settings, "admin_data_plane", "allow", raising=False)
+
+    admin_headers = {"Authorization": f"Bearer {PASSWORD}"}
+
+    async def go():
+        transport = httpx.ASGITransport(app=suite_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+            # the agent is created by the admin: the refusal must be
+            # about the CREDENTIAL on the data route, not about a
+            # missing agent
+            provider_name = _PROVIDER_NAMES.get(A) or f"provider-kept-{uuid.uuid4().hex[:6]}"
+            provider = await http.post(
+                "/v1/providers/",
+                json={
+                    "name": provider_name,
+                    "provider_type": "openai",
+                    "api_key": "sk-x",
+                    "base_url": _loopback_url(),
+                },
+                headers=admin_headers,
+            )
+            assert provider.status_code in (200, 201), provider.text
+            created = await http.post(
+                "/v1/agents/",
+                json={
+                    "name": f"agent-kept-admin-{uuid.uuid4().hex[:6]}",
+                    "include_base_tool_rules": False,
+                    "include_default_source": False,
+                    "llm_config": _llm_config(provider_name=provider_name),
+                },
+                headers=admin_headers,
+            )
+            assert created.status_code in (200, 201), created.text
+            agent_id = created.json()["id"]
+            return await http.post(
+                "/v1/chat/completions",
+                json={"model": "letta/auto", "messages": [{"role": "user", "content": "hi"}], "agent_id": agent_id},
+                headers=admin_headers,
+            )
+
+    r = _run(go())
+    assert r.status_code == 403, f"the admin credential was accepted: {r.status_code} {r.text[:300]}"
+    assert "admin credential" in r.text.lower(), r.text[:300]
+
+
 # the app the models test configures; the fixture removes the config
 # from it afterwards
 _IDENTITY_APP_ID = None
