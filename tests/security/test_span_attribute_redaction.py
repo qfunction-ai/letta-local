@@ -48,7 +48,7 @@ class _Tracer:
         self.spans = []
 
     @contextlib.contextmanager
-    def start_as_current_span(self, name):
+    def start_as_current_span(self, name, **_kwargs):
         span = _Span()
         self.spans.append(span)
         yield span

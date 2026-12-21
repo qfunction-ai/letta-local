@@ -120,7 +120,7 @@ class _Span:
 
 
 class _Tracer:
-    def start_as_current_span(self, name):
+    def start_as_current_span(self, name, **_kwargs):
         import contextlib
 
         return contextlib.nullcontext()
@@ -181,7 +181,7 @@ def test_a_traced_env_var_create_keeps_the_value_out(monkeypatch):
 
     class _T:
         @contextlib.contextmanager
-        def start_as_current_span(self, name):
+        def start_as_current_span(self, name, **_kwargs):
             yield span
 
     monkeypatch.setattr(tracing, "_is_tracing_initialized", True)
