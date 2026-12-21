@@ -54,7 +54,9 @@ async def get_observability_overview(
     from letta.orm.step_metrics import StepMetrics
     from letta.orm.tool_call import ToolCall
     from letta.schemas.enums import RunStatus
-    from letta.server.db import db_registry
+    from letta.server import db as _db_module
+
+    db_registry = _db_module.db_registry
 
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     org_id = actor.organization_id
@@ -183,7 +185,9 @@ async def list_tool_calls(
     from sqlalchemy import desc, select
 
     from letta.orm.tool_call import ToolCall
-    from letta.server.db import db_registry
+    from letta.server import db as _db_module
+
+    db_registry = _db_module.db_registry
 
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     org_id = actor.organization_id

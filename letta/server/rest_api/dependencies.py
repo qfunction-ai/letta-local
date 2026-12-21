@@ -6,7 +6,7 @@ from pydantic import BaseModel
 
 from letta.errors import LettaInvalidArgumentError
 from letta.otel.tracing import tracer
-from letta.schemas.enums import MCPServerType, PrimitiveType
+from letta.schemas.enums import PrimitiveType
 from letta.schemas.provider_trace import BillingContext
 from letta.security.audit import Attribution
 from letta.validators import PRIMITIVE_ID_PATTERNS
@@ -36,18 +36,24 @@ def _configured_issuer_for(app_id: str, config) -> Optional[str]:
     return None
 
 
-def _is_openai_surface_path(path_template: Optional[str]) -> bool:
-    """Whether the path is one of the OpenAI-compatible surface's own
-    routes (and their /latest mirrors).
+def _is_openai_surface_template(path_template: Optional[str]) -> bool:
+    """Whether the route template is one of the OpenAI-compatible
+    surface's own routes.
 
-    The surface is app scope: the admin credential is refused on it
-    always, whatever LETTA_ADMIN_DATA_PLANE says.
+    The template comes from the app's identity map, so it is the route
+    the request matched - not a string from the request.
     """
-    if not path_template:
-        return False
-    if path_template.startswith("/latest/"):
-        path_template = "/v1/" + path_template[len("/latest/") :]
-    return path_template.startswith("/v1/openai/")
+    from letta.server.rest_api.route_scopes import is_openai_surface_template
+
+    return is_openai_surface_template(path_template)
+
+
+def _is_openai_surface_route(path_template: Optional[str]) -> bool:
+    """Whether the route template belongs to the OpenAI-compatible
+    surface - its own routes and the kept legacy path."""
+    from letta.server.rest_api.route_scopes import is_openai_surface_route
+
+    return is_openai_surface_route(path_template)
 
 
 async def _write_auth_denial_event(app_id: str, reason: str, route: Optional[str], config, windows: dict) -> None:
@@ -213,6 +219,25 @@ async def get_headers(
         # then a count — a flood of bad assertions cannot fill the
         # events table. The windows live at MODULE level (a per-request
         # dict would reset on every request and never limit).
+        async def _admin_denial_event(route: Optional[str]) -> None:
+            """The ADMIN-scope denial write: the principal is the
+            deployment, not an app, so the app-scoped writer (which
+            needs an app id) cannot be used. The event records the route
+            and the reason and NO subject."""
+            try:
+                from letta.security.audit import AuditLogger, SecurityEventType
+
+                await AuditLogger().log(
+                    event_type=SecurityEventType.AUTH_REQUEST_DENIED.value,
+                    event_data={"route": route, "reason": "admin_credential_refused_on_openai_surface"},
+                    scope="deployment",
+                    principal_id="admin",
+                    principal_scope="deployment",
+                )
+            except Exception:
+                # the event write must not break the refusal
+                pass
+
         async def _auth_denial_event(reason: str, config=None) -> None:
             """The get_headers denial write: module-level helper (so the
             denial path is testable directly), rate-limited per app."""
@@ -226,15 +251,25 @@ async def get_headers(
 
         if principal is not None and principal.kind == "admin":
             if not getattr(principal, "insecure", False):
-                # The OpenAI-compatible surface refuses the admin
-                # credential ALWAYS (Ryan's decision, 20 Dec) - even
-                # under LETTA_ADMIN_DATA_PLANE=allow. The surface is
-                # app scope with delegated identity, so the admin
-                # credential is not one of its principals: an admin
-                # request would arrive with no delegated user, which
-                # is exactly what the surface's scope rules out.
-                if _is_openai_surface_path(path_template):
-                    await _auth_denial_event("admin_credential_refused_on_openai_surface")
+                # The OpenAI-compatible surface refuses the ADMIN
+                # credential, whatever LETTA_ADMIN_DATA_PLANE says (the
+                # decision is recorded in the audit log). The surface
+                # is app scope with delegated identity, so the
+                # deployment-wide admin credential is not one of its
+                # principals: under LETTA_ADMIN_DATA_PLANE=allow the
+                # admin would otherwise reach it as the default user.
+                #
+                # The decision is made from the route TEMPLATE - the
+                # identity map's entry for the route the request
+                # matched - never from the raw request path, which the
+                # caller controls.
+                #
+                # INSECURE loopback mode is exempt: it has no password
+                # at all and is already unauthenticated by design, so
+                # the refusal would break the local development mode
+                # without adding anything.
+                if _is_openai_surface_route(path_template):
+                    await _admin_denial_event(path_template)
                     raise HTTPException(
                         status_code=403,
                         detail="the admin credential is not accepted on the OpenAI-compatible surface; use an app credential with a delegated assertion",
@@ -272,6 +307,23 @@ async def get_headers(
 
             actor = await UserManager().get_actor_or_default_async(actor_id=actor_id)
         elif principal is not None and principal.kind == "app":
+            # The OpenAI-compatible surface REQUIRES the delegated
+            # assertion. Without it the actor would be resolved
+            # WITHOUT the app's assertion - either the synthetic
+            # app-context actor or, through the migration `user_id`
+            # header, an unverified one. The surface is app scope WITH
+            # delegated identity, the models list included, so
+            # the check comes FIRST: before the migration header
+            # branch and before the app-context actor.
+            #
+            # The admin credential is not this branch: it is refused on
+            # the surface by enforce_principal, with a 403.
+            if (
+                request.headers.get("X-Letta-User-Assertion") is None
+                and _is_openai_surface_route(path_template)
+            ):
+                await _auth_denial_event("assertion_required_on_openai_surface")
+                raise HTTPException(status_code=401, detail="Unauthorized")
             # : the trusted client `user_id` header is ENDED for
             # apps. A header on an app request is 401 — whether or not
             # the app has identity_config — unless the operator enabled
@@ -279,6 +331,15 @@ async def get_headers(
             # attribution-only behaviour for apps WITHOUT identity
             # config only (a migration aid, never for configured apps).
             if actor_id is not None:
+                # ON THE SURFACE the `user_id` header is refused
+                # outright, whatever the setting: the surface's actor
+                # comes from a VERIFIED assertion, and the migration
+                # header cannot produce one. With the setting on, a
+                # header on an app WITHOUT identity config produced an
+                # actor that was never verified.
+                if _is_openai_surface_route(path_template):
+                    await _auth_denial_event("user_id_header_refused_on_openai_surface")
+                    raise HTTPException(status_code=401, detail="Unauthorized")
                 allow_header = False
                 if settings.app_allow_user_header:
                     # the app's identity config lives on its row, loaded by
@@ -313,12 +374,9 @@ async def get_headers(
                 # The OpenAI-compatible surface REQUIRES the delegated
                 # assertion. Without it an app request would get the
                 # synthetic app-context actor - and the surface's scope
-                # is app scope with delegated identity (D3), the models
+                # is app scope with delegated identity, the models
                 # list included. So the assertion is required here, and
                 # a request without it is refused with a 401.
-                if assertion is None and _is_openai_surface_path(path_template):
-                    await _auth_denial_event("assertion_required_on_openai_surface")
-                    raise HTTPException(status_code=401, detail="Unauthorized")
 
                 identity_config_raw = None
                 if assertion is not None:
@@ -330,6 +388,15 @@ async def get_headers(
                     except Exception:
                         # fail closed: a config load error refuses
                         # verification generically
+                        raise HTTPException(status_code=401, detail="Unauthorized")
+                    if not identity_config_raw and _is_openai_surface_route(path_template):
+                        # ON THE SURFACE the assertion must be
+                        # VERIFIED. An app with no identity config
+                        # cannot verify one, so the request is refused:
+                        # the synthetic app-context actor is not an
+                        # acceptable fallback here, and a junk assertion
+                        # header must not pass for a verified one.
+                        await _auth_denial_event("assertion_required_on_openai_surface")
                         raise HTTPException(status_code=401, detail="Unauthorized")
                 if assertion is not None and identity_config_raw:
                     from letta.schemas.app_identity import AppIdentityConfig

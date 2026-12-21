@@ -366,9 +366,26 @@ class StreamingService:
         try:
             if settings.track_agent_run:
                 run = await self._create_run(
-                    agent_id, request, run_type, actor, conversation_id=conversation_id, principal_id=principal_id
+                    agent_id,
+                    request,
+                    run_type,
+                    actor,
+                    conversation_id=conversation_id,
+                    principal_id=principal_id,
+                    lock_token=request_token,
                 )
                 await redis_client.set(f"{REDIS_RUN_ID_PREFIX}:{agent_id}", run.id if run else None)
+
+                # the lock token rides in the run's metadata, so every
+                # terminal path (the generator's final update, the
+                # status update, the cancel) can read it back and
+                # release the lock with it
+                if run is not None and request_token:
+                    await self.runs_manager.update_run_by_id_async(
+                        run_id=run.id,
+                        update=RunUpdate(metadata={"conversation_lock_token": request_token}),
+                        actor=actor,
+                    )
 
                 # Store request_token -> run_id mapping for duplicate request recovery
                 # This allows detecting exact retry vs different request
@@ -397,6 +414,7 @@ class StreamingService:
                 provider_name=agent.llm_config.model_endpoint_type,
                 conversation_id=conversation_id,
                 lock_key=lock_key,  # For lock release (may differ from conversation_id)
+                lock_token=request_token,
                 client_tools=request.client_tools,
                 client_skills=request.client_skills,
                 override_system=request.override_system,
@@ -439,6 +457,9 @@ class StreamingService:
                         run_manager=self.server.run_manager,
                         actor=actor,
                         conversation_id=lock_key,  # Use lock_key for lock release
+                        # the lock's token: the processor releases the
+                        # lock ONLY if this run still holds it
+                        lock_token=request_token,
                     ),
                     label=f"background_stream_processor_{run.id}",
                 )
@@ -500,6 +521,7 @@ class StreamingService:
                     conversation_id=lock_key,  # Use lock_key for lock release
                     update=_merge_security_flags(RunUpdate(status=run_status, metadata=run_update_metadata), agent_loop),
                     actor=actor,
+                    lock_token=request_token,
                 )
 
     async def create_agent_stream_openai_chat_completions(
@@ -580,6 +602,9 @@ class StreamingService:
         provider_name: str,
         conversation_id: Optional[str] = None,
         lock_key: Optional[str] = None,
+        # the holder's lock token: the terminal update releases the
+        # lock with it
+        lock_token: Optional[str] = None,
         client_tools: Optional[list[ClientToolSchema]] = None,
         client_skills=None,
         override_system: str | None = None,
@@ -595,6 +620,9 @@ class StreamingService:
         Returns:
             Async iterator that yields chunks with proper error handling
         """
+
+        # the lock token, captured for the generator's terminal update
+        lock_release_token = lock_token
 
         async def error_aware_stream():
             """Stream that handles early LLM errors gracefully in streaming format."""
@@ -851,6 +879,10 @@ class StreamingService:
                             RunUpdate(status=run_status, stop_reason=stop_reason_value, metadata=error_data), agent_loop
                         ),
                         actor=actor,
+                        # the holder's token: without it the release
+                        # would be skipped, and the lock would sit
+                        # until it expired
+                        lock_token=lock_release_token,
                     )
 
                 in_flight_counter.add(-1, attributes=in_flight_attrs)
@@ -978,6 +1010,7 @@ class StreamingService:
         actor: User,
         conversation_id: Optional[str] = None,
         principal_id: Optional[str] = None,
+        lock_token: Optional[str] = None,
     ) -> PydanticRun:
         """Create a run for tracking execution.
 
@@ -993,6 +1026,12 @@ class StreamingService:
                 background=request.background or False,
                 metadata={
                     "run_type": run_type,
+                    # the conversation lock's token: the terminal
+                    # update releases the lock ONLY if this run still
+                    # holds it (a lock that expired under a long run, or
+                    # that another run took over, must not be deleted by
+                    # this run on its way out)
+                    **({"lock_token": lock_token} if lock_token else {}),
                 },
                 request_config=LettaRequestConfig.from_letta_request(request),
                 principal_id=principal_id,
@@ -1112,7 +1151,6 @@ class OpenAIChatCompletionsStreamTransformer:
                 # only process assistant messages
                 if isinstance(chunk, AssistantMessage):
                     async for sse_chunk in self._process_assistant_message(chunk):
-                        print(f"CHUNK: {sse_chunk}")
                         yield sse_chunk
 
                 # handle completion status

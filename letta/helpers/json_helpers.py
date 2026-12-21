@@ -229,32 +229,15 @@ def safe_load_tool_call_str(tool_call_args_str: str, llm_config=None) -> dict:
     except json.JSONDecodeError:
         pass
 
-    # Envelope-aware extraction for prompt-based tool calling
-    # ({"function": "...", "params": {...}} format)
+    # NOTE: this is the NATIVE path - the arguments a model provider
+    # handed us as a tool call's arguments. The repair stages below
+    # belong here: a degraded provider can mangle the arguments.
     #
-    # PROMPT MODE IS STRICT: a reply is a tool call ONLY when the whole
-    # reply, after stripping the surrounding whitespace and one optional
-    # code fence, is ONE envelope object. The previous behaviour took
-    # the FIRST balanced envelope anywhere in the text, so a reply that
-    # QUOTED an injected envelope while warning about it became a real
-    # tool call - the very thing the quote was about.
-    #
-    # A reply that mixes prose with an envelope is a text reply, not a
-    # call. The notice says so: a prompt-mode model must reply with
-    # the call alone.
-    #
-    # The strict result is FINAL when the text has the envelope shape
-    # at all: the repair stages below (clean_json and the aggressive
-    # regex) would extract an envelope out of prose, so they must not
-    # run for a reply that mentions one.
-    if "function" in tool_call_args_str and "params" in tool_call_args_str:
-        candidate = _parse_strict_tool_call_envelope(tool_call_args_str)
-        if candidate is not None:
-            return candidate
-        # the text mentions an envelope but is not one: it is a text
-        # reply, and the repair stages must not dig an envelope out of
-        # it
-        return {}
+    # PROMPT MODE IS DIFFERENT, and strict: there the whole REPLY is
+    # the candidate, and a reply that quotes an envelope is a text
+    # reply, not a call. The prompt-mode callers call
+    # _parse_strict_tool_call_envelope directly on the reply text, so
+    # no repair stage ever sees it.
 
     # Determine repair level from constraints
     repair_level = "basic"

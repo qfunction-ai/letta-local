@@ -20,12 +20,11 @@ publishing rewrites Host to the published port).
 """
 
 import os
+import time
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
-
-import time
 
 from letta.log import get_logger
 

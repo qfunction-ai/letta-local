@@ -1,6 +1,6 @@
+import importlib.util
 import os
 import re
-import importlib.util
 from typing import TYPE_CHECKING, List, Optional
 
 from letta.functions.types import FileOpenRequest

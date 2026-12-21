@@ -76,6 +76,27 @@ from letta.streaming_utils import (
 logger = get_logger(__name__)
 
 
+def _span_error_attributes(exc: BaseException) -> dict:
+    """The attributes for a span's stop_reason event.
+
+    With the provider trace capture off, the event carries the
+    exception's TYPE only: the message and the stacktrace embed the
+    model's output and the tool's text. With the capture on, they are
+    recorded as before.
+    """
+    import traceback
+
+    from letta.otel.tracing import _payload_capture_enabled
+
+    attributes = {"stop_reason": StopReasonType.error.value}
+    if _payload_capture_enabled():
+        attributes["error"] = str(exc)
+        attributes["stacktrace"] = traceback.format_exc()
+    else:
+        attributes["error"] = type(exc).__name__
+    return attributes
+
+
 class OpenAIStreamingInterface:
     """
     Encapsulates the logic for streaming responses from OpenAI.
@@ -321,7 +342,7 @@ class OpenAIStreamingInterface:
             if ttft_span:
                 ttft_span.add_event(
                     name="stop_reason",
-                    attributes={"stop_reason": StopReasonType.error.value, "error": str(e), "stacktrace": traceback.format_exc()},
+                    attributes=_span_error_attributes(e),
                 )
             yield LettaStopReason(stop_reason=StopReasonType.error)
             raise e
@@ -754,7 +775,7 @@ class SimpleOpenAIStreamingInterface:
 
         # Prompt-based tool calling: parse text content as a JSON tool call
         if self.tool_calling_mode == "prompt":
-            from letta.agents.helpers import _safe_load_tool_call_str
+            from letta.helpers.json_helpers import _parse_strict_tool_call_envelope
             from letta.utils import get_tool_call_id
 
             # Concatenate all text content from content_messages
@@ -768,10 +789,13 @@ class SimpleOpenAIStreamingInterface:
             text_content = "".join(text_parts).strip()
 
             if text_content:
-                # llm_config passed for parity with the non-streaming path
-                # (json_repair_level repair behavior) and with the stream-end
-                # decision in process() — same parser, same input, same result.
-                parsed = _safe_load_tool_call_str(text_content, llm_config=self.llm_config)
+                # PROMPT MODE IS STRICT: the reply must BE the envelope.
+                # Nothing else touches this text - no "}{" cut-down, no
+                # clean_json, no regex repair - so a reply that QUOTES
+                # an envelope stays a text reply. The same parser and
+                # the same input as the non-streaming path, so the two
+                # agree.
+                parsed = _parse_strict_tool_call_envelope(text_content)
                 if parsed and parsed.get("function"):
                     import json
                     func_name = parsed["function"]
@@ -963,9 +987,13 @@ class SimpleOpenAIStreamingInterface:
                                 text_parts.append(msg.content)
                     text = "".join(text_parts).strip()
                     if text:
-                        from letta.agents.helpers import _safe_load_tool_call_str
+                        # The SAME parser as the call decision: a reply
+                        # that quotes an envelope while warning about it
+                        # is not a call, and it must not be hidden from
+                        # the live stream either.
+                        from letta.helpers.json_helpers import _parse_strict_tool_call_envelope
 
-                        parsed = _safe_load_tool_call_str(text, llm_config=self.llm_config)
+                        parsed = _parse_strict_tool_call_envelope(text)
                         if not (parsed and parsed.get("function")):
                             if prev_message_type and prev_message_type != "assistant_message":
                                 message_index += 1
@@ -995,7 +1023,7 @@ class SimpleOpenAIStreamingInterface:
             if ttft_span:
                 ttft_span.add_event(
                     name="stop_reason",
-                    attributes={"stop_reason": StopReasonType.error.value, "error": str(e), "stacktrace": traceback.format_exc()},
+                    attributes=_span_error_attributes(e),
                 )
             yield LettaStopReason(stop_reason=StopReasonType.error)
             raise e
@@ -1436,7 +1464,7 @@ class SimpleOpenAIResponsesStreamingInterface:
             if ttft_span:
                 ttft_span.add_event(
                     name="stop_reason",
-                    attributes={"stop_reason": StopReasonType.error.value, "error": str(e), "stacktrace": traceback.format_exc()},
+                    attributes=_span_error_attributes(e),
                 )
             yield LettaStopReason(stop_reason=StopReasonType.error)
             raise e

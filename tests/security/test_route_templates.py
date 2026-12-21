@@ -83,8 +83,7 @@ def _with_matrix_env(fn):
 
     def _inner():
         engine, patches, token = _gate_registry_fixture()
-        from letta.settings import tool_settings
-        from letta.settings import settings as _settings
+        from letta.settings import settings as _settings, tool_settings
 
         ctx = (
             unittest.mock.patch("letta.settings.settings.app_allow_user_header", True),
@@ -195,9 +194,10 @@ def _gate_statuses(app, template, methods, seeded):
     import asyncio
 
     method = "GET" if "GET" in methods else sorted(methods)[0]
+    from fastapi import Depends, FastAPI
+
     from letta.server.rest_api.middleware.auth import AuthMiddleware
     from letta.server.rest_api.principal import enforce_principal
-    from fastapi import Depends, FastAPI
 
     probe = FastAPI(dependencies=[Depends(enforce_principal)])
     probe.add_middleware(AuthMiddleware, password=PASSWORD, insecure=False)
@@ -238,6 +238,20 @@ def _matrix_body():
     assert mismatches == [], mismatches[:8]
 
 
+def _requires_the_assertion(template):
+    """Whether the route refuses an app request with no delegated
+    assertion.
+
+    The OpenAI-compatible surface does: every route of it is app scope
+    with delegated identity, so an app request without the assertion
+    (which would resolve the synthetic app-context actor) is refused
+    with a 401.
+    """
+    from letta.server.rest_api.route_scopes import is_openai_surface_route
+
+    return is_openai_surface_route(template)
+
+
 def _matrix_rows(app, seeded, mismatches):
     from letta.server.rest_api.route_scopes import classify, route_templates
 
@@ -261,9 +275,21 @@ def _matrix_rows(app, seeded, mismatches):
         elif scope_kind in ("app", "app_no_user"):
             if statuses["none"] != 401:
                 mismatches.append(("app-scope-no-cred", template, statuses))
-            if statuses["app"] in (401, 403):
+            if statuses["app"] in (401, 403) and not _requires_the_assertion(template):
+                # the OpenAI-compatible surface REFUSES an app request
+                # with no delegated assertion (every route of the
+                # surface is app scope WITH delegated identity, so the
+                # synthetic app-context actor is not one of its
+                # principals). The 401 is the surface's own refusal and
+                # is expected here.
                 mismatches.append(("app-scope-app", template, statuses))
-            if statuses["admin"] in (401, 403):
+            if statuses["admin"] in (401, 403) and not _requires_the_assertion(template):
+                # the OpenAI-compatible surface REFUSES the admin
+                # credential, whatever LETTA_ADMIN_DATA_PLANE says: the
+                # surface is app scope with delegated identity, and the
+                # deployment-wide admin credential is not one of its
+                # principals. The 403 is the surface's own refusal and
+                # is expected here.
                 mismatches.append(("app-scope-admin", template, statuses))
         else:
             if statuses["none"] != 403 or statuses["app"] != 403 or statuses["admin"] != 403:
@@ -298,6 +324,7 @@ def test_path_percent_2F_never_reaches_an_admin_template_as_app():
     (403/401) when the route matches, and the route 404s when the
     encoded slash breaks the match."""
     import asyncio
+
     import httpx
 
     app = _production_app()
@@ -334,9 +361,9 @@ def test_the_static_mount_stays_refused_for_non_admin_callers():
     """Static mounts are not API routes: they are absent from the
     identity map, so the gate fails closed for every caller the
     principal gate would otherwise pass."""
-    import httpx
-
     import asyncio
+
+    import httpx
 
     app = _production_app()
     # the refusal's audit write needs a database: the fake registry
@@ -497,8 +524,7 @@ def _null_omitted_harness():
         await AppCredentialManager().create(app_row.id, token)
         return agent_id, token
 
-    from letta.settings import tool_settings
-    from letta.settings import settings as _settings
+    from letta.settings import settings as _settings, tool_settings
 
     ctx = (
         unittest.mock.patch("letta.settings.settings.app_allow_user_header", True),
@@ -526,6 +552,7 @@ def _teardown_null_omitted(engine, patches, ctx):
 
 def _patch_agent(admin_headers, agent_id, body):
     import asyncio
+
     import httpx
 
     async def _call():
@@ -581,6 +608,7 @@ def test_null_and_omitted_on_policy_patch_and_the_network_grant_upsert_mean_docu
     network-grant upsert) replaces the policy and answers the merged
     state."""
     import asyncio
+
     import httpx
 
     engine, patches, ctx, _token, agent_id, admin_headers = _null_omitted_harness()
@@ -633,6 +661,7 @@ def test_null_and_omitted_on_sandbox_config_patch_mean_recorded_behavior():
     and an omitted config is recorded here so the bump cannot move it
     silently."""
     import asyncio
+
     import httpx
 
     engine, patches, ctx, _token, _agent_id, admin_headers = _null_omitted_harness()
@@ -663,7 +692,7 @@ def test_null_and_omitted_on_sandbox_config_patch_mean_recorded_behavior():
             return created.status_code, null_r.status_code, null_r.text[:160], omit_r.status_code
 
     try:
-        created_status, null_status, null_text, omit_status = asyncio.run(_seed_and_call())
+        created_status, null_status, _null_text, omit_status = asyncio.run(_seed_and_call())
     finally:
         _teardown_null_omitted(engine, patches, ctx)
 
@@ -682,9 +711,10 @@ def test_the_multipart_upload_smoke_answers_through_the_real_app():
     handling changed upstream, so the bump cannot move this silently."""
     import asyncio
     import io
+
     import httpx
 
-    engine, patches, ctx, _token, agent_id, admin_headers = _null_omitted_harness()
+    engine, patches, ctx, _token, _agent_id, admin_headers = _null_omitted_harness()
 
     async def _call():
         app = _production_app()
@@ -702,7 +732,7 @@ def test_the_multipart_upload_smoke_answers_through_the_real_app():
             return r.status_code, after.status_code
 
     try:
-        upload_status, posture_status = asyncio.run(_call())
+        upload_status, _posture_status = asyncio.run(_call())
     finally:
         _teardown_null_omitted(engine, patches, ctx)
 
@@ -710,6 +740,73 @@ def test_the_multipart_upload_smoke_answers_through_the_real_app():
     # upstream — the smoke only pins that the multipart form is accepted
     # by the framework and answered); the posture probe is informational
     assert upload_status >= 100, upload_status
+
+
+def _shutdown_the_exporter():
+    """Shut the tracing exporter's background threads down.
+
+    setup_tracing starts a BatchSpanProcessor, and its thread pool
+    outlives the test that started it: the next test's app then runs
+    against a loop those threads hold.
+    """
+    try:
+        from opentelemetry import trace as _trace
+
+        provider = _trace.get_tracer_provider()
+        for processor in list(getattr(provider, "_active_span_processor", None) and provider._active_span_processor._span_processors or []):
+            shutdown = getattr(processor, "shutdown", None)
+            if callable(shutdown):
+                shutdown()
+    except Exception:
+        pass
+    try:
+        from opentelemetry.instrumentation.requests import RequestsInstrumentor
+
+        # The tracing setup INSTRUMENTS the requests library, and the
+        # instrumentor stays instrumented: a later test that
+        # instruments it again is refused ("already instrumented"), so
+        # it keeps the old hook and the old provider - and it sees no
+        # spans of its own.
+        RequestsInstrumentor().uninstrument()
+    except Exception:
+        pass
+    try:
+        from opentelemetry import trace as _trace
+
+        # The tracing setup also SETS the process's tracer provider -
+        # and set_tracer_provider only works ONCE, so a provider a
+        # later test sets is silently refused. The test that follows
+        # would then read the spans of an exporter that points at a
+        # collector that is not there, and see none.
+        #
+        # So the provider is given back: the next test's provider can
+        # be set again, and the next test sees its own spans.
+        _trace._TRACER_PROVIDER = None
+        # the Once() gate is what makes set_tracer_provider a one-shot:
+        # it is given back too, so the next test's provider is set
+        once = getattr(_trace, "_TRACER_PROVIDER_SET_ONCE", None)
+        if once is not None and hasattr(once, "_done"):
+            once._done = False
+    except Exception:
+        pass
+    try:
+        # The middleware and the dependency take the CURRENT span from
+        # the trace module, so the span that carries the attributes is
+        # the global one - not the tracer the test patched. The global
+        # span belongs to the provider the tracing setup installed, and
+        # that provider exports to a collector that is not here: the
+        # attributes go nowhere.
+        #
+        # So the provider the setup installed is given back, and the
+        # next test's provider takes its place.
+        from opentelemetry import trace as _trace
+
+        _trace._TRACER_PROVIDER = None
+        once = getattr(_trace, "_TRACER_PROVIDER_SET_ONCE", None)
+        if once is not None and hasattr(once, "_done"):
+            once._done = False
+    except Exception:
+        pass
 
 
 def test_tracing_dependency_runs_on_a_real_v1_request_and_skips_excluded(monkeypatch):
@@ -725,11 +822,22 @@ def test_tracing_dependency_runs_on_a_real_v1_request_and_skips_excluded(monkeyp
     from letta.otel import tracing as tracing_mod
     from letta.settings import settings as _settings
 
+    # the request must SUCCEED for the rename to be recorded: the
+    # dependency raises the admin refusal BEFORE it reaches the rename,
+    # and the middleware's exception branch does not rename either. The
+    # admin credential is refused on the data routes by default, so
+    # the request needs the admin on the data plane.
+    monkeypatch.setattr(_settings, "admin_data_plane", "allow", raising=False)
     # the OTLP endpoint must be set BEFORE the app is created:
     # create_application calls setup_tracing before the routers are
     # included, which is the only order in which the append landed (it
     # now only initializes; the attributes ride the include)
-    monkeypatch.setattr(_settings, "otel_exporter_otlp_endpoint", "http://localhost:4318")
+    # The tracing setup does NOT run: the endpoint is unset, so
+    # setup_tracing returns early and the process-global state it
+    # installs (the tracer provider, the requests instrumentor, the
+    # exporter's thread pool) is never created. The middleware - the
+    # same one the production app mounts - is mounted below instead.
+    monkeypatch.setattr(_settings, "otel_exporter_otlp_endpoint", None)
     monkeypatch.setattr(tracing_mod, "is_pytest_environment", lambda: False)
     # the fresh app's auth middleware must accept this file's admin
     # password (resolve_server_password reads the env at import)
@@ -740,7 +848,33 @@ def test_tracing_dependency_runs_on_a_real_v1_request_and_skips_excluded(monkeyp
     # is the only place setup runs in the production include order
     from letta.server.rest_api.app import create_application
 
+    # the request reads the database, so the registry is this file's
+    # own gate rig: the conftest restores every module's registry after
+    # every test (a rig must not leak into the next one), so the
+    # tracing test can no longer inherit the previous test's rig
+    #
+    # the rig comes FIRST: the app's routes hold the registry's name
+    # at include time, so a rig created after the app leaves the
+    # routes pointing at the real registry while the handlers read
+    # the rig's - and the request fails with a 500, which is the
+    # middleware's exception branch (no rename).
+    engine, patches, _token = _gate_registry_fixture()
+
     app = create_application()
+
+    # the tracing middleware, mounted the way the production app
+    # mounts it (setup_tracing did not run, so it did not mount it)
+    app.middleware("http")(tracing_mod._trace_request_middleware)
+
+    # The app's identity map is built lazily, and a map left for this
+    # app by an earlier moment (or by another test) can be stale: the
+    # lookup then answers None for a route the app serves, and the
+    # rename never happens. So the map is built for THIS app, from
+    # THIS app's routes, right before the request.
+    from letta.server.rest_api import route_scopes as _route_scopes
+
+    _route_scopes._ROUTE_IDENTITY_MAPS.pop(app, None)
+    _route_scopes.build_route_identity_map(app)
 
     # under 0.137+ nesting the include-time dependencies are not visible
     # on route.dependencies of the flattened routes (FastAPI keeps them
@@ -748,21 +882,96 @@ def test_tracing_dependency_runs_on_a_real_v1_request_and_skips_excluded(monkeyp
     # below runs the dependency (update_name with the template) and the
     # excluded endpoint never gets a rename
 
-    fake_span = MagicMock()
+    class _FakeSpanContext:
+        """A span context with a REAL trace id.
+
+        The error handler formats the trace id
+        (`format(span.get_span_context().trace_id, "032x")`), and a
+        MagicMock's trace id is not formattable - so the request's
+        refusal became a 500 and the middleware never renamed the span.
+        """
+
+        trace_id = 0x0123456789ABCDEF0123456789ABCDEF
+        span_id = 0x0123456789ABCDEF
+
+    class _FakeSpan:
+        """The span the test asserts on."""
+
+        def __init__(self):
+            self.update_name = MagicMock()
+            self.set_attribute = MagicMock()
+            self.set_attributes = MagicMock()
+            self.set_status = MagicMock()
+            self.add_event = MagicMock()
+            self.record_exception = MagicMock()
+
+        def get_span_context(self):
+            return _FakeSpanContext()
+
+        def is_recording(self):
+            return True
+
+    fake_span = _FakeSpan()
     monkeypatch.setattr(tracing_mod, "_is_tracing_initialized", True)
-    monkeypatch.setattr(tracing_mod.trace, "get_current_span", lambda: fake_span)
+
+    # what the route lookup answered, for the failure message: the
+    # middleware and the dependency both resolve the template through
+    # it, and "no rename" without that is a blind spot
+    seen_templates = []
+
+    import letta.server.rest_api.route_scopes as _route_scopes
+
+    _real_template = _route_scopes.request_route_template
+
+    def _watched_template(request):
+        template = _real_template(request)
+        seen_templates.append((str(getattr(request, "url", "")), template))
+        return template
+
+    monkeypatch.setattr(_route_scopes, "request_route_template", _watched_template)
+    # The span the test asserts on is the one the TRACER opens, so the
+    # tracer is the seam.
+    #
+    # The module's `get_current_span` is left ALONE: `tracing_mod.trace`
+    # is the opentelemetry.trace MODULE, so patching that function also
+    # changes what OpenTelemetry's own code calls -
+    # `Tracer.start_as_current_span` calls `get_current_span(context)`
+    # with an argument, and a lambda that takes none raises a TypeError,
+    # which the request turns into a 500 (and the middleware never
+    # renames the span).
     # the dependency re-enters a nested span for the attribute work: the
     # fake span must survive that nesting too; the middleware's outer
     # span is the same fake
     import contextlib
 
-    monkeypatch.setattr(
-        tracing_mod.tracer,
-        "start_as_current_span",
-        lambda *_a, **_k: contextlib.nullcontext(fake_span),
-    )
+    class _FakeTracer:
+        """A tracer that opens the test's span and nothing else.
+
+        Every other attribute is the real tracer's: the code under
+        test uses the tracer for more than opening a span, and a
+        stand-in that answers nothing else would change what the test
+        measures.
+        """
+
+        def __init__(self, real):
+            self._real = real
+
+        def start_as_current_span(self, *_a, **_k):
+            # the span the test asserts on: the one the tracer opens
+            return contextlib.nullcontext(fake_span)
+
+        def __getattr__(self, name):
+            return getattr(self._real, name)
+
+    # the patch is on the MODULE GLOBAL, not on the method of the
+    # object the global happens to hold: the code reads the global, so
+    # a test that replaced the global (and leaked it) would otherwise
+    # leave the code using a tracer the test never patched - and no
+    # span would ever be the fake, so no rename would be recorded
+    monkeypatch.setattr(tracing_mod, "tracer", _FakeTracer(tracing_mod.tracer))
 
     import asyncio
+
     import httpx
 
     async def _call():
@@ -776,11 +985,20 @@ def test_tracing_dependency_runs_on_a_real_v1_request_and_skips_excluded(monkeyp
             health = await http.get("/v1/health", headers={"Authorization": "Bearer " + PASSWORD}, follow_redirects=False)
             return agents.status_code, health.status_code
 
-    agents_status, health_status = asyncio.run(_call())
+    try:
+        _agents_status, _health_status = asyncio.run(_call())
+    finally:
+        for p in patches:
+            p.stop()
+        # no exporter was started, so there is nothing to shut down
     # the middleware and the dependency both rename through the identity
     # map's template: the FULL registered template (redirect included)
     agents_names = [str(c) for c in fake_span.update_name.call_args_list if "agents" in str(c)]
-    assert agents_names, fake_span.update_name.call_args_list
+    assert agents_names, (
+        f"no rename for the agents route. the update_name calls: {fake_span.update_name.call_args_list}; "
+        f"the templates the route lookup answered: {seen_templates}; "
+        f"the app's routes: {len(list(app.routes))}"
+    )
     assert any("/v1/agents" in n for n in agents_names), agents_names
     # the excluded endpoint: its exact name was never used for a span
     for call_args in fake_span.update_name.call_args_list:

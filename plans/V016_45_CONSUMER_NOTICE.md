@@ -117,13 +117,30 @@ Traces are kept for **seven days** (`letta_telemetry_provider_trace_retention_da
 
 The Postgres copy is kept for seven days. The ClickHouse copy is kept by ClickHouse's own TTL (90 days) — two different windows, and the ClickHouse table is not managed by this release's migrations.
 
+### The logs do not carry content
+
+The same rule the spans follow applies to the server's own log lines, where a line could carry the same content:
+
+- the **streaming chunk print** is **removed** — it wrote every chunk of the OpenAI-compatible stream to stdout.
+- the **MCP result** is no longer logged: the line now says which tool ran and whether it succeeded, and not the result.
+- the **Modal sandbox** logs the **names** of the arguments it was called with, and not the arguments themselves, and it logs that the call returned, and not the result.
+- the **command output** is no longer logged: the line says the command succeeded, and not its stdout.
+
 ### What the telemetry socket sends now
 
 The socket collector's record changed shape: it now carries the **metadata only** — the ids, the tags, the type, the source, the timestamp and the error type. The provider request, the response, the reasoning, the tool arguments and results and the free-text error are **no longer sent**; the record is bounded and non-content-bearing. If a record cannot be reduced, **nothing is sent**.
 
+### The default system prompt changed
+
+The default agent type's system prompt changed in this release. It is **guidance, not a security control**: it tells the model how to behave, and nothing in the server depends on the model following it. The old prompt's "file system" section is **removed** — the file list is rendered by the server, in the data labels, and the prompt no longer describes it.
+
+An operator who wants the old behaviour passes their own `system` when they create the agent: the server uses the agent's own system message and does not append the default one.
+
 ### The Datadog LLM capture is off
 
-The Datadog LLMObs LLM capture (which recorded the model's prompt and completion) is **off** in this release, with no setting to turn it on; the environment variable that used to enable it no longer does, and the OpenAI-integration patch that fed it is gone. The Datadog **APM** tracer and the profiler are unchanged: the APM tracer is `ddtrace.patch_all()`, which instruments FastAPI, HTTP and the database — it does **not** tag the model's prompt or completion, so no prompt sample leaves through it. The provider's own request and response reach Datadog only as part of the **span** the rules above govern.
+The Datadog LLMObs LLM capture (which recorded the model's prompt and completion) is **off** in this release, with no setting to turn it on; the environment variable that used to enable it no longer does, and the OpenAI-integration patch that fed it is gone.
+
+The two integrations that can sample the model's prompt and completion — the **OpenAI** and the **Anthropic** ones — are switched **off explicitly** at startup, before `ddtrace.patch_all()` runs. We do not rely on their defaults, because those defaults differ between ddtrace versions: so whatever version is installed, no prompt sample leaves through them. The Datadog **APM** tracer and the profiler are unchanged: the APM tracer is `ddtrace.patch_all()`, which instruments FastAPI, HTTP and the database. The provider's own request and response reach Datadog only as part of the **span** the rules above govern.
 
 ### Model output is not validated
 
@@ -205,13 +222,18 @@ so an operator can decide whether it affects their deployment.
   Postgres the guard is a real advisory lock on a held connection, with
   none of this. Both are fixed in the next product line.
 
-### The four accepted limits from the checkpoint review
+### The other known limits
 
 - The **Datadog APM tracer** does not tag the model's prompt or
   completion (the LLMObs capture that did is gone); no prompt sample
   leaves through it.
 - The **provider trace routes are admin-only** and the deprecated
   telemetry route is removed.
+- **A block that already carries a newly reserved label still
+  renders.** The reserved labels are refused on CREATE, UPDATE and
+  RENAME, but a block that was created before the label was reserved
+  keeps its label: the renderer sanitises the label into a tag name
+  and the block still appears. The label is refused for new writes.
 - **Model output is not validated** — a disabled tool is refused, but
   nothing validates what a model produces in general.
 - **Agent-to-agent messaging is disabled** in this release; the

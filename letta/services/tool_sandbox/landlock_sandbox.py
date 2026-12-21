@@ -524,9 +524,7 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                     + ([venv_path] if use_venv else [])
                 ),
                 "allowed_write_paths": (
-                    landlock_config.allowed_write_paths
-                    + [exec_dir]
-                    + staging_write_paths
+                    [*landlock_config.allowed_write_paths, exec_dir, *staging_write_paths]
                 ),
                 "allowed_execute_paths": (
                     landlock_config.allowed_execute_paths

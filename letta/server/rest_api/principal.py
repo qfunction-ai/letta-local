@@ -139,13 +139,35 @@ async def enforce_principal(request: Request) -> Principal:
                 detail="X-Letta-Organization is only accepted on an app request without a user_id header, on a data-plane route",
             )
 
-    from letta.server.rest_api.route_scopes import classify, request_route_template
+    from letta.server.rest_api.route_scopes import classify, is_openai_surface_route, request_route_template
 
     path = request_route_template(request)
 
     scope_kind = classify(path)
     if scope_kind is None:
         raise HTTPException(status_code=403, detail="route has no access scope")
+
+    # The OpenAI-compatible surface refuses the ADMIN credential,
+    # whatever LETTA_ADMIN_DATA_PLANE says (the decision is recorded on
+    # the audit log). The surface is app scope with delegated
+    # identity, so the deployment-wide admin credential is not one of
+    # its principals: under LETTA_ADMIN_DATA_PLANE=allow the admin
+    # would otherwise reach it as the default user.
+    #
+    # The decision is made from the route TEMPLATE - the identity map's
+    # entry for the route the request matched - never from the raw
+    # request path, which the caller controls.
+    #
+    # INSECURE loopback mode is exempt: it has no password at all and
+    # is already unauthenticated by design, so the refusal would break
+    # the local development mode without adding anything.
+    if principal.kind == "admin" and is_openai_surface_route(path) and not getattr(principal, "insecure", False):
+        await _write_admin_scope_denied_event(principal, path)
+        raise HTTPException(
+            status_code=403,
+            detail="the admin credential is not accepted on the OpenAI-compatible surface; use an app credential with a delegated assertion",
+        )
+
     if scope_kind == "public":
         return principal
     if scope_kind == "admin":

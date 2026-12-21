@@ -204,6 +204,7 @@ async def create_background_stream_processor(
     run_manager: Optional[RunManager] = None,
     actor: Optional[User] = None,
     conversation_id: Optional[str] = None,
+    lock_token: Optional[str] = None,
 ) -> None:
     """
     Process a stream in the background and store chunks to Redis.
@@ -412,7 +413,7 @@ async def create_background_stream_processor(
         # the next request — they touch different rows/fields.
         if conversation_id:
             try:
-                await redis_client.release_conversation_lock(conversation_id)
+                await redis_client.release_conversation_lock(conversation_id, token=lock_token)
             except Exception as lock_error:
                 logger.warning(f"Failed to release conversation lock for {conversation_id}: {lock_error}")
 

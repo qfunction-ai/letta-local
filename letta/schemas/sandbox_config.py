@@ -1,7 +1,7 @@
 import hashlib
 import json
 import os
-from typing import Any, Dict, List, Literal, Optional, Union, ClassVar
+from typing import Any, ClassVar, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -75,7 +75,7 @@ class LocalSandboxConfig(BaseModel):
         if not isinstance(data, dict):
             return data
 
-        data["sandbox_dir"] = _resolve_sandbox_dir(data.get("sandbox_dir"))  # 
+        data["sandbox_dir"] = _resolve_sandbox_dir(data.get("sandbox_dir"))  #
 
         return data
 

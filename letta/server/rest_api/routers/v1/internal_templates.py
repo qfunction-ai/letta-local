@@ -151,7 +151,9 @@ async def list_deployment_entities(
         from sqlalchemy import select
 
         from letta.orm.block import Block as BlockModel
-        from letta.server.db import db_registry
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
 
         async with db_registry.async_session() as session:
             block_query = select(BlockModel).where(
@@ -245,7 +247,9 @@ async def delete_deployment(
     from sqlalchemy import select
 
     from letta.orm.block import Block as BlockModel
-    from letta.server.db import db_registry
+    from letta.server import db as _db_module
+
+    db_registry = _db_module.db_registry
 
     async with db_registry.async_session() as session:
         # Get all blocks with the deployment_id

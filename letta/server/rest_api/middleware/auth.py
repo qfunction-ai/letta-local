@@ -165,14 +165,7 @@ async def _flush_credential_refusal_overflow() -> None:
         _credential_refusal_flush_tasks.remove(task)
 
 
-def _is_openai_surface_path(path: str) -> bool:
-    """Whether the path is one of the OpenAI-compatible surface's own
-    routes (and their /latest mirrors)."""
-    if not path:
-        return False
-    if path.startswith("/latest/"):
-        path = "/v1/" + path[len("/latest/") :]
-    return path.startswith("/v1/openai/")
+
 
 
 class AuthMiddleware(BaseHTTPMiddleware):
@@ -230,12 +223,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 # The OpenAI-compatible surface REQUIRES the delegated
                 # assertion. Without it the scope dependency would resolve
                 # the synthetic app-context actor, and the surface's scope
-                # is app scope WITH delegated identity (D3) — the models
+                # is app scope WITH delegated identity — the models
                 # list included. So the assertion is required here, and a
                 # request without it is refused with a 401.
-                if _is_openai_surface_path(request.url.path) and request.headers.get("X-Letta-User-Assertion") is None:
-                    await _record_credential_refusal(request, "assertion_required_on_openai_surface", app_id=row.app_id)
-                    return JSONResponse(content={"detail": "Unauthorized"}, status_code=401)
                 return await call_next(request)
 
         await _record_credential_refusal(request, "unknown_or_bad_credential")

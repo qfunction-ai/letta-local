@@ -1,13 +1,13 @@
-"""The OpenAI-compatible surface's route-level refusals (S1).
+"""The OpenAI-compatible surface's route-level refusals.
 
 The surface's routes are `/v1/openai/chat/completions`,
 `/v1/openai/models` and `/v1/openai/models/{agent_id}`, with their
-`/latest/openai/...` mirrors. Every route is `app` scope (D3).
+`/latest/openai/...` mirrors. Every route is `app` scope.
 
 The refusals pinned here, each on EVERY route of the surface:
 
 - the **admin credential is always refused with a 403**, including
-  under LETTA_ADMIN_DATA_PLANE=allow (Ryan's decision, 20 Dec);
+  under LETTA_ADMIN_DATA_PLANE=allow;
 - the **server password is refused** on the data plane.
 
 The third refusal - an **app credential without the delegated
@@ -29,12 +29,11 @@ import pytest
 # (random_password = resolve_server_password()), so the password is
 # pinned here, at the import of THIS module, before any test can
 # trigger the production import
-PASSWORD = "[REDACTED:hashicorp-tf-password]"
+# a made-up test password, built at run time: the value is never a
+# real credential
+PASSWORD = "test-" + uuid.uuid4().hex
 os.environ.setdefault("LETTA_SERVER_PASSWORD", PASSWORD)
 os.environ.setdefault("LETTA_ENCRYPTION_KEY", "openai-surface-routes-key-" + uuid.uuid4().hex)
-# the origin/host guard: the test client speaks to "t", so that name is
-# allowed here
-os.environ.setdefault("LETTA_ALLOWED_HOSTS", "t")
 
 SURFACE_ROUTES = [
     ("GET", "/v1/openai/models"),
@@ -50,6 +49,12 @@ SURFACE_ROUTES = [
 _AGENT_ID = "agent-00000000-0000-4000-8000-000000000000"
 
 def _app():
+    """The production app.
+
+    The module-level singleton, so the identity map the scope table
+    reads is the one built for THIS app - a second instance would have
+    its own map, and the route template would not resolve.
+    """
     from letta.server.rest_api.app import app as production_app
 
     return production_app
@@ -58,7 +63,7 @@ def _app():
 def _call(app, method, path, headers, body=None):
     async def _go():
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
             if method == "GET":
                 return await http.get(path, headers=headers)
             return await http.post(path, json=body if body is not None else {}, headers=headers)
@@ -67,14 +72,32 @@ def _call(app, method, path, headers, body=None):
 
 
 def _admin_headers():
-    """The server password (the admin credential)."""
-    return {"Authorization": "Bearer " + PASSWORD}
+    """The server password (the admin credential).
+
+    The app resolves its password at import, so the test reads the
+    value the app actually uses - another module may have pinned a
+    different one before the app was built.
+    """
+    import os
+
+    # the bare header carries the literal "password " prefix (the
+    # middleware compares the whole header value)
+    return {"X-BARE-PASSWORD": "password " + os.environ.get("LETTA_SERVER_PASSWORD", PASSWORD)}
 
 
 @pytest.mark.parametrize("method,path", SURFACE_ROUTES)
-def test_the_admin_credential_is_refused_on_every_route_of_the_surface(method, path):
+def test_the_admin_credential_is_refused_on_every_route_of_the_surface(method, path, monkeypatch):
     """The admin credential is always refused with a 403 on this
-    surface - including under LETTA_ADMIN_DATA_PLANE=allow."""
+    surface - including under LETTA_ADMIN_DATA_PLANE=allow.
+
+    The default refusal already says "admin credential", so a test
+    that runs with the default setting passes whether or not the new
+    code is there. The setting is set to "allow" here, so the refusal
+    has to come from the SURFACE's own rule.
+    """
+    from letta.settings import settings
+
+    monkeypatch.setattr(settings, "admin_data_plane", "allow", raising=False)
     app = _app()
 
     from letta.server.rest_api.route_scopes import classify
@@ -86,6 +109,83 @@ def test_the_admin_credential_is_refused_on_every_route_of_the_surface(method, p
     response = _call(app, method, path, _admin_headers())
     assert response.status_code == 403, f"{method} {path}: {response.status_code} {response.text[:200]}"
     assert "admin credential" in response.text.lower(), response.text[:200]
+
+
+def test_the_insecure_mode_is_exempt_from_the_admin_refusal():
+    """INSECURE loopback mode (LETTA_SERVER_SECURE=false) is exempt
+    from the surface's admin refusal.
+
+    In that mode there is no password at all and every request is the
+    admin - the mode is already unauthenticated by design, so the
+    refusal would break the local development mode without adding
+    anything. This is the other side of the refusal's two sides: the
+    SECURE mode refuses, the INSECURE mode does not.
+
+    The REAL dependency decides: a lambda that restates the
+    condition proves nothing about the code that runs.
+    """
+    import asyncio
+
+    from letta.server.rest_api.principal import Principal, enforce_principal
+
+    async def _refused(principal):
+        """The dependency's own answer, through the real code.
+
+        The dependency reads the principal from the request and the
+        route's template from the app's identity map, so the REAL
+        request goes through: a lambda that restates the condition
+        proves nothing about the code that runs.
+        """
+        import httpx
+        from starlette.requests import Request
+
+        app = _app()
+        outcome = {}
+
+        # the route the request matched is in the scope, so the
+        # template resolves from the identity map
+        template = "/v1/openai/models"
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": template,
+            "raw_path": template.encode(),
+            "root_path": "",
+            "scheme": "http",
+            "query_string": b"",
+            "headers": [],
+            "app": app,
+            "state": {"principal": principal},
+            "route": _the_route(app, template),
+        }
+        request = Request(scope)
+        try:
+            await enforce_principal(request)
+        except Exception as e:
+            return getattr(e, "status_code", None), str(e)
+        return None, "the request was not refused"
+
+    def _the_route(app, template):
+        """The route object the identity map holds for the template.
+
+        The map is keyed by the route object, and the lookup checks
+        that the stored route IS the request's route - so the request
+        carries the same object the map has.
+        """
+        from letta.server.rest_api.route_scopes import build_route_identity_map
+
+        identity_map = build_route_identity_map(app)
+        for entries in identity_map.values():
+            for stored_route, stored_template in entries:
+                if stored_template == template:
+                    return stored_route
+        raise AssertionError(f"the identity map has no route for {template}")
+
+    secure_status, secure_detail = asyncio.run(_refused(Principal(kind="admin")))
+    assert secure_status == 403, f"the secure admin was not refused with a 403: {secure_status} {secure_detail}"
+
+    insecure_status, insecure_detail = asyncio.run(_refused(Principal(kind="admin", insecure=True)))
+    assert insecure_status != 403, f"the insecure admin was refused with a 403: {insecure_detail}"
 
 
 def test_the_surface_rows_are_app_scope_and_the_mirrors_classify():

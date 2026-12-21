@@ -102,6 +102,50 @@ def build_route_identity_map(app) -> dict:
     return m
 
 
+# The OpenAI-compatible surface's routes (and their /latest mirrors).
+# The admin credential is refused on them, and the delegated assertion is
+# required on them: the surface is app scope WITH delegated identity, so
+# neither the deployment-wide admin credential nor the synthetic
+# app-context actor is one of its principals.
+#
+# The decision is made from the route TEMPLATE (the identity map), never
+# from the raw request path - a raw path is what an attacker controls.
+OPENAI_SURFACE_ROUTE_PREFIXES = ("/v1/openai/",)
+
+
+def is_openai_surface_template(path_template: "str | None") -> bool:
+    """Whether the route TEMPLATE is one of the OpenAI-compatible
+    surface's own routes (and their /latest mirrors).
+
+    The template comes from the app's identity map, so it is the route
+    the request matched - not a string from the request.
+    """
+    if not path_template:
+        return False
+    if path_template.startswith("/latest/"):
+        path_template = "/v1/" + path_template[len("/latest/") :]
+    return path_template.startswith(OPENAI_SURFACE_ROUTE_PREFIXES)
+
+
+# The kept legacy path: it runs the same handler as the surface's chat
+# completion, so the same refusals apply to it.
+OPENAI_SURFACE_KEPT_ROUTES = frozenset({"/v1/chat/completions"})
+
+
+def is_openai_surface_route(path_template: "str | None") -> bool:
+    """Whether the route template belongs to the OpenAI-compatible
+    surface - the surface's own routes and the kept legacy path."""
+    if not path_template:
+        return False
+    if is_openai_surface_template(path_template):
+        return True
+    if path_template.startswith("/latest/"):
+        normalised = "/v1/" + path_template[len("/latest/") :]
+    else:
+        normalised = path_template
+    return normalised in OPENAI_SURFACE_KEPT_ROUTES
+
+
 def request_route_template(request) -> "str | None":
     """The full template of the route that matched THIS request, from
     the app's identity map. None means the route is unknown to the map:
@@ -268,7 +312,7 @@ ROUTE_SCOPES: Dict[str, str] = {
     "/v1/blocks/{block_id}/identities/attach/{identity_id}": "app",
     "/v1/blocks/{block_id}/identities/detach/{identity_id}": "app",
     "/v1/chat/completions": "app",
-    # the OpenAI-compatible surface (D1: /v1/openai/..., and its
+    # the OpenAI-compatible surface (/v1/openai/..., and its
     # /latest/openai/... mirror)
     "/v1/openai/chat/completions": "app",
     "/v1/openai/models": "app",

@@ -6,7 +6,6 @@ itself only imports stdlib.
 """
 
 import platform
-
 from functools import lru_cache
 
 

@@ -165,7 +165,9 @@ class AuditLogger:
         if not event_type:
             raise ValueError("audit log: event_type is required")
         from letta.orm.security_event import SecurityEvent
-        from letta.server.db import db_registry
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
 
         event = SecurityEvent(
             id=f"sevt-{uuid4()}",
