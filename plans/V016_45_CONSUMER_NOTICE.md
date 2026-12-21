@@ -124,7 +124,8 @@ The same rule the spans follow applies to the server's own log lines, where a li
 - the **streaming chunk print** is **removed** — it wrote every chunk of the OpenAI-compatible stream to stdout.
 - the **MCP result** is no longer logged: the line now says which tool ran and whether it succeeded, and not the result.
 - the **Modal sandbox** logs the **names** of the arguments it was called with, and not the arguments themselves, and it logs that the call returned, and not the result.
-- the **command output** is no longer logged: the line says the command succeeded, and not its stdout.
+- the **command output** is no longer logged: the line says the command succeeded, and not its stdout. The command's stderr does not go into the raised exception either - the exception's message is logged wherever it is caught, so the output would reach the log that way. The exception carries the exit code.
+- an **exception's message** is no longer logged: the **type** is, and not the message. The message may carry the model's output and the tool's text - the same content the spans must not carry. This covers the request logging middleware, the generic error handler and the JSON log formatter.
 
 ### What the telemetry socket sends now
 
@@ -223,6 +224,10 @@ so an operator can decide whether it affects their deployment.
   none of this. Both are fixed in the next product line.
 
 ### The other known limits
+
+- The **SQLAlchemy instrumentation** writes its own span status, and OpenTelemetry's default status description carries the exception's message. The instrumentation is the library's own, so its status text is not rewritten here: with the provider capture off, a **SQL statement that fails** can still carry the driver's message on the span. The server's own spans (the traced methods, the request middleware, the streaming interfaces) carry the type only.
+- The **other ddtrace integrations** — google_genai, botocore, langchain and mistralai — stay patched. The two that can sample the model's prompt and completion (the OpenAI and Anthropic ones) are switched off; the others are HTTP and client libraries that carry no model output by themselves.
+- An **unlimited run's lock** lives for the default TTL (960 s) and is not renewed: a run with no wall-clock limit can outlive its lock, and a second request could then take the same conversation lock. A run with a limit keeps its lock for the limit plus a margin.
 
 - The **provider trace routes are admin-only** and the deprecated
   telemetry route is removed.

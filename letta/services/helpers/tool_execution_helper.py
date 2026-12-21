@@ -178,12 +178,19 @@ def run_subprocess(command: list, env: Optional[Dict[str, str]] = None, fail_msg
     except subprocess.CalledProcessError as e:
         # the command's stdout and stderr may carry its output, so
         # they are NOT logged: the failure is logged, the output is
-        # not
+        # not.
+        #
+        # Nor does the stderr go into the RAISED exception: the
+        # exception's message is logged wherever it is caught, so the
+        # command's output would reach the log that way. The exit
+        # code is enough to say what happened.
         logger.error(f"{fail_msg}")
-        raise RuntimeError(f"{fail_msg}: {e.stderr.strip()}") from e
+        raise RuntimeError(f"{fail_msg} (exit code {e.returncode})") from e
     except Exception as e:
-        logger.error(f"{fail_msg}: {e}")
-        raise RuntimeError(f"{fail_msg}: {e}")
+        # the exception's message may carry the command's output, so
+        # only its TYPE is logged and raised
+        logger.error(f"{fail_msg}: {type(e).__name__}")
+        raise RuntimeError(f"{fail_msg}: {type(e).__name__}")
 
 
 def ensure_pip_is_up_to_date(python_exec: str, env: Optional[Dict[str, str]] = None):

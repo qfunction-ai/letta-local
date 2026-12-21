@@ -38,6 +38,27 @@ from letta.utils import get_tool_call_id
 logger = get_logger(__name__)
 
 
+
+def _span_error_attributes(exc: BaseException) -> dict:
+    """The attributes for a span's stop_reason event.
+
+    With the provider trace capture off, the event carries the
+    exception's TYPE only: the message and the stacktrace embed the
+    model's output and the tool's text. With the capture on, they are
+    recorded as before.
+    """
+    import traceback
+
+    from letta.otel.tracing import _payload_capture_enabled
+
+    attributes = {"stop_reason": StopReasonType.error.value}
+    if _payload_capture_enabled():
+        attributes["error"] = str(exc)
+        attributes["stacktrace"] = traceback.format_exc()
+    else:
+        attributes["error"] = type(exc).__name__
+    return attributes
+
 class SimpleGeminiStreamingInterface:
     """
     Encapsulates the logic for streaming responses from Gemini API:
@@ -194,7 +215,7 @@ class SimpleGeminiStreamingInterface:
             if ttft_span:
                 ttft_span.add_event(
                     name="stop_reason",
-                    attributes={"stop_reason": StopReasonType.error.value, "error": str(e), "stacktrace": traceback.format_exc()},
+                    attributes=_span_error_attributes(e),
                 )
             yield LettaStopReason(stop_reason=StopReasonType.error)
             raise e

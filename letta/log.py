@@ -86,12 +86,16 @@ class JSONFormatter(logging.Formatter):
             # Fail silently if OTEL is not available
             pass
 
-        # Add exception info if present
+        # Add exception info if present.
+        #
+        # The MESSAGE and the STACKTRACE may carry the model's output
+        # and the tool's text, so they are not written: the type is,
+        # and the traceback's FRAMES are (the values in a frame's
+        # locals are not part of the formatted traceback).
         if record.exc_info:
             log_data["exception"] = {
                 "type": record.exc_info[0].__name__ if record.exc_info[0] else None,
-                "message": str(record.exc_info[1]) if record.exc_info[1] else None,
-                "stacktrace": "".join(traceback.format_exception(*record.exc_info)),
+                "stacktrace": "".join(traceback.format_exception(*record.exc_info, limit=0)),
             }
 
         # Add any extra fields from the log record

@@ -604,11 +604,12 @@ def create_application() -> "FastAPI":
         if hasattr(request.state, "org_id"):
             user_context["org_id"] = request.state.org_id
 
+        # the exception's MESSAGE may carry the model's output and the
+        # tool's text, so it is not logged: the type is
         logger.error(
-            f"Unhandled error: {exc.__class__.__name__}: {str(exc)}",
+            f"Unhandled error: {exc.__class__.__name__}",
             extra={
                 "exception_type": exc.__class__.__name__,
-                "exception_message": str(exc),
                 "exception_module": exc.__class__.__module__,
                 "request": request_context,
                 "user": user_context,

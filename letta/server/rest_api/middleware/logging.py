@@ -32,10 +32,23 @@ class LoggingMiddleware(BaseHTTPMiddleware):
         clear_log_context()
 
         try:
-            with tracer.start_as_current_span("middleware.logging"):
+            # The span must not carry the exception's MESSAGE: the
+            # API's default status description is 'ExcType: <message>',
+            # and the message may carry the model's output and the
+            # tool's text. So the status is set off and the exception
+            # is recorded by hand, with its type only.
+            with tracer.start_as_current_span(
+                "middleware.logging",
+                record_exception=False,
+                set_status_on_exception=False,
+            ):
                 # Extract and set log context
                 context = {}
-                with tracer.start_as_current_span("middleware.logging.context"):
+                with tracer.start_as_current_span(
+                    "middleware.logging.context",
+                    record_exception=False,
+                    set_status_on_exception=False,
+                ):
                     # v0.16.44: the actor and principal kind come from
                     # request.state.principal (resolved by AuthMiddleware),
                     # never from a user_id header — and never a token.
@@ -170,9 +183,8 @@ class LoggingMiddleware(BaseHTTPMiddleware):
                     "exception_module": exc.__class__.__module__,
                     "request": request_context,
                     "user": user_context,
-                    "custom_context": custom_context,
+                        "custom_context": custom_context,
                 },
-                exc_info=True,
             )
 
             # Re-raise to let FastAPI's exception handlers deal with it
