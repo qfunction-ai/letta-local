@@ -52,8 +52,13 @@ wait_health() {
   # 480s: shared-docker-host contention (other agents' stacks + suites)
   # can double boot time; 120s was observed insufficient, and 240s was
   # too short on a host running the behaviour table's model.
+  #
+  # The health check FOLLOWS the redirect: the server answers /v1/health
+  # with a 307 to /v1/health/, and a check that does not follow it
+  # sees a body-less redirect - which is not the answer the check is
+  # asking about.
   for i in $(seq 1 240); do
-    if curl -sf -H "Authorization: Bearer ${PASSWORD}" "$BASE/v1/health" >/dev/null 2>&1; then
+    if curl -sfL -H "Authorization: Bearer ${PASSWORD}" "$BASE/v1/health" >/dev/null 2>&1; then
       return 0
     fi
     sleep 2
