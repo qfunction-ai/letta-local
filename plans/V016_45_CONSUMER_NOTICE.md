@@ -99,6 +99,8 @@ On Postgres, agent creates that race in a fresh organization now both succeed: b
 
 The provider trace holds the **raw** provider request and response — the whole prompt and the whole completion. In this release it is **off by default**: nothing is recorded for a step, and the OpenTelemetry span for a step carries the non-payload facts (the timing, the tool names, the token counts) but not the request, the completion, the reasoning or the tool arguments and results.
 
+With the capture off, the span records **only** the parameters whose names are known to be non-content — ids, counts, flags, model names and sizes. It is an allow-list: a parameter that nobody has classified is not recorded, so a new content-bearing one cannot leak by default. The span events follow the same rule. With the capture **on**, today's behaviour stays: everything that is not on the size opt-out list is recorded.
+
 An operator who wants the traces sets `track_provider_trace: true` in their own `~/.letta/conf.yaml` (or `LETTA_TRACK_PROVIDER_TRACE=true`). **An explicit True stays on.** The server logs a warning at startup when the capture is on, and `GET /v1/admin/posture` reports it as `provider_trace_capture`.
 
 Note for upgrades: an operator's `conf.yaml` copied from the old template keeps `track_provider_trace: true`, and that explicit True stays on. The shipped `conf.yaml` no longer sets the key at all, so it cannot override an operator's own file.
@@ -121,7 +123,7 @@ The socket collector's record changed shape: it now carries the **metadata only*
 
 ### The Datadog LLM capture is off
 
-The Datadog LLMObs LLM capture (which recorded the model's prompt and completion) is **off** in this release, with no setting to turn it on; the environment variable that used to enable it no longer does. The Datadog **APM** tracer and the profiler are unchanged.
+The Datadog LLMObs LLM capture (which recorded the model's prompt and completion) is **off** in this release, with no setting to turn it on; the environment variable that used to enable it no longer does, and the OpenAI-integration patch that fed it is gone. The Datadog **APM** tracer and the profiler are unchanged: the APM tracer is `ddtrace.patch_all()`, which instruments FastAPI, HTTP and the database — it does **not** tag the model's prompt or completion, so no prompt sample leaves through it. The provider's own request and response reach Datadog only as part of the **span** the rules above govern.
 
 ### Model output is not validated
 
