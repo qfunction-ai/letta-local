@@ -226,6 +226,11 @@ so an operator can decide whether it affects their deployment.
 
 - The **provider trace routes are admin-only** and the deprecated
   telemetry route is removed.
+- The OpenAI-compatible **models list** reports `owned_by` as the
+  CALLING app, not the app that created the agent: the field names the
+  provider serving the entry, and an agent another app created is
+  still served through the caller's surface. The agent's creator is
+  not exposed there.
 - **A block that already carries a newly reserved label still
   renders.** The reserved labels are refused on CREATE, UPDATE and
   RENAME, but a block that was created before the label was reserved
