@@ -34,12 +34,38 @@ _TOOL_RESULT_TAG_PATTERN = re.compile(r"(?i)<\s*/?\s*tool_result")
 _FILE_CONTENT_TAG_PATTERN = re.compile(r"(?i)<\s*/?\s*file_content")
 
 
+# The tags that structure the PROMPT: the block wrappers the
+# renderers emit. A forged one in a file's content would end the
+# section the content sits in.
+_PROMPT_STRUCTURE_TAG_PATTERN = re.compile(
+    r"</?\s*(?:directories|directory|memory_blocks|memory_block|file|files|value|description|metadata|source|file_content|tool_result|tool_calls|tool_call|function|parameters|instructions|system)\s*>",
+    re.IGNORECASE,
+)
+
+
 def escape_tool_result_tag(s: str) -> str:
     """Neutralize every case and whitespace variant of the tool_result
     and file_content tags (open and close) so wrapped content cannot
     forge a wrapper."""
     s = _TOOL_RESULT_TAG_PATTERN.sub("[tool_result]", s)
     s = _FILE_CONTENT_TAG_PATTERN.sub("[file_content]", s)
+    return s
+
+
+def escape_prompt_structure(text: str) -> str:
+    """Neutralize the tags that structure the PROMPT.
+
+    A file's content is the operator's own text, so it passes through
+    unchanged - but a forged closing tag in it would end the section
+    it sits in and let the rest of the text speak as the prompt's
+    structure. The wrapper tags (tool_result, file_content) and the
+    prompt's structural tags are therefore neutralized in the content
+    itself, in both the labelled and the unlabelled path.
+    """
+    s = text if text is not None else ""
+    s = _TOOL_RESULT_TAG_PATTERN.sub("[tool_result]", s)
+    s = _FILE_CONTENT_TAG_PATTERN.sub("[file_content]", s)
+    s = _PROMPT_STRUCTURE_TAG_PATTERN.sub("[tag]", s)
     return s
 
 
