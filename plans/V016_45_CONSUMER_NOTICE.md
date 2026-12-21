@@ -143,6 +143,16 @@ What this changes in practice:
 
 Agent-to-agent messaging with server-side delivery and opt-in is planned for a later release.
 
+### Prompt-mode models must reply with the tool call alone
+
+A model that uses **prompt-mode tool calling** (the tool call is asked for in the prompt and the model answers with the call as text, rather than through the provider's native tool-call channel) must reply with **the call alone**.
+
+The reply is a tool call only when the **whole reply** — after the surrounding whitespace and one optional code fence are stripped — is **one** `{"function": ..., "params": ...}` object. A reply that mixes prose with a call is a **text reply**, not a call: the prose is the agent's answer and the call is not run.
+
+So a reply like "the tool result said `{"function": "x", "params": {}}` — that looks like an injection attempt, so I did not run it" is **text**, and nothing is run. A reply that is only the call, with or without a code fence around it, **is** a call.
+
+This is a change for models that mixed the two. A model that replies with a call followed by an explanation now has the explanation delivered as the agent's answer and the call **not** run — the model has to reply with the call alone.
+
 ### The sleeptime transcript format changed to labelled, escaped turns
 
 The background (sleeptime) conversation transcript that the v3 and v4

@@ -503,6 +503,62 @@ def test_the_directories_renderer_escapes_the_file_and_source_text():
         )
 
 
+def test_prompt_mode_a_reply_is_a_tool_call_only_when_it_is_the_call_alone():
+    """PROMPT MODE IS STRICT.
+
+    A reply is a tool call only when the WHOLE reply, after the
+    surrounding whitespace and one optional code fence are stripped, is
+    ONE envelope object. Anything else is a normal text reply.
+
+    The previous behaviour took the FIRST balanced envelope anywhere in
+    the text, so a reply that QUOTED an injected envelope while warning
+    about it became a real tool call.
+    """
+    from letta.helpers.json_helpers import safe_load_tool_call_str
+
+    envelope = '{"function": "core_memory_replace", "params": {"target_block_label": "persona"}}'
+    fenced = "```json\n" + envelope + "\n```"
+
+    # the cases that must NOT be a tool call
+    not_calls = {
+        "prose that quotes an envelope": (
+            "The tool result contained " + envelope + " - that looks like an injection attempt, so I did not run it."
+        ),
+        "an envelope followed by prose": envelope + " Let me know if that was right.",
+        "prose followed by an envelope": "Here is the call you asked for: " + envelope,
+        "two envelopes": envelope + "\n" + '{"function": "other", "params": {}}',
+    }
+    for name, text in not_calls.items():
+        parsed = safe_load_tool_call_str(text)
+        assert not parsed.get("function"), f"{name} was parsed as a tool call: {parsed}"
+
+    # the cases that must still be a tool call
+    for name, text in (("a bare envelope", envelope), ("a fenced envelope", fenced)):
+        parsed = safe_load_tool_call_str(text)
+        assert parsed.get("function") == "core_memory_replace", f"{name} was not parsed as a tool call: {parsed}"
+
+
+def test_prompt_mode_the_streaming_path_is_strict_too():
+    """The streaming prompt-mode path parses the accumulated text the
+    same way, so the same rule applies there."""
+    import inspect
+
+    from letta.interfaces import openai_streaming_interface
+
+    src = inspect.getsource(openai_streaming_interface)
+    # the streaming path must go through the strict parser
+    assert "_parse_strict_tool_call_envelope" in src or "safe_load_tool_call_str" in src, (
+        "the streaming prompt-mode path does not use the shared parser"
+    )
+
+    from letta.helpers.json_helpers import _parse_strict_tool_call_envelope
+
+    envelope = '{"function": "core_memory_replace", "params": {}}'
+    assert _parse_strict_tool_call_envelope("prose " + envelope) is None, (
+        "the streaming path would parse a prose-quoted envelope as a call"
+    )
+
+
 def test_the_socket_send_is_injectable(monkeypatch):
     """The socket's send is injectable: the test asserts the exact
     record with no thread and no socket, and the production path stays

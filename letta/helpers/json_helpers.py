@@ -160,6 +160,51 @@ def _extract_first_json_object(s: str) -> str:
     return s
 
 
+def _strip_one_code_fence(text: str) -> str:
+    """Strip ONE optional code fence around the text.
+
+    A fenced envelope is still a call: a model that puts its call in a
+    ```json fence means the call. Anything else around the fence
+    (prose before or after) is NOT stripped - the caller sees the
+    whole reply and decides.
+    """
+    stripped = text.strip()
+    if not stripped.startswith("```"):
+        return stripped
+    # the opening fence, then the optional language tag
+    lines = stripped.split("\n")
+    if len(lines) < 2:
+        return stripped
+    # drop the opening fence line
+    lines = lines[1:]
+    # drop the closing fence line (the last non-empty line, if it is a fence)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if lines and lines[-1].strip().startswith("```"):
+        lines.pop()
+    return "\n".join(lines).strip()
+
+
+def _parse_strict_tool_call_envelope(text: str) -> dict | None:
+    """Parse the text as ONE tool-call envelope, or return None.
+
+    The text must be, after the surrounding whitespace and ONE optional
+    code fence are stripped, exactly one JSON object with a "function"
+    and a "params". Anything else - prose around it, a second envelope,
+    a quote of an envelope - is not a tool call.
+    """
+    candidate_text = _strip_one_code_fence(text)
+    if not candidate_text:
+        return None
+    try:
+        candidate = json.loads(candidate_text, strict=False)
+    except (json.JSONDecodeError, ValueError):
+        return None
+    if isinstance(candidate, dict) and "function" in candidate and "params" in candidate:
+        return candidate
+    return None
+
+
 def safe_load_tool_call_str(tool_call_args_str: str, llm_config=None) -> dict:
     """Lenient JSON → dict with fallback repair strategies for degraded models.
 
@@ -187,14 +232,21 @@ def safe_load_tool_call_str(tool_call_args_str: str, llm_config=None) -> dict:
     # Envelope-aware extraction for prompt-based tool calling
     # ({"function": "...", "params": {...}} format)
     # This runs before clean_json so the envelope structure is preserved
+    #
+    # PROMPT MODE IS STRICT: a reply is a tool call ONLY when the whole
+    # reply, after stripping the surrounding whitespace and one optional
+    # code fence, is ONE envelope object. The previous behaviour took
+    # the FIRST balanced envelope anywhere in the text, so a reply that
+    # QUOTED an injected envelope while warning about it became a real
+    # tool call - the very thing the quote was about.
+    #
+    # A reply that mixes prose with an envelope is a text reply, not a
+    # call. The notice says so: a prompt-mode model must reply with
+    # the call alone.
     if "function" in tool_call_args_str and "params" in tool_call_args_str:
-        try:
-            extracted = _extract_first_json_object(tool_call_args_str)
-            candidate = json.loads(extracted, strict=False)
-            if isinstance(candidate, dict) and "function" in candidate and "params" in candidate:
-                return candidate
-        except json.JSONDecodeError:
-            pass
+        candidate = _parse_strict_tool_call_envelope(tool_call_args_str)
+        if candidate is not None:
+            return candidate
 
     # Determine repair level from constraints
     repair_level = "basic"
