@@ -2416,6 +2416,160 @@ def test_an_app_credential_without_the_assertion_gets_a_401_on_every_surface_rou
     assert not failures, "\n" + "\n".join(failures)
 
 
+def _a_verified_assertion(world):
+    """A signed assertion for app B's linked user.
+
+    The surface's actor comes from a VERIFIED assertion, so the models
+    list is exercised with one.
+    """
+    import base64 as _b64
+    import json as _json
+    import time as _time
+    import uuid as _uuid
+
+    import jwt as _jwt
+
+    from cryptography.hazmat.primitives import hashes as _hashes
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import padding as _padding
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    from letta.server.rest_api.routers.v1.admin import set_app_identity
+
+    app_b_id = world["ids"]["app_b"]
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk = _json.loads(_jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key()))
+    jwk["kid"] = "models-suite-key"
+    jwk["alg"] = "RS256"
+
+    deployment_id = "deployment-models-" + _uuid.uuid4().hex[:12]
+
+    async def _seed():
+        from datetime import datetime, timezone
+
+        from letta.orm.deployment_state import DeploymentState
+        from letta.orm.user import User as UserModel
+        from letta.server.db import db_registry
+
+        async with db_registry.async_session() as session:
+            session.add(
+                DeploymentState(key="deployment_id", value=deployment_id, updated_at=datetime.now(timezone.utc))
+            )
+            user = await session.get(UserModel, world["users"]["b"])
+            user.external_issuer = app_b_id
+            user.external_subject = "verified-user-b"
+            await session.commit()
+
+    _run(_seed())
+
+    async def _configure():
+        from letta.security.app_identity import reset_deployment_id_cache
+
+        reset_deployment_id_cache()
+        await set_app_identity(
+            app_b_id,
+            {
+                "app_assertion": {"public_keys": [jwk], "algorithms": ["RS256"], "max_lifetime_seconds": 300},
+                "provisioning": "preprovisioned",
+            },
+        )
+
+    _run(_configure())
+
+    now = int(_time.time())
+    payload = {"iss": app_b_id, "sub": "verified-user-b", "aud": deployment_id, "exp": now + 120, "iat": now}
+    header = _b64.urlsafe_b64encode(_json.dumps({"alg": "RS256", "typ": "JWT", "kid": "models-suite-key"}).encode()).rstrip(b"=").decode()
+    body = _b64.urlsafe_b64encode(_json.dumps(payload).encode()).rstrip(b"=").decode()
+    signing_input = f"{header}.{body}".encode()
+    signature = key.sign(signing_input, _padding.PKCS1v15(), _hashes.SHA256())
+    real_sig = _b64.urlsafe_b64encode(signature).rstrip(b"=").decode()
+    return f"{header}.{body}.{real_sig}"
+
+
+def test_the_models_list_returns_the_openai_list_shape(world, suite_app):
+    """The surface's models list is an OpenAI LIST.
+
+    The shape is `{"object": "list", "data": [...]}` and each entry
+    carries the four OpenAI model fields: `id`, `object`, `created`
+    and `owned_by`. `owned_by` is the app id and `created` is the
+    agent's creation time.
+    """
+    import httpx
+
+    token = world["tokens"]["b"]
+    assertion = _a_verified_assertion(world)
+
+    # the list is the app's agents, so there must be one. The agent
+    # is created through the NATIVE route (the migration user_id
+    # header is allowed there, and refused on the surface - which is
+    # what the sibling RED checks).
+    async def _make_agent():
+        transport = httpx.ASGITransport(app=suite_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+            auth = {
+                "Authorization": f"Bearer {token}",
+                "X-Letta-User-Assertion": assertion,
+            }
+            # the side's provider, so the agent's config handle resolves
+            provider_name = _PROVIDER_NAMES.get("b")
+            if not provider_name:
+                provider = await http.post(
+                    "/v1/providers/",
+                    json={
+                        "name": f"provider-b-{uuid.uuid4().hex[:6]}",
+                        "provider_type": "openai",
+                        "api_key": "sk-b-models-list",
+                        "base_url": _loopback_url(),
+                    },
+                    headers=auth,
+                )
+                assert provider.status_code in (200, 201), provider.text
+                provider_name = provider.json().get("name")
+                _PROVIDER_NAMES["b"] = provider_name
+            r = await http.post(
+                "/v1/agents/",
+                json={
+                    "name": "models-list-agent",
+                    "include_base_tool_rules": False,
+                    "include_default_source": False,
+                    "memory_blocks": [],
+                    "llm_config": _llm_config(provider_name=provider_name),
+                },
+                headers=auth,
+            )
+            assert r.status_code in (200, 201), r.text
+            return r.json()["id"]
+
+    agent_id = _run(_make_agent())
+
+    async def go():
+        transport = httpx.ASGITransport(app=suite_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+            return await http.get(
+                "/v1/openai/models",
+                headers={"Authorization": f"Bearer {token}", "X-Letta-User-Assertion": assertion},
+            )
+
+    r = _run(go())
+    assert r.status_code == 200, f"the models list returned {r.status_code}: {r.text[:400]}"
+    body = r.json()
+    assert body.get("object") == "list", f"the models list is not an OpenAI list: {body}"
+    assert isinstance(body.get("data"), list), f"the models list has no data list: {body}"
+    assert body["data"], "the models list is empty"
+
+    # each entry carries the four OpenAI model fields, and only those
+    for entry in body["data"]:
+        assert set(entry.keys()) == {"id", "object", "created", "owned_by"}, f"the model object has other fields: {entry}"
+        assert entry["object"] == "model", f"the model object is not a model: {entry}"
+        assert isinstance(entry["created"], int), f"the created field is not a timestamp: {entry}"
+        # owned_by is the APP id
+        assert entry["owned_by"] == world["ids"]["app_b"], f"the owned_by field is not the app id: {entry}"
+        # created is the agent's creation time
+        assert entry["id"] == agent_id, f"the model object is not the agent: {entry}"
+        assert entry["created"] > 0, f"the created field is not a timestamp: {entry}"
+
+
 def test_a_user_id_header_is_refused_on_every_surface_route(world, suite_app):
     """The `user_id` header is refused on the OpenAI-compatible
     surface, whatever the setting.
@@ -2515,6 +2669,8 @@ def test_the_verified_identity_boundary_on_the_cross_app_world(world, suite_app)
     import json as _json
     import time as _time
     import uuid as _uuid
+
+    import jwt as _jwt
 
     import jwt as _jwt
     from cryptography.hazmat.primitives.asymmetric import rsa as _rsa
