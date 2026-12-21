@@ -62,10 +62,16 @@ wait_health() {
       return 0
     fi
     # the container's own log, so a server that refuses to start says
-    # why instead of the witness just timing out
-    if [ "$(docker inspect -f '{{.State.Status}}' e1-smoke-letta-1 2>/dev/null)" = "exited" ]; then
-      echo "FAIL: the server exited with $(docker inspect -f '{{.State.ExitCode}}' e1-smoke-letta-1 2>/dev/null)"
-      docker logs e1-smoke-letta-1 2>&1 | tail -20
+    # why instead of the witness just timing out.
+    #
+    # The inspect is guarded: `docker inspect` on a container that is
+    # not there exits NON-ZERO, and under `set -e` that kills the
+    # script - so the check has to tolerate it.
+    THE_STATE="$(docker inspect -f '{{.State.Status}}' e1-smoke-letta-1 2>/dev/null || true)"
+    if [ "$THE_STATE" = "exited" ]; then
+      THE_CODE="$(docker inspect -f '{{.State.ExitCode}}' e1-smoke-letta-1 2>/dev/null || true)"
+      echo "FAIL: the server exited with ${THE_CODE}"
+      docker logs e1-smoke-letta-1 2>&1 | tail -20 || true
       return 1
     fi
     sleep 2
