@@ -1833,6 +1833,61 @@ async def modify_message(
 
 
 # noinspection PyInconsistentReturns
+async def _finalize_a_failed_run(
+    server,
+    run,
+    actor,
+    result,
+    run_status,
+    run_update_metadata,
+    agent_loop,
+) -> None:
+    """The finalization of a run whose agent raised.
+
+    The agent RAISED, so there is no result to read the stop reason
+    from - and the run's stop reason has to come from somewhere the
+    caller can act on.
+
+    The run manager does NOT refuse an update with no stop reason: it
+    logs "completed without a stop reason" and applies the update
+    anyway (run_manager.py:373-377), so the run does complete. What
+    was missing was the stop reason ITSELF - a failed run with an
+    empty stop reason is not a terminal signal.
+
+    The agent sets its own stop reason before it raises
+    (letta_agent_v3.py:1970), so the run is failed with the error.
+
+    It is a function, not a block inside the route, so that a test can
+    drive the REAL finalization instead of a copy of it.
+    """
+    from letta.schemas.letta_stop_reason import StopReasonType
+    from letta.schemas.run import RunUpdate
+
+    if result:
+        stop_reason = result.stop_reason.stop_reason
+    elif run_status == RunStatus.failed:
+        stop_reason = StopReasonType.error.value
+    else:
+        # NOTE: we could also consider this an error?
+        stop_reason = None
+
+    # v0.16.33: merged via the shared helper (all finalization paths).
+    from letta.services.streaming_service import _merge_security_flags as _msf_streaming
+
+    _dummy_update = RunUpdate(status=run_status, metadata=run_update_metadata)
+    _msf_streaming(_dummy_update, agent_loop)
+    run_update_metadata = _dummy_update.metadata
+    await server.run_manager.update_run_by_id_async(
+        run_id=run.id,
+        update=RunUpdate(
+            status=run_status,
+            metadata=run_update_metadata,
+            stop_reason=stop_reason,
+        ),
+        actor=actor,
+    )
+
+
 @router.post(
     "/{agent_id}/messages",
     response_model=LettaResponse,
@@ -2015,41 +2070,14 @@ async def send_message(
         raise
     finally:
         if settings.track_agent_run:
-            if result:
-                stop_reason = result.stop_reason.stop_reason
-            elif run_status == RunStatus.failed:
-                # The agent RAISED, so there is no result to read the
-                # stop reason from.
-                #
-                # The run manager does NOT refuse the update - it
-                # logs "completed without a stop reason" and applies
-                # it anyway (run_manager.py:373-377), so the run does
-                # complete. What was missing is the stop reason
-                # ITSELF: a failed run with an empty stop reason is
-                # not a terminal signal a caller can act on - the
-                # agent's own stop reason is the error's.
-                #
-                # The agent sets that stop reason before it raises
-                # (letta_agent_v3.py:1970), so the run is failed with
-                # it.
-                stop_reason = StopReasonType.error.value
-            else:
-                # NOTE: we could also consider this an error?
-                stop_reason = None
-            # v0.16.33: merged via the shared helper (all finalization paths).
-            from letta.services.streaming_service import _merge_security_flags as _msf_streaming
-
-            _dummy_update = RunUpdate(status=run_status, metadata=run_update_metadata)
-            _msf_streaming(_dummy_update, agent_loop)
-            run_update_metadata = _dummy_update.metadata
-            await server.run_manager.update_run_by_id_async(
-                run_id=run.id,
-                update=RunUpdate(
-                    status=run_status,
-                    metadata=run_update_metadata,
-                    stop_reason=stop_reason,
-                ),
+            await _finalize_a_failed_run(
+                server=server,
+                run=run,
                 actor=actor,
+                result=result,
+                run_status=run_status,
+                run_update_metadata=run_update_metadata,
+                agent_loop=agent_loop,
             )
 
 

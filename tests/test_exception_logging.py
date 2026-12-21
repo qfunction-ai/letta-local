@@ -561,37 +561,39 @@ def test_a_uvicorn_line_is_written_once():
     times: once by the child, once by the parent, and once by the root
     on the way up.
 
-    The case drives the REAL configuration and counts the writes.
+    The case configures logging through the REAL letta.log config and
+    counts the writes.
     """
     import io
     import logging
+    from logging.config import dictConfig
 
     from letta.log import DEVELOPMENT_LOGGING
+
+    stream = io.StringIO()
+    the_config = {
+        "version": 1,
+        "disable_existing_loggers": False,
+        "formatters": DEVELOPMENT_LOGGING["formatters"],
+        "filters": DEVELOPMENT_LOGGING.get("filters", {}),
+        "handlers": dict(DEVELOPMENT_LOGGING["handlers"]),
+    }
+    the_config["handlers"]["console"] = {
+        "class": "logging.StreamHandler",
+        "formatter": "no_datetime",
+        "stream": stream,
+    }
+    the_config["loggers"] = DEVELOPMENT_LOGGING["loggers"]
 
     root = logging.getLogger()
     saved_handlers = root.handlers[:]
     saved_level = root.level
-    stream = io.StringIO()
-    handler = logging.StreamHandler(stream)
-    handler.setFormatter(logging.Formatter("%(message)s"))
-    root.handlers = [handler]
-    root.setLevel(logging.DEBUG)
-    # the uvicorn logger carries the handler, and the child does NOT
-    # propagate past it - the shape Letta's configuration sets
-    uvicorn_logger = logging.getLogger("uvicorn")
-    saved_uvicorn_handlers = uvicorn_logger.handlers[:]
-    saved_uvicorn_level = uvicorn_logger.level
-    saved_uvicorn_propagate = uvicorn_logger.propagate
-    uvicorn_logger.handlers = [handler]
-    uvicorn_logger.setLevel(logging.INFO)
-    uvicorn_logger.propagate = False
     try:
-        logger = logging.getLogger("uvicorn.error")
-        logger.error("a uvicorn line")
+        dictConfig(the_config)
+
+        # uvicorn writes through this logger
+        logging.getLogger("uvicorn.error").error("a uvicorn line")
     finally:
-        uvicorn_logger.handlers = saved_uvicorn_handlers
-        uvicorn_logger.setLevel(saved_uvicorn_level)
-        uvicorn_logger.propagate = saved_uvicorn_propagate
         root.handlers = saved_handlers
         root.setLevel(saved_level)
 
@@ -608,6 +610,7 @@ def test_a_uvicorn_line_is_written_once():
         assert loggers[child]["propagate"], f"the {child} logger does not propagate to the uvicorn logger"
 
 
+
 def test_the_stock_server_writes_the_startup_banner():
     """The STOCK server writes the startup banner - the positive
     control.
@@ -616,39 +619,43 @@ def test_the_stock_server_writes_the_startup_banner():
     Without a positive control they pass on a tree that writes NOTHING
     at all - which is what a muted uvicorn looks like.
 
-    The case drives the REAL configuration and asserts that the banner
-    line - the one the image witnesses look for - is written, once.
+    The case configures logging through the REAL letta.log config
+    (the dictConfig the module applies), and asserts on the
+    "uvicorn.error" logger's output - the logger uvicorn writes its
+    banner and its error lines through.
     """
     import io
     import logging
+    from logging.config import dictConfig
 
-    from letta.log import DEVELOPMENT_LOGGING, _TheExceptionFilter
+    from letta.log import DEVELOPMENT_LOGGING
+
+    # the REAL configuration, with its console handler pointed at a
+    # stream so the case can read what was written
+    stream = io.StringIO()
+    the_config = {
+        "version": 1,
+        "disable_existing_loggers": False,
+        "formatters": DEVELOPMENT_LOGGING["formatters"],
+        "filters": DEVELOPMENT_LOGGING.get("filters", {}),
+        "handlers": dict(DEVELOPMENT_LOGGING["handlers"]),
+    }
+    the_config["handlers"]["console"] = {
+        "class": "logging.StreamHandler",
+        "formatter": "no_datetime",
+        "stream": stream,
+    }
+    the_config["loggers"] = DEVELOPMENT_LOGGING["loggers"]
 
     root = logging.getLogger()
     saved_handlers = root.handlers[:]
     saved_level = root.level
-    stream = io.StringIO()
-    handler = logging.StreamHandler(stream)
-    handler.setFormatter(logging.Formatter("%(message)s"))
-    handler.addFilter(_TheExceptionFilter())
-    root.handlers = [handler]
-    root.setLevel(logging.DEBUG)
     try:
-        # the uvicorn logger, with the handler Letta's configuration
-        # puts on it
-        uvicorn_logger = logging.getLogger("uvicorn")
-        saved_uvicorn_handlers = uvicorn_logger.handlers[:]
-        saved_uvicorn_level = uvicorn_logger.level
-        saved_uvicorn_propagate = uvicorn_logger.propagate
-        uvicorn_logger.handlers = [handler]
-        uvicorn_logger.setLevel(logging.INFO)
-        uvicorn_logger.propagate = False
-        try:
-            uvicorn_logger.info("Application startup complete.")
-        finally:
-            uvicorn_logger.handlers = saved_uvicorn_handlers
-            uvicorn_logger.setLevel(saved_uvicorn_level)
-            uvicorn_logger.propagate = saved_uvicorn_propagate
+        dictConfig(the_config)
+
+        # uvicorn writes its banner and its error lines through this
+        # logger
+        logging.getLogger("uvicorn.error").info("Application startup complete.")
     finally:
         root.handlers = saved_handlers
         root.setLevel(saved_level)

@@ -143,6 +143,28 @@ async def _the_run_belongs_to_the_caller(
         return False
 
 
+def _the_scope_of_this_request(agent_id: str, conversation_id: Optional[str] = None) -> str:
+    """The scope a request's mapping is written and read under.
+
+    ONE rule, used by every writer and every reader: on the
+    agent-direct path the scope is the AGENT's id, whatever the
+    conversation was; on the conversation path it is the conversation's
+    id.
+
+    The lock key is NOT the scope: the agent-direct routes do not lock,
+    so their lock key is None - and a scope derived from it was the
+    placeholder "-", while the readers used the agent's id. So the
+    mapping was written under "-" and read under the agent id, and the
+    recovery never found the run.
+
+    This is a function, not an expression inside the service, so that
+    the writers, the readers and the tests all use THE SAME one.
+    """
+    if conversation_id is not None:
+        return str(conversation_id)
+    return str(agent_id or "-")
+
+
 def _the_agent_direct_scope(agent_id: str, conversation_id: Optional[str] = None) -> str:
     """The scope of an AGENT-DIRECT run's mapping.
 
@@ -203,7 +225,7 @@ async def try_recover_duplicate_request(
     # a scope derived from it was the fallback "-", while the writers
     # used the agent's id. So the mapping was written under the agent
     # id and read under "-", and the recovery never found it.
-    the_scope = scope if scope is not None else (str(conversation_id) if conversation_id is not None else _the_agent_direct_scope(lock_key))
+    the_scope = scope if scope is not None else _the_scope_of_this_request(lock_key, conversation_id)
     existing_run_id = await redis_client.get_run_id_by_otid(
         request_token,
         organization_id=organization_id,
@@ -434,7 +456,7 @@ class StreamingService:
         # is derived from the agent id directly, and the lock key
         # keeps its own rule.
         lock_key = conversation_id if conversation_id else (agent_id if should_lock else None)
-        the_scope_of_this_request = str(conversation_id) if conversation_id is not None else _the_agent_direct_scope(agent_id)
+        the_scope_of_this_request = _the_scope_of_this_request(agent_id, conversation_id)
 
         # Collect all otids from messages for request deduplication
         # Each message has an otid (auto-generated if not provided)

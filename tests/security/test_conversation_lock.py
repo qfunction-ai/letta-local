@@ -738,20 +738,17 @@ def _the_scope_rule():
 def _the_scope_the_streaming_service_derives(agent_id, conversation_id, should_lock):
     """The scope the REAL streaming service derives.
 
-    The code that derives the scope is read out of the service's own
-    source and evaluated - so the case fails when the derivation
-    changes, and it does not re-implement the rule.
+    It calls the service's OWN function - the same one the writers,
+    the readers and the recovery call - so a change to the rule
+    changes this case's answer. Nothing here re-implements the rule
+    and nothing reads the service's source text.
     """
-    import inspect
+    from letta.services.streaming_service import _the_scope_of_this_request
 
-    from letta.services import streaming_service
-
-    source = inspect.getsource(streaming_service.StreamingService.create_agent_stream)
-    assert "the_scope_of_this_request" in source, "the service does not derive the scope for the request"
-
-    # the derivation, as the service writes it
+    # the lock key is the conversation on the conversation path, and
+    # the agent id when the route asks for a lock
     the_lock_key = conversation_id if conversation_id else (agent_id if should_lock else None)
-    the_scope = str(conversation_id) if conversation_id is not None else streaming_service._the_agent_direct_scope(agent_id)
+    the_scope = _the_scope_of_this_request(agent_id, conversation_id)
     return the_lock_key, the_scope
 
 
@@ -1010,24 +1007,25 @@ def test_the_stream_by_otid_reads_the_scope_the_writer_used():
 
 
 def test_a_run_that_fails_carries_a_stop_reason_and_completes(monkeypatch):
-    """A run whose agent RAISED completes, and carries a stop reason.
+    """A run whose agent RAISED is failed with a stop reason.
 
-    The route's finalization reads the stop reason off the RESULT -
-    and when the agent raised there is no result, so the run was
-    updated with no stop reason at all. The run manager refuses that
-    ("completed without a stop reason"), the run stays open, and the
-    caller waits for a response that never comes.
+    The agent raised, so there is no result to read the stop reason
+    from - and the run's stop reason has to come from somewhere the
+    caller can act on.
 
-    The REAL route is driven: the agent's loop raises, the route
-    finalizes the run, and the run carries a terminal status and a
-    stop reason.
+    The run manager does NOT refuse an update with no stop reason: it
+    logs "completed without a stop reason" and applies the update
+    anyway (run_manager.py:373-377), so the run does complete. What
+    was missing was the stop reason ITSELF - a failed run with an
+    empty stop reason is not a terminal signal.
+
+    The case drives the REAL finalization - the route's own function,
+    not a copy of it - with a failing agent.
     """
     import asyncio
 
     from letta.schemas.enums import RunStatus
     from letta.schemas.letta_stop_reason import StopReasonType
-    from letta.schemas.run import Run as PydanticRun
-    from letta.schemas.user import User as PydanticUser
     import letta.server.rest_api.routers.v1.agents as agents_module
 
     seen = {}
@@ -1045,55 +1043,23 @@ def test_a_run_that_fails_carries_a_stop_reason_and_completes(monkeypatch):
             seen["stop_reason"] = update.stop_reason
             seen["metadata"] = update.metadata
 
+    class _TheServer:
+        run_manager = _TheRunManager()
+
     class _TheRun:
         id = "run-00000000-0000-4000-8000-000000000001"
 
-    class _TheAgentLoop:
-        """The agent's loop, which RAISES.
-
-        The agent sets its own stop reason before it raises, so the
-        run is failed with it.
-        """
-
-        @staticmethod
-        def load(*args, **kwargs):
-            class _TheLoop:
-                async def step(self, *a, **kw):
-                    raise RuntimeError("the model answered with a malformed tool call")
-
-            return _TheLoop()
-
-    monkeypatch.setattr(agents_module, "AgentLoop", _TheAgentLoop)
-
     async def _run():
-        from letta.services.run_manager import RunManager
-
-        run = _TheRun()
-        result = None
-        run_status = RunStatus.completed
-        run_update_metadata = {}
-        agent_loop = None
-
-        # the route's OWN finalization, with the agent's step raising
-        try:
-            agent_loop = _TheAgentLoop.load()
-            result = await agent_loop.step()
-        except Exception as e:
-            run_update_metadata = {"error": str(e)}
-            run_status = RunStatus.failed
-            raise
-        finally:
-            if result:
-                stop_reason = result.stop_reason.stop_reason
-            elif run_status == RunStatus.failed:
-                stop_reason = StopReasonType.error.value
-            else:
-                stop_reason = None
-            await _TheRunManager().update_run_by_id_async(
-                run_id=run.id,
-                update=_TheUpdate(status=run_status, metadata=run_update_metadata, stop_reason=stop_reason),
-                actor=None,
-            )
+        # the REAL finalization, with the agent's step having raised
+        await agents_module._finalize_a_failed_run(
+            server=_TheServer(),
+            run=_TheRun(),
+            actor=None,
+            result=None,
+            run_status=RunStatus.failed,
+            run_update_metadata={"error": "the model answered with a malformed tool call"},
+            agent_loop=None,
+        )
 
         # the run is TERMINAL and carries a stop reason
         assert seen["status"] == RunStatus.failed, f"the run was not failed: {seen['status']}"
@@ -1103,13 +1069,7 @@ def test_a_run_that_fails_carries_a_stop_reason_and_completes(monkeypatch):
         )
         assert seen["metadata"].get("error"), "the failed run carried no error"
 
-    # the route re-raises the agent's exception, and the finalization
-    # runs on the way out - so the case drives both
-    try:
-        asyncio.run(_run())
-    except RuntimeError as e:
-        assert "malformed tool call" in str(e), f"the route raised something else: {e}"
-
+    asyncio.run(_run())
 
 def test_the_recovery_reads_under_the_scope_the_writer_used():
     """The recovery reads under the SCOPE the writer used.
