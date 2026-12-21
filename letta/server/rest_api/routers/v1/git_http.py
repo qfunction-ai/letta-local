@@ -127,6 +127,12 @@ async def _sync_after_push(actor, agent_id: str) -> None:
         label = memory_block_label_from_markdown_path(file_path)
         if label is None:
             continue
+        # a reserved structural label is refused here too: the git sync
+        # is a create path, and a reserved label would forge the
+        # prompt's structure
+        from letta.security.block_text import validate_block_label
+
+        validate_block_label(label)
         expected_labels.add(label)
 
         # Parse frontmatter to extract metadata alongside value

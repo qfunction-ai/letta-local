@@ -320,10 +320,17 @@ class StreamingService:
                     return None, recovery_response
 
             admission_wait_start_ns = get_utc_timestamp_ns()
+            # The lock's token is SERVER-RANDOM: it proves the caller
+            # holds the lock, so it must be unique per acquisition. The
+            # request token (the hash of the client's otids) is for
+            # DEDUPLICATION and is not unique - two acquisitions with
+            # the same otids share it, and one holder's release could
+            # then delete the other's lock.
+            lock_token = str(uuid4())
             try:
                 await redis_client.acquire_conversation_lock(
                     conversation_id=lock_key,
-                    token=request_token,
+                    token=lock_token,
                 )
 
             except ConversationBusyError as e:
@@ -380,10 +387,10 @@ class StreamingService:
                 # terminal path (the generator's final update, the
                 # status update, the cancel) can read it back and
                 # release the lock with it
-                if run is not None and request_token:
+                if run is not None and lock_token:
                     await self.runs_manager.update_run_by_id_async(
                         run_id=run.id,
-                        update=RunUpdate(metadata={"conversation_lock_token": request_token}),
+                        update=RunUpdate(metadata={"conversation_lock_token": lock_token}),
                         actor=actor,
                     )
 

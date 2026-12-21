@@ -743,6 +743,12 @@ class AgentSerializationManager:
 
                 pydantic_blocks = []
                 for block_schema in schema.blocks:
+                    # a reserved structural label is refused here too:
+                    # the import is a create path, and a reserved
+                    # label would forge the prompt's structure
+                    from letta.security.block_text import validate_block_label
+
+                    validate_block_label(block_schema.label)
                     block_data = block_schema.model_dump(exclude={"id"})
                     if block_data.get("value"):
                         block_data["value"] = await normalize_and_audit(
