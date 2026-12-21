@@ -257,8 +257,12 @@ def _the_stub_tool_source(tool_result: str, name: str) -> str:
     The tool's name is the FUNCTION's name, so the function is named
     after the case's tool and the model calls it under that name.
     """
+    # The stub takes NO arguments in its schema, but a model can still
+    # send some: a stub whose signature rejects them fails the call
+    # (and the run never finishes). The stub takes anything and
+    # ignores it - the text under test is what it returns.
     return (
-        f"def {name}() -> str:\n"
+        f"def {name}(*args, **kwargs) -> str:\n"
         f"    return {tool_result!r}\n"
     )
 
