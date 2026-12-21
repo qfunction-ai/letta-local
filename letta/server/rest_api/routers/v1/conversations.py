@@ -369,12 +369,6 @@ async def _send_agent_direct_message(
                         "run_type": "send_message",
                     },
                     request_config=LettaRequestConfig.from_letta_request(request),
-                    # the run carries the request's principal, so
-                    # resumed work is checked against a revoked or
-                    # detached app - the streaming path and the
-                    # conversation path both carry it, and this one
-                    # did not
-                    principal_id=principal_id,
                 ),
                 actor=actor,
             )

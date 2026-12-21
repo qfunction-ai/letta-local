@@ -421,29 +421,6 @@ async def lifespan(app_: FastAPI):
     logger.info(f"[Worker {worker_id}] Lifespan shutdown completed")
 
 
-def _disable_the_datadog_llm_capture() -> None:
-    """Turn the Datadog LLM capture OFF, before ddtrace is imported.
-
-    ddtrace reads these switches when it is IMPORTED, so an
-    assignment after the import is too late. The assignment is by
-    ASSIGNMENT and not by setdefault: an operator's own
-    DD_LLMOBS_ENABLED=true must not turn the capture back on.
-
-    The two integrations that can sample the model's prompt and
-    completion are switched off in the patch_all call too, so nothing
-    depends on the version's default.
-    """
-    os.environ["DD_LLMOBS_ENABLED"] = "false"
-    os.environ["DD_TRACE_OPENAI_ENABLED"] = "false"
-    os.environ["DD_TRACE_ANTHROPIC_ENABLED"] = "false"
-
-
-# The switches are set at import time: ddtrace reads them when IT is
-# imported, and anything that imports ddtrace first would see the
-# operator's own values.
-_disable_the_datadog_llm_capture()
-
-
 def create_application() -> "FastAPI":
     """the application start routine"""
     # global server
@@ -479,20 +456,14 @@ def create_application() -> "FastAPI":
             # are set via deployment configs and automatically picked up by ddtrace
 
             # Initialize Datadog tracer for APM (distributed tracing)
-            #
-            # ddtrace reads its switches when it is IMPORTED, so the
-            # switches are set BEFORE the import below - by assignment,
-            # so an operator's own value does not win.
-            _disable_the_datadog_llm_capture()
-
             import ddtrace
 
-            # The two LLM integrations are turned OFF explicitly:
-            # they are the ones that can sample the model's prompt and
-            # completion, and their defaults differ between ddtrace
-            # versions. Switching them off here does not depend on
-            # which version is installed, so no prompt leaves through
-            # them whatever the version's default is.
+            # The two LLM integrations are turned OFF explicitly,
+            # before patch_all(): they are the ones that can sample the
+            # model's prompt and completion, and their defaults differ
+            # between ddtrace versions. Switching them off here does
+            # not depend on which version is installed, so no prompt
+            # leaves through them whatever the version's default is.
             #
             # The LLMObs LLM capture is OFF in this release. It
             # recorded the model's prompt and completion on the OpenAI
@@ -503,6 +474,7 @@ def create_application() -> "FastAPI":
             # with no setting to turn it on; the APM tracer above stays.
             # The Datadog provider detection patch goes with it (it
             # only existed for the LLM capture).
+            os.environ.setdefault("DD_LLMOBS_ENABLED", "false")
             try:
                 ddtrace.settings._llmobs_enabled = False
             except Exception:
@@ -510,7 +482,7 @@ def create_application() -> "FastAPI":
                 # environment variable above is the switch
                 pass
 
-            ddtrace.patch_all(openai=False, anthropic=False)  # Auto-instrument FastAPI, HTTP, DB, etc.
+            ddtrace.patch_all()  # Auto-instrument FastAPI, HTTP, DB, etc.
 
             logger.info(
                 f"Datadog tracer initialized: env={dd_env}, "

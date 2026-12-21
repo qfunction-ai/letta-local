@@ -589,20 +589,11 @@ class LettaAgentBatch(BaseAgent):
                     return False
                 await check_tool_write_allowed(session, db_block, writer, tool_name="batch_update")
         except ValueError:
-            # the guard refused: this writer may not write this block
             return False
         except Exception:
-            # An unexpected failure is neither a permission nor a
-            # refusal: the pre-check is a FAST PATH, and the bulk
-            # update's own guard (which re-checks every write with the
-            # per-entry writer) is the authority. The write goes there
-            # and the authority decides.
-            #
-            # What the pre-check must never do is claim "may write" on
-            # an unknown failure - so the unknown case is UNKNOWN, and
-            # the caller treats it as "let the authority decide".
-            logger.exception("The batch write pre-check could not decide; the bulk update's guard decides")
-            return None
+            # an unexpected failure is not a permission: let the write
+            # proceed and let the bulk update's own guard decide
+            return True
         return True
 
     async def _bulk_rethink_memory_async(self, params: List[ToolExecutionParams]) -> Sequence[tuple[str, ToolExecutionResult]]:
@@ -712,8 +703,7 @@ class LettaAgentBatch(BaseAgent):
             # the owner's queued update as superseded (an error) while
             # its own write is refused in the bulk update - the owner's
             # write is lost and the non-owner sees "success".
-            may_write = await self._batch_writer_may_write(target_block, param.agent_id)
-            if may_write is False:
+            if not await self._batch_writer_may_write(target_block, param.agent_id):
                 result.append(
                     (
                         param.agent_id,

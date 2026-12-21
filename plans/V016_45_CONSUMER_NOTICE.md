@@ -229,11 +229,6 @@ so an operator can decide whether it affects their deployment.
   leaves through it.
 - The **provider trace routes are admin-only** and the deprecated
   telemetry route is removed.
-- **A block that already carries a newly reserved label still
-  renders.** The reserved labels are refused on CREATE, UPDATE and
-  RENAME, but a block that was created before the label was reserved
-  keeps its label: the renderer sanitises the label into a tag name
-  and the block still appears. The label is refused for new writes.
 - **Model output is not validated** — a disabled tool is refused, but
   nothing validates what a model produces in general.
 - **Agent-to-agent messaging is disabled** in this release; the
