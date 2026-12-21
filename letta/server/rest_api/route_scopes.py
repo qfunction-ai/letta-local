@@ -148,22 +148,26 @@ def is_openai_surface_route(path_template: "str | None") -> bool:
 
 
 
-def _entries_for_a_redirect(m: dict, route) -> list:
+def _entries_for_a_redirect(m: dict, request_path: str) -> list:
     """The map's entries for the route a REDIRECT points at.
 
     Starlette registers a redirect for the slash-less form of a route
     ("/v1/agents" -> "/v1/agents/"). The redirect is not a registered
     API route, so the map has no entry for it - but the route it
-    redirects to IS in the map, and the request runs that route. So
-    the redirect resolves to it, and the request is classified by the
-    route it will run.
+    redirects to IS in the map, and the request runs that route. So the
+    redirect resolves to it, and the request is classified by the route
+    it will run.
+
+    The candidate comes from the REQUEST's path, not from the route
+    object's: under FastAPI 0.137+ nesting a route object's path is
+    router-relative ("/agents"), while the map's templates are the
+    full registered paths ("/v1/agents/").
     """
-    path = getattr(route, "path", None)
-    if not path:
+    if not request_path:
         return []
     # the redirect's path is the slash-less form; the route it names
     # is the slash form
-    candidates = [path + "/"] if not path.endswith("/") else [path[:-1]]
+    candidates = [request_path + "/"] if not request_path.endswith("/") else [request_path[:-1]]
     for entries in list(m.values()):
         for stored_route, stored_template in entries:
             if stored_template in candidates:
@@ -212,7 +216,7 @@ def request_route_template(request) -> "str | None":
         # Without this the redirect's request fails closed, and a
         # request to the slash-less form of any route is refused
         # before it ever reaches the route it names.
-        entries = _entries_for_a_redirect(m, route)
+        entries = _entries_for_a_redirect(m, str(request.url.path))
     if not entries:
         # the route exists but the map does not know it: refuse
         logger.warning(f"route {type(route).__name__} is not in the identity map; failing closed")
