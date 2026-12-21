@@ -1109,3 +1109,111 @@ def test_a_run_that_fails_carries_a_stop_reason_and_completes(monkeypatch):
         asyncio.run(_run())
     except RuntimeError as e:
         assert "malformed tool call" in str(e), f"the route raised something else: {e}"
+
+
+def test_the_recovery_reads_under_the_scope_the_writer_used():
+    """The recovery reads under the SCOPE the writer used.
+
+    The recovery derived its scope from the LOCK KEY, and the two
+    agent-direct routes do not lock - so their lock key is None, the
+    scope fell back to "-", and the mapping the writer had put under
+    the agent's id was never found.
+
+    The case calls try_recover_duplicate_request ITSELF, with the
+    writer's mapping in a fake Redis: the same app recovers the run,
+    and another app in the same organization with the same otids does
+    not.
+    """
+    import asyncio
+
+    from letta.data_sources.redis_client import AsyncRedisClient
+    from letta.services.streaming_service import try_recover_duplicate_request
+
+    otid = "the-otid-on-the-recovery-path"
+    agent_id = "agent-00000000-0000-4000-8000-000000000003"
+
+    class _TheClient(AsyncRedisClient):
+        def __init__(self):
+            self._redis = _FakeRedis()
+
+        async def get_client(self):
+            return self._redis
+
+    client = _TheClient()
+
+    async def _run():
+        import unittest.mock
+
+        from letta.orm.run import Run as RunModel
+        from letta.services.streaming_service import derive_request_token
+
+        the_request_token = derive_request_token([otid])
+
+        # the WRITER: the agent-direct path, so the scope is the
+        # agent's id
+        from letta.services.streaming_service import _the_agent_direct_scope
+
+        the_scope = _the_agent_direct_scope(agent_id, None)
+        assert the_scope == agent_id, f"the agent-direct scope is not the agent's id: {the_scope}"
+
+        await client.set_otid_run_mapping(
+            the_request_token,
+            "run-app-one",
+            organization_id="org-one",
+            conversation_id=the_scope,
+            principal_id="app:app-one",
+            namespace="request",
+        )
+
+        # the run row the recovery checks: it belongs to the caller's
+        # organization and to the caller's principal
+        class _TheRun:
+            id = "run-app-one"
+            organization_id = "org-one"
+            principal_id = "app:app-one"
+
+        class _TheSession:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+            async def execute(self, *a, **kw):
+                class _TheResult:
+                    def scalar_one_or_none(self_inner):
+                        return _TheRun()
+
+                return _TheResult()
+
+        class _TheRegistry:
+            def async_session(self):
+                return _TheSession()
+
+        with unittest.mock.patch("letta.server.db.db_registry", _TheRegistry()):
+            # the READER: try_recover_duplicate_request itself, with
+            # the scope the caller derived - the agent's id
+            found = await try_recover_duplicate_request(
+                redis_client=client,
+                request_token=the_request_token,
+                lock_key=None,
+                organization_id="org-one",
+                principal_id="app:app-one",
+                conversation_id=None,
+                scope=the_scope,
+            )
+            assert found is not None, "the recovery did not find the run the writer stored"
+
+            # another app, in the SAME organization, with the SAME otids
+            not_found = await try_recover_duplicate_request(
+                redis_client=client,
+                request_token=the_request_token,
+                lock_key=None,
+                organization_id="org-one",
+                principal_id="app:app-other",
+                conversation_id=None,
+                scope=the_scope,
+            )
+            assert not_found is None, f"another app recovered the run: {not_found}"
+
+    asyncio.run(_run())

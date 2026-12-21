@@ -167,6 +167,7 @@ async def try_recover_duplicate_request(
     organization_id: Optional[str] = None,
     principal_id: Optional[str] = None,
     conversation_id: Optional[str] = None,
+    scope: Optional[str] = None,
 ) -> Optional[StreamingResponse]:
     """
     Check if an existing run already exists for this request token (same otid retry).
@@ -196,7 +197,13 @@ async def try_recover_duplicate_request(
     # lock, so their lock key is None - and a scope derived from it
     # was the fallback "-", while the writers used the agent id. So
     # the mapping was written under "-" and read under the agent id.
-    the_scope = str(conversation_id) if conversation_id is not None else _the_agent_direct_scope(lock_key)
+    # The SCOPE the mapping was written under. The caller knows it -
+    # it is the ONE rule's - and the lock key is NOT it: the
+    # agent-direct routes do not lock, so their lock key is None, and
+    # a scope derived from it was the fallback "-", while the writers
+    # used the agent's id. So the mapping was written under the agent
+    # id and read under "-", and the recovery never found it.
+    the_scope = scope if scope is not None else (str(conversation_id) if conversation_id is not None else _the_agent_direct_scope(lock_key))
     existing_run_id = await redis_client.get_run_id_by_otid(
         request_token,
         organization_id=organization_id,
@@ -462,6 +469,7 @@ class StreamingService:
                 organization_id=actor.organization_id,
                 principal_id=principal_id,
                 conversation_id=conversation_id,
+                scope=the_scope_of_this_request,
             )
             if recovery_response:
                 return None, recovery_response
@@ -482,6 +490,7 @@ class StreamingService:
                     organization_id=actor.organization_id,
                     principal_id=principal_id,
                     conversation_id=conversation_id,
+                    scope=the_scope_of_this_request,
                 )
                 if recovery_response:
                     return None, recovery_response
@@ -512,6 +521,7 @@ class StreamingService:
                             organization_id=actor.organization_id,
                             principal_id=principal_id,
                             conversation_id=conversation_id,
+                            scope=the_scope_of_this_request,
                         )
                         if recovery_response:
                             return None, recovery_response
