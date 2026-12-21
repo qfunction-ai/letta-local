@@ -75,6 +75,18 @@ def _merge_security_flags(update: RunUpdate, agent_loop) -> RunUpdate:
     return update
 
 
+def _the_otid_hash_of(lock_holder_value: str) -> str:
+    """The otid hash in a lock's value.
+
+    The lock's value is the random token and (when the caller passed
+    one) the otid hash, separated by a "|". The DEDUPLICATION compares
+    the otid hash; the RELEASE compares the random token.
+    """
+    if not lock_holder_value:
+        return ""
+    return lock_holder_value.split("|", 1)[1] if "|" in lock_holder_value else ""
+
+
 def derive_request_token(otids: list[str]) -> str:
     """
     Derive a request token from all message otids for deduplication.
@@ -336,13 +348,18 @@ class StreamingService:
                 await redis_client.acquire_conversation_lock(
                     conversation_id=lock_key,
                     token=lock_token,
+                    # the otid hash travels WITH the lock, so a
+                    # same-otid retry can recognise the holder as its
+                    # own. The RELEASE is checked against the random
+                    # token, not against this one.
+                    otid_hash=request_token,
                 )
 
             except ConversationBusyError as e:
                 # Second-chance recovery for same-OTID retries that lost the race:
                 # The pre-lock check ran before the mapping was stored. The lock holder
                 # may still be creating the run (DB insert), so poll briefly for the mapping.
-                if request.background and request_token and e.lock_holder_token and e.lock_holder_token == request_token:
+                if request.background and request_token and e.lock_holder_token and _the_otid_hash_of(e.lock_holder_token) == request_token:
                     for _attempt in range(3):
                         recovery_response = await try_recover_duplicate_request(
                             redis_client=redis_client,

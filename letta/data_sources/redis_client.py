@@ -40,7 +40,11 @@ local current = redis.call('GET', KEYS[1])
 if current == false then
     return 0
 end
-if current == ARGV[1] then
+-- the value holds the RANDOM token and (when the caller passed one)
+-- the otid hash, separated by a "|". The release is checked against
+-- the RANDOM token, which is the part before the separator.
+local holder = string.match(current, '^([^|]*)')
+if holder == ARGV[1] then
     redis.call('DEL', KEYS[1])
     return 1
 end
@@ -236,13 +240,19 @@ class AsyncRedisClient:
         self,
         conversation_id: str,
         token: str,
+        otid_hash: Optional[str] = None,
     ) -> Optional["Lock"]:
         """
         Acquire a distributed lock for a conversation.
 
         Args:
             conversation_id: The ID for the conversation
-            token: Unique identifier for the lock holder (for debugging/tracing)
+            token: Unique identifier for the lock holder (for debugging/tracing).
+                It is the RANDOM token: the release is checked against it, so it
+                must be unique per acquisition.
+            otid_hash: the hash of the request's otids, kept WITH the lock so a
+                same-otid retry can recognise the holder as its own. It is for
+                DEDUPLICATION only - never for the release.
 
         Returns:
             Lock object if acquired, raises ConversationBusyError if in use
@@ -251,6 +261,11 @@ class AsyncRedisClient:
             return None
         client = await self.get_client()
         lock_key = f"{CONVERSATION_LOCK_PREFIX}{conversation_id}"
+        # the value the key holds: the random token (the release is
+        # checked against it) and the otid hash (the deduplication
+        # compares it), separated so neither can be confused with the
+        # other
+        value = token if not otid_hash else f"{token}|{otid_hash}"
         lock = Lock(
             client,
             lock_key,
@@ -260,7 +275,7 @@ class AsyncRedisClient:
             raise_on_release_error=False,  # We handle release errors ourselves
         )
 
-        if await lock.acquire(token=token):
+        if await lock.acquire(token=value):
             return lock
 
         lock_holder_token = await client.get(lock_key)

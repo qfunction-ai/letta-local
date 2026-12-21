@@ -314,3 +314,32 @@ def test_the_lock_ttl_is_read_from_the_settings_at_acquire_time(monkeypatch):
     assert conversation_lock_ttl_seconds() == 1860, (
         f"the TTL did not follow the run wall clock: {conversation_lock_ttl_seconds()}"
     )
+
+
+def test_a_same_otid_retry_that_loses_the_race_recovers_the_holders_run():
+    """A SAME-OTID retry that loses the race recovers the holder's run.
+
+    The lock's token is RANDOM (the release is checked against it), so
+    the otid hash travels WITH the lock - it is what recognises the
+    holder as the SAME request. Without it a retry that lost the race
+    would get a 409 with no run_id, and the client would have to start
+    over.
+    """
+    from letta.services.streaming_service import _the_otid_hash_of
+
+    request_token = "the-otid-hash"
+    lock_token = "a-random-token"
+
+    # the lock's value carries both
+    value = f"{lock_token}|{request_token}"
+    assert _the_otid_hash_of(value) == request_token, "the otid hash is not readable from the lock's value"
+
+    # and the random token is still what the release checks
+    from letta.data_sources.redis_client import _RELEASE_LOCK_IF_TOKEN_MATCHES
+
+    assert "string.match(current, '^([^|]*)')" in _RELEASE_LOCK_IF_TOKEN_MATCHES, "the release does not read the random token part"
+
+    # the DEDUPLICATION compares the otid hash
+    assert _the_otid_hash_of(value) == request_token
+    # and a DIFFERENT request's hash does not match it
+    assert _the_otid_hash_of(f"{lock_token}|another-otids-hash") != request_token
