@@ -22,6 +22,26 @@ from letta.settings import settings
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
+
+@pytest.fixture(autouse=True)
+def _the_global_registry_does_not_outlive_the_test():
+    """The sqlite rigs set the registry GLOBAL (`_FakeRegistry._current`),
+    so a rig that outlives its test hands its database to the NEXT
+    test's app - and a test that builds its own app (the tracing test)
+    then reads the rig's empty tables.
+
+    The global is reset after every test, so a rig that leaks cannot
+    leak into the next one.
+    """
+    yield
+    try:
+        from tests.security.test_audit_attribution import _FakeRegistry
+
+        _FakeRegistry._current = None
+    except Exception:
+        pass
+
+
 KEY_RIGHT = "preflight-test-key-abcdefghijklmnopqrstuvwxyz0123456789"
 KEY_WRONG = "preflight-wrong-key-abcdefghijklmnopqrstuvwxyz0123"
 PLAINTEXT_VALUE = "plain-do-not-print-this-value-anywhere"
@@ -51,8 +71,9 @@ def _uri_for(dbname):
 def _install_db(monkeypatch, plain_uri):
     """Run a real `alembic upgrade head` against the fresh database and
     repoint the app's engine globals and settings at it."""
-    from alembic import command
     from alembic.config import Config
+
+    from alembic import command
 
     monkeypatch.setattr(settings, "pg_uri", plain_uri)
     cfg = Config(str(ROOT / "alembic.ini"))
@@ -60,10 +81,10 @@ def _install_db(monkeypatch, plain_uri):
     cfg.config_file_name = None  # keep alembic from reconfiguring logging
     command.upgrade(cfg, "head")
 
-    import letta.server.db as dbmod
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
     from sqlalchemy.pool import NullPool
 
+    import letta.server.db as dbmod
     from letta.database_utils import get_database_uri_for_context
 
     async_uri = get_database_uri_for_context(plain_uri, "async")
