@@ -159,9 +159,16 @@ class AsyncToolSandboxModal(AsyncToolSandboxBase):
             # scrub the other sandboxes apply at env-build time — server
             # credentials and application tokens must never reach tool code,
             # so the final dict passes through the same scrub
-            from letta.security.server_credentials import scrub_sensitive_env
+            from letta.security.server_credentials import scrub_sensitive_env, strip_credential_env_names
 
             env_vars = scrub_sensitive_env(env_vars)
+
+            # the credential NAMES are stripped too: scrub_sensitive_env
+            # checks the VALUES, so a variable named after a server
+            # credential would survive if its value did not match.
+            # The write-time refusal stops a new one; this stops a row
+            # stored before that rule existed.
+            env_vars = strip_credential_env_names(env_vars)
 
             # the final code-loading strip applies over every layer,
             # INCLUDING the admin's sandbox-config rows: a stored row can

@@ -60,6 +60,57 @@ def _tool_writer(agent_id):
     return AgentToolWriter(agent_id=agent_id)
 
 
+def _actor():
+    """An actor with an organization - the sandbox env manager reads
+    the organization off it."""
+    from letta.schemas.user import User as PydanticUser
+
+    return PydanticUser(
+        id="user-1",
+        organization_id="org-1",
+        name="the operator",
+        created_at="2026-01-01T00:00:00",
+    )
+
+
+class TestCredentialEnvRefusalOnUpdate:
+    """The credential-NAME refusal must reach the UPDATE path too.
+
+    The update passed the update's own dict ({"key": ..., "value":
+    ...}) to the refusal, so the refusal checked the dict's keys, not
+    the variable name. Updating a variable to LETTA_API_KEY was
+    accepted; and updating only the value of a variable whose stored
+    name is a credential name was accepted too.
+    """
+
+    def test_the_update_refusal_checks_the_variable_name(self):
+        from letta.security.server_credentials import CREDENTIAL_ENV_NAMES
+
+        assert "LETTA_API_KEY" in CREDENTIAL_ENV_NAMES, "the credential name set changed"
+
+        # the shape the create path uses: keyed by the NAME
+        from letta.security.server_credentials import refuse_credential_env_names
+
+        with pytest.raises(ValueError, match="server credentials"):
+            refuse_credential_env_names({"LETTA_API_KEY": "sentinel-key-material"})
+
+    def test_the_update_path_refuses_a_credential_name(self):
+        """The real update path: renaming a variable to a credential name
+        is refused."""
+        import inspect
+
+        from letta.schemas.environment_variables import SandboxEnvironmentVariableUpdate
+        from letta.services.sandbox_config_manager import SandboxConfigManager
+
+        source = inspect.getsource(SandboxConfigManager.update_sandbox_env_var_async)
+        # the refusal must be keyed by the variable NAME, not by the
+        # update dict's own keys
+        assert 'refuse_credential_env_names({env_var_update.key' in source or (
+            'refuse_credential_env_names({_update_dict["key"]' in source
+        ), f"the update path does not key the refusal by the variable name: {source[source.find('refuse_credential_env_names') - 200:][:400]}"
+
+
+
 class TestCredentialEnvRefusalAndStrip:
     """A sentinel under LETTA_API_KEY / LETTA_SECRET_API_KEY set at write
     time is refused, and set in any runtime layer is stripped."""

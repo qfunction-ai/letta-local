@@ -185,7 +185,7 @@ class AsyncToolSandboxBase(ABC):
                 # v0.16.41 (U-note, defense in depth): the staging dir is
                 # owned by the sandbox uid and the server (root) reads and
                 # promotes from it. Landlock already denies the sandbox
-                # MAKE_SYM/REFER rights (it cannot plant symlinks — 
+                # MAKE_SYM/REFER rights (it cannot plant symlinks —
                 # confirmed), but promotion ALSO refuses symlinks directly:
                 # a symlinked src or an lstat mismatch is rejected, and the
                 # rename uses the realpath-validated destination.
@@ -904,5 +904,14 @@ class AsyncToolSandboxBase(ABC):
 
         # v0.16.38: scrub credential-valued variables from every channel
         env = scrub_sensitive_env(env)
+
+        # the credential NAMES are stripped too: scrub_sensitive_env
+        # checks the VALUES, so a variable named after a server
+        # credential would survive if its value did not match. The
+        # write-time refusal stops a new one; this stops a row stored
+        # before that rule existed.
+        from letta.security.server_credentials import strip_credential_env_names
+
+        env = strip_credential_env_names(env)
 
         return env

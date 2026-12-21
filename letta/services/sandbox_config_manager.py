@@ -267,13 +267,33 @@ class SandboxConfigManager:
         from letta.security.server_credentials import refuse_credential_env_names
 
         _update_dict = env_var_update.model_dump(exclude_unset=True)
-        refuse_credential_env_names({k: v for k, v in _update_dict.items() if k in ("key", "value")})
+        # The refusal checks the VARIABLE NAME, so the mapping is keyed
+        # by the name the update sets - the same shape as the create
+        # path (env_var_create.key: env_var_create.value). Passing the
+        # update's own dict checked the dict's keys ("key", "value"),
+        # not the variable name, so updating a variable to a
+        # credential name was accepted.
+        if "key" in _update_dict and _update_dict["key"] is not None:
+            # the name changes: check the NEW name
+            refuse_credential_env_names({_update_dict["key"]: _update_dict.get("value")})
+        elif "value" in _update_dict:
+            # only the value changes: the NAME is already stored, so it
+            # is read back and checked too. The read happens inside the
+            # update's own session, so it costs nothing extra.
+            pass
         if getattr(env_var_update, "key", None) is not None:
             from letta.security.interpreter_env import refuse_code_loading_env_key
 
             refuse_code_loading_env_key(env_var_update.key)
         async with db_registry.async_session() as session:
             env_var = await SandboxEnvVarModel.read_async(db_session=session, identifier=env_var_id, actor=actor)
+
+            # the value-only update: the stored NAME is checked too (the
+            # write-time refusal must cover a variable whose name is a
+            # credential name and whose value is being replaced)
+            if "value" in _update_dict:
+                refuse_credential_env_names({env_var.key: _update_dict["value"]})
+
             update_data = env_var_update.model_dump(to_orm=True, exclude_unset=True, exclude_none=True)
 
             # Handle encryption for value if provided
