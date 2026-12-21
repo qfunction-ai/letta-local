@@ -5,14 +5,13 @@ from pathlib import Path
 from typing import Literal, Optional
 from urllib.parse import quote
 
-from pydantic import field_validator, AliasChoices, Field, SecretStr
+from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Load config file and apply to environment before settings are created
 # This allows YAML config values to be picked up by pydantic-settings
 from letta.config_file import apply_config_to_env
 from letta.schemas.enums import SandboxType
-from letta.services.tool_sandbox._landlock_ctypes import WrongKernelError
 from letta.services.summarizer.enums import SummarizationMode
 
 apply_config_to_env()
@@ -108,9 +107,21 @@ class ToolSettings(BaseSettings):
         """
         if self._landlock_available_cache is not None:
             cached = self._landlock_available_cache
+            # the Landlock module is imported lazily (it loads libc
+            # through ctypes, and importing letta.settings must never do
+            # that)
+            from letta.services.tool_sandbox._landlock_ctypes import WrongKernelError
+
             if isinstance(cached, WrongKernelError):
                 raise cached
             return cached
+        # the Landlock module is imported LAZILY: it loads libc through
+        # ctypes, and importing letta.settings must never load libc
+        # (the module is imported on every host, including the ones
+        # where the sandbox is not used at all - a Windows host, for
+        # one).
+        from letta.services.tool_sandbox._landlock_ctypes import WrongKernelError
+
         try:
             from letta.services.tool_sandbox._landlock_detect import detect_landlock_abi
             abi = detect_landlock_abi()

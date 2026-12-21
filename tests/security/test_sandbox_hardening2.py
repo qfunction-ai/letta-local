@@ -88,6 +88,35 @@ class TestSignalScopeArgument:
             f"rt_tgsigqueueinfo checks arg {args['rt_tgsigqueueinfo']}, but the target is arg 0"
         )
 
+class TestSettingsDoesNotLoadLibc:
+    """Importing letta.settings must never load libc.
+
+    The Landlock module loads libc through ctypes at import time, and
+    letta.settings imported it at the top level - so importing the
+    settings loaded libc on every host, including the ones that never
+    run a sandbox. The import is lazy now.
+    """
+
+    def test_importing_settings_does_not_load_libc(self):
+        import subprocess
+        import sys
+
+        code = (
+            "import ctypes, sys\n"
+            "sys.path.insert(0, %r)\n"
+            "original = ctypes.CDLL\n"
+            "def _boom(*a, **k):\n"
+            "    raise AssertionError('ctypes.CDLL was called while importing letta.settings')\n"
+            "ctypes.CDLL = _boom\n"
+            "import letta.settings\n"
+            "ctypes.CDLL = original\n"
+            "print('ok')\n"
+        ) % (os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),)
+
+        result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+        assert result.returncode == 0, f"importing letta.settings failed: {result.stderr[-800:]}"
+        assert "ok" in result.stdout, f"the import did not complete: {result.stdout[-400:]}"
+
 class TestBoundedOutput:
     def test_the_setting_exists_with_the_default(self):
         from letta.settings import tool_settings
