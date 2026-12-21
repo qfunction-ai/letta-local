@@ -1213,6 +1213,15 @@ class ProviderManager:
             except (NoResultFound, _SANoResultFound):
                 raise LettaInvalidArgumentError(f"Unknown embedding handle '{handle}'.", argument_name="embedding") from None
             rebuilt = rebuilt.model_copy(update={field: getattr(current, field) for field in _EMBEDDING_USER_FIELDS})
+            # the REBUILT config obeys the posture: a handle that
+            # resolves to a disabled cloud provider is refused here too,
+            # so the repair route cannot store one.
+            from letta.llm_api.provider_posture import ProviderDisabled, check_config
+
+            try:
+                check_config(rebuilt)
+            except ProviderDisabled as exc:
+                raise LettaInvalidArgumentError(str(exc), argument_name="embedding") from None
         else:
             rebuilt = await self.validate_embedding_config_routing(embedding_config, actor)
         if (rebuilt.embedding_model, rebuilt.embedding_dim) != (current.embedding_model, current.embedding_dim):
