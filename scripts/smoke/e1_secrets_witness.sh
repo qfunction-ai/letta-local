@@ -39,7 +39,7 @@ compose() { docker compose -f scripts/smoke/docker-compose.smoke.yml -f scripts/
 # way.
 lettac_psql() {
   local ctr="$1"
-  docker exec -i "$ctr" sh -c 'PGPASSWORD=$(cat "${LETTA_DIR:-/data/letta}/pg_password" 2>/dev/null || printf %s "${POSTGRES_PASSWORD:-letta}") psql -h localhost -U letta -d letta' 2>/dev/null
+  docker exec -i "$ctr" sh -c 'PGPASSWORD=$(cat "${LETTA_DIR:-/data/letta}/pg_password" 2>/dev/null || printf %s "${POSTGRES_PASSWORD:-letta}") psql -tA -h localhost -U letta -d letta' 2>/dev/null
 }
 
 
@@ -140,32 +140,17 @@ unset LETTA_ENCRYPTION_KEY
 # Gen 1 runs with NO key, so it needs a database that was NOT
 # encrypted with gen 0's key: the server's preflight refuses to start
 # on a database whose key it does not have. The gen-0 database is
-# therefore dropped - the volume goes with it - and gen 1 starts on a
-# fresh one.
+# Gen 1 KEEPS gen 0's data: the three generations share the
+# database throughout, and gen 2 checks BOTH rows - gen 1's
+# plaintext secret AND gen 0's unmarked ciphertext. So the volumes
+# are NOT dropped.
 #
-# The pg volume is what the gen-2 restart keeps (the override's whole
-# point), so it is emptied HERE, between gen 0 and gen 1, and kept
-# from gen 1 to gen 2.
-compose down -v 2>/dev/null || true
-# The volumes are removed BY NAME: `compose down -v` does not remove
-# every volume it finds - one that a previous run created outside
-# compose is left behind ("already exists but was not created by
-# Docker Compose"), and the database in it still carries gen 0's key.
-# So the pg volume and the data volume are removed by name, and the
-# wait is for the removal to be done.
-docker volume rm e1-smoke_e1-pgdata e1-smoke_smoke-data >/dev/null 2>&1 || true
-for i in $(seq 1 30); do
-  if ! docker volume ls --format '{{.Name}}' | grep -q "e1-smoke_e1-pgdata"; then
-    break
-  fi
-  sleep 1
-done
-# The KEY FILE is in the smoke-data volume, and it survives a
-# `compose down` (without -v). Gen 1 runs with no key, so the file has
-# to go too - a server that reads the file would find gen 0's key and
-# the preflight would refuse to start. The file is removed through a
-# helper container on the volume, BEFORE the server's container starts.
-docker run --rm -v e1-smoke_smoke-data:/root/.letta alpine sh -c 'rm -f /root/.letta/keys/encryption_key' >/dev/null 2>&1 || true
+# The key FILE goes, though: it is in the smoke-data volume (the
+# compose mounts that volume at /data/letta, and the server's LETTA_DIR
+# is /data/letta), and it survives a `compose down` (without -v) - so a
+# server that reads the file would find gen 0's key instead of having
+# none, and the preflight would refuse to start.
+docker run --rm -v e1-smoke_smoke-data:/data/letta alpine sh -c 'rm -f /data/letta/keys/encryption_key' >/dev/null 2>&1 || true
 compose up -d letta
 wait_health
 

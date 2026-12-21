@@ -15,7 +15,7 @@ services:
       # every generation the same key - so gen 1's server would read a
       # key that does not match what the database was encrypted with,
       # and the preflight would refuse to start.
-      - LETTA_ENCRYPTION_KEY=${E1_ENCRYPTION_KEY:-}}
+      - LETTA_ENCRYPTION_KEY=${E1_ENCRYPTION_KEY:-}
 
 volumes:
   e1-pgdata:
