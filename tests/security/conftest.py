@@ -23,23 +23,71 @@ from letta.settings import settings
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
-@pytest.fixture(autouse=True)
-def _the_global_registry_does_not_outlive_the_test():
-    """The sqlite rigs set the registry GLOBAL (`_FakeRegistry._current`),
-    so a rig that outlives its test hands its database to the NEXT
-    test's app - and a test that builds its own app (the tracing test)
-    then reads the rig's empty tables.
+def _modules_that_bind_the_registry():
+    """The modules that hold a name for the registry.
 
-    The global is reset after every test, so a rig that leaks cannot
-    leak into the next one.
+    A rig patches each of them BY NAME, so a rig that leaks its
+    patches hands its database to the next test. The list is derived
+    from the tree, so a new binder is picked up automatically.
     """
+    import pathlib as _pathlib
+    import re
+
+    root = _pathlib.Path(__file__).resolve().parents[2] / "letta"
+    pattern = re.compile(r"^\s*from letta\.server\.db import .*\bdb_registry\b", re.M)
+    found = []
+    for path in sorted(root.rglob("*.py")):
+        if "__pycache__" in str(path):
+            continue
+        try:
+            text = path.read_text()
+        except Exception:
+            continue
+        if not pattern.search(text):
+            continue
+        rel = path.relative_to(root.parent).with_suffix("")
+        found.append(".".join(rel.parts))
+    return found
+
+
+@pytest.fixture(autouse=True)
+def _the_registry_does_not_outlive_the_test():
+    """The registry does not outlive the test that set it.
+
+    The sqlite rigs set the registry GLOBAL (`_FakeRegistry._current`)
+    and patch it BY MODULE NAME. A rig that outlives its test hands
+    its database to the next test's app - and a test that builds its
+    own app (the tracing test) then reads the rig's empty tables.
+
+    Both are restored after every test: the global is reset, and every
+    module's name for the registry is put back. A rig that leaks its
+    patches therefore cannot leak into the next one.
+    """
+    import importlib
+
+    saved = {}
+    for name in _modules_that_bind_the_registry():
+        try:
+            module = importlib.import_module(name)
+        except Exception:
+            continue
+        if hasattr(module, "db_registry"):
+            saved[name] = module.db_registry
+
     yield
+
     try:
         from tests.security.test_audit_attribution import _FakeRegistry
 
         _FakeRegistry._current = None
     except Exception:
         pass
+    for name, value in saved.items():
+        try:
+            module = importlib.import_module(name)
+            module.db_registry = value
+        except Exception:
+            pass
 
 
 KEY_RIGHT = "preflight-test-key-abcdefghijklmnopqrstuvwxyz0123456789"

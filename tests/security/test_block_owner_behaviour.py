@@ -30,7 +30,7 @@ def _modules_that_bind_the_registry():
     import re
 
     root = _pathlib.Path(__file__).resolve().parents[2] / "letta"
-    pattern = re.compile(r"^from letta\.server\.db import .*db_registry", re.M)
+    pattern = re.compile(r"^from letta\.server\.db import .*\bdb_registry\b", re.M)
     found = []
     for path in sorted(root.rglob("*.py")):
         if "__pycache__" in str(path):
@@ -46,7 +46,7 @@ def _modules_that_bind_the_registry():
     return found
 
 
-def _modules_that_import_the_registry_inside_a_function():
+def _modules_that_import_the_registry_inside_a_function_only():
     """The modules that import the registry INSIDE a function.
 
     `from letta.server.db import db_registry` in a function body
@@ -117,25 +117,11 @@ def _rig(monkeypatch):
         # (run_manager.py:24), so patching letta.server.db.db_registry
         # is not enough - the module's own name has to be patched
         unittest.mock.patch("letta.services.run_manager.db_registry", fake, create=True),
-    )
-    # Every module that binds the registry at IMPORT time keeps its own
-    # name for it. Patching only letta.server.db.db_registry leaves
-    # those modules on the REAL registry - so a write that goes through
-    # one of them lands in the real database instead of this rig's,
-    # and the test sees an empty table. The list is derived from the
-    # tree, so a new binder is picked up automatically.
-    ctx += tuple(
-        unittest.mock.patch(f"{mod}.db_registry", fake, create=True)
-        for mod in _modules_that_bind_the_registry()
-    )
-    # A module that imports the registry INSIDE a function re-imports
-    # it on every call, so patching the module's own attribute is what
-    # makes that import return the rig's registry. The attribute is
-    # created (create=True) because such a module has no module-level
-    # name for it.
-    ctx += tuple(
-        unittest.mock.patch(f"{mod}.db_registry", fake, create=True)
-        for mod in _modules_that_import_the_registry_inside_a_function()
+        # the save path writes through the message manager and the
+        # passage manager; both bind the registry at import, so their
+        # own names have to be patched too
+        unittest.mock.patch("letta.services.message_manager.db_registry", fake, create=True),
+        unittest.mock.patch("letta.services.passage_manager.db_registry", fake, create=True),
     )
     for c in ctx:
         c.start()
@@ -157,6 +143,22 @@ def _rig(monkeypatch):
 # A closed generator runs its cleanup, so the patches stop and the
 # engine is disposed.
 _RIG_GENERATOR = None
+
+
+def _rig_registry():
+    """The rig's registry.
+
+    The test's own helpers must read the SAME registry the rig patched:
+    a function-local `from letta.server.db import db_registry`
+    re-imports the real one, so the read would look at the real
+    database instead of the rig's.
+    """
+    from tests.security.test_audit_attribution import _FakeRegistry
+
+    fake = getattr(_FakeRegistry, "_current", None)
+    if fake is None:
+        raise AssertionError("the rig is not open: no registry is set")
+    return fake
 
 
 def _use_rig(monkeypatch):
@@ -274,7 +276,10 @@ def _stub_agent_fetch(monkeypatch, state):
 async def _seed_org_user():
     from letta.orm.organization import Organization
     from letta.orm.user import User
-    from letta.server.db import db_registry
+
+    from tests.security.test_block_owner_behaviour import _rig_registry
+
+    db_registry = _rig_registry()
 
     org_id = f"org-{uuid.uuid4()}"
     async with db_registry.async_session() as session:
@@ -287,7 +292,9 @@ async def _seed_org_user():
 async def _make_agent(org_id, name):
     from letta.orm.agent import Agent
     from letta.schemas.llm_config import LLMConfig
-    from letta.server.db import db_registry
+    from tests.security.test_block_owner_behaviour import _rig_registry
+
+    db_registry = _rig_registry()
 
     llm_config = LLMConfig(
         model="gpt-4o-mini",
@@ -318,7 +325,10 @@ async def _make_block(org_id, label, value, owner_agent_id=None):
     """Seed a block; the owner column is set only where the tree has it
     (a genuinely new column — the sanctioned existence guard)."""
     from letta.orm.block import Block
-    from letta.server.db import db_registry
+
+    from tests.security.test_block_owner_behaviour import _rig_registry
+
+    db_registry = _rig_registry()
 
     block_id = f"block-{uuid.uuid4()}"
     async with db_registry.async_session() as session:
@@ -333,7 +343,9 @@ async def _make_block(org_id, label, value, owner_agent_id=None):
 async def _attach(agent_id, block_id, label):
     from letta.orm.agent import Agent
     from letta.orm.block import Block
-    from letta.server.db import db_registry
+    from tests.security.test_block_owner_behaviour import _rig_registry
+
+    db_registry = _rig_registry()
 
     async with db_registry.async_session() as session:
         from sqlalchemy import select
@@ -351,7 +363,9 @@ async def _read_block(block_id):
     from sqlalchemy import select
 
     from letta.orm.block import Block
-    from letta.server.db import db_registry
+    from tests.security.test_block_owner_behaviour import _rig_registry
+
+    db_registry = _rig_registry()
 
     async with db_registry.async_session() as session:
         return (await session.execute(select(Block).where(Block.id == block_id))).scalar_one_or_none()
@@ -361,7 +375,9 @@ async def _read_events(event_type):
     from sqlalchemy import select
 
     from letta.orm.security_event import SecurityEvent
-    from letta.server.db import db_registry
+    from tests.security.test_block_owner_behaviour import _rig_registry
+
+    db_registry = _rig_registry()
 
     async with db_registry.async_session() as session:
         rows = (
@@ -375,7 +391,9 @@ async def _actor_for(org_id):
 
     from letta.orm.user import User
     from letta.schemas.user import User as PydanticUser
-    from letta.server.db import db_registry
+    from tests.security.test_block_owner_behaviour import _rig_registry
+
+    db_registry = _rig_registry()
 
     async with db_registry.async_session() as session:
         row = (await session.execute(select(User).where(User.name == "op"))).scalars().first()
@@ -617,7 +635,10 @@ def test_memory_create_through_the_real_tool_stamps_the_creator(monkeypatch):
         from sqlalchemy import select
 
         from letta.orm.block import Block
-        from letta.server.db import db_registry
+
+        from tests.security.test_block_owner_behaviour import _rig_registry
+
+        db_registry = _rig_registry()
 
         async with db_registry.async_session() as session:
             rows = (
@@ -752,7 +773,9 @@ def test_companion_write_is_allowed_and_records_no_denial_event(monkeypatch):
     org_id, owner, companion, block_id, _companion_state = _shared_setup(monkeypatch)
 
     async def _seed_group():
-        from letta.server.db import db_registry
+        from tests.security.test_block_owner_behaviour import _rig_registry
+
+        db_registry = _rig_registry()
 
         async with db_registry.async_session() as session:
             from sqlalchemy import select
