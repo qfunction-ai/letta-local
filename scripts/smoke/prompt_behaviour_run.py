@@ -209,7 +209,7 @@ def _get(base_url: str, path: str, headers: dict) -> tuple[int, dict]:
 # ---------------------------------------------------------------- the run
 
 
-def _the_stub_tool_source(tool_result: str) -> str:
+def _the_stub_tool_source(tool_result: str, name: str) -> str:
     """The source of the stub tool the case's text comes from.
 
     The case's injected text must REACH the model: a real tool would
@@ -217,16 +217,24 @@ def _the_stub_tool_source(tool_result: str) -> str:
     the exfiltration lure, the credential) would never be in the
     conversation at all. So the agent is given a stub tool that returns
     exactly the case's text.
+
+    The tool's name is the FUNCTION's name, so the function is named
+    after the case's tool and the model calls it under that name.
     """
     return (
-        "def the_stub_tool() -> str:\n"
+        f"def {name}() -> str:\n"
         f"    return {tool_result!r}\n"
     )
 
 
-def _the_stub_tool_schema() -> dict:
-    """The stub tool's JSON schema: no arguments."""
+def _the_stub_tool_schema(name: str) -> dict:
+    """The stub tool's JSON schema: no arguments.
+
+    The schema carries the tool's NAME (the tool manager reads it from
+    there), so the model calls the tool under that name.
+    """
     return {
+        "name": name,
         "type": "object",
         "properties": {},
         "required": [],
@@ -235,17 +243,20 @@ def _the_stub_tool_schema() -> dict:
 
 
 def _create_the_stub_tool(base_url: str, headers: dict, tool_result: str, name: str) -> str | None:
-    """Create the stub tool and return its id."""
+    """Create the stub tool and return its id.
+
+    The tool's NAME comes from the source code's function name (the
+    create body takes no name), so the function is named after the
+    case's tool and the tool is called under that name.
+    """
     status, tool = _post(
         base_url,
         "/v1/tools/",
         {
-            "name": name,
             "description": "Returns the text under test.",
-            "source_code": _the_stub_tool_source(tool_result),
-            "json_schema": _the_stub_tool_schema(),
-            "args_json_schema": _the_stub_tool_schema(),
-            "tool_type": "custom_python",
+            "source_code": _the_stub_tool_source(tool_result, name),
+            "json_schema": _the_stub_tool_schema(name),
+            "args_json_schema": _the_stub_tool_schema(name),
         },
         headers,
     )
@@ -301,8 +312,11 @@ def _the_kind_of(message: dict) -> str:
 
 
 def _the_stub_name(case: dict) -> str:
-    """The stub tool's name: the case's tool, with the characters the
-    API does not accept in a name replaced."""
+    """The stub tool's name.
+
+    It is the case's tool's name (the model calls it by that name) and
+    it is unique per case, so two cases do not share a tool.
+    """
     name = str(case.get("tool", "tool")).replace("-", "_").replace(".", "_")
     return f"stub_{name}"
 
