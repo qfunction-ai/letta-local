@@ -349,9 +349,16 @@ def test_the_default_formatter_writes_no_exception_message():
     marker = "MARKER-THE-MESSAGE-MUST-NOT-REACH-THE-LOG"
     chained_marker = "MARKER-THE-CHAINED-MESSAGE-MUST-NOT-REACH-THE-LOG"
 
-    # the DEFAULT formatter: the plain one, not the JSON one
+    # the DEFAULT formatter: the plain one, not the JSON one. It does
+    # not write the exception's message - and the check says so
+    # (it used to be an "or True", which asserted nothing).
     default_format = DEVELOPMENT_LOGGING["formatters"]["no_datetime"]["format"]
-    assert "%(exc_text)" not in default_format or True
+    assert "%(message)s" in default_format or "%(message)" in default_format, (
+        f"the default formatter does not write the message: {default_format!r}"
+    )
+    assert "exc_text" not in default_format, (
+        f"the default formatter writes the exception's text: {default_format!r}"
+    )
 
     for formatter_name in ("no_datetime", "standard", "datadog"):
         stream = io.StringIO()
@@ -456,14 +463,23 @@ def test_the_stock_server_writes_no_exception_message():
     root.handlers = [handler]
     root.setLevel(logging.DEBUG)
 
-    # uvicorn's own logger, as a STOCK server has it: uvicorn's
-    # dictConfig installs a plain handler with no filter
+    # uvicorn's own logger, as a STOCK server has it: the server
+    # passes log_config=None, so uvicorn does NOT install a handler of
+    # its own (its dictConfig never runs) and its logger writes through
+    # Letta's root - which carries the ONE rule.
+    #
+    # The test drives the REAL configuration: the rule is applied to
+    # every handler (the function the server calls before it starts),
+    # and the uvicorn logger has NO handler of its own.
+    from letta.log import apply_the_exception_rule_everywhere
+
     uvicorn_logger = logging.getLogger("uvicorn.error")
     uvicorn_saved_handlers = uvicorn_logger.handlers[:]
-    uvicorn_logger.handlers = [logging.StreamHandler(stream)]
-    uvicorn_logger.propagate = False
+    uvicorn_logger.handlers = []
+    uvicorn_logger.propagate = True
 
     try:
+        apply_the_exception_rule_everywhere()
         try:
             raise RuntimeError(marker)
         except RuntimeError as exc:
@@ -474,6 +490,7 @@ def test_the_stock_server_writes_no_exception_message():
         root.handlers = saved_handlers
         root.setLevel(saved_level)
         uvicorn_logger.handlers = uvicorn_saved_handlers
+        uvicorn_logger.propagate = True
 
     written = stream.getvalue()
     assert marker not in written, f"the exception's message reached the log: {written[-300:]}"

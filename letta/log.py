@@ -411,6 +411,30 @@ if not _SANDBOXED_TOOL_EXECUTION:
 dictConfig(DEVELOPMENT_LOGGING)
 
 
+def apply_the_exception_rule_everywhere() -> None:
+    """Put the ONE rule on EVERY handler, whoever installed it.
+
+    Letta's own handlers carry the rule (the configuration says so).
+    But a handler that something ELSE installed - uvicorn installs one
+    on its "uvicorn" logger when it is not told otherwise - does not,
+    and that handler writes the exception's message.
+
+    So every handler on every logger gets the rule. The rule is the
+    same rule: the record's exc_info is replaced with the type and the
+    frames.
+    """
+    for logger in [logging.getLogger()] + [
+        logging.getLogger(name) for name in list(logging.root.manager.loggerDict.keys())
+    ]:
+        for handler in list(getattr(logger, "handlers", []) or []):
+            if not any(isinstance(f, _TheExceptionFilter) for f in handler.filters):
+                handler.addFilter(_TheExceptionFilter())
+        # a logger with no handler of its own writes through the root's
+        for handler in list(getattr(logging.getLogger(), "handlers", []) or []):
+            if not any(isinstance(f, _TheExceptionFilter) for f in handler.filters):
+                handler.addFilter(_TheExceptionFilter())
+
+
 
 
 # the loud startup warning when LOCAL (unsandboxed) execution

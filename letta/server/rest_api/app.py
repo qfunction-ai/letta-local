@@ -64,7 +64,7 @@ from letta.errors import (
 from letta.helpers.json_helpers import sanitize_unicode_surrogates
 from letta.helpers.pinecone_utils import get_pinecone_indices, should_use_pinecone, upsert_pinecone_indices
 from letta.jobs.scheduler import start_scheduler_with_leader_election
-from letta.log import get_logger
+from letta.log import apply_the_exception_rule_everywhere, get_logger
 from letta.orm.errors import (
     DatabaseDeadlockError,
     DatabaseLockNotAvailableError,
@@ -1219,6 +1219,8 @@ def start_server(
                 ssl_cert=ssl_certfile,
             ).serve()
         else:
+            # the ONE rule, on every handler that exists now
+            apply_the_exception_rule_everywhere()
             uvicorn.run(
                 "letta.server.rest_api.app:app",
                 host=host or "localhost",
@@ -1266,6 +1268,8 @@ def start_server(
                 # log_level="info"
             ).serve()
         else:
+            # the ONE rule, on every handler that exists now
+            apply_the_exception_rule_everywhere()
             uvicorn.run(
                 "letta.server.rest_api.app:app",
                 host=host or "localhost",
