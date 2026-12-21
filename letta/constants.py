@@ -482,7 +482,33 @@ REDIS_RUN_ID_PREFIX = "agent:send_message:run_id"
 
 # Conversation lock constants
 CONVERSATION_LOCK_PREFIX = "conversation:lock:"
-CONVERSATION_LOCK_TTL_SECONDS = 300  # 5 minutes
+# The lock's TTL must outlast the run that holds it. A run can take
+# settings.run_wall_clock_seconds (900 s by default), so a 300 s TTL
+# let the lock expire under a live run: a second turn could start on
+# the same conversation, and the first run's release then freed the lock
+# for a third.
+#
+# The TTL is the run wall clock plus a margin for the connection and
+# the teardown. It is read from the settings at import time; the
+# settings default is the one that matters.
+def _conversation_lock_ttl_seconds() -> int:
+    """The conversation lock's TTL: the run wall clock plus a margin.
+
+    Read from the settings so the lock always outlasts the run that
+    holds it. The default (900 s run wall clock) gives a 960 s TTL.
+    """
+    try:
+        from letta.settings import settings
+
+        run_wall_clock = int(getattr(settings, "run_wall_clock_seconds", 900))
+    except Exception:
+        run_wall_clock = 900
+    # the margin covers the connection setup and the teardown around
+    # the run itself
+    return max(300, run_wall_clock) + 60
+
+
+CONVERSATION_LOCK_TTL_SECONDS = _conversation_lock_ttl_seconds()
 
 # OTID -> run_id mapping (for recovering from duplicate requests)
 OTID_RUN_PREFIX = "otid:run:"

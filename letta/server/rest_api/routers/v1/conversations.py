@@ -400,8 +400,9 @@ async def _send_agent_direct_message(
             billing_context=billing_context,
         )
     finally:
-        # Release lock
-        await redis_client.release_conversation_lock(agent_id)
+        # Release lock - the token-checked release: this request only
+        # frees the lock if it still holds it
+        await redis_client.release_conversation_lock(agent_id, token=request_token)
 
 
 @router.post(

@@ -641,6 +641,79 @@ def test_the_system_prompts_carry_no_old_brand_or_company():
         assert "You are Letta" not in text, f"{path.name} still opens with the old brand"
 
 
+class TestConversationLock:
+    """The conversation lock's TTL and its release.
+
+    The lock's TTL was 300 s while a run can last 900 s, so the lock
+    expired under a live run: a second turn could start on the same
+    conversation, and the first run's release then freed the lock for a
+    third. The release also deleted the key without checking the token.
+
+    The TTL is now the run's wall clock plus a margin, and the release
+    is token-checked.
+    """
+
+    def test_the_lock_ttl_outlasts_the_run_wall_clock(self):
+        from letta.constants import CONVERSATION_LOCK_TTL_SECONDS
+        from letta.settings import settings
+
+        assert CONVERSATION_LOCK_TTL_SECONDS > settings.run_wall_clock_seconds, (
+            f"the lock's TTL ({CONVERSATION_LOCK_TTL_SECONDS}s) does not outlast the run wall clock "
+            f"({settings.run_wall_clock_seconds}s): the lock expires under a live run"
+        )
+
+    def test_a_release_with_the_wrong_token_deletes_nothing(self):
+        """A release whose token is not the holder's leaves the lock
+        alone."""
+        import asyncio
+
+        from letta.data_sources.redis_client import AsyncRedisClient
+
+        class _FakeRedis:
+            """A redis stand-in: one key, one value."""
+
+            def __init__(self):
+                self.store = {}
+
+            async def get(self, key):
+                return self.store.get(key)
+
+            async def set(self, key, value, **kwargs):
+                self.store[key] = value
+
+            async def delete(self, key):
+                return 1 if self.store.pop(key, None) is not None else 0
+
+        class _Client(AsyncRedisClient):
+            def __init__(self, fake):
+                self._fake = fake
+
+            async def get_client(self):
+                return self._fake
+
+        fake = _FakeRedis()
+        client = _Client(fake)
+
+        async def _body():
+            lock_key = "conversation:lock:conv-1"
+
+            # another run holds the lock
+            await fake.set(lock_key, "the-other-token")
+
+            # a release with the wrong token deletes nothing
+            released = await client.release_conversation_lock("conv-1", token="my-token")
+            assert released is False, "the release reported success with the wrong token"
+            assert await fake.get(lock_key) == "the-other-token", "the release deleted a lock it did not hold"
+
+            # a release with the right token deletes it
+            await fake.set(lock_key, "my-token")
+            released = await client.release_conversation_lock("conv-1", token="my-token")
+            assert released is True, "the release with the right token did not release"
+            assert await fake.get(lock_key) is None, "the lock was not released"
+
+        asyncio.run(_body())
+
+
 def test_the_socket_send_is_injectable(monkeypatch):
     """The socket's send is injectable: the test asserts the exact
     record with no thread and no socket, and the production path stays

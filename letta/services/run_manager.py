@@ -71,7 +71,7 @@ class RunManager:
                 select(AgentModel.project_id, AgentModel.id).where(
                     AgentModel.id == agent_id,
                     AgentModel.organization_id == actor.organization_id,
-                    AgentModel.is_deleted == False,  # noqa: E712 — soft-deleted rows do not resolve
+                    AgentModel.is_deleted == False,
                 )
             )
             agent_row = project_result.first()
@@ -336,6 +336,7 @@ class RunManager:
         actor: PydanticUser,
         refresh_result_messages: bool = True,
         conversation_id: Optional[str] = None,
+        lock_token: Optional[str] = None,
     ) -> PydanticRun:
         """Update a run using a RunUpdate object."""
         async with db_registry.async_session() as session:
@@ -403,7 +404,7 @@ class RunManager:
         if is_terminal_update and conversation_id:
             try:
                 redis_client = await get_redis_client()
-                await redis_client.release_conversation_lock(conversation_id)
+                await redis_client.release_conversation_lock(conversation_id, token=lock_token)
             except Exception as lock_error:
                 logger.warning(f"Failed to release conversation lock for conversation {conversation_id}: {lock_error}")
 

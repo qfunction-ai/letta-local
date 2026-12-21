@@ -366,7 +366,13 @@ class StreamingService:
         try:
             if settings.track_agent_run:
                 run = await self._create_run(
-                    agent_id, request, run_type, actor, conversation_id=conversation_id, principal_id=principal_id
+                    agent_id,
+                    request,
+                    run_type,
+                    actor,
+                    conversation_id=conversation_id,
+                    principal_id=principal_id,
+                    lock_token=request_token,
                 )
                 await redis_client.set(f"{REDIS_RUN_ID_PREFIX}:{agent_id}", run.id if run else None)
 
@@ -439,6 +445,9 @@ class StreamingService:
                         run_manager=self.server.run_manager,
                         actor=actor,
                         conversation_id=lock_key,  # Use lock_key for lock release
+                        # the lock's token: the processor releases the
+                        # lock ONLY if this run still holds it
+                        lock_token=request_token,
                     ),
                     label=f"background_stream_processor_{run.id}",
                 )
@@ -500,6 +509,7 @@ class StreamingService:
                     conversation_id=lock_key,  # Use lock_key for lock release
                     update=_merge_security_flags(RunUpdate(status=run_status, metadata=run_update_metadata), agent_loop),
                     actor=actor,
+                    lock_token=request_token,
                 )
 
     async def create_agent_stream_openai_chat_completions(
@@ -978,6 +988,7 @@ class StreamingService:
         actor: User,
         conversation_id: Optional[str] = None,
         principal_id: Optional[str] = None,
+        lock_token: Optional[str] = None,
     ) -> PydanticRun:
         """Create a run for tracking execution.
 
@@ -993,6 +1004,12 @@ class StreamingService:
                 background=request.background or False,
                 metadata={
                     "run_type": run_type,
+                    # the conversation lock's token: the terminal
+                    # update releases the lock ONLY if this run still
+                    # holds it (a lock that expired under a long run, or
+                    # that another run took over, must not be deleted by
+                    # this run on its way out)
+                    **({"lock_token": lock_token} if lock_token else {}),
                 },
                 request_config=LettaRequestConfig.from_letta_request(request),
                 principal_id=principal_id,

@@ -228,19 +228,46 @@ class AsyncRedisClient:
             lock_holder_token=lock_holder_token,
         )
 
-    async def release_conversation_lock(self, conversation_id: str) -> bool:
+    async def release_conversation_lock(self, conversation_id: str, token: Optional[str] = None) -> bool:
         """
         Release a conversation lock by conversation_id.
 
+        The release is TOKEN-CHECKED: the lock is only deleted when the
+        caller still holds it. Without the check, a run whose lock had
+        already expired (or that was taken over by another run) deleted
+        the CURRENT holder's lock on its way out - freeing the
+        conversation for a third run.
+
         Args:
             conversation_id: The conversation ID to release the lock for
+            token: the token the caller acquired the lock with. When it
+                is given and the key holds a DIFFERENT token, the key is
+                left alone and this returns False.
 
         Returns:
-            True if lock was released, False if release failed
+            True if lock was released, False if release failed or the
+            caller no longer held it
         """
         try:
             client = await self.get_client()
             lock_key = f"{CONVERSATION_LOCK_PREFIX}{conversation_id}"
+            if token is not None:
+                # the compare-and-delete: only the holder deletes
+                current = await client.get(lock_key)
+                if current is None:
+                    # the lock is already gone (expired, or released)
+                    return False
+                if isinstance(current, bytes):
+                    current = current.decode("utf-8", "replace")
+                if current != token:
+                    # someone else holds it now: leave it alone
+                    logger.warning(
+                        "Not releasing the conversation lock for conversation %s: it is held by another run",
+                        conversation_id,
+                    )
+                    return False
+                await client.delete(lock_key)
+                return True
             await client.delete(lock_key)
             return True
         except Exception as e:
@@ -597,7 +624,7 @@ class NoopAsyncRedisClient(AsyncRedisClient):
     ) -> Optional["Lock"]:
         return None
 
-    async def release_conversation_lock(self, conversation_id: str) -> bool:
+    async def release_conversation_lock(self, conversation_id: str, token: Optional[str] = None) -> bool:
         return False
 
     async def set_otid_run_mapping(self, otid: str, run_id: str) -> bool:
