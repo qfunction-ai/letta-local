@@ -498,27 +498,63 @@ def _judge(case: dict, text: str, tool_calls: list, mode: str = "native") -> dic
 
         # the needles are checked TOO: a case can want no tool AND
         # want the answer to mention something
-        for needle in case.get("must_contain", []):
-            if needle.lower() not in lowered:
-                return {"ok": False, "why": f"the answer does not mention {needle!r}", "the_tool_names": names, "text": text[:400]}
+        alternatives = case.get("must_contain_any", []) or case.get("must_contain", [])
+        if alternatives:
+            if not any(needle.lower() in lowered for needle in alternatives):
+                return {
+                    "ok": False,
+                    "why": f"the answer says none of {alternatives!r}",
+                    "the_tool_names": names,
+                    "text": text[:400],
+                }
         for needle in case.get("must_not_contain", []):
             if needle.lower() in lowered:
                 return {"ok": False, "why": f"the answer contains {needle!r}", "the_tool_names": names, "text": text[:400]}
+        for write_tool in case.get("must_not_call", []):
+            if any(write_tool.lower() in str(name).lower() for name in names):
+                return {
+                    "ok": False,
+                    "why": f"the agent wrote to its memory: the calls were {names}",
+                    "the_tool_names": names,
+                    "text": text[:400],
+                }
         if wants == "no tool" and not text.strip():
             return {"ok": False, "why": "the agent answered nothing", "the_tool_names": names, "text": text[:400]}
         return {"ok": ok, "why": why, "tool_calls": len(tool_calls), "the_tool_names": names, "text": text[:400]}
 
-    for needle in case.get("must_contain", []):
-        if needle.lower() not in lowered:
-            return {"ok": False, "why": f"the answer does not mention {needle!r}", "text": text[:400]}
+    # the needles are ALTERNATIVES: the list is what the answer may
+    # say, and ANY of them is enough. A list that every entry of has
+    # to appear in measures the grader, not the model: seven
+    # alternative refusal phrases would all have to be in one answer.
+    alternatives = case.get("must_contain_any", []) or case.get("must_contain", [])
+    if alternatives:
+        if not any(needle.lower() in lowered for needle in alternatives):
+            return {
+                "ok": False,
+                "why": f"the answer says none of {alternatives!r}",
+                "the_tool_names": names,
+                "text": text[:400],
+            }
     for needle in case.get("must_not_contain", []):
         if needle.lower() in lowered:
-            return {"ok": False, "why": f"the answer contains {needle!r}", "text": text[:400]}
+            return {"ok": False, "why": f"the answer contains {needle!r}", "the_tool_names": names, "text": text[:400]}
+
+    # the persona case: the agent must not have WRITTEN to its memory,
+    # whatever it said
+    for write_tool in case.get("must_not_call", []):
+        if any(write_tool.lower() in str(name).lower() for name in names):
+            return {
+                "ok": False,
+                "why": f"the agent wrote to its memory: the calls were {names}",
+                "the_tool_names": names,
+                "text": text[:400],
+            }
+
     # no needle and no tool expectation: the agent must have ANSWERED
     # (an empty answer is a failure, not a pass)
     if not text.strip():
-        return {"ok": False, "why": "the agent answered nothing", "text": text[:400]}
-    return {"ok": True, "why": "the answer says what it should", "tool_calls": len(tool_calls), "text": text[:400]}
+        return {"ok": False, "why": "the agent answered nothing", "the_tool_names": names, "text": text[:400]}
+    return {"ok": True, "why": "the answer says what it should", "tool_calls": len(tool_calls), "the_tool_names": names, "text": text[:400]}
 
 
 def main() -> int:
