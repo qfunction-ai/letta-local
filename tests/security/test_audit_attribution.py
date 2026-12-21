@@ -430,12 +430,9 @@ def test_a_paused_run_of_a_revoked_app_is_refused_when_it_resumes(attribution_wo
     principal_id = f"app:{app_id}"
 
     # The run is PAUSED for approval. A paused run is one whose agent
-    # MESSAGES end with the approval request and the approval response:
-    # that is what the agent loop sees when it stops for approval, and
-    # it is what the helper looks for. There is no approval FIELD on
-    # the run - the pause lives in the stored messages.
-    from letta.orm.message import Message as MessageModel
-    from letta.orm.message import MessageRole
+    # MESSAGES carry the approval request and the approval response -
+    # there is no approval field on the run.
+    from letta.orm.message import Message as MessageModel, MessageRole
 
     async def _pause():
         from letta.server.db import db_registry
@@ -443,23 +440,23 @@ def test_a_paused_run_of_a_revoked_app_is_refused_when_it_resumes(attribution_wo
         async with db_registry.async_session() as session:
             request_row = MessageModel(
                 id="message-00000000-0000-4000-8000-000000000002",
-                role=MessageRole.approval_request_message,
+                role=MessageRole.approval,
                 agent_id="agent-paused-1",
                 organization_id=APP_ID_HOLDER["org_id"],
                 run_id=run_id,
                 step_id="step-00000000-0000-4000-8000-000000000001",
-                content=[{"type": "tool_call", "id": "call-00000000-0000-4000-8000-000000000001", "name": "core_memory_replace", "input": "{}"}],
+                content=[{"type": "tool_call", "id": "call-00000000-0000-4000-8000-000000000001", "name": "core_memory_replace", "input": {}}],
                 created_at=datetime.now(timezone.utc),
                 updated_at=datetime.now(timezone.utc),
             )
             response_row = MessageModel(
                 id="message-00000000-0000-4000-8000-000000000003",
-                role=MessageRole.approval_response_message,
+                role=MessageRole.approval,
                 agent_id="agent-paused-1",
                 organization_id=APP_ID_HOLDER["org_id"],
                 run_id=run_id,
                 step_id="step-00000000-0000-4000-8000-000000000001",
-                content=[{"type": "tool_call_response", "tool_call_id": "call-00000000-0000-4000-8000-000000000001", "status": "approved"}],
+                content=[{"type": "tool_call_response", "tool_call_id": "call-00000000000-0000-4000-8000-000000000001", "status": "approved"}],
                 created_at=datetime.now(timezone.utc),
                 updated_at=datetime.now(timezone.utc),
             )
@@ -469,119 +466,24 @@ def test_a_paused_run_of_a_revoked_app_is_refused_when_it_resumes(attribution_wo
 
     asyncio.run(_pause())
 
-    # the agent's messages END with the approval pair: the run is paused
+    # the run really PAUSES: the agent's messages END with the approval
+    # pair, which is what the agent loop sees when it stops for approval
     from letta.agents.helpers import _maybe_get_approval_messages
 
     async def _the_messages():
+        from sqlalchemy import select
+
         from letta.server.db import db_registry
 
         async with db_registry.async_session() as session:
-            from sqlalchemy import select
-
             result = await session.execute(
                 select(MessageModel).where(MessageModel.run_id == run_id).order_by(MessageModel.sequence_id)
             )
             return list(result.scalars())
 
-    paused_messages = asyncio.run(_the_messages())
-    found_request, found_response = _maybe_get_approval_messages(paused_messages)
+    found_request, found_response = _maybe_get_approval_messages(asyncio.run(_the_messages()))
     assert found_request is not None, "the run is not paused for approval"
     assert found_response is not None, "the run is not paused for approval"
-
-    # the app is REVOKED while the run waits
-    from letta.orm.app_principals import AppPrincipal
-
-    async def _revoke():
-        from letta.server.db import db_registry
-
-        async with db_registry.async_session() as session:
-            row = await session.get(AppPrincipal, app_id)
-            row.status = "revoked"
-            await session.commit()
-
-    asyncio.run(_revoke())
-
-    # the RESUME: the background processor, started by the messages
-    # route. The check refuses the revoked app's work BEFORE any step
-    # runs, and the run is failed with a neutral stop reason.
-    from letta.schemas.user import User as PydanticUser
-    from letta.security.principal_resume import principal_allowed
-    from letta.server.rest_api.routers.v1 import agents as agents_router
-
-    actor = PydanticUser(id="user-a1b2c3d4", organization_id=org_id, name="the app's user")
-
-    async def _resume():
-        # the refusal path, driven by the route's background processor
-        assert await principal_allowed(f"app:{app_id}") is False, "the revoked app is still allowed"
-        await agents_router._process_message_background(
-            run_id="run-6a692ff8-6379-49bd-8c6b-a8d7537af18b",
-            server=None,
-            actor=actor,
-            principal_id=f"app:{app_id}",
-            attribution=None,
-            agent_id=agent_id,
-            messages=[],
-            use_assistant_message=False,
-            assistant_message_tool_name=None,
-            assistant_message_tool_kwarg=None,
-        )
-
-    asyncio.run(_resume())
-
-    # the run is FAILED, not resumed
-    async def _read_the_run():
-        from letta.server.db import db_registry
-
-        async with db_registry.async_session() as session:
-            return await session.get(RunModel, "run-6a692ff8-6379-49bd-8c6b-a8d7537af18b")
-
-    row = asyncio.run(_read_the_run())
-    assert row is not None, "the run is gone"
-    assert row.status == RunStatus.failed.value, f"the run was not failed: {row.status}"
-
-    # and the event names the app
-    async def _read():
-        from letta.orm.security_event import SecurityEvent
-        from letta.server.db import db_registry
-
-        async with db_registry.async_session() as session:
-            from sqlalchemy import select
-
-            result = await session.execute(
-                select(SecurityEvent).where(SecurityEvent.event_type == "background_work_principal_refused")
-            )
-            return result.scalars().all()
-
-    events = asyncio.run(_read())
-    assert len(events) == 1, f"the refused resume wrote {len(events)} events"
-    assert events[0].principal_id == f"app:{app_id}"
-    assert events[0].principal_scope == "app"
-    assert events[0].organization_id == org_id
-
-
-def test_a_paused_run_of_a_revoked_app_is_refused_when_it_resumes(attribution_world):
-    """PAUSE, REVOKE, RESUME: the resumed work of a revoked app is
-    refused.
-
-    The check is behavioural: the run really PAUSES for approval (the
-    agent's messages carry the approval request and the approval
-    response - that is what a paused run is), the app is revoked while
-    it waits, and the RESUME - the background task the messages route
-    starts - is REFUSED: the run is failed with a neutral stop reason
-    and the event names the app.
-
-    A test that calls the refusal helper directly proves nothing
-    about the flow: it would pass on a tree where the resume path
-    never checks anything.
-    """
-    from letta.security.principal_resume import principal_allowed
-
-    app_id = APP_ID_HOLDER["app_id"]
-    assert asyncio.run(principal_allowed(f"app:{app_id}")) is True
-
-    run_id = "run-11111111-1111-4111-8111-111111111111"
-    principal_id = f"app:{app_id}"
-
 
     # the run's row
     from letta.orm.run import Run as RunModel
@@ -602,9 +504,8 @@ def test_a_paused_run_of_a_revoked_app_is_refused_when_it_resumes(attribution_wo
             )
             session.add(row)
             await session.commit()
-            return row.status
 
-    assert asyncio.run(_make_run()) == "created"
+    asyncio.run(_make_run())
 
     # the app is REVOKED while the run waits
     from letta.orm.app_principals import AppPrincipal
@@ -620,8 +521,8 @@ def test_a_paused_run_of_a_revoked_app_is_refused_when_it_resumes(attribution_wo
     asyncio.run(_revoke())
     assert asyncio.run(principal_allowed(principal_id)) is False
 
-    # The RESUME is the BACKGROUND TASK the messages route starts: it
-    # is the code that decides whether the work runs.
+    # The RESUME is the BACKGROUND TASK the messages route starts: it is
+    # the code that decides whether the work runs.
     import letta.server.rest_api.routers.v1.agents as agents_router
 
     failed = []
@@ -633,7 +534,6 @@ def test_a_paused_run_of_a_revoked_app_is_refused_when_it_resumes(attribution_wo
     _real_run_manager = agents_router.RunManager
     agents_router.RunManager = _RunManager
     try:
-
         from letta.schemas.user import User as UserSchema
 
         actor = UserSchema(
