@@ -84,7 +84,7 @@ def test_cloud_name_uts46_and_trailing_dot():
     assert p.cloud_name("openai", "https://api.openai.com./v1") == "openai"
     assert p.cloud_name("openai", "https://API.OPENAI.COM/v1") == "openai"
     # an IDN host must not crash and is not OpenAI's host
-    assert p.cloud_name("openai", f"https://ÄPİ.example/v1") is None
+    assert p.cloud_name("openai", "https://ÄPİ.example/v1") is None
 
 
 def test_cloud_name_refuses_userinfo():
@@ -94,7 +94,7 @@ def test_cloud_name_refuses_userinfo():
 
 
 def test_provider_inputs_refuse_userinfo():
-    from letta.schemas.enums import ProviderCategory, ProviderType
+    from letta.schemas.enums import ProviderType
     from letta.schemas.providers.base import ProviderCreate, ProviderUpdate
 
     with pytest.raises(ValueError, match="userinfo"):
@@ -123,7 +123,7 @@ def test_provider_read_model_does_not_refuse_userinfo():
 
 
 def test_provider_inputs_allow_a_plain_host():
-    from letta.schemas.enums import ProviderCategory, ProviderType
+    from letta.schemas.enums import ProviderType
     from letta.schemas.providers.base import ProviderCreate, ProviderUpdate
 
     prov = ProviderCreate(
@@ -292,6 +292,64 @@ def _creation_texts(source):
     return texts
 
 
+def _resolve(config):
+    """A resolver that returns the config the handle names."""
+
+    async def _resolver(handle, actor):
+        return config
+
+    return _resolver
+
+def test_the_update_seam_gates_the_resolved_embedding_config():
+    """The UPDATE path gates the resolved embedding config.
+
+    The seam is driven, not grepped: a source assertion says the call
+    is TEXTUALLY there, which is not the same as the code refusing a
+    bad config. So the update seam is called with a config the
+    posture refuses, and the refusal must come out of it.
+    """
+    import asyncio
+
+    from letta.schemas.embedding_config import EmbeddingConfig
+    from letta.server.server import SyncServer
+
+    # a config the posture REFUSES: a CLOUD provider that the
+    # operator has not enabled. LettaLocal uses local models by
+    # default, so the cloud providers are off.
+    bad = EmbeddingConfig(
+        embedding_endpoint_type="openai",
+        embedding_endpoint="https://api.openai.com/v1",
+        embedding_model="text-embedding-3-small",
+        embedding_dim=1536,
+    )
+
+    class _AgentManager:
+        async def update_agent_async(self, *args, **kwargs):  # pragma: no cover - not reached
+            raise AssertionError("the update seam did not gate the resolved config")
+
+    server = SyncServer.__new__(SyncServer)
+    server.agent_manager = _AgentManager()
+
+    from letta.schemas.agent import UpdateAgent
+
+    # the request carries the HANDLE (the update path's own field);
+    # the seam resolves it to the config and gates THAT
+    request = UpdateAgent(embedding="openai/text-embedding-3-small")
+
+    async def _resolve(handle, actor):
+        return bad
+
+    server.get_embedding_config_from_handle_async = _resolve
+
+    with pytest.raises(Exception) as caught:
+        asyncio.run(server.update_agent_async(agent_id="agent-1", request=request, actor=None))
+
+    # the refusal is the posture's, not something else
+    message = str(caught.value).lower()
+    # the refusal is the POSTURE's: it names the provider that is off
+    assert "off on this server" in message or "is disabled" in message or "cloud provider" in message, message
+
+
 def test_both_agent_seams_gate_the_resolved_embedding_config():
     for text in _creation_texts(_server_source()):
         assert "check_config(request.embedding_config)" in textwrap.dedent(text), "the seam must gate the resolved config"
@@ -352,10 +410,8 @@ def creg(monkeypatch, tmp_path):
     import sys
     import uuid
 
-    import pytest
-
-    from letta.settings import settings as app_settings
     import letta.server.db as dbmod
+    from letta.settings import settings as app_settings
 
     m = _cross()
     monkeypatch.setattr(app_settings, "app_allow_user_header", True, raising=False)
@@ -394,9 +450,9 @@ def creg(monkeypatch, tmp_path):
         from letta.orm import Tool as ToolModel
         from letta.orm.organization import Organization
         from letta.server.db import db_registry
+        from letta.services.agent_manager import AgentManager
         from letta.services.organization_manager import OrganizationManager
         from letta.services.user_manager import UserManager
-        from letta.services.agent_manager import AgentManager
 
         await OrganizationManager().create_default_organization_async()
         async with db_registry.async_session() as session:
@@ -438,19 +494,19 @@ def _read_app():
     """The jobs/runs/providers routers over the real managers (the stub
     only carries the manager attributes the list routes reach)."""
     from fastapi import Depends, FastAPI
-    from letta.server.rest_api.middleware.auth import AuthMiddleware
+
     from letta.server.rest_api.dependencies import get_letta_server
     from letta.server.rest_api.routers.v1.jobs import router as jobs_router
-    from letta.server.rest_api.routers.v1.runs import router as runs_router
     from letta.server.rest_api.routers.v1.providers import router as providers_router
+    from letta.server.rest_api.routers.v1.runs import router as runs_router
 
     m = _cross()
 
     class _ReadServer:
         def __init__(self):
             from letta.services.job_manager import JobManager
-            from letta.services.run_manager import RunManager
             from letta.services.provider_manager import ProviderManager
+            from letta.services.run_manager import RunManager
             from letta.services.user_manager import UserManager
 
             self.job_manager = JobManager()
@@ -494,7 +550,6 @@ def test_async_message_localhost_callback_is_422_and_stores_no_run(creg, monkeyp
     code = _run_helper()(m._wrapped(app, body))
     assert code == 422, f"expected the request-model refusal, got {code}"
 
-    import asyncio
 
     from sqlalchemy import text as _text
 
@@ -686,7 +741,6 @@ def test_sync_server_update_refuses_a_disabled_embedding_handle(monkeypatch):
 
 def test_a_stored_job_with_a_refused_callback_still_reads(creg, monkeypatch):
     import asyncio
-    import uuid as _uuid
 
     from letta.schemas.job import Job
     from letta.services.job_manager import JobManager
@@ -707,7 +761,6 @@ def test_a_stored_job_with_a_refused_callback_still_reads(creg, monkeypatch):
 
 def test_a_stored_run_with_a_refused_callback_still_reads(creg, monkeypatch):
     import asyncio
-
     import sys
 
     from letta.schemas.run import Run
