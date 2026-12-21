@@ -117,18 +117,20 @@ compose down 2>/dev/null || true
 echo "== gen 1: NO encryption key — seed a secret (stored plaintext) =="
 export E1_ENCRYPTION_KEY=""
 export LETTA_ENCRYPTION_KEY=""
-compose up -d letta
 # The container's key FILE has to go as well: the server reads it when
 # the environment carries no key, and a key that does not match what
 # the database was encrypted with makes the preflight refuse to
 # start - so the server never comes up and the health wait times out.
-# The file is removed BEFORE the wait, and the server is asked to
-# start again.
-CTR1=$(compose ps -q letta)
-if [ -n "$CTR1" ]; then
-  docker exec "$CTR1" sh -c 'rm -f /root/.letta/keys/encryption_key' >/dev/null 2>&1 || true
-  compose restart letta >/dev/null 2>&1 || true
+#
+# The file is in the smoke-data VOLUME, so it is removed through a
+# container that is already there - the gen-0 one - BEFORE the new
+# container is started. Removing it afterwards is too late: the server
+# has already read it.
+CTR0B=$(compose ps -q letta)
+if [ -n "$CTR0B" ]; then
+  docker exec "$CTR0B" sh -c 'rm -f /root/.letta/keys/encryption_key' >/dev/null 2>&1 || true
 fi
+compose up -d letta
 wait_health
 
 AGENT_JSON=$(cat <<EOF
