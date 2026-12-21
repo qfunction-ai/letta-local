@@ -40,6 +40,29 @@ def _the_argument_of(script: str) -> str:
     return "current"
 
 
+class _TheAwaitable:
+    """A result that can be awaited or used directly.
+
+    redis-py's Lock awaits the client's set; the tests call it
+    directly. This carries both.
+    """
+
+    def __init__(self, value):
+        self._value = value
+
+    def __await__(self):
+        async def _the_value():
+            return self._value
+
+        return _the_value().__await__()
+
+    def __bool__(self):
+        return bool(self._value)
+
+    def __eq__(self, other):
+        return self._value == other
+
+
 class _FakeRedis:
     """A Redis that holds one conversation lock, with an expiry."""
 
@@ -51,12 +74,19 @@ class _FakeRedis:
         return self.values.get(key)
 
     def set(self, key, value, **kwargs):
-        # the real Redis's semantics: NX only sets the key when it is
-        # NOT there - which is what the lock's acquire relies on
+        """The real Redis's set, with the semantics the lock needs.
+
+        NX only sets the key when it is NOT there - which is what the
+        lock's acquire relies on.
+
+        The method is not a coroutine, because redis-py's Lock awaits
+        it: so it returns an AWAITABLE that also carries the result,
+        and the tests can call it directly.
+        """
         if kwargs.get("nx") and key in self.values:
-            return None
+            return _TheAwaitable(None)
         self.values[key] = value
-        return True
+        return _TheAwaitable(True)
 
     async def delete(self, key):
         self.values.pop(key, None)
@@ -416,6 +446,15 @@ def test_a_same_otid_retry_that_loses_the_race_recovers_the_holders_run():
         async def get_client(self):
             return self._redis
 
+        # The acquire is RE-IMPLEMENTED here, and that is a known gap:
+        # the real acquire uses redis-py's Lock object, and redis is
+        # NOT installed in this tree's test environment - so the Lock
+        # is None and the real acquire returns without taking the lock.
+        # The fake's acquire writes the SAME value the real one writes
+        # (the random token, and the otid hash after the separator) and
+        # raises the SAME error, so the case is about the DEDUPLICATION
+        # - the hash travelling with the lock - and not about redis's
+        # own locking.
         async def acquire_conversation_lock(self, conversation_id, token, otid_hash=None):
             value = token if not otid_hash else f"{token}|{otid_hash}"
             if lock_key in self._redis.values:
