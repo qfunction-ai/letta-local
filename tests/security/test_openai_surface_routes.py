@@ -86,9 +86,18 @@ def _admin_headers():
 
 
 @pytest.mark.parametrize("method,path", SURFACE_ROUTES)
-def test_the_admin_credential_is_refused_on_every_route_of_the_surface(method, path):
+def test_the_admin_credential_is_refused_on_every_route_of_the_surface(method, path, monkeypatch):
     """The admin credential is always refused with a 403 on this
-    surface - including under LETTA_ADMIN_DATA_PLANE=allow."""
+    surface - including under LETTA_ADMIN_DATA_PLANE=allow.
+
+    The default refusal already says "admin credential", so a test
+    that runs with the default setting passes whether or not the new
+    code is there. The setting is set to "allow" here, so the refusal
+    has to come from the SURFACE's own rule.
+    """
+    from letta.settings import settings
+
+    monkeypatch.setattr(settings, "admin_data_plane", "allow", raising=False)
     app = _app()
 
     from letta.server.rest_api.route_scopes import classify
@@ -111,25 +120,72 @@ def test_the_insecure_mode_is_exempt_from_the_admin_refusal():
     refusal would break the local development mode without adding
     anything. This is the other side of the refusal's two sides: the
     SECURE mode refuses, the INSECURE mode does not.
+
+    The REAL dependency decides: a lambda that restates the
+    condition proves nothing about the code that runs.
     """
-    from letta.server.rest_api.route_scopes import is_openai_surface_route
+    import asyncio
 
-    # the surface's route is recognised
-    assert is_openai_surface_route("/v1/openai/models"), "the surface's route is not recognised"
-    assert is_openai_surface_route("/v1/chat/completions"), "the kept path is not recognised"
+    from letta.server.rest_api.principal import Principal, enforce_principal
 
-    # the refusal's condition: an admin principal that is NOT insecure
-    from letta.server.rest_api.principal import Principal
+    async def _refused(principal):
+        """The dependency's own answer, through the real code.
 
-    secure_admin = Principal(kind="admin")
-    insecure_admin = Principal(kind="admin", insecure=True)
+        The dependency reads the principal from the request and the
+        route's template from the app's identity map, so the REAL
+        request goes through: a lambda that restates the condition
+        proves nothing about the code that runs.
+        """
+        import httpx
+        from starlette.requests import Request
 
-    def _refused(principal):
-        # the same condition the refusal uses
-        return principal.kind == "admin" and is_openai_surface_route("/v1/openai/models") and not getattr(principal, "insecure", False)
+        app = _app()
+        outcome = {}
 
-    assert _refused(secure_admin), "the secure admin is not refused"
-    assert not _refused(insecure_admin), "the insecure admin is refused"
+        # the route the request matched is in the scope, so the
+        # template resolves from the identity map
+        template = "/v1/openai/models"
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": template,
+            "raw_path": template.encode(),
+            "root_path": "",
+            "scheme": "http",
+            "query_string": b"",
+            "headers": [],
+            "app": app,
+            "state": {"principal": principal},
+            "route": _the_route(app, template),
+        }
+        request = Request(scope)
+        try:
+            await enforce_principal(request)
+        except Exception as e:
+            return getattr(e, "status_code", None), str(e)
+        return None, "the request was not refused"
+
+    def _the_route(app, template):
+        """The route object the identity map holds for the template.
+
+        The map is keyed by the route object, and the lookup checks
+        that the stored route IS the request's route - so the request
+        carries the same object the map has.
+        """
+        from letta.server.rest_api.route_scopes import build_route_identity_map
+
+        identity_map = build_route_identity_map(app)
+        for entries in identity_map.values():
+            for stored_route, stored_template in entries:
+                if stored_template == template:
+                    return stored_route
+        raise AssertionError(f"the identity map has no route for {template}")
+
+    secure_status, secure_detail = asyncio.run(_refused(Principal(kind="admin")))
+    assert secure_status == 403, f"the secure admin was not refused with a 403: {secure_status} {secure_detail}"
+
+    insecure_status, insecure_detail = asyncio.run(_refused(Principal(kind="admin", insecure=True)))
+    assert insecure_status != 403, f"the insecure admin was refused with a 403: {insecure_detail}"
 
 
 def test_the_surface_rows_are_app_scope_and_the_mirrors_classify():
