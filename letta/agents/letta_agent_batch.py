@@ -823,13 +823,15 @@ class LettaAgentBatch(BaseAgent):
         # guard re-checks the ownership and refuses the write if it
         # must. So the owner's write is applied, and this caller's
         # entry is either refused (the owner keeps the block) or
-        # allowed (the guard says this caller may write) - but never
-        # silently replaced in the same call.
-        # The unknown entries go in the order they arrived: the LAST
-        # one for a block is the one that decides, and running them
-        # out of order would let an EARLIER call overwrite a LATER
-        # one.
-        for block_id, new_value, agent_id, position in sorted(unknown_writes, key=lambda entry: entry[3]):
+        # allowed (the guard says this caller may write).
+        #
+        # The ORDER, exactly: the owner's queued write is applied
+        # FIRST, and the unknown entries follow - one at a time, in the
+        # order they arrived (the list is already in that order, so
+        # there is nothing to sort). Among the unknown entries for a
+        # block, the LAST arrival is the one that lands, and it lands
+        # after the owner's write.
+        for block_id, new_value, agent_id, position in unknown_writes:
             try:
                 await self.block_manager.bulk_update_block_values_async(
                     updates={block_id: new_value},
