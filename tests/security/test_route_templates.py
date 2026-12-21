@@ -772,6 +772,12 @@ def test_tracing_dependency_runs_on_a_real_v1_request_and_skips_excluded(monkeyp
 
     app = create_application()
 
+    # the request reads the database, so the registry is this file's own
+    # gate rig: without it the request reached for the REAL registry,
+    # and in the suite order another file's fixture had left the real
+    # registry bound to a stale engine
+    engine, patches, _token = _gate_registry_fixture()
+
     # under 0.137+ nesting the include-time dependencies are not visible
     # on route.dependencies of the flattened routes (FastAPI keeps them
     # on the nested structure) — the proof is behavioral: the request
@@ -807,7 +813,11 @@ def test_tracing_dependency_runs_on_a_real_v1_request_and_skips_excluded(monkeyp
             health = await http.get("/v1/health", headers={"Authorization": "Bearer " + PASSWORD}, follow_redirects=False)
             return agents.status_code, health.status_code
 
-    _agents_status, _health_status = asyncio.run(_call())
+    try:
+        _agents_status, _health_status = asyncio.run(_call())
+    finally:
+        for p in patches:
+            p.stop()
     # the middleware and the dependency both rename through the identity
     # map's template: the FULL registered template (redirect included)
     agents_names = [str(c) for c in fake_span.update_name.call_args_list if "agents" in str(c)]
