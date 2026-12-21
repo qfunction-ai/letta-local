@@ -171,7 +171,9 @@ def run_subprocess(command: list, env: Optional[Dict[str, str]] = None, fail_msg
     logger.info(f"Running command: {' '.join(command)}")
     try:
         result = subprocess.run(command, check=True, capture_output=True, text=True, env=env)
-        logger.info(f"Command successful. Output:\n{result.stdout}")
+        # the command's stdout may carry content, so it is NOT logged:
+        # only the shape of the outcome is
+        logger.info("Command successful")
         return result.stdout
     except subprocess.CalledProcessError as e:
         logger.error(f"{fail_msg}\nSTDOUT:\n{e.stdout}\nSTDERR:\n{e.stderr}")

@@ -128,7 +128,9 @@ class MCPManager:
 
             # call tool
             result, success = await mcp_client.execute_tool(tool_name, tool_args)
-            logger.info(f"MCP Result: {result}, Success: {success}")
+            # the result may carry the tool's content, so it is NOT
+            # logged: only the shape of the outcome is
+            logger.info(f"MCP tool {tool_name} succeeded: {success}")
             # TODO: change to pydantic tool
             return result, success
         finally:

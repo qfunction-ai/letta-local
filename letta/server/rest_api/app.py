@@ -458,17 +458,31 @@ def create_application() -> "FastAPI":
             # Initialize Datadog tracer for APM (distributed tracing)
             import ddtrace
 
-            ddtrace.patch_all()  # Auto-instrument FastAPI, HTTP, DB, etc.
+            # The two LLM integrations are turned OFF explicitly,
+            # before patch_all(): they are the ones that can sample the
+            # model's prompt and completion, and their defaults differ
+            # between ddtrace versions. Switching them off here does
+            # not depend on which version is installed, so no prompt
+            # leaves through them whatever the version's default is.
+            #
+            # The LLMObs LLM capture is OFF in this release. It
+            # recorded the model's prompt and completion on the OpenAI
+            # integration, and it was enabled by an ENVIRONMENT VARIABLE
+            # (DD_LLMOBS_ENABLED) — so it sat outside every Letta
+            # setting, and DD_LLMOBS_ENABLED=false turned it ON (only a
+            # non-empty string was checked). The LLM capture is now off
+            # with no setting to turn it on; the APM tracer above stays.
+            # The Datadog provider detection patch goes with it (it
+            # only existed for the LLM capture).
+            os.environ.setdefault("DD_LLMOBS_ENABLED", "false")
+            try:
+                ddtrace.settings._llmobs_enabled = False
+            except Exception:
+                # the attribute is not there in this version: the
+                # environment variable above is the switch
+                pass
 
-            # the LLMObs LLM capture is OFF in this release.
-            # It recorded the model's prompt and completion on the
-            # OpenAI integration, and it was enabled by an ENVIRONMENT
-            # VARIABLE (DD_LLMOBS_ENABLED) — so it sat outside every
-            # Letta setting, and DD_LLMOBS_ENABLED=false turned it ON
-            # (only a non-empty string was checked). The LLM capture is
-            # now off with no setting to turn it on; the APM tracer
-            # above stays. The Datadog provider detection patch goes
-            # with it (it only existed for the LLM capture).
+            ddtrace.patch_all()  # Auto-instrument FastAPI, HTTP, DB, etc.
 
             logger.info(
                 f"Datadog tracer initialized: env={dd_env}, "

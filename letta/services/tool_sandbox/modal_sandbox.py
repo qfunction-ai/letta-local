@@ -100,7 +100,9 @@ class AsyncToolSandboxModal(AsyncToolSandboxBase):
             logger.info(f"Waiting for Modal function deployment for app {self.tool.id}")
             func = await self._wait_for_modal_function_deployment()
             logger.info(f"Modal function found successfully for app {self.tool.id}, function {str(func)}")
-            logger.info(f"Calling with arguments {self.args}")
+            # the arguments may carry content, so they are NOT
+            # logged: only the names of the arguments are
+            logger.info(f"Calling with arguments: {sorted(self.args.keys()) if isinstance(self.args, dict) else 'n/a'}")
 
             # No server credential pass-through: the sandbox never receives
             # a key from deployment env vars. A sandbox-internal client, if
@@ -184,7 +186,9 @@ class AsyncToolSandboxModal(AsyncToolSandboxBase):
             # Convert agent_state to dict to avoid cloudpickle serialization issues
             agent_state_dict = agent_state.model_dump() if agent_state else None
 
-            logger.info(f"Calling function {func} with arguments {self.args}")
+            # the arguments may carry content, so they are NOT
+            # logged: only the names of the arguments are
+            logger.info(f"Calling function {func} with arguments: {sorted(self.args.keys()) if isinstance(self.args, dict) else 'n/a'}")
             result = await func.remote.aio(
                 tool_name=self.tool_name,
                 agent_state=agent_state_dict,
@@ -193,7 +197,8 @@ class AsyncToolSandboxModal(AsyncToolSandboxBase):
                 letta_api_key=letta_api_key,
                 **self.args,
             )
-            logger.info(f"Modal function result: {result}")
+            # the result may carry content, so it is NOT logged
+            logger.info("Modal function returned")
 
             # Reconstruct agent_state if it was returned (use original as fallback)
             result_agent_state = agent_state
