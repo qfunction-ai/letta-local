@@ -1,7 +1,7 @@
 """The cross-app isolation suite.
 
 Two apps A and B, each with its own organization and a linked user (the
-interim rule), driven through the real routers with `LETTA_ADMIN_DATA_PLANE=deny`
+attribution-only header), driven through the real routers with `LETTA_ADMIN_DATA_PLANE=deny`
 and never the server password on a data route. For every `app`/`app_no_user`
 (path, method) the registry carries, the suite sends the same request with A's
 own ids first (2xx) and then with each id position replaced by B's (404 or
@@ -9,7 +9,7 @@ own ids first (2xx) and then with each id position replaced by B's (404 or
 mutation B's entity is unchanged; id-carrying bodies carry one foreign id
 among own ids and the whole request is refused; lists, counts and searches
 return only A's rows; name pivots answer with the same-org entity when the
-same name exists in both organizations; and the interim rule gives 404 when
+same name exists in both organizations; and the attribution-only header gives 404 when
 A names B's user.
 
 The LLM boundary is stubbed (the client returns a canned completion), so the
@@ -1161,11 +1161,11 @@ case_family("/v1/blocks/{block_id}/identities/detach/{identity_id}", {"PATCH": S
 # ---- chat completions -------------------------------------------------------
 
 case("/v1/chat/completions", "POST", S(body=lambda ids: {"model": "letta/auto", "messages": [{"role": "user", "content": "hi"}], "agent_id": ids["agent_a"]}, handler="chat"))
-# the OpenAI-compatible surface (S1): the models list and the chat
+# the OpenAI-compatible surface: the models list and the chat
 # completion, both app-scoped
 # The OpenAI-compatible surface. Every route of it REQUIRES the
-# delegated assertion (D3: app scope with delegated identity), and the
-# suite's apps use the interim rule (the user_id header, no identity
+# delegated assertion (app scope with delegated identity), and the
+# suite's apps use the attribution-only header (the user_id header, no identity
 # config) - so they have no assertion and the surface refuses them
 # with a 401. That refusal IS the case here: the surface's own
 # refusal, on every route, for an app credential with no assertion.
@@ -2241,8 +2241,8 @@ def _execute_case(world, suite_app, factory, tmpl, method, spec, failures):
             continue
         # the surface's own refusal: an app credential with no
         # delegated assertion is refused with a 401 on the surface's
-        # routes (D3: every route of it is app scope WITH delegated
-        # identity). The suite's apps use the interim rule, so the
+        # routes (every route of it is app scope WITH delegated
+        # identity). The suite's apps use the attribution-only header, so the
         # foreign app gets the same 401 - a refusal, but not one of the
         # FOREIGN_CODES.
         _foreign_ok = FOREIGN_CODES
@@ -2282,8 +2282,8 @@ def _execute_case(world, suite_app, factory, tmpl, method, spec, failures):
             failures.append(f"{method} {tmpl} foreign[{kind}]: a stubbed boundary ran before the refusal ({_LLM_CALLS[0] - _llm_calls_foreign} calls)")
         # the surface's own refusal: an app credential with no
         # delegated assertion is refused with a 401 on the surface's
-        # routes (D3: every route of it is app scope WITH delegated
-        # identity). The suite's apps use the interim rule, so the
+        # routes (every route of it is app scope WITH delegated
+        # identity). The suite's apps use the attribution-only header, so the
         # foreign app gets the same 401 - a refusal, but not one of the
         # FOREIGN_CODES.
         _foreign_ok = FOREIGN_CODES
@@ -2381,7 +2381,7 @@ def test_an_app_credential_without_the_assertion_gets_a_401_on_every_surface_rou
     """An app credential with NO delegated assertion is refused with a
     401 on every route of the OpenAI-compatible surface.
 
-    The surface is app scope (D3), so the delegated assertion is
+    The surface is app scope, so the delegated assertion is
     required: without it the scope dependency would resolve the
     synthetic app-context actor, which is exactly what the surface's
     scope rules out.
@@ -2416,6 +2416,52 @@ def test_an_app_credential_without_the_assertion_gets_a_401_on_every_surface_rou
     assert not failures, "\n" + "\n".join(failures)
 
 
+# the app the models test configures; the fixture removes the config
+# from it afterwards
+_IDENTITY_APP_ID = None
+
+
+@pytest.fixture
+def the_identity_config_is_removed_afterwards():
+    """The identity config a test sets on an app does not outlive it.
+
+    The suite's apps have no identity config by default, and the tests
+    that run after one that sets it expect that - the user_id header
+    is the attribution-only path for an app WITHOUT a config, and a
+    401 for an app WITH one. The config is removed again when the test
+    is done.
+    """
+    yield
+
+    if _IDENTITY_APP_ID is None:
+        return
+
+    async def _remove():
+        from letta.orm.app_security_managers import AppPrincipalManager
+        from letta.orm.deployment_state import DeploymentState
+        from letta.server.db import db_registry
+
+        # the app's identity config goes back to what it was
+        await AppPrincipalManager().set_identity_config(_IDENTITY_APP_ID, None)
+
+        # the deployment id is ONE row in the store, and each test that
+        # uses a signed assertion seeds its own. The row is removed, so
+        # the test that runs next verifies against its own id and not
+        # against this one's.
+        async with db_registry.async_session() as session:
+            row = await session.get(DeploymentState, "deployment_id")
+            if row is not None:
+                await session.delete(row)
+            await session.commit()
+
+    try:
+        import asyncio
+
+        asyncio.run(_remove())
+    except Exception:
+        pass
+
+
 def _a_verified_assertion(world):
     """A signed assertion for app B's linked user.
 
@@ -2437,6 +2483,8 @@ def _a_verified_assertion(world):
     from letta.server.rest_api.routers.v1.admin import set_app_identity
 
     app_b_id = world["ids"]["app_b"]
+    global _IDENTITY_APP_ID
+    _IDENTITY_APP_ID = app_b_id
 
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     jwk = _json.loads(_jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key()))
@@ -2487,7 +2535,7 @@ def _a_verified_assertion(world):
     return f"{header}.{body}.{real_sig}"
 
 
-def test_the_models_list_returns_the_openai_list_shape(world, suite_app):
+def test_the_models_list_returns_the_openai_list_shape(world, suite_app, the_identity_config_is_removed_afterwards):
     """The surface's models list is an OpenAI LIST.
 
     The shape is `{"object": "list", "data": [...]}` and each entry
@@ -2819,5 +2867,63 @@ def test_core_memory_patch_refuses_reserved_and_out_of_set_labels(world, suite_a
         )
         assert rr.status_code == 200, rr.text
         assert rr.json()["label"] == label
+
+    _run(_wrapped(suite_app, body_fn))
+
+
+def test_creating_a_block_with_a_reserved_label_is_refused(world, suite_app, factory):
+    """CREATING a block with a reserved structural label is refused.
+
+    The check on set membership is not enough: the API is what an
+    operator and a client use, and a block that carries a reserved
+    label would forge the prompt's structure when it is rendered.
+    """
+    async def body_fn(http):
+        headers = _headers(world, "a")
+        # a fresh openai provider, so the config's handle resolves
+        rr = await http.post(
+            "/v1/providers/",
+            json={
+                "name": f"provider-reserved-red-{uuid.uuid4().hex[:6]}",
+                "provider_type": "openai",
+                "api_key": f"sk-reserved-red-{uuid.uuid4().hex[:6]}",
+                "base_url": _loopback_url(),
+            },
+            headers=headers,
+        )
+        assert rr.status_code in (200, 201), rr.text
+        provider_name = rr.json().get("name")
+        await _await_provider_models_async(world, suite_app, "a")
+        rr = await http.post(
+            "/v1/agents/",
+            json={
+                "name": f"agent-reserved-red-{uuid.uuid4().hex[:6]}",
+                "include_base_tool_rules": False,
+                "include_default_source": False,
+                "memory_blocks": [{"label": "probe-r", "value": "probe block"}],
+                "llm_config": _llm_config(provider_name=provider_name),
+            },
+            headers=headers,
+        )
+        assert rr.status_code in (200, 201), rr.text
+        agent_id = rr.json()["id"]
+
+        # a reserved structural name is refused on CREATE
+        for reserved in ("memory_blocks", "value", "description", "metadata"):
+            rr = await http.post(
+                f"/v1/agents/{agent_id}/core-memory/blocks",
+                json={"label": reserved, "value": "the forged block"},
+                headers=headers,
+            )
+            assert rr.status_code >= 400, (
+                f"the reserved label {reserved} was accepted on create: {rr.status_code} {rr.text[:200]}"
+            )
+
+        # and the agent's blocks carry none of them
+        rr = await http.get(f"/v1/agents/{agent_id}/core-memory/blocks", headers=headers)
+        assert rr.status_code == 200, rr.text
+        labels = [b["label"] for b in rr.json()]
+        for reserved in ("memory_blocks", "value", "description", "metadata"):
+            assert reserved not in labels, f"the reserved label {reserved} was stored: {labels}"
 
     _run(_wrapped(suite_app, body_fn))

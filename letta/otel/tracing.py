@@ -453,6 +453,10 @@ async def _trace_request_middleware(request: Request, call_next):
     with tracer.start_as_current_span(
         initial_span_name,
         kind=trace.SpanKind.SERVER,
+        # the exception's MESSAGE must not reach the span: the status
+        # description is 'ExcType: <message>' by default
+        record_exception=_payload_capture_enabled(),
+        set_status_on_exception=_payload_capture_enabled(),
     ) as span:
         # Record when we entered the application (useful for detecting worker queuing)
         span.set_attribute("entry.timestamp_ms", int(entry_time * 1000))
@@ -482,7 +486,7 @@ async def _trace_request_middleware(request: Request, call_next):
             if _payload_capture_enabled():
                 span.record_exception(e)
             else:
-                span.set_attribute("exception.type", type(e).__name__)
+                _record_exception_type(span, e)
             raise
 
 
@@ -585,7 +589,7 @@ async def _trace_error_handler(_request: Request, exc: Exception) -> JSONRespons
         else:
             # the type only, and NOT through record_exception (which
             # records the message itself)
-            span.set_attribute("exception.type", type(exc).__name__)
+            _record_exception_type(span, exc)
 
     # A request VALIDATION error is a 422: the client's payload was
     # malformed, not the server. Return the app's 422 shape (the
@@ -715,6 +719,37 @@ def setup_tracing(
         app.exception_handler(RequestValidationError)(_trace_error_handler)
         app.exception_handler(Exception)(_trace_error_handler)
 
+
+def _record_exception_type(span, exc: Exception) -> None:
+    """Record the exception's TYPE on a span, and not its message.
+
+    With the provider trace capture off, the message must not reach
+    the span: some exceptions carry raw model output or tool text. The
+    type is recorded so the failure stays diagnosable.
+
+    `record_exception` is not used: it records the message itself. A
+    span that cannot take an attribute gets the type as an event
+    instead, so the type is never silently dropped.
+    """
+    exc_type = type(exc).__name__
+    set_attribute = getattr(span, "set_attribute", None)
+    if callable(set_attribute):
+        set_attribute("exception.type", exc_type)
+        # The status carries the TYPE only: the API's default status
+        # description is 'ExcType: <message>', and the message embeds
+        # the model's output or the tool's text.
+        set_status = getattr(span, "set_status", None)
+        if callable(set_status):
+            try:
+                from opentelemetry.trace import Status, StatusCode
+
+                set_status(Status(StatusCode.ERROR, exc_type))
+            except Exception:
+                pass
+        return
+    add_event = getattr(span, "add_event", None)
+    if callable(add_event):
+        add_event("exception", {"exception.type": exc_type})
 
 def _payload_capture_enabled() -> bool:
     """Whether the payload parameters may be recorded on a span.
@@ -1038,7 +1073,16 @@ def trace_method(func):
         if not _is_tracing_initialized:
             return await func(*args, **kwargs)
 
-        with tracer.start_as_current_span(_get_span_name(func, args)) as span:
+        # OpenTelemetry's own context manager records the exception -
+        # WITH ITS MESSAGE - when the block exits with one. So the
+        # wrapper opens the span with record_exception off and records
+        # the type itself: with the capture off, the message must
+        # reach no span.
+        with tracer.start_as_current_span(
+            _get_span_name(func, args),
+            record_exception=_payload_capture_enabled(),
+            set_status_on_exception=_payload_capture_enabled(),
+        ) as span:
             _add_parameters_to_span(span, func, args, kwargs)
 
             try:
@@ -1061,7 +1105,7 @@ def trace_method(func):
                         },
                     )
                 else:
-                    span.set_attribute("exception.type", type(e).__name__)
+                    _record_exception_type(span, e)
                 raise
             except asyncio.CancelledError as e:
                 # Get current task info
@@ -1087,7 +1131,7 @@ def trace_method(func):
                         },
                     )
                 else:
-                    span.set_attribute("exception.type", "asyncio.CancelledError")
+                    _record_exception_type(span, e)
                 raise
 
     @wraps(func)
@@ -1095,7 +1139,16 @@ def trace_method(func):
         if not _is_tracing_initialized:
             return func(*args, **kwargs)
 
-        with tracer.start_as_current_span(_get_span_name(func, args)) as span:
+        # OpenTelemetry's own context manager records the exception -
+        # WITH ITS MESSAGE - when the block exits with one. So the
+        # wrapper opens the span with record_exception off and records
+        # the type itself: with the capture off, the message must
+        # reach no span.
+        with tracer.start_as_current_span(
+            _get_span_name(func, args),
+            record_exception=_payload_capture_enabled(),
+            set_status_on_exception=_payload_capture_enabled(),
+        ) as span:
             _add_parameters_to_span(span, func, args, kwargs)
 
             try:
@@ -1118,7 +1171,7 @@ def trace_method(func):
                         },
                     )
                 else:
-                    span.set_attribute("exception.type", type(e).__name__)
+                    _record_exception_type(span, e)
                 raise
 
     return async_wrapper if inspect.iscoroutinefunction(func) else sync_wrapper

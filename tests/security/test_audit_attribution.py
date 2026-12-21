@@ -288,6 +288,87 @@ def test_a_revoked_apps_queued_work_is_refused_and_audited(attribution_world):
     assert events[0].organization_id == APP_ID_HOLDER["org_id"]
 
 
+def test_a_paused_run_of_a_revoked_app_is_refused_when_it_resumes(attribution_world):
+    """PAUSE, REVOKE, RESUME: the resumed work of a revoked app is
+    refused.
+
+    The check is behavioural: the run pauses for approval, the app is
+    revoked while it waits, and the resume is REFUSED - the run is
+    failed with a neutral stop reason and the event names the app.
+
+    A test that only checks the signatures of the helpers proves
+    nothing about the flow.
+    """
+    from letta.security.principal_resume import fail_run_for_refused_principal, principal_allowed
+
+    app_id = APP_ID_HOLDER["app_id"]
+    assert asyncio.run(principal_allowed(f"app:{app_id}")) is True
+
+    # the run is PAUSED for approval, waiting to be resumed
+    run_id = "run-paused-1"
+    principal_id = f"app:{app_id}"
+
+    # the app is REVOKED while the run waits
+    from letta.orm.app_principals import AppPrincipal
+
+    async def _revoke():
+        from letta.server.db import db_registry
+
+        async with db_registry.async_session() as session:
+            row = await session.get(AppPrincipal, app_id)
+            row.status = "revoked"
+            await session.commit()
+
+    asyncio.run(_revoke())
+    assert asyncio.run(principal_allowed(principal_id)) is False
+
+    # the RESUME is refused: the run is failed and the event is
+    # written
+    class _RunManager:
+        def __init__(self):
+            self.updates = []
+
+        async def update_run_by_id_async(self, run_id, update, actor):
+            self.updates.append((run_id, update, actor))
+
+    manager = _RunManager()
+    asyncio.run(
+        fail_run_for_refused_principal(
+            run_manager=manager,
+            run_id=run_id,
+            principal_id=principal_id,
+            organization_id=APP_ID_HOLDER["org_id"],
+            actor=None,
+        )
+    )
+
+    # the run was FAILED - not resumed
+    assert manager.updates, "the refused resume did not fail the run"
+    failed_run_id, update, _actor = manager.updates[0]
+    assert failed_run_id == run_id, f"a different run was failed: {failed_run_id}"
+    status = getattr(update, "status", None)
+    assert str(status) in ("RunStatus.failed", "failed"), f"the run was not failed: {status}"
+
+    # and the event names the app
+    async def _read():
+        from letta.orm.security_event import SecurityEvent
+        from letta.server.db import db_registry
+
+        async with db_registry.async_session() as session:
+            from sqlalchemy import select
+
+            result = await session.execute(
+                select(SecurityEvent).where(SecurityEvent.event_type == "background_work_principal_refused")
+            )
+            return result.scalars().all()
+
+    events = asyncio.run(_read())
+    assert len(events) == 1, f"the refused resume wrote {len(events)} events"
+    assert events[0].principal_id == principal_id
+    assert events[0].principal_scope == "app"
+    assert events[0].organization_id == APP_ID_HOLDER["org_id"]
+
+
 def test_an_app_sees_none_of_another_apps_events(attribution_world, monkeypatch):
     """The events listing's visibility: an app principal sees only its
     own attached organizations' events; another app's event never

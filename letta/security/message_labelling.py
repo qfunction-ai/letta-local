@@ -38,7 +38,7 @@ _FILE_CONTENT_TAG_PATTERN = re.compile(r"(?i)<\s*/?\s*file_content")
 # renderers emit. A forged one in a file's content would end the
 # section the content sits in.
 _PROMPT_STRUCTURE_TAG_PATTERN = re.compile(
-    r"</?\s*(?:directories|directory|memory_blocks|memory_block|file|files|value|description|metadata|source|file_content|tool_result|tool_calls|tool_call|function|parameters|instructions|system)\s*>",
+    r"</?\s*(?:directories|directory|memory_blocks|memory_block|file|files|value|description|metadata|source|tool_calls|tool_call|function|parameters|instructions|system)\s*>",
     re.IGNORECASE,
 )
 
@@ -53,19 +53,31 @@ def escape_tool_result_tag(s: str) -> str:
 
 
 def escape_prompt_structure(text: str) -> str:
-    """Neutralize the tags that structure the PROMPT.
+    """Entity-escape the text that could structure the PROMPT.
 
-    A file's content is the operator's own text, so it passes through
-    unchanged - but a forged closing tag in it would end the section
-    it sits in and let the rest of the text speak as the prompt's
-    structure. The wrapper tags (tool_result, file_content) and the
-    prompt's structural tags are therefore neutralized in the content
-    itself, in both the labelled and the unlabelled path.
+    A file's content is the operator's own text - but a forged tag in
+    it would end the section it sits in and let the rest of the text
+    speak as the prompt's structure.
+
+    The escaping is by ENTITY, not by a list of tag names: a list
+    cannot know every form a tag takes. A tag with attributes
+    (<file status="open" name="x">), a tag with spaces (<
+    /directories>), and a section the list never heard of (</persona>)
+    all survive a list, and all are neutralized by escaping the
+    angle brackets. The content is still readable: the entity is
+    rendered as the character it stands for.
+
+    The WRAPPER tags (tool_result, file_content) are not touched
+    here: escape_tool_result_tag handles them, and the labelled path
+    applies it. The unlabelled path leaves them alone, as the
+    labelling contract says the content passes through unchanged.
     """
     s = text if text is not None else ""
-    s = _TOOL_RESULT_TAG_PATTERN.sub("[tool_result]", s)
-    s = _FILE_CONTENT_TAG_PATTERN.sub("[file_content]", s)
-    s = _PROMPT_STRUCTURE_TAG_PATTERN.sub("[tag]", s)
+    # the ampersand FIRST: an entity this function writes must not be
+    # escaped again
+    s = s.replace("&", "&amp;")
+    s = s.replace("<", "&lt;")
+    s = s.replace(">", "&gt;")
     return s
 
 

@@ -6,7 +6,7 @@ fields — `id`, `object`, `created` and `owned_by` — and no LLM
 configuration: the agent is not a model a client picks a context window
 or a provider for.
 
-The route is `app` scope (D3): the models list is a read of the app's
+The route is `app` scope: the models list is a read of the app's
 agents under the delegated user, exactly like the native `/v1/agents/`.
 """
 

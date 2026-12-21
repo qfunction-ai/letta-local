@@ -201,6 +201,211 @@ def test_the_span_attributes_follow_the_switch(monkeypatch):
     assert canary not in str(span.attributes), f"the canary reached the span: {span.attributes}"
 
 
+def _assert_no_marker(span, marker: str, where: str) -> None:
+    """The marker is in no attribute, no event and no status text."""
+    attributes = dict(getattr(span, "attributes", None) or {})
+    for key, value in attributes.items():
+        assert marker not in str(value), f"{where}: the marker reached the attribute {key}: {value}"
+    for event in getattr(span, "events", None) or []:
+        for key, value in dict(getattr(event, "attributes", None) or {}).items():
+            assert marker not in str(value), f"{where}: the marker reached the event attribute {key}: {value}"
+    status = getattr(span, "status", None)
+    description = getattr(status, "description", None)
+    assert not description or marker not in str(description), f"{where}: the marker reached the status description: {description}"
+
+
+def test_the_exception_text_reaches_no_span_anywhere_with_the_capture_off():
+    """With the capture off, the exception's TEXT reaches no span.
+
+    The three paths that carried it:
+      - the traced wrapper's status description ('ExcType: <message>'),
+      - the request middleware's span (the API's defaults),
+      - the streaming interface's stop_reason event ('error' and
+        'stacktrace').
+
+    The marker is in the exception's message; it must be in no
+    attribute, no event and no status description, anywhere.
+    """
+    import subprocess
+    import sys
+
+    marker = "canary-raw-model-output-span-text"
+
+    script = f"""
+import asyncio
+import os
+import sys
+
+os.environ["LETTA_PROVIDER_TRACE_CAPTURE"] = "false"
+
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+exporter = InMemorySpanExporter()
+provider = TracerProvider()
+provider.add_span_processor(SimpleSpanProcessor(exporter))
+trace.set_tracer_provider(provider)
+
+import letta.otel.tracing as tracing_mod
+
+tracing_mod._payload_capture_enabled = lambda: False
+tracing_mod._is_tracing_initialized = True
+
+MARKER = {marker!r}
+
+
+@tracing_mod.trace_method
+def _raises():
+    raise ValueError("the model said: " + MARKER)
+
+
+try:
+    _raises()
+except ValueError:
+    pass
+
+# the request middleware's span
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+app = FastAPI()
+
+
+@app.get("/v1/boom")
+async def boom():
+    raise ValueError("the model said: " + MARKER)
+
+
+app.middleware("http")(tracing_mod._trace_request_middleware)
+client = TestClient(app, raise_server_exceptions=False)
+client.get("/v1/boom")
+
+spans = exporter.get_finished_spans()
+assert spans, "no span was recorded"
+for span in spans:
+    for key, value in dict(getattr(span, "attributes", None) or {{}}).items():
+        assert MARKER not in str(value), "the marker reached the attribute " + key + ": " + str(value)
+    for event in getattr(span, "events", None) or []:
+        for key, value in dict(getattr(event, "attributes", None) or {{}}).items():
+            assert MARKER not in str(value), "the marker reached the event attribute " + key + ": " + str(value)
+    status = getattr(span, "status", None)
+    description = getattr(status, "description", None)
+    assert not description or MARKER not in str(description), "the marker reached the status description: " + str(description)
+
+print("NO_TEXT_ON_ANY_SPAN_OK")
+"""
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join([p for p in (os.getcwd(), env.get("PYTHONPATH", "")) if p])
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        env=env,
+    )
+    assert result.returncode == 0, f"the subprocess failed: {result.stdout}\n{result.stderr}"
+    assert "NO_TEXT_ON_ANY_SPAN_OK" in result.stdout, f"the subprocess did not report: {result.stdout}"
+
+
+def test_the_datadog_llm_capture_is_off_in_code():
+    """The Datadog LLM capture is off IN THE CODE, not in a comment.
+
+    The startup runs against a stub ddtrace module that records the
+    patch_all arguments and the environment AT IMPORT TIME - ddtrace
+    reads its switches when it is imported, so an assignment after the
+    import is too late, and a setdefault lets an operator's own value
+    win. A source grep does not count.
+    """
+    import subprocess
+    import sys
+
+    script = r"""
+import os
+import sys
+import types
+import importlib.abc
+import importlib.machinery
+
+recorded = {}
+
+SWITCHES = ("DD_LLMOBS_ENABLED", "DD_TRACE_OPENAI_ENABLED", "DD_TRACE_ANTHROPIC_ENABLED")
+
+
+class _StubLoader(importlib.abc.Loader):
+    def create_module(self, spec):
+        # the environment AT IMPORT TIME: this is when ddtrace reads
+        # its switches
+        recorded["env_at_import"] = {key: os.environ.get(key) for key in SWITCHES}
+        stub = types.ModuleType("ddtrace")
+        stub.settings = types.SimpleNamespace(_llmobs_enabled=True)
+
+        def _patch_all(**kwargs):
+            recorded["patch_all"] = kwargs
+
+        stub.patch_all = _patch_all
+        return stub
+
+    def exec_module(self, module):
+        pass
+
+
+class _StubFinder(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname != "ddtrace":
+            return None
+        return importlib.machinery.ModuleSpec(fullname, _StubLoader())
+
+
+sys.meta_path.insert(0, _StubFinder())
+
+# the startup path: the telemetry is on, so the tracer is set up
+from letta.server.rest_api import app as app_module
+
+app_module.telemetry_settings.enable_datadog = True
+try:
+    app_module.create_application()
+except Exception:
+    # the stub is not a real tracer: what matters is the switches
+    # and the patch_all call
+    pass
+
+print("RECORDED:" + repr(recorded))
+"""
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join([p for p in (os.getcwd(), env.get("PYTHONPATH", "")) if p])
+    # an operator's own value must not win
+    env["DD_LLMOBS_ENABLED"] = "true"
+    env["DD_TRACE_OPENAI_ENABLED"] = "true"
+    env["DD_TRACE_ANTHROPIC_ENABLED"] = "true"
+
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        env=env,
+    )
+    assert result.returncode == 0, f"the subprocess failed: {result.stdout}\n{result.stderr}"
+
+    line = [ln for ln in result.stdout.splitlines() if ln.startswith("RECORDED:")]
+    assert line, f"the subprocess recorded nothing: {result.stdout}\n{result.stderr}"
+    recorded = eval(line[0][len("RECORDED:") :])
+
+    # the switches are set BY ASSIGNMENT, before the import: an
+    # operator's own value does not win
+    assert recorded["env_at_import"]["DD_LLMOBS_ENABLED"] == "false", recorded
+    assert recorded["env_at_import"]["DD_TRACE_OPENAI_ENABLED"] == "false", recorded
+    assert recorded["env_at_import"]["DD_TRACE_ANTHROPIC_ENABLED"] == "false", recorded
+
+    # and the two integrations are switched off in the call itself
+    assert recorded["patch_all"].get("openai") is False, recorded
+    assert recorded["patch_all"].get("anthropic") is False, recorded
+
+
 def test_an_exception_message_reaches_no_span_when_the_capture_is_off(monkeypatch):
     """With the provider trace capture OFF, only the exception's TYPE
     is recorded.
@@ -264,6 +469,78 @@ def test_an_exception_message_reaches_no_span_when_the_capture_is_off(monkeypatc
     assert marker not in str(span.events), f"the message reached the span's events: {span.events}"
     # the TYPE is still there, so the failure is diagnosable
     assert "exception.type" in span.attributes, f"the exception type was dropped: {span.attributes}"
+
+
+def test_the_exception_message_reaches_no_span_in_a_child_process():
+    """The exception's message reaches no span in a REAL process.
+
+    The in-process test mocks the span, so it can only prove what the
+    code does with the span it is given. This one runs the traced
+    function in a child process with the real OpenTelemetry SDK and an
+    in-memory exporter: the marker in the exception's message must
+    reach no span attribute and no span event.
+
+    A source grep does not count: the code is exercised.
+    """
+    import subprocess
+    import sys
+
+    marker = "canary-raw-model-output-child-process"
+
+    script = f"""
+import os
+os.environ["LETTA_PROVIDER_TRACE_CAPTURE"] = "false"
+
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+exporter = InMemorySpanExporter()
+provider = TracerProvider()
+provider.add_span_processor(SimpleSpanProcessor(exporter))
+trace.set_tracer_provider(provider)
+
+from letta.otel import tracing as tracing_mod
+
+# the capture is OFF
+tracing_mod._payload_capture_enabled = lambda: False
+tracing_mod._is_tracing_initialized = True
+
+@tracing_mod.trace_method
+def _raises():
+    raise ValueError("the model said: " + {marker!r})
+
+try:
+    _raises()
+except ValueError:
+    pass
+
+spans = exporter.get_finished_spans()
+assert spans, "no span was recorded"
+for span in spans:
+    attributes = {{k: str(v) for k, v in (span.attributes or {{}}).items()}}
+    for key, value in attributes.items():
+        assert {marker!r} not in value, "the message reached the span attribute " + key + ": " + value
+    for event in span.events:
+        for key, value in (event.attributes or {{}}).items():
+            assert {marker!r} not in str(value), "the message reached the span event: " + str(event.attributes)
+    assert attributes.get("exception.type") == "ValueError", "the exception type was not recorded: " + str(attributes)
+
+print("NO_MESSAGE_ON_SPAN_OK")
+"""
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join([p for p in (os.getcwd(), env.get("PYTHONPATH", "")) if p])
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=180,
+        env=env,
+    )
+    assert result.returncode == 0, f"the subprocess failed: {{result.stdout}}\n{{result.stderr}}"
+    assert "NO_MESSAGE_ON_SPAN_OK" in result.stdout, f"the subprocess did not report: {{result.stdout}}"
 
 
 def test_the_migration_index_step_uses_the_binds_own_engine():
@@ -922,6 +1199,16 @@ class TestConversationLock:
             async def delete(self, key):
                 return 1 if self.store.pop(key, None) is not None else 0
 
+            async def eval(self, script, numkeys, key, token):
+                """The compare-and-delete, in one atomic operation."""
+                current = self.store.get(key)
+                if current is None:
+                    return 0
+                if current != token:
+                    return 0
+                self.store.pop(key, None)
+                return 1
+
         class _Client(AsyncRedisClient):
             def __init__(self, fake):
                 self._fake = fake
@@ -1000,9 +1287,12 @@ def test_the_llmobs_capture_cannot_be_turned_on():
         "code = [l for l in source.splitlines() if not l.strip().startswith('#')]\n"
         "code = chr(10).join(code)\n"
         "assert 'LLMObs.enable' not in code, 'the LLMObs enablement is still in the startup path'\n"
-        "assert 'DD_LLMOBS_ENABLED' not in code, 'the DD_LLMOBS_ENABLED read is still in the startup path'\n"
         "assert '_letta_set_tags' not in code, 'the OpenAI integration patch is still applied'\n"
         "assert 'ddtrace.patch_all()' in code, 'the APM tracer was removed'\n"
+        # the two LLM integrations are switched off explicitly, so their\n"
+        # # version-dependent defaults do not decide the outcome\n"
+        "assert 'DD_LLMOBS_ENABLED' in code, 'the LLMObs switch is not set in the startup path'\n"
+        "assert '_llmobs_enabled = False' in code, 'the LLMObs switch is not turned off in the startup path'\n"
         "print('LLMOBS_OFF_OK')\n"
     )
 

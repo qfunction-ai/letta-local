@@ -253,7 +253,7 @@ async def get_headers(
             if not getattr(principal, "insecure", False):
                 # The OpenAI-compatible surface refuses the ADMIN
                 # credential, whatever LETTA_ADMIN_DATA_PLANE says (the
-                # decision is recorded on the review thread). The surface
+                # decision is recorded in the audit log). The surface
                 # is app scope with delegated identity, so the
                 # deployment-wide admin credential is not one of its
                 # principals: under LETTA_ADMIN_DATA_PLANE=allow the
@@ -312,7 +312,7 @@ async def get_headers(
             # WITHOUT the app's assertion - either the synthetic
             # app-context actor or, through the migration `user_id`
             # header, an unverified one. The surface is app scope WITH
-            # delegated identity (D3), the models list included, so
+            # delegated identity, the models list included, so
             # the check comes FIRST: before the migration header
             # branch and before the app-context actor.
             #
@@ -374,7 +374,7 @@ async def get_headers(
                 # The OpenAI-compatible surface REQUIRES the delegated
                 # assertion. Without it an app request would get the
                 # synthetic app-context actor - and the surface's scope
-                # is app scope with delegated identity (D3), the models
+                # is app scope with delegated identity, the models
                 # list included. So the assertion is required here, and
                 # a request without it is refused with a 401.
 

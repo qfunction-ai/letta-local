@@ -176,7 +176,10 @@ def run_subprocess(command: list, env: Optional[Dict[str, str]] = None, fail_msg
         logger.info("Command successful")
         return result.stdout
     except subprocess.CalledProcessError as e:
-        logger.error(f"{fail_msg}\nSTDOUT:\n{e.stdout}\nSTDERR:\n{e.stderr}")
+        # the command's stdout and stderr may carry its output, so
+        # they are NOT logged: the failure is logged, the output is
+        # not
+        logger.error(f"{fail_msg}")
         raise RuntimeError(f"{fail_msg}: {e.stderr.strip()}") from e
     except Exception as e:
         logger.error(f"{fail_msg}: {e}")

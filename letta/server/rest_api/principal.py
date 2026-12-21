@@ -149,7 +149,7 @@ async def enforce_principal(request: Request) -> Principal:
 
     # The OpenAI-compatible surface refuses the ADMIN credential,
     # whatever LETTA_ADMIN_DATA_PLANE says (the decision is recorded on
-    # the review thread). The surface is app scope with delegated
+    # the audit log). The surface is app scope with delegated
     # identity, so the deployment-wide admin credential is not one of
     # its principals: under LETTA_ADMIN_DATA_PLANE=allow the admin
     # would otherwise reach it as the default user.

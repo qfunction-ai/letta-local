@@ -20,7 +20,9 @@ import re
 
 # The escape alphabet: the three markup-significant characters.
 _ESCAPES = (("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"))
-_DECODE_ORDER = (("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&"))
+# the decode is the exact inverse of the escapes: the ampersand entity
+# is decoded LAST, so decoding is one level and never cascades
+_DECODE_ORDER = (("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'), ("&amp;", "&"))
 
 # Label charset: git memory uses slash-separated namespaces
 # (system/human, skills/<name>), so "/" is allowed; "." is allowed for
@@ -70,6 +72,9 @@ def escape_block_text(text: str | None) -> str:
     s = text if text is not None else ""
     for raw, esc in _ESCAPES:
         s = s.replace(raw, esc)
+    # the double quote ends an attribute value: a label like x" could
+    # close the name="…" attribute of the file or directory tag
+    s = s.replace('"', "&quot;")
     return s
 
 

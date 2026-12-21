@@ -223,7 +223,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 # The OpenAI-compatible surface REQUIRES the delegated
                 # assertion. Without it the scope dependency would resolve
                 # the synthetic app-context actor, and the surface's scope
-                # is app scope WITH delegated identity (D3) — the models
+                # is app scope WITH delegated identity — the models
                 # list included. So the assertion is required here, and a
                 # request without it is refused with a 401.
                 return await call_next(request)

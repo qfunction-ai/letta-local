@@ -177,6 +177,49 @@ def test_invalid_labels_are_refused():
             bt.validate_block_label(bad)
 
 
+def test_a_block_that_already_carries_a_reserved_label_still_renders():
+    """A block that already carries a reserved label still renders.
+
+    The reserved labels are refused on CREATE, UPDATE and RENAME, but
+    a block that was created before the label was reserved keeps its
+    label: the renderer sanitises the label into a tag name and the
+    block still appears. The limit is stated in the notice.
+    """
+    from letta.schemas.memory import Memory
+
+    class _FB:
+        def __init__(self):
+            self.file_id = "file-1"
+            # a label that is reserved NOW
+            self.label = "value"
+            self.description = "the description"
+            self.value = "the operator's own content"
+            self.source_id = "src-1"
+            self.limit = 100
+            self.read_only = False
+            self.is_open = True
+
+    class _Source:
+        id = "src-1"
+        name = "the source"
+        description = "the description"
+        instructions = "the instructions"
+
+    memory = Memory(blocks=[])
+    memory.file_blocks = [_FB()]
+    rendered = memory.compile(sources=[_Source()])
+
+    # the block is rendered - the reserved label does not make it
+    # disappear
+    assert "the operator's own content" in rendered, f"the block did not render: {rendered[:1500]}"
+    # and the label did not forge the prompt's structure: the file
+    # tag carries the label as an ATTRIBUTE, so the reserved name is
+    # never a tag of its own. (The renderer's own <value> wrapper
+    # around the file's content is not the label.)
+    assert '<value value' not in rendered, f"the reserved label became a tag: {rendered[:1500]}"
+    assert 'name="value"' in rendered, f"the file tag does not carry the label: {rendered[:1500]}"
+
+
 def test_reserved_names_are_refused():
     bt = _bt()
     for reserved in ("memory_blocks", "value", "description", "metadata", "self", "memory", "projection", "warning"):
