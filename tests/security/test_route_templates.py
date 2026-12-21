@@ -903,6 +903,22 @@ def test_tracing_dependency_runs_on_a_real_v1_request_and_skips_excluded(monkeyp
 
     fake_span = _FakeSpan()
     monkeypatch.setattr(tracing_mod, "_is_tracing_initialized", True)
+
+    # what the route lookup answered, for the failure message: the
+    # middleware and the dependency both resolve the template through
+    # it, and "no rename" without that is a blind spot
+    seen_templates = []
+
+    import letta.server.rest_api.route_scopes as _route_scopes
+
+    _real_template = _route_scopes.request_route_template
+
+    def _watched_template(request):
+        template = _real_template(request)
+        seen_templates.append((str(getattr(request, "url", "")), template))
+        return template
+
+    monkeypatch.setattr(_route_scopes, "request_route_template", _watched_template)
     # The span the test asserts on is the one the TRACER opens, so the
     # tracer is the seam.
     #
@@ -968,7 +984,11 @@ def test_tracing_dependency_runs_on_a_real_v1_request_and_skips_excluded(monkeyp
     # the middleware and the dependency both rename through the identity
     # map's template: the FULL registered template (redirect included)
     agents_names = [str(c) for c in fake_span.update_name.call_args_list if "agents" in str(c)]
-    assert agents_names, fake_span.update_name.call_args_list
+    assert agents_names, (
+        f"no rename for the agents route. the update_name calls: {fake_span.update_name.call_args_list}; "
+        f"the templates the route lookup answered: {seen_templates}; "
+        f"the app's routes: {len(list(app.routes))}"
+    )
     assert any("/v1/agents" in n for n in agents_names), agents_names
     # the excluded endpoint: its exact name was never used for a span
     for call_args in fake_span.update_name.call_args_list:
