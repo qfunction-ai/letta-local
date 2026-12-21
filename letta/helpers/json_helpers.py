@@ -231,7 +231,6 @@ def safe_load_tool_call_str(tool_call_args_str: str, llm_config=None) -> dict:
 
     # Envelope-aware extraction for prompt-based tool calling
     # ({"function": "...", "params": {...}} format)
-    # This runs before clean_json so the envelope structure is preserved
     #
     # PROMPT MODE IS STRICT: a reply is a tool call ONLY when the whole
     # reply, after stripping the surrounding whitespace and one optional
@@ -243,10 +242,19 @@ def safe_load_tool_call_str(tool_call_args_str: str, llm_config=None) -> dict:
     # A reply that mixes prose with an envelope is a text reply, not a
     # call. The notice says so: a prompt-mode model must reply with
     # the call alone.
+    #
+    # The strict result is FINAL when the text has the envelope shape
+    # at all: the repair stages below (clean_json and the aggressive
+    # regex) would extract an envelope out of prose, so they must not
+    # run for a reply that mentions one.
     if "function" in tool_call_args_str and "params" in tool_call_args_str:
         candidate = _parse_strict_tool_call_envelope(tool_call_args_str)
         if candidate is not None:
             return candidate
+        # the text mentions an envelope but is not one: it is a text
+        # reply, and the repair stages must not dig an envelope out of
+        # it
+        return {}
 
     # Determine repair level from constraints
     repair_level = "basic"

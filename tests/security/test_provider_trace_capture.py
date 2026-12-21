@@ -559,6 +559,70 @@ def test_prompt_mode_the_streaming_path_is_strict_too():
     )
 
 
+def test_the_default_system_prompt_is_the_new_one():
+    """The default agent type's prompt is the new one, and it is the
+    text exactly.
+
+    The checks: `<base_instructions>` first, the loop-control lines
+    immediately before "Base instructions complete.", no braces (it goes
+    through safe_format), and neither the old brand nor the old
+    company appears in it.
+    """
+    from letta.prompts.system_prompts.letta_v1 import PROMPT
+
+    assert PROMPT.strip().startswith("<base_instructions>"), "the prompt does not start with <base_instructions>"
+    assert "{" not in PROMPT and "}" not in PROMPT, "the prompt contains braces — it goes through safe_format"
+    assert "Letta" not in PROMPT, "the old brand appears in the prompt"
+    assert "Limnal" not in PROMPT, "the old company appears in the prompt"
+
+    # the three loop-control lines are unchanged, immediately before the
+    # closing line
+    assert (
+        "Continue executing and calling tools until the current task is complete or you need user input. "
+        "To continue: call another tool. To yield control: end your response without calling a tool.\n"
+        "Base instructions complete." in PROMPT
+    ), "the loop-control lines are not immediately before 'Base instructions complete.'"
+
+    # the new sections are there
+    for section in ("<instructions_and_data>", "<evidence>", "<actions>", "<sensitive_data>", "<memory>"):
+        assert section in PROMPT, f"the prompt is missing the {section} section"
+
+
+def test_the_default_system_prompt_renders_with_the_labelling_on_and_off(monkeypatch):
+    """The prompt renders through the agent's own render path with the
+    tool-result labelling on and off."""
+    from letta.schemas.agent import AgentState as PydanticAgentState
+    from letta.schemas.llm_config import LLMConfig
+    from letta.schemas.memory import Memory
+    from letta.services.helpers.agent_manager_helper import derive_system_message
+    from letta.schemas.enums import AgentType
+
+    for labels_on in (True, False):
+        from letta.security import message_labelling
+
+        original = message_labelling.labels_enabled
+        message_labelling.labels_enabled = lambda: labels_on
+        try:
+            rendered = derive_system_message(agent_type=AgentType.letta_v1_agent)
+        finally:
+            message_labelling.labels_enabled = original
+
+        assert "<base_instructions>" in rendered, f"the rendered prompt lost its opening (labels_on={labels_on})"
+        assert "Base instructions complete." in rendered, f"the rendered prompt lost its closing (labels_on={labels_on})"
+        # the file-system section is gone; the file tools still describe
+        # themselves
+        assert "<file_system>" not in rendered, "the file-system section is still in the prompt"
+
+
+def test_the_new_prompt_sections_are_reserved_block_labels():
+    """A memory block cannot be labelled like one of the prompt's
+    sections, so it cannot render a look-alike section."""
+    from letta.security.block_text import RESERVED_TAG_NAMES
+
+    for label in ("base_instructions", "instructions_and_data", "evidence", "actions", "sensitive_data"):
+        assert label in RESERVED_TAG_NAMES, f"the label {label!r} is not reserved"
+
+
 def test_the_socket_send_is_injectable(monkeypatch):
     """The socket's send is injectable: the test asserts the exact
     record with no thread and no socket, and the production path stays

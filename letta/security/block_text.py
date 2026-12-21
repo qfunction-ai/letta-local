@@ -49,6 +49,13 @@ RESERVED_TAG_NAMES = frozenset(
         "external_projection",
         "available_skills",
         "skill",
+        # the sections of the default system prompt: a memory block
+        # labelled like one of them could render a look-alike section
+        "base_instructions",
+        "instructions_and_data",
+        "evidence",
+        "actions",
+        "sensitive_data",
     }
 )
 

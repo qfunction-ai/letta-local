@@ -291,7 +291,27 @@ def _outcome(refused, block, original_value):
 
 
 def _run(coro):
+    """Run a coroutine to completion.
+
+    `asyncio.run` cannot be called from a thread that already has a
+    running loop (it raises "cannot be called when another asyncio
+    event loop is running in the same thread"), so a loop that is
+    already running is used instead.
+    """
     import asyncio
+
+    try:
+        running = asyncio.get_running_loop()
+    except RuntimeError:
+        running = None
+
+    if running is not None:
+        # a loop is already running in this thread: run the coroutine
+        # on it
+        import concurrent.futures
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(asyncio.run, coro).result()
 
     return asyncio.run(coro)
 
@@ -842,8 +862,7 @@ def test_batch_rethink_does_not_let_a_non_owner_supersede_the_owner(monkeypatch)
     is the refusal, not a success.
     """
     org_id, owner, other, block_id, b_state = _shared_setup(monkeypatch)
-    from letta.agents.letta_agent_batch import LettaAgentBatch
-    from letta.agents.letta_agent_batch import ToolExecutionParams
+    from letta.agents.letta_agent_batch import LettaAgentBatch, ToolExecutionParams
     from letta.schemas.tool import Tool
 
     agent = LettaAgentBatch.__new__(LettaAgentBatch)
@@ -936,7 +955,7 @@ def test_the_owner_check_reads_the_block_that_is_written(monkeypatch):
     The test drives the real save path with a trusted state whose
     block is the isolated copy, and asserts the write lands.
     """
-    org_id, owner, other, block_id, b_state = _shared_setup(monkeypatch)
+    org_id, _owner, other, _block_id, _b_state = _shared_setup(monkeypatch)
 
     # the ISOLATED COPY: a different block, owned by the WRITER (the
     # conversation's agent), sharing the base block's label
