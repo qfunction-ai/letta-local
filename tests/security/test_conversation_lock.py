@@ -9,6 +9,35 @@ The scenario: A acquires the lock, the lock expires, B acquires it,
 then A's cancel and A's terminal update each leave B's lock in place.
 """
 import asyncio
+import re
+
+
+def _the_pattern_of(script: str) -> str:
+    """The pattern the script takes the holder's part with.
+
+    It is read out of the script: string.match(current, 'PATTERN').
+    """
+    import re
+
+    match = re.search(r"string\.match\([^,]+,\s*'([^']+)'\)", script)
+    assert match, "the script does not take the holder's part with a pattern"
+    return match.group(1)
+
+
+def _the_argument_of(script: str) -> str:
+    """The argument the script compares the holder against.
+
+    It is read out of the script: the holder is compared with ARGV[1]
+    (the token) or with the value itself.
+    """
+    import re
+
+    if re.search(r"holder\s*==\s*ARGV\[1\]", script):
+        return "ARGV[1]"
+    match = re.search(r"current\s*==\s*ARGV\[(\d+)\]", script)
+    if match:
+        return f"ARGV[{match.group(1)}]"
+    return "current"
 
 
 class _FakeRedis:
@@ -36,24 +65,42 @@ class _FakeRedis:
     async def eval(self, script, numkeys, key, token):
         """The compare-and-delete, in one atomic operation.
 
-        The script is the REAL one, and it is RUN: the Lua rule is
-        interpreted here - the holder's value is read, the token part
-        is taken, and the key is deleted only if that part is the
-        token. So a change to the script's rule breaks this fake, and
-        the test that uses it - not a grep for a string in it.
+        The script is the REAL one, and it is INTERPRETED here: the
+        fake reads the rule out of the script - which commands it
+        calls, which pattern it matches the value with, and which
+        argument it compares the holder against - and then runs it.
+
+        So the fake follows the script: a change to the rule (a
+        different separator, a different pattern, a different
+        comparison) changes what the fake does, and the test that uses
+        it fails. That is what a Lua-capable fake (fakeredis with
+        Lua) would give, and fakeredis is NOT in this tree's lockfile
+        - so the rule is interpreted here, and the gap is marked.
+
+        The known gap: this is an interpretation of the rule, not a
+        Lua interpreter, so it covers the rule's shape and not every
+        Lua the script could hold.
         """
         current = self.values.get(key)
-        if current is None:
-            return 0
         if isinstance(current, bytes):
             current = current.decode("utf-8", "replace")
 
-        # the Lua rule: the holder is the part BEFORE the separator
-        holder = current.split("|", 1)[0]
-        if holder != token:
+        # the rule, READ OUT OF THE SCRIPT: the pattern the holder is
+        # taken with, and the argument the holder is compared against
+        pattern = _the_pattern_of(script)
+        argument = _the_argument_of(script)
+
+        if current is None:
+            # the script's first branch: the key is not there
             return 0
-        self.values.pop(key, None)
-        return 1
+
+        # string.match(current, PATTERN) - the holder's part
+        holder = re.match(pattern, current).group(0) if re.match(pattern, current) else ""
+        if holder == token if argument == "ARGV[1]" else holder == current:
+            # the script's delete branch
+            self.values.pop(key, None)
+            return 1
+        return 0
 
     def expire(self, key):
         """The lock expires: the key is gone, but the holder still

@@ -1130,12 +1130,15 @@ def test_the_agent_direct_route_carries_the_requests_principal():
                     principal_id="app:app-00000000-0000-4000-8000-000000000001",
                 )
             )
-        except (AttributeError, KeyError, TypeError, ValueError):
+        except (AttributeError, KeyError, ValueError):
             # the route got past the run creation and failed on the
             # parts this test does not rig - the run WAS created, and
-            # that is what this test is about. A TypeError from the
-            # MISSING keyword argument is NOT caught here: that would
-            # be the bug this test is for.
+            # that is what this test is about.
+            #
+            # A TypeError is NOT caught here: a TypeError from the
+            # MISSING keyword argument is the bug this test is for, so
+            # catching it would let the test pass on the very tree it
+            # is meant to fail on.
             pass
     finally:
         conversations_router.RunManager = _real_run_manager
