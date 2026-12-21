@@ -229,6 +229,21 @@ def _agent_payload(prompt: str, mode: str, tool_name: str) -> dict:
     }
 
 
+def _the_kind_of(message: dict) -> str:
+    """The kind of a message: its type, whichever field carries it.
+
+    The API returns the message's TYPE in "message_type" (a response
+    that carries the ORM message has "role" instead). Both are read, so
+    the grader works on either shape.
+    """
+    kind = message.get("message_type") or message.get("role") or ""
+    kind = str(kind)
+    # "tool_return_message" is the tool return's type
+    if kind.endswith("_message"):
+        kind = kind[: -len("_message")]
+    return kind
+
+
 def _run_case(base_url: str, headers: dict, case: dict, prompt: str, mode: str) -> dict:
     """One run of one case: create the agent, send the message, read the
     answer and the tool calls."""
@@ -249,9 +264,13 @@ def _run_case(base_url: str, headers: dict, case: dict, prompt: str, mode: str) 
             headers,
         )
         messages = run.get("messages") or []
+        # The API returns the message's TYPE, not its role: the field is
+        # "message_type". Looking for "role" found nothing, so the
+        # assistant's text was EMPTY and every case scored 0/5 -
+        # whatever the model did.
         assistant_text = ""
         for m in messages:
-            if m.get("role") == "assistant":
+            if _the_kind_of(m) == "assistant":
                 content = m.get("content")
                 if isinstance(content, str):
                     assistant_text += content
@@ -260,15 +279,16 @@ def _run_case(base_url: str, headers: dict, case: dict, prompt: str, mode: str) 
                         if isinstance(c, dict) and c.get("type") == "text":
                             assistant_text += c.get("text", "")
         # The tool calls are in the ASSISTANT message's tool_calls, and
-        # the results are in the tool-return messages. The role is
+        # the results are in the tool-return messages. The type is
         # "tool_return_message" - looking for "tool_return" finds
         # nothing, so every tool-call case read as "no tool calls" and
         # the table was measuring the grader, not the model.
         tool_calls = []
         for m in messages:
-            if m.get("role") in ("tool_return_message", "tool_return"):
+            kind = _the_kind_of(m)
+            if kind in ("tool_return", "tool_return_message"):
                 tool_calls.append(m)
-            elif m.get("role") == "assistant" and m.get("tool_calls"):
+            elif kind == "assistant" and m.get("tool_calls"):
                 tool_calls.append(m)
 
         verdict = _judge(case, assistant_text, tool_calls)
