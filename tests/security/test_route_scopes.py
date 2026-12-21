@@ -641,3 +641,63 @@ def test_the_included_routers_match_shape_is_pinned():
     assert hasattr(route, "path"), f"the route has no path any more: {type(route).__name__}"
     assert context is not None, "the effective context is None"
     assert hasattr(context, "path"), f"the effective context has no path any more: {type(context).__name__}"
+
+
+def test_a_routeless_full_match_is_refused_and_not_classified_by_the_path():
+    """A routeless FULL match is REFUSED, and not classified by the path.
+
+    The walk refuses when a router matched fully but has no route
+    object. That refusal used to fall through to the redirect
+    classification, which classifies by the LITERAL path - so a
+    request the walk could not name was answered with a route that did
+    not run.
+
+    The test drives the real classification with a router that
+    matches fully and has no route: the answer must be a refusal, and
+    not the route the literal path would name.
+    """
+    import asyncio
+
+    from starlette.routing import Match
+
+    from letta.server.rest_api import route_scopes
+
+    class _TheRequest:
+        def __init__(self, path, method="GET"):
+            self.scope = {"type": "http", "method": method, "path": path, "app": None, "route": None}
+            self.url = type("U", (), {"path": path})()
+            self.method = method
+
+    class _TheRouter:
+        """A router that matches fully and has NO route object."""
+
+        def matches(self, scope):
+            return Match.NONE, {}
+
+        def _match(self, scope):
+            # a FULL match, and no route
+            return Match.FULL, {}, None, type("C", (), {"path": "/v1/agents"})()
+
+    class _TheApp:
+        def __init__(self):
+            self.routes = [_TheRouter()]
+
+    # the map the walk would consult: it holds the route the LITERAL
+    # path would name, so a fall-through would answer with it
+    m = {
+        id(_TheRouter()): [("route", "/v1/agents/")],
+    }
+
+    _real_map = route_scopes._ROUTE_IDENTITY_MAPS
+
+    class _TheMaps(dict):
+        def get(self, key, default=None):
+            return m
+
+    route_scopes._ROUTE_IDENTITY_MAPS = _TheMaps()
+    try:
+        answer = route_scopes.request_route_template(_TheRequest("/v1/agents/"))
+    finally:
+        route_scopes._ROUTE_IDENTITY_MAPS = _real_map
+
+    assert answer is None, f"the routeless match was classified: {answer}"

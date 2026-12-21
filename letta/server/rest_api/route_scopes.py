@@ -214,6 +214,15 @@ def _the_method_is_served(routes, method: str) -> bool:
 
 
 
+class _TheWalkRefused(Exception):
+    """The walk REFUSED: it cannot name the route.
+
+    It is raised, not returned, so the caller cannot fall through to
+    the redirect classification - which classifies by the literal
+    path, and would answer with a route that did not run.
+    """
+
+
 def _the_matched_template(request, app, m: dict) -> "str | None":
     """The template of the route the request will RUN.
 
@@ -263,7 +272,7 @@ def _the_matched_template(request, app, m: dict) -> "str | None":
                     # candidate and answer with a route that did not
                     # run.
                     logger.warning("a route matched fully but has no route object; failing closed")
-                    return None
+                    raise _TheWalkRefused("a route matched fully but has no route object")
                 return _the_map_template(m, getattr(context, "path", None), route)
             continue
 
@@ -336,7 +345,16 @@ def request_route_template(request) -> "str | None":
         # not name the route - the first route that matches does, and
         # "POST /v1/tools/run" matches the ADMIN handler while
         # "DELETE /v1/tools/{tool_id}" is registered first.
-        template = _the_matched_template(request, app, m)
+        try:
+            template = _the_matched_template(request, app, m)
+        except _TheWalkRefused:
+            # the walk REFUSED: it cannot name the route, so the
+            # request is refused. It does NOT fall through to the
+            # redirect classification below - that one classifies by
+            # the literal path and would answer with a route that did
+            # not run.
+            logger.warning("the route walk refused; failing closed")
+            return None
         if template is not None:
             return template
     if not entries:
