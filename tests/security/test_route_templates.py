@@ -332,7 +332,7 @@ def test_path_percent_2F_never_reaches_an_admin_template_as_app():
     engine, patches, token = _gate_registry_fixture()
 
     async def _call():
-        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=True)
         async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
             # the anthropic proxy is an admin route with a path-typed
             # parameter: %2F lands inside the parameter and matches
@@ -1074,3 +1074,56 @@ def test_a_dual_scope_route_object_makes_the_identity_map_raise(monkeypatch):
     monkeypatch.setattr(rs, "_ROUTE_IDENTITY_MAPS", {})
     with __import__("pytest").raises(RuntimeError, match="different access scopes"):
         build_route_identity_map(fake_app)
+
+
+def test_the_agent_direct_route_carries_the_requests_principal():
+    """The AGENT-DIRECT route carries the request's principal onto the run.
+
+    The agent-direct path addresses an agent instead of a conversation.
+    Resumed work is checked against a revoked or detached app - so the
+    run has to carry the principal. The agent-direct path did not, and
+    its resumed work ran as the deployment.
+
+    The seam is driven: the run the agent-direct path creates carries
+    the principal the request was made with.
+    """
+    import asyncio
+
+    import letta.server.rest_api.routers.v1.conversations as conversations_router
+
+    created = []
+
+    class _StreamingService:
+        def __init__(self, server=None):
+            self.server = server
+
+        async def create_agent_stream(self, agent_id=None, actor=None, request=None, **kwargs):
+            created.append(kwargs.get("principal_id"))
+            return None, None
+
+    class _Server:
+        def __init__(self):
+            self.agent_manager = None
+
+    _real_streaming = conversations_router.StreamingService
+    conversations_router.StreamingService = _StreamingService
+    try:
+        asyncio.run(
+            conversations_router._send_agent_direct_message(
+                agent_id="agent-00000000-0000-4000-8000-000000000001",
+                request=conversations_router.ConversationMessageRequest(
+                    messages=[{"role": "user", "content": "hello"}],
+                    streaming=True,
+                ),
+                server=_Server(),
+                actor=None,
+                principal_id="app:app-00000000-0000-4000-8000-000000000001",
+            )
+        )
+    finally:
+        conversations_router.StreamingService = _real_streaming
+
+    assert created, "the agent-direct path created no run"
+    assert created[0] == "app:app-00000000-0000-4000-8000-000000000001", (
+        f"the run does not carry the request's principal: {created}"
+    )
