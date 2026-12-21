@@ -242,8 +242,14 @@ class _Param:
 
 
 def _rethink_state(block):
-    """A minimal state whose memory holds one writable block and whose
-    tools include memory_replace, with a policy that allows it."""
+    """A minimal state whose memory holds the GIVEN block and whose
+    tools include memory_replace, with a policy that allows it.
+
+    The state's block IS the given block: the pre-check reads the
+    block from the DATABASE, so the block the test reasons about has to
+    be the one the state holds - otherwise the lookup finds nothing and
+    the guard is never reached.
+    """
     from datetime import datetime, timezone
     from uuid import uuid4
 
@@ -263,7 +269,7 @@ def _rethink_state(block):
         tags=[],
         memory=Memory(
             agent_type=AgentType.letta_v1_agent,
-            blocks=[Block(label="system/persona", value="test persona", limit=500)],
+            blocks=[block],
         ),
         system="You are a helpful assistant.",
         tools=[],
