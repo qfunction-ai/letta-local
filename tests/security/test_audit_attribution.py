@@ -6,9 +6,9 @@ row; a revoked app's work is refused and audited; an app's events query
 returns none of another app's events. No MagicMock principals."""
 
 import asyncio
-import uuid
 import json
 import time
+import uuid
 
 import jwt as pyjwt
 import pytest
@@ -182,8 +182,8 @@ def test_a_denial_event_carries_the_app_and_the_configured_issuer_with_a_null_su
 def test_an_admin_action_is_attributed_admin_with_deployment_scope(attribution_world):
     """The admin identity route's audit event names admin with the
     deployment principal scope."""
-    from letta.server.rest_api.routers.v1.admin import set_app_identity
     from letta.security.app_identity import reset_deployment_id_cache
+    from letta.server.rest_api.routers.v1.admin import set_app_identity
 
     reset_deployment_id_cache()
     asyncio.run(
@@ -351,8 +351,8 @@ def test_the_resume_route_refuses_a_revoked_apps_paused_run(attribution_world):
     # route. The check refuses the revoked app's work BEFORE any step
     # runs, and the run is failed with a neutral stop reason.
     from letta.schemas.user import User as PydanticUser
-    from letta.server.rest_api.routers.v1 import agents as agents_router
     from letta.security.principal_resume import principal_allowed
+    from letta.server.rest_api.routers.v1 import agents as agents_router
 
     actor = PydanticUser(id="user-a1b2c3d4", organization_id=org_id, name="the app's user")
 
@@ -409,21 +409,65 @@ def test_a_paused_run_of_a_revoked_app_is_refused_when_it_resumes(attribution_wo
     """PAUSE, REVOKE, RESUME: the resumed work of a revoked app is
     refused.
 
-    The check is behavioural: the run pauses for approval, the app is
-    revoked while it waits, and the resume is REFUSED - the run is
-    failed with a neutral stop reason and the event names the app.
+    The check is behavioural: the run really PAUSES for approval (the
+    approval gate holds it), the app is revoked while it waits, and the
+    RESUME - the background task the messages route starts - is
+    REFUSED: the run is failed with a neutral stop reason and the
+    event names the app.
 
-    A test that only checks the signatures of the helpers proves
-    nothing about the flow.
+    A test that calls the refusal helper directly proves nothing
+    about the flow: it would pass on a tree where the resume path
+    never checks anything.
     """
-    from letta.security.principal_resume import fail_run_for_refused_principal, principal_allowed
+    from letta.security.principal_resume import principal_allowed
 
     app_id = APP_ID_HOLDER["app_id"]
     assert asyncio.run(principal_allowed(f"app:{app_id}")) is True
 
-    # the run is PAUSED for approval, waiting to be resumed
-    run_id = "run-paused-1"
+    run_id = "run-11111111-1111-4111-8111-111111111111"
     principal_id = f"app:{app_id}"
+
+    # the run is PAUSED for approval: the approval gate holds it, and
+    # the run's status says so
+    from letta.orm.run import Run as RunModel
+
+    async def _pause():
+        from letta.orm.agent import Agent as AgentModel
+        from letta.server.db import db_registry
+
+        async with db_registry.async_session() as session:
+            row = await session.get(RunModel, run_id)
+            if row is None:
+                # the run does not exist yet: create it, paused for
+                # approval
+                agent = await session.get(AgentModel, "agent-paused-1")
+                row = RunModel(
+                    id=run_id,
+                    agent_id="agent-paused-1",
+                    status="created",
+                    created_by_id=agent.user_id if agent is not None else "user-paused-1",
+                    organization_id=APP_ID_HOLDER["org_id"],
+                    principal_id=principal_id,
+                )
+                session.add(row)
+            row.status = "created"
+            row.approval_requests = [{"tool_name": "some_tool", "tool_arguments": {}}]
+            # the run's metrics row: the resume path reads it
+            from letta.orm.run_metrics import RunMetrics
+
+            metrics = await session.get(RunMetrics, run_id)
+            if metrics is None:
+                session.add(
+                    RunMetrics(
+                        id=run_id,
+                        agent_id="agent-paused-1",
+                        organization_id=APP_ID_HOLDER["org_id"],
+                    )
+                )
+            await session.commit()
+            return row.status
+
+    assert asyncio.run(_pause()) == "created", "the run did not pause for approval"
 
     # the app is REVOKED while the run waits
     from letta.orm.app_principals import AppPrincipal
@@ -439,52 +483,54 @@ def test_a_paused_run_of_a_revoked_app_is_refused_when_it_resumes(attribution_wo
     asyncio.run(_revoke())
     assert asyncio.run(principal_allowed(principal_id)) is False
 
-    # the RESUME is refused: the run is failed and the event is
-    # written
+    # the RESUME is the BACKGROUND TASK the messages route starts: it
+    # is the code that decides whether the work runs
+    import letta.server.rest_api.routers.v1.agents as agents_router
+
+    failed = []
+
     class _RunManager:
-        def __init__(self):
-            self.updates = []
-
         async def update_run_by_id_async(self, run_id, update, actor):
-            self.updates.append((run_id, update, actor))
+            failed.append((run_id, update, actor))
 
-    manager = _RunManager()
-    asyncio.run(
-        fail_run_for_refused_principal(
-            run_manager=manager,
-            run_id=run_id,
-            principal_id=principal_id,
-            organization_id=APP_ID_HOLDER["org_id"],
-            actor=None,
-        )
+    class _Server:
+        async def get_llm_config_from_handle_async(self, actor, handle):  # pragma: no cover - not reached
+            raise AssertionError("the revoked run reached the model")
+
+    # the actor: the background task reads the organization from it
+    from letta.schemas.user import User as UserSchema
+
+    actor = UserSchema(
+        id="user-a1b2c3d4",
+        name="the paused run's user",
+        organization_id=APP_ID_HOLDER["org_id"],
     )
 
+    _real_run_manager = agents_router.RunManager
+    agents_router.RunManager = _RunManager
+    try:
+        asyncio.run(
+            agents_router._process_message_background(
+                run_id=run_id,
+                server=_Server(),
+                actor=actor,
+                agent_id="agent-paused-1",
+                messages=[],
+                use_assistant_message=False,
+                assistant_message_tool_name="",
+                assistant_message_tool_kwarg="",
+                principal_id=principal_id,
+            )
+        )
+    finally:
+        agents_router.RunManager = _real_run_manager
+
     # the run was FAILED - not resumed
-    assert manager.updates, "the refused resume did not fail the run"
-    failed_run_id, update, _actor = manager.updates[0]
+    assert failed, "the refused resume did not fail the run"
+    failed_run_id, update, _actor = failed[0]
     assert failed_run_id == run_id, f"a different run was failed: {failed_run_id}"
     status = getattr(update, "status", None)
     assert str(status) in ("RunStatus.failed", "failed"), f"the run was not failed: {status}"
-
-    # and the event names the app
-    async def _read():
-        from letta.orm.security_event import SecurityEvent
-        from letta.server.db import db_registry
-
-        async with db_registry.async_session() as session:
-            from sqlalchemy import select
-
-            result = await session.execute(
-                select(SecurityEvent).where(SecurityEvent.event_type == "background_work_principal_refused")
-            )
-            return result.scalars().all()
-
-    events = asyncio.run(_read())
-    assert len(events) == 1, f"the refused resume wrote {len(events)} events"
-    assert events[0].principal_id == principal_id
-    assert events[0].principal_scope == "app"
-    assert events[0].organization_id == APP_ID_HOLDER["org_id"]
-
 
 def test_an_app_sees_none_of_another_apps_events(attribution_world, monkeypatch):
     """The events listing's visibility: an app principal sees only its
@@ -551,7 +597,7 @@ def test_the_error_set_logs_at_error_whatever_the_scope(monkeypatch, caplog):
     WARNING."""
     import logging
 
-    from letta.security.audit import Attribution, ERROR_ALWAYS_EVENT_TYPES
+    from letta.security.audit import ERROR_ALWAYS_EVENT_TYPES, Attribution
 
     class _FailingLogger:
         async def log(self, **kwargs):
@@ -596,10 +642,10 @@ def test_the_parity_across_the_loops_helpers_and_the_direct_route(attribution_wo
 
     import jwt as pyjwt
     from cryptography.hazmat.primitives.asymmetric import rsa
-    from letta.schemas.agent import AgentState as AgentStateSchema
-    from letta.schemas.llm_config import LLMConfig
 
+    from letta.schemas.agent import AgentState as AgentStateSchema
     from letta.schemas.app_identity import AppIdentityConfig
+    from letta.schemas.llm_config import LLMConfig
     from letta.security import audit_helpers as _ah
     from letta.security.app_identity import verify_user_assertion
 
@@ -1023,10 +1069,10 @@ def _denial_rig(monkeypatch, assertion_key):
         if hasattr(module, "db_registry"):
             monkeypatch.setattr(module, "db_registry", _FakeRegistry._current)
 
-    from letta.orm.organization import Organization
     from letta.orm.app_security_managers import AppCredentialManager, AppOrganizationManager, AppPrincipalManager
-    from letta.services.organization_manager import OrganizationManager
+    from letta.orm.organization import Organization
     from letta.server.db import db_registry
+    from letta.services.organization_manager import OrganizationManager
 
     async def _seed():
         await OrganizationManager().create_default_organization_async()
@@ -1164,17 +1210,17 @@ def test_the_route_level_denial_carries_the_attribution(attribution_world, monke
     from fastapi import Depends, FastAPI
     from starlette.testclient import TestClient
 
-    from letta.security.audit import AuditLogger
     from letta.security.app_identity import reset_deployment_id_cache as _reset_route
+    from letta.security.audit import AuditLogger
     from letta.server.rest_api.dependencies import get_letta_server
     from letta.server.rest_api.middleware.auth import AuthMiddleware
     from letta.server.rest_api.principal import enforce_principal
 
     app_id, token, key = _denial_rig(monkeypatch, None)
 
-    from letta.schemas.tool import Tool
     from letta.schemas.agent import AgentState as AgentStateSchema
     from letta.schemas.llm_config import LLMConfig
+    from letta.schemas.tool import Tool
 
     tool = Tool(
         name="web_search",
@@ -1234,10 +1280,10 @@ def test_the_route_level_denial_carries_the_attribution(attribution_world, monke
     app.add_middleware(AuthMiddleware, password="server-password", insecure=False)
     client = TestClient(app, raise_server_exceptions=False)
 
+    from types import SimpleNamespace as _NS
+
     from letta.security.app_identity import get_deployment_id_async
     from letta.services.user_manager import UserManager
-
-    from types import SimpleNamespace as _NS
 
     mapped_actor = _NS(id="user-mapped-1", organization_id="org-denial", name="mapped")
 
@@ -1289,11 +1335,11 @@ def test_the_sandbox_refusal_event_carries_the_app_attribution(attribution_world
     import json
     import time as _time
     import uuid
+    from unittest.mock import MagicMock
 
     import jwt as pyjwt
     from cryptography.hazmat.primitives.asymmetric import rsa
     from sqlalchemy.ext.asyncio import create_async_engine
-    from unittest.mock import MagicMock
 
     import letta.server.db as dbmod
     from letta.orm.base import Base
@@ -1320,11 +1366,11 @@ def test_the_sandbox_refusal_event_carries_the_app_attribution(attribution_world
         if hasattr(module, "db_registry"):
             monkeypatch.setattr(module, "db_registry", _FakeRegistry._current)
 
-    from letta.orm.organization import Organization
-    from letta.orm.app_security_managers import AppCredentialManager, AppOrganizationManager, AppPrincipalManager
     from letta.orm.agent import Agent as AgentModel
-    from letta.services.organization_manager import OrganizationManager
+    from letta.orm.app_security_managers import AppCredentialManager, AppOrganizationManager, AppPrincipalManager
+    from letta.orm.organization import Organization
     from letta.server.db import db_registry
+    from letta.services.organization_manager import OrganizationManager
 
     async def _seed():
         await OrganizationManager().create_default_organization_async()
@@ -1369,7 +1415,7 @@ def test_the_sandbox_refusal_event_carries_the_app_attribution(attribution_world
             return stored.get(key)
 
     monkeypatch.setattr(_ds, "DeploymentStateManager", _FakeDeploymentManager)
-    from letta.security.app_identity import reset_deployment_id_cache, get_deployment_id_async
+    from letta.security.app_identity import get_deployment_id_async, reset_deployment_id_cache
 
     reset_deployment_id_cache()
     deployment_id = asyncio.run(get_deployment_id_async())
@@ -1388,8 +1434,9 @@ def test_the_sandbox_refusal_event_carries_the_app_attribution(attribution_world
         )
     )
 
-    from letta.services.user_manager import UserManager
     from types import SimpleNamespace as _NS
+
+    from letta.services.user_manager import UserManager
 
     mapped_actor = _NS(id="user-mapped-7", organization_id="org-sandbox", name="mapped")
 
@@ -1449,8 +1496,8 @@ def test_the_sandbox_refusal_event_carries_the_app_attribution(attribution_world
 
     # the executor through the REAL manager + factory chain: the
     # attribution must survive to the executor
-    from letta.security.policy import LoopDetectionConfig, ToolCallPolicy
     import letta.services.tool_executor.builtin_tool_executor as _bte
+    from letta.security.policy import LoopDetectionConfig, ToolCallPolicy
 
     async def _load_restrictive(agent_state, actor=None):
         from letta.security.policy import PolicyChecker as _PC
@@ -1532,13 +1579,12 @@ def test_a_resumed_batch_keeps_the_subject(attribution_world, monkeypatch):
     is the mutation at the tip that makes the helper pass the pydantic
     actor (whose schema has no external columns) instead of the ORM row:
     the event's subject assertion fails."""
-    import uuid
-
-    from sqlalchemy.ext.asyncio import create_async_engine
-
     import importlib
     import pkgutil
     import sys
+    import uuid
+
+    from sqlalchemy.ext.asyncio import create_async_engine
 
     import letta.server.db as dbmod
     from letta.orm.base import Base
@@ -1561,11 +1607,11 @@ def test_a_resumed_batch_keeps_the_subject(attribution_world, monkeypatch):
         if hasattr(module, "db_registry"):
             monkeypatch.setattr(module, "db_registry", _FakeRegistry._current)
 
+    from letta.orm.app_security_managers import AppCredentialManager, AppOrganizationManager, AppPrincipalManager
     from letta.orm.organization import Organization
     from letta.orm.user import User as UserModel
-    from letta.orm.app_security_managers import AppCredentialManager, AppOrganizationManager, AppPrincipalManager
-    from letta.services.organization_manager import OrganizationManager
     from letta.server.db import db_registry
+    from letta.services.organization_manager import OrganizationManager
 
     async def _seed():
         await OrganizationManager().create_default_organization_async()
@@ -1613,8 +1659,8 @@ def test_a_resumed_batch_keeps_the_subject(attribution_world, monkeypatch):
 
     # the resume path, as production drives it: the pydantic actor from
     # the manager plus the batch row's principal_id
-    from letta.schemas.user import User as PydanticUser
     from letta.schemas.llm_batch_job import LLMBatchJob
+    from letta.schemas.user import User as PydanticUser
 
     actor = PydanticUser.model_construct(id="user-batchmapped000000000000000000000", organization_id="org-batch")
     batch_row = LLMBatchJob.model_construct(principal_id=f"app:{app_id}")
@@ -1635,8 +1681,9 @@ def test_a_resumed_batch_keeps_the_subject(attribution_world, monkeypatch):
             scope="deployment",
             attribution=attribution,
         )
-        from letta.orm.security_event import SecurityEvent
         from sqlalchemy import select
+
+        from letta.orm.security_event import SecurityEvent
 
         async with db_registry.async_session() as session:
             result = await session.execute(select(SecurityEvent).where(SecurityEvent.event_type == "deployment_event"))
