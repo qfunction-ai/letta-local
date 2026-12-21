@@ -825,7 +825,11 @@ class LettaAgentBatch(BaseAgent):
         # entry is either refused (the owner keeps the block) or
         # allowed (the guard says this caller may write) - but never
         # silently replaced in the same call.
-        for block_id, new_value, agent_id, position in unknown_writes:
+        # The unknown entries go in the order they arrived: the LAST
+        # one for a block is the one that decides, and running them
+        # out of order would let an EARLIER call overwrite a LATER
+        # one.
+        for block_id, new_value, agent_id, position in sorted(unknown_writes, key=lambda entry: entry[3]):
             try:
                 await self.block_manager.bulk_update_block_values_async(
                     updates={block_id: new_value},
