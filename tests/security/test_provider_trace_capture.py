@@ -201,6 +201,71 @@ def test_the_span_attributes_follow_the_switch(monkeypatch):
     assert canary not in str(span.attributes), f"the canary reached the span: {span.attributes}"
 
 
+def test_an_exception_message_reaches_no_span_when_the_capture_is_off(monkeypatch):
+    """With the provider trace capture OFF, only the exception's TYPE
+    is recorded.
+
+    Some exceptions carry raw model output or tool text in their
+    message - so the message must not reach a span, as an attribute
+    and not as an event either.
+    """
+    import asyncio
+
+    from letta.otel import tracing
+
+    marker = "canary-raw-model-output-xyz"
+
+    class _Span:
+        def __init__(self):
+            self.attributes = {}
+            self.events = []
+
+        def set_attribute(self, name, value):
+            self.attributes[name] = value
+
+        def set_attributes(self, attrs):
+            self.attributes.update(attrs)
+
+        def set_status(self, *_a, **_k):
+            pass
+
+        def add_event(self, name, attributes=None, timestamp=None):
+            self.events.append((name, attributes))
+
+        def record_exception(self, exc, attributes=None):
+            # the real span's record_exception puts the exception's
+            # MESSAGE on the event
+            self.events.append(("exception", {"exception.message": str(exc), **(attributes or {})}))
+
+    span = _Span()
+
+    class _Tracer:
+        def start_as_current_span(self, *_a, **_k):
+            import contextlib
+
+            return contextlib.nullcontext(span)
+
+    monkeypatch.setattr(tracing, "_payload_capture_enabled", lambda: False)
+    monkeypatch.setattr(tracing, "tracer", _Tracer())
+    monkeypatch.setattr(tracing.trace, "get_current_span", lambda: span)
+    monkeypatch.setattr(tracing, "_is_tracing_initialized", True)
+
+    @tracing.trace_method
+    def _raises():
+        raise ValueError(f"the model said: {marker}")
+
+    import pytest
+
+    with pytest.raises(ValueError):
+        _raises()
+
+    # the marker is in neither the attributes nor the events
+    assert marker not in str(span.attributes), f"the message reached the span's attributes: {span.attributes}"
+    assert marker not in str(span.events), f"the message reached the span's events: {span.events}"
+    # the TYPE is still there, so the failure is diagnosable
+    assert "exception.type" in span.attributes, f"the exception type was dropped: {span.attributes}"
+
+
 def test_the_migration_index_step_uses_the_binds_own_engine():
     """The migration's CONCURRENTLY statements go out on a NEW
     connection from the migration's OWN engine, with AUTOCOMMIT set on

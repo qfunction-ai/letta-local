@@ -475,7 +475,14 @@ async def _trace_request_middleware(request: Request, call_next):
             return response
         except Exception as e:
             span.set_status(Status(StatusCode.ERROR))
-            span.record_exception(e)
+            # With the provider trace capture OFF, only the exception's
+            # TYPE is recorded: some exceptions carry raw model output
+            # or tool text in their message, and that content must not
+            # reach a span.
+            if _payload_capture_enabled():
+                span.record_exception(e)
+            else:
+                span.set_attribute("exception.type", type(e).__name__)
             raise
 
 
@@ -560,16 +567,25 @@ async def _trace_error_handler(_request: Request, exc: Exception) -> JSONRespons
     status_code = getattr(exc, "status_code", 500)
     error_msg = str(exc)
 
-    # Add error details to current span
+    # Add error details to current span.
+    #
+    # With the provider trace capture OFF, only the exception's TYPE
+    # is recorded: some exceptions carry raw model output or tool
+    # text in their message, and that content must not reach a span.
     span = trace.get_current_span()
     if span:
-        span.record_exception(
-            exc,
-            attributes={
-                "exception.message": error_msg,
-                "exception.type": type(exc).__name__,
-            },
-        )
+        if _payload_capture_enabled():
+            span.record_exception(
+                exc,
+                attributes={
+                    "exception.message": error_msg,
+                    "exception.type": type(exc).__name__,
+                },
+            )
+        else:
+            # the type only, and NOT through record_exception (which
+            # records the message itself)
+            span.set_attribute("exception.type", type(exc).__name__)
 
     # A request VALIDATION error is a 422: the client's payload was
     # malformed, not the server. Return the app's 422 shape (the
@@ -1029,6 +1045,24 @@ def trace_method(func):
                 result = await func(*args, **kwargs)
                 span.set_status(Status(StatusCode.OK))
                 return result
+            except Exception as e:
+                # With the provider trace capture OFF, only the
+                # exception's TYPE is recorded: some exceptions carry
+                # raw model output or tool text in their message, and
+                # that content must not reach a span.
+                span.set_status(Status(StatusCode.ERROR))
+                if _payload_capture_enabled():
+                    span.record_exception(
+                        e,
+                        attributes={
+                            "exception.type": type(e).__name__,
+                            "function.name": func.__name__,
+                            "function.module": func.__module__,
+                        },
+                    )
+                else:
+                    span.set_attribute("exception.type", type(e).__name__)
+                raise
             except asyncio.CancelledError as e:
                 # Get current task info
                 current_task = asyncio.current_task()
@@ -1037,18 +1071,23 @@ def trace_method(func):
                 # Log detailed information
                 logger.error(f"Task {task_name} cancelled in {func.__module__}.{func.__name__}")
 
-                # Add to span
+                # Add to span. With the provider trace capture OFF,
+                # only the exception's TYPE is recorded: the message
+                # may carry raw model output or tool text.
                 span.set_status(Status(StatusCode.ERROR))
-                span.record_exception(
-                    e,
-                    attributes={
-                        "exception.type": "asyncio.CancelledError",
-                        "task.name": task_name,
-                        "function.name": func.__name__,
-                        "function.module": func.__module__,
-                        "cancellation.timestamp": time.time_ns(),
-                    },
-                )
+                if _payload_capture_enabled():
+                    span.record_exception(
+                        e,
+                        attributes={
+                            "exception.type": "asyncio.CancelledError",
+                            "task.name": task_name,
+                            "function.name": func.__name__,
+                            "function.module": func.__module__,
+                            "cancellation.timestamp": time.time_ns(),
+                        },
+                    )
+                else:
+                    span.set_attribute("exception.type", "asyncio.CancelledError")
                 raise
 
     @wraps(func)
@@ -1059,9 +1098,28 @@ def trace_method(func):
         with tracer.start_as_current_span(_get_span_name(func, args)) as span:
             _add_parameters_to_span(span, func, args, kwargs)
 
-            result = func(*args, **kwargs)
-            span.set_status(Status(StatusCode.OK))
-            return result
+            try:
+                result = func(*args, **kwargs)
+                span.set_status(Status(StatusCode.OK))
+                return result
+            except Exception as e:
+                # With the provider trace capture OFF, only the
+                # exception's TYPE is recorded: some exceptions carry
+                # raw model output or tool text in their message, and
+                # that content must not reach a span.
+                span.set_status(Status(StatusCode.ERROR))
+                if _payload_capture_enabled():
+                    span.record_exception(
+                        e,
+                        attributes={
+                            "exception.type": type(e).__name__,
+                            "function.name": func.__name__,
+                            "function.module": func.__module__,
+                        },
+                    )
+                else:
+                    span.set_attribute("exception.type", type(e).__name__)
+                raise
 
     return async_wrapper if inspect.iscoroutinefunction(func) else sync_wrapper
 
