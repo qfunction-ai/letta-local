@@ -1172,6 +1172,11 @@ def start_server(
         # Set the formatter (optional)
         formatter = logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
         stream_handler.setFormatter(formatter)
+        # the ONE rule, on the debug handler too: without it this
+        # handler writes the exception's message
+        from letta.log import _TheExceptionFilter
+
+        stream_handler.addFilter(_TheExceptionFilter())
         # Add the handler to the logger
         server_logger.addHandler(stream_handler)
 
@@ -1221,6 +1226,14 @@ def start_server(
                 workers=settings.uvicorn_workers,
                 reload=reload or settings.uvicorn_reload,
                 timeout_keep_alive=settings.uvicorn_timeout_keep_alive,
+                # uvicorn installs its OWN handler on the "uvicorn"
+                # logger when it is not told otherwise, and that
+                # handler is not filtered - so a stock server writes
+                # the exception's message and its chained causes
+                # ("Exception in ASGI application"). None keeps
+                # uvicorn's own logging OFF, so Letta's configuration
+                # (which carries the ONE rule) is the only one.
+                log_config=None,
                 ssl_keyfile=ssl_keyfile,
                 ssl_certfile=ssl_certfile,
                 access_log=False,
@@ -1260,5 +1273,8 @@ def start_server(
                 workers=settings.uvicorn_workers,
                 reload=reload or settings.uvicorn_reload,
                 timeout_keep_alive=settings.uvicorn_timeout_keep_alive,
+                # uvicorn's own handler is not filtered - see the other
+                # call
+                log_config=None,
                 access_log=False,
             )

@@ -73,7 +73,13 @@ class _TheExceptionFilter(logging.Filter):
         frames = "".join(traceback.format_tb(tb)) if tb else ""
         name = exc_type.__name__ if exc_type else "Exception"
         record.exc_text = f"{name}\n{frames}" if frames else name
-        # the formatter writes exc_text and not the exception itself
+        # the type and the frames travel in the record, so the JSON
+        # formatter's "exception" field still carries them - the
+        # exception itself (with its MESSAGE and its chained causes)
+        # is what must not be written
+        record.the_exception = {"type": name, "stacktrace": frames}
+        # the formatter writes the record's own field and not the
+        # exception itself
         record.exc_info = None
         return True
 
@@ -166,9 +172,14 @@ class JSONFormatter(logging.Formatter):
             pass
 
         # Add exception info if present: the type and the frames, by
-        # the ONE rule (the same one every other handler uses)
+        # the ONE rule (the same one every other handler uses). The
+        # filter put them in the record, so the JSON field still
+        # carries them - the exception itself (with its MESSAGE and
+        # its chained causes) is not written.
         if record.exc_info:
             log_data["exception"] = _the_exception_info(record.exc_info)
+        elif getattr(record, "the_exception", None):
+            log_data["exception"] = dict(record.the_exception)
 
         # Add any extra fields from the log record
         # These are custom fields passed via logging.info("msg", extra={...})

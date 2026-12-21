@@ -842,7 +842,9 @@ class LettaAgentBatch(BaseAgent):
                 # the guard refused this write (or the write failed):
                 # the entry reports the refusal, and the owner's
                 # queued write is unaffected
-                logger.error(f"Memory update for block {block_id} was refused: {e}")
+                # the TYPE, not the exception: the message may carry
+                # the tool's text, and the value that was refused
+                logger.error(f"Memory update for block {block_id} was refused: {type(e).__name__}")
                 result[position] = (
                     agent_id,
                     ToolExecutionResult(func_return="The memory update could not be saved.", status="error"),

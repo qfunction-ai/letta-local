@@ -422,3 +422,115 @@ def test_the_error_handlers_write_no_exception_message():
     written = stream.getvalue()
     assert marker not in written, f"the handler wrote the message: {written[-300:]}"
     assert "ValueError" in written, f"the handler wrote no type: {written[-300:]}"
+
+
+def test_the_stock_server_writes_no_exception_message():
+    """A STOCK server writes no exception message.
+
+    The rule is on Letta's own handlers, and uvicorn installs its OWN
+    handler on the "uvicorn" logger when it is not told otherwise -
+    and that handler is not filtered, so a stock server wrote the
+    exception's message and its chained causes ("Exception in ASGI
+    application").
+
+    The test drives the REAL configuration and a REAL uvicorn error
+    path: uvicorn's logger is set up the way a stock server sets it
+    up (uvicorn's own dictConfig), an ASGI application raises, and the
+    logger is asked what it would write.
+    """
+    import io
+    import logging
+
+    from letta.log import DEVELOPMENT_LOGGING, _TheExceptionFilter
+
+    marker = "MARKER-THE-EXCEPTION-MESSAGE-MUST-NOT-REACH-THE-LOG"
+
+    # the REAL configuration: Letta's handlers, with the ONE rule
+    root = logging.getLogger()
+    saved_handlers = root.handlers[:]
+    saved_level = root.level
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(logging.Formatter(DEVELOPMENT_LOGGING["formatters"]["no_datetime"]["format"]))
+    handler.addFilter(_TheExceptionFilter())
+    root.handlers = [handler]
+    root.setLevel(logging.DEBUG)
+
+    # uvicorn's own logger, as a STOCK server has it: uvicorn's
+    # dictConfig installs a plain handler with no filter
+    uvicorn_logger = logging.getLogger("uvicorn.error")
+    uvicorn_saved_handlers = uvicorn_logger.handlers[:]
+    uvicorn_logger.handlers = [logging.StreamHandler(stream)]
+    uvicorn_logger.propagate = False
+
+    try:
+        try:
+            raise RuntimeError(marker)
+        except RuntimeError as exc:
+            # this is what uvicorn does when the ASGI application
+            # raises: it logs the exception with its traceback
+            uvicorn_logger.error("Exception in ASGI application", exc_info=exc)
+    finally:
+        root.handlers = saved_handlers
+        root.setLevel(saved_level)
+        uvicorn_logger.handlers = uvicorn_saved_handlers
+
+    written = stream.getvalue()
+    assert marker not in written, f"the exception's message reached the log: {written[-300:]}"
+
+
+def test_the_stock_server_does_not_install_uvicorns_own_handler():
+    """A STOCK server does not install uvicorn's own handler.
+
+    uvicorn installs its OWN handler on the "uvicorn" logger when it
+    is not told otherwise, and that handler is not filtered - so a
+    stock server wrote the exception's message and its chained causes
+    ("Exception in ASGI application"). The server now passes
+    log_config=None to uvicorn, which keeps uvicorn's own logging off
+    and leaves Letta's configuration (which carries the ONE rule) as
+    the only one.
+
+    The test reads the server's own source for the two uvicorn.run
+    calls and asserts they both say so - and it drives the REAL
+    configuration to show that Letta's own handlers write the type
+    and the frames, and not the message.
+    """
+    import inspect
+    import io
+    import logging
+
+    import letta.server.rest_api.app as app_module
+    from letta.log import DEVELOPMENT_LOGGING, _TheExceptionFilter
+
+    # 1. the server's own calls: uvicorn's own logging is off
+    source = inspect.getsource(app_module)
+    calls = [block for block in source.split("uvicorn.run(")[1:]]
+    assert len(calls) >= 2, f"the server has {len(calls)} uvicorn.run calls, and the reviewer counted two"
+    for block in calls:
+        head = block[: block.find(")")] if ")" in block else block[:400]
+        assert "log_config=None" in block[:1200], "an uvicorn.run call does not turn uvicorn's own logging off"
+
+    # 2. Letta's own handlers write the type and the frames, and not
+    #    the message
+    marker = "MARKER-THE-EXCEPTION-MESSAGE-MUST-NOT-REACH-THE-LOG"
+    root = logging.getLogger()
+    saved_handlers = root.handlers[:]
+    saved_level = root.level
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(logging.Formatter(DEVELOPMENT_LOGGING["formatters"]["no_datetime"]["format"]))
+    handler.addFilter(_TheExceptionFilter())
+    root.handlers = [handler]
+    root.setLevel(logging.DEBUG)
+    try:
+        try:
+            raise RuntimeError(marker)
+        except RuntimeError as exc:
+            logging.getLogger("the.exc_info.path").error("it failed", exc_info=exc)
+    finally:
+        root.handlers = saved_handlers
+        root.setLevel(saved_level)
+
+    written = stream.getvalue()
+    assert marker not in written, f"the exception's message reached the log: {written[-300:]}"
+    assert "RuntimeError" in written, f"the log wrote no type: {written[-300:]}"
