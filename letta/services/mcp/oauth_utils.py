@@ -15,7 +15,9 @@ from letta.log import get_logger
 from letta.orm.mcp_oauth import MCPOAuth, OAuthSessionStatus
 from letta.schemas.mcp import MCPOAuthSessionUpdate
 from letta.schemas.user import User as PydanticUser
-from letta.server.db import db_registry
+from letta.server import db as _db_module
+
+db_registry = _db_module.db_registry
 from letta.services.mcp.types import OauthStreamEvent
 
 if TYPE_CHECKING:

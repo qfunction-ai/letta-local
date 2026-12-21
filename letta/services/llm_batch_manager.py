@@ -15,7 +15,9 @@ from letta.schemas.llm_batch_job import AgentStepState, LLMBatchItem as Pydantic
 from letta.schemas.llm_config import LLMConfig
 from letta.schemas.message import Message as PydanticMessage
 from letta.schemas.user import User as PydanticUser
-from letta.server.db import db_registry
+from letta.server import db as _db_module
+
+db_registry = _db_module.db_registry
 from letta.utils import enforce_types
 
 logger = get_logger(__name__)

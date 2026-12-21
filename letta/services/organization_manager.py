@@ -6,7 +6,9 @@ from letta.orm.errors import NoResultFound
 from letta.orm.organization import Organization as OrganizationModel
 from letta.otel.tracing import trace_method
 from letta.schemas.organization import Organization as PydanticOrganization, OrganizationUpdate
-from letta.server.db import db_registry
+from letta.server import db as _db_module
+
+db_registry = _db_module.db_registry
 from letta.utils import enforce_types
 
 

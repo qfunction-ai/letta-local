@@ -16,7 +16,9 @@ from letta.schemas.group import Group as PydanticGroup, GroupCreate, GroupUpdate
 from letta.schemas.letta_message import LettaMessage, MessageType
 from letta.schemas.message import Message as PydanticMessage
 from letta.schemas.user import User as PydanticUser
-from letta.server.db import db_registry
+from letta.server import db as _db_module
+
+db_registry = _db_module.db_registry
 from letta.settings import DatabaseChoice, settings
 from letta.utils import enforce_types
 from letta.validators import raise_on_invalid_id

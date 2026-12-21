@@ -22,7 +22,9 @@ from letta.schemas.sandbox_config import (
     sandbox_config_to_store,
 )
 from letta.schemas.user import User as PydanticUser
-from letta.server.db import db_registry
+from letta.server import db as _db_module
+
+db_registry = _db_module.db_registry
 from letta.utils import enforce_types, printd
 from letta.validators import raise_on_invalid_id
 

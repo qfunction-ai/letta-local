@@ -17,7 +17,9 @@ from letta.otel.tracing import trace_method
 from letta.schemas.block import Block as PydanticBlock, BlockUpdate, CreateBlock
 from letta.schemas.user import User as PydanticUser
 from letta.security.block_writer import AgentToolWriter
-from letta.server.db import db_registry
+from letta.server import db as _db_module
+
+db_registry = _db_module.db_registry
 from letta.services.block_manager import BlockManager
 from letta.services.memory_repo import MemfsClient
 from letta.utils import enforce_types

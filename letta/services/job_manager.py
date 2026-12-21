@@ -19,7 +19,9 @@ from letta.schemas.message import Message as PydanticMessage
 from letta.schemas.run import Run as PydanticRun
 from letta.schemas.step import Step as PydanticStep
 from letta.schemas.user import User as PydanticUser
-from letta.server.db import db_registry
+from letta.server import db as _db_module
+
+db_registry = _db_module.db_registry
 from letta.services.callback_dispatch import dispatch_callback
 from letta.services.helpers.agent_manager_helper import validate_agent_exists_async
 from letta.utils import enforce_types

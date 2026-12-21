@@ -16,7 +16,9 @@ from letta.otel.sqlalchemy_instrumentation import (
     setup_sqlalchemy_sync_instrumentation,
     teardown_sqlalchemy_sync_instrumentation,
 )
-from letta.server.db import db_registry
+from letta.server import db as _db_module
+
+db_registry = _db_module.db_registry
 
 logger = logging.getLogger(__name__)
 

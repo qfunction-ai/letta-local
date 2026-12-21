@@ -15,7 +15,9 @@ from letta.schemas.provider_model import ProviderModel as PydanticProviderModel
 from letta.schemas.providers import Provider as PydanticProvider, ProviderCheck, ProviderCreate, ProviderUpdate
 from letta.schemas.secret import Secret
 from letta.schemas.user import User as PydanticUser
-from letta.server.db import db_registry
+from letta.server import db as _db_module
+
+db_registry = _db_module.db_registry
 from letta.utils import enforce_types
 from letta.validators import raise_on_invalid_id
 
