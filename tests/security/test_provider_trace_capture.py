@@ -1470,3 +1470,30 @@ def test_the_provider_clients_do_not_log_the_whole_request():
         source = pathlib.Path("letta/llm_api") / name
         text = source.read_text()
         assert "with request data: {json.dumps(request_data)}" not in text, f"{name} still logs the whole request"
+
+
+def test_the_redis_cache_spans_carry_no_exception_message():
+    """The Redis cache spans record the exception's TYPE, not its
+    message.
+
+    The cache decorator caught a failure and recorded it on the span
+    with `record_exception`, which writes the message itself - and the
+    message may carry the model's output or the tool's text. With the
+    capture off, the type is what the span carries.
+    """
+    import inspect
+
+    from letta.helpers.decorators import async_redis_cache
+
+    source = inspect.getsource(async_redis_cache)
+
+    # no record_exception in the cache decorator
+    assert "record_exception" not in source, "the cache spans still record the exception"
+
+    # and the type is what is recorded
+    assert "_record_the_exception_type" in source, "the cache spans do not record the exception's type"
+
+    # the log lines carry the type and not the message
+    for line in source.splitlines():
+        if "logger." in line and ("cache" in line):
+            assert "type(e).__name__" in line or "type(exc).__name__" in line, f"the log carries the message: {line.strip()}"

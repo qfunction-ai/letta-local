@@ -76,6 +76,24 @@ def deprecated(message: str):
     return decorator
 
 
+def _record_the_exception_type(span, exc: Exception) -> None:
+    """Record the exception's TYPE on the span, and not its message.
+
+    `record_exception` writes the message itself, and the message may
+    carry the model's output or the tool's text. So the type is
+    recorded as an attribute instead, and the status says that the
+    span failed.
+    """
+    try:
+        from opentelemetry.trace import Status, StatusCode
+
+        span.set_attribute("exception.type", type(exc).__name__)
+        span.set_status(Status(StatusCode.ERROR, type(exc).__name__))
+    except Exception:
+        # the span is a test's fake and may not have the methods
+        pass
+
+
 @dataclass
 class CacheStats:
     """Note: this will be approximate to not add overhead of locking on counters.
@@ -138,8 +156,12 @@ def async_redis_cache(
                                 return model_class.model_validate_json(cached_value)
                             return json.loads(cached_value)
                 except Exception as e:
-                    logger.warning(f"Failed to retrieve value from cache: {e}")
-                    span.record_exception(e)
+                    # the log carries the TYPE and not the message (the
+                    # message may carry the model's output); and the
+                    # span records the TYPE only - record_exception
+                    # writes the message itself
+                    logger.warning(f"Failed to retrieve value from cache: {type(e).__name__}")
+                    _record_the_exception_type(span, e)
 
                 stats.misses += 1
                 span.set_attribute("cache.result", "miss")
@@ -159,8 +181,8 @@ def async_redis_cache(
                             set_span.set_attribute("cache.set_skipped", True)
                             logger.warning(f"Cannot cache result of type {type(result).__name__} for {func.__name__}")
                 except Exception as e:
-                    logger.warning(f"Redis cache set failed: {e}")
-                    span.record_exception(e)
+                    logger.warning(f"Redis cache set failed: {type(e).__name__}")
+                    _record_the_exception_type(span, e)
 
                 return result
 
@@ -171,7 +193,7 @@ def async_redis_cache(
                 cache_key = get_cache_key(*args, **kwargs)
                 return (await redis_client.delete(cache_key)) > 0
             except Exception as e:
-                logger.error(f"Failed to invalidate cache: {e}")
+                logger.error(f"Failed to invalidate cache: {type(e).__name__}")
                 return False
 
         def get_cache_key(*args, **kwargs):
