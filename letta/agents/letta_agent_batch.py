@@ -624,6 +624,12 @@ class LettaAgentBatch(BaseAgent):
         updates = {}
         queued_positions = {}
         entry_writers = {}
+        # the entries whose pre-check could NOT decide: they go to the
+        # bulk guard on their own, so the owner's queued write survives
+        unknown_writes = []
+        # the result positions whose pre-check could not decide: the
+        # guard's answer sets them
+        undecided = []
         result = []
         for param in params:
             # The memory-write path applies the agent's tool-call policy
@@ -739,9 +745,20 @@ class LettaAgentBatch(BaseAgent):
             # decide - otherwise the owner's queued update is marked
             # superseded (an error) before the guard refuses this
             # write, and the owner's write is lost.
-            if may_write is not False and block_id in queued_positions:
-                earlier_agent_id, _earlier = result[queued_positions[block_id]]
-                result[queued_positions[block_id]] = (
+            # The last call to a block in this resume wins - but only
+            # when this caller MAY write. The supersede step is a
+            # decision about who may write, and an unknown pre-check
+            # has not made one: an unknown neither supersedes the
+            # owner's queued call nor replaces its value. It goes to
+            # the bulk guard on its own, and the guard re-checks the
+            # ownership.
+            if may_write is not False and may_write is not None and block_id in queued_positions:
+                earlier_position = queued_positions[block_id]
+                earlier_agent_id, _earlier = result[earlier_position]
+                # the earlier entry is decided now (it is superseded)
+                if earlier_position in undecided:
+                    undecided.remove(earlier_position)
+                result[earlier_position] = (
                     earlier_agent_id,
                     ToolExecutionResult(
                         func_return=(
@@ -752,15 +769,34 @@ class LettaAgentBatch(BaseAgent):
                     ),
                 )
 
-            queued_positions[block_id] = len(result)
-            updates[block_id] = new_value
-            # the writer for this entry is the agent whose tool call
-            # produced it — the trusted id the batch worker runs under
-            entry_writers[block_id] = AgentToolWriter(agent_id=param.agent_id)
-
             # TODO: This is quite ugly and confusing - this is mostly to align with the returns of other tools
+            position = len(result)
             result.append((param.agent_id, ToolExecutionResult(status="success")))
 
+            if may_write is None:
+                # The pre-check could NOT decide (it raised). The
+                # owner's queued update must survive: overwriting
+                # updates[block_id] and entry_writers[block_id] here
+                # would replace the owner's value with this caller's
+                # and then let the bulk guard refuse it - the owner's
+                # write would be lost and this caller would see
+                # "success".
+                #
+                # So the owner's entry stays, and THIS entry goes to
+                # the bulk guard on its own: the guard re-checks the
+                # ownership and refuses this write if it must. The
+                # guard's answer decides this entry's result.
+                unknown_writes.append((block_id, new_value, param.agent_id, position))
+                undecided.append(position)
+            else:
+                queued_positions[block_id] = position
+                updates[block_id] = new_value
+                # the writer for this entry is the agent whose tool call
+                # produced it — the trusted id the batch worker runs under
+                entry_writers[block_id] = AgentToolWriter(agent_id=param.agent_id)
+
+        # The OWNER's queued update goes first, on its own: it is the
+        # write the owner is entitled to.
         if updates:
             try:
                 await self.block_manager.bulk_update_block_values_async(
@@ -779,6 +815,36 @@ class LettaAgentBatch(BaseAgent):
                         ToolExecutionResult(func_return="The memory update could not be saved.", status="error"),
                     )
                 return result
+
+        # The entries whose pre-check could NOT decide go to the bulk
+        # guard ON THEIR OWN, and AFTER the owner's queued write: the
+        # guard re-checks the ownership and refuses the write if it
+        # must. So the owner's write is applied, and this caller's
+        # entry is either refused (the owner keeps the block) or
+        # allowed (the guard says this caller may write) - but never
+        # silently replaced in the same call.
+        for block_id, new_value, agent_id, position in unknown_writes:
+            if position not in undecided:
+                # a later call superseded this one: its result is
+                # already decided
+                continue
+            try:
+                await self.block_manager.bulk_update_block_values_async(
+                    updates={block_id: new_value},
+                    actor=self.actor,
+                    entry_writers={block_id: AgentToolWriter(agent_id=agent_id)},
+                )
+                # the guard accepted this write
+                result[position] = (agent_id, ToolExecutionResult(status="success"))
+            except Exception as e:
+                # the guard refused this write (or the write failed):
+                # the entry reports the refusal, and the owner's
+                # queued write is unaffected
+                logger.error(f"Memory update for block {block_id} was refused: {e}")
+                result[position] = (
+                    agent_id,
+                    ToolExecutionResult(func_return="The memory update could not be saved.", status="error"),
+                )
 
         return result
 

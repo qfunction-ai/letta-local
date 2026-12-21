@@ -304,6 +304,9 @@ def _bulk_capture(monkeypatch):
 
     class _StubBlockManager:
         async def bulk_update_block_values_async(self, updates, actor, *, entry_writers=None):
+            # the calls are accumulated: an entry that goes to the guard
+            # on its own must not hide the owner's queued write
+            captured.setdefault("calls", []).append(dict(updates))
             captured["updates"] = dict(updates)
 
     _bulk_capture.manager = _StubBlockManager()
@@ -351,12 +354,29 @@ def _run_bulk(monkeypatch, params):
     return asyncio.run(batch._bulk_rethink_memory_async(params))
 
 
+def _the_pre_check_answers_yes(monkeypatch):
+    """The pre-check answers YES for every writer.
+
+    The pre-check reads the database; without one it cannot decide, and
+    an unknown neither supersedes nor replaces the owner's queued
+    write. So the tests that are about the SUPERSEDE need the
+    pre-check to answer.
+    """
+    from letta.agents.letta_agent_batch import LettaAgentBatch
+
+    async def _yes(self, target_block, agent_id):
+        return True
+
+    monkeypatch.setattr(LettaAgentBatch, "_batch_writer_may_write", _yes)
+
+
 def test_the_later_call_supersedes_and_the_earlier_names_it(monkeypatch):
     from letta.schemas.block import Block
 
     block = Block(label="system/persona", value="v", limit=500)
     state = _rethink_state(block)
     captured = _bulk_capture(monkeypatch)
+    _the_pre_check_answers_yes(monkeypatch)
 
     params = [
         _Param("agent-aaaa", state, {"new_memory": "first value", "target_block_label": "shared"}),
@@ -372,7 +392,67 @@ def test_the_later_call_supersedes_and_the_earlier_names_it(monkeypatch):
     assert captured["updates"] == {block.id: "second value"}, "the last call's value is the one applied"
 
 
+def test_an_unknown_pre_check_leaves_the_owners_queued_write_alone(monkeypatch):
+    """An UNKNOWN pre-check does not overwrite the owner's queued write.
+
+    The pre-check could not decide (it raised), so it answered None.
+    The owner's queued update must survive: overwriting it with this
+    caller's value would replace the owner's write, and then the bulk
+    guard would refuse this caller's write - the owner's write would be
+    lost and this caller would see "success".
+
+    So the owner's value is the one applied, and this caller's entry
+    goes to the bulk guard on its own.
+    """
+    from letta.schemas.block import Block
+
+    block = Block(label="system/persona", value="v", limit=500)
+    state = _rethink_state(block)
+    captured = _bulk_capture(monkeypatch)
+
+    from letta.agents.letta_agent_batch import LettaAgentBatch
+
+    async def _unknown(self, target_block, agent_id):
+        return None
+
+    monkeypatch.setattr(LettaAgentBatch, "_batch_writer_may_write", _unknown)
+
+    params = [
+        _Param("agent-aaaa", state, {"new_memory": "the owner's value", "target_block_label": "shared"}),
+        _Param("agent-bbbb", state, {"new_memory": "the other call's value", "target_block_label": "shared"}),
+    ]
+    results = _run_bulk(monkeypatch, params)
+
+    # the owner's value is the one that was written: the owner's entry
+    # goes to the bulk update, and the unknown entry goes to the guard
+    # on its own - the guard re-checks the ownership, and the owner's
+    # write is not replaced by it
+    owner_writes = [call for call in captured["calls"] if call.get(block.id) == "the owner's value"]
+    assert owner_writes, (
+        f"the owner's queued write never reached the bulk update: {captured['calls']}"
+    )
+    # and this caller's write did not go out with the OWNER's write:
+    # the owner's update carried the owner's value alone
+    owner_calls = [call for call in captured["calls"] if call.get(block.id) == "the owner's value"]
+    assert len(owner_calls) == 1, (
+        f"the owner's value went out more than once: {captured['calls']}"
+    )
+    assert all(call.get(block.id) != "the other call's value" for call in owner_calls), (
+        f"the owner's update carried the other call's value: {captured['calls']}"
+    )
+    # and this caller's write did not go out with the OWNER's write:
+    # the owner's update carried the owner's value alone
+    owner_calls = [call for call in captured["calls"] if call.get(block.id) == "the owner's value"]
+    assert len(owner_calls) == 1, (
+        f"the owner's value went out more than once: {captured['calls']}"
+    )
+    assert all(call.get(block.id) != "the other call's value" for call in owner_calls), (
+        f"the owner's update carried the other call's value: {captured['calls']}"
+    )
+
+
 def test_the_reverse_order_supersedes_the_same_way(monkeypatch):
+    _the_pre_check_answers_yes(monkeypatch)
     from letta.schemas.block import Block
 
     block = Block(label="system/persona", value="v", limit=500)
