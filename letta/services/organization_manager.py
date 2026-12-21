@@ -1,3 +1,4 @@
+import datetime
 from typing import List, Optional
 
 from letta.constants import DEFAULT_ORG_ID, DEFAULT_ORG_NAME
@@ -80,6 +81,27 @@ class OrganizationManager:
         """Delete an organization by marking it as deleted. Raises NoResultFound if not found."""
         async with db_registry.async_session() as session:
             organization = await OrganizationModel.read_async(db_session=session, identifier=org_id)
+
+            # The block's `owner_agent_id` is ON DELETE RESTRICT, and the
+            # ORM's cascade deletes the agents before the blocks - so a
+            # block that still names its owner agent made the whole
+            # organization delete fail with a foreign key violation.
+            #
+            # The owner reference is cleared first: the block is going
+            # away with the organization, so the reference is moot. The
+            # deletion marker is stamped at the same time, which is what
+            # it means - the owning agent is gone.
+            from sqlalchemy import update
+
+            from letta.orm.block import Block as BlockModel
+
+            await session.execute(
+                update(BlockModel)
+                .where(BlockModel.organization_id == org_id, BlockModel.owner_agent_id.is_not(None))
+                .values(owner_agent_id=None, owner_cleared_at=datetime.datetime.now(datetime.timezone.utc))
+            )
+            await session.commit()
+
             await organization.hard_delete_async(session)
 
     @enforce_types

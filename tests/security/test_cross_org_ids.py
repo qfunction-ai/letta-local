@@ -3930,6 +3930,72 @@ def test_pg_the_set_owner_route_clears_the_deletion_marker(fresh_pg):
         asyncio.run(engine.dispose())
 
 
+def test_pg_the_organization_hard_delete_survives_the_owner_foreign_key(fresh_pg):
+    """On Postgres: the organization hard-delete must work even when a
+    block still names its owner agent.
+
+    The block's `owner_agent_id` is ON DELETE RESTRICT, so deleting the
+    agents before their blocks would fail the whole delete. This case
+    proves it either way: the delete succeeds, or the failure is the
+    FK and the order is fixed.
+    """
+    engine, factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
+
+    async def _body():
+        from sqlalchemy import select
+
+        from letta.orm.agent import Agent as AgentModel
+        from letta.orm.block import Block as BlockModel
+        from letta.orm.organization import Organization
+        from letta.orm.user import User
+        from letta.services.organization_manager import OrganizationManager
+
+        org_id = f"org-{uuid.uuid4()}"
+        agent_id = f"agent-{uuid.uuid4()}"
+        block_id = f"block-{uuid.uuid4()}"
+        async with factory() as session:
+            session.add(Organization(id=org_id, name="the org", privileged_tools=False))
+            session.add(User(id=f"user-{uuid.uuid4()}", name="op", organization_id=org_id))
+            session.add(
+                AgentModel(
+                    id=agent_id,
+                    name="the owner",
+                    organization_id=org_id,
+                    message_buffer_autoclear=False,
+                    hidden=False,
+                )
+            )
+            await session.flush()
+            session.add(
+                BlockModel(
+                    id=block_id,
+                    label="persona",
+                    value="content",
+                    organization_id=org_id,
+                    owner_agent_id=agent_id,
+                )
+            )
+            await session.commit()
+
+        # the delete: the org goes, and the block's owner FK must not
+        # break it
+        await OrganizationManager().delete_organization_by_id_async(org_id)
+
+        async with factory() as session:
+            org = (await session.execute(select(Organization).where(Organization.id == org_id))).scalar_one_or_none()
+            block = (await session.execute(select(BlockModel).where(BlockModel.id == block_id))).scalar_one_or_none()
+            agent = (await session.execute(select(AgentModel).where(AgentModel.id == agent_id))).scalar_one_or_none()
+        assert org is None, "the organization survived the delete"
+        assert block is None, "the block survived the organization delete"
+        assert agent is None, "the agent survived the organization delete"
+
+    try:
+        asyncio.run(_body())
+    finally:
+        asyncio.run(engine.dispose())
+
+
 def test_pg_set_owner_operation_in_org_and_cross_org_refused(fresh_pg):
     """On Postgres: an in-organization owner assignment works and a
     cross-organization target is refused (NoResultFound → 404). The
