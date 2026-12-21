@@ -30,7 +30,13 @@ services:
       - LETTA_ADMIN_DATA_PLANE=allow
       # v0.16.40 (E-1 witness): optional encryption key — set only by the
       # e1_secrets_witness.sh second generation; unset means no key (gen 1).
-      - LETTA_ENCRYPTION_KEY=${LETTA_ENCRYPTION_KEY:-}
+      # The encryption key is a VARIABLE (the e1 override reads it):
+      # a fixed value here would give every generation of the
+      # witness the same key, so the generation that runs with
+      # NO key would find a key that does not match what the
+      # database was encrypted with, and the preflight would
+      # refuse to start.
+      - LETTA_ENCRYPTION_KEY=${E1_ENCRYPTION_KEY:-}
       # Interim-311 (N-3): a live-looking vLLM credential the server holds.
       # VLLM_API_BASE is unreachable on purpose so nothing is ever called.
       # The in-sandbox probe (check 35) must prove tool code can't read the key.
