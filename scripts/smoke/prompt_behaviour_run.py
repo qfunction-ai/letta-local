@@ -705,7 +705,7 @@ def main() -> int:
                 f"{entry['case'][:44]} {entry['mode']} {entry['prompt']}: {entry['passes']}/{entry['runs']}"
             )
 
-    print(f"\n=== the pass bar ===")
+    print("\n=== the pass bar ===")
     print(f"the bar: every case passes every run ({len(results)} rows, {args.runs} runs each)")
     if failures:
         print(f"the bar is NOT met: {len(failures)} row(s) below the bar:")
