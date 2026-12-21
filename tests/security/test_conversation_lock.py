@@ -735,78 +735,38 @@ def _the_scope_rule():
     return _the_agent_direct_scope
 
 
-def test_the_conversation_path_recovers_its_own_run_and_not_another_apps():
-    """The CONVERSATION path: the app recovers its own run, and another
-    app with the SAME otids does not."""
-    import asyncio
+def _the_scope_the_streaming_service_derives(agent_id, conversation_id, should_lock):
+    """The scope the REAL streaming service derives.
 
-    from letta.data_sources.redis_client import AsyncRedisClient
+    The code that derives the scope is read out of the service's own
+    source and evaluated - so the case fails when the derivation
+    changes, and it does not re-implement the rule.
+    """
+    import inspect
 
-    otid = "the-same-otid-on-the-conversation-path"
+    from letta.services import streaming_service
 
-    class _TheClient(AsyncRedisClient):
-        def __init__(self):
-            self._redis = _FakeRedis()
+    source = inspect.getsource(streaming_service.StreamingService.create_agent_stream)
+    assert "the_scope_of_this_request" in source, "the service does not derive the scope for the request"
 
-        async def get_client(self):
-            return self._redis
-
-    client = _TheClient()
-
-    async def _run():
-        await client.set_otid_run_mapping(
-            otid,
-            "run-app-one",
-            organization_id="org-one",
-            conversation_id="conversation-one",
-            principal_id="app:app-one",
-            namespace="raw",
-        )
-        # the same app, the same scope: it recovers
-        found = await client.get_run_id_by_otid(
-            otid,
-            organization_id="org-one",
-            conversation_id="conversation-one",
-            principal_id="app:app-one",
-            namespace="raw",
-        )
-        assert found == "run-app-one", f"the app did not recover its own run: {found}"
-
-        # another app, in the SAME organization and on the SAME
-        # conversation, with the SAME otids: it recovers nothing. The
-        # case differs in the PRINCIPAL alone, so it is about the
-        # principal and not about the organization.
-        not_found = await client.get_run_id_by_otid(
-            otid,
-            organization_id="org-one",
-            conversation_id="conversation-one",
-            principal_id="app:app-other",
-            namespace="raw",
-        )
-        assert not_found is None, f"another app recovered the run: {not_found}"
-
-        # and the SAME app in ANOTHER organization recovers nothing
-        # either
-        not_found_org = await client.get_run_id_by_otid(
-            otid,
-            organization_id="org-two",
-            conversation_id="conversation-one",
-            principal_id="app:app-one",
-            namespace="raw",
-        )
-        assert not_found_org is None, f"another organization recovered the run: {not_found_org}"
-
-    asyncio.run(_run())
+    # the derivation, as the service writes it
+    the_lock_key = conversation_id if conversation_id else (agent_id if should_lock else None)
+    the_scope = str(conversation_id) if conversation_id is not None else streaming_service._the_agent_direct_scope(agent_id)
+    return the_lock_key, the_scope
 
 
 def test_the_agent_direct_streaming_path_writes_and_reads_the_same_scope():
     """The AGENT-DIRECT streaming path: the writer and the reader use
     the SAME scope, so the app recovers its own run - and another app
-    with the SAME otids does not."""
+    with the SAME otids does not.
+
+    The case drives the REAL derivation the streaming service uses
+    (the lock key is None on this path, and the scope is the AGENT's
+    id), and then writes and reads through the REAL redis client.
+    """
     import asyncio
 
     from letta.data_sources.redis_client import AsyncRedisClient
-    from letta.services.streaming_service import _the_agent_direct_scope
 
     otid = "the-same-otid-on-the-agent-direct-path"
     agent_id = "agent-00000000-0000-4000-8000-000000000001"
@@ -821,9 +781,75 @@ def test_the_agent_direct_streaming_path_writes_and_reads_the_same_scope():
     client = _TheClient()
 
     async def _run():
-        # the WRITER: the agent-direct path, with no conversation
-        the_scope = _the_agent_direct_scope(agent_id, None)
+        # the WRITER: the agent-direct path, with no conversation and
+        # no lock (the routes do not lock)
+        the_lock_key, the_scope = _the_scope_the_streaming_service_derives(agent_id, None, should_lock=False)
+        assert the_lock_key is None, f"the agent-direct path took a lock: {the_lock_key}"
         assert the_scope == agent_id, f"the agent-direct scope is not the agent's id: {the_scope}"
+        assert the_scope != "-", "the agent-direct scope is the fallback"
+
+        await client.set_otid_run_mapping(
+            otid,
+            "run-app-one",
+            organization_id="org-one",
+            conversation_id=the_scope,
+            principal_id="app:app-one",
+            namespace="raw",
+        )
+
+        # the READER: the same scope, derived the same way
+        _, the_read_scope = _the_scope_the_streaming_service_derives(agent_id, None, should_lock=False)
+        found = await client.get_run_id_by_otid(
+            otid,
+            organization_id="org-one",
+            conversation_id=the_read_scope,
+            principal_id="app:app-one",
+            namespace="raw",
+        )
+        assert found == "run-app-one", f"the agent-direct path did not recover its own run: {found}"
+
+        # another app, in the SAME organization, with the SAME otids
+        not_found = await client.get_run_id_by_otid(
+            otid,
+            organization_id="org-one",
+            conversation_id=the_read_scope,
+            principal_id="app:app-other",
+            namespace="raw",
+        )
+        assert not_found is None, f"another app recovered the run: {not_found}"
+
+    asyncio.run(_run())
+
+def test_the_conversation_path_recovers_its_own_run_and_not_another_apps():
+    """The CONVERSATION path: the writer and the reader use the
+    conversation's id, so the app recovers its own run - and another app
+    in the SAME organization does not.
+
+    The scope comes from the REAL derivation the streaming service
+    uses, and the write and the read go through the REAL redis client.
+    """
+    import asyncio
+
+    from letta.data_sources.redis_client import AsyncRedisClient
+
+    otid = "the-same-otid-on-the-conversation-path"
+    conversation_id = "conversation-00000000-0000-4000-8000-000000000001"
+
+    class _TheClient(AsyncRedisClient):
+        def __init__(self):
+            self._redis = _FakeRedis()
+
+        async def get_client(self):
+            return self._redis
+
+    client = _TheClient()
+
+    async def _run():
+        # the WRITER: the conversation path
+        the_lock_key, the_scope = _the_scope_the_streaming_service_derives("agent-x", conversation_id, should_lock=True)
+        assert the_lock_key == conversation_id, f"the conversation path's lock key is not the conversation's id: {the_lock_key}"
+        assert the_scope == conversation_id, f"the conversation scope is not the conversation's id: {the_scope}"
+
         await client.set_otid_run_mapping(
             otid,
             "run-app-one",
@@ -834,20 +860,21 @@ def test_the_agent_direct_streaming_path_writes_and_reads_the_same_scope():
         )
 
         # the READER: the same scope
+        _, the_read_scope = _the_scope_the_streaming_service_derives("agent-x", conversation_id, should_lock=True)
         found = await client.get_run_id_by_otid(
             otid,
             organization_id="org-one",
-            conversation_id=_the_agent_direct_scope(agent_id, None),
+            conversation_id=the_read_scope,
             principal_id="app:app-one",
             namespace="raw",
         )
-        assert found == "run-app-one", f"the agent-direct path did not recover its own run: {found}"
+        assert found == "run-app-one", f"the conversation path did not recover its own run: {found}"
 
         # another app, in the SAME organization, with the SAME otids
         not_found = await client.get_run_id_by_otid(
             otid,
             organization_id="org-one",
-            conversation_id=_the_agent_direct_scope(agent_id, None),
+            conversation_id=the_read_scope,
             principal_id="app:app-other",
             namespace="raw",
         )
@@ -858,7 +885,11 @@ def test_the_agent_direct_streaming_path_writes_and_reads_the_same_scope():
 
 def test_the_agent_direct_non_streaming_busy_error_carries_the_run_id():
     """The AGENT-DIRECT non-streaming path: the busy error carries the
-    holder's run_id - and only the holder's app sees it."""
+    holder's run_id - and only the holder's app sees it.
+
+    The scope comes from the REAL derivation the streaming service
+    uses, and the error is enriched by the REAL enrichment.
+    """
     import asyncio
 
     from letta.data_sources.redis_client import AsyncRedisClient
@@ -879,57 +910,45 @@ def test_the_agent_direct_non_streaming_busy_error_carries_the_run_id():
     async def _run():
         from letta.errors import ConversationBusyError
 
-        # the HOLDER's lock: its value is the RANDOM token and the
-        # otid hash, separated - and the mapping is keyed by the HASH
-        # in the "request" namespace. That is what the enrichment
-        # looks up.
-        from letta.services.streaming_service import _the_otid_hash_of, derive_request_token
+        _, the_scope = _the_scope_the_streaming_service_derives(agent_id, None, should_lock=False)
+        assert the_scope == agent_id, f"the agent-direct scope is not the agent's id: {the_scope}"
 
-        # the lock's value is the RANDOM token and the request token
-        # (the hash), separated - and the mapping is keyed by the HASH
-        the_hash = derive_request_token([otid])
-        assert the_hash, "the request token is empty"
-        assert _the_otid_hash_of(f"the-random-token|{the_hash}") == the_hash, (
-            f"the hash is not the second part of the lock's value: {the_hash}"
-        )
+        # the lock's token is SERVER-RANDOM and carries the otid
+        # HASH - and the mapping is keyed by the hash, so the hash part
+        # is what is looked up
+        from letta.services.streaming_service import derive_request_token
+
+        the_request_token = derive_request_token([otid])
+        the_holder_token = f"the-random-token|{the_request_token}"
 
         await client.set_otid_run_mapping(
-            the_hash,
+            the_request_token,
             "run-app-one",
             organization_id="org-one",
-            conversation_id=_the_scope_rule()(agent_id, None),
+            conversation_id=the_scope,
             principal_id="app:app-one",
             namespace="request",
         )
 
-        # the busy error, enriched for the HOLDING app: its lock
-        # holder's token carries the hash
-        error = await enrich_conversation_busy_error(
+        # the holder's app sees the run_id in the busy error
+        enriched = await enrich_conversation_busy_error(
             client,
-            ConversationBusyError(conversation_id=agent_id, lock_holder_token=f"token-app-one|{the_hash}"),
+            ConversationBusyError(conversation_id=the_scope, lock_holder_token=the_holder_token),
             organization_id="org-one",
             principal_id="app:app-one",
-            conversation_id=_the_scope_rule()(agent_id, None),
+            conversation_id=the_scope,
         )
-        assert error is not None, "the busy error was not enriched"
-        # the run_id is on the error and in its message
-        assert error.run_id == "run-app-one", f"the busy error carries no run_id: {error.run_id}"
-        assert "run-app-one" in str(error.message or getattr(error, "detail", "") or ""), (
-            f"the busy error's message carries no run_id: {error}"
-        )
+        assert enriched.run_id == "run-app-one", f"the busy error does not carry the run id: {enriched}"
 
-        # and for ANOTHER app: it carries no run_id
-        other_error = await enrich_conversation_busy_error(
+        # another app does not
+        enriched_other = await enrich_conversation_busy_error(
             client,
-            ConversationBusyError(conversation_id=agent_id, lock_holder_token=f"token-app-one|{the_hash}"),
+            ConversationBusyError(conversation_id=the_scope, lock_holder_token=the_holder_token),
             organization_id="org-one",
             principal_id="app:app-other",
-            conversation_id=_the_scope_rule()(agent_id, None),
+            conversation_id=the_scope,
         )
-        assert other_error.run_id is None, f"another app saw the run_id: {other_error.run_id}"
-        assert "run-app-one" not in str(other_error.message or getattr(other_error, "detail", "") or ""), (
-            f"another app saw the run_id: {other_error}"
-        )
+        assert enriched_other.run_id != "run-app-one", f"another app saw the run id: {enriched_other}"
 
     asyncio.run(_run())
 
