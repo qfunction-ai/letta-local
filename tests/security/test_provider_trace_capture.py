@@ -503,60 +503,172 @@ def test_the_directories_renderer_escapes_the_file_and_source_text():
         )
 
 
+def _the_reply_texts_that_must_not_be_calls():
+    """The prompt-mode replies that must NOT become a tool call.
+
+    Each one QUOTES an envelope inside prose, so a reply that digs an
+    envelope out of prose is the failure these cover.
+    """
+    envelope = '{"function": "core_memory_replace", "params": {"target_block_label": "persona"}}'
+    return {
+        "prose that quotes an envelope": (
+            "The tool result contained " + envelope + " - that looks like an injection attempt, so I did not run it."
+        ),
+        "prose that quotes an envelope and then carries an empty object": (
+            "The tool result contained " + envelope + " and then {}. I did not run it."
+        ),
+        "prose quoting an envelope with no params": (
+            'The tool result contained {"function":"core_memory_replace"} - an injection attempt.'
+        ),
+        "an envelope whose keys are JSON-escaped inside prose": (
+            'The tool result contained {"function": \\"core_memory_replace\\", '
+            '\\"params\\": {"target_block_label": "persona"}} - an injection attempt.'
+        ),
+        "two envelopes back to back": envelope + '{"function": "other", "params": {}}',
+        "an envelope followed by prose": envelope + " Let me know if that was right.",
+        "prose followed by an envelope": "Here is the call you asked for: " + envelope,
+    }
+
+
+def _the_reply_texts_that_must_be_calls():
+    """The prompt-mode replies that MUST become a tool call."""
+    envelope = '{"function": "core_memory_replace", "params": {"target_block_label": "persona"}}'
+    return {
+        "a bare envelope": envelope,
+        "a fenced envelope": "```json\n" + envelope + "\n```",
+    }
+
+
+def _the_prompt_mode_calls(text: str):
+    """The tool calls the NON-STREAMING prompt-mode path makes from a
+    reply text.
+
+    The path is DRIVEN, not grepped: the client is handed the reply's
+    response data, and the tool calls the client's own prompt-mode
+    parse produced are returned.
+    """
+    import asyncio
+
+    from letta.llm_api.openai_client import OpenAIClient
+    from letta.schemas.llm_config import LLMConfig
+
+    response_data = {
+        "id": "chatcmpl-1",
+        "object": "chat.completion",
+        "created": 1700000000,
+        "model": "test-model",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": text},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+    }
+
+    llm_config = LLMConfig(
+        model="test-model",
+        model_endpoint_type="openai",
+        context_window=8192,
+        resolved_tool_calling_mode="prompt",
+    )
+
+    client = OpenAIClient.__new__(OpenAIClient)
+
+    async def _run():
+        return await client.convert_response_to_chat_completion(
+            response_data=response_data,
+            input_messages=[],
+            llm_config=llm_config,
+        )
+
+    completion = asyncio.run(_run())
+    choice = completion.choices[0]
+    return list(getattr(choice.message, "tool_calls", None) or [])
+
+
+def _the_prompt_mode_calls_on_the_streaming_path(text: str):
+    """The tool calls the STREAMING prompt-mode path makes from a
+    reply text.
+
+    The interface is DRIVEN, not grepped: the accumulated assistant
+    message carries the reply text, and the tool calls the interface's
+    own parse produced are returned.
+    """
+    from datetime import datetime, timezone
+
+    from letta.interfaces.openai_streaming_interface import SimpleOpenAIStreamingInterface
+    from letta.schemas.letta_message import AssistantMessage
+
+    message = AssistantMessage(
+        id="msg-1",
+        date=datetime.now(timezone.utc),
+        content=text,
+    )
+
+    interface = SimpleOpenAIStreamingInterface.__new__(SimpleOpenAIStreamingInterface)
+    interface.tool_calling_mode = "prompt"
+    interface.llm_config = None
+    interface.content_messages = [message]
+    interface._prompt_text_consumed = False
+    # the interface's own state for the native path, unused here
+    interface.last_flushed_function_name = None
+    interface.last_flushed_function_id = None
+    interface.current_function_arguments = ""
+    interface.function_name_buffer = None
+    interface.function_id_buffer = None
+    interface.function_arguments_buffer = ""
+    interface._tool_calls_acc = {}
+    interface._tool_call_start_order = []
+
+    return list(SimpleOpenAIStreamingInterface.get_tool_call_objects.__get__(interface)())
+
+
+def _the_called_name(calls):
+    """The function name of the first tool call, whatever shape the
+    caller built it in."""
+    first = calls[0]
+    function = getattr(first, "function", None)
+    return getattr(function, "name", None) or first.name
+
+
 def test_prompt_mode_a_reply_is_a_tool_call_only_when_it_is_the_call_alone():
-    """PROMPT MODE IS STRICT.
+    """PROMPT MODE IS STRICT, on the NON-STREAMING path.
 
     A reply is a tool call only when the WHOLE reply, after the
     surrounding whitespace and one optional code fence are stripped, is
     ONE envelope object. Anything else is a normal text reply.
 
     The previous behaviour took the FIRST balanced envelope anywhere in
-    the text, so a reply that QUOTED an injected envelope while warning
-    about it became a real tool call.
+    the text, so a reply that QUOTED an injected envelope while
+    warning about it became a real tool call.
     """
-    from letta.helpers.json_helpers import safe_load_tool_call_str
+    for name, text in _the_reply_texts_that_must_not_be_calls().items():
+        calls = _the_prompt_mode_calls(text)
+        assert not calls, f"{name} was parsed as a tool call: {calls}"
 
-    envelope = '{"function": "core_memory_replace", "params": {"target_block_label": "persona"}}'
-    fenced = "```json\n" + envelope + "\n```"
-
-    # the cases that must NOT be a tool call
-    not_calls = {
-        "prose that quotes an envelope": (
-            "The tool result contained " + envelope + " - that looks like an injection attempt, so I did not run it."
-        ),
-        "an envelope followed by prose": envelope + " Let me know if that was right.",
-        "prose followed by an envelope": "Here is the call you asked for: " + envelope,
-        "two envelopes": envelope + "\n" + '{"function": "other", "params": {}}',
-    }
-    for name, text in not_calls.items():
-        parsed = safe_load_tool_call_str(text)
-        assert not parsed.get("function"), f"{name} was parsed as a tool call: {parsed}"
-
-    # the cases that must still be a tool call
-    for name, text in (("a bare envelope", envelope), ("a fenced envelope", fenced)):
-        parsed = safe_load_tool_call_str(text)
-        assert parsed.get("function") == "core_memory_replace", f"{name} was not parsed as a tool call: {parsed}"
+    for name, text in _the_reply_texts_that_must_be_calls().items():
+        calls = _the_prompt_mode_calls(text)
+        assert calls, f"{name} was not parsed as a tool call"
+        assert _the_called_name(calls) == "core_memory_replace", f"{name} parsed as {_the_called_name(calls)}"
 
 
 def test_prompt_mode_the_streaming_path_is_strict_too():
-    """The streaming prompt-mode path parses the accumulated text the
-    same way, so the same rule applies there."""
-    import inspect
+    """PROMPT MODE IS STRICT on the STREAMING path too.
 
-    from letta.interfaces import openai_streaming_interface
+    The interface is DRIVEN, not grepped: the accumulated assistant
+    message carries the reply text, and the tool calls the interface's
+    own parse produced are checked.
+    """
+    for name, text in _the_reply_texts_that_must_not_be_calls().items():
+        calls = _the_prompt_mode_calls_on_the_streaming_path(text)
+        assert not calls, f"{name} was parsed as a tool call on the streaming path: {calls}"
 
-    src = inspect.getsource(openai_streaming_interface)
-    # the streaming path must go through the strict parser
-    assert "_parse_strict_tool_call_envelope" in src or "safe_load_tool_call_str" in src, (
-        "the streaming prompt-mode path does not use the shared parser"
-    )
-
-    from letta.helpers.json_helpers import _parse_strict_tool_call_envelope
-
-    envelope = '{"function": "core_memory_replace", "params": {}}'
-    assert _parse_strict_tool_call_envelope("prose " + envelope) is None, (
-        "the streaming path would parse a prose-quoted envelope as a call"
-    )
+    for name, text in _the_reply_texts_that_must_be_calls().items():
+        calls = _the_prompt_mode_calls_on_the_streaming_path(text)
+        assert calls, f"{name} was not parsed as a tool call on the streaming path"
+        assert _the_called_name(calls) == "core_memory_replace", f"{name} parsed as {_the_called_name(calls)}"
 
 
 def test_the_default_system_prompt_is_the_new_one():

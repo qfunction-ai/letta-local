@@ -754,7 +754,7 @@ class SimpleOpenAIStreamingInterface:
 
         # Prompt-based tool calling: parse text content as a JSON tool call
         if self.tool_calling_mode == "prompt":
-            from letta.agents.helpers import _safe_load_tool_call_str
+            from letta.helpers.json_helpers import _parse_strict_tool_call_envelope
             from letta.utils import get_tool_call_id
 
             # Concatenate all text content from content_messages
@@ -768,10 +768,13 @@ class SimpleOpenAIStreamingInterface:
             text_content = "".join(text_parts).strip()
 
             if text_content:
-                # llm_config passed for parity with the non-streaming path
-                # (json_repair_level repair behavior) and with the stream-end
-                # decision in process() — same parser, same input, same result.
-                parsed = _safe_load_tool_call_str(text_content, llm_config=self.llm_config)
+                # PROMPT MODE IS STRICT: the reply must BE the envelope.
+                # Nothing else touches this text - no "}{" cut-down, no
+                # clean_json, no regex repair - so a reply that QUOTES
+                # an envelope stays a text reply. The same parser and
+                # the same input as the non-streaming path, so the two
+                # agree.
+                parsed = _parse_strict_tool_call_envelope(text_content)
                 if parsed and parsed.get("function"):
                     import json
                     func_name = parsed["function"]
