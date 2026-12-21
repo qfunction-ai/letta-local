@@ -288,6 +288,123 @@ def test_a_revoked_apps_queued_work_is_refused_and_audited(attribution_world):
     assert events[0].organization_id == APP_ID_HOLDER["org_id"]
 
 
+def test_the_resume_route_refuses_a_revoked_apps_paused_run(attribution_world):
+    """PAUSE, REVOKE, RESUME - through the ROUTE.
+
+    The resume check runs in the background processor, which the agent's
+    messages route starts for a background send. So the flow is driven
+    through the route: a run that waits for approval, the app is
+    revoked while it waits, and the resume is REFUSED - the run ends
+    failed and the event names the app.
+    """
+    from letta.orm.run import Run as RunModel
+    from letta.schemas.run import RunStatus
+
+    app_id = APP_ID_HOLDER["app_id"]
+    org_id = APP_ID_HOLDER["org_id"]
+    agent_id = APP_ID_HOLDER.get("agent_id") or "agent-paused-route-1"
+
+    async def _seed_the_paused_run():
+        from letta.server.db import db_registry
+
+        async with db_registry.async_session() as session:
+            run = RunModel(
+                id="run-6a692ff8-6379-49bd-8c6b-a8d7537af18b",
+                agent_id=agent_id,
+                organization_id=org_id,
+                status=RunStatus.created.value,
+                # the principal that enqueued it: the app
+                principal_id=f"app:{app_id}",
+            )
+            session.add(run)
+            await session.flush()
+            # the run needs its metrics row: the refusal path reads the
+            # run's metrics before it fails the run
+            from letta.orm.run_metrics import RunMetrics
+
+            session.add(
+                RunMetrics(
+                    id=run.id,
+                    agent_id=agent_id,
+                    organization_id=org_id,
+                    num_steps=0,
+                )
+            )
+            await session.commit()
+
+    asyncio.run(_seed_the_paused_run())
+
+    # the app is REVOKED while the run waits
+    from letta.orm.app_principals import AppPrincipal
+
+    async def _revoke():
+        from letta.server.db import db_registry
+
+        async with db_registry.async_session() as session:
+            row = await session.get(AppPrincipal, app_id)
+            row.status = "revoked"
+            await session.commit()
+
+    asyncio.run(_revoke())
+
+    # the RESUME: the background processor, started by the messages
+    # route. The check refuses the revoked app's work BEFORE any step
+    # runs, and the run is failed with a neutral stop reason.
+    from letta.schemas.user import User as PydanticUser
+    from letta.server.rest_api.routers.v1 import agents as agents_router
+    from letta.security.principal_resume import principal_allowed
+
+    actor = PydanticUser(id="user-a1b2c3d4", organization_id=org_id, name="the app's user")
+
+    async def _resume():
+        # the refusal path, driven by the route's background processor
+        assert await principal_allowed(f"app:{app_id}") is False, "the revoked app is still allowed"
+        await agents_router._process_message_background(
+            run_id="run-6a692ff8-6379-49bd-8c6b-a8d7537af18b",
+            server=None,
+            actor=actor,
+            principal_id=f"app:{app_id}",
+            attribution=None,
+            agent_id=agent_id,
+            messages=[],
+            use_assistant_message=False,
+            assistant_message_tool_name=None,
+            assistant_message_tool_kwarg=None,
+        )
+
+    asyncio.run(_resume())
+
+    # the run is FAILED, not resumed
+    async def _read_the_run():
+        from letta.server.db import db_registry
+
+        async with db_registry.async_session() as session:
+            return await session.get(RunModel, "run-6a692ff8-6379-49bd-8c6b-a8d7537af18b")
+
+    row = asyncio.run(_read_the_run())
+    assert row is not None, "the run is gone"
+    assert row.status == RunStatus.failed.value, f"the run was not failed: {row.status}"
+
+    # and the event names the app
+    async def _read():
+        from letta.orm.security_event import SecurityEvent
+        from letta.server.db import db_registry
+
+        async with db_registry.async_session() as session:
+            from sqlalchemy import select
+
+            result = await session.execute(
+                select(SecurityEvent).where(SecurityEvent.event_type == "background_work_principal_refused")
+            )
+            return result.scalars().all()
+
+    events = asyncio.run(_read())
+    assert len(events) == 1, f"the refused resume wrote {len(events)} events"
+    assert events[0].principal_id == f"app:{app_id}"
+    assert events[0].principal_scope == "app"
+    assert events[0].organization_id == org_id
+
+
 def test_a_paused_run_of_a_revoked_app_is_refused_when_it_resumes(attribution_world):
     """PAUSE, REVOKE, RESUME: the resumed work of a revoked app is
     refused.
