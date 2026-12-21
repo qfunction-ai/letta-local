@@ -49,6 +49,45 @@ class TestSignalScope:
         assert "cannot SIGNAL" in src or "cannot signal" in src.lower()
 
 
+class TestSignalScopeArgument:
+    """The signal-scope rule must check the TARGET argument.
+
+    rt_sigqueueinfo(tgid, sig, info) and rt_tgsigqueueinfo(tgid, sig,
+    uinfo) name the target process in the FIRST argument. The rule was
+    checked on arg 1 — the signal number — so on the ABI 4-5 entry
+    points a tool could signal another process whenever its own pid
+    happened to fit the signal-number range.
+    """
+
+    def _rule_args(self):
+        """The argument index each signal-scope rule is built with."""
+        import inspect
+
+        from letta.services.tool_sandbox import _landlock_ctypes
+
+        src = inspect.getsource(_landlock_ctypes.apply_seccomp_filter)
+        args = {}
+        for name in ("rt_sigqueueinfo", "rt_tgsigqueueinfo"):
+            for line in src.split("\n"):
+                if f'"{name}"' in line and "_refuse_when_arg0_not_own_pid" in line:
+                    marker = "arg_index="
+                    if marker in line:
+                        args[name] = int(line.split(marker)[1].split(")")[0].strip())
+                    else:
+                        args[name] = 0
+        return args
+
+    def test_the_signal_rules_check_the_target_argument(self):
+        args = self._rule_args()
+        assert "rt_sigqueueinfo" in args, "no rt_sigqueueinfo rule on this tree"
+        assert "rt_tgsigqueueinfo" in args, "no rt_tgsigqueueinfo rule on this tree"
+        assert args["rt_sigqueueinfo"] == 0, (
+            f"rt_sigqueueinfo checks arg {args['rt_sigqueueinfo']}, but the target is arg 0"
+        )
+        assert args["rt_tgsigqueueinfo"] == 0, (
+            f"rt_tgsigqueueinfo checks arg {args['rt_tgsigqueueinfo']}, but the target is arg 0"
+        )
+
 class TestBoundedOutput:
     def test_the_setting_exists_with_the_default(self):
         from letta.settings import tool_settings

@@ -414,8 +414,10 @@ def apply_seccomp_filter(blocked_syscalls, block_fork=True, allow_network=False,
         # Signal scope to OTHER processes (ABI 4-5 kernels have no
         # Landlock signal scope, so seccomp is the only bound): the tool
         # may signal itself, not siblings or other uids' processes.
-        # kill/tgkill take the target first (pid/tgid); rt_sigqueueinfo/
-        # rt_tgsigqueueinfo take it second. One comparator per rule.
+        # kill/tgkill take the target first (pid/tgid), and
+        # rt_sigqueueinfo/rt_tgsigqueueinfo take it first too (tgid);
+        # the target is always in the FIRST argument. One comparator per
+        # rule.
         if tool_pid is not None:
             _pid = int(tool_pid)
 
@@ -435,8 +437,14 @@ def apply_seccomp_filter(blocked_syscalls, block_fork=True, allow_network=False,
 
             _refuse_when_arg0_not_own_pid("kill")
             _refuse_when_arg0_not_own_pid("tgkill")
-            _refuse_when_arg0_not_own_pid("rt_sigqueueinfo", arg_index=1)
-            _refuse_when_arg0_not_own_pid("rt_tgsigqueueinfo", arg_index=1)
+            # rt_sigqueueinfo(tgid, sig, info) and
+            # rt_tgsigqueueinfo(tgid, sig, uinfo) name the TARGET
+            # process in the FIRST argument. The rule was checked on
+            # arg 1, which is the SIGNAL NUMBER, so on the ABI 4-5
+            # entry points a tool could signal another process whenever
+            # its own pid happened to fit the signal-number range.
+            _refuse_when_arg0_not_own_pid("rt_sigqueueinfo", arg_index=0)
+            _refuse_when_arg0_not_own_pid("rt_tgsigqueueinfo", arg_index=0)
             # these two name their target first and have no self-signal
             # use: refused outright
             _block_syscall(ctx, "tkill")
