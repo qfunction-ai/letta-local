@@ -1058,7 +1058,12 @@ def trace_method(func):
         if not _is_tracing_initialized:
             return await func(*args, **kwargs)
 
-        with tracer.start_as_current_span(_get_span_name(func, args)) as span:
+        # OpenTelemetry's own context manager records the exception -
+        # WITH ITS MESSAGE - when the block exits with one. So the
+        # wrapper opens the span with record_exception off and records
+        # the type itself: with the capture off, the message must
+        # reach no span.
+        with tracer.start_as_current_span(_get_span_name(func, args), record_exception=_payload_capture_enabled()) as span:
             _add_parameters_to_span(span, func, args, kwargs)
 
             try:
@@ -1115,7 +1120,12 @@ def trace_method(func):
         if not _is_tracing_initialized:
             return func(*args, **kwargs)
 
-        with tracer.start_as_current_span(_get_span_name(func, args)) as span:
+        # OpenTelemetry's own context manager records the exception -
+        # WITH ITS MESSAGE - when the block exits with one. So the
+        # wrapper opens the span with record_exception off and records
+        # the type itself: with the capture off, the message must
+        # reach no span.
+        with tracer.start_as_current_span(_get_span_name(func, args), record_exception=_payload_capture_enabled()) as span:
             _add_parameters_to_span(span, func, args, kwargs)
 
             try:

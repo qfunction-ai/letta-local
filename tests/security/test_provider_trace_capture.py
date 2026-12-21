@@ -266,6 +266,78 @@ def test_an_exception_message_reaches_no_span_when_the_capture_is_off(monkeypatc
     assert "exception.type" in span.attributes, f"the exception type was dropped: {span.attributes}"
 
 
+def test_the_exception_message_reaches_no_span_in_a_child_process():
+    """The exception's message reaches no span in a REAL process.
+
+    The in-process test mocks the span, so it can only prove what the
+    code does with the span it is given. This one runs the traced
+    function in a child process with the real OpenTelemetry SDK and an
+    in-memory exporter: the marker in the exception's message must
+    reach no span attribute and no span event.
+
+    A source grep does not count: the code is exercised.
+    """
+    import subprocess
+    import sys
+
+    marker = "canary-raw-model-output-child-process"
+
+    script = f"""
+import os
+os.environ["LETTA_PROVIDER_TRACE_CAPTURE"] = "false"
+
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+exporter = InMemorySpanExporter()
+provider = TracerProvider()
+provider.add_span_processor(SimpleSpanProcessor(exporter))
+trace.set_tracer_provider(provider)
+
+from letta.otel import tracing as tracing_mod
+
+# the capture is OFF
+tracing_mod._payload_capture_enabled = lambda: False
+tracing_mod._is_tracing_initialized = True
+
+@tracing_mod.trace_method
+def _raises():
+    raise ValueError("the model said: " + {marker!r})
+
+try:
+    _raises()
+except ValueError:
+    pass
+
+spans = exporter.get_finished_spans()
+assert spans, "no span was recorded"
+for span in spans:
+    attributes = {{k: str(v) for k, v in (span.attributes or {{}}).items()}}
+    for key, value in attributes.items():
+        assert {marker!r} not in value, "the message reached the span attribute " + key + ": " + value
+    for event in span.events:
+        for key, value in (event.attributes or {{}}).items():
+            assert {marker!r} not in str(value), "the message reached the span event: " + str(event.attributes)
+    assert attributes.get("exception.type") == "ValueError", "the exception type was not recorded: " + str(attributes)
+
+print("NO_MESSAGE_ON_SPAN_OK")
+"""
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join([p for p in (os.getcwd(), env.get("PYTHONPATH", "")) if p])
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=180,
+        env=env,
+    )
+    assert result.returncode == 0, f"the subprocess failed: {{result.stdout}}\n{{result.stderr}}"
+    assert "NO_MESSAGE_ON_SPAN_OK" in result.stdout, f"the subprocess did not report: {{result.stdout}}"
+
+
 def test_the_migration_index_step_uses_the_binds_own_engine():
     """The migration's CONCURRENTLY statements go out on a NEW
     connection from the migration's OWN engine, with AUTOCOMMIT set on
