@@ -149,6 +149,12 @@ for i in $(seq 1 30); do
   fi
   sleep 1
 done
+# The KEY FILE is in the smoke-data volume, and it survives a
+# `compose down` (without -v). Gen 1 runs with no key, so the file has
+# to go too - a server that reads the file would find gen 0's key and
+# the preflight would refuse to start. The file is removed through a
+# helper container on the volume, BEFORE the server's container starts.
+docker run --rm -v e1-smoke_smoke-data:/data alpine sh -c 'rm -f /data/keys/encryption_key' >/dev/null 2>&1 || true
 compose up -d letta
 wait_health
 
