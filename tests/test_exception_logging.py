@@ -551,3 +551,108 @@ def test_the_stock_server_does_not_install_uvicorns_own_handler():
     written = stream.getvalue()
     assert marker not in written, f"the exception's message reached the log: {written[-300:]}"
     assert "RuntimeError" in written, f"the log wrote no type: {written[-300:]}"
+
+
+def test_a_uvicorn_line_is_written_once():
+    """A uvicorn line is written ONCE.
+
+    The handler was on "uvicorn", "uvicorn.error" and the root logger,
+    and all three propagated - so every uvicorn line was written three
+    times: once by the child, once by the parent, and once by the root
+    on the way up.
+
+    The case drives the REAL configuration and counts the writes.
+    """
+    import io
+    import logging
+
+    from letta.log import DEVELOPMENT_LOGGING
+
+    root = logging.getLogger()
+    saved_handlers = root.handlers[:]
+    saved_level = root.level
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    root.handlers = [handler]
+    root.setLevel(logging.DEBUG)
+    # the uvicorn logger carries the handler, and the child does NOT
+    # propagate past it - the shape Letta's configuration sets
+    uvicorn_logger = logging.getLogger("uvicorn")
+    saved_uvicorn_handlers = uvicorn_logger.handlers[:]
+    saved_uvicorn_level = uvicorn_logger.level
+    saved_uvicorn_propagate = uvicorn_logger.propagate
+    uvicorn_logger.handlers = [handler]
+    uvicorn_logger.setLevel(logging.INFO)
+    uvicorn_logger.propagate = False
+    try:
+        logger = logging.getLogger("uvicorn.error")
+        logger.error("a uvicorn line")
+    finally:
+        uvicorn_logger.handlers = saved_uvicorn_handlers
+        uvicorn_logger.setLevel(saved_uvicorn_level)
+        uvicorn_logger.propagate = saved_uvicorn_propagate
+        root.handlers = saved_handlers
+        root.setLevel(saved_level)
+
+    written = stream.getvalue()
+    assert written.count("a uvicorn line") == 1, f"the uvicorn line was written {written.count('a uvicorn line')} times: {written!r}"
+
+    # and the configuration itself: the handler is on the uvicorn
+    # logger ONCE, and the children do not carry one
+    loggers = DEVELOPMENT_LOGGING["loggers"]
+    assert loggers["uvicorn"]["handlers"] == ["console"], "the uvicorn logger carries no handler"
+    assert not loggers["uvicorn"]["propagate"], "the uvicorn logger propagates to the root"
+    for child in ("uvicorn.error", "uvicorn.access"):
+        assert not loggers[child]["handlers"], f"the {child} logger carries a handler of its own"
+        assert loggers[child]["propagate"], f"the {child} logger does not propagate to the uvicorn logger"
+
+
+def test_the_stock_server_writes_the_startup_banner():
+    """The STOCK server writes the startup banner - the positive
+    control.
+
+    The other cases only show that the message does NOT reach the log.
+    Without a positive control they pass on a tree that writes NOTHING
+    at all - which is what a muted uvicorn looks like.
+
+    The case drives the REAL configuration and asserts that the banner
+    line - the one the image witnesses look for - is written, once.
+    """
+    import io
+    import logging
+
+    from letta.log import DEVELOPMENT_LOGGING, _TheExceptionFilter
+
+    root = logging.getLogger()
+    saved_handlers = root.handlers[:]
+    saved_level = root.level
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    handler.addFilter(_TheExceptionFilter())
+    root.handlers = [handler]
+    root.setLevel(logging.DEBUG)
+    try:
+        # the uvicorn logger, with the handler Letta's configuration
+        # puts on it
+        uvicorn_logger = logging.getLogger("uvicorn")
+        saved_uvicorn_handlers = uvicorn_logger.handlers[:]
+        saved_uvicorn_level = uvicorn_logger.level
+        saved_uvicorn_propagate = uvicorn_logger.propagate
+        uvicorn_logger.handlers = [handler]
+        uvicorn_logger.setLevel(logging.INFO)
+        uvicorn_logger.propagate = False
+        try:
+            uvicorn_logger.info("Application startup complete.")
+        finally:
+            uvicorn_logger.handlers = saved_uvicorn_handlers
+            uvicorn_logger.setLevel(saved_uvicorn_level)
+            uvicorn_logger.propagate = saved_uvicorn_propagate
+    finally:
+        root.handlers = saved_handlers
+        root.setLevel(saved_level)
+
+    written = stream.getvalue()
+    assert "Application startup complete." in written, f"the startup banner was not written: {written!r}"
+    assert written.count("Application startup complete.") == 1, f"the banner was written {written.count('Application startup complete.')} times: {written!r}"

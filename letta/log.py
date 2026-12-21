@@ -368,19 +368,25 @@ DEVELOPMENT_LOGGING = {
         # the startup banner was gone (and with it the image
         # witnesses' "the server started" check), and an ASGI
         # exception was logged as nothing at all.
+        #
+        # The handler is on the uvicorn logger ONCE, and the two
+        # children do NOT propagate: with the handler on all three and
+        # every one propagating, a uvicorn line was written THREE
+        # times - once by uvicorn.error, once by uvicorn, and once by
+        # the root logger on the way up.
         "uvicorn": {
             "level": "INFO",
             "handlers": ["console"],
-            "propagate": True,
+            "propagate": False,
         },
         "uvicorn.error": {
             "level": "INFO",
-            "handlers": ["console"],
+            "handlers": [],
             "propagate": True,
         },
         "uvicorn.access": {
             "level": "INFO",
-            "handlers": ["console"],
+            "handlers": [],
             "propagate": True,
         },
         # Reduce noise from ddtrace internal logging
