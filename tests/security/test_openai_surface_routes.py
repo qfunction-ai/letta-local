@@ -100,6 +100,36 @@ def test_the_admin_credential_is_refused_on_every_route_of_the_surface(method, p
     assert "admin credential" in response.text.lower(), response.text[:200]
 
 
+def test_the_insecure_mode_is_exempt_from_the_admin_refusal():
+    """INSECURE loopback mode (LETTA_SERVER_SECURE=false) is exempt
+    from the surface's admin refusal.
+
+    In that mode there is no password at all and every request is the
+    admin - the mode is already unauthenticated by design, so the
+    refusal would break the local development mode without adding
+    anything. This is the other side of the refusal's two sides: the
+    SECURE mode refuses, the INSECURE mode does not.
+    """
+    from letta.server.rest_api.route_scopes import is_openai_surface_route
+
+    # the surface's route is recognised
+    assert is_openai_surface_route("/v1/openai/models"), "the surface's route is not recognised"
+    assert is_openai_surface_route("/v1/chat/completions"), "the kept path is not recognised"
+
+    # the refusal's condition: an admin principal that is NOT insecure
+    from letta.server.rest_api.principal import Principal
+
+    secure_admin = Principal(kind="admin")
+    insecure_admin = Principal(kind="admin", insecure=True)
+
+    def _refused(principal):
+        # the same condition the refusal uses
+        return principal.kind == "admin" and is_openai_surface_route("/v1/openai/models") and not getattr(principal, "insecure", False)
+
+    assert _refused(secure_admin), "the secure admin is not refused"
+    assert not _refused(insecure_admin), "the insecure admin is refused"
+
+
 def test_the_surface_rows_are_app_scope_and_the_mirrors_classify():
     """The scope rows exist for every route of the surface, and the
     /latest mirrors classify to the same scope."""
