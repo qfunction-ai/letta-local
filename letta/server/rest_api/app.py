@@ -785,7 +785,7 @@ def create_application() -> "FastAPI":
 
     @app.exception_handler(DatabaseLockNotAvailableError)
     async def database_lock_not_available_handler(request: Request, exc: DatabaseLockNotAvailableError):
-        logger.warning(f"Lock not available: {type(exc).__name__}. Original exception: {exc.original_exception}")
+        logger.warning(f"Lock not available: {type(exc).__name__}")
         return JSONResponse(
             status_code=409,
             content={"detail": "The resource is currently locked by another operation. Please retry shortly."},
@@ -794,7 +794,7 @@ def create_application() -> "FastAPI":
 
     @app.exception_handler(DatabaseDeadlockError)
     async def database_deadlock_error_handler(request: Request, exc: DatabaseDeadlockError):
-        logger.error(f"Deadlock detected: {type(exc).__name__}. Original exception: {exc.original_exception}")
+        logger.error(f"Deadlock detected: {type(exc).__name__}")
         return JSONResponse(
             status_code=409,
             content={"detail": "A database deadlock was detected. Please retry your request."},
@@ -840,7 +840,7 @@ def create_application() -> "FastAPI":
 
     @app.exception_handler(DatabaseTimeoutError)
     async def database_timeout_error_handler(request: Request, exc: DatabaseTimeoutError):
-        logger.error(f"Timeout occurred: {type(exc).__name__}. Original exception: {exc.original_exception}")
+        logger.error(f"Timeout occurred: {type(exc).__name__}")
         if SENTRY_ENABLED:
             sentry_sdk.capture_exception(exc)
 

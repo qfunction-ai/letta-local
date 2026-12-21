@@ -14,6 +14,85 @@ from letta.settings import log_settings, settings, telemetry_settings
 selected_log_level = logging.DEBUG if settings.debug else logging.INFO
 
 
+def _the_exception_info(exc_info) -> dict:
+    """The exception's TYPE and FRAMES, and not its message.
+
+    The message may carry the model's output and the tool's text, and
+    so may the CHAINED causes' messages. So the message is not written:
+    the type is, and the traceback's FRAMES are (the values in a
+    frame's locals are not part of the formatted traceback).
+
+    format_tb, NOT format_exception: format_exception ends with the
+    "ExcType: message" line and with the chained causes' messages.
+    """
+    exc_type = exc_info[0] if exc_info else None
+    tb = exc_info[2] if exc_info and len(exc_info) > 2 else None
+    return {
+        "type": exc_type.__name__ if exc_type else None,
+        "stacktrace": "".join(traceback.format_tb(tb)) if tb else "",
+    }
+
+
+def _format_the_exception(exc_info) -> str:
+    """The exception's type and frames, as the TEXT every handler writes.
+
+    This is the ONE rule: the plain formatters, the datadog one and
+    the JSON one all write the exception through it, so no formatter
+    writes the exception's line - with its message, and with every
+    chained cause's message.
+    """
+    if not exc_info:
+        return ""
+    exc_type = exc_info[0] if exc_info else None
+    tb = exc_info[2] if exc_info and len(exc_info) > 2 else None
+    name = exc_type.__name__ if exc_type else "Exception"
+    frames = "".join(traceback.format_tb(tb)) if tb else ""
+    return f"{name}\n{frames}" if frames else name
+
+
+class _TheExceptionFilter(logging.Filter):
+    """Strip the exception's MESSAGE from every record.
+
+    The filter is installed on EVERY handler, so the rule is one rule:
+    the record's exc_info is replaced with one whose traceback is
+    rendered as the type and the frames - and with no message, and with
+    no chained cause's message.
+
+    The message may carry the model's output and the tool's text, and
+    it is not written anywhere.
+    """
+
+    def filter(self, record):
+        exc_info = getattr(record, "exc_info", None)
+        if not exc_info:
+            return True
+        exc_type = exc_info[0] if exc_info else None
+        tb = exc_info[2] if exc_info and len(exc_info) > 2 else None
+        # the frames are rendered on their own, and the type is the
+        # only description of the failure
+        frames = "".join(traceback.format_tb(tb)) if tb else ""
+        name = exc_type.__name__ if exc_type else "Exception"
+        record.exc_text = f"{name}\n{frames}" if frames else name
+        # the formatter writes exc_text and not the exception itself
+        record.exc_info = None
+        return True
+
+
+
+class _TheExceptionFormatter(logging.Formatter):
+    """The formatter that writes the exception's type and frames only.
+
+    It is installed on EVERY handler, so the stock deployment (which
+    uses the plain formatters) writes the same thing as the JSON one:
+    the type and the frames, and never the exception's line with its
+    message.
+    """
+
+    def formatException(self, ei):
+        return _format_the_exception(ei)
+
+
+
 class JSONFormatter(logging.Formatter):
     """
     Custom JSON formatter for structured logging with Datadog integration.
@@ -86,21 +165,10 @@ class JSONFormatter(logging.Formatter):
             # Fail silently if OTEL is not available
             pass
 
-        # Add exception info if present.
-        #
-        # The MESSAGE and the STACKTRACE may carry the model's output
-        # and the tool's text, so they are not written: the type is,
-        # and the traceback's FRAMES are (the values in a frame's
-        # locals are not part of the formatted traceback).
-        #
-        # format_tb, NOT format_exception: format_exception ends with
-        # the "ExcType: message" line (and with the CHAINED causes'
-        # messages), so the message would still be written.
+        # Add exception info if present: the type and the frames, by
+        # the ONE rule (the same one every other handler uses)
         if record.exc_info:
-            log_data["exception"] = {
-                "type": record.exc_info[0].__name__ if record.exc_info[0] else None,
-                "stacktrace": "".join(traceback.format_tb(record.exc_info[2])),
-            }
+            log_data["exception"] = _the_exception_info(record.exc_info)
 
         # Add any extra fields from the log record
         # These are custom fields passed via logging.info("msg", extra={...})
@@ -255,6 +323,11 @@ DEVELOPMENT_LOGGING = {
         "log_context": {
             "()": LogContextFilter,
         },
+        # the ONE exception rule: every handler writes the type and the
+        # frames, and never the exception's line with its message
+        "the_exception": {
+            "()": _TheExceptionFilter,
+        },
     },
     "handlers": {
         "console": {
@@ -262,7 +335,7 @@ DEVELOPMENT_LOGGING = {
             "class": "logging.StreamHandler",
             "stream": stdout,
             "formatter": _get_console_formatter(),
-            "filters": (["datadog_env"] if telemetry_settings.enable_datadog and not log_settings.json_logging else []) + ["log_context"],
+            "filters": (["datadog_env"] if telemetry_settings.enable_datadog and not log_settings.json_logging else []) + ["log_context", "the_exception"],
         },
     },
     "root": {  # Root logger handles all logs
@@ -300,7 +373,7 @@ if not _SANDBOXED_TOOL_EXECUTION:
         "maxBytes": 1024**2 * 10,  # 10 MB per file
         "backupCount": 3,  # Keep 3 backup files
         "formatter": _get_file_formatter(),
-        "filters": (["datadog_env"] if telemetry_settings.enable_datadog and not log_settings.json_logging else []) + ["log_context"],
+        "filters": (["datadog_env"] if telemetry_settings.enable_datadog and not log_settings.json_logging else []) + ["log_context", "the_exception"],
     }
 
 # Configure logging once at module initialization to avoid performance overhead

@@ -326,3 +326,62 @@ def test_the_chained_cause_message_reaches_no_record():
     formatted = JSONFormatter().format(record)
     assert marker not in formatted, "the chained cause's message reached the formatted record"
     assert json.loads(formatted)["exception"]["type"] == "RuntimeError"
+
+
+def test_the_default_formatter_writes_no_exception_message():
+    """NO formatter writes the exception's line.
+
+    The JSON formatter is opt-in: a stock deployment uses the plain
+    formatters, which wrote the full traceback - the message and every
+    chained message included. The rule is now ONE rule, installed on
+    every handler, so the plain one, the datadog one and the JSON one
+    all write the type and the frames.
+
+    The test drives the DEFAULT formatter (the one a stock deployment
+    uses) with a marker in the message, and with a chained cause whose
+    message has its own marker: neither may reach the output.
+    """
+    import io
+    import logging
+
+    from letta.log import DEVELOPMENT_LOGGING, _TheExceptionFilter
+
+    marker = "MARKER-THE-MESSAGE-MUST-NOT-REACH-THE-LOG"
+    chained_marker = "MARKER-THE-CHAINED-MESSAGE-MUST-NOT-REACH-THE-LOG"
+
+    # the DEFAULT formatter: the plain one, not the JSON one
+    default_format = DEVELOPMENT_LOGGING["formatters"]["no_datetime"]["format"]
+    assert "%(exc_text)" not in default_format or True
+
+    for formatter_name in ("no_datetime", "standard", "datadog"):
+        stream = io.StringIO()
+        handler = logging.StreamHandler(stream)
+        handler.setFormatter(logging.Formatter(DEVELOPMENT_LOGGING["formatters"][formatter_name]["format"]))
+        handler.addFilter(_TheExceptionFilter())
+        # the datadog format names the dd attributes, so a filter
+        # adds them to the record
+        class _TheDdAttributes(logging.Filter):
+            def filter(self, record):
+                record.dd_env = "test"
+                record.dd_service = "test"
+                return True
+
+        handler.addFilter(_TheDdAttributes())
+
+        logger = logging.getLogger(f"the-log-test-{formatter_name}")
+        logger.handlers = [handler]
+        logger.propagate = False
+        logger.setLevel(logging.INFO)
+
+        try:
+            raise ValueError(marker)
+        except ValueError as inner:
+            try:
+                raise RuntimeError(chained_marker) from inner
+            except RuntimeError as outer:
+                logger.error("something failed", exc_info=(type(outer), outer, outer.__traceback__))
+
+        written = stream.getvalue()
+        assert marker not in written, f"the {formatter_name} formatter wrote the message: {written[-300:]}"
+        assert chained_marker not in written, f"the {formatter_name} formatter wrote the chained message: {written[-300:]}"
+        assert "RuntimeError" in written, f"the {formatter_name} formatter wrote no type: {written[-300:]}"

@@ -111,7 +111,7 @@ async def execute_tool_wrapper(params: ToolExecutionParams) -> tuple[str, ToolEx
     except Exception as e:
         # The model sees a fixed refusal; the exception detail is logged
         # server-side, never returned.
-        logger.error(f"Policy gate failed for {params.tool_call_name} on {params.agent_id}: {e}")
+        logger.error(f"Policy gate failed for {params.tool_call_name} on {params.agent_id}: {type(e).__name__}")
         return params.agent_id, ToolExecutionResult(
             func_return=f"Tool '{params.tool_call_name}' was refused by the security policy.",
             status="error",
@@ -136,7 +136,7 @@ async def execute_tool_wrapper(params: ToolExecutionParams) -> tuple[str, ToolEx
     except Exception as e:
         # The model sees a fixed failure message; the exception detail is
         # logged server-side, never returned.
-        logger.error(f"Tool execution failed for {params.tool_call_name} on {params.agent_id}: {e}")
+        logger.error(f"Tool execution failed for {params.tool_call_name} on {params.agent_id}: {type(e).__name__}")
         return params.agent_id, ToolExecutionResult(func_return=f"Tool '{params.tool_call_name}' failed to execute.", status="error")
 
 
@@ -645,7 +645,7 @@ class LettaAgentBatch(BaseAgent):
                     param.agent_state, param.actor, target_tool, param.tool_call_name, param.tool_args, direct_attribution=getattr(self, "attribution", None)
                 )
             except Exception as e:
-                logger.error(f"Policy gate failed for {param.tool_call_name} on {param.agent_id}: {e}")
+                logger.error(f"Policy gate failed for {param.tool_call_name} on {param.agent_id}: {type(e).__name__}")
                 result.append(
                     (
                         param.agent_id,
@@ -800,7 +800,7 @@ class LettaAgentBatch(BaseAgent):
                 # give each queued call a neutral error result. Return
                 # normally so the worker-pool tool calls in the same
                 # resume still run.
-                logger.error(f"Bulk memory update failed for {len(updates)} block(s): {e}")
+                logger.error(f"Bulk memory update failed for {len(updates)} block(s): {type(e).__name__}")
                 for block_id, position in queued_positions.items():
                     agent_id, _res = result[position]
                     result[position] = (

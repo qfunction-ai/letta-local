@@ -125,7 +125,8 @@ The same rule the spans follow applies to the server's own log lines, where a li
 - the **MCP result** is no longer logged: the line now says which tool ran and whether it succeeded, and not the result.
 - the **Modal sandbox** logs the **names** of the arguments it was called with, and not the arguments themselves, and it logs that the call returned, and not the result.
 - the **command output** is no longer logged: the line says the command succeeded, and not its stdout. The command's stderr does not go into the raised exception either - the exception's message is logged wherever it is caught, so the output would reach the log that way. The exception carries the exit code.
-- an **exception's message** is no longer logged: the **type** is, and not the message. The message may carry the model's output and the tool's text - the same content the spans must not carry. This covers the request logging middleware, the generic error handler and the JSON log formatter.
+- an **exception's message** is no longer logged: the **type** is, and not the message. The message may carry the model's output and the tool's text - the same content the spans must not carry. This is **one rule, installed on every log handler**: the stock deployment (the plain formatters), the Datadog one and the JSON one all write the exception's type and its FRAMES, and never the exception's line - so neither the message nor any chained cause's message is written. The rule is on the handler, so a path that logs with `exc_info` is covered too: the request logging middleware, the generic error handler, the SQL handlers and the worker start-up paths.
+- the **SQL statement** is not logged either: the SQL handlers name the exception's type, and not the original exception (which is the statement with its parameters). The **batch** paths name the type too - the message may carry the tool's text.
 
 ### What the telemetry socket sends now
 
