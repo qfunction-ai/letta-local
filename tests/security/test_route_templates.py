@@ -832,7 +832,12 @@ def test_tracing_dependency_runs_on_a_real_v1_request_and_skips_excluded(monkeyp
     # create_application calls setup_tracing before the routers are
     # included, which is the only order in which the append landed (it
     # now only initializes; the attributes ride the include)
-    monkeypatch.setattr(_settings, "otel_exporter_otlp_endpoint", "http://localhost:4318")
+    # The tracing setup does NOT run: the endpoint is unset, so
+    # setup_tracing returns early and the process-global state it
+    # installs (the tracer provider, the requests instrumentor, the
+    # exporter's thread pool) is never created. The middleware - the
+    # same one the production app mounts - is mounted below instead.
+    monkeypatch.setattr(_settings, "otel_exporter_otlp_endpoint", None)
     monkeypatch.setattr(tracing_mod, "is_pytest_environment", lambda: False)
     # the fresh app's auth middleware must accept this file's admin
     # password (resolve_server_password reads the env at import)
@@ -856,6 +861,10 @@ def test_tracing_dependency_runs_on_a_real_v1_request_and_skips_excluded(monkeyp
     engine, patches, _token = _gate_registry_fixture()
 
     app = create_application()
+
+    # the tracing middleware, mounted the way the production app
+    # mounts it (setup_tracing did not run, so it did not mount it)
+    app.middleware("http")(tracing_mod._trace_request_middleware)
 
     # under 0.137+ nesting the include-time dependencies are not visible
     # on route.dependencies of the flattened routes (FastAPI keeps them
