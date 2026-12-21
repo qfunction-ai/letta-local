@@ -139,10 +139,13 @@ export LETTA_ENCRYPTION_KEY=""
 # point), so it is emptied HERE, between gen 0 and gen 1, and kept
 # from gen 1 to gen 2.
 compose down -v 2>/dev/null || true
-# the volumes take a moment to go: a `compose up` that starts before
-# they are released finds them still there, and the database comes
-# back with gen 0's key in it - so the preflight refuses to start and
-# the health wait times out.
+# The volumes are removed BY NAME: `compose down -v` does not remove
+# every volume it finds - one that a previous run created outside
+# compose is left behind ("already exists but was not created by
+# Docker Compose"), and the database in it still carries gen 0's key.
+# So the pg volume and the data volume are removed by name, and the
+# wait is for the removal to be done.
+docker volume rm e1-smoke_e1-pgdata e1-smoke_smoke-data >/dev/null 2>&1 || true
 for i in $(seq 1 30); do
   if ! docker volume ls --format '{{.Name}}' | grep -q "e1-smoke_e1-pgdata"; then
     break
