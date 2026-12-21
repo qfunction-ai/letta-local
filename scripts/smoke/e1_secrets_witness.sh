@@ -24,6 +24,13 @@ NAME="e1-smoke-$(date +%s)"
 
 cd "$(dirname "$0")/../.."
 
+# The base compose file interpolates VLLM_API_KEY from the N3_CANARY
+# variable (required, runtime-generated in the smoke rig). This witness
+# never uses the VLLM endpoint; it generates its own canary for the
+# interpolation so `compose up` succeeds with an unguessable value.
+N3_CANARY="vllmkey-canary-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+export N3_CANARY
+
 compose() { docker compose -f scripts/smoke/docker-compose.smoke.yml -f scripts/smoke/docker-compose.e1-override.yml -p e1-smoke "$@"; }
 
 cleanup() {
