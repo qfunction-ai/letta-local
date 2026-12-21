@@ -803,6 +803,17 @@ def test_tracing_dependency_runs_on_a_real_v1_request_and_skips_excluded(monkeyp
         "start_as_current_span",
         lambda *_a, **_k: contextlib.nullcontext(fake_span),
     )
+    # the dependency holds its OWN name for the tracer
+    # (letta/server/rest_api/dependencies.py:8), and the middleware
+    # holds the module global - so both are patched, by name
+    import letta.server.rest_api.dependencies as _deps_mod
+
+    if hasattr(_deps_mod, "tracer"):
+        monkeypatch.setattr(
+            _deps_mod.tracer,
+            "start_as_current_span",
+            lambda *_a, **_k: contextlib.nullcontext(fake_span),
+        )
 
     import asyncio
 
