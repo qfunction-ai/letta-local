@@ -302,6 +302,18 @@ class StreamingService:
         # This ensures requests with different message combinations get different tokens
         request_token = derive_request_token(message_otids)
 
+        # The lock's token is SERVER-RANDOM: it proves the caller
+        # holds the lock, so it must be unique per acquisition. The
+        # request token (the hash of the client's otids) is for
+        # DEDUPLICATION and is not unique - two acquisitions with the
+        # same otids share it, and one holder's release could then
+        # delete the other's lock.
+        #
+        # It is assigned HERE, before the acquire: the acquire is
+        # conditional (no redis, no lock key), and the token is still
+        # needed on the paths that release the lock.
+        lock_token = str(uuid4())
+
         # Attempt to acquire lock if lock_key is set
         # This prevents concurrent message processing for the same conversation/agent
         # Skip locking if Redis is not available (graceful degradation)
@@ -320,13 +332,6 @@ class StreamingService:
                     return None, recovery_response
 
             admission_wait_start_ns = get_utc_timestamp_ns()
-            # The lock's token is SERVER-RANDOM: it proves the caller
-            # holds the lock, so it must be unique per acquisition. The
-            # request token (the hash of the client's otids) is for
-            # DEDUPLICATION and is not unique - two acquisitions with
-            # the same otids share it, and one holder's release could
-            # then delete the other's lock.
-            lock_token = str(uuid4())
             try:
                 await redis_client.acquire_conversation_lock(
                     conversation_id=lock_key,
@@ -379,7 +384,7 @@ class StreamingService:
                     actor,
                     conversation_id=conversation_id,
                     principal_id=principal_id,
-                    lock_token=request_token,
+                    lock_token=lock_token,
                 )
                 await redis_client.set(f"{REDIS_RUN_ID_PREFIX}:{agent_id}", run.id if run else None)
 
@@ -421,7 +426,7 @@ class StreamingService:
                 provider_name=agent.llm_config.model_endpoint_type,
                 conversation_id=conversation_id,
                 lock_key=lock_key,  # For lock release (may differ from conversation_id)
-                lock_token=request_token,
+                lock_token=lock_token,
                 client_tools=request.client_tools,
                 client_skills=request.client_skills,
                 override_system=request.override_system,
@@ -466,7 +471,7 @@ class StreamingService:
                         conversation_id=lock_key,  # Use lock_key for lock release
                         # the lock's token: the processor releases the
                         # lock ONLY if this run still holds it
-                        lock_token=request_token,
+                        lock_token=lock_token,
                     ),
                     label=f"background_stream_processor_{run.id}",
                 )
@@ -528,7 +533,7 @@ class StreamingService:
                     conversation_id=lock_key,  # Use lock_key for lock release
                     update=_merge_security_flags(RunUpdate(status=run_status, metadata=run_update_metadata), agent_loop),
                     actor=actor,
-                    lock_token=request_token,
+                    lock_token=lock_token,
                 )
 
     async def create_agent_stream_openai_chat_completions(
