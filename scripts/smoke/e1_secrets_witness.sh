@@ -117,19 +117,16 @@ compose down 2>/dev/null || true
 echo "== gen 1: NO encryption key — seed a secret (stored plaintext) =="
 export E1_ENCRYPTION_KEY=""
 export LETTA_ENCRYPTION_KEY=""
-# The container's key FILE has to go as well: the server reads it when
-# the environment carries no key, and a key that does not match what
-# the database was encrypted with makes the preflight refuse to
-# start - so the server never comes up and the health wait times out.
+# Gen 1 runs with NO key, so it needs a database that was NOT
+# encrypted with gen 0's key: the server's preflight refuses to start
+# on a database whose key it does not have. The gen-0 database is
+# therefore dropped - the volume goes with it - and gen 1 starts on a
+# fresh one.
 #
-# The file is in the smoke-data VOLUME, so it is removed through a
-# container that is already there - the gen-0 one - BEFORE the new
-# container is started. Removing it afterwards is too late: the server
-# has already read it.
-CTR0B=$(compose ps -q letta)
-if [ -n "$CTR0B" ]; then
-  docker exec "$CTR0B" sh -c 'rm -f /root/.letta/keys/encryption_key' >/dev/null 2>&1 || true
-fi
+# The pg volume is what the gen-2 restart keeps (the override's whole
+# point), so it is emptied HERE, between gen 0 and gen 1, and kept
+# from gen 1 to gen 2.
+compose down -v 2>/dev/null || true
 compose up -d letta
 wait_health
 
