@@ -62,6 +62,13 @@ def conversation_lock_ttl_seconds() -> int:
         run_wall_clock = int(getattr(_settings, "run_wall_clock_seconds", 900))
     except Exception:
         run_wall_clock = 900
+    # A run with NO limit (the wall clock is 0) runs until it is done,
+    # so the lock must not expire with a short TTL: it gets the
+    # DEFAULT run wall clock. Otherwise the lock's 360 s TTL would end
+    # while an unlimited run still holds it, and a second request would
+    # take the same lock.
+    if run_wall_clock <= 0:
+        run_wall_clock = 900
     # the margin covers the connection setup and the teardown around
     # the run itself
     return max(300, run_wall_clock) + 60

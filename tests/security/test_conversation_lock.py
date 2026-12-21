@@ -285,22 +285,32 @@ def test_a_terminal_update_does_not_delete_the_new_holder_lock():
     assert _the_value(fake, key) == "token-b", "the terminal update deleted the new holder's lock"
 
 
-def test_the_lock_ttl_is_read_from_the_settings_at_acquire_time():
+def test_an_unlimited_runs_lock_lives_the_default_ttl(monkeypatch):
+    """A run with NO limit gets the DEFAULT TTL.
+
+    The wall clock of 0 means the run has no limit: it runs until it
+    is done. A short TTL would end the lock while the run still holds
+    it, and a second request would take the same lock.
+    """
+    from letta.data_sources.redis_client import conversation_lock_ttl_seconds
+    from letta.settings import settings
+
+    monkeypatch.setenv("LETTA_RUN_WALL_CLOCK_SECONDS", "0")
+    monkeypatch.setattr(settings, "run_wall_clock_seconds", 0)
+    assert conversation_lock_ttl_seconds() == 960, conversation_lock_ttl_seconds()
+
+
+def test_the_lock_ttl_is_read_from_the_settings_at_acquire_time(monkeypatch):
     """The TTL follows the run wall clock, read when the lock is
     TAKEN - not when the constants module was imported."""
-    import os
-
     from letta.data_sources.redis_client import conversation_lock_ttl_seconds
 
-    os.environ["LETTA_RUN_WALL_CLOCK_SECONDS"] = "1800"
-    try:
-        from letta.settings import settings
+    # monkeypatch restores both the environment and the setting, so a
+    # failure cannot leave either changed
+    monkeypatch.setenv("LETTA_RUN_WALL_CLOCK_SECONDS", "1800")
+    from letta.settings import settings
 
-        settings.run_wall_clock_seconds = 1800
-        assert conversation_lock_ttl_seconds() == 1860, (
-            f"the TTL did not follow the run wall clock: {conversation_lock_ttl_seconds()}"
-        )
-    finally:
-        from letta.settings import settings
-
-        settings.run_wall_clock_seconds = 900
+    monkeypatch.setattr(settings, "run_wall_clock_seconds", 1800)
+    assert conversation_lock_ttl_seconds() == 1860, (
+        f"the TTL did not follow the run wall clock: {conversation_lock_ttl_seconds()}"
+    )
