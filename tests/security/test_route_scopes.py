@@ -663,8 +663,10 @@ def test_a_routeless_full_match_is_refused_and_not_classified_by_the_path():
     from letta.server.rest_api import route_scopes
 
     class _TheRequest:
-        def __init__(self, path, method="GET"):
-            self.scope = {"type": "http", "method": method, "path": path, "app": None, "route": None}
+        def __init__(self, path, method="GET", app=None):
+            # the app IS in the scope: without it the classification
+            # returns before the walk, so the case proved nothing
+            self.scope = {"type": "http", "method": method, "path": path, "app": app, "route": None}
             self.url = type("U", (), {"path": path})()
             self.method = method
 
@@ -696,8 +698,19 @@ def test_a_routeless_full_match_is_refused_and_not_classified_by_the_path():
 
     route_scopes._ROUTE_IDENTITY_MAPS = _TheMaps()
     try:
-        answer = route_scopes.request_route_template(_TheRequest("/v1/agents/"))
+        the_app = _TheApp()
+        answer = route_scopes.request_route_template(_TheRequest("/v1/agents/", app=the_app))
     finally:
         route_scopes._ROUTE_IDENTITY_MAPS = _real_map
 
     assert answer is None, f"the routeless match was classified: {answer}"
+
+    # And the walk really REFUSED, rather than finding nothing: the
+    # refusal is raised, so the classification cannot fall through to
+    # the redirect (which classifies by the literal path and would
+    # answer with a route that did not run).
+    #
+    # The test drives the walk itself and expects the refusal - so on a
+    # tree where the walk returns None instead of refusing, this fails.
+    with pytest.raises(route_scopes._TheWalkRefused):
+        route_scopes._the_matched_template(_TheRequest("/v1/agents/", app=_TheApp()), _TheApp(), m)
