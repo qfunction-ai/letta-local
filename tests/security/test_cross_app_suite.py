@@ -2351,6 +2351,44 @@ def test_the_completeness_of_the_cross_app_suite(world):
     assert not extra, f"cases without a route: {sorted(extra)}"
 
 
+def test_an_app_credential_without_the_assertion_gets_a_401_on_every_surface_route(world, suite_app):
+    """An app credential with NO delegated assertion is refused with a
+    401 on every route of the OpenAI-compatible surface.
+
+    The surface is app scope (D3), so the delegated assertion is
+    required: without it the scope dependency would resolve the
+    synthetic app-context actor, which is exactly what the surface's
+    scope rules out.
+    """
+    import httpx
+
+    token = world["tokens"][A]
+    routes = [
+        ("GET", "/v1/openai/models"),
+        ("GET", "/v1/openai/models/agent-00000000-0000-4000-8000-000000000000"),
+        ("POST", "/v1/openai/chat/completions"),
+        ("GET", "/latest/openai/models"),
+        ("GET", "/latest/openai/models/agent-00000000-0000-4000-8000-000000000000"),
+        ("POST", "/latest/openai/chat/completions"),
+    ]
+
+    failures = []
+    for method, path in routes:
+        async def go(method=method, path=path):
+            transport = httpx.ASGITransport(app=suite_app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+                headers = {"Authorization": f"Bearer {token}"}
+                if method == "GET":
+                    return await http.get(path, headers=headers)
+                return await http.post(path, json={}, headers=headers)
+
+        r = _run(go())
+        if r.status_code != 401:
+            failures.append(f"{method} {path}: {r.status_code} not 401: {r.text[:200]}")
+
+    assert not failures, "\n" + "\n".join(failures)
+
+
 def test_the_path_id_cases_refuse_every_foreign_position(world, suite_app, factory):
     """Own ids first: 2xx. Each id position replaced by B's: 404/403,
     never 422 or 2xx, and B's entity is unchanged after a refused

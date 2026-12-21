@@ -36,6 +36,20 @@ def _configured_issuer_for(app_id: str, config) -> Optional[str]:
     return None
 
 
+def _is_openai_surface_path(path_template: Optional[str]) -> bool:
+    """Whether the path is one of the OpenAI-compatible surface's own
+    routes (and their /latest mirrors).
+
+    The surface is app scope: the admin credential is refused on it
+    always, whatever LETTA_ADMIN_DATA_PLANE says.
+    """
+    if not path_template:
+        return False
+    if path_template.startswith("/latest/"):
+        path_template = "/v1/" + path_template[len("/latest/") :]
+    return path_template.startswith("/v1/openai/")
+
+
 async def _write_auth_denial_event(app_id: str, reason: str, route: Optional[str], config, windows: dict) -> None:
     """Write the auth-denial audit event for one app request:
     principal_id is the app, idp_issuer is the app's CONFIGURED issuer,
@@ -212,6 +226,19 @@ async def get_headers(
 
         if principal is not None and principal.kind == "admin":
             if not getattr(principal, "insecure", False):
+                # The OpenAI-compatible surface refuses the admin
+                # credential ALWAYS (Ryan's decision, 20 Dec) - even
+                # under LETTA_ADMIN_DATA_PLANE=allow. The surface is
+                # app scope with delegated identity, so the admin
+                # credential is not one of its principals: an admin
+                # request would arrive with no delegated user, which
+                # is exactly what the surface's scope rules out.
+                if _is_openai_surface_path(path_template):
+                    await _auth_denial_event("admin_credential_refused_on_openai_surface")
+                    raise HTTPException(
+                        status_code=403,
+                        detail="the admin credential is not accepted on the OpenAI-compatible surface; use an app credential with a delegated assertion",
+                    )
                 if on_data_plane and settings.admin_data_plane != "allow":
                     raise HTTPException(
                         status_code=403,
@@ -282,6 +309,17 @@ async def get_headers(
                 actor = resolved
             else:
                 assertion = request.headers.get("X-Letta-User-Assertion")
+
+                # The OpenAI-compatible surface REQUIRES the delegated
+                # assertion. Without it an app request would get the
+                # synthetic app-context actor - and the surface's scope
+                # is app scope with delegated identity (D3), the models
+                # list included. So the assertion is required here, and
+                # a request without it is refused with a 401.
+                if assertion is None and _is_openai_surface_path(path_template):
+                    await _auth_denial_event("assertion_required_on_openai_surface")
+                    raise HTTPException(status_code=401, detail="Unauthorized")
+
                 identity_config_raw = None
                 if assertion is not None:
                     from letta.orm.app_security_managers import AppPrincipalManager

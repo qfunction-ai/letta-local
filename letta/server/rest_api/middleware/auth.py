@@ -86,7 +86,7 @@ def _credential_refusal_clock() -> float:
     return time.monotonic()
 
 
-async def _record_credential_refusal(request, reason: str, app_id: str = None) -> None:
+async def _record_credential_refusal(request, reason: str, app_id: str | None = None) -> None:
     """Write the deployment-scope auth_credential_refused event,
     rate-limited: the first N of a flood individually, then a count;
     the count flushes as one ERROR-class summary event when a window
@@ -165,6 +165,16 @@ async def _flush_credential_refusal_overflow() -> None:
         _credential_refusal_flush_tasks.remove(task)
 
 
+def _is_openai_surface_path(path: str) -> bool:
+    """Whether the path is one of the OpenAI-compatible surface's own
+    routes (and their /latest mirrors)."""
+    if not path:
+        return False
+    if path.startswith("/latest/"):
+        path = "/v1/" + path[len("/latest/") :]
+    return path.startswith("/v1/openai/")
+
+
 class AuthMiddleware(BaseHTTPMiddleware):
     def __init__(self, app, password: str, insecure: bool = False):
         super().__init__(app)
@@ -217,6 +227,15 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 # API prefixes — the scope dependency cannot see them
                 if not request.url.path.startswith(("/v1/", "/latest/")):
                     return JSONResponse(content={"detail": "app credential is not accepted outside the API"}, status_code=403)
+                # The OpenAI-compatible surface REQUIRES the delegated
+                # assertion. Without it the scope dependency would resolve
+                # the synthetic app-context actor, and the surface's scope
+                # is app scope WITH delegated identity (D3) — the models
+                # list included. So the assertion is required here, and a
+                # request without it is refused with a 401.
+                if _is_openai_surface_path(request.url.path) and request.headers.get("X-Letta-User-Assertion") is None:
+                    await _record_credential_refusal(request, "assertion_required_on_openai_surface", app_id=row.app_id)
+                    return JSONResponse(content={"detail": "Unauthorized"}, status_code=401)
                 return await call_next(request)
 
         await _record_credential_refusal(request, "unknown_or_bad_credential")
