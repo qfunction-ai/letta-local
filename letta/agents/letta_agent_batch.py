@@ -731,7 +731,15 @@ class LettaAgentBatch(BaseAgent):
             # The last call to a block in this resume wins. An earlier
             # queued call for the same block is refused, naming the call
             # that superseded it, in either arrival order.
-            if block_id in queued_positions:
+            #
+            # But only when this caller MAY write: the supersede step
+            # is a decision about who may write, and an unknown
+            # pre-check has not made one. So an unknown skips the
+            # supersede step and lets the bulk update's own guard
+            # decide - otherwise the owner's queued update is marked
+            # superseded (an error) before the guard refuses this
+            # write, and the owner's write is lost.
+            if may_write is not False and block_id in queued_positions:
                 earlier_agent_id, _earlier = result[queued_positions[block_id]]
                 result[queued_positions[block_id]] = (
                     earlier_agent_id,

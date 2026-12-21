@@ -140,7 +140,7 @@ An operator who wants the old behaviour passes their own `system` when they crea
 
 The Datadog LLMObs LLM capture (which recorded the model's prompt and completion) is **off** in this release, with no setting to turn it on; the environment variable that used to enable it no longer does, and the OpenAI-integration patch that fed it is gone.
 
-The two integrations that can sample the model's prompt and completion — the **OpenAI** and the **Anthropic** ones — are switched **off explicitly** at startup, before `ddtrace.patch_all()` runs. We do not rely on their defaults, because those defaults differ between ddtrace versions: so whatever version is installed, no prompt sample leaves through them. The Datadog **APM** tracer and the profiler are unchanged: the APM tracer is `ddtrace.patch_all()`, which instruments FastAPI, HTTP and the database. The provider's own request and response reach Datadog only as part of the **span** the rules above govern.
+The two integrations that can sample the model's prompt and completion — the **OpenAI** and the **Anthropic** ones — are switched **off in the code**: `ddtrace.patch_all()` is called with `openai=False, anthropic=False`. We do not rely on their defaults, because those defaults differ between ddtrace versions: so whatever version is installed, no prompt sample leaves through them. The three switches (`DD_LLMOBS_ENABLED`, `DD_TRACE_OPENAI_ENABLED`, `DD_TRACE_ANTHROPIC_ENABLED`) are also set **by assignment, before `ddtrace` is imported** — ddtrace reads them when it is imported, and an operator's own value does not win. The Datadog **APM** tracer and the profiler are unchanged: the APM tracer is `ddtrace.patch_all()`, which instruments FastAPI, HTTP and the database. The provider's own request and response reach Datadog only as part of the **span** the rules above govern.
 
 ### Model output is not validated
 
@@ -224,9 +224,6 @@ so an operator can decide whether it affects their deployment.
 
 ### The other known limits
 
-- The **Datadog APM tracer** does not tag the model's prompt or
-  completion (the LLMObs capture that did is gone); no prompt sample
-  leaves through it.
 - The **provider trace routes are admin-only** and the deprecated
   telemetry route is removed.
 - **A block that already carries a newly reserved label still
