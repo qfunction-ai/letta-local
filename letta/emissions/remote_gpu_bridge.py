@@ -14,7 +14,6 @@ import re
 from typing import Optional
 
 import httpx
-
 from letta.log import get_logger
 
 logger = get_logger(__name__)

@@ -8,10 +8,7 @@ from sqlalchemy import text
 
 from letta.jobs.llm_batch_job_polling import poll_running_llm_batches
 from letta.log import get_logger
-from letta.server import db as _db_module
-from letta.server.db import async_session_factory
-
-db_registry = _db_module.db_registry
+from letta.server.db import async_session_factory, db_registry
 from letta.server.server import SyncServer
 from letta.settings import settings
 

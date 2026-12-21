@@ -20,11 +20,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from letta.security.audit import Attribution, SecurityEventType, audit_log, classify_tool
+from letta.security.audit import Attribution, audit_log, classify_tool, SecurityEventType
 
 if TYPE_CHECKING:
-    from letta.schemas.user import User
     from letta.security.audit import AuditLogger
+    from letta.schemas.user import User
 
 
 async def log_tool_executed(

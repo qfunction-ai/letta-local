@@ -124,9 +124,7 @@ async def _resume_attribution(batch_row, actor):
     subject."""
     from letta.orm.user import User as UserModel
     from letta.security.principal_resume import attribution_for_resume
-    from letta.server import db as _db_module
-
-    db_registry = _db_module.db_registry
+    from letta.server.db import db_registry
 
     _user_row = None
     if actor is not None:

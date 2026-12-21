@@ -439,9 +439,7 @@ async def _run_retention(server) -> None:
             purge_expired_provider_traces_async,
             record_retention_event_async,
         )
-        from letta.server import db as _db_module
-
-        db_registry = _db_module.db_registry
+        from letta.server.db import db_registry
 
         counts = await purge_expired_provider_traces_async(db_registry.async_session)
 

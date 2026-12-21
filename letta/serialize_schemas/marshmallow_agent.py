@@ -63,9 +63,7 @@ class MarshmallowAgentSchema(BaseSchema):
         After dumping the agent, load all its Message rows and serialize them here.
         """
         # TODO: This is hacky, but want to move fast, please refactor moving forward
-        from letta.server import db as _db_module
-
-        db_registry = _db_module.db_registry
+        from letta.server.db import db_registry
 
         with db_registry.session() as session:
             agent_id = data.get("id")

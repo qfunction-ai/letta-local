@@ -46,13 +46,13 @@ def init_agent_attributes(agent: "BaseAgent") -> None:
     security checkers, and hardening objects. Replaces ~30 lines of
     individual imports and assignments.
     """
-    from letta.agents.circuit_breaker import AgentCircuitBreaker
-    from letta.agents.token_budget import TokenBudget
     from letta.observability.agent_step_recorder import AgentStepRecorder
     from letta.observability.tool_call_recorder import ToolCallRecorder
     from letta.security.audit import AuditLogger
     from letta.security.canary import CanaryChecker
     from letta.security.policy import PolicyChecker
+    from letta.agents.token_budget import TokenBudget
+    from letta.agents.circuit_breaker import AgentCircuitBreaker
 
     # Observability
     agent.recorder = AgentStepRecorder()
@@ -86,10 +86,10 @@ def init_security(agent: "BaseAgentV2") -> None:
     the old _initialize_security() method that was defined on
     BaseAgentV2.
     """
-    from letta.observability.tool_call_recorder import ToolCallRecorder
     from letta.security.audit import AuditLogger
     from letta.security.canary import CanaryChecker
     from letta.security.policy import PolicyChecker
+    from letta.observability.tool_call_recorder import ToolCallRecorder
 
     agent.audit_logger = AuditLogger()
     agent.policy_checker = PolicyChecker()
@@ -235,11 +235,9 @@ async def load_tool_call_policy(agent) -> None:
     Works with both BaseAgent and BaseAgentV2 — reads agent_id
     and actor from the agent object.
     """
+    from letta.security.policy import LoopDetectionConfig, ToolCallPolicy
     from letta.orm.tool_call_policy import ToolCallPolicyModel
-    from letta.security.policy import ToolCallPolicy
-    from letta.server import db as _db_module
-
-    db_registry = _db_module.db_registry
+    from letta.server.db import db_registry
     from sqlalchemy import select
 
     try:
@@ -286,6 +284,7 @@ def _apply_loop_detection_opt_out(policy: "ToolCallPolicy", override_row) -> tup
     PUT/PATCH writes it, audited. Any other stored disable — earlier
     app-written policies or a future write path without the row — falls
     back to the deployment default. Returns (policy, skipped)."""
+    from letta.security.policy import ToolCallPolicy
 
     if policy.loop_detection is not None and not policy.loop_detection.enabled:
         if override_row is None or getattr(override_row, "set_by", None) != "admin":
@@ -398,9 +397,7 @@ async def _persist_canary_read_only(block) -> None:
     persistence only.
     """
     from letta.orm.block import Block as BlockModel
-    from letta.server import db as _db_module
-
-    db_registry = _db_module.db_registry
+    from letta.server.db import db_registry
     from sqlalchemy import select
 
     async with db_registry.async_session() as session:
@@ -420,15 +417,11 @@ async def _create_canary_block(agent, agent_state, canary_value: str) -> None:
     Internal to this module — not called directly by agent files.
     """
     from uuid import uuid4
-
-    from letta.orm.block import Block as BlockModel
     from letta.security.canary import CanaryChecker
-    from letta.server import db as _db_module
-
-    db_registry = _db_module.db_registry
-    from sqlalchemy import select
-
+    from letta.orm.block import Block as BlockModel
+    from letta.server.db import db_registry
     from letta.schemas.block import Block
+    from sqlalchemy import select
 
     async with db_registry.async_session() as session:
         # Check if the block already exists in DB (race safety)
@@ -606,9 +599,9 @@ async def check_policy(
     # produces both the SECRET_DETECTED event and the denial.
     if decision.audit_entries:
         from letta.security import audit_helpers as _ah
-        from letta.security.block_text import decode_memory_tool_args
-        from letta.security.content_validator import ContentValidator
         from letta.security.secret_scanner import SecretPatternChecker
+        from letta.security.content_validator import ContentValidator
+        from letta.security.block_text import decode_memory_tool_args
         tool_args = decode_memory_tool_args(tool_name, tool_args or {})
 
         # Determine the label for the audit event

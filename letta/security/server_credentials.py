@@ -575,9 +575,7 @@ async def scan_stored_values_for_secrets(seen_ids: list[str] | None = None) -> N
         nonlocal checked, flagged, undecryptable
         from sqlalchemy import select
 
-        from letta.server import db as _db_module
-
-        db_registry = _db_module.db_registry
+        from letta.server.db import db_registry
 
         owner_col = model.sandbox_config_id if model is SandboxEnvironmentVariable else model.agent_id
         last_id: str | None = None

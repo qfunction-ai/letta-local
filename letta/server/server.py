@@ -461,9 +461,7 @@ class SyncServer(object):
             from sqlalchemy import select
 
             from letta.orm.agent import Agent as AgentModel
-            from letta.server import db as _db_module
-
-            db_registry = _db_module.db_registry
+            from letta.server.db import db_registry
 
             # This literal mention of the removed upstream domain is the ONE
             # allowlisted exception in the domain-sweep guard

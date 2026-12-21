@@ -3,7 +3,7 @@
 import uuid
 from typing import Optional
 
-from sqlalchemy import JSON, CheckConstraint, DateTime, ForeignKey, String, func
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, JSON, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from letta.orm.sqlalchemy_base import SqlalchemyBase

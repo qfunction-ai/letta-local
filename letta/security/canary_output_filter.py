@@ -152,7 +152,7 @@ def scan_skeleton(text: str, canary_value: str) -> Optional[dict]:
 
         return {
             "match_type": "skeleton",
-            "matched_segments": [marker, *matched],
+            "matched_segments": [marker] + matched,
             "matched_ratio": round(span / len(canary_value), 3),
         }
 

@@ -128,9 +128,7 @@ async def create_batch(
     # subset); one foreign or missing id refuses the whole request with
     # 404 BEFORE the job row exists — nothing is written
     from letta.orm import Agent as AgentModel
-    from letta.server import db as _db_module
-
-    db_registry = _db_module.db_registry
+    from letta.server.db import db_registry
     from letta.services.helpers.id_scope_helper import assert_ids_in_organization_async
 
     async with db_registry.async_session() as session:

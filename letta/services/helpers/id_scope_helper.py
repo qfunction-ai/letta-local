@@ -25,7 +25,7 @@ async def assert_ids_in_organization_async(session, model: Type, ids: List[str],
         return
     query = select(model.id).where(model.id.in_(ids), model.organization_id == organization_id)
     if hasattr(model, "is_deleted"):
-        query = query.where(model.is_deleted == False)
+        query = query.where(model.is_deleted == False)  # noqa: E712 — soft-deleted rows do not resolve
     result = await session.execute(query)
     found = {row[0] for row in result.all()}
     missing = [i for i in ids if i not in found]
@@ -39,9 +39,7 @@ async def assert_id_in_organization_async(model: Type, id: str, organization_id:
     offenders, never the ids themselves. Soft-deleted rows do not
     resolve. Single-id form of `assert_ids_in_organization_async` for
     request-supplied path ids."""
-    from letta.server import db as _db_module
-
-    db_registry = _db_module.db_registry
+    from letta.server.db import db_registry
 
     async with db_registry.async_session() as session:
         await assert_ids_in_organization_async(session, model, [id], organization_id, label)

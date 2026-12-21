@@ -67,9 +67,7 @@ async def list_security_events(
     from sqlalchemy import desc, select
 
     from letta.orm.security_event import SecurityEvent
-    from letta.server import db as _db_module
-
-    db_registry = _db_module.db_registry
+    from letta.server.db import db_registry
 
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
 
@@ -154,9 +152,7 @@ async def get_security_event(
     from sqlalchemy import select
 
     from letta.orm.security_event import SecurityEvent
-    from letta.server import db as _db_module
-
-    db_registry = _db_module.db_registry
+    from letta.server.db import db_registry
 
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
 

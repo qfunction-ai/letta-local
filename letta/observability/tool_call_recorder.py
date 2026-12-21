@@ -129,9 +129,7 @@ class ToolCallRecorder:
                 under the '_retrieval_results' key for audit purposes.
         """
         from letta.orm.tool_call import ToolCall
-        from letta.server import db as _db_module
-
-        db_registry = _db_module.db_registry
+        from letta.server.db import db_registry
 
         # Sanitize tool_args before storage
         tool_args = _sanitize_tool_args(tool_args)

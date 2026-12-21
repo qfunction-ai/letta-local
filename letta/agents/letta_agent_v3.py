@@ -69,7 +69,6 @@ from letta.schemas.step_metrics import StepMetrics
 from letta.schemas.tool_execution_result import ToolExecutionResult
 from letta.schemas.user import User
 from letta.security import agent_security as _sec, audit_helpers as _ah_audit, output_filter as _outf
-from letta.security.agent_security import stop_reason_for_trip
 from letta.security.arg_canonicalizer import canonicalize_tool_args
 from letta.server.rest_api.utils import (
     create_approval_request_message_from_llm_response,
@@ -84,6 +83,7 @@ from letta.services.provider_manager import AUTO_MODE_HANDLES
 from letta.services.summarizer.compact import compact_messages
 from letta.services.summarizer.summarizer_config import CompactionSettings
 from letta.services.summarizer.summarizer_sliding_window import count_tokens
+from letta.security.agent_security import stop_reason_for_trip
 from letta.services.summarizer.thresholds import get_compaction_trigger_threshold
 from letta.settings import settings, summarizer_settings
 from letta.system import package_function_response

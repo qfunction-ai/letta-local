@@ -176,9 +176,7 @@ async def create_app(body: AppCreate):
     behind."""
     from letta.orm.app_security_managers import AppOrganizationManager, AppPrincipalManager
     from letta.orm.organization import Organization as OrganizationModel
-    from letta.server import db as _db_module
-
-    db_registry = _db_module.db_registry
+    from letta.server.db import db_registry
 
     principals = AppPrincipalManager()
     orgs = AppOrganizationManager()
@@ -251,9 +249,7 @@ async def clear_app_identity(app_id: str):
 async def revoke_app(app_id: str):
     from letta.orm.app_principals import AppPrincipal
     from letta.orm.app_security_managers import AppPrincipalManager
-    from letta.server import db as _db_module
-
-    db_registry = _db_module.db_registry
+    from letta.server.db import db_registry
 
     await _app_or_404(AppPrincipalManager(), app_id)
     async with db_registry.async_session() as session:
@@ -291,9 +287,7 @@ async def attach_organization(app_id: str, body: AttachOrganization):
     from letta.constants import DEFAULT_ORG_ID
     from letta.orm.app_principals import AppOrganization
     from letta.orm.app_security_managers import AppOrganizationManager, AppPrincipalManager
-    from letta.server import db as _db_module
-
-    db_registry = _db_module.db_registry
+    from letta.server.db import db_registry
     from letta.services.organization_manager import OrganizationManager
 
     await _app_or_404(AppPrincipalManager(), app_id)
@@ -333,9 +327,7 @@ async def attach_organization(app_id: str, body: AttachOrganization):
 async def detach_organization(app_id: str, organization_id: str):
     from letta.orm.app_principals import AppOrganization
     from letta.orm.app_security_managers import AppPrincipalManager
-    from letta.server import db as _db_module
-
-    db_registry = _db_module.db_registry
+    from letta.server.db import db_registry
 
     await _app_or_404(AppPrincipalManager(), app_id)
     async with db_registry.async_session() as session:
@@ -355,9 +347,7 @@ async def create_credential(app_id: str):
     check; the credential row and its audit event commit together."""
     from letta.orm.app_principals import AppPrincipal
     from letta.orm.app_security_managers import AppCredentialManager, AppPrincipalManager
-    from letta.server import db as _db_module
-
-    db_registry = _db_module.db_registry
+    from letta.server.db import db_registry
 
     await _app_or_404(AppPrincipalManager(), app_id)
     creds = AppCredentialManager()
@@ -380,9 +370,7 @@ async def create_credential(app_id: str):
 @router.post("/apps/{app_id}/credentials/{credential_id}/revoke")
 async def revoke_credential(app_id: str, credential_id: str):
     from letta.orm.app_security_managers import AppCredentialManager, AppPrincipalManager
-    from letta.server import db as _db_module
-
-    db_registry = _db_module.db_registry
+    from letta.server.db import db_registry
 
     await _app_or_404(AppPrincipalManager(), app_id)
     creds = AppCredentialManager()
@@ -403,9 +391,7 @@ async def create_user(app_id: str, body: AppUserCreate):
 
     from letta.orm.app_security_managers import AppOrganizationManager, AppPrincipalManager
     from letta.orm.user import User as UserModel
-    from letta.server import db as _db_module
-
-    db_registry = _db_module.db_registry
+    from letta.server.db import db_registry
 
     await _app_or_404(AppPrincipalManager(), app_id)
     attachments = await AppOrganizationManager().list_for_app(app_id)
@@ -454,9 +440,7 @@ async def link_user(app_id: str, user_id: str, body: AppUserLink):
 
     from letta.orm.app_security_managers import AppOrganizationManager, AppPrincipalManager
     from letta.orm.user import User as UserModel
-    from letta.server import db as _db_module
-
-    db_registry = _db_module.db_registry
+    from letta.server.db import db_registry
 
     await _app_or_404(AppPrincipalManager(), app_id)
     attachments = await AppOrganizationManager().list_for_app(app_id)
@@ -510,9 +494,7 @@ async def _tool_any_org(tool_id: str):
     outside the default organization. Returns (source, organization_id)
     or None when the id is unknown."""
     from letta.orm.tool import Tool as ToolModel
-    from letta.server import db as _db_module
-
-    db_registry = _db_module.db_registry
+    from letta.server.db import db_registry
 
     async with db_registry.async_session() as session:
         row = await session.get(ToolModel, tool_id)

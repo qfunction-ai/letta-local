@@ -51,7 +51,6 @@ from letta.schemas.tool_rule import (
     TerminalToolRule,
     ToolRule,
 )
-
 # Vector serialization under SQLite uses the sqlite-vec "raw bytes"
 # format, which is float32 in native byte order — struct.pack("%sf") in
 # the sqlite-vec package, byte-for-byte identical to a float32 numpy

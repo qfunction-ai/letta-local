@@ -10,10 +10,12 @@ HTTP service instead.
 
 import hashlib
 import os
+
+from letta.constants import LETTA_DIR as LETTA_DIR_CONST
 import uuid
 from typing import List, Optional
 
-from letta.constants import CORE_MEMORY_BLOCK_CHAR_LIMIT, LETTA_DIR as LETTA_DIR_CONST
+from letta.constants import CORE_MEMORY_BLOCK_CHAR_LIMIT
 from letta.log import get_logger
 from letta.otel.tracing import trace_method
 from letta.schemas.block import Block as PydanticBlock

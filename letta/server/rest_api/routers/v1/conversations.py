@@ -369,12 +369,6 @@ async def _send_agent_direct_message(
                         "run_type": "send_message",
                     },
                     request_config=LettaRequestConfig.from_letta_request(request),
-                    # the run carries the request's principal, so
-                    # resumed work is checked against a revoked or
-                    # detached app - the streaming path and the
-                    # conversation path both carry it, and this one
-                    # did not
-                    principal_id=principal_id,
                 ),
                 actor=actor,
             )
@@ -406,9 +400,8 @@ async def _send_agent_direct_message(
             billing_context=billing_context,
         )
     finally:
-        # Release lock - the token-checked release: this request only
-        # frees the lock if it still holds it
-        await redis_client.release_conversation_lock(agent_id, token=request_token)
+        # Release lock
+        await redis_client.release_conversation_lock(agent_id)
 
 
 @router.post(

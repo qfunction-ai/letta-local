@@ -319,9 +319,7 @@ async def set_block_owner(
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
 
     async def _apply():
-        from letta.server import db as _db_module
-
-        db_registry = _db_module.db_registry
+        from letta.server.db import db_registry
 
         async with db_registry.async_session() as session:
             from sqlalchemy import select

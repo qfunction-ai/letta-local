@@ -876,24 +876,6 @@ class OpenAIClient(LLMClientBase):
     def is_reasoning_model(self, llm_config: LLMConfig) -> bool:
         return is_openai_reasoning_model(llm_config.model)
 
-    @staticmethod
-    def _parse_prompt_mode_reply(text: str) -> dict | None:
-        """The tool call a PROMPT-MODE reply carries, or None.
-
-        PROMPT MODE IS STRICT: the reply must BE the envelope. The
-        whole reply, after the surrounding whitespace and one optional
-        code fence are stripped, must be ONE object with a "function"
-        and a "params". Nothing else touches this text - no "}{"
-        cut-down, no clean_json, no regex repair - so a reply that
-        QUOTES an envelope stays a text reply.
-
-        The streaming path applies the same rule to the accumulated
-        text, so the two paths agree on what a call is.
-        """
-        from letta.helpers.json_helpers import _parse_strict_tool_call_envelope
-
-        return _parse_strict_tool_call_envelope(text)
-
     def extract_usage_statistics(self, response_data: dict | None, llm_config: LLMConfig) -> LettaUsageStatistics:
         """Extract usage statistics from OpenAI response and return as LettaUsageStatistics."""
         if not response_data:
@@ -1069,14 +1051,11 @@ class OpenAIClient(LLMClientBase):
             choice = chat_completion_response.choices[0]
             # Only parse if there's text content and no native tool calls
             if choice.message.content and not choice.message.tool_calls:
+                from letta.agents.helpers import _safe_load_tool_call_str
                 from letta.utils import get_tool_call_id
 
                 text_content = choice.message.content
-                # PROMPT MODE IS STRICT: the reply must BE the envelope.
-                # Nothing else touches this text - no "}{" cut-down, no
-                # clean_json, no regex repair - so a reply that QUOTES
-                # an envelope stays a text reply.
-                parsed = self._parse_prompt_mode_reply(text_content)
+                parsed = _safe_load_tool_call_str(text_content, llm_config=llm_config)
 
                 if parsed and parsed.get("function"):
                     # Successfully parsed a tool call from text

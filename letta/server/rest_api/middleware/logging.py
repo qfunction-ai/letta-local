@@ -2,6 +2,7 @@
 Unified logging middleware that enriches log context and ensures exceptions are logged.
 """
 
+import traceback
 from typing import Callable
 
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -159,18 +160,16 @@ class LoggingMiddleware(BaseHTTPMiddleware):
                 custom_context = exc.__letta_context__
 
             # Log with structured data
-            # the exception's MESSAGE may carry the model's output or
-            # the tool's text, so it is NOT logged: the type is, and
-            # the traceback is left to exc_info (which carries the
-            # frames, not the values).
             logger.error(
-                f"Unhandled exception in request: {exc.__class__.__name__}",
+                f"Unhandled exception in request: {exc.__class__.__name__}: {str(exc)}",
                 extra={
                     "exception_type": exc.__class__.__name__,
+                    "exception_message": str(exc),
                     "exception_module": exc.__class__.__module__,
                     "request": request_context,
                     "user": user_context,
                     "custom_context": custom_context,
+                    "traceback": traceback.format_exc(),
                 },
                 exc_info=True,
             )

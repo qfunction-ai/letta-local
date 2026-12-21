@@ -131,9 +131,7 @@ def _is_byok_served(row_org, cfg, byok_set):
 async def _fetch(table: str, column: str):
     from sqlalchemy import text
 
-    from letta.server import db as _db_module
-
-    db_registry = _db_module.db_registry
+    from letta.server.db import db_registry
 
     async with db_registry.async_session() as session:
         if column == "embedding_config":

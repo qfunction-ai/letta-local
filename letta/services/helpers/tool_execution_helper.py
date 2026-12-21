@@ -2,9 +2,9 @@ import os
 import platform
 import re
 import stat
-import subprocess
-import tempfile
 import threading
+import tempfile
+import subprocess
 import venv
 from typing import TYPE_CHECKING, Dict, Optional
 
@@ -171,15 +171,10 @@ def run_subprocess(command: list, env: Optional[Dict[str, str]] = None, fail_msg
     logger.info(f"Running command: {' '.join(command)}")
     try:
         result = subprocess.run(command, check=True, capture_output=True, text=True, env=env)
-        # the command's stdout may carry content, so it is NOT logged:
-        # only the shape of the outcome is
-        logger.info("Command successful")
+        logger.info(f"Command successful. Output:\n{result.stdout}")
         return result.stdout
     except subprocess.CalledProcessError as e:
-        # the command's stdout and stderr may carry its output, so
-        # they are NOT logged: the failure is logged, the output is
-        # not
-        logger.error(f"{fail_msg}")
+        logger.error(f"{fail_msg}\nSTDOUT:\n{e.stdout}\nSTDERR:\n{e.stderr}")
         raise RuntimeError(f"{fail_msg}: {e.stderr.strip()}") from e
     except Exception as e:
         logger.error(f"{fail_msg}: {e}")

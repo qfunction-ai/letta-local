@@ -572,9 +572,8 @@ class ToolManager:
         This prevents race conditions when multiple concurrent requests try to
         create/update the same tool by name.
         """
-        from sqlalchemy.dialects.postgresql import insert as pg_insert
-
         from letta.orm.app_security_managers import ToolNetworkGrantManager
+        from sqlalchemy.dialects.postgresql import insert as pg_insert
 
         # Auto-generate description if not provided
         if pydantic_tool.description is None and pydantic_tool.json_schema:

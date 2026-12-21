@@ -37,10 +37,10 @@ try:
     import regex as re
 except ImportError:
     import re  # fallback — Layer 2 validation still rejects pathological patterns
-import hashlib
-import json
 from enum import Enum
 from typing import Any, Dict, List, Optional
+import hashlib
+import json
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field

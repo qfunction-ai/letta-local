@@ -8,7 +8,6 @@ from opentelemetry.trace import Span
 from letta.adapters.letta_llm_adapter import LettaLLMAdapter
 from letta.adapters.letta_llm_request_adapter import LettaLLMRequestAdapter
 from letta.adapters.letta_llm_stream_adapter import LettaLLMStreamAdapter
-from letta.agents import agent_hardening as _hard
 from letta.agents.base_agent_v2 import BaseAgentV2
 from letta.agents.helpers import (
     _build_rule_violation_result,
@@ -19,7 +18,7 @@ from letta.agents.helpers import (
     _safe_load_tool_call_str,
     generate_step_id,
 )
-from letta.agents.token_budget import enforce_budget_override
+from letta.security.arg_canonicalizer import canonicalize_tool_args
 from letta.constants import DEFAULT_MAX_STEPS, NON_USER_MSG_PREFIX, REQUEST_HEARTBEAT_PARAM
 from letta.errors import ContextWindowExceededError, InsufficientCreditsError, LLMError
 from letta.helpers import ToolRulesSolver
@@ -30,6 +29,13 @@ from letta.helpers.tool_execution_helper import enable_strict_mode
 from letta.llm_api.llm_client import LLMClient
 from letta.local_llm.constants import INNER_THOUGHTS_KWARG
 from letta.log import get_logger
+from letta.agents import agent_hardening as _hard
+from letta.agents.token_budget import enforce_budget_override
+from letta.security import agent_security as _sec
+from letta.security.agent_security import stop_reason_for_trip
+from letta.security.audit import Attribution
+from letta.security import audit_helpers as _ah
+from letta.security import output_filter as _outf
 from letta.observability import step_recorder_integration as _sri
 from letta.orm.errors import NoResultFound
 from letta.otel.tracing import _payload_capture_enabled, log_event, trace_method, tracer
@@ -56,10 +62,6 @@ from letta.schemas.tool import Tool
 from letta.schemas.tool_execution_result import ToolExecutionResult
 from letta.schemas.usage import LettaUsageStatistics
 from letta.schemas.user import User
-from letta.security import agent_security as _sec, audit_helpers as _ah, output_filter as _outf
-from letta.security.agent_security import stop_reason_for_trip
-from letta.security.arg_canonicalizer import canonicalize_tool_args
-from letta.security.audit import Attribution
 from letta.server.rest_api.utils import (
     create_approval_request_message_from_llm_response,
     create_letta_messages_from_llm_response,

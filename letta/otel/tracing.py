@@ -453,10 +453,6 @@ async def _trace_request_middleware(request: Request, call_next):
     with tracer.start_as_current_span(
         initial_span_name,
         kind=trace.SpanKind.SERVER,
-        # the exception's MESSAGE must not reach the span: the status
-        # description is 'ExcType: <message>' by default
-        record_exception=_payload_capture_enabled(),
-        set_status_on_exception=_payload_capture_enabled(),
     ) as span:
         # Record when we entered the application (useful for detecting worker queuing)
         span.set_attribute("entry.timestamp_ms", int(entry_time * 1000))
@@ -479,14 +475,7 @@ async def _trace_request_middleware(request: Request, call_next):
             return response
         except Exception as e:
             span.set_status(Status(StatusCode.ERROR))
-            # With the provider trace capture OFF, only the exception's
-            # TYPE is recorded: some exceptions carry raw model output
-            # or tool text in their message, and that content must not
-            # reach a span.
-            if _payload_capture_enabled():
-                span.record_exception(e)
-            else:
-                _record_exception_type(span, e)
+            span.record_exception(e)
             raise
 
 
@@ -571,25 +560,16 @@ async def _trace_error_handler(_request: Request, exc: Exception) -> JSONRespons
     status_code = getattr(exc, "status_code", 500)
     error_msg = str(exc)
 
-    # Add error details to current span.
-    #
-    # With the provider trace capture OFF, only the exception's TYPE
-    # is recorded: some exceptions carry raw model output or tool
-    # text in their message, and that content must not reach a span.
+    # Add error details to current span
     span = trace.get_current_span()
     if span:
-        if _payload_capture_enabled():
-            span.record_exception(
-                exc,
-                attributes={
-                    "exception.message": error_msg,
-                    "exception.type": type(exc).__name__,
-                },
-            )
-        else:
-            # the type only, and NOT through record_exception (which
-            # records the message itself)
-            _record_exception_type(span, exc)
+        span.record_exception(
+            exc,
+            attributes={
+                "exception.message": error_msg,
+                "exception.type": type(exc).__name__,
+            },
+        )
 
     # A request VALIDATION error is a 422: the client's payload was
     # malformed, not the server. Return the app's 422 shape (the
@@ -670,9 +650,7 @@ def setup_tracing(
     if settings.sqlalchemy_tracing:
         from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
 
-        from letta.server import db as _db_module
-
-        db_registry = _db_module.db_registry
+        from letta.server.db import db_registry
 
         # For OpenTelemetry SQLAlchemy instrumentation, we need to use the sync_engine
         async_engine = db_registry.get_async_engine()
@@ -719,37 +697,6 @@ def setup_tracing(
         app.exception_handler(RequestValidationError)(_trace_error_handler)
         app.exception_handler(Exception)(_trace_error_handler)
 
-
-def _record_exception_type(span, exc: Exception) -> None:
-    """Record the exception's TYPE on a span, and not its message.
-
-    With the provider trace capture off, the message must not reach
-    the span: some exceptions carry raw model output or tool text. The
-    type is recorded so the failure stays diagnosable.
-
-    `record_exception` is not used: it records the message itself. A
-    span that cannot take an attribute gets the type as an event
-    instead, so the type is never silently dropped.
-    """
-    exc_type = type(exc).__name__
-    set_attribute = getattr(span, "set_attribute", None)
-    if callable(set_attribute):
-        set_attribute("exception.type", exc_type)
-        # The status carries the TYPE only: the API's default status
-        # description is 'ExcType: <message>', and the message embeds
-        # the model's output or the tool's text.
-        set_status = getattr(span, "set_status", None)
-        if callable(set_status):
-            try:
-                from opentelemetry.trace import Status, StatusCode
-
-                set_status(Status(StatusCode.ERROR, exc_type))
-            except Exception:
-                pass
-        return
-    add_event = getattr(span, "add_event", None)
-    if callable(add_event):
-        add_event("exception", {"exception.type": exc_type})
 
 def _payload_capture_enabled() -> bool:
     """Whether the payload parameters may be recorded on a span.
@@ -1073,40 +1020,13 @@ def trace_method(func):
         if not _is_tracing_initialized:
             return await func(*args, **kwargs)
 
-        # OpenTelemetry's own context manager records the exception -
-        # WITH ITS MESSAGE - when the block exits with one. So the
-        # wrapper opens the span with record_exception off and records
-        # the type itself: with the capture off, the message must
-        # reach no span.
-        with tracer.start_as_current_span(
-            _get_span_name(func, args),
-            record_exception=_payload_capture_enabled(),
-            set_status_on_exception=_payload_capture_enabled(),
-        ) as span:
+        with tracer.start_as_current_span(_get_span_name(func, args)) as span:
             _add_parameters_to_span(span, func, args, kwargs)
 
             try:
                 result = await func(*args, **kwargs)
                 span.set_status(Status(StatusCode.OK))
                 return result
-            except Exception as e:
-                # With the provider trace capture OFF, only the
-                # exception's TYPE is recorded: some exceptions carry
-                # raw model output or tool text in their message, and
-                # that content must not reach a span.
-                span.set_status(Status(StatusCode.ERROR))
-                if _payload_capture_enabled():
-                    span.record_exception(
-                        e,
-                        attributes={
-                            "exception.type": type(e).__name__,
-                            "function.name": func.__name__,
-                            "function.module": func.__module__,
-                        },
-                    )
-                else:
-                    _record_exception_type(span, e)
-                raise
             except asyncio.CancelledError as e:
                 # Get current task info
                 current_task = asyncio.current_task()
@@ -1115,23 +1035,18 @@ def trace_method(func):
                 # Log detailed information
                 logger.error(f"Task {task_name} cancelled in {func.__module__}.{func.__name__}")
 
-                # Add to span. With the provider trace capture OFF,
-                # only the exception's TYPE is recorded: the message
-                # may carry raw model output or tool text.
+                # Add to span
                 span.set_status(Status(StatusCode.ERROR))
-                if _payload_capture_enabled():
-                    span.record_exception(
-                        e,
-                        attributes={
-                            "exception.type": "asyncio.CancelledError",
-                            "task.name": task_name,
-                            "function.name": func.__name__,
-                            "function.module": func.__module__,
-                            "cancellation.timestamp": time.time_ns(),
-                        },
-                    )
-                else:
-                    _record_exception_type(span, e)
+                span.record_exception(
+                    e,
+                    attributes={
+                        "exception.type": "asyncio.CancelledError",
+                        "task.name": task_name,
+                        "function.name": func.__name__,
+                        "function.module": func.__module__,
+                        "cancellation.timestamp": time.time_ns(),
+                    },
+                )
                 raise
 
     @wraps(func)
@@ -1139,40 +1054,12 @@ def trace_method(func):
         if not _is_tracing_initialized:
             return func(*args, **kwargs)
 
-        # OpenTelemetry's own context manager records the exception -
-        # WITH ITS MESSAGE - when the block exits with one. So the
-        # wrapper opens the span with record_exception off and records
-        # the type itself: with the capture off, the message must
-        # reach no span.
-        with tracer.start_as_current_span(
-            _get_span_name(func, args),
-            record_exception=_payload_capture_enabled(),
-            set_status_on_exception=_payload_capture_enabled(),
-        ) as span:
+        with tracer.start_as_current_span(_get_span_name(func, args)) as span:
             _add_parameters_to_span(span, func, args, kwargs)
 
-            try:
-                result = func(*args, **kwargs)
-                span.set_status(Status(StatusCode.OK))
-                return result
-            except Exception as e:
-                # With the provider trace capture OFF, only the
-                # exception's TYPE is recorded: some exceptions carry
-                # raw model output or tool text in their message, and
-                # that content must not reach a span.
-                span.set_status(Status(StatusCode.ERROR))
-                if _payload_capture_enabled():
-                    span.record_exception(
-                        e,
-                        attributes={
-                            "exception.type": type(e).__name__,
-                            "function.name": func.__name__,
-                            "function.module": func.__module__,
-                        },
-                    )
-                else:
-                    _record_exception_type(span, e)
-                raise
+            result = func(*args, **kwargs)
+            span.set_status(Status(StatusCode.OK))
+            return result
 
     return async_wrapper if inspect.iscoroutinefunction(func) else sync_wrapper
 

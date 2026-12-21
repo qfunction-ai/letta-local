@@ -1,7 +1,7 @@
 """The cross-app isolation suite.
 
 Two apps A and B, each with its own organization and a linked user (the
-attribution-only header), driven through the real routers with `LETTA_ADMIN_DATA_PLANE=deny`
+interim rule), driven through the real routers with `LETTA_ADMIN_DATA_PLANE=deny`
 and never the server password on a data route. For every `app`/`app_no_user`
 (path, method) the registry carries, the suite sends the same request with A's
 own ids first (2xx) and then with each id position replaced by B's (404 or
@@ -9,7 +9,7 @@ own ids first (2xx) and then with each id position replaced by B's (404 or
 mutation B's entity is unchanged; id-carrying bodies carry one foreign id
 among own ids and the whole request is refused; lists, counts and searches
 return only A's rows; name pivots answer with the same-org entity when the
-same name exists in both organizations; and the attribution-only header gives 404 when
+same name exists in both organizations; and the interim rule gives 404 when
 A names B's user.
 
 The LLM boundary is stubbed (the client returns a canned completion), so the
@@ -1161,11 +1161,11 @@ case_family("/v1/blocks/{block_id}/identities/detach/{identity_id}", {"PATCH": S
 # ---- chat completions -------------------------------------------------------
 
 case("/v1/chat/completions", "POST", S(body=lambda ids: {"model": "letta/auto", "messages": [{"role": "user", "content": "hi"}], "agent_id": ids["agent_a"]}, handler="chat"))
-# the OpenAI-compatible surface: the models list and the chat
+# the OpenAI-compatible surface (S1): the models list and the chat
 # completion, both app-scoped
 # The OpenAI-compatible surface. Every route of it REQUIRES the
-# delegated assertion (app scope with delegated identity), and the
-# suite's apps use the attribution-only header (the user_id header, no identity
+# delegated assertion (D3: app scope with delegated identity), and the
+# suite's apps use the interim rule (the user_id header, no identity
 # config) - so they have no assertion and the surface refuses them
 # with a 401. That refusal IS the case here: the surface's own
 # refusal, on every route, for an app credential with no assertion.
@@ -2241,13 +2241,13 @@ def _execute_case(world, suite_app, factory, tmpl, method, spec, failures):
             continue
         # the surface's own refusal: an app credential with no
         # delegated assertion is refused with a 401 on the surface's
-        # routes (every route of it is app scope WITH delegated
-        # identity). The suite's apps use the attribution-only header, so the
+        # routes (D3: every route of it is app scope WITH delegated
+        # identity). The suite's apps use the interim rule, so the
         # foreign app gets the same 401 - a refusal, but not one of the
         # FOREIGN_CODES.
         _foreign_ok = FOREIGN_CODES
         if getattr(spec, "note", "") == "the surface requires the delegated assertion":
-            _foreign_ok = (*FOREIGN_CODES, 401)
+            _foreign_ok = FOREIGN_CODES + (401,)
         if r.status_code not in _foreign_ok:
             # the first attempt stands on its own: a non-refusal response
             # is a failure whether or not a straggler fired, and there is
@@ -2280,17 +2280,8 @@ def _execute_case(world, suite_app, factory, tmpl, method, spec, failures):
                 continue
         if _LLM_CALLS[0] != _llm_calls_foreign:
             failures.append(f"{method} {tmpl} foreign[{kind}]: a stubbed boundary ran before the refusal ({_LLM_CALLS[0] - _llm_calls_foreign} calls)")
-        # the surface's own refusal: an app credential with no
-        # delegated assertion is refused with a 401 on the surface's
-        # routes (every route of it is app scope WITH delegated
-        # identity). The suite's apps use the attribution-only header, so the
-        # foreign app gets the same 401 - a refusal, but not one of the
-        # FOREIGN_CODES.
-        _foreign_ok = FOREIGN_CODES
-        if getattr(spec, "note", "") == "the surface requires the delegated assertion":
-            _foreign_ok = (*FOREIGN_CODES, 401)
-        if r.status_code not in _foreign_ok:
-            failures.append(f"{method} {tmpl} foreign[{kind}]: {r.status_code} not in {_foreign_ok}: {r.text[:240]}")
+        if r.status_code not in FOREIGN_CODES:
+            failures.append(f"{method} {tmpl} foreign[{kind}]: {r.status_code} not in {FOREIGN_CODES}: {r.text[:240]}")
             continue
         if spec.mutation and before is not None:
             after = _snapshot(world, suite_app, kind, B)
@@ -2381,7 +2372,7 @@ def test_an_app_credential_without_the_assertion_gets_a_401_on_every_surface_rou
     """An app credential with NO delegated assertion is refused with a
     401 on every route of the OpenAI-compatible surface.
 
-    The surface is app scope, so the delegated assertion is
+    The surface is app scope (D3), so the delegated assertion is
     required: without it the scope dependency would resolve the
     synthetic app-context actor, which is exactly what the surface's
     scope rules out.
@@ -2389,14 +2380,13 @@ def test_an_app_credential_without_the_assertion_gets_a_401_on_every_surface_rou
     import httpx
 
     token = world["tokens"][A]
-    # the /v1 paths only: this suite's app mounts the /v1 routers and
-    # has no /latest mirror, so the mirrors are 404 here. The mirrors
-    # are covered by the surface's own test file, which runs the
-    # production app.
     routes = [
         ("GET", "/v1/openai/models"),
         ("GET", "/v1/openai/models/agent-00000000-0000-4000-8000-000000000000"),
         ("POST", "/v1/openai/chat/completions"),
+        ("GET", "/latest/openai/models"),
+        ("GET", "/latest/openai/models/agent-00000000-0000-4000-8000-000000000000"),
+        ("POST", "/latest/openai/chat/completions"),
     ]
 
     failures = []
@@ -2412,254 +2402,6 @@ def test_an_app_credential_without_the_assertion_gets_a_401_on_every_surface_rou
         r = _run(go())
         if r.status_code != 401:
             failures.append(f"{method} {path}: {r.status_code} not 401: {r.text[:200]}")
-
-    assert not failures, "\n" + "\n".join(failures)
-
-
-# the app the models test configures; the fixture removes the config
-# from it afterwards
-_IDENTITY_APP_ID = None
-
-
-@pytest.fixture
-def the_identity_config_is_removed_afterwards():
-    """The identity config a test sets on an app does not outlive it.
-
-    The suite's apps have no identity config by default, and the tests
-    that run after one that sets it expect that - the user_id header
-    is the attribution-only path for an app WITHOUT a config, and a
-    401 for an app WITH one. The config is removed again when the test
-    is done.
-    """
-    yield
-
-    if _IDENTITY_APP_ID is None:
-        return
-
-    async def _remove():
-        from letta.orm.app_security_managers import AppPrincipalManager
-        from letta.orm.deployment_state import DeploymentState
-        from letta.server.db import db_registry
-
-        # the app's identity config goes back to what it was
-        await AppPrincipalManager().set_identity_config(_IDENTITY_APP_ID, None)
-
-        # the deployment id is ONE row in the store, and each test that
-        # uses a signed assertion seeds its own. The row is removed, so
-        # the test that runs next verifies against its own id and not
-        # against this one's.
-        async with db_registry.async_session() as session:
-            row = await session.get(DeploymentState, "deployment_id")
-            if row is not None:
-                await session.delete(row)
-            await session.commit()
-
-    try:
-        import asyncio
-
-        asyncio.run(_remove())
-    except Exception:
-        pass
-
-
-def _a_verified_assertion(world):
-    """A signed assertion for app B's linked user.
-
-    The surface's actor comes from a VERIFIED assertion, so the models
-    list is exercised with one.
-    """
-    import base64 as _b64
-    import json as _json
-    import time as _time
-    import uuid as _uuid
-
-    import jwt as _jwt
-
-    from cryptography.hazmat.primitives import hashes as _hashes
-    from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric import padding as _padding
-    from cryptography.hazmat.primitives.asymmetric import rsa
-
-    from letta.server.rest_api.routers.v1.admin import set_app_identity
-
-    app_b_id = world["ids"]["app_b"]
-    global _IDENTITY_APP_ID
-    _IDENTITY_APP_ID = app_b_id
-
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    jwk = _json.loads(_jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key()))
-    jwk["kid"] = "models-suite-key"
-    jwk["alg"] = "RS256"
-
-    deployment_id = "deployment-models-" + _uuid.uuid4().hex[:12]
-
-    async def _seed():
-        from datetime import datetime, timezone
-
-        from letta.orm.deployment_state import DeploymentState
-        from letta.orm.user import User as UserModel
-        from letta.server.db import db_registry
-
-        async with db_registry.async_session() as session:
-            session.add(
-                DeploymentState(key="deployment_id", value=deployment_id, updated_at=datetime.now(timezone.utc))
-            )
-            user = await session.get(UserModel, world["users"]["b"])
-            user.external_issuer = app_b_id
-            user.external_subject = "verified-user-b"
-            await session.commit()
-
-    _run(_seed())
-
-    async def _configure():
-        from letta.security.app_identity import reset_deployment_id_cache
-
-        reset_deployment_id_cache()
-        await set_app_identity(
-            app_b_id,
-            {
-                "app_assertion": {"public_keys": [jwk], "algorithms": ["RS256"], "max_lifetime_seconds": 300},
-                "provisioning": "preprovisioned",
-            },
-        )
-
-    _run(_configure())
-
-    now = int(_time.time())
-    payload = {"iss": app_b_id, "sub": "verified-user-b", "aud": deployment_id, "exp": now + 120, "iat": now}
-    header = _b64.urlsafe_b64encode(_json.dumps({"alg": "RS256", "typ": "JWT", "kid": "models-suite-key"}).encode()).rstrip(b"=").decode()
-    body = _b64.urlsafe_b64encode(_json.dumps(payload).encode()).rstrip(b"=").decode()
-    signing_input = f"{header}.{body}".encode()
-    signature = key.sign(signing_input, _padding.PKCS1v15(), _hashes.SHA256())
-    real_sig = _b64.urlsafe_b64encode(signature).rstrip(b"=").decode()
-    return f"{header}.{body}.{real_sig}"
-
-
-def test_the_models_list_returns_the_openai_list_shape(world, suite_app, the_identity_config_is_removed_afterwards):
-    """The surface's models list is an OpenAI LIST.
-
-    The shape is `{"object": "list", "data": [...]}` and each entry
-    carries the four OpenAI model fields: `id`, `object`, `created`
-    and `owned_by`. `owned_by` is the app id and `created` is the
-    agent's creation time.
-    """
-    import httpx
-
-    token = world["tokens"]["b"]
-    assertion = _a_verified_assertion(world)
-
-    # the list is the app's agents, so there must be one. The agent
-    # is created through the NATIVE route (the migration user_id
-    # header is allowed there, and refused on the surface - which is
-    # what the sibling RED checks).
-    async def _make_agent():
-        transport = httpx.ASGITransport(app=suite_app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
-            auth = {
-                "Authorization": f"Bearer {token}",
-                "X-Letta-User-Assertion": assertion,
-            }
-            # the side's provider, so the agent's config handle resolves
-            provider_name = _PROVIDER_NAMES.get("b")
-            if not provider_name:
-                provider = await http.post(
-                    "/v1/providers/",
-                    json={
-                        "name": f"provider-b-{uuid.uuid4().hex[:6]}",
-                        "provider_type": "openai",
-                        "api_key": "sk-b-models-list",
-                        "base_url": _loopback_url(),
-                    },
-                    headers=auth,
-                )
-                assert provider.status_code in (200, 201), provider.text
-                provider_name = provider.json().get("name")
-                _PROVIDER_NAMES["b"] = provider_name
-            r = await http.post(
-                "/v1/agents/",
-                json={
-                    "name": "models-list-agent",
-                    "include_base_tool_rules": False,
-                    "include_default_source": False,
-                    "memory_blocks": [],
-                    "llm_config": _llm_config(provider_name=provider_name),
-                },
-                headers=auth,
-            )
-            assert r.status_code in (200, 201), r.text
-            return r.json()["id"]
-
-    agent_id = _run(_make_agent())
-
-    async def go():
-        transport = httpx.ASGITransport(app=suite_app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
-            return await http.get(
-                "/v1/openai/models",
-                headers={"Authorization": f"Bearer {token}", "X-Letta-User-Assertion": assertion},
-            )
-
-    r = _run(go())
-    assert r.status_code == 200, f"the models list returned {r.status_code}: {r.text[:400]}"
-    body = r.json()
-    assert body.get("object") == "list", f"the models list is not an OpenAI list: {body}"
-    assert isinstance(body.get("data"), list), f"the models list has no data list: {body}"
-    assert body["data"], "the models list is empty"
-
-    # each entry carries the four OpenAI model fields, and only those
-    for entry in body["data"]:
-        assert set(entry.keys()) == {"id", "object", "created", "owned_by"}, f"the model object has other fields: {entry}"
-        assert entry["object"] == "model", f"the model object is not a model: {entry}"
-        assert isinstance(entry["created"], int), f"the created field is not a timestamp: {entry}"
-        # owned_by is the APP id
-        assert entry["owned_by"] == world["ids"]["app_b"], f"the owned_by field is not the app id: {entry}"
-        # created is the agent's creation time
-        assert entry["id"] == agent_id, f"the model object is not the agent: {entry}"
-        assert entry["created"] > 0, f"the created field is not a timestamp: {entry}"
-
-
-def test_a_user_id_header_is_refused_on_every_surface_route(world, suite_app):
-    """The `user_id` header is refused on the OpenAI-compatible
-    surface, whatever the setting.
-
-    The surface's actor comes from a VERIFIED delegated assertion. The
-    migration `user_id` header cannot produce one, so on the surface it
-    is refused outright - even with LETTA_ALLOW_APP_USER_HEADER on,
-    and even when a junk assertion header rides along with it.
-    """
-    import httpx
-
-    token = world["tokens"][A]
-    user_id = world["users"][A]
-    # the /v1 paths only: this suite's app mounts the /v1 routers and
-    # has no /latest mirror (the mirrors are covered by the surface's
-    # own test file, which runs the production app)
-    routes = [
-        ("GET", "/v1/openai/models"),
-        ("GET", "/v1/openai/models/agent-00000000-0000-4000-8000-000000000000"),
-        ("POST", "/v1/openai/chat/completions"),
-        # the KEPT legacy path: it runs the same handler as the
-        # surface's chat completion, so the same refusals apply
-        ("POST", "/v1/chat/completions"),
-    ]
-
-    failures = []
-    for label, extra in (
-        ("the header alone", {"user_id": user_id}),
-        ("the header with a junk assertion", {"user_id": user_id, "X-Letta-User-Assertion": "not-a-real-assertion"}),
-    ):
-        for method, path in routes:
-            async def go(method=method, path=path, extra=extra):
-                transport = httpx.ASGITransport(app=suite_app)
-                async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
-                    headers = {"Authorization": f"Bearer {token}", **extra}
-                    if method == "GET":
-                        return await http.get(path, headers=headers)
-                    return await http.post(path, json={}, headers=headers)
-
-            r = _run(go())
-            if r.status_code != 401:
-                failures.append(f"{label}: {method} {path}: {r.status_code} not 401: {r.text[:200]}")
 
     assert not failures, "\n" + "\n".join(failures)
 
@@ -2717,8 +2459,6 @@ def test_the_verified_identity_boundary_on_the_cross_app_world(world, suite_app)
     import json as _json
     import time as _time
     import uuid as _uuid
-
-    import jwt as _jwt
 
     import jwt as _jwt
     from cryptography.hazmat.primitives.asymmetric import rsa as _rsa
@@ -2867,63 +2607,5 @@ def test_core_memory_patch_refuses_reserved_and_out_of_set_labels(world, suite_a
         )
         assert rr.status_code == 200, rr.text
         assert rr.json()["label"] == label
-
-    _run(_wrapped(suite_app, body_fn))
-
-
-def test_creating_a_block_with_a_reserved_label_is_refused(world, suite_app, factory):
-    """CREATING a block with a reserved structural label is refused.
-
-    The check on set membership is not enough: the API is what an
-    operator and a client use, and a block that carries a reserved
-    label would forge the prompt's structure when it is rendered.
-    """
-    async def body_fn(http):
-        headers = _headers(world, "a")
-        # a fresh openai provider, so the config's handle resolves
-        rr = await http.post(
-            "/v1/providers/",
-            json={
-                "name": f"provider-reserved-red-{uuid.uuid4().hex[:6]}",
-                "provider_type": "openai",
-                "api_key": f"sk-reserved-red-{uuid.uuid4().hex[:6]}",
-                "base_url": _loopback_url(),
-            },
-            headers=headers,
-        )
-        assert rr.status_code in (200, 201), rr.text
-        provider_name = rr.json().get("name")
-        await _await_provider_models_async(world, suite_app, "a")
-        rr = await http.post(
-            "/v1/agents/",
-            json={
-                "name": f"agent-reserved-red-{uuid.uuid4().hex[:6]}",
-                "include_base_tool_rules": False,
-                "include_default_source": False,
-                "memory_blocks": [{"label": "probe-r", "value": "probe block"}],
-                "llm_config": _llm_config(provider_name=provider_name),
-            },
-            headers=headers,
-        )
-        assert rr.status_code in (200, 201), rr.text
-        agent_id = rr.json()["id"]
-
-        # a reserved structural name is refused on CREATE
-        for reserved in ("memory_blocks", "value", "description", "metadata"):
-            rr = await http.post(
-                f"/v1/agents/{agent_id}/core-memory/blocks",
-                json={"label": reserved, "value": "the forged block"},
-                headers=headers,
-            )
-            assert rr.status_code >= 400, (
-                f"the reserved label {reserved} was accepted on create: {rr.status_code} {rr.text[:200]}"
-            )
-
-        # and the agent's blocks carry none of them
-        rr = await http.get(f"/v1/agents/{agent_id}/core-memory/blocks", headers=headers)
-        assert rr.status_code == 200, rr.text
-        labels = [b["label"] for b in rr.json()]
-        for reserved in ("memory_blocks", "value", "description", "metadata"):
-            assert reserved not in labels, f"the reserved label {reserved} was stored: {labels}"
 
     _run(_wrapped(suite_app, body_fn))

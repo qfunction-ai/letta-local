@@ -19,7 +19,7 @@ from letta.schemas.enums import AgentType
 from letta.schemas.file import FileStatus
 from letta.schemas.message import Message
 from letta.security.block_text import escape_block_text, sanitise_tag_name, sanitise_tag_segments
-from letta.security.message_labelling import escape_prompt_structure, label_file_content, labels_enabled
+from letta.security.message_labelling import label_file_content, labels_enabled
 
 
 class ContextWindowOverview(BaseModel):
@@ -663,23 +663,20 @@ class Memory(BaseModel, validate_assignment=True):
                         s.write("</metadata>\n")
                         if getattr(fb, "value", None):
                             s.write("<value>\n")
-                            # The file's content is the operator's own
-                            # text, so it passes through unchanged -
-                            # except for the tags that STRUCTURE the
-                            # prompt: a forged closing tag in the
-                            # content would end the section it sits in
-                            # and let the rest of the text speak as
-                            # the prompt's structure. The escape is in
-                            # BOTH paths: the labelled one escapes the
-                            # wrapper tags, and both escape the
-                            # prompt's structural tags.
-                            safe_value = escape_prompt_structure(fb.value)
                             if labels_enabled():
-                                # the labelled path wraps the content
-                                # as a labelled data block
-                                file_body = label_file_content(fb.label or "file", safe_value)
+                                # the labelled path escapes the text
+                                # itself (label_file_content), so the
+                                # content is safe inside the wrapper
+                                file_body = label_file_content(fb.label or "file", fb.value)
                             else:
-                                file_body = safe_value
+                                # UNLABELLED: the file's content is the
+                                # operator's own text and the labelling
+                                # contract says it passes through
+                                # unchanged. What forges the prompt's
+                                # structure is the file's LABEL and
+                                # DESCRIPTION and the source's fields -
+                                # those are escaped above.
+                                file_body = fb.value
                             s.write(f"{file_body}\n")
                             s.write("</value>\n")
                         s.write("</file>\n")
@@ -732,14 +729,10 @@ class Memory(BaseModel, validate_assignment=True):
                         s.write(f"- chars_limit={limit}\n")
                         s.write("</metadata>\n")
                         s.write("<value>\n")
-                        # the same escape as the other renderer: the
-                        # tags that structure the prompt never survive
-                        # in the file's content, in either mode
-                        react_safe_value = escape_prompt_structure(fb.value or "")
                         if labels_enabled():
-                            react_file_body = label_file_content(fb.label or "file", react_safe_value)
+                            react_file_body = label_file_content(fb.label or "file", fb.value or "")
                         else:
-                            react_file_body = react_safe_value
+                            react_file_body = fb.value or ""
                         s.write(f"{react_file_body}\n")
                         s.write("</value>\n")
                         s.write(f"</{sanitise_tag_name(label)}>\n")

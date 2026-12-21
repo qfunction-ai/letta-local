@@ -46,18 +46,14 @@ class DeploymentStateManager:
     """
 
     async def get(self, key: str) -> Optional[str]:
-        from letta.server import db as _db_module
-
-        db_registry = _db_module.db_registry
+        from letta.server.db import db_registry
 
         async with db_registry.async_session() as session:
             row = await session.get(DeploymentState, key)
             return row.value if row else None
 
     async def set(self, key: str, value: str, session=None) -> None:
-        from letta.server import db as _db_module
-
-        db_registry = _db_module.db_registry
+        from letta.server.db import db_registry
         from sqlalchemy.dialects.postgresql import insert as pg_insert
 
         if session is not None:
@@ -87,9 +83,7 @@ class DeploymentStateManager:
         INSERT ... ON CONFLICT DO NOTHING so two processes racing on the
         same key yield exactly one creator.
         """
-        from letta.server import db as _db_module
-
-        db_registry = _db_module.db_registry
+        from letta.server.db import db_registry
         from sqlalchemy.dialects.postgresql import insert as pg_insert
 
         async with db_registry.async_session() as session:
