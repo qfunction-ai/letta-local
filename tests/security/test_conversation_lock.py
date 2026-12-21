@@ -471,3 +471,92 @@ def test_the_release_checks_the_random_token_and_not_the_otid_hash():
         assert client._redis.values.get(lock_key) is None, "the lock was not released"
 
     asyncio.run(_run())
+
+
+def test_two_apps_with_the_same_otids_do_not_share_a_run():
+    """Two apps, the SAME otids, and neither sees the other's run.
+
+    The otid-to-run mapping is SCOPED: the organization, the
+    conversation and the principal are part of the key, and the raw
+    client otid and the request token are in SEPARATE namespaces. So
+    one app's otids never find the other app's run.
+
+    The test drives the real client: two mappings are written with the
+    same otid under two different principals, and each lookup finds
+    only its own run.
+    """
+    import asyncio
+
+    from letta.data_sources.redis_client import AsyncRedisClient
+
+    otid = "the-same-otid-for-both"
+
+    class _TheClient(AsyncRedisClient):
+        def __init__(self):
+            self._redis = _FakeRedis()
+
+        async def get_client(self):
+            return self._redis
+
+    client = _TheClient()
+
+    async def _run():
+        # app one writes its mapping
+        await client.set_otid_run_mapping(
+            otid,
+            "run-app-one",
+            organization_id="org-one",
+            conversation_id="conversation-one",
+            principal_id="app:app-one",
+            namespace="raw",
+        )
+        # app two writes its mapping, with the SAME otid
+        await client.set_otid_run_mapping(
+            otid,
+            "run-app-two",
+            organization_id="org-two",
+            conversation_id="conversation-two",
+            principal_id="app:app-two",
+            namespace="raw",
+        )
+
+        # each finds only its own
+        one = await client.get_run_id_by_otid(
+            otid,
+            organization_id="org-one",
+            conversation_id="conversation-one",
+            principal_id="app:app-one",
+            namespace="raw",
+        )
+        two = await client.get_run_id_by_otid(
+            otid,
+            organization_id="org-two",
+            conversation_id="conversation-two",
+            principal_id="app:app-two",
+            namespace="raw",
+        )
+        assert one == "run-app-one", f"app one found {one}"
+        assert two == "run-app-two", f"app two found {two}"
+
+        # and a THIRD caller, with a scope of its own, finds nothing
+        three = await client.get_run_id_by_otid(
+            otid,
+            organization_id="org-three",
+            conversation_id="conversation-three",
+            principal_id="app:app-three",
+            namespace="raw",
+        )
+        assert three is None, f"a third caller found {three}"
+
+        # and the request-token namespace is separate: the raw otid
+        # does not answer a request-token lookup
+        crossed = await client.get_run_id_by_otid(
+            otid,
+            organization_id="org-one",
+            conversation_id="conversation-one",
+            principal_id="app:app-one",
+            namespace="request",
+        )
+        assert crossed is None, f"the namespaces are shared: {crossed}"
+
+    asyncio.run(_run())
