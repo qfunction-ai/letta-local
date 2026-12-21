@@ -106,11 +106,50 @@ def derive_request_token(otids: list[str]) -> str:
     return hashlib.sha256(combined.encode()).hexdigest()[:16]
 
 
+async def _the_run_belongs_to_the_caller(
+    run_id: str,
+    organization_id: Optional[str] = None,
+    principal_id: Optional[str] = None,
+) -> bool:
+    """Whether the run belongs to the caller's organization and
+    principal.
+
+    The mapping is scoped, so the lookup cannot find another tenant's
+    run - but the run is checked too, because a mapping can outlive
+    the scope it was written under (a stale key, a run that was
+    reassigned).
+
+    A run that cannot be read is not the caller's.
+    """
+    try:
+        from sqlalchemy import select
+
+        from letta.orm.run import Run as RunModel
+        from letta.server.db import db_registry
+
+        async with db_registry.async_session() as session:
+            row = (
+                await session.execute(select(RunModel).where(RunModel.id == run_id))
+            ).scalar_one_or_none()
+            if row is None:
+                return False
+            if organization_id and row.organization_id and row.organization_id != organization_id:
+                return False
+            if principal_id and getattr(row, "principal_id", None) and row.principal_id != principal_id:
+                return False
+            return True
+    except Exception:
+        # the run cannot be checked, so it is not the caller's
+        return False
+
+
 async def try_recover_duplicate_request(
     redis_client: "AsyncRedisClient",
     request_token: str,
     lock_key: str,
     include_pings: bool = False,
+    organization_id: Optional[str] = None,
+    principal_id: Optional[str] = None,
 ) -> Optional[StreamingResponse]:
     """
     Check if an existing run already exists for this request token (same otid retry).
@@ -126,8 +165,29 @@ async def try_recover_duplicate_request(
     Returns:
         StreamingResponse if recovery succeeded, None otherwise
     """
-    existing_run_id = await redis_client.get_run_id_by_otid(request_token)
+    existing_run_id = await redis_client.get_run_id_by_otid(
+        request_token,
+        organization_id=organization_id,
+        conversation_id=lock_key,
+        principal_id=principal_id,
+        namespace="request",
+    )
     if not existing_run_id:
+        return None
+
+    # The mapping is scoped, and the run itself is checked: the run
+    # must belong to the caller's organization and to the caller's
+    # principal. Without this a client that reused (or knew) another
+    # user's otids would be handed that user's stream.
+    if not await _the_run_belongs_to_the_caller(
+        existing_run_id,
+        organization_id=organization_id,
+        principal_id=principal_id,
+    ):
+        logger.warning(
+            "The duplicate-request recovery found a run that does not belong to the caller; the run is not streamed (run_id=%s)",
+            existing_run_id,
+        )
         return None
 
     logger.info(
@@ -159,7 +219,12 @@ async def enrich_conversation_busy_error(
     """
     existing_run_id = None
     if error.lock_holder_token:
-        existing_run_id = await redis_client.get_run_id_by_otid(error.lock_holder_token)
+        # the lock's value is the RANDOM token and the otid hash, and
+        # the mapping is keyed by the HASH - so the hash part is what
+        # is looked up
+        otid_hash = _the_otid_hash_of(error.lock_holder_token)
+        if otid_hash:
+            existing_run_id = await redis_client.get_run_id_by_otid(otid_hash)
     return ConversationBusyError(
         conversation_id=error.conversation_id,
         lock_holder_token=error.lock_holder_token,
@@ -339,6 +404,8 @@ class StreamingService:
                     request_token=request_token,
                     lock_key=lock_key,
                     include_pings=request.include_pings,
+                    organization_id=actor.organization_id,
+                    principal_id=principal_id,
                 )
                 if recovery_response:
                     return None, recovery_response
@@ -366,6 +433,8 @@ class StreamingService:
                             request_token=request_token,
                             lock_key=lock_key,
                             include_pings=request.include_pings,
+                            organization_id=actor.organization_id,
+                            principal_id=principal_id,
                         )
                         if recovery_response:
                             return None, recovery_response
@@ -419,12 +488,26 @@ class StreamingService:
                 # Store request_token -> run_id mapping for duplicate request recovery
                 # This allows detecting exact retry vs different request
                 if request_token:
-                    await redis_client.set_otid_run_mapping(request_token, run.id)
+                    await redis_client.set_otid_run_mapping(
+                        request_token,
+                        run.id,
+                        organization_id=actor.organization_id,
+                        conversation_id=conversation_id,
+                        principal_id=principal_id,
+                        namespace="request",
+                    )
 
                 # Store each individual otid -> run_id mapping for client convenience
                 # Client can use ANY otid from their request to recover the stream
                 for otid in message_otids:
-                    await redis_client.set_otid_run_mapping(otid, run.id)
+                    await redis_client.set_otid_run_mapping(
+                        otid,
+                        run.id,
+                        organization_id=actor.organization_id,
+                        conversation_id=conversation_id,
+                        principal_id=principal_id,
+                        namespace="raw",
+                    )
 
             # use agent loop for streaming
             agent_loop = AgentLoop.load(agent_state=agent, actor=actor, attribution=attribution)

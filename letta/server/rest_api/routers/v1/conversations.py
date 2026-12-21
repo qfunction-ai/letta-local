@@ -270,6 +270,26 @@ async def list_conversation_messages(
     )
 
 
+def _the_principal_scope(actor, principal_id: str | None = None) -> str | None:
+    """The principal the mapping is scoped to.
+
+    The mapping is written and looked up with the SAME scope, so a
+    client that knows another user's otid cannot read that user's
+    run.
+
+    The request's principal is the scope when it has one ('admin' or
+    'app:<app_id>'); otherwise the actor is (the actor's id).
+    """
+    if principal_id:
+        return principal_id
+    if actor is None:
+        return None
+    actor_id = getattr(actor, "id", None)
+    if not actor_id:
+        return None
+    return f"actor:{actor_id}"
+
+
 async def _send_agent_direct_message(
     agent_id: str,
     request: ConversationMessageRequest,
@@ -390,14 +410,32 @@ async def _send_agent_direct_message(
         # Set run_id in Redis for cancellation support
         await redis_client.set(f"{REDIS_RUN_ID_PREFIX}:{agent_id}", run.id if run else None)
 
-        # Store request_token -> run_id mapping for duplicate request recovery
-        if request_token and run:
-            await redis_client.set_otid_run_mapping(request_token, run.id)
-
-        # Store each individual otid -> run_id mapping for client convenience
+        # Store request_token -> run_id mapping for duplicate request
+        # recovery, and each individual otid -> run_id mapping for
+        # client convenience. Both are SCOPED to the caller's
+        # organization, the conversation and the principal, and they
+        # are in SEPARATE namespaces: a client otid and a request
+        # token are different things, and one must not overwrite the
+        # other.
         if run:
+            if request_token:
+                await redis_client.set_otid_run_mapping(
+                    request_token,
+                    run.id,
+                    organization_id=actor.organization_id,
+                    conversation_id=agent_id,
+                    principal_id=_the_principal_scope(actor),
+                    namespace="request",
+                )
             for otid in message_otids:
-                await redis_client.set_otid_run_mapping(otid, run.id)
+                await redis_client.set_otid_run_mapping(
+                    otid,
+                    run.id,
+                    organization_id=actor.organization_id,
+                    conversation_id=agent_id,
+                    principal_id=_the_principal_scope(actor, principal_id),
+                    namespace="raw",
+                )
 
         agent_loop = AgentLoop.load(agent_state=agent, actor=actor, attribution=attribution)
         return await agent_loop.step(
@@ -795,7 +833,13 @@ async def retrieve_conversation_stream(
     # that created the run is still inside _create_run() (DB insert).
     elif request and request.otid:
         for _attempt in range(3):
-            run_id = await redis_client.get_run_id_by_otid(request.otid)
+            run_id = await redis_client.get_run_id_by_otid(
+                request.otid,
+                organization_id=actor.organization_id,
+                conversation_id=conversation_id,
+                principal_id=_the_principal_scope(actor),
+                namespace="raw",
+            )
             if run_id:
                 break
             await asyncio.sleep(0.25 * (2**_attempt))  # 250ms, 500ms, 1s

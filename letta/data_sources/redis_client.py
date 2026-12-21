@@ -78,6 +78,37 @@ def conversation_lock_ttl_seconds() -> int:
     return max(300, run_wall_clock) + 60
 
 
+def _the_otid_run_key(
+    otid: str,
+    organization_id: Optional[str] = None,
+    conversation_id: Optional[str] = None,
+    principal_id: Optional[str] = None,
+    namespace: str = "raw",
+) -> str:
+    """The key of the otid-to-run mapping.
+
+    The key is SCOPED: the organization, the conversation and the
+    principal are part of it, so a client that knows another user's
+    otid cannot read that user's run. The namespace is part of it too:
+    a raw client otid and a request token are different things and
+    must not share a namespace.
+
+    The parts are separated by a character that cannot appear in them
+    (a uuid, an id and a hash are hex and dashes), so one tenant's
+    parts cannot be crafted to look like another's.
+    """
+    scope = "|".join(
+        [
+            str(organization_id or "-"),
+            str(conversation_id or "-"),
+            str(principal_id or "-"),
+            str(namespace or "raw"),
+        ]
+    )
+    return f"{OTID_RUN_PREFIX}{scope}|{otid}"
+
+
+
 class AsyncRedisClient:
     """Async Redis client with connection pooling and error handling"""
 
@@ -344,45 +375,82 @@ class AsyncRedisClient:
             logger.warning(f"Failed to release conversation lock for conversation {conversation_id}: {e}")
             return False
 
-    async def set_otid_run_mapping(self, otid: str, run_id: str) -> bool:
+    async def set_otid_run_mapping(
+        self,
+        otid: str,
+        run_id: str,
+        organization_id: Optional[str] = None,
+        conversation_id: Optional[str] = None,
+        principal_id: Optional[str] = None,
+        namespace: str = "raw",
+    ) -> bool:
         """
         Store a mapping from otid to run_id.
 
         This allows recovering the run_id from a duplicate request's otid
         when a 409 Conflict error is raised.
 
+        The key is SCOPED: the organization, the conversation and the
+        principal are part of it. A key that was global let a client
+        that knew (or reused) another user's otids read that user's
+        run - so the scope is what keeps the tenants apart.
+
+        The namespace is part of it too: a raw client otid and a
+        request token are different things, and they must not share a
+        namespace - a client could otherwise overwrite another user's
+        mapping with its own.
+
         Args:
             otid: The offline threading ID (used as lock token)
             run_id: The run ID associated with this request
+            organization_id: the caller's organization
+            conversation_id: the conversation the request is on
+            principal_id: the caller's principal
+            namespace: "raw" for a client otid, "request" for a request token
 
         Returns:
             True if mapping was stored successfully
         """
         try:
             client = await self.get_client()
-            key = f"{OTID_RUN_PREFIX}{otid}"
+            key = _the_otid_run_key(otid, organization_id, conversation_id, principal_id, namespace)
             await client.set(key, run_id, ex=OTID_RUN_TTL_SECONDS)
             return True
         except Exception as e:
-            logger.warning(f"Failed to store otid->run_id mapping for otid {otid}: {e}")
+            logger.warning(f"Failed to store otid->run_id mapping for otid {otid}: {type(e).__name__}")
             return False
 
-    async def get_run_id_by_otid(self, otid: str) -> Optional[str]:
+    async def get_run_id_by_otid(
+        self,
+        otid: str,
+        organization_id: Optional[str] = None,
+        conversation_id: Optional[str] = None,
+        principal_id: Optional[str] = None,
+        namespace: str = "raw",
+    ) -> Optional[str]:
         """
         Look up the run_id associated with an otid.
 
+        The lookup is SCOPED the same way the mapping is written (see
+        set_otid_run_mapping), so a client cannot read another tenant's
+        run by knowing its otid.
+
         Args:
             otid: The offline threading ID to look up
+            organization_id: the caller's organization
+            conversation_id: the conversation the request is on
+            principal_id: the caller's principal
+            namespace: "raw" for a client otid, "request" for a request token
 
         Returns:
             The run_id if found, None otherwise
         """
         try:
             client = await self.get_client()
-            key = f"{OTID_RUN_PREFIX}{otid}"
+            key = _the_otid_run_key(otid, organization_id, conversation_id, principal_id, namespace)
             return await client.get(key)
         except Exception as e:
-            logger.warning(f"Failed to lookup run_id for otid {otid}: {e}")
+            logger.warning(f"Failed to lookup run_id for otid {otid}: {type(e).__name__}")
             return None
 
     async def has_stream_chunks(self, run_id: str) -> bool:
@@ -697,10 +765,25 @@ class NoopAsyncRedisClient(AsyncRedisClient):
     async def release_conversation_lock(self, conversation_id: str, token: Optional[str] = None) -> bool:
         return False
 
-    async def set_otid_run_mapping(self, otid: str, run_id: str) -> bool:
+    async def set_otid_run_mapping(
+        self,
+        otid: str,
+        run_id: str,
+        organization_id: Optional[str] = None,
+        conversation_id: Optional[str] = None,
+        principal_id: Optional[str] = None,
+        namespace: str = "raw",
+    ) -> bool:
         return False
 
-    async def get_run_id_by_otid(self, otid: str) -> Optional[str]:
+    async def get_run_id_by_otid(
+        self,
+        otid: str,
+        organization_id: Optional[str] = None,
+        conversation_id: Optional[str] = None,
+        principal_id: Optional[str] = None,
+        namespace: str = "raw",
+    ) -> Optional[str]:
         return None
 
     async def has_stream_chunks(self, run_id: str) -> bool:
