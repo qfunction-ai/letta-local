@@ -16,6 +16,8 @@ body, the guard, and the block write are all the real code.
 
 import uuid
 
+import pytest
+
 
 def _modules_that_bind_the_registry():
     """The modules that bind the registry at IMPORT time.
@@ -106,12 +108,67 @@ def _rig(monkeypatch):
     asyncio.run(engine.dispose())
 
 
+# The rig is PER TEST (each test gets a fresh database), and the
+# generator was advanced with `next(...)` and never closed - so its
+# cleanup (stopping the patches, disposing the engine) never ran, and
+# the rig's patches stayed active for the rest of the session. The next
+# file's app then inherited the rig's registry, which is why the tracing
+# test failed only in the full run.
+#
+# The fix: close the generator at the end of the test that opened it.
+# A closed generator runs its cleanup, so the patches stop and the
+# engine is disposed.
+_RIG_GENERATOR = None
+
+
 def _use_rig(monkeypatch):
-    fake = next(_rig(monkeypatch))
+    global _RIG_GENERATOR
     from tests.security.test_audit_attribution import _FakeRegistry
 
+    # the PREVIOUS rig is closed first: each test gets a fresh
+    # database, and the rig that opened it must not stay patched
+    _close_rig()
+    _RIG_GENERATOR = _rig(monkeypatch)
+    fake = next(_RIG_GENERATOR)
     _FakeRegistry._current = fake
     return fake
+
+
+def _close_rig():
+    """Stop the rig's patches and dispose its engine.
+
+    Called at the end of every test that used the rig: a generator
+    that is not closed never runs its cleanup, and the rig's patches
+    would stay active for the rest of the session.
+    """
+    global _RIG_GENERATOR
+    if _RIG_GENERATOR is not None:
+        try:
+            _RIG_GENERATOR.close()
+        except Exception:
+            pass
+        _RIG_GENERATOR = None
+    from tests.security.test_audit_attribution import _FakeRegistry
+
+    _FakeRegistry._current = None
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """The rig's patches are stopped when the module's tests are done."""
+    _close_rig()
+
+
+@pytest.fixture(autouse=True)
+def _close_the_rig_at_the_end_of_each_test():
+    """The rig's patches are stopped at the end of every test.
+
+    A generator that is not closed never runs its cleanup, so a rig
+    that is advanced with `next(...)` and never closed leaves its
+    patches active for the rest of the session - and the next file's
+    app inherits the rig's registry.
+    """
+    yield
+    _close_rig()
 
 
 def _writer_cls():
