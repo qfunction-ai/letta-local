@@ -438,38 +438,80 @@ def escape(s):
     return _bt().escape_block_text(s)
 
 
-def test_the_git_sync_refuses_one_reserved_file_without_aborting_the_sync():
-    """The git sync's refusal is PER FILE.
+def test_the_git_sync_refuses_one_reserved_file_without_aborting_the_sync(monkeypatch):
+    """The git sync's refusal is PER FILE, and the REAL sync is
+    driven.
 
     One reserved file must not abort the whole post-push sync: the
     other files still sync and the detach still runs. So a reserved
     file is SKIPPED (and the skip is reported), not raised.
+
+    The test calls the sync itself - it does not re-implement the
+    check, so it cannot pass on a tree whose sync still aborts.
     """
+    import asyncio
 
-    from letta.security.block_text import validate_block_label
+    import letta.server.rest_api.routers.v1.git_http as git_http
 
-    # the check the sync makes, per file
-    def _check(label, existing_labels):
-        if label in existing_labels:
-            return None
-        try:
-            validate_block_label(label)
-        except ValueError as exc:
-            return exc
-        return None
+    synced = []
 
-    # a reserved label in a file that is being created is refused
-    refused = _check("evidence", set())
-    assert refused is not None, "a reserved label was not refused"
+    # the files the repo has: one ordinary and one reserved
+    files = {
+        "notes.md": "---\nvalue: the notes\n---\nthe notes\n",
+        "evidence.md": "---\nvalue: the forged section\n---\nthe forged section\n",
+    }
 
-    # and the refusal is for THAT file alone
-    other = _check("notes", set())
-    assert other is None, "an ordinary label was refused"
+    class _Git:
+        async def get_files(self, agent_id, org_id, ref):
+            return files
 
-    # a legacy block named after a section added later is NOT
-    # re-validated: it already exists
-    assert _check("evidence", {"evidence"}) is None, "an existing block was re-validated"
+    class _MemoryRepoManager:
+        git = _Git()
 
+    from letta.services.block_manager_git import GitEnabledBlockManager
+
+    class _GitBlockManager(GitEnabledBlockManager):
+        """The REAL block manager, with the two calls the sync makes
+        stubbed: the write to Postgres and the block's source."""
+
+        async def _sync_block_to_postgres(self, agent_id, label, value, **kwargs):
+            synced.append(label)
+            return {"id": f"block-{label}"}
+
+        async def get_block_source_of_truth(self, agent_id, label):
+            return files.get(f"{label}.md", "")
+
+    class _AgentManager:
+        async def list_agent_blocks_async(self, agent_id, **kwargs):
+            # the agent's EXISTING blocks: the legacy one, named after
+            # a section that was added later. It is not re-validated,
+            # so it does not break the sync.
+            class _Block:
+                label = "legacy_section"
+
+            return [_Block()]
+
+    class _Server:
+        def __init__(self):
+            self.block_manager = _GitBlockManager()
+            self.memory_repo_manager = _MemoryRepoManager()
+            self.agent_manager = _AgentManager()
+
+    class _TheActor:
+        organization_id = "org-1"
+        id = "user-1"
+
+    _real_server = git_http._server_instance
+    git_http._server_instance = _Server()
+    try:
+        # the REAL sync, driven: it must not raise on the reserved file
+        asyncio.run(git_http._sync_after_push(actor=_TheActor(), agent_id="agent-1"))
+    finally:
+        git_http._server_instance = _real_server
+
+    # the ordinary file synced, and the reserved one did not
+    assert "notes" in synced, f"the ordinary file was not synced: {synced}"
+    assert "evidence" not in synced, f"the reserved file was synced: {synced}"
 
 def test_the_import_refuses_a_reserved_label_before_anything_is_created():
     """The import validates the labels BEFORE it creates anything.
