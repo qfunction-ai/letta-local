@@ -2869,3 +2869,61 @@ def test_core_memory_patch_refuses_reserved_and_out_of_set_labels(world, suite_a
         assert rr.json()["label"] == label
 
     _run(_wrapped(suite_app, body_fn))
+
+
+def test_creating_a_block_with_a_reserved_label_is_refused(world, suite_app, factory):
+    """CREATING a block with a reserved structural label is refused.
+
+    The check on set membership is not enough: the API is what an
+    operator and a client use, and a block that carries a reserved
+    label would forge the prompt's structure when it is rendered.
+    """
+    async def body_fn(http):
+        headers = _headers(world, "a")
+        # a fresh openai provider, so the config's handle resolves
+        rr = await http.post(
+            "/v1/providers/",
+            json={
+                "name": f"provider-reserved-red-{uuid.uuid4().hex[:6]}",
+                "provider_type": "openai",
+                "api_key": f"sk-reserved-red-{uuid.uuid4().hex[:6]}",
+                "base_url": _loopback_url(),
+            },
+            headers=headers,
+        )
+        assert rr.status_code in (200, 201), rr.text
+        provider_name = rr.json().get("name")
+        await _await_provider_models_async(world, suite_app, "a")
+        rr = await http.post(
+            "/v1/agents/",
+            json={
+                "name": f"agent-reserved-red-{uuid.uuid4().hex[:6]}",
+                "include_base_tool_rules": False,
+                "include_default_source": False,
+                "memory_blocks": [{"label": "probe-r", "value": "probe block"}],
+                "llm_config": _llm_config(provider_name=provider_name),
+            },
+            headers=headers,
+        )
+        assert rr.status_code in (200, 201), rr.text
+        agent_id = rr.json()["id"]
+
+        # a reserved structural name is refused on CREATE
+        for reserved in ("memory_blocks", "value", "description", "metadata"):
+            rr = await http.post(
+                f"/v1/agents/{agent_id}/core-memory/blocks",
+                json={"label": reserved, "value": "the forged block"},
+                headers=headers,
+            )
+            assert rr.status_code >= 400, (
+                f"the reserved label {reserved} was accepted on create: {rr.status_code} {rr.text[:200]}"
+            )
+
+        # and the agent's blocks carry none of them
+        rr = await http.get(f"/v1/agents/{agent_id}/core-memory/blocks", headers=headers)
+        assert rr.status_code == 200, rr.text
+        labels = [b["label"] for b in rr.json()]
+        for reserved in ("memory_blocks", "value", "description", "metadata"):
+            assert reserved not in labels, f"the reserved label {reserved} was stored: {labels}"
+
+    _run(_wrapped(suite_app, body_fn))
