@@ -3095,7 +3095,7 @@ def test_the_surface_names_the_conversation_the_header_carries(world, suite_app,
 
     # the user's own default conversation: a first turn with no header
     # creates it
-    _call(
+    the_response = _call(
         suite_app,
         "POST",
         "/v1/openai/chat/completions",
@@ -3108,6 +3108,11 @@ def test_the_surface_names_the_conversation_the_header_carries(world, suite_app,
             "messages": [{"role": "user", "content": "hello"}],
             "stream": True,
         },
+    )
+    # the turn's STATUS is checked: a refused turn created no
+    # conversation, and the case would then read somebody else's
+    assert the_response.status_code == 200, (
+        f"the turn was refused: {the_response.status_code}: {the_response.text[:200]}"
     )
     the_conversation_id = _the_default_conversation_id(world, suite_app, assertion, agent_id, token)
     assert the_conversation_id is not None, "the first turn created no conversation"
@@ -3128,8 +3133,11 @@ def test_the_surface_names_the_conversation_the_header_carries(world, suite_app,
         },
     )
 
-    assert response.status_code != 404, f"the user's own conversation was refused: {response.text[:200]}"
-    assert response.status_code != 400, f"the request was refused: {response.text[:200]}"
+    # the status is 200: the user's own default conversation is
+    # ACCEPTED, not merely not-404
+    assert response.status_code == 200, (
+        f"the user's own conversation was refused: {response.status_code}: {response.text[:200]}"
+    )
 
 
 def test_every_header_failure_is_one_fixed_404(world, suite_app, the_identity_config_is_removed_afterwards):
@@ -3219,9 +3227,11 @@ def _the_conversations_the_caller_may_not_name(world, suite_app, assertion, agen
     the_user_id = world["users"]["b"]
 
     async def _go():
+        from sqlalchemy import select
+
         from letta.orm.conversation import Conversation as ConversationModel
         from letta.orm.conversation_user_scope import ConversationUserScope
-        async def _a_conversation_for(the_user, the_org, the_agent):
+        async def _a_conversation_for(the_user, the_org, the_agent, is_default=False):
             async with db_registry.async_session() as session:
                 the_conversation_id = f"conv-{uuid.uuid4()}"
                 # the conversation carries the agent and the
@@ -3239,10 +3249,10 @@ def _the_conversations_the_caller_may_not_name(world, suite_app, assertion, agen
                         agent_id=the_agent,
                         organization_id=the_org,
                         user_id=the_user,
-                        # NOT the default row: the partial unique index
-                        # covers the defaults only, and a second
-                        # default for the same pair would be refused
-                        is_default=False,
+                        # the partial unique index covers the DEFAULTS
+                        # only, so a second default for the same pair
+                        # would be refused
+                        is_default=is_default,
                     )
                 )
                 await session.commit()
@@ -3260,9 +3270,26 @@ def _the_conversations_the_caller_may_not_name(world, suite_app, assertion, agen
         the_other_org = f"org-{uuid.uuid4().hex[:8]}"
         the_another_org = await _a_conversation_for(the_user_id, the_other_org, agent_id)
 
-        # a DELETED one, on the caller's own pair
-        the_deleted = await _a_conversation_for(the_user_id, "org-b", agent_id)
+        # a DELETED one: the CALLER'S OWN DEFAULT conversation, soft
+        # deleted. It has to be the default one: a case that names a
+        # non-default conversation stops at the FIRST comparison (the
+        # row is not the default row for the pair), and the live and
+        # deleted checks are never reached.
+        #
+        # The caller's default already exists - the first turn made it
+        # - so it is that one which is deleted.
         async with db_registry.async_session() as session:
+            the_default = (
+                await session.execute(
+                    select(ConversationUserScope).where(
+                        ConversationUserScope.user_id == the_user_id,
+                        ConversationUserScope.agent_id == agent_id,
+                        ConversationUserScope.is_default.is_(True),
+                    )
+                )
+            ).scalar_one_or_none()
+            assert the_default is not None, "the caller has no default conversation"
+            the_deleted = the_default.conversation_id
             the_row = await session.get(ConversationModel, the_deleted)
             await the_row.delete_async(session)
             await session.commit()
