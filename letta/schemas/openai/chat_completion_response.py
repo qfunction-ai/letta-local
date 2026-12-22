@@ -235,7 +235,3 @@ class ChatCompletionChunkResponse(BaseModel):
     # object: str = Field(default="chat.completion")
     object: Literal["chat.completion.chunk"] = "chat.completion.chunk"
     output_tokens: int = 0
-    # the ERROR, when the stream failed: a FIXED message and the
-    # error's type. The provider's own message and detail never reach
-    # the client.
-    error: Optional[Dict[str, str]] = None

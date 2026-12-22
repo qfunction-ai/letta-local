@@ -1796,8 +1796,11 @@ class OpenAIChatCompletionsStreamTransformer:
                 # client. No stop chunk follows.
                 elif isinstance(chunk, LettaErrorMessage):
                     yield f"data: {self._the_error_chunk(chunk).model_dump_json()}\n\n"
-                    yield "data: [DONE]\n\n"
-                    return
+                    # the stream is NOT closed here: the native
+                    # generator's finally writes the run's terminal
+                    # update and releases the lock, and a closed
+                    # generator never gets there
+                    self._the_saw_an_error = True
 
                 # the STOP REASON: it decides the final chunk's
                 # finish_reason, through the table
@@ -1807,9 +1810,13 @@ class OpenAIChatCompletionsStreamTransformer:
                         # a failed stop is an ERROR event, never a 200
                         # with empty content
                         yield f"data: {self._the_error_event(chunk.stop_reason, the_error_message).model_dump_json()}\n\n"
-                        yield "data: [DONE]\n\n"
-                        return
-                    self._the_finish_reason = the_finish_reason
+                        # the stream is NOT closed here: the native
+                        # generator's finally writes the run's terminal
+                        # update and releases the lock, and a closed
+                        # generator never gets there
+                        self._the_saw_an_error = True
+                    else:
+                        self._the_finish_reason = the_finish_reason
 
                 # handle completion status
                 elif chunk == MessageStreamStatus.done:
