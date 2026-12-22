@@ -478,8 +478,26 @@ def _the_surface_template(request: Request) -> Optional[str]:
 
     The template comes from the app's identity map, and it is the
     route the request matched - not a string from the request.
+
+    When the map does not know the route - the scope carries no route
+    object, which is what happens when the exception is raised before
+    the route is dispatched - the request's OWN PATH is the next best
+    thing: it is the path the client asked for, and the surface's
+    routes are the ones under its prefix. A route that is mounted
+    under a PREFIX carries the prefix in the path and not in the
+    router's own template, so the path's /latest form is normalised to
+    the /v1 one.
     """
-    return request_route_template(request)
+    the_template = request_route_template(request)
+    if the_template:
+        return the_template
+
+    the_path = request.url.path
+    if not the_path:
+        return None
+    if the_path.startswith("/latest/"):
+        the_path = "/v1/" + the_path[len("/latest/") :]
+    return the_path
 
 
 async def _the_surface_http_exception_handler(request: Request, exc: HTTPException):

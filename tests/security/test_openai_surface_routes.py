@@ -1003,6 +1003,36 @@ def test_the_approval_pre_check_refuses_the_surface_and_not_the_native_route():
         _conversation_manager.ConversationManager.get_messages_for_conversation = the_original
 
 
+def test_the_surface_shape_survives_the_tracing_handler():
+    """The surface's shape survives the OTLP tracing being turned on.
+
+    The tracing registers its own HTTPException handler AFTER the app's
+    - and a handler registered later REPLACES the earlier one. So the
+    tracing handler records the exception and then hands the answer to
+    the surface's handler: the shape is still there.
+    """
+    import asyncio
+
+    from fastapi import HTTPException
+
+    from letta.otel import tracing as _tracing
+
+    class _TheRequest:
+        scope = {"app": None, "route": None}
+        url = type("_TheUrl", (), {"path": "/v1/openai/chat/completions"})()
+        method = "POST"
+
+    the_request = _TheRequest()
+
+    async def _go():
+        return await _tracing._the_traced_surface_handler(the_request, HTTPException(status_code=403, detail="no"))
+
+    the_response = asyncio.run(_go())
+    the_body = the_response.body.decode()
+    assert '"error"' in the_body, f"the tracing handler took the shape away: {the_body[:200]}"
+    assert the_response.status_code == 403, f"the status changed: {the_response.status_code}"
+
+
 def test_the_final_chunk_carries_the_mapped_finish_reason():
     """The final chunk's finish_reason comes from the stop reason.
 
