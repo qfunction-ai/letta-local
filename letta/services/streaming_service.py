@@ -997,6 +997,7 @@ class StreamingService:
         agent_id: str,
         actor: User,
         request: LettaStreamingRequest,
+        include_usage: bool = False,
         billing_context: "BillingContext | None" = None,
         attribution=None,
         principal_id: Optional[str] = None,
@@ -1058,6 +1059,10 @@ class StreamingService:
             # agent is what it gets back
             model=agent_id,
             completion_id=completion_id,
+            # the USAGE goes out only if the client asked for it: an
+            # unasked chunk with empty choices breaks clients that
+            # read choices[0]
+            include_usage=include_usage,
         )
 
         # transform Letta SSE stream to OpenAI format (parser handles SSE strings)
@@ -1919,7 +1924,7 @@ class OpenAIChatCompletionsStreamTransformer:
     Filters out internal tool execution and only streams assistant text responses.
     """
 
-    def __init__(self, model: str, completion_id: str):
+    def __init__(self, model: str, completion_id: str, include_usage: bool = False):
         """
         Initialize the transformer.
 
@@ -1935,12 +1940,23 @@ class OpenAIChatCompletionsStreamTransformer:
         # stop reason, through the table. "stop" is the default ONLY
         # for a stream that ended without one - a mapped stop reason
         # always replaces it.
-        self._the_finish_reason = "stop"
+        # the finish reason starts at NONE: a stream that ends without
+        # a stop reason has not finished, and "stop" would read as a
+        # completed completion
+        self._the_finish_reason: Optional[str] = None
         # whether an error frame came: then no final chunk follows
         self._the_saw_an_error = False
         # the generic error frame, held until a stop reason says
         # whether a more specific error follows it
         self._the_pending_error = None
+        # the failed stop reason: its value and the fixed message
+        self._the_failed_stop: Optional[tuple] = None
+        # the stream carried a stop reason at all
+        self._the_saw_a_stop_reason = False
+        # the transformer itself failed
+        self._the_transformer_failed = False
+        # the client asked for the usage
+        self._the_include_usage = include_usage
         # the native stream's token counts, when it reported them
         self._the_usage: Optional[Dict[str, int]] = None
 
@@ -1964,6 +1980,82 @@ class OpenAIChatCompletionsStreamTransformer:
                 completion_tokens=self._the_usage["completion_tokens"],
                 total_tokens=self._the_usage["total_tokens"],
             ),
+        )
+
+    def _the_ending(self) -> List[str]:
+        """The ENDING of the stream: exactly one ending, and the DONE.
+
+        The ending is chosen in this order:
+        1. the transformer itself failed: `server_error`;
+        2. the error frame's type is one the fixed messages name:
+           that type - only the frame knows a rate limit, a timeout
+           or a bad key;
+        3. a failed stop reason: its value;
+        4. any other error frame: `error`;
+        5. no stop reason at all: `stream_incomplete`;
+        6. otherwise the final chunk, and then the usage chunk - and
+           the usage chunk ONLY if the client asked for it.
+
+        The ending goes out AFTER the native stream ends, because the
+        native generator's finally - which writes the run's terminal
+        update and releases the lock - runs then. A client that sees
+        the ending first closes the connection, and the generator's
+        finally never gets to run.
+        """
+        if self._the_transformer_failed:
+            return [self._the_error_chunk_text("server_error", "the stream could not be transformed")]
+
+        if self._the_pending_error is not None:
+            the_type = getattr(self._the_pending_error, "error_type", "") or ""
+            if the_type in _THE_FIXED_ERROR_MESSAGES:
+                return [self._the_error_chunk_text(the_type, _the_fixed_error_message(the_type))]
+            return [self._the_error_chunk_text("error", _the_fixed_error_message("llm_error"))]
+
+        if self._the_failed_stop is not None:
+            the_stop_reason, the_message = self._the_failed_stop
+            return [self._the_error_chunk_text(_the_stop_reason_value(the_stop_reason), the_message)]
+
+        if not self._the_saw_a_stop_reason:
+            # no stop reason at all: the stream ended without saying
+            # how, and that is a failure - never a silent success
+            return [self._the_error_chunk_text("stream_incomplete", _the_fixed_error_message("stream_incomplete"))]
+
+        the_ending = [
+            ChatCompletionChunk(
+                id=self.completion_id,
+                object="chat.completion.chunk",
+                created=self.created,
+                model=self.model,
+                choices=[
+                    Choice(
+                        index=0,
+                        delta=ChoiceDelta(),
+                        finish_reason=self._the_finish_reason,
+                    )
+                ],
+            ).model_dump_json()
+        ]
+
+        # the USAGE goes out with the final chunk, in the chunk's own
+        # field - and ONLY if the client asked for it: an unasked
+        # chunk with empty choices breaks clients that read
+        # choices[0].
+        if self._the_include_usage and self._the_usage:
+            the_ending.append(self._the_usage_chunk().model_dump_json())
+
+        return the_ending
+
+    def _the_error_chunk_text(self, the_type: str, the_message: str) -> str:
+        """The error event, as the JSON the client reads."""
+        return json.dumps(
+            {
+                "id": self.completion_id,
+                "object": "chat.completion.chunk",
+                "created": self.created,
+                "model": self.model,
+                "choices": [],
+                "error": {"message": the_message, "type": the_type},
+            }
         )
 
     def _the_error_chunk(self, the_error: LettaErrorMessage) -> ChatCompletionChunk:
@@ -2113,83 +2205,66 @@ class OpenAIChatCompletionsStreamTransformer:
                     # So the generic error frame is HELD: it is sent
                     # when the stream ends, unless a stop reason has
                     # already sent the specific one.
-                    self._the_pending_error = chunk
+                    if self._the_pending_error is None:
+                        self._the_pending_error = chunk
                     self._the_saw_an_error = True
 
                 # the STOP REASON: it decides the final chunk's
                 # finish_reason, through the table
                 elif isinstance(chunk, LettaStopReason):
+                    self._the_saw_a_stop_reason = True
                     the_finish_reason, the_error_message = _the_finish_reason(chunk.stop_reason)
                     if the_error_message is not None:
                         # a failed stop is an ERROR event, never a 200
-                        # with empty content
+                        # with empty content.
                         #
-                        # This is the SPECIFIC error: the generic
-                        # error frame that came before it is dropped,
-                        # so the client gets one error event and not
-                        # two.
+                        # It is the SPECIFIC error, and it is RECORDED
+                        # here and SENT at the END of the stream: the
+                        # client closes the connection as soon as it
+                        # sees an event, and the native generator's
+                        # finally - which writes the run's terminal
+                        # update and releases the lock - has not run
+                        # yet when the event goes out.
+                        self._the_failed_stop = (chunk.stop_reason, the_error_message)
                         self._the_pending_error = None
-                        yield f"data: {self._the_error_event(chunk.stop_reason, the_error_message).model_dump_json()}\n\n"
-                        # the stream is NOT closed here: the native
-                        # generator's finally writes the run's terminal
-                        # update and releases the lock, and a closed
-                        # generator never gets there
                         self._the_saw_an_error = True
                     else:
                         self._the_finish_reason = the_finish_reason
 
                 # handle completion status
+                # handle completion status: the native stream is
+                # DONE, but the ENDING goes out AFTER the loop - so
+                # the native generator's finally has run, and the
+                # run's terminal update is written and the lock is
+                # released before the client sees the end.
                 elif chunk == MessageStreamStatus.done:
-                    if self._the_saw_an_error:
-                        # the ERROR frame already ended the stream: a
-                        # final chunk with a finish reason would read
-                        # as a completed completion, and it is not.
-                        #
-                        # The [DONE] still goes out, and the loop
-                        # CONTINUES: the native generator must run to
-                        # its end, because its finally writes the
-                        # run's terminal update and releases the lock.
-                        # Returning here would close the generator and
-                        # strand both.
-                        yield "data: [DONE]\n\n"
-                        continue
-                    # emit final chunk with finish_reason
-                    final_chunk = ChatCompletionChunk(
-                        id=self.completion_id,
-                        object="chat.completion.chunk",
-                        created=self.created,
-                        model=self.model,
-                        choices=[
-                            Choice(
-                                index=0,
-                                delta=ChoiceDelta(),
-                                finish_reason=self._the_finish_reason,
-                            )
-                        ],
-                    )
-                    yield f"data: {final_chunk.model_dump_json()}\n\n"
+                    continue
 
-                    # the USAGE goes out with the final chunk, in the
-                    # chunk's own field: a client that reads the token
-                    # counts reads them from there.
-                    the_usage_chunk = self._the_usage_chunk()
-                    if the_usage_chunk is not None:
-                        yield f"data: {the_usage_chunk.model_dump_json()}\n\n"
+            # The ENDING. It goes out after the loop, and it is
+            # exactly ONE ending, chosen in this order:
+            #   1. the transformer itself failed: server_error;
+            #   2. the error frame's type is one the fixed messages
+            #      name: that type (only the frame knows a rate
+            #      limit, a timeout or a bad key);
+            #   3. a failed stop reason: its value;
+            #   4. any other error frame: error;
+            #   5. no stop reason at all: stream_incomplete;
+            #   6. otherwise the final chunk, and then the usage
+            #      chunk - and the usage chunk ONLY if the client
+            #      asked for it, because an unasked chunk with empty
+            #      choices breaks clients that read choices[0].
+            the_ending = self._the_ending()
+            for a_chunk in the_ending:
+                yield f"data: {a_chunk}\n\n"
 
-                    yield "data: [DONE]\n\n"
-
-            # The stream ended. If an error frame was held and no
-            # stop reason sent the specific error, the held one IS
-            # the error: ONE event, and it is sent now.
-            if self._the_pending_error is not None:
-                yield f"data: {self._the_error_chunk(self._the_pending_error).model_dump_json()}\n\n"
-                self._the_pending_error = None
+            yield "data: [DONE]\n\n"
 
         except Exception as e:
             # the log carries the error TYPE, not the message; and the
             # chunk the client gets carries a FIXED message, not the
             # exception's own text
             logger.error(f"Error in the OpenAI stream transformation ({type(e).__name__})")
+            self._the_transformer_failed = True
             error_chunk = {"error": {"message": "the stream could not be transformed", "type": "server_error"}}
             yield f"data: {json.dumps(error_chunk)}\n\n"
 

@@ -217,6 +217,20 @@ def _the_unsupported_parameters_are_refused(the_body: bytes) -> None:
             )
 
 
+def _the_include_usage(the_request: Any) -> bool:
+    """Whether the client asked for the usage.
+
+    The client asks with `stream_options: {"include_usage": true}` at
+    the request's top level. The usage chunk has no choices, and a
+    client that reads choices[0] breaks on it - so it goes out ONLY
+    when it was asked for.
+    """
+    the_options = getattr(the_request, "stream_options", None)
+    if isinstance(the_options, dict):
+        return the_options.get("include_usage") is True
+    return False
+
+
 def _the_raw_messages(the_body: bytes) -> List[Dict[str, Any]]:
     """The messages as the client sent them.
 
@@ -409,6 +423,8 @@ async def _handle_chat_completion(
             agent_id=resolved_agent_id,
             actor=actor,
             request=letta_request,
+            # the USAGE goes out only if the client asked for it
+            include_usage=_the_include_usage(request),
             billing_context=headers.billing_context,
             conversation_id=the_conversation_id,
             # the discarded turns, as COUNTS - the run records how many
