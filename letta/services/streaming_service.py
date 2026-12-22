@@ -1669,6 +1669,8 @@ class OpenAIChatCompletionsStreamTransformer:
         # for a stream that ended without one - a mapped stop reason
         # always replaces it.
         self._the_finish_reason = "stop"
+        # whether an error frame came: then no final chunk follows
+        self._the_saw_an_error = False
 
     def _the_error_chunk(self, the_error: LettaErrorMessage) -> ChatCompletionChunk:
         """The OpenAI error chunk for a native error frame.
@@ -1799,7 +1801,8 @@ class OpenAIChatCompletionsStreamTransformer:
                     # the stream is NOT closed here: the native
                     # generator's finally writes the run's terminal
                     # update and releases the lock, and a closed
-                    # generator never gets there
+                    # generator never gets there. The flag says the
+                    # final chunk must NOT follow the error.
                     self._the_saw_an_error = True
 
                 # the STOP REASON: it decides the final chunk's
@@ -1820,6 +1823,12 @@ class OpenAIChatCompletionsStreamTransformer:
 
                 # handle completion status
                 elif chunk == MessageStreamStatus.done:
+                    if self._the_saw_an_error:
+                        # an error already ended the stream: a final
+                        # chunk with a finish reason would read as a
+                        # completed completion, and it is not
+                        yield "data: [DONE]\n\n"
+                        return
                     # emit final chunk with finish_reason
                     final_chunk = ChatCompletionChunk(
                         id=self.completion_id,
