@@ -218,16 +218,49 @@ so an operator can decide whether it affects their deployment.
   Postgres the guard is a real advisory lock on a held connection, with
   none of this. Both are fixed in the next product line.
 
+### The OpenAI-compatible surface's parameters
+
+The surface accepts the ordinary OpenAI request shape, and it accepts
+and IGNORES the parameters that ask for nothing it cannot give. A
+parameter with a value the surface does not support is a **400**, and
+the refusal NAMES the parameter.
+
+**Accepted and ignored** (the value asks for nothing the surface
+cannot give):
+`stream_options`, `max_completion_tokens`, `max_tokens`, `seed`,
+`store`, `metadata`, `parallel_tool_calls`, `service_tier`,
+`reasoning_effort`, `temperature`, `top_p`, `presence_penalty`,
+`frequency_penalty`, `logit_bias`, `n` (the value `1` only), `user`,
+`prompt_cache_retention`.
+
+**Accepted, because the value asks for nothing**:
+`tools` with `[]` or `null`, `functions` with `[]` or `null`,
+`tool_choice` with `"none"` or `null`, `response_format` with
+`{"type": "text"}` or `null`, `logprobs` with `false` or `null`.
+
+**Refused with a 400** (and the parameter is named): every other
+value of those, `n` above one, `tool_choice` other than `"none"`, a
+`tools` list with a tool in it, and a key the request's own shape
+does not know - and that key is NOT echoed.
+
+**`stream_options.include_usage`**: set it to `true` and the stream
+carries one usage chunk - with the native stream's token counts -
+before the DONE. Leave it out and there is NO usage chunk: the usage
+chunk carries no choices, and a client that reads `choices[0]` breaks
+on it.
+
 ### The other known limits
 
 - **Approvals are cleared on the native route, and the native route is
   organization-scoped.** A tool call that waits for an approval is
   answered on the native conversation routes, and those routes are
   scoped to the ORGANIZATION: so another end user in the same
-  organization can answer an approval that belongs to someone else. On
-  the OpenAI-compatible surface the approval is refused with a 409, and
-  the surface's own conversations are per end user - so on the surface
-  the approval has to be cleared by the person who raised it.
+  organization can answer an approval that belongs to someone else -
+  and can cancel the turn too. On the OpenAI-compatible surface the
+  approval is refused with a 409 and the no-retry header, and **nobody
+  can clear it there**: the surface has no route that answers an
+  approval. A tool that needs one therefore cannot run on the surface -
+  the turn is refused, and the caller has to use the native route.
 - **The surface's conversation is per end user; the native routes are
   not.** The native conversation routes stay **organization-scoped**, so the
   per-user separation holds on the OpenAI-compatible surface only. Two
@@ -254,11 +287,18 @@ so an operator can decide whether it affects their deployment.
   deployment needs Redis and gets no 503**, because the server cannot see
   that it is one - and two processes would run the same conversation's
   turns beside each other.
+- **A non-streaming message on the native conversation route takes no
+  lock.** It can run beside a surface turn on the same conversation,
+  and the two are not serialized against each other. The STREAMING
+  native route takes the lock.
 - **A malformed request body is a 400, not a 422.** The surface's
   handler reads the body itself, with a byte counter, so the model's
   own validation error would have been a 422. The refusal is a 400
-  with a fixed message and the field's path - and not the body, which
-  the validation error quotes.
+  with a fixed message, and it names the PARAMETER the surface does
+  not support - and not the body, which the validation error quotes.
+  A body with a key the request's own shape does not know is a 400
+  too, and the key is NOT echoed: the refusal says the shape does not
+  know it, and not what it was.
 - **The native conversation routes now lock without Redis.** The lock is
   taken for every client, so the native routes hold it too, and the
   in-process lock is released on the paths where no run update would
