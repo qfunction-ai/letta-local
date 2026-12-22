@@ -256,17 +256,28 @@ so an operator can decide whether it affects their deployment.
   in-process lock is released on the paths where no run update would
   release it.
 - **The stream transformer's error chunk is fixed text.** The chunk the
-  client gets carries a fixed message and the error's type, and not
-  the exception's own text.
+  client gets carries a FIXED message and a FIXED type
+  (`server_error`), and not the exception's own text and not its
+  type. The exception's real type is in the log, and not in the
+  chunk.
 - **The OpenAI client's exception message still reaches the error the
   client is given.** The client's LOGS carry the type, but the error it
   hands the caller still carries the message.
 
-- **A cancellation after the run is created leaves the lock for its
-  TTL.** The lock is released by the run's terminal update, and a
-  cancellation that never produces one leaves the conversation locked
-  until the lock's TTL expires - about sixteen minutes. The next turn
-  on that conversation gets the busy 409 until then.
+- **Two cases still hold the lock for its TTL.** The lock's TTL is
+  about sixteen minutes, and the next turn on that conversation gets
+  the busy 409 until it expires. The two are:
+  - **A response that is never iterated.** The client takes the
+    connection and never consumes the body: the generator never runs,
+    so its finally never runs, and the lock is never released.
+  - **A setup cancellation with the runs tracked, before the run
+    update.** The cancellation arrives between the run's creation and
+    its terminal update, so no update releases the lock. (The
+    BACKGROUND path is not one of them: once the background processor
+    starts, it owns the lock, and it releases it when the turn ends.)
+  A client that DISCONNECTS mid-stream is not one of them: the
+  release runs in a shielded scope, so it completes even though the
+  scope was cancelled.
 - **The downgrade drops the mappings.** The mapping table is dropped with
   the rest of the schema, so a downgrade leaves no per-user conversation
   markers behind - and the conversations themselves are the tree's own and

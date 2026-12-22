@@ -172,6 +172,11 @@ async def _recover_the_duplicate_request(
     )
 
 
+# The release tasks that are still running. A strong reference keeps
+# them from being garbage collected while they finish.
+_the_pending_releases = set()
+
+
 async def _shielded(the_coro):
     """Await the coroutine, even if this scope is cancelled.
 
@@ -181,15 +186,17 @@ async def _shielded(the_coro):
     scope lets the release finish.
     """
     the_task = asyncio.ensure_future(the_coro)
+    _the_pending_releases.add(the_task)
+    the_task.add_done_callback(_the_pending_releases.discard)
     try:
         await asyncio.shield(the_task)
     except asyncio.CancelledError:
-        # the shield raised, but the task is still running: wait for
-        # it, so the release completes
-        try:
-            await the_task
-        except Exception:
-            pass
+        # the scope was cancelled: the release keeps running, and the
+        # cancellation is passed on. The task is NOT awaited again -
+        # under Starlette's anyio task group the cancellation is
+        # delivered again, and a second plain await would cancel the
+        # release itself.
+        raise
     except Exception:
         # the release is best-effort: a failure here must not fail
         # the turn, and the lock's TTL is the backstop
@@ -646,6 +653,12 @@ class StreamingService:
         # setup raises before any branch sets it, and the finally
         # reads it
         run_status = None
+        # whether the BACKGROUND processor owns the lock from here on.
+        # Once it is started, the turn is running on its own, and the
+        # setup's finally must neither release the lock nor write a
+        # terminal update: the processor does both, at the end of the
+        # turn.
+        the_background_owns_the_lock = False
         # initialized so the finally-path's security-flag merge cannot hit
         # an unbound name when the loop load itself fails
         agent_loop = None
@@ -757,6 +770,11 @@ class StreamingService:
                         cancellation_event=get_cancellation_event_for_run(run.id),
                     )
 
+                # the background processor owns the lock from here on:
+                # the turn is running on its own, and it releases the
+                # lock when it ends
+                the_background_owns_the_lock = True
+
                 safe_create_task(
                     create_background_stream_processor(
                         stream_generator=background_stream,
@@ -840,7 +858,14 @@ class StreamingService:
                 run_status = RunStatus.failed
             raise
         finally:
-            if settings.track_agent_run and run and run_status:
+            if the_background_owns_the_lock:
+                # The BACKGROUND processor owns the lock from here on,
+                # and it is still running: the setup's finally must
+                # neither release the lock nor write a terminal
+                # update. The processor does both, when the turn
+                # ends.
+                pass
+            elif settings.track_agent_run and run and run_status:
                 await self.server.run_manager.update_run_by_id_async(
                     run_id=run.id,
                     conversation_id=lock_key,  # Use lock_key for lock release

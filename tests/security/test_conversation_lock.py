@@ -1355,4 +1355,81 @@ def registry():
             pass
 
 
+class _TheClientWentAway(Exception):
+    """The client hung up mid-stream."""
 
+def test_the_shielded_release_completes_under_a_real_disconnect():
+    """The shielded release COMPLETES under a real disconnect.
+
+    A client that disconnects cancels the generator, and the
+    cancellation is delivered AGAIN. A release that awaits its task
+    after the first cancellation has its own task cancelled - and the
+    lock is never released, so the conversation stays locked for its
+    whole TTL.
+
+    The release is shielded, the task is kept alive by a strong
+    reference, and the cancellation is re-raised WITHOUT awaiting the
+    task again.
+
+    The case runs the release under a real Starlette application and
+    hangs the client up mid-stream, and checks that the release ran.
+    """
+    import asyncio
+
+    from starlette.applications import Starlette
+    from starlette.responses import StreamingResponse
+    from starlette.routing import Route
+
+    from letta.services.streaming_service import _shielded
+
+    the_released = []
+
+    async def _the_release():
+        # the release is a slow await, like the real one
+        await asyncio.sleep(0.05)
+        the_released.append(True)
+
+    async def _the_endpoint(the_request):
+        async def _the_body():
+            yield b"data: {}\n\n"
+            await _shielded(_the_release())
+
+        return StreamingResponse(_the_body())
+
+    async def _go():
+        the_app = Starlette(routes=[Route("/v1/chat", _the_endpoint, methods=["POST"])])
+
+        the_scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/v1/chat",
+            "raw_path": b"/v1/chat",
+            "query_string": b"",
+            "root_path": "",
+            "headers": [(b"host", b"localhost")],
+            "client": ("127.0.0.1", 12345),
+            "server": ("localhost", 80),
+        }
+
+        async def _receive():
+            # the client hangs up
+            await asyncio.sleep(0.2)
+            return {"type": "http.disconnect"}
+
+        async def _send(a_message):
+            await asyncio.sleep(0.01)
+
+        await the_app(the_scope, _receive, _send)
+
+        # give the shielded release a moment to finish
+        for _ in range(50):
+            if the_released:
+                break
+            await asyncio.sleep(0.02)
+
+    asyncio.run(_go())
+
+    assert the_released, "the shielded release did not complete: the lock would sit for its TTL"

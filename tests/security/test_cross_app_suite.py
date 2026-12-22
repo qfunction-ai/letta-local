@@ -4170,3 +4170,130 @@ def test_the_latest_legacy_path_names_the_conversation_too(world, suite_app, the
     assert "conversation not found" in the_response.text.lower(), (
         f"the body is not the fixed one: {the_response.text[:200]}"
     )
+
+def test_a_disconnect_during_the_turn_releases_the_lock(world, suite_app, the_identity_config_is_removed_afterwards):
+    """A client that DISCONNECTS mid-turn does not strand the lock.
+
+    The turn is the lazy generator, and a disconnect cancels the
+    generator's finally - so the release is awaited in a SHIELDED
+    scope, and the release COMPLETES even though the scope was
+    cancelled. Without that, the conversation stays locked for its
+    whole TTL and the next turn gets the busy 409.
+
+    The case drives the app through raw ASGI - so the client really
+    goes away mid-stream - and then asserts that the NEXT turn on the
+    same conversation is 200.
+    """
+    import asyncio
+    import json
+
+    import httpx
+
+    from letta.settings import settings as the_settings
+
+    token = world["tokens"]["b"]
+    assertion = _a_verified_assertion(world)
+    agent_id = _an_agent_on_side_b(world, suite_app, assertion)
+    the_conversation_id = _the_conversation_after_a_turn(world, suite_app, assertion, agent_id, token)
+
+    # the runs are NOT tracked: then the release is the generator's
+    # own, and it is the one that has to survive the cancellation
+    the_was = the_settings.track_agent_run
+    the_settings.track_agent_run = False
+
+    async def _a_disconnect():
+        """The request, and the client goes away mid-stream."""
+        the_body = json.dumps(
+            {
+                "model": agent_id,
+                "messages": [{"role": "user", "content": "hello"}],
+                "stream": True,
+            }
+        ).encode()
+
+        the_headers = [
+            (b"host", b"localhost"),
+            (b"content-type", b"application/json"),
+            (b"authorization", f"Bearer {token}".encode()),
+            (b"x-letta-user-assertion", assertion.encode()),
+            (b"x-letta-conversation-id", the_conversation_id.encode()),
+            (b"content-length", str(len(the_body)).encode()),
+        ]
+
+        the_sent = asyncio.Event()
+        the_disconnected = False
+
+        async def _receive():
+            # the body, and then the client goes away
+            nonlocal the_disconnected
+            if not the_disconnected:
+                the_disconnected = True
+                return {"type": "http.request", "body": the_body, "more_body": False}
+            # the client hung up
+            return {"type": "http.disconnect"}
+
+        async def _send(a_message):
+            if a_message["type"] == "http.response.body" and not the_sent.is_set():
+                the_sent.set()
+                # the client takes the first chunk and goes away
+                raise _TheClientWentAway()
+
+        the_scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/v1/openai/chat/completions",
+            "raw_path": b"/v1/openai/chat/completions",
+            "query_string": b"",
+            "root_path": "",
+            "headers": the_headers,
+            "client": ("127.0.0.1", 12345),
+            "server": ("localhost", 80),
+        }
+
+        try:
+            await suite_app(the_scope, _receive, _send)
+        except _TheClientWentAway:
+            pass
+        except Exception:
+            pass
+
+        # the generator's finally runs when the client goes away, and
+        # it is cancelled - so give the shielded release a moment to
+        # finish
+        await asyncio.sleep(0.2)
+
+    async def _the_next_turn():
+        transport = httpx.ASGITransport(app=suite_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            return await http.post(
+                "/v1/openai/chat/completions",
+                json={
+                    "model": agent_id,
+                    "messages": [{"role": "user", "content": "hello again"}],
+                    "stream": True,
+                },
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "X-Letta-User-Assertion": assertion,
+                    "X-Letta-Conversation-Id": the_conversation_id,
+                },
+            )
+
+    try:
+        asyncio.run(_a_disconnect())
+        the_next = asyncio.run(_the_next_turn())
+    finally:
+        the_settings.track_agent_run = the_was
+
+    # the lock was released: the next turn is 200, and not the busy 409
+    assert the_next.status_code == 200, (
+        f"the turn after the disconnect was refused: {the_next.status_code}: "
+        f"{the_next.text[:200]}"
+    )
+
+
+class _TheClientWentAway(Exception):
+    """The client hung up mid-stream."""
