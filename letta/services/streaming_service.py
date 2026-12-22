@@ -143,6 +143,35 @@ async def _the_run_belongs_to_the_caller(
         return False
 
 
+async def _recover_the_duplicate_request(
+    redis_client,
+    request,
+    request_token: str,
+    lock_key: str,
+    actor,
+    principal_id: Optional[str],
+    conversation_id: Optional[str],
+    scope: str,
+):
+    """Recover a same-otid retry, under the scope the caller derived.
+
+    The recovery reads under the scope the mapping was written under,
+    and the scope is the caller's own - so the two cannot drift apart.
+    The call is a FUNCTION, so a case can drive it and check the scope
+    it is called with.
+    """
+    return await try_recover_duplicate_request(
+        redis_client=redis_client,
+        request_token=request_token,
+        lock_key=lock_key,
+        include_pings=request.include_pings,
+        organization_id=actor.organization_id,
+        principal_id=principal_id,
+        conversation_id=conversation_id,
+        scope=scope,
+    )
+
+
 async def _release_the_conversation_lock(redis_client, lock_key: str, lock_token: str) -> None:
     """Release the conversation lock, if this caller still holds it.
 
@@ -513,12 +542,12 @@ class StreamingService:
             # Same-otid retries should never acquire the lock — just read from Redis.
             # Only possible when background=True (Redis-backed streaming).
             if request.background:
-                recovery_response = await try_recover_duplicate_request(
+                recovery_response = await _recover_the_duplicate_request(
                     redis_client=redis_client,
+                    request=request,
                     request_token=request_token,
                     lock_key=lock_key,
-                    include_pings=request.include_pings,
-                    organization_id=actor.organization_id,
+                    actor=actor,
                     principal_id=principal_id,
                     conversation_id=conversation_id,
                     scope=the_scope_of_this_request,

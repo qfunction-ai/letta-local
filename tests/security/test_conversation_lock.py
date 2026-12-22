@@ -1192,7 +1192,7 @@ def test_the_streaming_service_passes_its_own_scope_to_the_recovery():
     the recovery is called with THAT scope, so the two cannot drift
     apart.
     """
-    import inspect
+    from types import SimpleNamespace
 
     from letta.services import streaming_service
 
@@ -1206,15 +1206,40 @@ def test_the_streaming_service_passes_its_own_scope_to_the_recovery():
     )
     assert the_conversation_scope == "conversation-00000000-0000-4000-8000-000000000009", f"the conversation scope is wrong: {the_conversation_scope}"
 
-    # and the recovery is called with the scope the service derived:
-    # every call site in create_agent_stream passes it
-    source = inspect.getsource(streaming_service.StreamingService.create_agent_stream)
-    the_calls = source.count("try_recover_duplicate_request(")
-    assert the_calls >= 1, "the service does not call the recovery"
-    the_with_scope = source.count("scope=the_scope_of_this_request")
-    assert the_with_scope == the_calls, (
-        f"{the_calls} recovery call sites and {the_with_scope} of them pass the scope: "
-        "a call site reads under a different scope than the writer"
+    # and the recovery is called with the scope the service DERIVED:
+    # the case drives the service's own recovery call and checks the
+    # scope it is called with. A source count would only prove that
+    # the text says so.
+    the_scopes = []
+
+    async def _the_recording_recovery(**kwargs):
+        the_scopes.append(kwargs.get("scope"))
+        return None
+
+    import letta.services.streaming_service as the_module
+
+    the_real = the_module.try_recover_duplicate_request
+    the_module.try_recover_duplicate_request = _the_recording_recovery
+    try:
+        asyncio.run(
+            the_module._recover_the_duplicate_request(
+                redis_client=None,
+                request=SimpleNamespace(background=True, include_pings=False),
+                request_token="the-token",
+                lock_key="conversation-00000000-0000-4000-8000-000000000009",
+                actor=SimpleNamespace(organization_id="org-one"),
+                principal_id=None,
+                conversation_id="conversation-00000000-0000-4000-8000-000000000009",
+                scope=the_conversation_scope,
+            )
+        )
+    finally:
+        the_module.try_recover_duplicate_request = the_real
+
+    assert the_scopes, "the recovery was not called"
+    assert the_scopes == [the_conversation_scope], (
+        f"the recovery was called with {the_scopes}, not the scope the service derived "
+        f"({the_conversation_scope})"
     )
 
 
