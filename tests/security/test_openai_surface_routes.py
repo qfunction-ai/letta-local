@@ -939,11 +939,17 @@ def test_the_final_chunk_carries_the_mapped_finish_reason():
     assert '"finish_reason":"length"' in the_final[0], f"max_steps did not give length: {the_final[0]}"
 
     # a FAILED stop is an error event, and never a 200 with empty
-    # content
+    # content.
+    #
+    # The final chunk still follows the error: the native [DONE]
+    # carries the lock's release, so the transformer must not swallow
+    # it. What the final chunk must NOT carry is a "stop" - the run
+    # did not finish cleanly, and a "stop" would read as a completed
+    # completion.
     for a_failed in ("error", "cancelled", "insufficient_credits", "requires_approval"):
         the_chunks = asyncio.run(_the_chunks(a_failed))
-        the_with_finish = [a_chunk for a_chunk in the_chunks if '"finish_reason":"stop"' in a_chunk]
-        assert not the_with_finish, f"{a_failed} ended with a stop chunk: {the_chunks}"
+        the_with_stop = [a_chunk for a_chunk in the_chunks if '"finish_reason":"stop"' in a_chunk]
+        assert not the_with_stop, f"{a_failed} ended with a stop chunk: {the_chunks}"
         the_errors = [a_chunk for a_chunk in the_chunks if '"error"' in a_chunk]
         assert len(the_errors) == 1, f"{a_failed} did not produce one error event: {the_chunks}"
 

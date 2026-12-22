@@ -1823,6 +1823,19 @@ class OpenAIChatCompletionsStreamTransformer:
 
                 # handle completion status
                 elif chunk == MessageStreamStatus.done:
+                    if self._the_saw_an_error:
+                        # the ERROR frame already ended the stream: a
+                        # final chunk with a finish reason would read
+                        # as a completed completion, and it is not.
+                        #
+                        # The [DONE] still goes out, and the loop
+                        # CONTINUES: the native generator must run to
+                        # its end, because its finally writes the
+                        # run's terminal update and releases the lock.
+                        # Returning here would close the generator and
+                        # strand both.
+                        yield "data: [DONE]\n\n"
+                        continue
                     # emit final chunk with finish_reason
                     final_chunk = ChatCompletionChunk(
                         id=self.completion_id,
