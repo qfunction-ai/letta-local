@@ -143,6 +143,23 @@ async def _the_run_belongs_to_the_caller(
         return False
 
 
+def _the_background_still_writes_its_update(run, run_status) -> bool:
+    """Whether a BACKGROUND turn's setup still writes its run update.
+
+    The background processor owns the lock from the moment it starts,
+    so the setup's finally must not write a TERMINAL update: a
+    terminal one would release the lock while the turn is still
+    running.
+
+    The NON-TERMINAL 'running' update IS written: a run that stayed
+    'created' would not show as running, and a non-terminal update
+    never releases the lock.
+    """
+    if run is None:
+        return False
+    return run_status == RunStatus.running
+
+
 async def _recover_the_duplicate_request(
     redis_client,
     request,
@@ -770,11 +787,6 @@ class StreamingService:
                         cancellation_event=get_cancellation_event_for_run(run.id),
                     )
 
-                # the background processor owns the lock from here on:
-                # the turn is running on its own, and it releases the
-                # lock when it ends
-                the_background_owns_the_lock = True
-
                 safe_create_task(
                     create_background_stream_processor(
                         stream_generator=background_stream,
@@ -790,6 +802,12 @@ class StreamingService:
                     label=f"background_stream_processor_{run.id}",
                 )
 
+                # the background processor owns the lock from here on:
+                # the turn is running on its own, and it releases the
+                # lock when it ends. The flag is set AFTER the task is
+                # created: if the creation raises, the finally must
+                # still update the run and release the lock.
+                the_background_owns_the_lock = True
                 raw_stream = redis_sse_stream_generator(
                     redis_client=redis_client,
                     run_id=run.id,
@@ -861,10 +879,21 @@ class StreamingService:
             if the_background_owns_the_lock:
                 # The BACKGROUND processor owns the lock from here on,
                 # and it is still running: the setup's finally must
-                # neither release the lock nor write a terminal
-                # update. The processor does both, when the turn
+                # not release the lock and must not write a TERMINAL
+                # update - the processor does both, when the turn
                 # ends.
-                pass
+                #
+                # The NON-TERMINAL update is still written: a run that
+                # stays 'created' would not show as running, and a
+                # non-terminal update never releases the lock.
+                if _the_background_still_writes_its_update(run, run_status):
+                    await self.server.run_manager.update_run_by_id_async(
+                        run_id=run.id,
+                        conversation_id=lock_key,  # Use lock_key for lock release
+                        update=_merge_security_flags(RunUpdate(status=run_status, metadata=run_update_metadata)),
+                        actor=actor,
+                        lock_token=lock_token,
+                    )
             elif settings.track_agent_run and run and run_status:
                 await self.server.run_manager.update_run_by_id_async(
                     run_id=run.id,

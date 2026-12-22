@@ -4297,3 +4297,45 @@ def test_a_disconnect_during_the_turn_releases_the_lock(world, suite_app, the_id
 
 class _TheClientWentAway(Exception):
     """The client hung up mid-stream."""
+
+
+def test_the_background_flag_still_writes_the_running_update():
+    """The background flag branch still writes the NON-TERMINAL
+    'running' update.
+
+    The background processor owns the lock from the moment it starts,
+    and the setup's finally must not write a TERMINAL update for it -
+    a terminal one would release the lock while the background turn is
+    still running.
+
+    But the NON-TERMINAL 'running' update IS written: a run that
+    stayed 'created' would not show as running.
+
+    The case calls the branch's own decision, so it checks what the
+    code DOES and not what it says.
+    """
+    from letta.schemas.enums import RunStatus
+    from letta.services.streaming_service import _the_background_still_writes_its_update
+
+    class _TheRun:
+        id = "run-00000000-0000-4000-8000-000000000001"
+        status = None
+
+    # the NON-TERMINAL 'running' update IS written
+    assert _the_background_still_writes_its_update(_TheRun(), RunStatus.running) is True, (
+        "the background branch does not write the 'running' update"
+    )
+
+    # and a TERMINAL one is not
+    for the_terminal in (RunStatus.completed, RunStatus.failed):
+        assert _the_background_still_writes_its_update(_TheRun(), the_terminal) is False, (
+            f"the background branch writes a terminal update: {the_terminal}"
+        )
+
+    # and there is no run to update
+    assert _the_background_still_writes_its_update(None, RunStatus.running) is False, (
+        "the background branch writes an update with no run"
+    )
+
+
+
