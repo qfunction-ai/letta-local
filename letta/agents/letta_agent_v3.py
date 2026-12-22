@@ -942,7 +942,9 @@ class LettaAgentV3(LettaAgentV2):
         except Exception as e:
             # Use repr() if str() is empty (happens with Exception() with no args)
             error_detail = str(e) or repr(e)
-            self.logger.warning(f"Error during agent stream: {error_detail}", exc_info=True)
+            # the log carries the error TYPE, not the message: the
+            # message can carry the model's output
+            self.logger.warning(f"Error during the agent stream ({type(e).__name__})")
 
             # Set stop_reason if not already set
             if self.stop_reason is None:
@@ -1673,12 +1675,12 @@ class LettaAgentV3(LettaAgentV2):
                                 raise
                             except Exception as e:
                                 self.stop_reason = LettaStopReason(stop_reason=StopReasonType.error.value)
-                                self.logger.error(f"Unknown error occured for summarization run {run_id}: {e}")
+                                self.logger.error(f"Unknown error during the summarization run {run_id} ({type(e).__name__})")
                                 raise e
 
                         else:
                             self.stop_reason = LettaStopReason(stop_reason=StopReasonType.error.value)
-                            self.logger.error(f"Unknown error occured for run {run_id}: {e}")
+                            self.logger.error(f"Unknown error during the run {run_id} ({type(e).__name__})")
                             raise e
 
                 step_progression, step_metrics = self._step_checkpoint_llm_request_finish(
@@ -1955,7 +1957,10 @@ class LettaAgentV3(LettaAgentV2):
             # NOTE: message persistence does not happen in the case of an exception (rollback to previous state)
             # Use repr() if str() is empty (happens with Exception() with no args)
             error_detail = str(e) or repr(e)
-            self.logger.warning(f"Error during step processing: {error_detail}")
+            # the log carries the error TYPE, not the message. The
+            # run's METADATA still carries the detail - that is a known
+            # limit, and the notice says so.
+            self.logger.warning(f"Error during step processing ({type(e).__name__})")
             self.job_update_metadata = {"error": error_detail}
 
             # Stop the agent loop on any exception to prevent wasteful retry loops

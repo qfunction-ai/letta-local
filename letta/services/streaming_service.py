@@ -941,7 +941,9 @@ class StreamingService:
                     detail=str(e),
                 )
                 error_data = {"error": error_message.model_dump()}
-                logger.error(f"Run {run_id} stopped with LLM timeout error: {e}, error_data: {error_message.model_dump()}")
+                # The log carries the error TYPE, not the message: the
+                # provider's message can carry the model's output.
+                logger.error(f"Run {run_id} stopped with an LLM timeout error ({type(e).__name__})")
                 yield f"data: {stop_reason.model_dump_json()}\n\n"
                 yield f"event: error\ndata: {error_message.model_dump_json()}\n\n"
                 # Send [DONE] marker to properly close the stream
@@ -956,7 +958,7 @@ class StreamingService:
                     detail=str(e),
                 )
                 error_data = {"error": error_message.model_dump()}
-                logger.warning(f"Run {run_id} stopped with LLM rate limit error: {e}, error_data: {error_message.model_dump()}")
+                logger.warning(f"Run {run_id} stopped with an LLM rate limit error ({type(e).__name__})")
                 yield f"data: {stop_reason.model_dump_json()}\n\n"
                 yield f"event: error\ndata: {error_message.model_dump_json()}\n\n"
                 # Send [DONE] marker to properly close the stream
@@ -971,7 +973,7 @@ class StreamingService:
                     detail=str(e),
                 )
                 error_data = {"error": error_message.model_dump()}
-                logger.warning(f"Run {run_id} stopped with LLM authentication error: {e}, error_data: {error_message.model_dump()}")
+                logger.warning(f"Run {run_id} stopped with an LLM authentication error ({type(e).__name__})")
                 yield f"data: {stop_reason.model_dump_json()}\n\n"
                 yield f"event: error\ndata: {error_message.model_dump_json()}\n\n"
                 # Send [DONE] marker to properly close the stream
@@ -986,7 +988,7 @@ class StreamingService:
                     detail=str(e),
                 )
                 error_data = {"error": error_message.model_dump()}
-                logger.warning(f"Run {run_id} stopped with LLM empty response: {e}, error_data: {error_message.model_dump()}")
+                logger.warning(f"Run {run_id} stopped with an LLM empty response ({type(e).__name__})")
                 yield f"data: {stop_reason.model_dump_json()}\n\n"
                 yield f"event: error\ndata: {error_message.model_dump_json()}\n\n"
                 # Send [DONE] marker to properly close the stream
@@ -1001,7 +1003,7 @@ class StreamingService:
                     detail=str(e),
                 )
                 error_data = {"error": error_message.model_dump()}
-                logger.error(f"Run {run_id} stopped with LLM error: {e}, error_data: {error_message.model_dump()}")
+                logger.error(f"Run {run_id} stopped with an LLM error ({type(e).__name__})")
                 yield f"data: {stop_reason.model_dump_json()}\n\n"
                 yield f"event: error\ndata: {error_message.model_dump_json()}\n\n"
                 # Send [DONE] marker to properly close the stream
@@ -1020,9 +1022,9 @@ class StreamingService:
                     detail=error_detail,
                 )
                 error_data = {"error": error_message.model_dump()}
-                logger.warning(
-                    f"Run {run_id} stopped with system prompt overflow: {error_detail}, error_data: {error_message.model_dump()}"
-                )
+                # the log carries the error TYPE, not the detail: the
+                # detail can carry the model's output
+                logger.warning(f"Run {run_id} stopped with a system prompt overflow ({type(e).__name__})")
                 yield f"data: {stop_reason.model_dump_json()}\n\n"
                 yield f"event: error\ndata: {error_message.model_dump_json()}\n\n"
                 # Send [DONE] marker to properly close the stream
@@ -1060,7 +1062,7 @@ class StreamingService:
                     detail=error_detail,
                 )
                 error_data = {"error": error_message.model_dump()}
-                logger.error(f"Run {run_id} stopped with unknown error: {error_detail}, error_data: {error_message.model_dump()}")
+                logger.error(f"Run {run_id} stopped with an unknown error ({type(e).__name__})")
                 yield f"data: {stop_reason.model_dump_json()}\n\n"
                 yield f"event: error\ndata: {error_message.model_dump_json()}\n\n"
                 # Send [DONE] marker to properly close the stream
@@ -1352,7 +1354,7 @@ class OpenAIChatCompletionsStreamTransformer:
                     return None
             return None
         except Exception as e:
-            logger.warning(f"Failed to parse SSE chunk: {e}")
+            logger.warning(f"Failed to parse an SSE chunk ({type(e).__name__})")
             return None
 
     async def transform_stream(self, letta_stream: AsyncIterator) -> AsyncIterator[str]:
@@ -1400,8 +1402,11 @@ class OpenAIChatCompletionsStreamTransformer:
                     yield "data: [DONE]\n\n"
 
         except Exception as e:
-            logger.error(f"Error in OpenAI stream transformation: {e}", exc_info=True)
-            error_chunk = {"error": {"message": str(e), "type": "server_error"}}
+            # the log carries the error TYPE, not the message; and the
+            # chunk the client gets carries a FIXED message, not the
+            # exception's own text
+            logger.error(f"Error in the OpenAI stream transformation ({type(e).__name__})")
+            error_chunk = {"error": {"message": "the stream could not be transformed", "type": "server_error"}}
             yield f"data: {json.dumps(error_chunk)}\n\n"
 
     async def _process_assistant_message(self, message: AssistantMessage) -> AsyncIterator[str]:

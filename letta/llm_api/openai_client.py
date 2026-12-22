@@ -1230,7 +1230,7 @@ class OpenAIClient(LLMClientBase):
                     # stream_options={"include_usage": True},
                 )
             except Exception as e:
-                logger.error(f"Error streaming OpenAI Responses request: {e} with request data: {_request_excerpt(request_data)}")
+                logger.error(f"Error streaming the OpenAI Responses request ({type(e).__name__})")
                 raise e
         else:
             try:
@@ -1240,7 +1240,7 @@ class OpenAIClient(LLMClientBase):
                     stream_options={"include_usage": True},
                 )
             except Exception as e:
-                logger.error(f"Error streaming OpenAI Chat Completions request: {e} with request data: {_request_excerpt(request_data)}")
+                logger.error(f"Error streaming the OpenAI Chat Completions request ({type(e).__name__})")
                 raise e
         return response_stream
 
@@ -1471,7 +1471,7 @@ class OpenAIClient(LLMClientBase):
 
         if isinstance(e, openai.APITimeoutError):
             timeout_duration = getattr(e, "timeout", "unknown")
-            logger.warning(f"[OpenAI] Request timeout after {timeout_duration} seconds: {e}")
+            logger.warning(f"[OpenAI] Request timeout after {timeout_duration} seconds ({type(e).__name__})")
             return LLMTimeoutError(
                 message=f"Request to OpenAI timed out: {str(e)}",
                 code=ErrorCode.TIMEOUT,
@@ -1483,7 +1483,7 @@ class OpenAIClient(LLMClientBase):
             )
 
         if isinstance(e, openai.APIConnectionError):
-            logger.warning(f"[OpenAI] API connection error: {e}")
+            logger.warning(f"[OpenAI] API connection error ({type(e).__name__})")
             return LLMConnectionError(
                 message=f"Failed to connect to OpenAI: {str(e)}",
                 code=ErrorCode.INTERNAL_SERVER_ERROR,
@@ -1494,7 +1494,7 @@ class OpenAIClient(LLMClientBase):
         # when the remote server closes the connection unexpectedly
         # (e.g., "peer closed connection without sending complete message body")
         if isinstance(e, httpx.RemoteProtocolError):
-            logger.warning(f"[OpenAI] Remote protocol error during streaming: {e}")
+            logger.warning(f"[OpenAI] Remote protocol error during streaming ({type(e).__name__})")
             return LLMConnectionError(
                 message=f"Connection error during OpenAI streaming: {str(e)}",
                 code=ErrorCode.INTERNAL_SERVER_ERROR,
@@ -1504,7 +1504,7 @@ class OpenAIClient(LLMClientBase):
         # Handle httpx network errors which can occur during streaming
         # when the connection is unexpectedly closed while reading/writing
         if isinstance(e, (httpx.ReadError, httpx.WriteError, httpx.ConnectError)):
-            logger.warning(f"[OpenAI] Network error during streaming: {type(e).__name__}: {e}")
+            logger.warning(f"[OpenAI] Network error during streaming ({type(e).__name__})")
             return LLMConnectionError(
                 message=f"Network error during OpenAI streaming: {str(e)}",
                 code=ErrorCode.INTERNAL_SERVER_ERROR,
@@ -1512,7 +1512,7 @@ class OpenAIClient(LLMClientBase):
             )
 
         if isinstance(e, openai.RateLimitError):
-            logger.warning(f"[OpenAI] Rate limited (429). Consider backoff. Error: {e}")
+            logger.warning(f"[OpenAI] Rate limited (429). Consider backoff. ({type(e).__name__})")
             body_details = e.body if isinstance(e.body, dict) else {"body": e.body}
             return LLMRateLimitError(
                 message=f"Rate limited by OpenAI: {str(e)}",
