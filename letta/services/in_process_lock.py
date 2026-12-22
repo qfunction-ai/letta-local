@@ -1,10 +1,11 @@
 """The in-process conversation lock.
 
 The Redis conversation lock is a DISTRIBUTED lock: it serialises the
-turns on one conversation across the workers and the replicas. Without
-Redis there is nothing to hold it, so today the service skips the lock
-entirely (`streaming_service.py:502`) and a second turn starts on a
-busy conversation.
+turns on one conversation across the workers and the replicas.
+Without Redis there is nothing to hold it, so the no-Redis client
+holds THIS lock instead - the lock is taken for every client, and a
+second turn on a busy conversation is refused rather than run
+beside the first.
 
 This is the lock for the case where there is no Redis. It is:
 

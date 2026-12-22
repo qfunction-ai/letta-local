@@ -234,6 +234,11 @@ class ConversationManager:
 
     @trace_method
     async def _create_the_conversation_row(
+        """The conversation's row, in the CALLER's session.
+
+        The caller commits: the row, the mapping row and the system
+        message go in ONE transaction.
+        """
         self,
         session,
         agent_id: str,
