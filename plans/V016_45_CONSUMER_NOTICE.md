@@ -246,35 +246,22 @@ so an operator can decide whether it affects their deployment.
   deployment needs Redis and gets no 503**, because the server cannot see
   that it is one - and two processes would run the same conversation's
   turns beside each other.
+- **A cancellation after the run is created leaves the lock for its
+  TTL.** The lock is released by the run's terminal update, and a
+  cancellation that never produces one leaves the conversation locked
+  until the lock's TTL expires - about sixteen minutes. The next turn
+  on that conversation gets the busy 409 until then.
 - **The downgrade drops the mappings.** The mapping table is dropped with
   the rest of the schema, so a downgrade leaves no per-user conversation
   markers behind - and the conversations themselves are the tree's own and
   are not touched.
-- **Sentry gets the type, not the message.** The capture on the
-  surface's path sends the exception's TYPE and the frames, and not the
-  exception's message - a reporting sink is a place content reaches.
-  That capture is SHARED, so the native streaming path sends the type
-  too. The default Sentry integrations may still send log records with
-  their messages - that is unverified, and it is a limit.
-- **A malformed request body is a 400, not a 422.** The surface's
-  handler reads the body itself, so the model's own validation error
-  would have been a 422; the refusal is a 400 with a fixed message and
-  the field's path - and not the body, which the validation error
-  quotes.
-- **The native conversation routes now lock without Redis.** The lock is
-  taken for every client, so the native routes hold it too - and the
-  in-process lock is released on the paths where no run update would
-  release it.
-- **The stream transformer's error chunk is fixed text.** The chunk the
-  client gets carries a fixed message and the error's type, and not the
-  exception's own text.
-- **The run's metadata still carries the error's detail.** The log sinks
-  carry the error's TYPE, but a failed run's metadata keeps `str(e)`, and
-  so do the records that put the exception's message into their own text.
-  The OpenAI client's own error branches are on the surface's request
-  path, and their LOGS carry the error's TYPE too - but the exception's
-  message still goes into the error the client is given, and into the
-  details it carries.
+- **Sentry gets the type, not the message, on ONE path.** The capture
+  on the streaming service's own path sends the exception's TYPE and
+  not its message - a reporting sink is a place content reaches. That
+  is the only capture that was changed: the tree's other captures
+  still send the exception whole, and the default Sentry integrations
+  may still send log records with their messages. That is unverified,
+  and it is a limit.
 
 
 - The **run routes by run_id** are still **organization**-scoped: `/v1/runs/{run_id}/stream`, `/v1/runs/{run_id}`, `/v1/runs/{run_id}/messages`, and the abort and delete routes read the run under the organization, not under the principal that started it. The conversations stream route is principal-scoped; these are not, so a run in one app's organization can be read, aborted or deleted by another app in the same organization. The **admin** credential is refused on the abort and delete routes and allowed on the retrieve and messages routes.
