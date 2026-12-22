@@ -817,6 +817,57 @@ def test_the_malformed_user_id_and_the_wrong_method_get_the_shape(the_live_world
         assert "error" in the_response.json(), f"the unknown path is not the surface's shape: {the_response.text[:200]}"
 
 
+def test_a_malformed_body_is_refused_quickly(the_live_world):
+    """A malformed body is refused QUICKLY, with a 400.
+
+    A body with many invalid items made the validator build an error
+    for EVERY one of them: 234 KB took 3 seconds and 1.2 GB, on the
+    event loop. So the validator fails fast - the first error is
+    enough - and the case has a TIME LIMIT.
+
+    The request carries a REAL credential and a REAL assertion, so it
+    reaches the validator: a request the middleware refuses would pass
+    on any tree.
+    """
+    import time
+
+    import httpx
+
+    # the `stop` list is the part that FAILS: every item is not a
+    # string, so every item is an error - and a validator that builds
+    # an error for every item makes the memory and the time grow with
+    # the body. (The messages are a TypedDict, so they never fail: a
+    # body that is merely large is a VALID body.)
+    the_body = {
+        "model": the_live_world["agent_id"],
+        "messages": [{"role": "user", "content": "x" * 700} for _ in range(300)],
+        "stop": [{"not": "a string"} for _ in range(300)],
+    }
+    the_raw = json.dumps(the_body).encode("utf-8")
+    assert len(the_raw) > 100_000, f"the body is not big enough to matter: {len(the_raw)}"
+
+    the_headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {the_live_world['token']}",
+        "X-Letta-User-Assertion": the_live_world["assertion"](),
+    }
+
+    with httpx.Client(follow_redirects=True, timeout=60) as the_http:
+        the_start = time.monotonic()
+        the_response = the_http.post(
+            f"{the_live_world['base_url']}/v1/openai/chat/completions",
+            content=the_raw,
+            headers=the_headers,
+        )
+        the_elapsed = time.monotonic() - the_start
+
+    assert the_elapsed < 5.0, f"the malformed body took {the_elapsed:.1f} seconds"
+    assert the_response.status_code == 400, (
+        f"the malformed body was not refused with a 400: {the_response.status_code} "
+        f"{the_response.text[:200]}"
+    )
+
+
 # --- the client's side --------------------------------------------------
 
 

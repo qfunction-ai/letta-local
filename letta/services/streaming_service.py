@@ -1973,7 +1973,7 @@ def _the_stop_reason_is_a_failure(the_stop_reason) -> bool:
 
     for a_candidate in the_candidates:
         try:
-            the_finish_reason, the_error_message = _the_finish_reason(a_candidate)
+            _the_finish_reason, the_error_message = _the_finish_reason(a_candidate)
         except Exception:
             continue
         if the_error_message is not None:

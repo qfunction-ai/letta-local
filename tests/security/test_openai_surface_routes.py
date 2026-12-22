@@ -1082,47 +1082,28 @@ def test_the_trailing_slash_gets_the_surface_shape():
     assert the_body["error"].get("type") == "unauthorized", f"the type is wrong: {the_response.text[:200]}"
 
 
-def test_a_malformed_body_is_refused_quickly():
-    """A malformed body is refused QUICKLY.
+def test_every_registered_handler_is_wrapped_once():
+    """Every registered handler is wrapped ONCE.
 
-    A body with many invalid items made the validator build an error
-    for EVERY one of them: 234 KB took 3 seconds and 1.2 GB, on the
-    event loop. So the validator fails fast - the first error is
-    enough - and the case has a TIME LIMIT.
+    A handler registered LATER replaces the earlier one, so the OTLP
+    tracing's own handler took the surface's shape away the moment the
+    tracing was turned on. So the wrappers are installed AFTER the
+    tracing, and each wrapper keeps the status the handler it wraps
+    gives - so the status table can still read it.
     """
-    import time
-
-    import httpx
-
     from letta.server.rest_api.app import app
 
-    # a body with many invalid items: 300 of them
-    the_body = {
-        "model": "agent-1",
-        "messages": [{"role": "user", "content": "x" * 700, "extra": "y" * 700} for _ in range(300)],
-    }
-    the_raw = json.dumps(the_body).encode("utf-8")
-    assert len(the_raw) > 100_000, f"the body is not big enough to matter: {len(the_raw)}"
+    the_wrapped = 0
+    for the_exception, the_handler in app.exception_handlers.items():
+        if not isinstance(the_exception, type):
+            continue
+        the_wrapped += 1
+        assert getattr(the_handler, "_the_wrapped", False), (
+            f"the handler for {the_exception.__name__} is not wrapped: "
+            "a handler registered later would replace the surface's shape"
+        )
 
-    async def _the_call():
-        the_transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=the_transport, base_url="http://localhost", timeout=60) as the_client:
-            return await the_client.post(
-                "/v1/openai/chat/completions",
-                content=the_raw,
-                headers={"Content-Type": "application/json", "Authorization": "Bearer not-a-real-token"},
-            )
-
-    import asyncio
-
-    the_start = time.monotonic()
-    the_response = asyncio.run(_the_call())
-    the_elapsed = time.monotonic() - the_start
-
-    assert the_elapsed < 5.0, f"the malformed body took {the_elapsed:.1f} seconds"
-    assert the_response.status_code in (400, 401, 422), (
-        f"the malformed body was not refused: {the_response.status_code}"
-    )
+    assert the_wrapped > 10, f"the app registers only {the_wrapped} handlers"
 
 
 def test_the_status_table_agrees_with_the_apps_own_handlers():
@@ -1185,7 +1166,6 @@ def test_the_final_chunk_carries_the_mapped_finish_reason():
     a failed one - ended with a 200 and an empty content.
     """
     import asyncio
-    import json
 
     from letta.services.streaming_service import OpenAIChatCompletionsStreamTransformer
 
@@ -1236,7 +1216,6 @@ def test_the_error_frame_gives_a_fixed_message_and_not_the_providers():
     they never reach the client.
     """
     import asyncio
-    import json
 
     from letta.services.streaming_service import OpenAIChatCompletionsStreamTransformer
 
