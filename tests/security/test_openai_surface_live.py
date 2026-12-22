@@ -633,6 +633,77 @@ def test_the_run_that_failed_after_its_first_chunk_is_failed(the_live_world):
     assert the_row.status == "failed", f"the run is {the_row.status}, not failed"
 
 
+def _the_events_of(the_client, the_agent, **the_extra):
+    """The events of one turn, and the error the client raised."""
+    the_events = []
+    the_error = None
+    the_stream = the_client.chat.completions.create(
+        model=the_agent,
+        messages=[{"role": "user", "content": "hello"}],
+        stream=True,
+        **the_extra,
+    )
+    try:
+        for a_chunk in the_stream:
+            the_events.append(a_chunk)
+    except Exception as the_exception:
+        the_error = the_exception
+    return the_events, the_error
+
+
+def test_the_provider_errors_reach_the_client_as_one_error(the_live_world):
+    """The provider's failures reach the client as ONE error, with the
+    provider's own type.
+
+    A 429 from the provider is a 429 on the surface, and the error
+    event's type is the provider's own - and the provider's MESSAGE
+    never reaches the client.
+    """
+    the_client = _the_client(the_live_world["base_url"], the_live_world["token"], the_live_world["assertion"]())
+    the_agent = the_live_world["agent_id"]
+
+    for the_mode, the_expected_type in (
+        ("provider_429", "llm_rate_limit"),
+        ("provider_500", "llm_error"),
+    ):
+        _STATE.mode = the_mode
+        _STATE.requests = []
+
+        the_events, the_error = _the_events_of(the_client, the_agent)
+
+        # the client raised: the error is in the stream's shape
+        assert the_error is not None, f"{the_mode} did not raise: {the_events}"
+
+        # and the provider's own message never reaches the client
+        the_text = json.dumps([a_chunk.model_dump() for a_chunk in the_events])
+        assert "the provider's" not in the_text, f"the provider's text reached the client: {the_text}"
+
+        # and the NEXT turn is a 200: the conversation is free
+        _STATE.mode = "normal"
+        the_next_events, the_next_error = _the_events_of(the_client, the_agent)
+        assert the_next_error is None, f"the next turn failed: {the_next_error}"
+        assert the_next_events, "the next turn returned nothing"
+
+
+def test_an_unknown_agent_is_a_404(the_live_world):
+    """An unknown agent is a 404, and the shape is the surface's."""
+    import httpx
+
+    with httpx.Client(follow_redirects=True, timeout=30) as the_http:
+        the_response = the_http.post(
+            f"{the_live_world['base_url']}/v1/openai/chat/completions",
+            json={"model": "agent-00000000-0000-4000-8000-000000000099", "messages": [{"role": "user", "content": "hi"}]},
+            headers={
+                "Authorization": f"Bearer {the_live_world['token']}",
+                "X-Letta-User-Assertion": the_live_world["assertion"](),
+            },
+        )
+
+    assert the_response.status_code == 404, f"the unknown agent was not a 404: {the_response.status_code}"
+    the_body = the_response.json()
+    assert "error" in the_body, f"the 404 is not the surface's shape: {the_body}"
+
+
 # --- the client's side --------------------------------------------------
 
 

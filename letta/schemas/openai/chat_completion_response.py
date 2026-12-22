@@ -264,7 +264,10 @@ def _the_tree_status(exc: Exception) -> Optional[int]:
     if isinstance(exc, LLMBadRequestError):
         return 400
     if isinstance(exc, LLMAuthenticationError):
-        return 401
+        # the MODEL PROVIDER refused the server's key: that is an
+        # upstream failure and not the caller's. A 401 would tell the
+        # caller that its OWN key is wrong.
+        return 502
     if isinstance(exc, LLMInsufficientCreditsError):
         return 402
     if isinstance(exc, BedrockPermissionError):

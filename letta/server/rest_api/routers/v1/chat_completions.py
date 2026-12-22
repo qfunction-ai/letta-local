@@ -158,6 +158,25 @@ _THE_NO_OP_VALUES = {
 }
 
 
+def _the_is_a_no_op_value(the_value: Any, the_no_op_values: Tuple[Any, ...]) -> bool:
+    """Whether the value asks for nothing.
+
+    The comparison is BY TYPE and by VALUE: `0 == False` and
+    `1 == True` in Python, so a plain equality would accept
+    `logprobs: 0` and `logprobs: 1` as the no-op value.
+    """
+    for a_no_op in the_no_op_values:
+        if a_no_op is None:
+            if the_value is None:
+                return True
+            continue
+        if type(the_value) is not type(a_no_op):
+            continue
+        if the_value == a_no_op:
+            return True
+    return False
+
+
 def _the_unsupported_parameters_are_refused(the_body: bytes) -> None:
     """Refuse a body that carries a parameter the surface does not
     honour.
@@ -178,14 +197,19 @@ def _the_unsupported_parameters_are_refused(the_body: bytes) -> None:
         return
 
     # `n` above one asks for several choices, and the surface makes
-    # one. The value is checked AFTER it is parsed, so `n: 2.0` and
-    # `n: "2"` are caught too.
+    # one. The value is checked on the PARSED MODEL, so `n: 2.0` and
+    # `n: "2"` are caught too - and a value that is not a number at
+    # all (`n: Infinity`, `n: null`) is a refusal, and not a silent
+    # one.
     the_n = the_parsed.get("n")
     if the_n is not None:
         try:
             the_n_number = int(the_n)
-        except (TypeError, ValueError):
-            the_n_number = 1
+        except (TypeError, ValueError, OverflowError):
+            raise LettaInvalidArgumentError(
+                "the request carries the parameter 'n', and its value is not a number",
+                argument_name="n",
+            )
         if the_n_number > 1:
             raise LettaInvalidArgumentError(
                 "the request asks for more than one choice, and this endpoint makes one",
@@ -196,7 +220,10 @@ def _the_unsupported_parameters_are_refused(the_body: bytes) -> None:
         if a_parameter not in the_parsed:
             continue
         the_value = the_parsed[a_parameter]
-        if the_value in the_no_op_values:
+        # the value is compared BY TYPE: in Python 0 == False and
+        # 1 == True, so a comparison by equality would accept
+        # `logprobs: 0` and `logprobs: 1` as the no-op value
+        if _the_is_a_no_op_value(the_value, the_no_op_values):
             # the value asks for nothing: it is accepted and ignored
             continue
         raise LettaInvalidArgumentError(
@@ -209,7 +236,14 @@ def _the_unsupported_parameters_are_refused(the_body: bytes) -> None:
     # reach the client as a 200 that silently ignored it. A key the
     # shape DOES know and the surface accepts-and-ignores - the
     # sampling ones and the ordinary OpenAI ones - is fine.
-    the_known = set(ChatCompletionRequest.model_fields.keys()) | set(_THE_IGNORED_PARAMETERS)
+    the_known = (
+        set(ChatCompletionRequest.model_fields.keys())
+        | set(_THE_IGNORED_PARAMETERS)
+        # the parameters whose NO-OP values are accepted: they are in
+        # the no-op list above, and a key the shape does not know would
+        # otherwise be refused by the loop below
+        | set(_THE_NO_OP_VALUES.keys())
+    )
     for a_key in the_parsed:
         if a_key not in the_known:
             # the key is NOT echoed: it may be the client's own value
