@@ -2608,6 +2608,164 @@ async def _pg_event_rows(factory, event_type):
         return list(rows)
 
 
+def test_pg_the_run_records_a_failed_turn_as_failed(fresh_pg):
+    """On PG, a FAILED turn's run records `failed` and `llm_api_error`.
+
+    The run's row is what an operator reads, and it must say the turn
+    FAILED - and not that it completed - and the stop reason must be
+    the specific one.
+
+    The case drives a TURN whose provider refuses, and then reads the
+    run's row: a case that writes the row itself proves nothing about
+    the surface.
+    """
+    engine, factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
+
+    async def _go():
+        import uuid
+
+        from sqlalchemy import select
+
+        from letta.orm.organization import Organization
+        from letta.orm.provider import Provider as ProviderOrm
+        from letta.orm.provider_model import ProviderModel as ProviderModelOrm
+        from letta.orm.run import Run as RunModel
+        from letta.orm.user import User
+        from letta.security.audit import Attribution
+
+        org_id = f"org-{uuid.uuid4()}"
+        provider_id = f"provider-{uuid.uuid4()}"
+        async with factory() as session:
+            async with session.begin():
+                session.add(Organization(id=org_id, name="the org", privileged_tools=False))
+                session.add(User(id=f"user-{uuid.uuid4()}", name="op", organization_id=org_id))
+                session.add(
+                    ProviderOrm(
+                        id=provider_id,
+                        name="ollama",
+                        provider_type="ollama",
+                        provider_category="byok",
+                        base_url="http://host.invalid/v1",
+                        organization_id=org_id,
+                    )
+                )
+                session.add(
+                    ProviderModelOrm(
+                        id=f"model-{uuid.uuid4()}",
+                        provider_id=provider_id,
+                        handle="ollama/nemotron-3-nano:4b",
+                        display_name="nemotron-3-nano:4b",
+                        name="nemotron-3-nano:4b",
+                        model_type="llm",
+                        model_endpoint_type="ollama",
+                        max_context_window=8192,
+                        supports_tool_calling=True,
+                        organization_id=org_id,
+                    )
+                )
+                session.add(
+                    ProviderModelOrm(
+                        id=f"model-{uuid.uuid4()}",
+                        provider_id=provider_id,
+                        handle="ollama/nomic-embed-text",
+                        display_name="nomic-embed-text",
+                        name="nomic-embed-text",
+                        model_type="embedding",
+                        model_endpoint_type="ollama",
+                        embedding_dim=768,
+                        organization_id=org_id,
+                    )
+                )
+
+        the_actor = await _pg_actor_for(factory, org_id)
+
+        # the agent, through the manager
+        from letta.schemas.agent import CreateAgent
+        from letta.schemas.embedding_config import EmbeddingConfig
+        from letta.schemas.llm_config import LLMConfig
+        from letta.services.agent_manager import AgentManager
+
+        the_agent = await AgentManager().create_agent_async(
+            CreateAgent(
+                name="the failing agent",
+                embedding="openai/the-stub-embed",
+                llm_config=LLMConfig(
+                    model="nemotron-3-nano:4b",
+                    model_endpoint_type="ollama",
+                    model_endpoint="http://host.invalid/v1",
+                    context_window=8192,
+                    handle="ollama/nemotron-3-nano:4b",
+                ),
+                embedding_config=EmbeddingConfig(
+                    embedding_model="nomic-embed-text",
+                    embedding_endpoint_type="ollama",
+                    embedding_endpoint="http://host.invalid/v1",
+                    embedding_dim=768,
+                    handle="ollama/nomic-embed-text",
+                ),
+                organization_id=org_id,
+            ),
+            actor=the_actor,
+        )
+
+        # the TURN, and its provider refuses: the base url points at
+        # a host that is not there
+        from letta.schemas.letta_request import LettaStreamingRequest
+        from letta.schemas.message import MessageCreate
+        from letta.server.server import SyncServer
+        from letta.services.streaming_service import StreamingService
+
+        the_service = StreamingService(server=SyncServer())
+        the_request = LettaStreamingRequest(
+            messages=[MessageCreate(role="user", content="hello")],
+            stream_tokens=False,
+        )
+
+        try:
+            _the_run, the_response = await the_service.create_agent_stream(
+                agent_id=the_agent.id,
+                actor=the_actor,
+                request=the_request,
+                run_type="openai_chat_completions",
+                attribution=Attribution(
+                    principal_id="the-app",
+                    idp_issuer="https://idp.test",
+                    idp_subject="verified-pg-user",
+                    principal_scope="app",
+                ),
+            )
+            # the STREAM is CONSUMED: the run's terminal update is
+            # written by the generator's finally, and a generator that
+            # is never consumed never gets there
+            async for _a_chunk in the_response.body_iterator:
+                pass
+        except Exception:
+            # the turn failed, and the run's row was still written
+            pass
+
+        async with factory() as session:
+            the_rows = (
+                (await session.execute(select(RunModel).where(RunModel.agent_id == the_agent.id)))
+                .scalars()
+                .all()
+            )
+            assert the_rows, "the failed turn wrote no run row"
+            the_row = the_rows[0]
+            assert the_row.status == "failed", f"the run is {the_row.status}, not failed"
+            assert the_row.stop_reason == "llm_api_error", (
+                f"the run's stop reason is {the_row.stop_reason}, not llm_api_error"
+            )
+
+    import asyncio
+
+    async def _go_and_close():
+        await _go()
+        await engine.dispose()
+
+    asyncio.run(_go_and_close())
+
+
 def test_pg_the_run_records_the_stop_reason_a_turn_produced(fresh_pg):
     """On PG, a turn's run records the stop reason the turn produced.
 
