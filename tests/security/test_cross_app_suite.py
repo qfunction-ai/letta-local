@@ -3221,8 +3221,6 @@ def _the_conversations_the_caller_may_not_name(world, suite_app, assertion, agen
     async def _go():
         from letta.orm.conversation import Conversation as ConversationModel
         from letta.orm.conversation_user_scope import ConversationUserScope
-        from letta.schemas.user import User as PydanticUser
-
         async def _a_conversation_for(the_user, the_org, the_agent):
             async with db_registry.async_session() as session:
                 the_conversation_id = f"conv-{uuid.uuid4()}"

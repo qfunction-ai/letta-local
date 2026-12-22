@@ -588,6 +588,13 @@ def test_the_trace_dependency_does_not_read_the_surface_body(registry, monkeypat
     import httpx
     from starlette.requests import Request as StarletteRequest
 
+    # the tracing MUST be initialised: the dependency returns early
+    # when it is not, and then the case proves nothing
+    import letta.otel.tracing as the_tracing
+
+    the_was = the_tracing._is_tracing_initialized
+    the_tracing._is_tracing_initialized = True
+
     the_reads = []
     the_real_json = StarletteRequest.json
 
@@ -614,7 +621,10 @@ def test_the_trace_dependency_does_not_read_the_surface_body(registry, monkeypat
                 headers={"Authorization": f"Bearer {app_token}"},
             )
 
-    asyncio.run(_go())
+    try:
+        asyncio.run(_go())
+    finally:
+        the_tracing._is_tracing_initialized = the_was
 
     the_surface_reads = [a_url for a_url in the_reads if "chat/completions" in a_url]
     assert not the_surface_reads, f"the trace dependency read the surface's body: {the_surface_reads}"
