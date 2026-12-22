@@ -17,7 +17,7 @@ import uvicorn
 faulthandler.enable()
 
 import orjson
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, ORJSONResponse
 from marshmallow import ValidationError
@@ -38,7 +38,6 @@ from letta.errors import (
     ConversationBusyError,
     EmbeddingConfigRequiredError,
     HandleNotFoundError,
-    InsufficientCreditsError,
     LettaAgentNotFoundError,
     LettaExpiredError,
     LettaImageFetchError,
@@ -463,109 +462,6 @@ def _disable_the_datadog_llm_capture() -> None:
 _disable_the_datadog_llm_capture()
 
 
-# The surface's error shape: the status map the design fixes, and the
-# FIXED message for each one. The exception's own text never reaches
-# the client - it quotes the client's values and the provider's
-# messages.
-_THE_SURFACE_ERRORS = {
-    400: ("invalid_request", "the request could not be processed"),
-    401: ("unauthorized", "the request is not authenticated"),
-    402: ("insufficient_credits", "the request ran out of credits"),
-    403: ("forbidden", "the request is not allowed"),
-    404: ("not_found", "the resource was not found"),
-    409: ("conflict", "the request conflicts with the current state"),
-    422: ("unprocessable", "the request could not be processed"),
-    429: ("rate_limited", "the request was rate limited"),
-    499: ("client_closed_request", "the client closed the request"),
-    503: ("service_unavailable", "the service is unavailable"),
-}
-
-
-async def _the_tree_s_own_handler(request: Request, exc: Exception):
-    """The tree's own error handler, for the routes that are not the
-    surface's.
-
-    The surface's handler is registered app-wide, so a route that is
-    not the surface's needs the tree's own answer: the generic 500,
-    with a FIXED message. The exception's text goes to the log and to
-    Sentry, and not to the client.
-    """
-    logger.error(f"{type(exc).__name__}", exc_info=exc)
-
-    if SENTRY_ENABLED:
-        sentry_sdk.capture_exception(exc)
-
-    return JSONResponse(
-        status_code=500,
-        content={"detail": "An unknown error occurred"},
-    )
-
-
-def _the_surface_template(request: Request) -> Optional[str]:
-    """The path template for a request, for the surface's check.
-
-    The scope's route is used when it is there - it is the template
-    the route was registered with. Otherwise the request's path is
-    normalised: the /latest mirror is the /v1 path, and the
-    application's prefix is stripped.
-    """
-    the_route = request.scope.get("route")
-    if the_route is not None and getattr(the_route, "path_template", None):
-        return the_route.path_template
-
-    # the request's path IS the template's shape: the routes are
-    # mounted under /v1 (or /latest), and the check takes the whole
-    # path. A path parameter is not a template, but the surface's
-    # routes have no path parameters of their own.
-    the_path = request.url.path
-    if not the_path:
-        return None
-    # the /latest mirror is the /v1 path
-    if the_path.startswith("/latest/"):
-        the_path = "/v1/" + the_path[len("/latest/") :]
-    return the_path
-
-
-def _the_surface_status(exc: Exception) -> int:
-    """The status for an exception on the surface.
-
-    The map is the design's: 400, 401, 402, 403, 404, 409, 422, 429,
-    499 and 503. An exception with no status of its own is a 503 - the
-    service could not do it - and never a 500 carrying the message.
-    """
-    the_code = getattr(exc, "status_code", None)
-    if isinstance(the_code, int) and the_code in _THE_SURFACE_ERRORS:
-        return the_code
-
-    from letta.errors import (
-        ConversationBusyError,
-        InsufficientCreditsError,
-        LettaInvalidArgumentError,
-        LLMInsufficientCreditsError,
-        MemoryRepoBusyError,
-        PendingApprovalError,
-    )
-    from letta.services.in_process_lock import InProcessLockBusy
-
-    if isinstance(exc, (ConversationBusyError, MemoryRepoBusyError, PendingApprovalError, InProcessLockBusy)):
-        return 409
-    if isinstance(exc, (InsufficientCreditsError, LLMInsufficientCreditsError)):
-        return 402
-    if isinstance(exc, LettaInvalidArgumentError):
-        return 400
-    return 503
-
-
-def _the_surface_error(exc: Exception, the_status: int) -> tuple[str, str]:
-    """The type and the FIXED message for an exception.
-
-    The message is FIXED by the status: the exception's own text
-    quotes the client's values and the provider's messages, and it
-    never reaches the client.
-    """
-    return _THE_SURFACE_ERRORS.get(the_status, ("error", "the request could not be processed"))
-
-
 def create_application() -> "FastAPI":
     """the application start routine"""
     # global server
@@ -770,48 +666,6 @@ def create_application() -> "FastAPI":
     # Reasoning for this handler is the default path validation logic returns a pretty gnarly error message
     # because of the uuid4 pattern. This handler rewrites the error message to be more user-friendly and less intimidating.
     @app.exception_handler(RequestValidationError)
-    async def _the_surface_error_handler(request: Request, exc: Exception):
-        """The surface's ONE error shape, keyed on the route template.
-
-        The surface's routes answer with a FIXED message and the
-        error's type - never the exception's own text, which quotes the
-        client's values and the provider's messages. The shape is the
-        same on every route, so a client parses one thing.
-
-        The status map is the one the design fixes: 401, 403, 404, 409,
-        422, 429, 499 and 503.
-        """
-        from letta.server.rest_api.route_scopes import is_openai_surface_route
-
-        # the request's PATH, not the route template: by the time an
-        # exception handler runs, the scope may not carry the route,
-        # and the path is what the client asked for.
-        if not is_openai_surface_route(_the_surface_template(request)):
-            # NOT a surface route: the tree's own handler must run.
-            # The handler is registered app-wide, so this check is what
-            # keeps the tree's routes unchanged - and the tree's
-            # handler is called directly, because re-raising from
-            # inside a handler turns the exception into a 500 with no
-            # body.
-            return await _the_tree_s_own_handler(request, exc)
-
-        the_status = _the_surface_status(exc)
-        the_type, the_message = _the_surface_error(exc, the_status)
-
-        # the log carries the TYPE, not the message
-        logger.error(f"{type(exc).__name__}", exc_info=exc)
-
-        the_headers = {}
-        if the_status in (409, 402):
-            # a retry would fail the same way
-            the_headers["x-should-retry"] = "false"
-
-        return JSONResponse(
-            status_code=the_status,
-            content={"error": {"type": the_type, "message": the_message}},
-            headers=the_headers,
-        )
-
     async def custom_request_validation_handler(request: Request, exc: RequestValidationError):
         """Generalize path `_id` validation messages and include example IDs.
 
@@ -922,46 +776,14 @@ def create_application() -> "FastAPI":
 
     async def _conversation_busy_handler(request: Request, exc: ConversationBusyError):
         logger.error(f"{type(exc).__name__}", exc_info=exc)
-        # the client must NOT retry: the conversation is busy with
-        # another turn, and a retry would repeat the side effect
-        the_headers = {"x-should-retry": "false"}
-
-        from letta.server.rest_api.route_scopes import is_openai_surface_route
-
-        if is_openai_surface_route(_the_surface_template(request)):
-            # the surface's shape: a FIXED message and the error's type
-            return JSONResponse(
-                status_code=409,
-                content={"error": {"type": "conflict", "message": "the conversation is busy"}},
-                headers=the_headers,
-            )
-
         content = {"detail": str(exc)}
         if exc.run_id:
             content["run_id"] = exc.run_id
-        return JSONResponse(
-            status_code=409,
-            content=content,
-            headers=the_headers,
-        )
-
-    async def _pending_approval_handler(request: Request, exc: PendingApprovalError):
-        """A pending approval is a 409 that NAMES the run, and the
-        client must not retry: the run is waiting for a human."""
-        logger.error(f"{type(exc).__name__}", exc_info=exc)
-        the_content = {"detail": "the run is waiting for an approval"}
-        the_pending_id = getattr(exc, "pending_request_id", None)
-        if the_pending_id:
-            the_content["pending_request_id"] = the_pending_id
-        return JSONResponse(
-            status_code=409,
-            content=the_content,
-            headers={"x-should-retry": "false"},
-        )
+        return JSONResponse(status_code=409, content=content)
 
     app.add_exception_handler(ConversationBusyError, _conversation_busy_handler)
     app.add_exception_handler(MemoryRepoBusyError, _error_handler_409)
-    app.add_exception_handler(PendingApprovalError, _pending_approval_handler)
+    app.add_exception_handler(PendingApprovalError, _error_handler_409)
     app.add_exception_handler(NoActiveRunsToCancelError, _error_handler_409)
 
     # 415 Unsupported Media Type errors
@@ -1106,11 +928,9 @@ def create_application() -> "FastAPI":
                 "error": {
                     "type": "llm_insufficient_credits",
                     "message": message,
+                    "detail": str(exc),
                 }
             },
-            # the client must NOT retry: there are no credits, and a
-            # retry would fail the same way
-            headers={"x-should-retry": "false"},
         )
 
     @app.exception_handler(LLMAuthenticationError)
@@ -1289,29 +1109,6 @@ def create_application() -> "FastAPI":
 
         # Ensure our validation handler overrides tracing's handler when tracing is enabled
         app.add_exception_handler(RequestValidationError, custom_request_validation_handler)
-
-        # The surface's routes answer with ONE error shape, and the
-        # exceptions the surface can raise go through it. The handler
-        # checks the route template: a route that is not the surface's
-        # gets the tree's own handler.
-        from letta.services.in_process_lock import InProcessLockBusy
-
-        for the_surface_exception in (
-            LettaInvalidArgumentError,
-            ConversationBusyError,
-            MemoryRepoBusyError,
-            PendingApprovalError,
-            InsufficientCreditsError,
-            InProcessLockBusy,
-        ):
-            app.add_exception_handler(the_surface_exception, _the_surface_error_handler)
-
-        # the refusals the DEPENDENCIES make - a missing assertion, a
-        # bad credential - are HTTPExceptions, and the surface answers
-        # with its own shape on those too
-        from letta.server.rest_api.routers.v1.chat_completions import _the_surface_http_exception_handler
-
-        app.add_exception_handler(HTTPException, _the_surface_http_exception_handler)
 
     # the tracing attributes dependency rides the include (a documented
     # FastAPI feature that behaves the same under nested routers); the
