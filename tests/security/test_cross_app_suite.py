@@ -3083,6 +3083,169 @@ def _call(app, method, path, headers, body=None):
 # ---------------------------------------------------------------------------
 
 
+def _a_non_streaming_turn(world, suite_app, the_chunks, monkeypatch):
+    """A non-streaming turn on the surface, driven with fixed chunks.
+
+    The transformer is replaced with one that yields the given chunks,
+    so the case does not depend on the rig's LLM.
+    """
+    from letta.services import streaming_service as _streaming
+
+    async def _the_stream(*args, **kwargs):
+        for a_chunk in the_chunks:
+            yield a_chunk
+
+    monkeypatch.setattr(
+        _streaming.OpenAIChatCompletionsStreamTransformer,
+        "transform_stream",
+        lambda self, a_stream: _the_stream(),
+    )
+
+
+def test_the_non_streaming_request_answers_with_one_message(world, suite_app, the_identity_config_is_removed_afterwards, monkeypatch):
+    """The NON-STREAMING answer is ONE message, not a stream.
+
+    The request is the streaming one with stream=false, and the answer
+    is a 200 with choices[0].message and the mapped finish_reason.
+    """
+    token = world["tokens"]["b"]
+    assertion = _a_verified_assertion(world)
+    agent_id = _an_agent_on_side_b(world, suite_app, assertion)
+
+    the_chunks = [
+        'data: {"id":"chatcmpl-1","choices":[{"index":0,"delta":{"role":"assistant","content":"hello"},"finish_reason":null}]}\n\n',
+        'data: {"id":"chatcmpl-1","choices":[{"index":0,"delta":{"content":" world"},"finish_reason":null}]}\n\n',
+        'data: {"id":"chatcmpl-1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+        "data: [DONE]\n\n",
+    ]
+    _a_non_streaming_turn(world, suite_app, the_chunks, monkeypatch)
+
+    the_response = _call(
+        suite_app,
+        "POST",
+        "/v1/openai/chat/completions",
+        {
+            "Authorization": f"Bearer {token}",
+            "X-Letta-User-Assertion": assertion,
+        },
+        {
+            "model": agent_id,
+            "messages": [{"role": "user", "content": "hello"}],
+            "stream": False,
+        },
+    )
+
+    assert the_response.status_code == 200, (
+        f"the non-streaming turn was refused: {the_response.status_code} {the_response.text[:300]}"
+    )
+    the_parsed = the_response.json()
+    assert the_parsed["object"] == "chat.completion", f"the shape is wrong: {the_parsed}"
+    assert len(the_parsed["choices"]) == 1, f"there is not one choice: {the_parsed}"
+    the_choice = the_parsed["choices"][0]
+    assert the_choice["message"]["role"] == "assistant", f"the role is wrong: {the_choice}"
+    assert the_choice["message"]["content"] == "hello world", f"the content is wrong: {the_choice}"
+    assert the_choice["finish_reason"] == "stop", f"the finish reason is wrong: {the_choice}"
+
+
+def test_the_non_streaming_error_comes_in_the_surface_shape(world, suite_app, the_identity_config_is_removed_afterwards, monkeypatch):
+    """A non-streaming turn that fails answers with the ERROR SHAPE.
+
+    The error is the surface's ONE shape - {"error": {"type",
+    "message"}} - and never a 200 with empty content.
+    """
+    token = world["tokens"]["b"]
+    assertion = _a_verified_assertion(world)
+    agent_id = _an_agent_on_side_b(world, suite_app, assertion)
+
+    the_chunks = [
+        'data: {"id":"chatcmpl-1","error":{"message":"the provider refused","type":"llm_error"}}\n\n',
+        "data: [DONE]\n\n",
+    ]
+    _a_non_streaming_turn(world, suite_app, the_chunks, monkeypatch)
+
+    the_response = _call(
+        suite_app,
+        "POST",
+        "/v1/openai/chat/completions",
+        {
+            "Authorization": f"Bearer {token}",
+            "X-Letta-User-Assertion": assertion,
+        },
+        {
+            "model": agent_id,
+            "messages": [{"role": "user", "content": "hello"}],
+            "stream": False,
+        },
+    )
+
+    assert the_response.status_code != 200, "the failed turn was a 200"
+    the_parsed = the_response.json()
+    assert "error" in the_parsed, f"the failure is not the surface's shape: {the_parsed}"
+    assert "type" in the_parsed["error"] and "message" in the_parsed["error"], f"the error carries no type and message: {the_parsed}"
+    # the provider's own message never reaches the client
+    assert "the provider refused" not in the_response.text, f"the provider's message reached the client: {the_response.text[:200]}"
+
+
+def test_two_concurrent_non_streaming_turns_get_exactly_one_busy_409(world, suite_app, the_identity_config_is_removed_afterwards):
+    """Two concurrent NON-STREAMING turns: one is refused with the busy 409.
+
+    The non-streaming turn is the SAME turn as the streaming one - the
+    same lock, the same caps and the same approval pre-check - so a
+    second turn on a busy conversation is refused the same way.
+    """
+    import asyncio
+
+    import httpx
+
+    token = world["tokens"]["b"]
+    assertion = _a_verified_assertion(world)
+    agent_id = _an_agent_on_side_b(world, suite_app, assertion)
+
+    # the user's own conversation: a first turn creates it, and both
+    # turns below are on it
+    the_conversation_id = _the_conversation_after_a_turn(world, suite_app, assertion, agent_id, token)
+    assert the_conversation_id is not None, "the first turn created no conversation"
+
+    async def _one_turn():
+        transport = httpx.ASGITransport(app=suite_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            return await http.post(
+                "/v1/openai/chat/completions",
+                json={
+                    "model": agent_id,
+                    "messages": [{"role": "user", "content": "hello"}],
+                    "stream": False,
+                },
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "X-Letta-User-Assertion": assertion,
+                    "X-Letta-Conversation-Id": the_conversation_id,
+                },
+            )
+
+    async def _both():
+        return await asyncio.gather(_one_turn(), _one_turn())
+
+    the_responses = asyncio.run(_both())
+
+    # exactly one of them was refused with the busy 409
+    the_busy = [a_response for a_response in the_responses if a_response.status_code == 409]
+    assert len(the_busy) == 1, (
+        f"{len(the_busy)} of the two non-streaming turns were refused with the busy 409, not exactly one: "
+        f"{[(a_response.status_code, a_response.text[:120]) for a_response in the_responses]}"
+    )
+
+    # and the refusal carries the surface's shape and the no-retry
+    # header: a retry would fail the same way
+    the_body = the_busy[0].json()
+    assert the_body.get("error", {}).get("type") == "conflict", (
+        f"the refusal is not the surface's conflict: {the_busy[0].text[:200]}"
+    )
+    assert the_busy[0].headers.get("x-should-retry") == "false", (
+        f"the busy refusal does not say not to retry: {dict(the_busy[0].headers)}"
+    )
+
+
 def test_the_surface_names_the_conversation_the_header_carries(world, suite_app, the_identity_config_is_removed_afterwards):
     """The user's own default conversation succeeds through the route.
 

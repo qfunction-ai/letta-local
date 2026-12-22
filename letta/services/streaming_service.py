@@ -3,12 +3,15 @@ import hashlib
 import json
 import time
 from datetime import datetime, timezone
-from typing import AsyncIterator, Dict, Optional, Union
+from typing import AsyncIterator, Dict, List, Optional, Union
 from uuid import uuid4
 
 from fastapi.responses import StreamingResponse
-from openai.types.chat import ChatCompletionChunk
+from openai.types.chat import ChatCompletion, ChatCompletionChunk
+from openai.types.chat.chat_completion import Choice as CompletionChoice
 from openai.types.chat.chat_completion_chunk import Choice, ChoiceDelta
+from openai.types.chat.chat_completion_message import ChatCompletionMessage
+from openai.types.completion_usage import CompletionUsage
 
 from letta.agents.agent_loop import AgentLoop
 from letta.agents.base_agent_v2 import BaseAgentV2
@@ -1043,6 +1046,125 @@ class StreamingService:
         return StreamingResponse(
             openai_stream,
             media_type="text/event-stream",
+        )
+
+    async def create_agent_openai_chat_completion(
+        self,
+        agent_id: str,
+        actor: User,
+        request: LettaStreamingRequest,
+        billing_context: "BillingContext | None" = None,
+        conversation_id: Optional[str] = None,
+        discarded_turn_counts: Optional[Dict[str, int]] = None,
+        attribution=None,
+        principal_id: Optional[str] = None,
+    ) -> ChatCompletion:
+        """The NON-STREAMING chat completion: one message, not a stream.
+
+        It is the SAME turn as the streaming path: the same lock, the
+        same caps, the same approval pre-check and the same run. The
+        difference is only the answer's shape - one `choices[0].message`
+        instead of a series of chunks.
+
+        The stream is CONSUMED here, in full, and the assistant's text
+        and the finish reason are read out of it. The generator is not
+        closed early: its finally writes the run's terminal update and
+        releases the lock, so the whole stream has to run.
+        """
+        await self.server.agent_manager.get_agent_by_id_async(agent_id, actor)
+
+        run, letta_stream_response = await self.create_agent_stream(
+            agent_id=agent_id,
+            actor=actor,
+            request=request,
+            run_type="openai_chat_completions",
+            billing_context=billing_context,
+            attribution=attribution,
+            principal_id=principal_id,
+            conversation_id=conversation_id,
+            discarded_turn_counts=discarded_turn_counts,
+        )
+
+        if isinstance(letta_stream_response, StreamingResponseWithStatusCode):
+            letta_stream = letta_stream_response.body_iterator
+        else:
+            raise LettaInvalidArgumentError(
+                "Agent is not compatible with streaming mode",
+                argument_name="model",
+            )
+
+        completion_id = f"chatcmpl-{run.id if run else str(uuid4())}"
+
+        transformer = OpenAIChatCompletionsStreamTransformer(
+            # the chunk's model field is the REQUESTED AGENT ID, not
+            # the LLM's name: the client asked for an agent, and the
+            # agent is what it gets back
+            model=agent_id,
+            completion_id=completion_id,
+        )
+
+        # the assistant's text, the finish reason, and the error, read
+        # out of the transformed stream
+        the_parts: List[str] = []
+        the_finish_reason: Optional[str] = None
+        the_error: Optional[Dict[str, str]] = None
+
+        async for a_chunk in transformer.transform_stream(letta_stream):
+            if not isinstance(a_chunk, str):
+                continue
+            the_payload = a_chunk[len("data: ") :].strip() if a_chunk.startswith("data: ") else a_chunk.strip()
+            if the_payload == "[DONE]":
+                continue
+            try:
+                the_parsed = json.loads(the_payload)
+            except Exception:
+                continue
+
+            the_error = the_parsed.get("error")
+            if the_error:
+                # the error is the end of the turn
+                break
+
+            for a_choice in the_parsed.get("choices") or []:
+                the_delta = a_choice.get("delta") or {}
+                the_content = the_delta.get("content")
+                if the_content:
+                    the_parts.append(the_content)
+                if a_choice.get("finish_reason"):
+                    the_finish_reason = a_choice["finish_reason"]
+
+        if the_error:
+            # the turn failed: the answer is the ERROR, in the surface's
+            # ONE error shape, and never a 200 with empty content.
+            #
+            # The error's own message is the PROVIDER's, and it never
+            # reaches the client: the shape's message is fixed.
+            from letta.schemas.openai.chat_completion_response import the_surface_error_response
+
+            raise the_surface_error_response(
+                LLMError(the_error.get("message", "the turn failed")),
+            )
+
+        return ChatCompletion(
+            id=completion_id,
+            choices=[
+                CompletionChoice(
+                    index=0,
+                    message=ChatCompletionMessage(
+                        role="assistant",
+                        content="".join(the_parts),
+                    ),
+                    finish_reason=the_finish_reason or "stop",
+                )
+            ],
+            created=int(datetime.now(timezone.utc).timestamp()),
+            model=agent_id,
+            object="chat.completion",
+            usage=CompletionUsage(
+                prompt_tokens=0,
+                completion_tokens=0,
+                total_tokens=0,
+            ),
         )
 
     def _create_error_aware_stream(

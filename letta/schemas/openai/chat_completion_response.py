@@ -1,5 +1,5 @@
 import datetime
-from typing import Dict, List, Literal, Optional, Union
+from typing import List, Literal, Optional, Union
 
 from pydantic import BaseModel
 
@@ -153,6 +153,87 @@ class UsageStatistics(BaseModel):
             prompt_tokens_details=total_prompt_tokens_details,
             completion_tokens_details=total_completion_tokens_details,
         )
+
+
+# The surface's ONE error shape: the status map the design fixes, and
+# the FIXED message for each one. The exception's own text never
+# reaches the client - it quotes the client's values and the
+# provider's messages.
+#
+# It lives here, and not in the route, because the route and the
+# service both answer with it, and the service must not import the
+# route.
+_THE_SURFACE_ERRORS = {
+    400: ("invalid_request", "the request could not be processed"),
+    401: ("unauthorized", "the request is not authenticated"),
+    402: ("insufficient_credits", "the request ran out of credits"),
+    403: ("forbidden", "the request is not allowed"),
+    404: ("not_found", "the resource was not found"),
+    409: ("conflict", "the request conflicts with the current state"),
+    422: ("unprocessable", "the request could not be processed"),
+    429: ("rate_limited", "the request was rate limited"),
+    499: ("client_closed_request", "the client closed the request"),
+    503: ("service_unavailable", "the service is unavailable"),
+}
+
+# The statuses a retry cannot fix: the conversation is busy, the run
+# needs an approval, or the credits are gone. The header says so, so
+# the client does not repeat the side effect.
+_THE_NO_RETRY_STATUSES = (402, 409)
+
+
+def the_surface_status(exc: Exception) -> int:
+    """The status for an exception on the surface.
+
+    The map is the design's: 400, 401, 402, 403, 404, 409, 422, 429,
+    499 and 503. An exception with no status of its own is a 503 - the
+    service could not do it - and never a 500 carrying the message.
+    """
+    from letta.errors import (
+        ConversationBusyError,
+        InsufficientCreditsError,
+        LettaInvalidArgumentError,
+        LLMInsufficientCreditsError,
+        MemoryRepoBusyError,
+        PendingApprovalError,
+    )
+    from letta.services.in_process_lock import InProcessLockBusy
+
+    the_code = getattr(exc, "status_code", None)
+    if isinstance(the_code, int) and the_code in _THE_SURFACE_ERRORS:
+        return the_code
+
+    if isinstance(exc, (ConversationBusyError, MemoryRepoBusyError, PendingApprovalError, InProcessLockBusy)):
+        return 409
+    if isinstance(exc, (InsufficientCreditsError, LLMInsufficientCreditsError)):
+        return 402
+    if isinstance(exc, LettaInvalidArgumentError):
+        return 400
+    return 503
+
+
+def the_surface_error_response(exc: Exception):
+    """The surface's error response: the shape, with a FIXED message.
+
+    The body is `{"error": {"type": ..., "message": ...}}` - the same
+    on every route, so a client parses one thing. The message is FIXED
+    by the status; the exception's own text never reaches the client.
+    """
+    from fastapi.responses import JSONResponse
+
+    the_status = the_surface_status(exc)
+    the_type, the_message = _THE_SURFACE_ERRORS.get(the_status, ("error", "the request could not be processed"))
+
+    the_headers = {}
+    if the_status in _THE_NO_RETRY_STATUSES:
+        # a retry would fail the same way
+        the_headers["x-should-retry"] = "false"
+
+    return JSONResponse(
+        status_code=the_status,
+        content={"error": {"type": the_type, "message": the_message}},
+        headers=the_headers,
+    )
 
 
 class ChatCompletionResponse(BaseModel):

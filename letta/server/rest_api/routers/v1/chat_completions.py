@@ -2,7 +2,7 @@ import json
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 from openai.types.chat import ChatCompletion
 from openai.types.chat.chat_completion_message_param import ChatCompletionMessageParam
 from pydantic import BaseModel, Field
@@ -12,6 +12,7 @@ from letta.log import get_logger
 from letta.schemas.enums import MessageRole
 from letta.schemas.letta_request import LettaStreamingRequest
 from letta.schemas.message import MessageCreate
+from letta.schemas.openai.chat_completion_response import the_surface_error_response
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
 from letta.server.rest_api.principal import principal_storage_id
 from letta.server.rest_api.routers.v1.surface_messages import the_message_turns
@@ -170,85 +171,6 @@ def _the_unsupported_parameters_are_refused(the_body: bytes) -> None:
             )
 
 
-# The surface's ONE error shape: the status map the design fixes, and
-# the FIXED message for each one. The exception's own text never
-# reaches the client - it quotes the client's values and the
-# provider's messages.
-#
-# The shape is applied HERE, at the surface's own route, and not at
-# the app level: an app-level handler for these exceptions would
-# change every route that is not the surface's.
-_THE_SURFACE_ERRORS = {
-    400: ("invalid_request", "the request could not be processed"),
-    401: ("unauthorized", "the request is not authenticated"),
-    402: ("insufficient_credits", "the request ran out of credits"),
-    403: ("forbidden", "the request is not allowed"),
-    404: ("not_found", "the resource was not found"),
-    409: ("conflict", "the request conflicts with the current state"),
-    422: ("unprocessable", "the request could not be processed"),
-    429: ("rate_limited", "the request was rate limited"),
-    499: ("client_closed_request", "the client closed the request"),
-    503: ("service_unavailable", "the service is unavailable"),
-}
-
-# The statuses a retry cannot fix: the conversation is busy, the run
-# needs an approval, or the credits are gone. The header says so, so
-# the client does not repeat the side effect.
-_THE_NO_RETRY_STATUSES = (402, 409)
-
-
-def _the_surface_status(exc: Exception) -> int:
-    """The status for an exception on the surface.
-
-    The map is the design's: 400, 401, 402, 403, 404, 409, 422, 429,
-    499 and 503. An exception with no status of its own is a 503 - the
-    service could not do it - and never a 500 carrying the message.
-    """
-    from letta.errors import (
-        ConversationBusyError,
-        InsufficientCreditsError,
-        LettaInvalidArgumentError,
-        LLMInsufficientCreditsError,
-        MemoryRepoBusyError,
-        PendingApprovalError,
-    )
-    from letta.services.in_process_lock import InProcessLockBusy
-
-    the_code = getattr(exc, "status_code", None)
-    if isinstance(the_code, int) and the_code in _THE_SURFACE_ERRORS:
-        return the_code
-
-    if isinstance(exc, (ConversationBusyError, MemoryRepoBusyError, PendingApprovalError, InProcessLockBusy)):
-        return 409
-    if isinstance(exc, (InsufficientCreditsError, LLMInsufficientCreditsError)):
-        return 402
-    if isinstance(exc, LettaInvalidArgumentError):
-        return 400
-    return 503
-
-
-def _the_surface_error_response(exc: Exception) -> JSONResponse:
-    """The surface's error response: the shape, with a FIXED message.
-
-    The body is `{"error": {"type": ..., "message": ...}}` - the same
-    on every route, so a client parses one thing. The message is FIXED
-    by the status; the exception's own text never reaches the client.
-    """
-    the_status = _the_surface_status(exc)
-    the_type, the_message = _THE_SURFACE_ERRORS.get(the_status, ("error", "the request could not be processed"))
-
-    the_headers = {}
-    if the_status in _THE_NO_RETRY_STATUSES:
-        # a retry would fail the same way
-        the_headers["x-should-retry"] = "false"
-
-    return JSONResponse(
-        status_code=the_status,
-        content={"error": {"type": the_type, "message": the_message}},
-        headers=the_headers,
-    )
-
-
 def _the_raw_messages(the_body: bytes) -> List[Dict[str, Any]]:
     """The messages as the client sent them.
 
@@ -399,15 +321,6 @@ async def _handle_chat_completion(
     # that is refused here leaves no conversation row behind.
     the_contents, the_discarded = the_message_turns(the_raw_messages or [])
 
-    # And before the conversation is resolved, the request must be one
-    # this endpoint can answer: the non-streaming path is not
-    # implemented, and a refused request must leave no row either.
-    if not request.stream:
-        raise LettaInvalidArgumentError(
-            "Non-streaming chat completions not yet implemented. Please set stream=true.",
-            argument_name="stream",
-        )
-
     # The conversation the turn is on. With no header, the end user's
     # own conversation on the `model` agent - created on first use, and
     # the same one after that. With a header, the conversation it
@@ -444,8 +357,8 @@ async def _handle_chat_completion(
         stream_tokens=True,
     )
 
+    streaming_service = StreamingService(server)
     if request.stream:
-        streaming_service = StreamingService(server)
         return await streaming_service.create_agent_stream_openai_chat_completions(
             agent_id=resolved_agent_id,
             actor=actor,
@@ -460,6 +373,21 @@ async def _handle_chat_completion(
             attribution=getattr(headers, "attribution", None),
             principal_id=principal_storage_id(raw_request) if raw_request is not None else None,
         )
+
+    # The NON-STREAMING answer: one message, not a series of chunks.
+    # It is the SAME turn - the same lock, the same caps, the same
+    # approval pre-check and the same run - so a second turn on a busy
+    # conversation is refused the same way.
+    return await streaming_service.create_agent_openai_chat_completion(
+        agent_id=resolved_agent_id,
+        actor=actor,
+        request=letta_request,
+        billing_context=headers.billing_context,
+        conversation_id=the_conversation_id,
+        discarded_turn_counts=the_discarded,
+        attribution=getattr(headers, "attribution", None),
+        principal_id=principal_storage_id(raw_request) if raw_request is not None else None,
+    )
 
 
 @router.post(
@@ -546,4 +474,4 @@ async def create_chat_completion(
 
         if isinstance(the_error, HTTPException):
             raise
-        return _the_surface_error_response(the_error)
+        return the_surface_error_response(the_error)

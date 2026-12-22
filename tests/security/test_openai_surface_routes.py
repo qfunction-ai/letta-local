@@ -81,26 +81,6 @@ def _a_real_app_token() -> str:
     return asyncio.run(_mint())
 
 
-@pytest.fixture()
-def registry():
-    """The sqlite registry, so a real app credential can be minted.
-
-    The shared rig's own fixture, unwrapped so this fixture can be
-    the one that yields it.
-    """
-    from tests.security.test_opt_out_routes_real_registry import registry as _registry
-
-    gen = _registry.__wrapped__()
-    engine = next(gen)
-    try:
-        yield engine
-    finally:
-        try:
-            next(gen)
-        except StopIteration:
-            pass
-
-
 def _record_denial_reasons(monkeypatch, sink: list):
     """Record the reasons the auth denial path writes.
 
