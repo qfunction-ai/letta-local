@@ -55,17 +55,6 @@ class _TheStubHandler(BaseHTTPRequestHandler):
         if the_mode == "provider_500":
             return 500, {"error": {"message": "the provider failed", "type": "server_error"}}
 
-        if the_mode == "fail_after_text":
-            # the first chunk carries text, and the SECOND request fails
-            if len(_STATE.requests) == 1:
-                return 200, {
-                    "id": the_id,
-                    "object": "chat.completion.chunk",
-                    "created": 1,
-                    "model": "the-stub",
-                    "choices": [{"index": 0, "delta": {"role": "assistant", "content": "hello"}, "finish_reason": None}],
-                }
-            return 500, {"error": {"message": "the provider failed", "type": "server_error"}}
 
         if the_mode == "no_stop_reason":
             # a normal reply, but the stop reason is missing
@@ -94,6 +83,31 @@ class _TheStubHandler(BaseHTTPRequestHandler):
         except Exception:
             _STATE.requests.append({"_raw": the_raw.decode("utf-8", "replace")})
         _STATE.headers = dict(self.headers)
+
+        # The failure AFTER the first chunk: the stream carries one
+        # chunk with text, and then the connection breaks. The client
+        # sees the text and then the error - which is the failure the
+        # reviewer describes.
+        if _STATE.mode == "fail_after_text":
+            the_chunk = json.dumps(
+                {
+                    "id": "chatcmpl-stub",
+                    "object": "chat.completion.chunk",
+                    "created": 1,
+                    "model": "the-stub",
+                    "choices": [{"index": 0, "delta": {"role": "assistant", "content": "hello"}, "finish_reason": None}],
+                }
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(f"data: {the_chunk}\n\n".encode("utf-8"))
+            self.wfile.flush()
+            # the stream ends in the middle: the client sees a broken
+            # stream, and the turn failed
+            self.close_connection = True
+            return
 
         the_status, the_body = self._the_body()
 
@@ -128,7 +142,7 @@ def _the_free_port():
         return the_socket.getsockname()[1]
 
 
-@pytest.fixture()
+@pytest.fixture(scope="module")
 def the_stub_model_server():
     """The stub model server, on a local port."""
     the_port = _the_free_port()
@@ -145,8 +159,8 @@ def the_stub_model_server():
 # --- the world: an app, an assertion and an agent -----------------------
 
 
-@pytest.fixture()
-def the_live_registry(tmp_path):
+@pytest.fixture(scope="module")
+def the_live_registry(tmp_path_factory):
     """The app's own database: a file-backed sqlite, shared with the
     running app.
 
@@ -163,7 +177,7 @@ def the_live_registry(tmp_path):
     import letta.server.db as dbmod
     from letta.orm.base import Base
 
-    the_path = tmp_path / "live.db"
+    the_path = tmp_path_factory.mktemp("live") / "live.db"
     the_engine = create_async_engine(
         f"sqlite+aiosqlite:///{the_path}",
         connect_args={"check_same_thread": False, "timeout": 30},
@@ -220,7 +234,7 @@ def the_live_registry(tmp_path):
     asyncio.run(the_engine.dispose())
 
 
-@pytest.fixture()
+@pytest.fixture(scope="module")
 def the_live_identity(the_live_registry):
     # the registry is shared with the running app: the identity's rows
     # and the app's rows are in the same database.
@@ -630,7 +644,9 @@ def test_the_run_that_failed_after_its_first_chunk_is_failed(the_live_world):
     the_rows = _the_run_row(the_agent)
     assert the_rows, "the turn wrote no run row"
     the_row = the_rows[0]
-    assert the_row.status == "failed", f"the run is {the_row.status}, not failed"
+    assert the_row.status == "failed", (
+        f"the run is {the_row.status}, not failed (the stop reason is {the_row.stop_reason})"
+    )
 
 
 def _the_events_of(the_client, the_agent, **the_extra):
@@ -848,7 +864,7 @@ def _the_run_row(the_agent_id):
     return asyncio.run(_read())
 
 
-@pytest.fixture()
+@pytest.fixture(scope="module")
 def the_live_app(the_stub_model_server, the_live_identity):
     # the identity fixture runs FIRST: the deployment id is set before
     # the server starts, so the server's own cache holds the one the
@@ -897,8 +913,13 @@ def the_live_app(the_stub_model_server, the_live_identity):
 
     yield f"http://127.0.0.1:{the_port}", the_stub_model_server
 
+    # the server is stopped AND joined: a server that is still running
+    # holds the app, and the next test file's fixtures would swap the
+    # database under it.
     the_server.should_exit = True
-    the_thread.join(timeout=10)
+    the_thread.join(timeout=30)
+    if the_thread.is_alive():
+        raise RuntimeError("the live app's server did not stop")
 
 
 def _seed_the_stub_provider(the_stub_url):

@@ -1352,9 +1352,14 @@ class StreamingService:
                     run_status = RunStatus.failed
 
                 else:
-                    # set run status after successful completion
+                    # The run's status follows what the stream said:
+                    # a turn that ended with an ERROR FAILED, even
+                    # though it ended - and a run recorded as
+                    # `completed` reads as a turn that finished.
                     if agent_loop.stop_reason and agent_loop.stop_reason.stop_reason.value == "cancelled":
                         run_status = RunStatus.cancelled
+                    elif saw_error or (agent_loop.stop_reason and _the_stop_reason_is_a_failure(agent_loop.stop_reason)):
+                        run_status = RunStatus.failed
                     else:
                         run_status = RunStatus.completed
                     stop_reason = agent_loop.stop_reason if agent_loop.stop_reason else LettaStopReason(stop_reason=StopReasonType.end_turn)
@@ -1947,6 +1952,33 @@ def _the_fixed_error_message(error_type: str) -> str:
     message: the provider's own text never reaches the client.
     """
     return _THE_FIXED_ERROR_MESSAGES.get(error_type, "An error occurred with the LLM request.")
+
+
+def _the_stop_reason_is_a_failure(the_stop_reason) -> bool:
+    """Whether the stop reason says the turn FAILED.
+
+    The stop-reason table maps each member to what the surface does with
+    it, and the ones that carry an error are the ones that failed. A
+    turn that ended with one of them failed - and its run says so.
+    """
+    the_reason = getattr(the_stop_reason, "stop_reason", the_stop_reason)
+    # the agent records the reason as its VALUE and the table is keyed
+    # by the member, so both are tried
+    the_candidates = [the_reason]
+    if isinstance(the_reason, str):
+        try:
+            the_candidates.append(StopReasonType(the_reason))
+        except ValueError:
+            pass
+
+    for a_candidate in the_candidates:
+        try:
+            the_finish_reason, the_error_message = _the_finish_reason(a_candidate)
+        except Exception:
+            continue
+        if the_error_message is not None:
+            return True
+    return False
 
 
 def _the_finish_reason(stop_reason_type: StopReasonType) -> tuple[Optional[str], Optional[str]]:
