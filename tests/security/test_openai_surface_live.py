@@ -10,7 +10,6 @@ the status, the header, the run's row, and that the NEXT turn is a 200.
 """
 
 import json
-import os
 import socket
 import threading
 import time
@@ -269,13 +268,16 @@ def the_live_identity(the_live_registry):
 
             the_user = (await session.execute(_select_the_user())).scalars().first()
             if the_user is None:
-                session.add(
-                    UserModel(
-                        id="user-00000000-0000-4000-8000-000000000001",
-                        name="op",
-                        organization_id="org-live-suite",
-                    )
+                the_user = UserModel(
+                    id="user-00000000-0000-4000-8000-000000000001",
+                    name="op",
+                    organization_id="org-live-suite",
                 )
+                session.add(the_user)
+            # the user is LINKED to the app: the assertion's subject
+            # resolves to the user through (org, issuer, subject)
+            the_user.external_issuer = the_app_id
+            the_user.external_subject = "verified-live-user"
 
             the_app = await session.get(AppOrm, the_app_id)
             if the_app is None:
@@ -345,9 +347,8 @@ def the_live_identity(the_live_registry):
         assert the_app_row is not None, 'the app row is not there'
         assert the_app_row.identity_config, 'the app row carries no identity config'
 
-        from letta.security.app_identity import verify_app_assertion
-
         from letta.schemas.app_identity import AppAssertionIdentityConfig
+        from letta.security.app_identity import verify_app_assertion
 
         the_subject = verify_app_assertion(
             the_token_of_the_assertion(the_key, the_deployment_id, the_app_id),
@@ -375,17 +376,6 @@ def the_live_identity(the_live_registry):
         return _jwt.encode(the_payload, the_key, algorithm="RS256", headers={"kid": "live-suite-key"})
 
     _asyncio.run(_check())
-
-    # the user, linked to the app's identity
-    async def _link_the_user():
-        async with db_registry.async_session() as session:
-            the_user = (await session.execute(_select_the_user())).scalars().first()
-            if the_user is not None:
-                the_user.external_issuer = the_app_id
-                the_user.external_subject = "verified-live-user"
-                await session.commit()
-
-    _asyncio.run(_link_the_user())
 
     def _the_assertion():
         the_now = int(time.time())
@@ -462,17 +452,13 @@ def the_live_world(the_live_app, the_live_identity):
         the_attachments = await AppOrganizationManager().list_for_app(the_app)
         assert the_attachments, "the app has no organization"
 
-        from letta.orm.user import User as UserModel
-        from sqlalchemy import select
 
-        the_user = (await db_registry.async_session().__aenter__()).scalar_one_or_none() if False else None
-        the_user = (
-            await UserManager().get_actor_by_external_identity_async(
-                the_attachments[0].organization_id,
-                the_app,
-                "verified-live-user",
-            )
+        the_user = await UserManager().get_actor_by_external_identity_async(
+            the_attachments[0].organization_id,
+            the_app,
+            "verified-live-user",
         )
+        assert the_user is not None, "the assertion's subject resolves to no user"
         the_credentials = await AppCredentialManager().list_for_app(the_app)
         assert the_credentials, "the app has no credential"
 
@@ -567,6 +553,84 @@ def test_a_normal_streamed_turn_completes_and_frees_the_conversation(the_live_wo
     assert the_provider_text not in json.dumps([a_chunk.model_dump() for a_chunk in the_next_events]), (
         "the provider's text reached the client"
     )
+
+
+def test_the_usage_chunk_goes_out_only_when_the_client_asked(the_live_world):
+    """The usage chunk goes out ONLY when the client asked for it.
+
+    The chunk carries no choices, and a client that reads choices[0]
+    breaks on it. So the client asks with
+    `stream_options: {"include_usage": true}`, and the chunk goes out
+    only then - and it goes out BEFORE the DONE.
+    """
+    the_client = _the_client(the_live_world["base_url"], the_live_world["token"], the_live_world["assertion"]())
+    the_agent = the_live_world["agent_id"]
+
+    _STATE.mode = "normal"
+    _STATE.requests = []
+
+    # WITHOUT the option: no usage chunk
+    the_events = []
+    the_stream = the_client.chat.completions.create(
+        model=the_agent,
+        messages=[{"role": "user", "content": "hello"}],
+        stream=True,
+    )
+    for a_chunk in the_stream:
+        the_events.append(a_chunk)
+
+    assert not [a_chunk for a_chunk in the_events if not a_chunk.choices], (
+        f"there is a chunk with no choices, and the client did not ask for it: {the_events}"
+    )
+
+    # WITH the option: one usage chunk, with the native stream's counts
+    the_events = []
+    the_stream = the_client.chat.completions.create(
+        model=the_agent,
+        messages=[{"role": "user", "content": "hello"}],
+        stream=True,
+        stream_options={"include_usage": True},
+    )
+    for a_chunk in the_stream:
+        the_events.append(a_chunk)
+
+    the_usages = [a_chunk for a_chunk in the_events if getattr(a_chunk, "usage", None)]
+    assert len(the_usages) == 1, f"there is not exactly one usage chunk: {the_events}"
+    the_usage = the_usages[0].usage
+    assert the_usage.prompt_tokens == 11, f"the prompt tokens are wrong: {the_usage}"
+    assert the_usage.completion_tokens == 7, f"the completion tokens are wrong: {the_usage}"
+    assert the_usage.total_tokens == 18, f"the total tokens are wrong: {the_usage}"
+
+
+def test_the_run_that_failed_after_its_first_chunk_is_failed(the_live_world):
+    """A run that failed after its first chunk is recorded as FAILED.
+
+    It was recorded as `completed`, which reads as a turn that
+    finished. A turn that failed is failed.
+    """
+    the_client = _the_client(the_live_world["base_url"], the_live_world["token"], the_live_world["assertion"]())
+    the_agent = the_live_world["agent_id"]
+
+    _STATE.mode = "fail_after_text"
+    _STATE.requests = []
+
+    the_events = []
+    the_stream = the_client.chat.completions.create(
+        model=the_agent,
+        messages=[{"role": "user", "content": "hello"}],
+        stream=True,
+    )
+    try:
+        for a_chunk in the_stream:
+            the_events.append(a_chunk)
+    except Exception:
+        # the client raises on the error event: that is the shape
+        pass
+
+    the_rows = _the_run_row(the_agent)
+    assert the_rows, "the turn wrote no run row"
+    the_row = the_rows[0]
+    assert the_row.status == "failed", f"the run is {the_row.status}, not failed"
 
 
 # --- the client's side --------------------------------------------------
@@ -678,8 +742,8 @@ def _seed_the_stub_provider(the_stub_url):
     import asyncio
 
     from letta.orm.provider import Provider as ProviderOrm
-    from letta.schemas.secret import Secret
     from letta.orm.provider_model import ProviderModel as ProviderModelOrm
+    from letta.schemas.secret import Secret
     from letta.server.db import db_registry
 
     async def _seed():
