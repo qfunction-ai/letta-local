@@ -100,7 +100,6 @@ def registry(monkeypatch, tmp_path):
         from letta.orm.organization import Organization
         from letta.server.db import db_registry
         from letta.services.organization_manager import OrganizationManager
-
         await OrganizationManager().create_default_organization_async()
         principals = AppPrincipalManager()
         for org_id, org_name in (("org-a", "org a"), ("org-b", "org b")):
@@ -2609,42 +2608,167 @@ async def _pg_event_rows(factory, event_type):
         return list(rows)
 
 
-def test_pg_the_run_records_the_mapped_stop_reason(fresh_pg):
-    """On PG, the run records the stop reason the table maps.
+def test_pg_the_run_records_the_stop_reason_a_turn_produced(fresh_pg):
+    """On PG, a turn's run records the stop reason the turn produced.
 
     The stop-reason table maps each member of StopReasonType to what
     the surface does with it, and the run's own row carries the stop
-    reason - the column is a string, and the mapped value is what
-    lands in it. On sqlite the column is not enforced the same way, so
-    the case runs on PG.
+    reason - the column is a string, and the value that lands in it is
+    what the turn produced.
+
+    The case drives a TURN and then reads the run's row: a case that
+    writes the stop reason itself proves nothing about the surface.
     """
     engine, factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
 
     async def _go():
+        import uuid
+
+        from sqlalchemy import select
+
+        from letta.orm.organization import Organization
+        from letta.orm.provider import Provider as ProviderOrm
+        from letta.orm.provider_model import ProviderModel as ProviderModelOrm
         from letta.orm.run import Run as RunModel
-        from letta.schemas.enums import RunStatus
+        from letta.orm.user import User
         from letta.schemas.letta_stop_reason import StopReasonType
 
-        org_id = await _pg_seed_org_user(factory)
-
+        org_id = f"org-{uuid.uuid4()}"
+        provider_id = f"provider-{uuid.uuid4()}"
         async with factory() as session:
             async with session.begin():
+                session.add(Organization(id=org_id, name="the org", privileged_tools=False))
+                session.add(User(id=f"user-{uuid.uuid4()}", name="op", organization_id=org_id))
+                # the PROVIDER and its MODEL: the handle the agent
+                # carries is rebuilt from the provider's own rows, so
+                # the model has to exist
                 session.add(
-                    RunModel(
-                        id="run-pg-stop",
+                    ProviderOrm(
+                        id=provider_id,
+                        name="ollama",
+                        provider_type="ollama",
+                        provider_category="byok",
+                        base_url="http://host.invalid/v1",
                         organization_id=org_id,
-                        agent_id="agent-pg-stop",
-                        status=RunStatus.completed,
-                        stop_reason=StopReasonType.max_steps.value,
+                    )
+                )
+                session.add(
+                    ProviderModelOrm(
+                        id=f"model-{uuid.uuid4()}",
+                        provider_id=provider_id,
+                        handle="ollama/nemotron-3-nano:4b",
+                        display_name="nemotron-3-nano:4b",
+                        name="nemotron-3-nano:4b",
+                        model_type="llm",
+                        model_endpoint_type="ollama",
+                        max_context_window=8192,
+                        supports_tool_calling=True,
+                        organization_id=org_id,
+                    )
+                )
+                # the EMBEDDING model: the embedding config is rebuilt
+                # from its handle too, so it has to exist as a row
+                session.add(
+                    ProviderModelOrm(
+                        id=f"model-{uuid.uuid4()}",
+                        provider_id=provider_id,
+                        handle="ollama/nomic-embed-text",
+                        display_name="nomic-embed-text",
+                        name="nomic-embed-text",
+                        model_type="embedding",
+                        model_endpoint_type="ollama",
+                        embedding_dim=768,
+                        organization_id=org_id,
                     )
                 )
 
+        actor = await _pg_actor_for(factory, org_id)
+
+        # the AGENT, created through the AGENT MANAGER: the manager
+        # and the streaming service read the agent the same way, so the
+        # turn finds it.
+        from letta.schemas.agent import CreateAgent
+        from letta.schemas.embedding_config import EmbeddingConfig
+        from letta.schemas.llm_config import LLMConfig
+        from letta.services.agent_manager import AgentManager
+
+        the_agent = await AgentManager().create_agent_async(
+            CreateAgent(
+                name="the owner",
+                embedding="openai/text-embedding-3-small",
+                llm_config=LLMConfig(
+                    model="nemotron-3-nano:4b",
+                    model_endpoint_type="ollama",
+                    model_endpoint="http://host.invalid/v1",
+                    context_window=8192,
+                    handle="ollama/nemotron-3-nano:4b",
+                ),
+                embedding_config=EmbeddingConfig(
+                    embedding_model="nomic-embed-text",
+                    embedding_dim=768,
+                    embedding_endpoint_type="ollama",
+                    embedding_endpoint="http://host.invalid/v1",
+                    handle="ollama/nomic-embed-text",
+                ),
+                organization_id=org_id,
+            ),
+            actor=actor,
+        )
+        agent_id = the_agent.id
+
+        # the TURN, through the STREAMING SERVICE - the path the
+        # surface's route uses, and the path that writes the run. The
+        # real server: its agent manager and its run manager work
+        # against the PG database.
+        from letta.schemas.letta_request import LettaStreamingRequest
+        from letta.schemas.message import MessageCreate
+        from letta.server.server import SyncServer
+        from letta.services.streaming_service import StreamingService
+
+        the_service = StreamingService(server=SyncServer())
+        the_request = LettaStreamingRequest(
+            messages=[MessageCreate(role="user", content="hello")],
+            stream_tokens=False,
+        )
+
+        from letta.security.audit import Attribution
+
+        the_run, _the_response = await the_service.create_agent_stream(
+            agent_id=agent_id,
+            actor=actor,
+            request=the_request,
+            run_type="openai_chat_completions",
+            # the run carries the request's principal, so the resume
+            # path can check it against a revoked or detached app
+            attribution=Attribution(
+                principal_id="app-pg",
+                idp_issuer="https://idp.test",
+                idp_subject=actor.id,
+                principal_scope="app",
+            ),
+        )
+
+        assert the_run is not None, "the turn created no run"
+
+        # The stream is CONSUMED: the run's terminal update - the one
+        # that carries the stop reason - is written by the generator's
+        # finally, and the finally runs when the stream ends.
+        if hasattr(_the_response, "body_iterator"):
+            async for _a_chunk in _the_response.body_iterator:
+                pass
+
+        # the run's row: the stop reason the turn produced
         async with factory() as session:
-            the_row = await session.get(RunModel, "run-pg-stop")
-            assert the_row is not None, "the run row was not written"
-            assert the_row.stop_reason == StopReasonType.max_steps.value, (
-                f"the run's stop reason is wrong: {the_row.stop_reason}"
+            the_row = (
+                await session.execute(select(RunModel).where(RunModel.id == the_run.id))
+            ).scalar_one_or_none()
+            assert the_row is not None, "the turn wrote no run row"
+            assert the_row.stop_reason is not None, "the run row has no stop reason"
+            assert the_row.stop_reason in {a_member.value for a_member in StopReasonType}, (
+                f"the run's stop reason is not one of the enum's members: {the_row.stop_reason}"
             )
+            assert the_row.status is not None, "the run row has no status"
 
     import asyncio
 
