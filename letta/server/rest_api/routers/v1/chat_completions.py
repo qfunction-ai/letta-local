@@ -95,6 +95,7 @@ async def _the_request_from_the_raw_body(raw_request: Request) -> Tuple[ChatComp
         the_chunks.append(a_chunk)
 
     the_body = b"".join(the_chunks)
+    _the_unsupported_parameters_are_refused(the_body)
     try:
         the_parsed = ChatCompletionRequest.model_validate_json(the_body)
     except Exception as the_error:
@@ -108,6 +109,65 @@ async def _the_request_from_the_raw_body(raw_request: Request) -> Tuple[ChatComp
         )
 
     return the_parsed, _the_raw_messages(the_body)
+
+
+# The parameters the surface does NOT honour. A client that sets one
+# and gets a 200 has been told a lie, so they are refused - and they
+# are checked on the RAW body, before the conversation is resolved, so
+# a refusal costs nothing.
+#
+# The SAMPLING parameters are not here: the surface accepts them and
+# ignores them, which is what an OpenAI-compatible endpoint does.
+_THE_UNSUPPORTED_PARAMETERS = ("tools", "tool_choice", "functions", "response_format", "logprobs")
+
+
+def _the_unsupported_parameters_are_refused(the_body: bytes) -> None:
+    """Refuse a body that carries a parameter the surface does not
+    honour.
+
+    The check is on the RAW body: the request's own shape drops
+    unknown fields, so a parameter that is not in the shape would
+    reach the client as a 200.
+    """
+    import json as _json
+
+    try:
+        the_parsed = _json.loads(the_body)
+    except Exception:
+        # a body that is not JSON is the parser's problem, and the
+        # parser's error is the fixed one
+        return
+    if not isinstance(the_parsed, dict):
+        return
+
+    # `n` above one asks for several choices, and the surface makes
+    # one
+    the_n = the_parsed.get("n")
+    if isinstance(the_n, int) and the_n > 1:
+        raise LettaInvalidArgumentError(
+            "the request asks for more than one choice, and this endpoint makes one",
+            argument_name="n",
+        )
+
+    for a_parameter in _THE_UNSUPPORTED_PARAMETERS:
+        if a_parameter in the_parsed:
+            raise LettaInvalidArgumentError(
+                f"the request carries the parameter '{a_parameter}', and this endpoint does not support it",
+                argument_name=a_parameter,
+            )
+
+    # a key the request's own shape does NOT know is a typo or an
+    # internal field name: the shape drops unknown fields, so it would
+    # reach the client as a 200 that silently ignored it. A key the
+    # shape DOES know and the surface accepts-and-ignores - the
+    # sampling ones - is fine.
+    the_known = set(ChatCompletionRequest.model_fields.keys())
+    for a_key in the_parsed:
+        if a_key not in the_known:
+            raise LettaInvalidArgumentError(
+                f"the request carries the unknown field '{a_key}'",
+                argument_name=a_key,
+            )
 
 
 def _the_raw_messages(the_body: bytes) -> List[Dict[str, Any]]:

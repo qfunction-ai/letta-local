@@ -4464,3 +4464,61 @@ async def _the_setup_with_a_background_turn(agent_id, the_user_id):
             principal_scope="app",
         ),
     )
+
+
+def test_the_unsupported_parameters_are_refused(world, suite_app, the_identity_config_is_removed_afterwards):
+    """The parameters the surface does not honour are refused.
+
+    A client that sets `tools` and gets a 200 has been told a lie, so
+    the refusal is a 400 - and it is checked on the RAW body, before
+    the conversation is resolved.
+    """
+    import asyncio
+
+    import httpx
+
+    token = world["tokens"]["b"]
+    assertion = _a_verified_assertion(world)
+    agent_id = _an_agent_on_side_b(world, suite_app, assertion)
+
+    async def _a_turn(the_extra):
+        the_body = {
+            "model": agent_id,
+            "messages": [{"role": "user", "content": "hello"}],
+            "stream": True,
+        }
+        the_body.update(the_extra)
+        transport = httpx.ASGITransport(app=suite_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            return await http.post(
+                "/v1/openai/chat/completions",
+                json=the_body,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "X-Letta-User-Assertion": assertion,
+                },
+            )
+
+    async def _go():
+        the_results = {}
+        for a_parameter in ("tools", "tool_choice", "functions", "response_format", "logprobs"):
+            the_response = await _a_turn({a_parameter: {"a": "value"}})
+            the_results[a_parameter] = the_response.status_code
+        # n above one
+        the_response = await _a_turn({"n": 2})
+        the_results["n"] = the_response.status_code
+        # an unknown field
+        the_response = await _a_turn({"internal_field_name": "x"})
+        the_results["unknown"] = the_response.status_code
+        # and the sampling ones are ACCEPTED and ignored
+        the_response = await _a_turn({"temperature": 0.5, "top_p": 0.9, "presence_penalty": 0.1})
+        the_results["sampling"] = the_response.status_code
+        return the_results
+
+    the_results = asyncio.run(_go())
+
+    for a_parameter, a_status in the_results.items():
+        if a_parameter == "sampling":
+            assert a_status == 200, f"the sampling parameters were refused: {a_status}"
+        else:
+            assert a_status == 400, f"the parameter '{a_parameter}' was not refused: {a_status}"

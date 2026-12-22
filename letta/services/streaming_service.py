@@ -945,8 +945,9 @@ class StreamingService:
         Returns:
             StreamingResponse with OpenAI-formatted SSE chunks
         """
-        # load agent to get model info for the completion chunks
-        agent = await self.server.agent_manager.get_agent_by_id_async(agent_id, actor)
+        # load the agent: it checks that it exists (a 404 if it does
+        # not) and that this caller may have it
+        await self.server.agent_manager.get_agent_by_id_async(agent_id, actor)
 
         # create standard Letta stream (returns SSE-formatted stream)
         #
@@ -976,11 +977,13 @@ class StreamingService:
             )
 
         # create transformer with agent's model info
-        model_name = agent.llm_config.model if agent.llm_config else "unknown"
         completion_id = f"chatcmpl-{run.id if run else str(uuid4())}"
 
         transformer = OpenAIChatCompletionsStreamTransformer(
-            model=model_name,
+            # the chunk's model field is the REQUESTED AGENT ID, not
+            # the LLM's name: the client asked for an agent, and the
+            # agent is what it gets back
+            model=agent_id,
             completion_id=completion_id,
         )
 
