@@ -3,7 +3,7 @@ import hashlib
 import json
 import time
 from datetime import datetime, timezone
-from typing import AsyncIterator, Optional, Union
+from typing import AsyncIterator, Dict, Optional, Union
 from uuid import uuid4
 
 from fastapi.responses import StreamingResponse
@@ -356,6 +356,7 @@ class StreamingService:
         openai_responses_websocket: bool = False,
         attribution=None,
         principal_id: Optional[str] = None,
+        discarded_turn_counts: Optional[Dict[str, int]] = None,
     ) -> tuple[Optional[PydanticRun], Union[StreamingResponse, LettaResponse]]:
         """
         Create a streaming response for an agent.
@@ -579,6 +580,7 @@ class StreamingService:
                     conversation_id=conversation_id,
                     principal_id=principal_id,
                     lock_token=lock_token,
+                    discarded_turn_counts=discarded_turn_counts,
                 )
                 await redis_client.set(f"{REDIS_RUN_ID_PREFIX}:{agent_id}", run.id if run else None)
 
@@ -758,6 +760,7 @@ class StreamingService:
         attribution=None,
         principal_id: Optional[str] = None,
         conversation_id: Optional[str] = None,
+        discarded_turn_counts: Optional[Dict[str, int]] = None,
     ) -> StreamingResponse:
         """
         Create OpenAI-compatible chat completions streaming response.
@@ -792,6 +795,7 @@ class StreamingService:
             attribution=attribution,
             principal_id=principal_id,
             conversation_id=conversation_id,
+            discarded_turn_counts=discarded_turn_counts,
         )
 
         # extract the stream iterator from the response
@@ -1248,6 +1252,7 @@ class StreamingService:
         conversation_id: Optional[str] = None,
         principal_id: Optional[str] = None,
         lock_token: Optional[str] = None,
+        discarded_turn_counts: Optional[Dict[str, int]] = None,
     ) -> PydanticRun:
         """Create a run for tracking execution.
 
@@ -1255,7 +1260,12 @@ class StreamingService:
         non-streaming path does: without it, resumed work builds
         NO_API_PRINCIPAL and the revoked-app checks are skipped on
         resume.
+
+        The run also carries the DISCARDED turn counts - how many
+        turns of each role the client sent and the server dropped.
+        Counts only: a discarded turn's content is never recorded.
         """
+        the_counts = dict(discarded_turn_counts or {})
         run = await self.runs_manager.create_run(
             pydantic_run=PydanticRun(
                 agent_id=agent_id,
@@ -1269,6 +1279,9 @@ class StreamingService:
                     # that another run took over, must not be deleted by
                     # this run on its way out)
                     **({"lock_token": lock_token} if lock_token else {}),
+                    # the discarded turns, as COUNTS: a discarded
+                    # turn's content is never recorded
+                    **({"discarded_turn_counts": the_counts} if the_counts else {}),
                 },
                 request_config=LettaRequestConfig.from_letta_request(request),
                 principal_id=principal_id,

@@ -305,9 +305,15 @@ class ConversationManager:
 
         msg_data = system_message.model_dump(to_orm=True)
         msg_data["organization_id"] = actor.organization_id
-        await MessageModel.batch_create_async([MessageModel(**msg_data)], session, actor)
+        # no_commit: the message joins the CALLER's transaction, so
+        # the conversation row, the mapping row and the system message
+        # commit together
+        await MessageModel.batch_create_async([MessageModel(**msg_data)], session, actor, no_commit=True)
 
-        await self.add_messages_to_conversation(
+        # the links go in the CALLER's session too, so the row, the
+        # mapping and the message are one transaction
+        await self._add_messages_to_conversation_in_session(
+            session=session,
             conversation_id=conversation_id,
             agent_id=agent_id,
             message_ids=[system_message.id],
@@ -857,6 +863,32 @@ class ConversationManager:
                 starting_position=starting_position,
             )
             await session.commit()
+
+    async def _add_messages_to_conversation_in_session(
+        self,
+        session,
+        conversation_id: str,
+        agent_id: str,
+        message_ids: List[str],
+        actor: PydanticUser,
+        starting_position: Optional[int] = None,
+    ) -> None:
+        """The conversation's message links, in the CALLER's session.
+
+        `add_messages_to_conversation` opens a session of its own, so
+        it cannot join the caller's transaction. The per-user
+        conversation writes the row, the mapping row and the system
+        message in ONE transaction, so the links go in the caller's
+        session too.
+        """
+        await self._add_messages_to_conversation_with_session(
+            session=session,
+            conversation_id=conversation_id,
+            agent_id=agent_id,
+            message_ids=message_ids,
+            actor=actor,
+            starting_position=starting_position,
+        )
 
     @enforce_types
     @trace_method

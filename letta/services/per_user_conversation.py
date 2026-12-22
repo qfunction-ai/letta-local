@@ -216,6 +216,17 @@ class PerUserConversationService:
             conversation_id=new_conversation_id,
         )
 
+        # the new conversation gets its system message, in the SAME
+        # transaction as the row and the mapping: a conversation with
+        # no system message is not a conversation
+        await ConversationManager()._save_the_system_message(
+            session=session,
+            conversation_id=new_conversation_id,
+            agent_id=agent_id,
+            actor=actor,
+            agent_state=agent_state,
+        )
+
         updated = await session.execute(
             ConversationUserScope.__table__.update()
             .where(
@@ -282,22 +293,10 @@ class PerUserConversationService:
                 is_default=True,
             )
         )
-        try:
-            await session.commit()
-        except IntegrityError:
-            # The concurrent create won the index. This transaction
-            # rolls back - the conversation row with it - and the
-            # winner's row is read.
-            await session.rollback()
-            async with db_registry.async_session() as other:
-                row = await cls._the_default_row(other, organization_id, agent_id, user_id)
-                if row is None:
-                    raise
-                return row.conversation_id, False
-
         # The system message goes in the SAME transaction as the row
-        # and the mapping: a failure between them would leave a
-        # conversation with no system message.
+        # and the mapping, and the whole thing commits ONCE: a failure
+        # anywhere leaves nothing behind - not a conversation with no
+        # system message, and not a mapping row with no conversation.
         await ConversationManager()._save_the_system_message(
             session=session,
             conversation_id=conversation_id,
@@ -305,6 +304,18 @@ class PerUserConversationService:
             actor=actor,
             agent_state=agent_state,
         )
-        await session.commit()
+
+        try:
+            await session.commit()
+        except IntegrityError:
+            # The concurrent create won the index. This transaction
+            # rolls back - the conversation row and the system message
+            # with it - and the winner's row is read.
+            await session.rollback()
+            async with db_registry.async_session() as other:
+                row = await cls._the_default_row(other, organization_id, agent_id, user_id)
+                if row is None:
+                    raise
+                return row.conversation_id, False
 
         return conversation_id, True

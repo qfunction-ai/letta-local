@@ -97,10 +97,36 @@ async def _the_request_from_the_raw_body(raw_request: Request) -> ChatCompletion
     try:
         return ChatCompletionRequest.model_validate_json(the_body)
     except Exception as the_error:
+        # The error's own text carries the body: pydantic's message
+        # quotes the offending VALUE. So the message here is a FIXED
+        # one, plus the field's PATH - where it went wrong, not what
+        # it said.
         raise LettaInvalidArgumentError(
-            f"the request body is not a valid chat completion request: {the_error}",
+            f"the request body is not a valid chat completion request: {_the_field_path(the_error)}",
             argument_name="body",
         )
+
+
+def _the_field_path(the_error: Exception) -> str:
+    """Where the body is wrong, and not what it says.
+
+    The path is the field's location - "messages.0.role" - and the
+    path is not content. Anything else about the body stays out of
+    the message.
+    """
+    try:
+        from pydantic import ValidationError
+
+        if isinstance(the_error, ValidationError):
+            the_locations = [
+                ".".join(str(a_part) for a_part in an_error.get("loc", ()))
+                for an_error in the_error.errors()
+            ]
+            if the_locations:
+                return "; ".join(the_locations)
+    except Exception:
+        pass
+    return "the body does not match the chat completion request"
 
 
 # The BODY cap: the whole body, resent history included. It is
@@ -263,6 +289,9 @@ async def _handle_chat_completion(
             request=letta_request,
             billing_context=headers.billing_context,
             conversation_id=the_conversation_id,
+            # the discarded turns, as COUNTS - the run records how many
+            # turns of each role were dropped, and no content
+            discarded_turn_counts=the_discarded,
             # the run carries the request's principal, so resumed work is
             # checked against a revoked or detached app
             attribution=getattr(headers, "attribution", None),
