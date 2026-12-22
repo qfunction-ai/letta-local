@@ -1,4 +1,5 @@
-from typing import Optional, Union
+import json
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -75,7 +76,7 @@ async def _there_is_redis() -> bool:
         return False
 
 
-async def _the_request_from_the_raw_body(raw_request: Request) -> ChatCompletionRequest:
+async def _the_request_from_the_raw_body(raw_request: Request) -> Tuple[ChatCompletionRequest, List[Dict[str, Any]]]:
     """The request, read from the raw body with a byte counter.
 
     The cap is on the WHOLE body - resent history included - and it
@@ -95,7 +96,7 @@ async def _the_request_from_the_raw_body(raw_request: Request) -> ChatCompletion
 
     the_body = b"".join(the_chunks)
     try:
-        return ChatCompletionRequest.model_validate_json(the_body)
+        the_parsed = ChatCompletionRequest.model_validate_json(the_body)
     except Exception as the_error:
         # The error's own text carries the body: pydantic's message
         # quotes the offending VALUE. So the message here is a FIXED
@@ -105,6 +106,28 @@ async def _the_request_from_the_raw_body(raw_request: Request) -> ChatCompletion
             f"the request body is not a valid chat completion request: {_the_field_path(the_error)}",
             argument_name="body",
         )
+
+    return the_parsed, _the_raw_messages(the_body)
+
+
+def _the_raw_messages(the_body: bytes) -> List[Dict[str, Any]]:
+    """The messages as the client sent them.
+
+    The OpenAI SDK's message type validates LAZILY: the parsed model's
+    content is an iterator that has not been read, and reading it
+    again fails. So the messages are read from the RAW body - which is
+    what the client sent, and what the surface's rules are about.
+    """
+    try:
+        the_parsed = json.loads(the_body.decode("utf-8"))
+    except Exception:
+        return []
+    if not isinstance(the_parsed, dict):
+        return []
+    the_messages = the_parsed.get("messages")
+    if not isinstance(the_messages, list):
+        return []
+    return [a_message for a_message in the_messages if isinstance(a_message, dict)]
 
 
 def _the_field_path(the_error: Exception) -> str:
@@ -203,6 +226,7 @@ async def _handle_chat_completion(
     server: SyncServer,
     headers: HeaderParams,
     raw_request: Request | None = None,
+    the_raw_messages: List[Dict[str, Any]] | None = None,
 ) -> Union[ChatCompletion, StreamingResponse]:
     """
     Internal handler for chat completion logic.
@@ -234,7 +258,7 @@ async def _handle_chat_completion(
     #
     # This happens BEFORE the conversation is resolved, so a request
     # that is refused here leaves no conversation row behind.
-    the_contents, the_discarded = the_message_turns(request.messages)
+    the_contents, the_discarded = the_message_turns(the_raw_messages or [])
 
     # And before the conversation is resolved, the request must be one
     # this endpoint can answer: the non-streaming path is not
@@ -369,5 +393,5 @@ async def create_chat_completion(
     # counter could run, so an over-cap body would be parsed before it
     # was refused. Reading the raw stream holds for a chunked body
     # too - a chunked body carries no Content-Length to check.
-    request = await _the_request_from_the_raw_body(raw_request)
-    return await _handle_chat_completion(request, server, headers, raw_request)
+    request, the_raw_messages = await _the_request_from_the_raw_body(raw_request)
+    return await _handle_chat_completion(request, server, headers, raw_request, the_raw_messages)

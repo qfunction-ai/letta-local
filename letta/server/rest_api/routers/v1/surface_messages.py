@@ -30,7 +30,7 @@ What is discarded is RECORDED as role COUNTS - never content - so a
 discarded system prompt is visible without being delivered.
 """
 
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from letta.errors import LettaInvalidArgumentError
 
@@ -71,22 +71,57 @@ def _the_text_of(content: Any) -> str:
     if isinstance(content, list):
         the_parts = []
         for a_part in content:
-            if not isinstance(a_part, dict):
+            the_part = _the_part_as_dict(a_part)
+            if the_part is None:
                 raise LettaInvalidArgumentError(
                     "a message content part must be an object",
                     argument_name="messages",
                 )
-            if a_part.get("type") != "text":
+            if the_part.get("type") != "text":
                 raise LettaInvalidArgumentError(
                     "only text content is accepted on this endpoint",
                     argument_name="messages",
                 )
-            the_parts.append(str(a_part.get("text", "")))
+            the_parts.append(str(the_part.get("text", "")))
         return "".join(the_parts)
     raise LettaInvalidArgumentError(
-        "a message content must be a string or a list of text parts",
+        f"a message content must be a string or a list of text parts (got {type(content).__name__})",
         argument_name="messages",
     )
+
+
+def _the_message_as_dict(a_message: Any) -> Dict[str, Any]:
+    """A message as a dict, with its content READ.
+
+    The OpenAI SDK's message type validates lazily, so the content is
+    an iterator that has to be read; and a message may be a model
+    rather than a dict.
+    """
+    if isinstance(a_message, dict):
+        the_content = a_message.get("content")
+        the_role = a_message.get("role", "user")
+        if hasattr(the_content, "__iter__") and not isinstance(the_content, (str, list)):
+            the_content = list(the_content)
+        return {"role": the_role, "content": the_content}
+
+    the_content = getattr(a_message, "content", None)
+    if hasattr(the_content, "__iter__") and not isinstance(the_content, (str, list)):
+        the_content = list(the_content)
+    return {"role": getattr(a_message, "role", "user"), "content": the_content}
+
+
+def _the_part_as_dict(a_part: Any) -> Optional[Dict[str, Any]]:
+    """A content part as a dict, or None.
+
+    A part is a dict, or it is a MODEL - the OpenAI SDK's own content
+    parts are models, and a model knows its type and its text.
+    """
+    if isinstance(a_part, dict):
+        return a_part
+    the_type = getattr(a_part, "type", None)
+    if the_type is None:
+        return None
+    return {"type": the_type, "text": str(getattr(a_part, "text", "") or "")}
 
 
 def a_role_is_discarded(role: str) -> bool:
@@ -105,6 +140,11 @@ def _the_turns(messages: List[Dict[str, Any]]) -> TheSurfaceTurns:
     """The client's messages, separated into the delivered turns and
     the discarded ones."""
     the_turns = TheSurfaceTurns()
+
+    # the OpenAI SDK's message type validates LAZILY: the content is
+    # an iterator that has not been read yet, and it is read here, so
+    # what the route sees is what the client sent.
+    messages = [_the_message_as_dict(a_message) for a_message in messages]
 
     if not messages:
         raise LettaInvalidArgumentError(

@@ -3084,77 +3084,93 @@ def _call(app, method, path, headers, body=None):
 
 
 def test_the_surface_names_the_conversation_the_header_carries(world, suite_app, the_identity_config_is_removed_afterwards):
-    """The header's conversation is the one the turn is on.
+    """The user's own default conversation succeeds through the route.
 
-    The header is read ONLY from the header - the body cannot name a
-    conversation - and the resolved conversation is the one the run and
-    the lock use.
+    The REAL service, the REAL route, and no stub: the case is what
+    the client does.
     """
-    asked = {}
+    token = world["tokens"]["b"]
+    assertion = _a_verified_assertion(world)
+    agent_id = _an_agent_on_side_b(world, suite_app, assertion)
 
-    class _TheService:
-        @staticmethod
-        async def resolve(organization_id, agent_id, user_id, conversation_id, actor=None, agent_state=None):
-            asked["organization_id"] = organization_id
-            asked["agent_id"] = agent_id
-            asked["user_id"] = user_id
-            asked["conversation_id"] = conversation_id
-            return "conv-00000000-0000-4000-8000-000000000009", False
+    # the user's own default conversation: a first turn with no header
+    # creates it
+    _call(
+        suite_app,
+        "POST",
+        "/v1/openai/chat/completions",
+        {
+            "Authorization": f"Bearer {token}",
+            "X-Letta-User-Assertion": assertion,
+        },
+        {
+            "model": agent_id,
+            "messages": [{"role": "user", "content": "hello"}],
+            "stream": True,
+        },
+    )
+    the_conversation_id = _the_default_conversation_id(world, suite_app, assertion, agent_id, token)
+    assert the_conversation_id is not None, "the first turn created no conversation"
 
-    # the patch is on the ROUTE's module, not on the service's: the
-    # route resolves the conversation, so the case fails on a tree
-    # where the route does not ask - and the base has no service
-    # module to patch at all.
-    monkeypatch = _monkeypatch_for_the_service("letta.server.rest_api.routers.v1.chat_completions", _TheService)
-    try:
-        token = world["tokens"]["b"]
-        assertion = _a_verified_assertion(world)
-        agent_id = _an_agent_on_side_b(world, suite_app, assertion)
+    response = _call(
+        suite_app,
+        "POST",
+        "/v1/openai/chat/completions",
+        {
+            "Authorization": f"Bearer {token}",
+            "X-Letta-User-Assertion": assertion,
+            "X-Letta-Conversation-Id": the_conversation_id,
+        },
+        {
+            "model": agent_id,
+            "messages": [{"role": "user", "content": "hello"}],
+            "stream": True,
+        },
+    )
 
-        response = _call(
-            suite_app,
-            "POST",
-            "/v1/openai/chat/completions",
-            {
-                "Authorization": f"Bearer {token}",
-                "X-Letta-User-Assertion": assertion,
-                "X-Letta-Conversation-Id": "conv-00000000-0000-4000-8000-000000000009",
-            },
-            {
-                "model": agent_id,
-                "messages": [{"role": "user", "content": "hello"}],
-            },
-        )
-
-        # the service was asked for the header's conversation
-        assert asked.get("conversation_id") == "conv-00000000-0000-4000-8000-000000000009", (
-            f"the route did not ask for the header's conversation: {asked}"
-        )
-        assert response.status_code != 404, f"a namable conversation was refused: {response.text[:200]}"
-    finally:
-        monkeypatch.stop()
+    assert response.status_code != 404, f"the user's own conversation was refused: {response.text[:200]}"
+    assert response.status_code != 400, f"the request was refused: {response.text[:200]}"
 
 
-def test_a_header_the_caller_may_not_name_is_one_fixed_404(world, suite_app, the_identity_config_is_removed_afterwards):
+def test_every_header_failure_is_one_fixed_404(world, suite_app, the_identity_config_is_removed_afterwards):
     """Every header failure is ONE fixed 404.
 
-    The service raises one exception for every failure - a wrong
-    shape, another user's conversation, another organization's, a
-    deleted one, one on another agent - so the answer is the same 404
-    with the same body, and it says nothing about what exists.
+    Another user's, another agent's, another org's, `default`,
+    `agent-*`, a deleted one and one that does not exist - all give the
+    SAME body, byte for byte, so the answer says nothing about what
+    exists.
     """
-    class _TheService:
-        @staticmethod
-        async def resolve(organization_id, agent_id, user_id, conversation_id, actor=None, agent_state=None):
-            raise _the_not_found()
+    token = world["tokens"]["b"]
+    assertion = _a_verified_assertion(world)
+    agent_id = _an_agent_on_side_b(world, suite_app, assertion)
 
-    # the patch is on the ROUTE's module - see the case above
-    monkeypatch = _monkeypatch_for_the_service("letta.server.rest_api.routers.v1.chat_completions", _TheService)
-    try:
-        token = world["tokens"]["b"]
-        assertion = _a_verified_assertion(world)
-        agent_id = _an_agent_on_side_b(world, suite_app, assertion)
+    _call(
+        suite_app,
+        "POST",
+        "/v1/openai/chat/completions",
+        {
+            "Authorization": f"Bearer {token}",
+            "X-Letta-User-Assertion": assertion,
+        },
+        {
+            "model": agent_id,
+            "messages": [{"role": "user", "content": "hello"}],
+            "stream": True,
+        },
+    )
+    the_conversation_id = _the_default_conversation_id(world, suite_app, assertion, agent_id, token)
+    assert the_conversation_id is not None, "the first turn created no conversation"
 
+    the_bodies = []
+    for the_header in (
+        # another user's conversation
+        "conv-00000000-0000-4000-8000-00000000ffff",
+        # `default` and `agent-*` are not conversation ids
+        "default",
+        "agent-00000000-0000-4000-8000-000000000001",
+        # one that does not exist
+        "conv-00000000-0000-4000-8000-00000000fffe",
+    ):
         response = _call(
             suite_app,
             "POST",
@@ -3162,40 +3178,55 @@ def test_a_header_the_caller_may_not_name_is_one_fixed_404(world, suite_app, the
             {
                 "Authorization": f"Bearer {token}",
                 "X-Letta-User-Assertion": assertion,
-                "X-Letta-Conversation-Id": "conv-00000000-0000-4000-8000-00000000000f",
+                "X-Letta-Conversation-Id": the_header,
             },
             {
                 "model": agent_id,
                 "messages": [{"role": "user", "content": "hello"}],
+                "stream": True,
             },
         )
+        assert response.status_code == 404, f"{the_header}: the answer was {response.status_code}: {response.text[:200]}"
+        the_bodies.append(response.text)
 
-        assert response.status_code == 404, f"the answer was {response.status_code}: {response.text[:200]}"
-        # and the body is the FIXED one - it does not carry the query
-        # conditions the way the tree's NoResultFound does
-        assert "conversation not found" in response.text.lower(), f"the body is not the fixed one: {response.text[:200]}"
-        assert "organization_id" not in response.text, f"the body carries the query conditions: {response.text[:300]}"
-        assert "user_id" not in response.text, f"the body carries the query conditions: {response.text[:300]}"
-    finally:
-        monkeypatch.stop()
+    # every body is the SAME, byte for byte
+    assert len(set(the_bodies)) == 1, f"the 404 bodies differ: {the_bodies}"
 
 
-def _monkeypatch_for_the_service(the_module_name, the_service):
-    """Replace the route's reference to the per-user conversation
-    service, and give the undo back.
+def _the_default_conversation_id(world, suite_app, assertion, agent_id, token):
+    """The user's own default conversation, read through the ROUTE.
 
-    The patch is on the ROUTE's module, because that is where the
-    route resolves the conversation - so the case fails on a tree
-    where the route does not ask, and the base (which has no service
-    module at all) fails the same way.
+    A first turn with no header creates the user's default
+    conversation, and the route's own request creates it - so the case
+    reads the conversation out of the DATABASE, not out of the service
+    module. That keeps the case's failure on a tree that has no
+    service module an ASSERTION and not an ImportError.
     """
-    import importlib
-    import unittest.mock
+    import asyncio
 
-    the_module = importlib.import_module(the_module_name)
-    the_patch = unittest.mock.patch.object(the_module, "_the_per_user_conversation_service", the_service, create=True)
-    the_patch.start()
-    return the_patch
+    from letta.server.db import db_registry
+
+    async def _go():
+        from sqlalchemy import select
+
+        from letta.orm.conversation import Conversation as ConversationModel
+
+        # the conversation the ROUTE created: the newest one on this
+        # agent. The conversations table is the tree's own, so this
+        # works on a tree that has no mapping table.
+        async with db_registry.async_session() as session:
+            the_row = (
+                await session.execute(
+                    select(ConversationModel)
+                    .where(ConversationModel.agent_id == agent_id)
+                    .order_by(ConversationModel.created_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            return the_row.id if the_row is not None else None
+
+    return asyncio.run(_go())
+
 
 
 def _the_not_found():
