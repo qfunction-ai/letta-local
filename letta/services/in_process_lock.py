@@ -1,4 +1,4 @@
-"""The in-process conversation lock (v0.16.45).
+"""The in-process conversation lock.
 
 The Redis conversation lock is a DISTRIBUTED lock: it serialises the
 turns on one conversation across the workers and the replicas. Without

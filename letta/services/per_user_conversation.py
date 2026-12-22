@@ -1,4 +1,4 @@
-"""The per-user conversation (v0.16.45).
+"""The per-user conversation.
 
 On the OpenAI-compatible surface each (agent, delegated end user) pair
 has its own conversation: created on first use, stable after that, and

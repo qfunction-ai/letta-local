@@ -1,4 +1,4 @@
-"""The OpenAI-compatible surface's message construction (v0.16.45).
+"""The OpenAI-compatible surface's message construction.
 
 The surface builds the internal request FIELD BY FIELD. A client dict
 is never passed through:

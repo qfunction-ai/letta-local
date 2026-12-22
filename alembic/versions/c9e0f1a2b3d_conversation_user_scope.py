@@ -1,4 +1,4 @@
-"""The per-user conversation's mapping table (v0.16.45)
+"""The per-user conversation's mapping table
 
 One new table: `conversation_user_scope`. It names which delegated end
 user a conversation is the default conversation for, on which agent, in
