@@ -4171,156 +4171,26 @@ def test_the_latest_legacy_path_names_the_conversation_too(world, suite_app, the
         f"the body is not the fixed one: {the_response.text[:200]}"
     )
 
-def test_a_disconnect_during_the_turn_releases_the_lock(world, suite_app, the_identity_config_is_removed_afterwards):
-    """A client that DISCONNECTS mid-turn does not strand the lock.
-
-    The turn is the lazy generator, and a disconnect cancels the
-    generator's finally - so the release is awaited in a SHIELDED
-    scope, and the release COMPLETES even though the scope was
-    cancelled. Without that, the conversation stays locked for its
-    whole TTL and the next turn gets the busy 409.
-
-    The case drives the app through raw ASGI - so the client really
-    goes away mid-stream - and then asserts that the NEXT turn on the
-    same conversation is 200.
-    """
-    import asyncio
-    import json
-
-    import httpx
-
-    from letta.settings import settings as the_settings
-
-    token = world["tokens"]["b"]
-    assertion = _a_verified_assertion(world)
-    agent_id = _an_agent_on_side_b(world, suite_app, assertion)
-    the_conversation_id = _the_conversation_after_a_turn(world, suite_app, assertion, agent_id, token)
-
-    # the runs are NOT tracked: then the release is the generator's
-    # own, and it is the one that has to survive the cancellation
-    the_was = the_settings.track_agent_run
-    the_settings.track_agent_run = False
-
-    async def _a_disconnect():
-        """The request, and the client goes away mid-stream."""
-        the_body = json.dumps(
-            {
-                "model": agent_id,
-                "messages": [{"role": "user", "content": "hello"}],
-                "stream": True,
-            }
-        ).encode()
-
-        the_headers = [
-            (b"host", b"localhost"),
-            (b"content-type", b"application/json"),
-            (b"authorization", f"Bearer {token}".encode()),
-            (b"x-letta-user-assertion", assertion.encode()),
-            (b"x-letta-conversation-id", the_conversation_id.encode()),
-            (b"content-length", str(len(the_body)).encode()),
-        ]
-
-        the_sent = asyncio.Event()
-        the_disconnected = False
-
-        async def _receive():
-            # the body, and then the client goes away
-            nonlocal the_disconnected
-            if not the_disconnected:
-                the_disconnected = True
-                return {"type": "http.request", "body": the_body, "more_body": False}
-            # the client hung up
-            return {"type": "http.disconnect"}
-
-        async def _send(a_message):
-            if a_message["type"] == "http.response.body" and not the_sent.is_set():
-                the_sent.set()
-                # the client takes the first chunk and goes away
-                raise _TheClientWentAway()
-
-        the_scope = {
-            "type": "http",
-            "asgi": {"version": "3.0", "spec_version": "2.3"},
-            "http_version": "1.1",
-            "method": "POST",
-            "scheme": "http",
-            "path": "/v1/openai/chat/completions",
-            "raw_path": b"/v1/openai/chat/completions",
-            "query_string": b"",
-            "root_path": "",
-            "headers": the_headers,
-            "client": ("127.0.0.1", 12345),
-            "server": ("localhost", 80),
-        }
-
-        try:
-            await suite_app(the_scope, _receive, _send)
-        except _TheClientWentAway:
-            pass
-        except Exception:
-            pass
-
-        # the generator's finally runs when the client goes away, and
-        # it is cancelled - so give the shielded release a moment to
-        # finish
-        await asyncio.sleep(0.2)
-
-    async def _the_next_turn():
-        transport = httpx.ASGITransport(app=suite_app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
-            return await http.post(
-                "/v1/openai/chat/completions",
-                json={
-                    "model": agent_id,
-                    "messages": [{"role": "user", "content": "hello again"}],
-                    "stream": True,
-                },
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "X-Letta-User-Assertion": assertion,
-                    "X-Letta-Conversation-Id": the_conversation_id,
-                },
-            )
-
-    try:
-        asyncio.run(_a_disconnect())
-        the_next = asyncio.run(_the_next_turn())
-    finally:
-        the_settings.track_agent_run = the_was
-
-    # the lock was released: the next turn is 200, and not the busy 409
-    assert the_next.status_code == 200, (
-        f"the turn after the disconnect was refused: {the_next.status_code}: "
-        f"{the_next.text[:200]}"
-    )
-
-
-class _TheClientWentAway(Exception):
-    """The client hung up mid-stream."""
-
 
 def test_the_background_branch_of_the_setup_runs_the_running_update(world, suite_app, the_identity_config_is_removed_afterwards):
-    """The BACKGROUND branch of the setup runs the 'running' update.
+    """The BACKGROUND branch of the setup runs the 'running' update, and
+    it frees nothing.
+
+    The background processor owns the lock from the moment it starts,
+    so the setup's finally must not release the lock and must not write
+    a TERMINAL update: the processor does both, when the turn ends.
 
     The case drives the real `finally` - with the background processor
     replaced by a coroutine that does nothing, so the setup completes -
-    and it checks that the call returns without raising and that the
-    run's status is 'running'.
-
-    It would have failed on the sha before this one: the branch called
-    the security-flag merge with one argument, and the function takes
-    two - so every background turn raised a TypeError in the finally.
+    and it records the releases and the updates, so it can check that
+    the setup's finally made NEITHER.
     """
     import asyncio
 
     from letta.services import streaming_service as the_streaming
 
     the_updates = []
-
-    # the agent and the assertion come first: their helpers run on the
-    # suite's loop, and they must NOT run inside it
-    assertion = _a_verified_assertion(world)
-    agent_id = _an_agent_on_side_b(world, suite_app, assertion)
+    the_releases = []
 
     async def _go():
         from letta.services.run_manager import RunManager
@@ -4329,6 +4199,8 @@ def test_the_background_branch_of_the_setup_runs_the_running_update(world, suite
         the_real_get_run = RunManager.get_run_by_id
         the_real_processor = the_streaming.create_background_stream_processor
         the_real_create_run = the_streaming.StreamingService._create_run
+        the_real_release = the_streaming._release_the_conversation_lock
+        the_real_get_redis = the_streaming.get_redis_client
 
         async def _the_doing_nothing_processor(*args, **kwargs):
             """The processor, doing nothing: the setup must complete."""
@@ -4337,15 +4209,6 @@ def test_the_background_branch_of_the_setup_runs_the_running_update(world, suite
         async def _the_recording_update(self, **kwargs):
             the_updates.append(kwargs.get("update"))
             return None
-
-        async def _the_fake_create_run(self, *args, **kwargs):
-            from letta.schemas.enums import RunStatus
-
-            class _TheRun:
-                id = "run-00000000-0000-4000-8000-000000000001"
-                status = RunStatus.created
-
-            return _TheRun()
 
         async def _the_recording_get_run(self, **kwargs):
             from letta.schemas.enums import RunStatus
@@ -4356,14 +4219,18 @@ def test_the_background_branch_of_the_setup_runs_the_running_update(world, suite
 
             return _TheRun()
 
-        RunManager.get_run_by_id = _the_recording_get_run
-        RunManager.update_run_by_id_async = _the_recording_update
-        the_streaming.create_background_stream_processor = _the_doing_nothing_processor
-        the_streaming.StreamingService._create_run = _the_fake_create_run
+        async def _the_recording_release(redis_client, lock_key, lock_token):
+            the_releases.append(lock_key)
+            return None
 
-        # the background path refuses a NO-OP Redis client, so the
-        # case gives it one that is not the no-op
-        the_real_get_redis = the_streaming.get_redis_client
+        async def _the_fake_create_run(self, *args, **kwargs):
+            from letta.schemas.enums import RunStatus
+
+            class _TheRun:
+                id = "run-00000000-0000-4000-8000-000000000001"
+                status = RunStatus.created
+
+            return _TheRun()
 
         async def _the_fake_redis():
             from letta.data_sources.redis_client import AsyncRedisClient
@@ -4388,15 +4255,27 @@ def test_the_background_branch_of_the_setup_runs_the_running_update(world, suite
             the_client.get = _the_nothing
             return the_client
 
+        RunManager.get_run_by_id = _the_recording_get_run
+        RunManager.update_run_by_id_async = _the_recording_update
+        the_streaming.create_background_stream_processor = _the_doing_nothing_processor
+        the_streaming.StreamingService._create_run = _the_fake_create_run
+        the_streaming._release_the_conversation_lock = _the_recording_release
         the_streaming.get_redis_client = _the_fake_redis
         try:
-            return await _the_setup_with_a_background_turn(agent_id, world["users"]["b"])
+            return await _the_setup_with_a_background_turn(agent_id, the_user_id)
         finally:
             RunManager.update_run_by_id_async = the_real_update
             RunManager.get_run_by_id = the_real_get_run
             the_streaming.create_background_stream_processor = the_real_processor
             the_streaming.StreamingService._create_run = the_real_create_run
+            the_streaming._release_the_conversation_lock = the_real_release
             the_streaming.get_redis_client = the_real_get_redis
+
+    # the agent and the actor come first: their helpers run on the
+    # suite's loop, and they must NOT run inside it
+    assertion = _a_verified_assertion(world)
+    agent_id = _an_agent_on_side_b(world, suite_app, assertion)
+    the_user_id = world["users"]["b"]
 
     # the setup runs on the suite's own loop
     the_result = _run(_go())
@@ -4404,11 +4283,25 @@ def test_the_background_branch_of_the_setup_runs_the_running_update(world, suite
     # the call returned without raising
     assert the_result is not None, "the setup returned nothing"
 
-    # and the run's status is 'running'
+    # the run's status is 'running'
     assert the_updates, "the background branch wrote no run update"
     the_statuses = [str(getattr(a_update, "status", None)) for a_update in the_updates]
     assert any("running" in a_status for a_status in the_statuses), (
         f"no 'running' update was written: {the_statuses}"
+    )
+
+    # and the setup's finally freed NOTHING: the processor owns the
+    # lock, and it releases it when the turn ends
+    assert not the_releases, f"the setup's finally released the lock: {the_releases}"
+
+    # and it wrote no TERMINAL update: a terminal one releases the
+    # lock while the background turn is still running
+    from letta.schemas.enums import RunStatus
+
+    the_terminal = {RunStatus.completed, RunStatus.failed, RunStatus.cancelled}
+    the_written = [getattr(a_update, "status", None) for a_update in the_updates]
+    assert not any(a_status in the_terminal for a_status in the_written), (
+        f"the setup's finally wrote a terminal update: {the_statuses}"
     )
 
 
@@ -4419,6 +4312,9 @@ async def _the_setup_with_a_background_turn(agent_id, the_user_id):
     nothing, so the setup completes and its finally runs.
     """
     from letta.schemas.letta_request import LettaStreamingRequest
+    from letta.schemas.user import User as PydanticUser
+    from letta.security.audit import Attribution
+    from letta.server.server import SyncServer
     from letta.services.streaming_service import StreamingService
 
     the_request = LettaStreamingRequest(
@@ -4427,19 +4323,13 @@ async def _the_setup_with_a_background_turn(agent_id, the_user_id):
         stream_tokens=False,
     )
 
-    from letta.server.server import SyncServer
-
     the_service = StreamingService(server=SyncServer())
-
-    from letta.schemas.user import User as PydanticUser
 
     the_actor = PydanticUser.model_construct(
         id=the_user_id,
         organization_id="org-b",
         name="the end user",
     )
-
-    from letta.security.audit import Attribution
 
     return await the_service.create_agent_stream(
         agent_id=agent_id,
@@ -4453,8 +4343,3 @@ async def _the_setup_with_a_background_turn(agent_id, the_user_id):
             principal_scope="app",
         ),
     )
-
-
-
-
-

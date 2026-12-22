@@ -1367,12 +1367,14 @@ def test_the_shielded_release_completes_under_a_real_disconnect():
     lock is never released, so the conversation stays locked for its
     whole TTL.
 
+    The release is in the GENERATOR'S FINALLY - so it runs when the
+    generator is closed, which is what a disconnect does - and the
+    disconnect is IMMEDIATE, so the cancellation lands while the
+    release is still in flight.
+
     The release is shielded, the task is kept alive by a strong
     reference, and the cancellation is re-raised WITHOUT awaiting the
     task again.
-
-    The case runs the release under a real Starlette application and
-    hangs the client up mid-stream, and checks that the release ran.
     """
     import asyncio
 
@@ -1391,8 +1393,12 @@ def test_the_shielded_release_completes_under_a_real_disconnect():
 
     async def _the_endpoint(the_request):
         async def _the_body():
-            yield b"data: {}\n\n"
-            await _shielded(_the_release())
+            try:
+                yield b"data: {}\n\n"
+            finally:
+                # the release is in the generator's finally, the way
+                # the service's is
+                await _shielded(_the_release())
 
         return StreamingResponse(_the_body())
 
@@ -1414,15 +1420,25 @@ def test_the_shielded_release_completes_under_a_real_disconnect():
             "server": ("localhost", 80),
         }
 
+        the_first_chunk = asyncio.Event()
+
         async def _receive():
-            # the client hangs up
-            await asyncio.sleep(0.2)
+            # the client hangs up as soon as the first chunk is out:
+            # the cancellation lands while the release is still in
+            # flight
+            await the_first_chunk.wait()
             return {"type": "http.disconnect"}
 
         async def _send(a_message):
-            await asyncio.sleep(0.01)
+            # the first chunk goes out, and then the client is gone
+            if a_message["type"] == "http.response.body":
+                the_first_chunk.set()
 
-        await the_app(the_scope, _receive, _send)
+        try:
+            await the_app(the_scope, _receive, _send)
+        except BaseException:
+            # the disconnect cancels the app; that is the case
+            pass
 
         # give the shielded release a moment to finish
         for _ in range(50):
@@ -1433,3 +1449,4 @@ def test_the_shielded_release_completes_under_a_real_disconnect():
     asyncio.run(_go())
 
     assert the_released, "the shielded release did not complete: the lock would sit for its TTL"
+

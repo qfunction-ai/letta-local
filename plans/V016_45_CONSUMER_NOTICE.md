@@ -264,9 +264,9 @@ so an operator can decide whether it affects their deployment.
   client is given.** The client's LOGS carry the type, but the error it
   hands the caller still carries the message.
 
-- **Two cases still hold the lock for its TTL.** The lock's TTL is
+- **Three cases still hold the lock for its TTL.** The lock's TTL is
   about sixteen minutes, and the next turn on that conversation gets
-  the busy 409 until it expires. The two are:
+  the busy 409 until it expires. The three are:
   - **A response that is never iterated.** The client takes the
     connection and never consumes the body: the generator never runs,
     so its finally never runs, and the lock is never released.
@@ -275,9 +275,15 @@ so an operator can decide whether it affects their deployment.
     its terminal update, so no update releases the lock. (The
     BACKGROUND path is not one of them: once the background processor
     starts, it owns the lock, and it releases it when the turn ends.)
-  A client that DISCONNECTS mid-stream is not one of them: the
-  release runs in a shielded scope, so it completes even though the
-  scope was cancelled.
+  - **A client that DISCONNECTS mid-stream, with the runs tracked.**
+    With the runs NOT tracked the release is the generator's own, and
+    it runs in a shielded scope, so it completes even though the scope
+    was cancelled - a disconnect is not one of the cases then. With
+    the runs TRACKED, which is the default, the release is the run's
+    terminal update in the generator's finally, and that update is
+    NOT shielded: a disconnect can cancel it, and the lock sits for
+    its TTL. It affects only the caller's own conversation, and only
+    that caller is locked out until the TTL expires.
 - **The downgrade drops the mappings.** The mapping table is dropped with
   the rest of the schema, so a downgrade leaves no per-user conversation
   markers behind - and the conversations themselves are the tree's own and
