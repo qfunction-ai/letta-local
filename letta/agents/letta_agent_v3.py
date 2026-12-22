@@ -1966,9 +1966,13 @@ class LettaAgentV3(LettaAgentV2):
             # Stop the agent loop on any exception to prevent wasteful retry loops
             # (e.g., if post-step compaction fails, we don't want to keep retrying)
             self.should_continue = False
+            # the log carries the exception's TYPE and the step it
+            # stopped at - and NOT the exception's text, which is the
+            # provider's or the client's own text. The text stays in
+            # the steps table, where the operator can read it.
             self.logger.warning(
                 f"Agent loop stopped due to exception (step_progression={step_progression.name}, "
-                f"exception_type={type(e).__name__}): {error_detail}"
+                f"exception_type={type(e).__name__})"
             )
 
             # This indicates we failed after we decided to stop stepping, which indicates a bug with our flow.

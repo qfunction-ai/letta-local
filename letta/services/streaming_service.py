@@ -3,7 +3,7 @@ import hashlib
 import json
 import time
 from datetime import datetime, timezone
-from typing import AsyncIterator, Dict, List, Optional, Union
+from typing import Any, AsyncIterator, Dict, List, Optional, Union
 from uuid import uuid4
 
 from fastapi.responses import StreamingResponse
@@ -718,6 +718,9 @@ class StreamingService:
         # create run if tracking is enabled
         run = None
         run_update_metadata = None
+        # the exception the turn failed with, so the final update can
+        # reduce the metadata to the error's TYPE
+        the_failed_with: Optional[BaseException] = None
         # whether the turn failed before the generator was returned
         the_turn_failed = False
         # the run's status, initialised: a cancellation during the
@@ -944,6 +947,7 @@ class StreamingService:
             raise
         except Exception as e:
             the_turn_failed = True
+            the_failed_with = e
             if settings.track_agent_run:
                 run_update_metadata = {"error": _the_error_for_the_run(run_type, e)}
                 run_status = RunStatus.failed
@@ -967,7 +971,11 @@ class StreamingService:
                         # it, and without it every background turn
                         # raises a TypeError in this finally
                         update=_merge_security_flags(
-                            RunUpdate(status=run_status, metadata=run_update_metadata), agent_loop
+                            RunUpdate(
+                                status=run_status,
+                                metadata=_the_metadata_for_the_surface(run_type, run_update_metadata, the_failed_with),
+                            ),
+                            agent_loop,
                         ),
                         actor=actor,
                         lock_token=lock_token,
@@ -976,7 +984,13 @@ class StreamingService:
                 await self.server.run_manager.update_run_by_id_async(
                     run_id=run.id,
                     conversation_id=lock_key,  # Use lock_key for lock release
-                    update=_merge_security_flags(RunUpdate(status=run_status, metadata=run_update_metadata), agent_loop),
+                    update=_merge_security_flags(
+                        RunUpdate(
+                            status=run_status,
+                            metadata=_the_metadata_for_the_surface(run_type, run_update_metadata, the_failed_with),
+                        ),
+                        agent_loop,
+                    ),
                     actor=actor,
                     lock_token=lock_token,
                 )
@@ -1882,6 +1896,36 @@ def _the_error_for_the_run(run_type: str, the_error: Exception) -> str:
     if run_type == "openai_chat_completions":
         return type(the_error).__name__
     return str(the_error)
+
+
+def _the_metadata_for_the_surface(
+    run_type: str,
+    the_metadata: Optional[Dict[str, Any]],
+    the_error: Optional[BaseException],
+) -> Optional[Dict[str, Any]]:
+    """The run's metadata, reduced for a surface run.
+
+    The generator's own branches write the exception's TEXT into the
+    metadata, and the text is the provider's or the client's. So just
+    before the run's final update the metadata is reduced: the run's
+    id, and the error's TYPE - and never the text.
+
+    The native routes keep the text, because their operators read the
+    run's row.
+    """
+    if run_type != "openai_chat_completions":
+        return the_metadata
+    if the_metadata is None:
+        return None
+
+    the_reduced = {}
+    for a_key, a_value in the_metadata.items():
+        if a_key == "error":
+            # the error's TYPE, and not its text
+            the_reduced[a_key] = type(the_error).__name__ if the_error is not None else "error"
+            continue
+        the_reduced[a_key] = a_value
+    return the_reduced
 
 
 def _the_stop_reason_value(stop_reason_type) -> str:

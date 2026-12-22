@@ -580,9 +580,24 @@ async def create_chat_completion(
         # which is the provider's or the client's own text.
         import logging as _logging
 
-        _logging.getLogger("letta.surface").error(
-            "the surface's turn failed: %s (run %s)",
-            type(the_error).__name__,
-            getattr(the_error, "run_id", None),
-        )
+        # the log's level follows the status: a 4xx is the client's
+        # own refusal and not the service's failure, so it is an INFO
+        # - and it is not called a FAILED TURN, because the turn was
+        # refused and not failed.
+        from letta.schemas.openai.chat_completion_response import the_surface_status
+
+        the_status = the_surface_status(the_error)
+        the_logger = _logging.getLogger("letta.surface")
+        if the_status < 500:
+            the_logger.info(
+                "the surface's request was refused: %s (run %s)",
+                type(the_error).__name__,
+                getattr(the_error, "run_id", None),
+            )
+        else:
+            the_logger.error(
+                "the surface's turn failed: %s (run %s)",
+                type(the_error).__name__,
+                getattr(the_error, "run_id", None),
+            )
         return the_surface_error_response(the_error)
