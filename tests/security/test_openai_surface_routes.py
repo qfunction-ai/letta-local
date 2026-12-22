@@ -1081,6 +1081,59 @@ def test_the_trailing_slash_gets_the_surface_shape():
     assert the_body["error"].get("type") == "unauthorized", f"the type is wrong: {the_response.text[:200]}"
 
 
+def test_the_status_table_agrees_with_the_apps_own_handlers():
+    """The status table agrees with the app's OWN handlers.
+
+    The surface's table gives each exception the status the tree's own
+    handler gives it. A handler that the table does not know is a
+    table that will drift - so the case compares the two lists: every
+    handler the app registers has a status, and the status is the one
+    the handler gives.
+    """
+    from letta.server.rest_api.app import app
+    from letta.schemas.openai.chat_completion_response import the_surface_status
+
+    # the app's own handlers, by the exception they handle, and the
+    # status each one answers with
+    the_handlers = {}
+    for the_exception, the_handler in app.exception_handlers.items():
+        if not isinstance(the_exception, type):
+            continue
+        the_handlers[the_exception] = the_handler
+
+    # the handler's status: the answer it builds for a refusal. The
+    # app's handlers are partials with a `code`, so that is where the
+    # status is.
+    the_expected = {}
+    for the_exception, the_handler in the_handlers.items():
+        the_status = getattr(the_handler, "keywords", {}).get("code")
+        if the_status is None:
+            the_status = getattr(the_handler, "_the_status", None)
+        if the_status is None:
+            the_status = getattr(the_handler, "status_code", None)
+        if the_status is None:
+            continue
+        the_expected[the_exception] = the_status
+
+    assert the_expected, "the app registers no handler with a status"
+
+    for the_exception, the_status in the_expected.items():
+        # the probe: the exception with whatever arguments it needs
+        the_arguments = []
+        for a_parameter in __import__("inspect").signature(the_exception.__init__).parameters.values():
+            if a_parameter.default is not a_parameter.empty:
+                break
+            if a_parameter.name == "self":
+                continue
+            the_arguments.append("the probe")
+        the_probe = the_exception(*the_arguments)
+        the_actual = the_surface_status(the_probe)
+        assert the_actual == the_status, (
+            f"{the_exception.__name__} is {the_actual} on the surface and "
+            f"{the_status} in the app's own handler"
+        )
+
+
 def test_the_final_chunk_carries_the_mapped_finish_reason():
     """The final chunk's finish_reason comes from the stop reason.
 

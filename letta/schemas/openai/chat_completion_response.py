@@ -230,11 +230,24 @@ def the_surface_status(exc: Exception) -> int:
 def _the_tree_status(exc: Exception) -> Optional[int]:
     """The status the TREE'S OWN handler gives this exception.
 
-    The tree's handlers are the truth: a 429 for the rate limit, a 400
-    for a bad request, a 401 for an authentication failure, a 402 for
-    the credits, a 403 for a denied permission, a 502 for a broken MCP
-    connection, a 503 for a database timeout and a 504 for a timeout.
+    The tree's handlers are the truth, and they are READ from the app
+    itself: the app registers a handler per exception, and the status
+    is the one that handler answers with. So the table cannot drift
+    from the tree - a handler the app adds is a status the surface
+    gets, and a handler the app changes is a status the surface
+    changes with it.
+
+    The LLM errors are the exception: they are not registered by the
+    app, and their statuses are the ones the LLM layer gives them - a
+    429 for the rate limit, a 400 for a bad request, a 401 for an
+    authentication failure, a 402 for the credits, a 403 for a denied
+    permission, a 502 for a broken MCP connection, a 503 for a
+    database timeout and a 504 for a timeout.
     """
+    the_from_the_app = _the_status_from_the_app(exc)
+    if the_from_the_app is not None:
+        return the_from_the_app
+
     from letta.errors import (
         BedrockPermissionError,
         LettaMCPConnectionError,
@@ -263,6 +276,39 @@ def _the_tree_status(exc: Exception) -> Optional[int]:
     if isinstance(exc, DatabaseTimeoutError):
         return 503
     return None
+
+
+def _the_status_from_the_app(exc: Exception) -> Optional[int]:
+    """The status the app's OWN handler gives this exception.
+
+    The app registers a handler per exception, and the handler is a
+    partial with the status it answers with. So the app is the source
+    of truth, and the surface cannot drift from it.
+    """
+    try:
+        from letta.server.rest_api.app import app
+    except Exception:
+        return None
+
+    # the MOST SPECIFIC handler wins: an exception may subclass
+    # another one the app also handles (a constraint violation is a
+    # ValueError), and the app registers the specific one with the
+    # specific status
+    the_best = None
+    the_best_depth = -1
+    for the_exception, the_handler in app.exception_handlers.items():
+        if not isinstance(the_exception, type) or not isinstance(exc, the_exception):
+            continue
+        the_depth = len(the_exception.__mro__)
+        if the_depth <= the_best_depth:
+            continue
+        the_status = getattr(the_handler, "keywords", {}).get("code")
+        if the_status is None:
+            the_status = getattr(the_handler, "status_code", None)
+        if isinstance(the_status, int):
+            the_best = the_status
+            the_best_depth = the_depth
+    return the_best
 
 
 def the_surface_error_response(exc: Exception, the_status: Optional[int] = None, the_message: Optional[str] = None):
