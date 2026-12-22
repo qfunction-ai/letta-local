@@ -867,3 +867,127 @@ def test_the_service_works_on_sqlite(registry):
     assert the_fourth != the_first, f"the two users share a conversation on SQLite: {the_fourth}"
 
 
+def test_the_stop_reason_table_covers_every_member():
+    """The stop-reason table's keys EQUAL the enum's members.
+
+    Every member of StopReasonType is a hand decision, so a new one
+    must fail until it is mapped - and an unmapped member fails CLOSED,
+    to an error, and never to "stop".
+    """
+    from letta.schemas.letta_stop_reason import StopReasonType
+    from letta.services.streaming_service import _THE_STOP_REASON_TABLE, _the_finish_reason
+
+    the_members = set(StopReasonType)
+    the_keys = set(_THE_STOP_REASON_TABLE)
+
+    assert the_keys == the_members, (
+        f"the table's keys do not match the enum: "
+        f"missing {sorted(a.value for a in the_members - the_keys)}, "
+        f"extra {sorted(a.value for a in the_keys - the_members)}"
+    )
+
+    # every mapped member is either a finish reason or an error
+    for a_member in the_members:
+        the_finish, the_message = _the_finish_reason(a_member)
+        if the_message is None:
+            assert the_finish in ("stop", "length"), (
+                f"{a_member.value} maps to {the_finish}, which is not an OpenAI finish reason"
+            )
+        else:
+            assert the_finish == "error", f"{a_member.value} maps to {the_finish} with a message"
+
+    # and "tool_calls" and "content_filter" are never emitted
+    from letta.services.streaming_service import _THE_FINISH_REASONS
+
+    assert _THE_FINISH_REASONS == ("stop", "length"), (
+        f"the surface emits {_THE_FINISH_REASONS}, and it must emit only stop and length"
+    )
+
+
+def test_the_final_chunk_carries_the_mapped_finish_reason():
+    """The final chunk's finish_reason comes from the stop reason.
+
+    The transformer used to hardcode "stop", so every run - including
+    a failed one - ended with a 200 and an empty content.
+    """
+    import asyncio
+    import json
+
+    from letta.services.streaming_service import OpenAIChatCompletionsStreamTransformer
+
+    async def _the_stream(a_stop_reason):
+        yield "data: " + json.dumps({"message_type": "stop_reason", "stop_reason": a_stop_reason}) + "\n\n"
+        yield "data: [DONE]\n\n"
+
+    async def _the_chunks(a_stop_reason):
+        the_transformer = OpenAIChatCompletionsStreamTransformer(model="agent-1", completion_id="chatcmpl-1")
+        the_chunks = []
+        async for a_chunk in the_transformer.transform_stream(_the_stream(a_stop_reason)):
+            the_chunks.append(a_chunk)
+        return the_chunks
+
+    # end_turn -> stop
+    the_chunks = asyncio.run(_the_chunks("end_turn"))
+    the_final = [a_chunk for a_chunk in the_chunks if "finish_reason" in a_chunk]
+    assert len(the_final) == 1, f"the stream did not end with one chunk: {the_chunks}"
+    assert '"finish_reason":"stop"' in the_final[0], f"end_turn did not give stop: {the_final[0]}"
+
+    # max_steps -> length
+    the_chunks = asyncio.run(_the_chunks("max_steps"))
+    the_final = [a_chunk for a_chunk in the_chunks if "finish_reason" in a_chunk]
+    assert len(the_final) == 1, f"the stream did not end with one chunk: {the_chunks}"
+    assert '"finish_reason":"length"' in the_final[0], f"max_steps did not give length: {the_final[0]}"
+
+    # a FAILED stop is an error event, and never a 200 with empty
+    # content
+    for a_failed in ("error", "cancelled", "insufficient_credits", "requires_approval"):
+        the_chunks = asyncio.run(_the_chunks(a_failed))
+        the_with_finish = [a_chunk for a_chunk in the_chunks if '"finish_reason":"stop"' in a_chunk]
+        assert not the_with_finish, f"{a_failed} ended with a stop chunk: {the_chunks}"
+        the_errors = [a_chunk for a_chunk in the_chunks if '"error"' in a_chunk]
+        assert len(the_errors) == 1, f"{a_failed} did not produce one error event: {the_chunks}"
+
+
+def test_the_error_frame_gives_a_fixed_message_and_not_the_providers():
+    """The native error frame becomes an OpenAI error event with a FIXED
+    message.
+
+    The provider's own message and detail are in the native frame, and
+    they never reach the client.
+    """
+    import asyncio
+    import json
+
+    from letta.services.streaming_service import OpenAIChatCompletionsStreamTransformer
+
+    async def _the_stream():
+        yield "event: error\ndata: " + json.dumps(
+            {
+                "error_type": "llm_timeout",
+                "message": "the provider's own message",
+                "detail": "the provider's own detail",
+            }
+        ) + "\n\n"
+
+    async def _the_chunks():
+        the_transformer = OpenAIChatCompletionsStreamTransformer(model="agent-1", completion_id="chatcmpl-1")
+        the_chunks = []
+        async for a_chunk in the_transformer.transform_stream(_the_stream()):
+            the_chunks.append(a_chunk)
+        return the_chunks
+
+    the_chunks = asyncio.run(_the_chunks())
+
+    the_errors = [a_chunk for a_chunk in the_chunks if '"error"' in a_chunk]
+    assert len(the_errors) == 1, f"the error frame did not produce one error event: {the_chunks}"
+
+    # the FIXED message, by the error's type
+    assert "The LLM request timed out" in the_errors[0], f"the fixed message is not there: {the_errors[0]}"
+
+    # and NOT the provider's own text
+    assert "the provider's own message" not in the_errors[0], f"the provider's message leaked: {the_errors[0]}"
+    assert "the provider's own detail" not in the_errors[0], f"the provider's detail leaked: {the_errors[0]}"
+
+    # and no stop chunk follows
+    the_stops = [a_chunk for a_chunk in the_chunks if '"finish_reason":"stop"' in a_chunk]
+    assert not the_stops, f"a stop chunk followed the error: {the_chunks}"

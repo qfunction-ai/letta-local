@@ -1516,6 +1516,83 @@ class StreamingService:
         )
 
 
+# The OpenAI shape's finish_reason values the surface emits: "stop"
+# and "length", and only those. "tool_calls" and "content_filter" are
+# never emitted - the surface's agent calls its own tools, and there is
+# no content filter here.
+_THE_FINISH_REASONS = ("stop", "length")
+
+
+# The stop-reason table: EVERY member of StopReasonType, and what the
+# surface does for it. There is no default: a member that is not in
+# this table fails closed, to an error event, and never to "stop".
+#
+# The keys are checked against the enum by a test, so a new member
+# fails until it is mapped.
+#
+# The values are:
+#   ("stop", None)     - a 200, with this finish_reason
+#   ("length", None)   - a 200, with this finish_reason
+#   ("error", message) - an error event, with this fixed message
+_THE_STOP_REASON_TABLE: dict[StopReasonType, tuple[Optional[str], Optional[str]]] = {
+    # the turn ended normally
+    StopReasonType.end_turn: ("stop", None),
+    StopReasonType.tool_rule: ("stop", None),
+    # the turn ran out of steps
+    StopReasonType.max_steps: ("length", None),
+    # the turn needs a human to answer an approval
+    StopReasonType.requires_approval: ("error", "the run is waiting for an approval"),
+    # the turn could not pay for itself
+    StopReasonType.insufficient_credits: ("error", "the run ran out of credits"),
+    # the turn was cancelled
+    StopReasonType.cancelled: ("error", "the run was cancelled"),
+    # every failed stop is an error, and never a 200 with empty content
+    StopReasonType.error: ("error", "the run ended in an error"),
+    StopReasonType.llm_api_error: ("error", "the run ended in an error"),
+    StopReasonType.invalid_llm_response: ("error", "the run ended in an error"),
+    StopReasonType.invalid_tool_call: ("error", "the run ended in an error"),
+    StopReasonType.no_tool_call: ("error", "the run ended in an error"),
+    StopReasonType.max_tokens_exceeded: ("error", "the run ended in an error"),
+    StopReasonType.max_wall_clock_exceeded: ("error", "the run ended in an error"),
+    StopReasonType.context_window_overflow_in_system_prompt: ("error", "the run ended in an error"),
+}
+
+
+# The FIXED message for each error type the native stream emits. The
+# native frame carries the provider's own message and detail; these
+# are what the client gets instead.
+_THE_FIXED_ERROR_MESSAGES = {
+    "llm_timeout": "The LLM request timed out. Please try again.",
+    "llm_rate_limit": "Rate limit exceeded for LLM model provider. Please wait before making another request.",
+    "llm_authentication": "Authentication failed with the LLM model provider.",
+    "llm_empty_response": "LLM returned an empty response.",
+    "llm_error": "An error occurred with the LLM request.",
+    "stream_incomplete": "The stream ended unexpectedly.",
+}
+
+
+def _the_fixed_error_message(error_type: str) -> str:
+    """The FIXED message for an error type.
+
+    An error type that is not in the table gets a FIXED generic
+    message: the provider's own text never reaches the client.
+    """
+    return _THE_FIXED_ERROR_MESSAGES.get(error_type, "An error occurred with the LLM request.")
+
+
+def _the_finish_reason(stop_reason_type: StopReasonType) -> tuple[Optional[str], Optional[str]]:
+    """The surface's answer for a stop reason: the finish_reason and
+    the error message.
+
+    An unmapped member FAILS CLOSED: it is an error with a fixed
+    message, and never "stop".
+    """
+    the_mapped = _THE_STOP_REASON_TABLE.get(stop_reason_type)
+    if the_mapped is None:
+        return ("error", "the run ended in an error")
+    return the_mapped
+
+
 class OpenAIChatCompletionsStreamTransformer:
     """
     Transforms Letta streaming messages into OpenAI ChatCompletionChunk format.
@@ -1534,6 +1611,46 @@ class OpenAIChatCompletionsStreamTransformer:
         self.completion_id = completion_id
         self.first_chunk = True
         self.created = int(time.time())
+        # the finish_reason the final chunk carries: it comes from the
+        # stop reason, through the table. "stop" is the default ONLY
+        # for a stream that ended without one - a mapped stop reason
+        # always replaces it.
+        self._the_finish_reason = "stop"
+
+    def _the_error_chunk(self, the_error: LettaErrorMessage) -> ChatCompletionChunk:
+        """The OpenAI error chunk for a native error frame.
+
+        The message is FIXED by the error's type: the native frame's
+        own message and detail are the provider's, and they never
+        reach the client.
+
+        It carries NO finish reason: an error is not a finished
+        completion, so a client that reads the finish reason does not
+        see a "stop".
+        """
+        return ChatCompletionChunk(
+            id=self.completion_id,
+            object="chat.completion.chunk",
+            created=self.created,
+            model=self.model,
+            choices=[],
+            error={"message": _the_fixed_error_message(the_error.error_type), "type": the_error.error_type},
+        )
+
+    def _the_error_event(self, stop_reason_type, the_message: str) -> ChatCompletionChunk:
+        """The OpenAI error chunk for a failed stop.
+
+        The message is FIXED by the table, and it carries NO finish
+        reason: a failed stop is not a finished completion.
+        """
+        return ChatCompletionChunk(
+            id=self.completion_id,
+            object="chat.completion.chunk",
+            created=self.created,
+            model=self.model,
+            choices=[],
+            error={"message": the_message, "type": str(stop_reason_type)},
+        )
 
     # TODO: This is lowkey really ugly and poor code design, but this works fine for now
     def _parse_sse_chunk(self, sse_string: str):
@@ -1547,6 +1664,23 @@ class OpenAIChatCompletionsStreamTransformer:
             Parsed message object or None if can't parse
         """
         try:
+            # the ERROR frame: the native stream's error, which the
+            # surface turns into an OpenAI error event. The native
+            # message and detail are the PROVIDER's, and they never
+            # reach the client.
+            if sse_string.startswith("event: error"):
+                the_payload = sse_string[len("event: error") :].strip()
+                if the_payload.startswith("data: "):
+                    the_payload = the_payload[len("data: ") :].strip()
+                if the_payload:
+                    the_data = json.loads(the_payload)
+                    the_error = the_data.get("error", the_data)
+                    # the run id is not always in the frame, and the
+                    # error chunk does not need it
+                    the_error.setdefault("run_id", "")
+                    return LettaErrorMessage(**the_error)
+                return None
+
             # strip SSE formatting
             if sse_string.startswith("data: "):
                 json_str = sse_string[6:].strip()
@@ -1566,8 +1700,10 @@ class OpenAIChatCompletionsStreamTransformer:
                 elif message_type == "usage_statistics":
                     return LettaUsageStatistics(**data)
                 elif message_type == "stop_reason":
-                    # skip stop_reason, we use [DONE] instead
-                    return None
+                    # the stop reason is KEPT: the final chunk's
+                    # finish_reason comes from it, and the table
+                    # decides what the surface does for it
+                    return LettaStopReason(**data)
                 else:
                     # other message types we skip
                     return None
@@ -1601,6 +1737,27 @@ class OpenAIChatCompletionsStreamTransformer:
                     async for sse_chunk in self._process_assistant_message(chunk):
                         yield sse_chunk
 
+                # the ERROR frame: an OpenAI error event with a FIXED
+                # message for the error's type. The native message and
+                # detail are the provider's, and they never reach the
+                # client. No stop chunk follows.
+                elif isinstance(chunk, LettaErrorMessage):
+                    yield f"data: {self._the_error_chunk(chunk).model_dump_json()}\n\n"
+                    yield "data: [DONE]\n\n"
+                    return
+
+                # the STOP REASON: it decides the final chunk's
+                # finish_reason, through the table
+                elif isinstance(chunk, LettaStopReason):
+                    the_finish_reason, the_error_message = _the_finish_reason(chunk.stop_reason)
+                    if the_error_message is not None:
+                        # a failed stop is an ERROR event, never a 200
+                        # with empty content
+                        yield f"data: {self._the_error_event(chunk.stop_reason, the_error_message).model_dump_json()}\n\n"
+                        yield "data: [DONE]\n\n"
+                        return
+                    self._the_finish_reason = the_finish_reason
+
                 # handle completion status
                 elif chunk == MessageStreamStatus.done:
                     # emit final chunk with finish_reason
@@ -1613,7 +1770,7 @@ class OpenAIChatCompletionsStreamTransformer:
                             Choice(
                                 index=0,
                                 delta=ChoiceDelta(),
-                                finish_reason="stop",
+                                finish_reason=self._the_finish_reason,
                             )
                         ],
                     )
