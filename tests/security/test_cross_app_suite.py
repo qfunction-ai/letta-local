@@ -3569,3 +3569,129 @@ def test_a_turn_succeeds_after_the_run_creation_failed(world, suite_app, the_ide
     assert the_second.status_code != 409, (
         f"the second turn was refused: the lock was not released - {the_second.text[:200]}"
     )
+
+
+def test_a_full_resend_through_the_route_is_accepted(world, suite_app, the_identity_config_is_removed_afterwards):
+    """A FULL resend through the route is accepted.
+
+    A client that resends the whole conversation every turn - the
+    system prompt, the assistant's answers, the earlier user turns -
+    has its earlier turns DROPPED, and the trailing block of user
+    turns is delivered. The refusal of a normal resend was a bug.
+    """
+    import asyncio
+
+    import httpx
+
+    token = world["tokens"]["b"]
+    assertion = _a_verified_assertion(world)
+    agent_id = _an_agent_on_side_b(world, suite_app, assertion)
+
+    async def _go():
+        transport = httpx.ASGITransport(app=suite_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            return await http.post(
+                "/v1/openai/chat/completions",
+                json={
+                    "model": agent_id,
+                    "messages": [
+                        {"role": "system", "content": "the system prompt"},
+                        {"role": "user", "content": "the first turn"},
+                        {"role": "assistant", "content": "the first answer"},
+                        {"role": "user", "content": "the second turn"},
+                        {"role": "assistant", "content": "the second answer"},
+                        {"role": "user", "content": "the third turn"},
+                    ],
+                    "stream": True,
+                },
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "X-Letta-User-Assertion": assertion,
+                },
+            )
+
+    the_response = asyncio.run(_go())
+
+    assert the_response.status_code != 400, f"the resend was refused: {the_response.text[:300]}"
+    assert "no new user message" not in the_response.text.lower(), (
+        f"the resend was refused as a request with no new user message: {the_response.text[:300]}"
+    )
+
+
+def test_the_discarded_counts_reach_the_runs_metadata(world, suite_app, the_identity_config_is_removed_afterwards):
+    """The discarded counts reach the RUN's metadata.
+
+    The counts are COUNTS: how many turns of each role the client sent
+    and the server dropped. Never the content - a discarded system
+    prompt can carry anything.
+    """
+    import asyncio
+
+    import httpx
+
+    token = world["tokens"]["b"]
+    assertion = _a_verified_assertion(world)
+    agent_id = _an_agent_on_side_b(world, suite_app, assertion)
+
+    async def _go():
+        transport = httpx.ASGITransport(app=suite_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            return await http.post(
+                "/v1/openai/chat/completions",
+                json={
+                    "model": agent_id,
+                    "messages": [
+                        {"role": "system", "content": "the system prompt"},
+                        {"role": "user", "content": "the first turn"},
+                        {"role": "assistant", "content": "the first answer"},
+                        {"role": "user", "content": "the second turn"},
+                    ],
+                    "stream": True,
+                },
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "X-Letta-User-Assertion": assertion,
+                },
+            )
+
+    asyncio.run(_go())
+
+    # the run's metadata, read back
+    async def _the_counts():
+        from sqlalchemy import select
+
+        from letta.orm.run import Run as RunModel
+        from letta.server.db import db_registry
+
+        async with db_registry.async_session() as session:
+            the_rows = (
+                await session.execute(
+                    select(RunModel)
+                    .where(RunModel.agent_id == agent_id)
+                    .order_by(RunModel.created_at.desc())
+                    .limit(5)
+                )
+            ).scalars().all()
+            # the run's metadata column is named metadata_ (the name
+            # 'metadata' is the ORM's own)
+            return [dict(a_row.metadata_ or {}) for a_row in the_rows]
+
+    the_metadatas = asyncio.run(_the_counts())
+
+    the_found = None
+    for a_metadata in the_metadatas:
+        if "discarded_turn_counts" in a_metadata:
+            the_found = a_metadata["discarded_turn_counts"]
+            break
+
+    assert the_found is not None, (
+        f"no run carries the discarded counts: {the_metadatas}"
+    )
+    # and they are COUNTS
+    assert isinstance(the_found, dict), f"the counts are not a dict: {the_found}"
+    for a_role, a_count in the_found.items():
+        assert isinstance(a_count, int), f"the count for {a_role} is not a number: {a_count}"
+    assert the_found.get("system") == 1, f"the system's count is wrong: {the_found}"
+    assert the_found.get("assistant") == 1, f"the assistant's count is wrong: {the_found}"
+    # and NO content
+    assert "prompt" not in str(the_found), f"the counts carry content: {the_found}"
