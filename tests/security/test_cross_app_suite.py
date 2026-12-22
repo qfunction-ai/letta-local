@@ -3282,3 +3282,107 @@ def test_an_over_cap_chunked_body_is_refused_with_413(world, suite_app, the_iden
     response = _run(_go())
 
     assert response.status_code == 413, f"the answer was {response.status_code}: {response.text[:200]}"
+
+
+def test_the_same_user_gets_the_same_conversation_twice(world, suite_app, the_identity_config_is_removed_afterwards):
+    """The same user gets the SAME conversation twice, at the route.
+
+    With no header, the user's own conversation is created on first
+    use and found after that - so two turns are on one conversation.
+    """
+    token = world["tokens"]["b"]
+    assertion = _a_verified_assertion(world)
+    agent_id = _an_agent_on_side_b(world, suite_app, assertion)
+
+    the_first = _the_conversation_after_a_turn(world, suite_app, assertion, agent_id, token)
+    the_second = _the_conversation_after_a_turn(world, suite_app, assertion, agent_id, token)
+
+    assert the_first is not None, "the first turn created no conversation"
+    assert the_first == the_second, f"the conversation changed: {the_first} then {the_second}"
+
+
+def _the_conversation_after_a_turn(world, suite_app, assertion, agent_id, token):
+    """The conversation the user's turn was on, read from the tree's own
+    table."""
+    import asyncio
+
+    from letta.server.db import db_registry
+
+    _call(
+        suite_app,
+        "POST",
+        "/v1/openai/chat/completions",
+        {
+            "Authorization": f"Bearer {token}",
+            "X-Letta-User-Assertion": assertion,
+        },
+        {
+            "model": agent_id,
+            "messages": [{"role": "user", "content": "hello"}],
+            "stream": True,
+        },
+    )
+
+    async def _go():
+        from sqlalchemy import select
+
+        from letta.orm.conversation import Conversation as ConversationModel
+
+        async with db_registry.async_session() as session:
+            the_row = (
+                await session.execute(
+                    select(ConversationModel)
+                    .where(ConversationModel.agent_id == agent_id)
+                    .order_by(ConversationModel.created_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            return the_row.id if the_row is not None else None
+
+    return asyncio.run(_go())
+
+
+def test_the_latest_mirror_names_the_conversation_too(world, suite_app, the_identity_config_is_removed_afterwards):
+    """The /latest mirror names the conversation too.
+
+    The mirror is the same route under another prefix, so the header
+    works there as well - and a conversation the caller may not name
+    is the same fixed 404.
+
+    The mirror is the PRODUCTION app's: the suite's own app registers
+    the /v1 routes only.
+    """
+    import asyncio
+
+    import httpx
+
+    from letta.server.rest_api.app import app as production_app
+
+    token = world["tokens"]["b"]
+    assertion = _a_verified_assertion(world)
+    agent_id = _an_agent_on_side_b(world, suite_app, assertion)
+
+    async def _go():
+        transport = httpx.ASGITransport(app=production_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            return await http.post(
+                "/latest/openai/chat/completions",
+                json={
+                    "model": agent_id,
+                    "messages": [{"role": "user", "content": "hello"}],
+                    "stream": True,
+                },
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "X-Letta-User-Assertion": assertion,
+                    "X-Letta-Conversation-Id": "conv-00000000-0000-4000-8000-00000000fffe",
+                },
+            )
+
+    response = asyncio.run(_go())
+
+    assert response.status_code == 404, f"the answer was {response.status_code}: {response.text[:200]}"
+    # and it is the FIXED 404 - the same body the /v1 path gives
+    assert "conversation not found" in response.text.lower(), (
+        f"the body is not the fixed one: {response.text[:200]}"
+    )
