@@ -1462,11 +1462,12 @@ class OpenAIClient(LLMClientBase):
         # Log OpenRouter upstream provider errors with searchable tag
         if llm_config and self._is_openrouter_request(llm_config):
             or_provider = self._extract_openrouter_provider(e)
+            # the log carries the error's TYPE and the upstream's
+            # provider - the message can carry the upstream's body
             logger.warning(
                 f"[OPENROUTER_PROVIDER_ERROR] handle={llm_config.handle} "
                 f"upstream_provider={or_provider} error_type={type(e).__name__} "
-                f"status={getattr(e, 'status_code', None)} "
-                f"message={str(e)[:500]}"
+                f"status={getattr(e, 'status_code', None)}"
             )
 
         if isinstance(e, openai.APITimeoutError):

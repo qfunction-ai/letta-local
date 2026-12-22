@@ -7,12 +7,12 @@ routes answer, both override rows are read back, the effect holds
 off), and each audit event is filed under the agent's organization."""
 
 import asyncio
-import uuid
 import unittest.mock
+import uuid
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from types import SimpleNamespace
 
 
 class _FakeRegistry:
@@ -41,7 +41,6 @@ async def _make_engine():
     from letta.orm.agent import Agent  # noqa: F401
     from letta.orm.agent_security_overrides import AgentSecurityOverride, ToolNetworkGrant  # noqa: F401
     from letta.orm.base import Base
-    from letta.orm.organization import Organization
     from letta.orm.user import User  # noqa: F401
 
     engine = create_async_engine("sqlite+aiosqlite://", connect_args={"check_same_thread": False})
@@ -61,6 +60,9 @@ def registry():
     with unittest.mock.patch("letta.server.db.db_registry", fake), \
             unittest.mock.patch("letta.services.agent_manager.db_registry", fake), \
             unittest.mock.patch("letta.services.user_manager.db_registry", fake), \
+            unittest.mock.patch("letta.services.provider_manager.db_registry", fake), \
+            unittest.mock.patch("letta.services.message_manager.db_registry", fake), \
+            unittest.mock.patch("letta.services.passage_manager.db_registry", fake), \
             unittest.mock.patch("letta.security.agent_security.db_registry", fake, create=True):
         yield engine
     _FakeRegistry._current = None
@@ -187,7 +189,6 @@ def test_the_admin_opt_out_routes_work_for_an_app_org_agent(registry):
 
 
 def _recorder(sink):
-    import letta.security.audit as _audit
 
     async def _log(self, **kw):
         sink.append(kw)

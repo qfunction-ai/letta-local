@@ -108,16 +108,24 @@ def provider_endpoint(typed_provider, provider_type: ProviderType) -> Optional[s
     return server_base_url(provider_type.value)
 
 
+from letta.server.db import db_registry  # noqa: F401  (the module's own name, for the tests that patch it)
+
+
 def _the_registry():
     """The tree's current database registry.
 
-    It is read at CALL time, and it is read from THIS module's own
-    name - so the tests that patch `letta.services.provider_manager.
-    db_registry` reach it, and the tests that patch `letta.server.db.
-    db_registry` reach it too: the name below is bound to whatever
-    `letta.server.db.db_registry` holds at import, and a module that
-    bound it at import would keep the old one.
+    It is read at CALL time, and from THIS module's own name - so the
+    tests that patch `letta.services.provider_manager.db_registry`
+    reach it. The module's name is bound at import, so it holds
+    whatever `letta.server.db.db_registry` held then; the fixture
+    patches the module names for the tests that need a different one.
     """
+    import sys
+
+    the_module = sys.modules[__name__]
+    the_registry = getattr(the_module, "db_registry", None)
+    if the_registry is not None:
+        return the_registry
 
     from letta.server import db as _db_module
 
@@ -126,19 +134,6 @@ def _the_registry():
 
 
 
-
-def __getattr__(name):
-    """The module's own `db_registry` name.
-
-    The tests patch `letta.services.provider_manager.db_registry`, and the
-    tree's registry is read at CALL time - so the name follows
-    `letta.server.db.db_registry` unless a test replaces it.
-    """
-    if name == "db_registry":
-        from letta.server import db as _db_module
-
-        return _db_module.db_registry
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 class ProviderManager:
     @enforce_types
