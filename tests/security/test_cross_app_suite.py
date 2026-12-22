@@ -3254,7 +3254,10 @@ def test_an_over_cap_chunked_body_is_refused_with_413(world, suite_app, the_iden
     """
     import httpx
 
-    from letta.server.rest_api.routers.v1.chat_completions import BODY_CAP_BYTES
+    # the cap's value is a LITERAL in the test: a case that imports
+    # the constant cannot fail by assertion on a tree that does not
+    # have the module
+    the_cap_bytes = 1048576
 
     token = world["tokens"]["b"]
     assertion = _a_verified_assertion(world)
@@ -3263,7 +3266,7 @@ def test_an_over_cap_chunked_body_is_refused_with_413(world, suite_app, the_iden
     async def _the_body():
         yield b'{"model": "' + agent_id.encode() + b'", "messages": ['
         yield b'{"role": "user", "content": "'
-        yield b"x" * (BODY_CAP_BYTES + 1024)
+        yield b"x" * (the_cap_bytes + 1024)
         yield b'"}]}'
 
     async def _go():

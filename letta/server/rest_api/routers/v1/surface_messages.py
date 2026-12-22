@@ -102,12 +102,22 @@ def _the_message_as_dict(a_message: Any) -> Dict[str, Any]:
         the_role = a_message.get("role", "user")
         if hasattr(the_content, "__iter__") and not isinstance(the_content, (str, list)):
             the_content = list(the_content)
-        return {"role": the_role, "content": the_content}
+        # the tool_calls are KEPT: an assistant turn that carries them
+        # is a 400, and a dict without them would make that refusal
+        # unreachable
+        the_dict = {"role": the_role, "content": the_content}
+        if a_message.get("tool_calls"):
+            the_dict["tool_calls"] = a_message["tool_calls"]
+        return the_dict
 
     the_content = getattr(a_message, "content", None)
     if hasattr(the_content, "__iter__") and not isinstance(the_content, (str, list)):
         the_content = list(the_content)
-    return {"role": getattr(a_message, "role", "user"), "content": the_content}
+    the_dict = {"role": getattr(a_message, "role", "user"), "content": the_content}
+    the_tool_calls = getattr(a_message, "tool_calls", None)
+    if the_tool_calls:
+        the_dict["tool_calls"] = the_tool_calls
+    return the_dict
 
 
 def _the_part_as_dict(a_part: Any) -> Optional[Dict[str, Any]]:
@@ -158,6 +168,33 @@ def _the_turns(messages: List[Dict[str, Any]]) -> TheSurfaceTurns:
         the_start -= 1
 
     if the_start == len(messages):
+        # There is no trailing user turn. But the role that ended the
+        # array may be one that is REFUSED in its own right - a tool
+        # turn, a function turn, an assistant turn with tool_calls - and
+        # that refusal says what was wrong. Only a message list that
+        # holds no user turn at all is "no new user message".
+        the_last = messages[-1] if messages else {}
+        the_last_role = str(the_last.get("role", "user"))
+        if the_last.get("tool_calls"):
+            raise LettaInvalidArgumentError(
+                "an assistant turn with tool_calls cannot be given to the agent",
+                argument_name="messages",
+            )
+        if the_last_role == "tool":
+            raise LettaInvalidArgumentError(
+                "the role tool is not accepted on this endpoint",
+                argument_name="messages",
+            )
+        if the_last_role == "function":
+            raise LettaInvalidArgumentError(
+                "the role function is not accepted on this endpoint",
+                argument_name="messages",
+            )
+        if a_role_is_discarded(the_last_role):
+            raise LettaInvalidArgumentError(
+                f"the role {the_last_role} is not accepted after the trailing user turns",
+                argument_name="messages",
+            )
         raise LettaInvalidArgumentError(
             "no new user message in the request",
             argument_name="messages",
