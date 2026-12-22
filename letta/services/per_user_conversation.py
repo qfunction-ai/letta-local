@@ -209,23 +209,38 @@ class PerUserConversationService:
         from letta.services.conversation_manager import ConversationManager
 
         new_conversation_id = f"conv-{uuid.uuid4()}"
-        await ConversationManager()._create_the_conversation_row(
-            session=session,
-            agent_id=agent_id,
-            organization_id=organization_id,
-            conversation_id=new_conversation_id,
-        )
 
-        # the new conversation gets its system message, in the SAME
+        # The new conversation gets its system message, in the SAME
         # transaction as the row and the mapping: a conversation with
-        # no system message is not a conversation
-        await ConversationManager()._save_the_system_message(
-            session=session,
-            conversation_id=new_conversation_id,
-            agent_id=agent_id,
-            actor=actor,
-            agent_state=agent_state,
-        )
+        # no system message is not a conversation. And the whole write
+        # is guarded, because the index is checked when the session
+        # flushes - which happens inside the message's write.
+        try:
+            await ConversationManager()._create_the_conversation_row(
+                session=session,
+                agent_id=agent_id,
+                organization_id=organization_id,
+                conversation_id=new_conversation_id,
+            )
+
+            await ConversationManager()._save_the_system_message(
+                session=session,
+                conversation_id=new_conversation_id,
+                agent_id=agent_id,
+                actor=actor,
+                agent_state=agent_state,
+            )
+        except IntegrityError:
+            # Another request won the race. This transaction's
+            # conversation and its system message roll back with it, so
+            # no orphan is left - and the request CONTINUES on the
+            # conversation the winner made.
+            await session.rollback()
+            return await cls._the_winners_conversation(
+                organization_id=organization_id,
+                agent_id=agent_id,
+                user_id=user_id,
+            )
 
         updated = await session.execute(
             ConversationUserScope.__table__.update()
@@ -236,20 +251,58 @@ class PerUserConversationService:
             .values(conversation_id=new_conversation_id)
         )
         if updated.rowcount != 1:
-            # Another request claimed it first. This transaction's
-            # conversation is rolled back with it, so no orphan is
-            # left - and the request CONTINUES on the conversation the
-            # winner made. A 404 here would refuse a request that the
-            # conversation it named is perfectly good for.
+            # Another request claimed the row first: the update matched
+            # no row. This transaction's conversation and its system
+            # message roll back with it, so no orphan is left - and the
+            # request CONTINUES on the conversation the winner made.
             await session.rollback()
-            async with db_registry.async_session() as other:
-                row = await cls._the_default_row(other, organization_id, agent_id, user_id)
-                if row is None:
-                    raise ConversationNotFound()
-                return row.conversation_id, False
+            return await cls._the_winners_conversation(
+                organization_id=organization_id,
+                agent_id=agent_id,
+                user_id=user_id,
+            )
 
-        await session.commit()
+        try:
+            await session.commit()
+        except IntegrityError:
+            # The PARTIAL UNIQUE INDEX refused the update: another
+            # request already pointed a row at this (organization,
+            # agent, user), and the index is checked at the COMMIT.
+            # This transaction's conversation and its system message
+            # roll back with it, so no orphan is left - and the request
+            # CONTINUES on the conversation the winner made. A 404 here
+            # would refuse a request that the conversation it named is
+            # perfectly good for.
+            await session.rollback()
+            return await cls._the_winners_conversation(
+                organization_id=organization_id,
+                agent_id=agent_id,
+                user_id=user_id,
+            )
+
         return new_conversation_id, True
+
+    @classmethod
+    async def _the_winners_conversation(
+        cls,
+        organization_id: str,
+        agent_id: str,
+        user_id: str,
+    ) -> Tuple[str, bool]:
+        """The conversation the winner made, read fresh.
+
+        The loser of the race does not fail the request: it continues
+        on the conversation the winner's request made, which is the
+        conversation the pair is on.
+        """
+        async with db_registry.async_session() as other:
+            row = await cls._the_default_row(other, organization_id, agent_id, user_id)
+            if row is None:
+                raise ConversationNotFound()
+            conversation = await cls._the_live_conversation(other, row.conversation_id)
+            if conversation is None:
+                raise ConversationNotFound()
+            return row.conversation_id, False
 
     @classmethod
     async def _create(
@@ -277,22 +330,39 @@ class PerUserConversationService:
         from letta.services.conversation_manager import ConversationManager
 
         conversation_id = f"conv-{uuid.uuid4()}"
-        await ConversationManager()._create_the_conversation_row(
-            session=session,
-            agent_id=agent_id,
-            organization_id=organization_id,
-            conversation_id=conversation_id,
-        )
 
-        session.add(
-            ConversationUserScope(
-                conversation_id=conversation_id,
+        # The whole write is guarded: the partial unique index is
+        # checked when the session FLUSHES, which happens inside the
+        # message's write - so the guard has to be around the whole
+        # thing, not around the commit alone.
+        try:
+            await ConversationManager()._create_the_conversation_row(
+                session=session,
                 agent_id=agent_id,
                 organization_id=organization_id,
-                user_id=user_id,
-                is_default=True,
+                conversation_id=conversation_id,
             )
-        )
+
+            session.add(
+                ConversationUserScope(
+                    conversation_id=conversation_id,
+                    agent_id=agent_id,
+                    organization_id=organization_id,
+                    user_id=user_id,
+                    is_default=True,
+                )
+            )
+            await session.flush()
+        except IntegrityError:
+            # The concurrent create won the index. This transaction
+            # rolls back - the conversation row with it - and the
+            # winner's row is read.
+            await session.rollback()
+            return await cls._the_winners_conversation(
+                organization_id=organization_id,
+                agent_id=agent_id,
+                user_id=user_id,
+            )
         # The system message goes in the SAME transaction as the row
         # and the mapping, and the whole thing commits ONCE: a failure
         # anywhere leaves nothing behind - not a conversation with no
@@ -308,13 +378,17 @@ class PerUserConversationService:
         try:
             await session.commit()
         except IntegrityError:
-            # The concurrent create won the index. This transaction
-            # rolls back - the conversation row and the system message
-            # with it - and the winner's row is read.
+            # The concurrent create won the index - and the index is
+            # checked at the COMMIT. This transaction rolls back - the
+            # conversation row and the system message with it - and the
+            # winner's row is read.
             await session.rollback()
             async with db_registry.async_session() as other:
                 row = await cls._the_default_row(other, organization_id, agent_id, user_id)
                 if row is None:
+                    raise
+                conversation = await cls._the_live_conversation(other, row.conversation_id)
+                if conversation is None:
                     raise
                 return row.conversation_id, False
 

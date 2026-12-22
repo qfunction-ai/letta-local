@@ -4451,8 +4451,13 @@ def test_pg_two_concurrent_first_requests_end_with_one_conversation(fresh_pg):
             return_exceptions=True,
         )
 
-        # neither failed, and both are on the SAME conversation
-        conversations = {r[0] for r in results if not isinstance(r, Exception)}
+        # NEITHER request raised: the gather collects the exceptions,
+        # so a request that failed is not visible unless it is checked
+        the_exceptions = [r for r in results if isinstance(r, Exception)]
+        assert not the_exceptions, f"a request raised: {the_exceptions}"
+
+        # and both are on the SAME conversation
+        conversations = {r[0] for r in results}
         assert len(conversations) == 1, f"the two requests ended on {len(conversations)} conversations: {results}"
 
         # and there is exactly ONE mapping row
@@ -4570,5 +4575,89 @@ def test_pg_a_fork_does_not_become_the_per_user_conversation(fresh_pg):
             rows = (await session.execute(select(ConversationUserScope))).scalars().all()
             the_defaults = [r for r in rows if r.is_default]
             assert len(the_defaults) == 1, f"there are {len(the_defaults)} default rows"
+
+    asyncio.run(_run())
+
+
+def test_pg_a_deleted_conversation_is_re_pointed_and_the_loser_leaves_no_orphan(fresh_pg):
+    """A deleted default conversation is RE-POINTED, and the loser's
+    rollback leaves no orphan.
+
+    The delete is SOFT, so the mapping row stays - and the next
+    request re-points it at a new conversation. Two concurrent
+    requests race for the row: the loser rolls its own conversation
+    back, so there is no orphan conversation left behind.
+
+    The case asserts that no request raised, that both requests end
+    on the SAME conversation, and that the conversations table holds
+    only the conversations that should be there.
+    """
+    import asyncio
+
+    from letta.services.per_user_conversation import PerUserConversationService
+
+    fresh_pg()
+
+    async def _run():
+        from letta.orm.agent import Agent as AgentModel
+        from letta.orm.conversation import Conversation as ConversationModel
+        from letta.orm.conversation_user_scope import ConversationUserScope
+        from letta.server.db import db_registry
+        from sqlalchemy import func, select
+
+        async with db_registry.async_session() as session:
+            agent = AgentModel(name="the agent", organization_id="org-one", created_by_id="user-one", message_buffer_autoclear=False)
+            await agent.create_async(session, actor=None, no_commit=True)
+            await session.commit()
+            agent_id = agent.id
+
+        # the user's default conversation
+        the_first, _ = await PerUserConversationService.resolve("org-one", agent_id, "user-one", None)
+
+        # the conversation is DELETED (softly), so the mapping row stays
+        async with db_registry.async_session() as session:
+            the_row = await session.get(ConversationModel, the_first)
+            await the_row.delete_async(session)
+            await session.commit()
+
+        # two concurrent requests for the same pair
+        results = await asyncio.gather(
+            PerUserConversationService.resolve("org-one", agent_id, "user-one", None),
+            PerUserConversationService.resolve("org-one", agent_id, "user-one", None),
+            return_exceptions=True,
+        )
+
+        # NEITHER request raised
+        the_exceptions = [r for r in results if isinstance(r, Exception)]
+        assert not the_exceptions, f"a request raised: {the_exceptions}"
+
+        # both end on the SAME conversation
+        conversations = {r[0] for r in results}
+        assert len(conversations) == 1, f"the two requests ended on {len(conversations)} conversations: {results}"
+        the_new = conversations.pop()
+        assert the_new != the_first, "the deleted conversation was handed back"
+
+        # and the conversations table holds only what it should: the
+        # deleted one and the new one - no ORPHAN from the loser
+        async with db_registry.async_session() as session:
+            the_count = (
+                await session.execute(
+                    select(func.count())
+                    .select_from(ConversationModel)
+                    .where(ConversationModel.agent_id == agent_id)
+                )
+            ).scalar_one()
+            assert the_count == 2, f"there are {the_count} conversations, not 2: an orphan was left"
+
+            # and the mapping row points at the new one
+            the_row = (
+                await session.execute(
+                    select(ConversationUserScope).where(
+                        ConversationUserScope.agent_id == agent_id,
+                        ConversationUserScope.user_id == "user-one",
+                    )
+                )
+            ).scalar_one()
+            assert the_row.conversation_id == the_new, f"the mapping row points at {the_row.conversation_id}"
 
     asyncio.run(_run())

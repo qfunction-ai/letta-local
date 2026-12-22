@@ -435,14 +435,15 @@ def test_each_refused_role_is_refused():
     from letta.server.rest_api.routers.v1.surface_messages import the_message_turns
 
     for the_messages in (
-        # a non-user turn after the trailing block
+        # a non-user turn AFTER the trailing block
         [{"role": "user", "content": "a"}, {"role": "system", "content": "b"}],
         [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}],
-        # the tool roles
-        [{"role": "tool", "content": "a"}],
-        [{"role": "function", "content": "a"}],
+        # the tool roles - each one AFTER a user turn, so the trailing
+        # block exists and the turn is reached
+        [{"role": "user", "content": "a"}, {"role": "tool", "content": "b"}],
+        [{"role": "user", "content": "a"}, {"role": "function", "content": "b"}],
         # an assistant turn with tool_calls
-        [{"role": "assistant", "content": "a", "tool_calls": [{"id": "t"}]}],
+        [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b", "tool_calls": [{"id": "t"}]}],
         # a non-text content part
         [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}],
         # no trailing user turn
@@ -459,6 +460,7 @@ def test_the_delivered_turns_are_capped():
 
     from letta.errors import LettaInvalidArgumentError
     from letta.server.rest_api.routers.v1.surface_messages import (
+        MAX_DELIVERED_CHARACTERS,
         MAX_DELIVERED_TURNS,
         MAX_TURN_CHARACTERS,
         the_message_turns,
@@ -475,5 +477,16 @@ def test_the_delivered_turns_are_capped():
     # and the caps themselves are fine
     the_contents, _ = the_message_turns([{"role": "user", "content": "x" * MAX_TURN_CHARACTERS}])
     assert len(the_contents) == 1, "a turn at the cap was refused"
+
+    # the TOTAL cap: several turns that are each under the per-turn
+    # cap but together over the total
+    assert MAX_DELIVERED_CHARACTERS < MAX_TURN_CHARACTERS * MAX_DELIVERED_TURNS, (
+        "the total cap is above the per-turn cap times the turn cap"
+    )
+    the_turns = 5
+    with pytest.raises(LettaInvalidArgumentError):
+        the_message_turns(
+            [{"role": "user", "content": "x" * MAX_TURN_CHARACTERS} for _ in range(the_turns)]
+        )
 
 
