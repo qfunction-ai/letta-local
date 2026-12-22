@@ -1521,7 +1521,9 @@ class OpenAIClient(LLMClientBase):
             )
 
         if isinstance(e, openai.BadRequestError):
-            logger.warning(f"[OpenAI] Bad request (400): {str(e)}")
+            # the log carries the error's TYPE, not its message: the
+            # message can carry the upstream's body
+            logger.warning(f"[OpenAI] Bad request (400): {type(e).__name__}")
             error_str = str(e)
 
             if "<html" in error_str.lower() or (e.body and isinstance(e.body, str) and "<html" in e.body.lower()):
@@ -1590,7 +1592,8 @@ class OpenAIClient(LLMClientBase):
             )
 
         if isinstance(e, openai.AuthenticationError):
-            logger.error(f"[OpenAI] Authentication error (401): {str(e)}")  # More severe log level
+            # the log carries the error's TYPE, not its message
+            logger.error(f"[OpenAI] Authentication error (401): {type(e).__name__}")  # More severe log level
             body_details = e.body if isinstance(e.body, dict) else {"body": e.body}
             return LLMAuthenticationError(
                 message=f"Authentication failed with OpenAI: {str(e)}",
@@ -1599,7 +1602,7 @@ class OpenAIClient(LLMClientBase):
             )
 
         if isinstance(e, openai.PermissionDeniedError):
-            logger.error(f"[OpenAI] Permission denied (403): {str(e)}")  # More severe log level
+            logger.error(f"[OpenAI] Permission denied (403): {type(e).__name__}")  # More severe log level
             body_details = e.body if isinstance(e.body, dict) else {"body": e.body}
             return LLMPermissionDeniedError(
                 message=f"Permission denied by OpenAI: {str(e)}",
@@ -1608,7 +1611,7 @@ class OpenAIClient(LLMClientBase):
             )
 
         if isinstance(e, openai.NotFoundError):
-            logger.warning(f"[OpenAI] Resource not found (404): {str(e)}")
+            logger.warning(f"[OpenAI] Resource not found (404): {type(e).__name__}")
             # Could be invalid model name, etc.
             body_details = e.body if isinstance(e.body, dict) else {"body": e.body}
             return LLMNotFoundError(
@@ -1618,7 +1621,7 @@ class OpenAIClient(LLMClientBase):
             )
 
         if isinstance(e, openai.UnprocessableEntityError):
-            logger.warning(f"[OpenAI] Unprocessable entity (422): {str(e)}")
+            logger.warning(f"[OpenAI] Unprocessable entity (422): {type(e).__name__}")
             body_details = e.body if isinstance(e.body, dict) else {"body": e.body}
             return LLMUnprocessableEntityError(
                 message=f"Invalid request content for OpenAI: {str(e)}",
@@ -1628,7 +1631,7 @@ class OpenAIClient(LLMClientBase):
 
         # General API error catch-all
         if isinstance(e, openai.APIStatusError):
-            logger.warning(f"[OpenAI] API status error ({e.status_code}): {str(e)}")
+            logger.warning(f"[OpenAI] API status error ({e.status_code}): {type(e).__name__}")
             # Handle 413 Request Entity Too Large - request payload exceeds size limits
             if e.status_code == 413:
                 return ContextWindowExceededError(

@@ -237,28 +237,44 @@ so an operator can decide whether it affects their deployment.
   bytes arrive - so a chunked body is capped too. The delivered turns are
   capped at **32 turns**, **32 000 characters per turn** and **128 000
   characters in total**.
-- **A multi-process or multi-replica deployment needs Redis.** Without
-  Redis the conversation lock is the in-process one, and it is per process:
-  it serialises the turns within one worker and cannot serialise across
-  them. A server with more than one worker and no Redis refuses the request
-  with **503** - and that is true of ANY multi-process or multi-replica
-  deployment, not only the in-tree launchers: the in-process lock is per
-  process, so two processes would run the same conversation's turns
-  beside each other.
+- **The in-process lock is per process, and only `uvicorn_workers` is
+  checked.** Without Redis the conversation lock is the in-process one: it
+  serialises the turns within one worker and cannot serialise across them.
+  A server whose `uvicorn_workers` is more than one and which has no
+  Redis refuses the request with **503**. That check is on
+  `uvicorn_workers` alone: **any other multi-process or multi-replica
+  deployment needs Redis and gets no 503**, because the server cannot see
+  that it is one - and two processes would run the same conversation's
+  turns beside each other.
 - **The downgrade drops the mappings.** The mapping table is dropped with
   the rest of the schema, so a downgrade leaves no per-user conversation
   markers behind - and the conversations themselves are the tree's own and
   are not touched.
-- **Sentry gets the type, not the message, on the surface's path.** The
-  capture on that path sends the exception's TYPE and the frames, and not
-  the exception's message - a reporting sink is a place content reaches.
-  The other paths in the tree still send the exception whole.
+- **Sentry gets the type, not the message.** The capture on the
+  surface's path sends the exception's TYPE and the frames, and not the
+  exception's message - a reporting sink is a place content reaches.
+  That capture is SHARED, so the native streaming path sends the type
+  too. The default Sentry integrations may still send log records with
+  their messages - that is unverified, and it is a limit.
+- **A malformed request body is a 400, not a 422.** The surface's
+  handler reads the body itself, so the model's own validation error
+  would have been a 422; the refusal is a 400 with a fixed message and
+  the field's path - and not the body, which the validation error
+  quotes.
+- **The native conversation routes now lock without Redis.** The lock is
+  taken for every client, so the native routes hold it too - and the
+  in-process lock is released on the paths where no run update would
+  release it.
+- **The stream transformer's error chunk is fixed text.** The chunk the
+  client gets carries a fixed message and the error's type, and not the
+  exception's own text.
 - **The run's metadata still carries the error's detail.** The log sinks
   carry the error's TYPE, but a failed run's metadata keeps `str(e)`, and
   so do the records that put the exception's message into their own text.
-  The OpenAI client's own error branches keep `str(e)` too - they are not
-  on the surface's request path, so they are out of this release's scope
-  and they stay a known limit.
+  The OpenAI client's own error branches are on the surface's request
+  path, and their LOGS carry the error's TYPE too - but the exception's
+  message still goes into the error the client is given, and into the
+  details it carries.
 
 
 - The **run routes by run_id** are still **organization**-scoped: `/v1/runs/{run_id}/stream`, `/v1/runs/{run_id}`, `/v1/runs/{run_id}/messages`, and the abort and delete routes read the run under the organization, not under the principal that started it. The conversations stream route is principal-scoped; these are not, so a run in one app's organization can be read, aborted or deleted by another app in the same organization. The **admin** credential is refused on the abort and delete routes and allowed on the retrieve and messages routes.
