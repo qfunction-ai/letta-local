@@ -2609,6 +2609,52 @@ async def _pg_event_rows(factory, event_type):
         return list(rows)
 
 
+def test_pg_the_run_records_the_mapped_stop_reason(fresh_pg):
+    """On PG, the run records the stop reason the table maps.
+
+    The stop-reason table maps each member of StopReasonType to what
+    the surface does with it, and the run's own row carries the stop
+    reason - the column is a string, and the mapped value is what
+    lands in it. On sqlite the column is not enforced the same way, so
+    the case runs on PG.
+    """
+    engine, factory = _pg_maker(fresh_pg())
+
+    async def _go():
+        from letta.orm.run import Run as RunModel
+        from letta.schemas.enums import RunStatus
+        from letta.schemas.letta_stop_reason import StopReasonType
+
+        org_id = await _pg_seed_org_user(factory)
+
+        async with factory() as session:
+            async with session.begin():
+                session.add(
+                    RunModel(
+                        id="run-pg-stop",
+                        organization_id=org_id,
+                        agent_id="agent-pg-stop",
+                        status=RunStatus.completed,
+                        stop_reason=StopReasonType.max_steps.value,
+                    )
+                )
+
+        async with factory() as session:
+            the_row = await session.get(RunModel, "run-pg-stop")
+            assert the_row is not None, "the run row was not written"
+            assert the_row.stop_reason == StopReasonType.max_steps.value, (
+                f"the run's stop reason is wrong: {the_row.stop_reason}"
+            )
+
+    import asyncio
+
+    async def _go_and_close():
+        await _go()
+        await engine.dispose()
+
+    asyncio.run(_go_and_close())
+
+
 def test_pg_a_multi_agent_tool_call_is_refused_with_the_reason_code(fresh_pg):
     """The execution refusal: a multi-agent tool call is refused
     IN-PROCESS, before the tool runs, with the fixed reason code — and
