@@ -3007,17 +3007,17 @@ def test_creating_a_block_with_a_reserved_label_is_refused(world, suite_app, fac
     _run(_wrapped(suite_app, body_fn))
 
 
-def _an_agent_on_side_b(world, suite_app):
+def _an_agent_on_side_b(world, suite_app, assertion):
     """An agent on side B, created through the native route.
 
     The surface's turn names the agent in its `model` field, so the
-    case needs one.
+    case needs one. The assertion is passed in, because minting one
+    seeds the deployment id and a second one would collide with it.
     """
     import httpx
     import uuid
 
     token = world["tokens"]["b"]
-    assertion = _a_verified_assertion(world)
 
     async def _make_agent():
         transport = httpx.ASGITransport(app=suite_app)
@@ -3100,7 +3100,7 @@ def test_the_surface_names_the_conversation_the_header_carries(world, suite_app,
     try:
         token = world["tokens"]["b"]
         assertion = _a_verified_assertion(world)
-        agent_id = _an_agent_on_side_b(world, suite_app)
+        agent_id = _an_agent_on_side_b(world, suite_app, assertion)
 
         response = _call(
             suite_app,
@@ -3145,7 +3145,7 @@ def test_a_header_the_caller_may_not_name_is_one_fixed_404(world, suite_app, the
     try:
         token = world["tokens"]["b"]
         assertion = _a_verified_assertion(world)
-        agent_id = _an_agent_on_side_b(world, suite_app)
+        agent_id = _an_agent_on_side_b(world, suite_app, assertion)
 
         response = _call(
             suite_app,

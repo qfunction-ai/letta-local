@@ -1,6 +1,6 @@
 from typing import Optional, Union
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from openai.types.chat import ChatCompletion
 from openai.types.chat.chat_completion_message_param import ChatCompletionMessageParam
@@ -73,6 +73,36 @@ async def _there_is_redis() -> bool:
         return not isinstance(await get_redis_client(), NoopAsyncRedisClient)
     except Exception:
         return False
+
+
+async def _the_request_from_the_raw_body(raw_request: Request) -> ChatCompletionRequest:
+    """The request, read from the raw body with a byte counter.
+
+    The cap is on the WHOLE body - resent history included - and it
+    is enforced as the bytes arrive, so an over-cap body is refused
+    with 413 before it is parsed.
+    """
+    from letta.server.rest_api.routers.v1.surface_messages import BODY_CAP_BYTES
+
+    the_chunks = []
+    the_size = 0
+    async for a_chunk in raw_request.stream():
+        the_size += len(a_chunk)
+        if the_size > BODY_CAP_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"the request body is too large (the cap is {BODY_CAP_BYTES} bytes)",
+            )
+        the_chunks.append(a_chunk)
+
+    the_body = b"".join(the_chunks)
+    try:
+        return ChatCompletionRequest.model_validate_json(the_body)
+    except Exception as the_error:
+        raise LettaInvalidArgumentError(
+            f"the request body is not a valid chat completion request: {the_error}",
+            argument_name="body",
+        )
 
 
 async def _the_conversation_for_the_request(
@@ -225,9 +255,24 @@ async def _handle_chat_completion(
                 "application/json": {"schema": {"$ref": "#/components/schemas/ChatCompletion"}},
                 "text/event-stream": {"description": "Server-Sent Events stream (when stream=true)"},
             },
-        }
+        },
+        413: {"description": "The request body is over the cap"},
     },
     operation_id="create_chat_completion",
+    # The handler does not declare the body - it reads the raw stream,
+    # so the cap is enforced before the body is parsed. The published
+    # schema is the same one the body parameter produced, so the
+    # OpenAPI shape does not change.
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {
+                    "schema": {"$ref": "#/components/schemas/ChatCompletionRequest"},
+                },
+            },
+        },
+    },
 )
 # The legacy path: the SAME handler, registered on the legacy router, so
 # an existing client keeps working. It is out of the OpenAPI schema (the
@@ -237,10 +282,19 @@ async def _handle_chat_completion(
     response_model=ChatCompletion,
     include_in_schema=False,
     operation_id="create_chat_completion_legacy",
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {
+                    "schema": {"$ref": "#/components/schemas/ChatCompletionRequest"},
+                },
+            },
+        },
+    },
 )
 async def create_chat_completion(
     raw_request: Request,
-    request: ChatCompletionRequest = Body(...),
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
 ) -> Union[ChatCompletion, StreamingResponse]:
@@ -253,4 +307,13 @@ async def create_chat_completion(
     When streaming is enabled (stream=true), the response will be Server-Sent Events
     with ChatCompletionChunk objects.
     """
+    # The body is read HERE, with a byte counter, and the cap is
+    # enforced BEFORE the model is validated.
+    #
+    # The handler does not take `Body(...)`: with that parameter
+    # FastAPI has already consumed and parsed the body before any
+    # counter could run, so an over-cap body would be parsed before it
+    # was refused. Reading the raw stream holds for a chunked body
+    # too - a chunked body carries no Content-Length to check.
+    request = await _the_request_from_the_raw_body(raw_request)
     return await _handle_chat_completion(request, server, headers, raw_request)
