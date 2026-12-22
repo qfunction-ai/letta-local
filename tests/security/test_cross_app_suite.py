@@ -3895,37 +3895,78 @@ def test_each_refused_role_is_refused(world, suite_app, the_identity_config_is_r
                 },
             )
 
+    # The shapes are VALID OpenAI shapes: a tool turn carries its
+    # tool_call_id, a function turn carries its name, and a tool_calls
+    # turn carries the type and the function. A shape that the parser
+    # refuses would 400 for the wrong reason, and the case would
+    # prove nothing.
     the_refusals = {}
-    for the_label, the_messages in (
-        ("system after the block", [{"role": "user", "content": "a"}, {"role": "system", "content": "b"}]),
-        ("assistant after the block", [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]),
-        ("tool after the block", [{"role": "user", "content": "a"}, {"role": "tool", "content": "b"}]),
-        ("function after the block", [{"role": "user", "content": "a"}, {"role": "function", "content": "b"}]),
+    for the_label, the_messages, the_expected in (
+        (
+            "system after the block",
+            [{"role": "user", "content": "a"}, {"role": "system", "content": "b"}],
+            "not accepted after the trailing user turns",
+        ),
+        (
+            "assistant after the block",
+            [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}],
+            "not accepted after the trailing user turns",
+        ),
+        (
+            "tool after the block",
+            [{"role": "user", "content": "a"}, {"role": "tool", "content": "b", "tool_call_id": "call-1"}],
+            "the role tool is not accepted",
+        ),
+        (
+            "function after the block",
+            [{"role": "user", "content": "a"}, {"role": "function", "content": "b", "name": "the_function"}],
+            "the role function is not accepted",
+        ),
         (
             "tool_calls after the block",
-            [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b", "tool_calls": [{"id": "t"}]}],
+            [
+                {"role": "user", "content": "a"},
+                {
+                    "role": "assistant",
+                    "content": "b",
+                    "tool_calls": [
+                        {
+                            "id": "call-1",
+                            "type": "function",
+                            "function": {"name": "the_function", "arguments": "{}"},
+                        }
+                    ],
+                },
+            ],
+            "an assistant turn with tool_calls cannot be given to the agent",
         ),
-        ("a non-text content part", [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}]),
-        ("no trailing user turn", [{"role": "system", "content": "a"}]),
+        (
+            "a non-text content part",
+            [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "http://x/y"}}]}],
+            "only text content is accepted",
+        ),
+        (
+            "no trailing user turn",
+            [{"role": "system", "content": "a"}],
+            "not accepted after the trailing user turns",
+        ),
+        (
+            "a tool turn with no trailing user turn",
+            [{"role": "tool", "content": "b", "tool_call_id": "call-1"}],
+            "the role tool is not accepted",
+        ),
     ):
         the_response = asyncio.run(_a_turn(the_messages))
         the_refusals[the_label] = the_response.text.lower()
 
-    for the_label, the_text in the_refusals.items():
-        assert "400" in the_text or "invalid_argument" in the_text, (
-            f"{the_label} was not refused: {the_text[:200]}"
+        # each refusal is ITS OWN: the message says what was wrong
+        assert the_expected in the_refusals[the_label], (
+            f"{the_label}: the refusal does not say '{the_expected}': {the_refusals[the_label][:300]}"
         )
-
-    # and the tool roles reach their OWN refusal, not the generic one
-    assert "no new user message" not in the_refusals["tool after the block"], (
-        f"the tool role stopped at the generic refusal: {the_refusals['tool after the block'][:200]}"
-    )
-    assert "no new user message" not in the_refusals["function after the block"], (
-        f"the function role stopped at the generic refusal: {the_refusals['function after the block'][:200]}"
-    )
-    assert "no new user message" not in the_refusals["tool_calls after the block"], (
-        f"the tool_calls role stopped at the generic refusal: {the_refusals['tool_calls after the block'][:200]}"
-    )
+        # and it is a 400, not a parse error
+        assert "400" in the_refusals[the_label] or "invalid_argument" in the_refusals[the_label], (
+            f"{the_label} was not refused with a 400: {the_refusals[the_label][:200]}"
+        )
 
 
 def test_the_delivered_turns_are_capped(world, suite_app, the_identity_config_is_removed_afterwards):

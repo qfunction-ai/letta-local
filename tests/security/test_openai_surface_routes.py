@@ -602,20 +602,37 @@ def test_the_openapi_schema_still_carries_the_request_for_this_route():
         raise AssertionError(f"the surface's chat completion route is not in the schema: {list(the_paths)[:10]}")
 
 
-def _the_dangling_refs(the_thing, the_components, the_path="") -> list:
-    """The refs under this part of the schema that point at nothing."""
+def _the_dangling_refs(the_thing, the_components, the_path="", the_seen=None) -> list:
+    """The refs under this part of the schema that point at nothing.
+
+    The refs are FOLLOWED into the components: a component that holds
+    a ref to another component is checked too, so a component whose
+    nested definitions were not hoisted is caught.
+    """
     the_dangling = []
+    if the_seen is None:
+        the_seen = set()
+
     if isinstance(the_thing, dict):
         the_ref = the_thing.get("$ref")
         if isinstance(the_ref, str):
             the_name = the_ref.rsplit("/", 1)[-1]
             if the_name not in the_components:
                 the_dangling.append(f"{the_path or 'the route'}: {the_ref}")
+            elif the_name not in the_seen:
+                # the component is followed: a ref inside it can
+                # dangle too
+                the_seen.add(the_name)
+                the_dangling += _the_dangling_refs(
+                    the_components[the_name], the_components, f"{the_path}->{the_name}", the_seen
+                )
         for a_key, a_value in the_thing.items():
-            the_dangling += _the_dangling_refs(a_value, the_components, f"{the_path}.{a_key}")
+            if a_key == "$ref":
+                continue
+            the_dangling += _the_dangling_refs(a_value, the_components, f"{the_path}.{a_key}", the_seen)
     elif isinstance(the_thing, list):
         for an_item in the_thing:
-            the_dangling += _the_dangling_refs(an_item, the_components, the_path)
+            the_dangling += _the_dangling_refs(an_item, the_components, the_path, the_seen)
     return the_dangling
 
 
