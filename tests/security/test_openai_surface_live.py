@@ -913,9 +913,9 @@ def the_live_app(the_stub_model_server, the_live_identity):
 
     yield f"http://127.0.0.1:{the_port}", the_stub_model_server
 
-    # the server is stopped AND joined: a server that is still running
+    # The server is stopped AND joined: a server that is still running
     # holds the app, and the next test file's fixtures would swap the
-    # database under it.
+    # database under it - which hung the suite.
     the_server.should_exit = True
     the_thread.join(timeout=30)
     if the_thread.is_alive():
