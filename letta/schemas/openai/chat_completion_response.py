@@ -335,6 +335,19 @@ def the_surface_error_response(exc: Exception, the_status: Optional[int] = None,
         the_status = the_surface_status(exc)
     the_type, the_fixed_message = _THE_SURFACE_ERRORS.get(the_status, ("error", "the request could not be processed"))
 
+    # the PARAMETER the surface does not support: the exception names
+    # it, and the client needs to know which one. The message is
+    # still FIXED - it carries the parameter's NAME and not the value,
+    # and not the client's own text.
+    the_argument = getattr(exc, "argument_name", None)
+    if the_argument is None:
+        # the exception carries the parameter's name in its details
+        the_details = getattr(exc, "details", None)
+        if isinstance(the_details, dict):
+            the_argument = the_details.get("argument_name")
+    if the_argument:
+        the_fixed_message = f"the request carries the parameter '{the_argument}', and this endpoint does not support it"
+
     the_headers = {}
     if the_status in _THE_NO_RETRY_STATUSES:
         # a retry would fail the same way

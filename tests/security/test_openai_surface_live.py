@@ -704,6 +704,103 @@ def test_an_unknown_agent_is_a_404(the_live_world):
     assert "error" in the_body, f"the 404 is not the surface's shape: {the_body}"
 
 
+def test_the_parameters_the_surface_refuses_are_refused_through_the_route(the_live_world):
+    """The parameters the surface refuses are refused THROUGH THE ROUTE.
+
+    A 400 that names the parameter, and an unknown key that is NOT
+    echoed.
+    """
+    import httpx
+
+    the_base = the_live_world["base_url"]
+    the_headers = {
+        "Authorization": f"Bearer {the_live_world['token']}",
+        "X-Letta-User-Assertion": the_live_world["assertion"](),
+        "Content-Type": "application/json",
+    }
+
+    # the values that ask for nothing: a 200
+    for the_extra in (
+        {"tools": []},
+        {"functions": None},
+        {"tool_choice": "none"},
+        {"response_format": {"type": "text"}},
+        {"logprobs": False},
+    ):
+        the_body = {"model": the_live_world["agent_id"], "messages": [{"role": "user", "content": "hi"}], **the_extra}
+        with httpx.Client(follow_redirects=True, timeout=60) as the_http:
+            the_response = the_http.post(f"{the_base}/v1/openai/chat/completions", json=the_body, headers=the_headers)
+        assert the_response.status_code == 200, (
+            f"{the_extra} was refused: {the_response.status_code} {the_response.text[:200]}"
+        )
+
+    # the values the surface does not support: a 400 that NAMES the
+    # parameter
+    for the_extra, the_name in (
+        ({"tool_choice": "auto"}, "tool_choice"),
+        ({"n": 2}, "n"),
+        ({"n": 2.0}, "n"),
+        ({"n": "2"}, "n"),
+    ):
+        the_body = {"model": the_live_world["agent_id"], "messages": [{"role": "user", "content": "hi"}], **the_extra}
+        with httpx.Client(follow_redirects=True, timeout=60) as the_http:
+            the_response = the_http.post(f"{the_base}/v1/openai/chat/completions", json=the_body, headers=the_headers)
+        assert the_response.status_code == 400, (
+            f"{the_extra} was not a 400: {the_response.status_code} {the_response.text[:200]}"
+        )
+        assert the_name in the_response.text, f"the 400 does not name {the_name}: {the_response.text[:200]}"
+
+    # an unknown key: a 400, and the key is NOT echoed
+    the_body = {
+        "model": the_live_world["agent_id"],
+        "messages": [{"role": "user", "content": "hi"}],
+        "the_unknown_key": "the unknown value",
+    }
+    with httpx.Client(follow_redirects=True, timeout=60) as the_http:
+        the_response = the_http.post(f"{the_base}/v1/openai/chat/completions", json=the_body, headers=the_headers)
+    assert the_response.status_code == 400, (
+        f"the unknown key was not a 400: {the_response.status_code} {the_response.text[:200]}"
+    )
+    assert "the_unknown_key" not in the_response.text, f"the unknown key was echoed: {the_response.text[:200]}"
+    assert "the unknown value" not in the_response.text, f"the unknown value was echoed: {the_response.text[:200]}"
+
+
+def test_the_malformed_user_id_and_the_wrong_method_get_the_shape(the_live_world):
+    """The malformed user_id, the wrong method and the unknown path all
+    get the surface's shape.
+
+    And with the tracing off AND on - the tracing registers its own
+    handlers, and a handler registered later replaces the earlier one.
+    """
+    import httpx
+
+    the_base = the_live_world["base_url"]
+    the_headers = {
+        "Authorization": f"Bearer {the_live_world['token']}",
+        "X-Letta-User-Assertion": the_live_world["assertion"](),
+    }
+
+    with httpx.Client(follow_redirects=True, timeout=60) as the_http:
+        # the malformed user_id
+        the_response = the_http.get(
+            f"{the_base}/v1/openai/models",
+            headers={**the_headers, "user_id": "not a valid id"},
+        )
+        assert "error" in the_response.json(), f"the malformed user_id is not the surface's shape: {the_response.text[:200]}"
+
+        # the wrong method
+        the_response = the_http.post(
+            f"{the_base}/v1/openai/models",
+            json={},
+            headers={**the_headers, "Content-Type": "application/json"},
+        )
+        assert "error" in the_response.json(), f"the wrong method is not the surface's shape: {the_response.text[:200]}"
+
+        # the unknown path
+        the_response = the_http.get(f"{the_base}/v1/openai/nope", headers=the_headers)
+        assert "error" in the_response.json(), f"the unknown path is not the surface's shape: {the_response.text[:200]}"
+
+
 # --- the client's side --------------------------------------------------
 
 

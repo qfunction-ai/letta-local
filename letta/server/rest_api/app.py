@@ -521,7 +521,7 @@ def _the_shape_everywhere(app: "FastAPI") -> None:
 
         async def _the_wrapper(request: Request, exc: Exception, the_handler=the_handler):
             the_response = await the_handler(request, exc)
-            return _the_reshaped(request, the_response)
+            return _the_reshaped(request, the_response, exc)
 
         # the wrapper KEEPS the status the handler it wraps gives, so
         # the status is still readable from the registered handler
@@ -535,7 +535,7 @@ def _the_shape_everywhere(app: "FastAPI") -> None:
         app.add_exception_handler(the_exception, _the_wrapper)
 
 
-def _the_reshaped(request: Request, the_response):
+def _the_reshaped(request: Request, the_response, the_exception: Optional[Exception] = None):
     """The answer, in the surface's shape when the route is the
     surface's.
 
@@ -563,8 +563,22 @@ def _the_reshaped(request: Request, the_response):
     from letta.schemas.openai.chat_completion_response import the_surface_error_response as _the_response_for
 
     the_status = getattr(the_response, "status_code", 500)
-    the_new = _the_response_for(Exception(the_parsed.get("detail", "the request was refused")), the_status)
-    the_new.headers.update(dict(the_response.headers))
+
+    # the EXCEPTION is carried through, and not a plain one: the
+    # exception may name the parameter the request carries, and the
+    # client needs to know which one.
+    if the_exception is None:
+        the_exception = Exception(the_parsed.get("detail", "the request was refused"))
+
+    the_new = _the_response_for(the_exception, the_status)
+
+    # the ORIGINAL headers are carried over - and NOT its
+    # Content-Length: the new body is a different length, and a body
+    # longer than the declared length breaks the connection.
+    the_headers = dict(the_response.headers)
+    the_headers.pop("content-length", None)
+    the_headers.pop("Content-Length", None)
+    the_new.headers.update(the_headers)
     return the_new
 
 
