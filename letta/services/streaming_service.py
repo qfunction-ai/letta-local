@@ -1152,7 +1152,8 @@ class StreamingService:
             if the_parsed.get("error") and the_error is None:
                 the_error = the_parsed["error"]
 
-            # the usage, from the native stream's usage message
+            # the usage, from the native stream's usage message: the
+            # transformer carries it in the chunk's own field
             if the_parsed.get("usage"):
                 the_usage = the_parsed["usage"]
 
@@ -1940,6 +1941,30 @@ class OpenAIChatCompletionsStreamTransformer:
         # the generic error frame, held until a stop reason says
         # whether a more specific error follows it
         self._the_pending_error = None
+        # the native stream's token counts, when it reported them
+        self._the_usage: Optional[Dict[str, int]] = None
+
+    def _the_usage_chunk(self) -> "ChatCompletionChunk | None":
+        """The chunk that carries the usage, when there is one.
+
+        The usage is the native stream's token counts. A client that
+        reads them reads them from the chunk's own field, and not
+        from a chunk of its own.
+        """
+        if not self._the_usage:
+            return None
+        return ChatCompletionChunk(
+            id=self.completion_id,
+            object="chat.completion.chunk",
+            created=self.created,
+            model=self.model,
+            choices=[],
+            usage=CompletionUsage(
+                prompt_tokens=self._the_usage["prompt_tokens"],
+                completion_tokens=self._the_usage["completion_tokens"],
+                total_tokens=self._the_usage["total_tokens"],
+            ),
+        )
 
     def _the_error_chunk(self, the_error: LettaErrorMessage) -> ChatCompletionChunk:
         """The OpenAI error chunk for a native error frame.
@@ -2069,6 +2094,16 @@ class OpenAIChatCompletionsStreamTransformer:
                 # message for the error's type. The native message and
                 # detail are the provider's, and they never reach the
                 # client. No stop chunk follows.
+                elif isinstance(chunk, LettaUsageStatistics):
+                    # the USAGE: the native stream's token counts.
+                    # The OpenAI chunk carries them in its own field,
+                    # and a client reads them from there.
+                    self._the_usage = {
+                        "prompt_tokens": chunk.prompt_tokens,
+                        "completion_tokens": chunk.completion_tokens,
+                        "total_tokens": chunk.total_tokens,
+                    }
+
                 elif isinstance(chunk, LettaErrorMessage):
                     # the native stream carries BOTH an error frame
                     # and a stop reason, and the client must get ONE
@@ -2133,6 +2168,14 @@ class OpenAIChatCompletionsStreamTransformer:
                         ],
                     )
                     yield f"data: {final_chunk.model_dump_json()}\n\n"
+
+                    # the USAGE goes out with the final chunk, in the
+                    # chunk's own field: a client that reads the token
+                    # counts reads them from there.
+                    the_usage_chunk = self._the_usage_chunk()
+                    if the_usage_chunk is not None:
+                        yield f"data: {the_usage_chunk.model_dump_json()}\n\n"
+
                     yield "data: [DONE]\n\n"
 
             # The stream ended. If an error frame was held and no

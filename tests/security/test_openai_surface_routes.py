@@ -1133,6 +1133,39 @@ def test_every_stop_reason_reaches_the_client_through_the_route(monkeypatch):
             )
 
 
+def test_the_usage_reaches_the_client():
+    """The native stream's token counts reach the client.
+
+    The usage is a wrong number rather than a missing one: a client
+    that reads the counts reads the native stream's own.
+    """
+    import asyncio
+
+    from letta.schemas.usage import LettaUsageStatistics
+    from letta.services.streaming_service import OpenAIChatCompletionsStreamTransformer
+
+    async def _the_stream(*args, **kwargs):
+        yield LettaUsageStatistics(prompt_tokens=11, completion_tokens=7, total_tokens=18)
+        # the native stream's END: the final chunk - and the usage
+        # with it - go out when the stream is done
+        yield "data: [DONE]\n\n"
+
+    async def _the_chunks():
+        the_transformer = OpenAIChatCompletionsStreamTransformer(model="agent-1", completion_id="chatcmpl-1")
+        the_chunks = []
+        async for a_chunk in the_transformer.transform_stream(_the_stream()):
+            the_chunks.append(a_chunk)
+        return the_chunks
+
+    the_chunks = asyncio.run(_the_chunks())
+
+    the_usages = [a_chunk for a_chunk in the_chunks if '"prompt_tokens"' in a_chunk]
+    assert the_usages, f"the usage did not reach the client: {the_chunks}"
+    assert '"prompt_tokens":11' in the_usages[0], f"the prompt tokens are wrong: {the_usages[0]}"
+    assert '"completion_tokens":7' in the_usages[0], f"the completion tokens are wrong: {the_usages[0]}"
+    assert '"total_tokens":18' in the_usages[0], f"the total tokens are wrong: {the_usages[0]}"
+
+
 def test_the_trailing_slash_gets_the_surface_shape():
     """A path with a TRAILING SLASH is the same route, and it is shaped.
 
