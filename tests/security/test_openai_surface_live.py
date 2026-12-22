@@ -858,9 +858,9 @@ def the_live_app(the_stub_model_server, the_live_identity):
     The app is the real one - the module's singleton - started with
     uvicorn on a free port, so the client goes over the wire.
 
-    The `fresh_pg` fixture gives the app a fresh Postgres database
-    with the schema, so the provider rows, the app and the agent are
-    all in the database the running app uses.
+    The app gets a fresh database with the schema, so the provider
+    rows, the app and the agent are all in the database the running
+    app uses.
     """
     import uvicorn
 
