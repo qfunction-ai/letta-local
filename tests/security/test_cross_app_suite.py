@@ -3386,3 +3386,72 @@ def test_the_latest_mirror_names_the_conversation_too(world, suite_app, the_iden
     assert "conversation not found" in response.text.lower(), (
         f"the body is not the fixed one: {response.text[:200]}"
     )
+
+
+def test_two_concurrent_turns_on_one_conversation_get_the_busy_409(world, suite_app, the_identity_config_is_removed_afterwards):
+    """Two concurrent turns on one conversation: the SECOND gets the
+    busy 409.
+
+    Without Redis the conversation lock is the IN-PROCESS one, and it
+    is taken for EVERY client - so a second turn on a busy
+    conversation is refused with the same busy 409 the Redis lock
+    gives, and a queued SDK retry cannot repeat the side effects.
+
+    The case drives the route twice at the same time, with no Redis.
+    """
+    import asyncio
+
+    import httpx
+
+    from letta.services import in_process_lock
+
+    token = world["tokens"]["b"]
+    assertion = _a_verified_assertion(world)
+    agent_id = _an_agent_on_side_b(world, suite_app, assertion)
+
+    # the user's own conversation: a first turn creates it, and both
+    # turns below are on it
+    the_conversation_id = _the_conversation_after_a_turn(world, suite_app, assertion, agent_id, token)
+    assert the_conversation_id is not None, "the first turn created no conversation"
+
+    in_process_lock._clear_for_the_tests()
+
+    async def _one_turn():
+        transport = httpx.ASGITransport(app=suite_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            return await http.post(
+                "/v1/openai/chat/completions",
+                json={
+                    "model": agent_id,
+                    "messages": [{"role": "user", "content": "hello"}],
+                    "stream": True,
+                },
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "X-Letta-User-Assertion": assertion,
+                    "X-Letta-Conversation-Id": the_conversation_id,
+                },
+            )
+
+    async def _both():
+        return await asyncio.gather(_one_turn(), _one_turn())
+
+    the_responses = asyncio.run(_both())
+
+    in_process_lock._clear_for_the_tests()
+
+    # one of them was refused with the busy 409
+    the_busy = [a_response for a_response in the_responses if a_response.status_code == 409]
+    assert the_busy, (
+        f"neither turn was refused with the busy 409: "
+        f"{[(a_response.status_code, a_response.text[:120]) for a_response in the_responses]}"
+    )
+
+    # and the refusal is the BUSY one - the conversation's lock, not
+    # some other 409
+    the_detail = the_busy[0].text.lower()
+    assert (
+        "busy" in the_detail
+        or "lock" in the_detail
+        or "another request is currently being processed" in the_detail
+    ), f"the refusal is not the busy one: {the_busy[0].text[:200]}"
