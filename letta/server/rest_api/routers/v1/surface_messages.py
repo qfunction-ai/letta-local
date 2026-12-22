@@ -89,6 +89,18 @@ def _the_text_of(content: Any) -> str:
     )
 
 
+def a_role_is_discarded(role: str) -> bool:
+    """Whether the role is one the surface accepts and discards.
+
+    `system`, `developer` and `assistant` are the roles a client may
+    send before the trailing user turns. They are discarded - the
+    agent's prompt is the server's, not the client's.
+    """
+    return role in ("system", "developer", "assistant")
+
+
+
+
 def _the_turns(messages: List[Dict[str, Any]]) -> TheSurfaceTurns:
     """The client's messages, separated into the delivered turns and
     the discarded ones."""
@@ -111,11 +123,15 @@ def _the_turns(messages: List[Dict[str, Any]]) -> TheSurfaceTurns:
             argument_name="messages",
         )
 
-    # what comes BEFORE the trailing block is discarded, and what
-    # comes INSIDE it must be a user turn
+    # what comes BEFORE the trailing block is DISCARDED - every
+    # earlier turn, user turns included. A client that resends the
+    # whole conversation every turn has its earlier turns dropped, and
+    # that is a normal thing to do.
+    #
+    # What comes INSIDE the trailing block must be a user turn.
     for a_message in messages[:the_start]:
         the_role = str(a_message.get("role", "user"))
-        if a_role_is_discarded(the_role):
+        if a_role_is_discarded(the_role) or the_role == "user":
             if a_message.get("tool_calls"):
                 raise LettaInvalidArgumentError(
                     "an assistant turn with tool_calls cannot be given to the agent",
@@ -154,16 +170,6 @@ def _the_turns(messages: List[Dict[str, Any]]) -> TheSurfaceTurns:
         )
 
     return the_turns
-
-
-def a_role_is_discarded(role: str) -> bool:
-    """Whether the role is one the surface accepts and discards.
-
-    `system`, `developer` and `assistant` are the roles a client may
-    send before the trailing user turns. They are discarded - the
-    agent's prompt is the server's, not the client's.
-    """
-    return role in ("system", "developer", "assistant")
 
 
 def _the_delivered_content(the_turns: TheSurfaceTurns) -> List[str]:

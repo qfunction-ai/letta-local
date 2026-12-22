@@ -150,11 +150,28 @@ async def sse_async_generator(
             yield sse_formatter(SSE_FINISH_MSG)
 
 
-def capture_sentry_exception(e: BaseException):
-    """This will capture the exception in sentry, since the exception handler upstack (in FastAPI) won't catch it, because this may be a 200 response"""
-    if SENTRY_ENABLED:
-        sentry_sdk.capture_exception(e)
+def capture_sentry_exception(e: BaseException, include_message: bool = True):
+    """Capture the exception in Sentry.
 
+    `include_message=False` sends the exception's TYPE and not its
+    message: the message can carry the model's output or the tool's
+    text, and a reporting sink is a place content reaches. The frames
+    are still sent - the frames say where the failure happened, and the
+    frames are not content.
+    """
+    if not SENTRY_ENABLED:
+        return
+
+    if include_message:
+        sentry_sdk.capture_exception(e)
+        return
+
+    # the type, and the frames, and not the message
+    sentry_sdk.capture_message(
+        f"{type(e).__name__} raised",
+        level="error",
+        extra={"exception_type": type(e).__name__},
+    )
 
 async def create_input_messages(
     input_messages: List[MessageCreate], agent_id: str, timezone: str, run_id: str, actor: User

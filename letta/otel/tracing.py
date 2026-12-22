@@ -553,8 +553,18 @@ async def _update_trace_attributes(request: Request):
                 span.set_attribute(span_key, header_value)
 
     # Add request body if available (only for JSON requests)
+    #
+    # The SURFACE's templates are SKIPPED: the body there is read by
+    # the handler itself, with a byte counter, so the cap is enforced
+    # as the bytes arrive. A body read here would consume the stream
+    # before the handler's counter ran, and the cap would be a cap on
+    # nothing.
     content_type = request.headers.get("content-type", "")
-    if "application/json" in content_type and request.method in ("POST", "PUT", "PATCH"):
+    if (
+        "application/json" in content_type
+        and request.method in ("POST", "PUT", "PATCH")
+        and not _is_a_surface_request(request)
+    ):
         try:
             with tracer.start_as_current_span("trace.request_body"):
                 body = await request.json()
@@ -565,6 +575,21 @@ async def _update_trace_attributes(request: Request):
         except Exception:
             # Ignore JSON parsing errors (empty body, invalid JSON, etc.)
             pass
+
+
+def _is_a_surface_request(request: Request) -> bool:
+    """Whether the request is one of the OpenAI-compatible surface's
+    routes.
+
+    The surface's handler reads the body itself, with a byte counter,
+    so the trace dependency must not read it first.
+    """
+    try:
+        from letta.server.rest_api.route_scopes import is_openai_surface_route, request_route_template
+
+        return is_openai_surface_route(request_route_template(request))
+    except Exception:
+        return False
 
 
 async def _trace_error_handler(_request: Request, exc: Exception) -> JSONResponse:

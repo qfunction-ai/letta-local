@@ -199,12 +199,31 @@ async def _handle_chat_completion(
         )
     await server.agent_manager.validate_agent_exists_async(resolved_agent_id, actor)
 
-    # The conversation this turn is on.
+    # The client's messages, separated into the DELIVERED turns (the
+    # trailing block of user turns) and the discarded ones.
     #
-    # With no header, the end user's own conversation on the `model`
-    # agent - created on first use, and the same one after that. With a
-    # header, the conversation it names, which the caller may only name
-    # if it is on the `model` agent and belongs to the same end user.
+    # The content is the server's own string, built from the text
+    # parts only: the client's list admits tool-call, tool-return and
+    # reasoning parts, and those are not the content of a user turn.
+    #
+    # This happens BEFORE the conversation is resolved, so a request
+    # that is refused here leaves no conversation row behind.
+    the_contents, the_discarded = the_message_turns(request.messages)
+
+    # And before the conversation is resolved, the request must be one
+    # this endpoint can answer: the non-streaming path is not
+    # implemented, and a refused request must leave no row either.
+    if not request.stream:
+        raise LettaInvalidArgumentError(
+            "Non-streaming chat completions not yet implemented. Please set stream=true.",
+            argument_name="stream",
+        )
+
+    # The conversation the turn is on. With no header, the end user's
+    # own conversation on the `model` agent - created on first use, and
+    # the same one after that. With a header, the conversation it
+    # names, which the caller may only name if it is on the `model`
+    # agent and belongs to the same end user.
     #
     # Every failure of the header's check is the SAME 404: a wrong
     # shape, another user's conversation, another organization's, a
@@ -215,14 +234,6 @@ async def _handle_chat_completion(
         headers=headers,
         agent_id=resolved_agent_id,
     )
-
-    # The client's messages, separated into the DELIVERED turns (the
-    # trailing block of user turns) and the discarded ones.
-    #
-    # The content is the server's own string, built from the text
-    # parts only: the client's list admits tool-call, tool-return and
-    # reasoning parts, and those are not the content of a user turn.
-    the_contents, the_discarded = the_message_turns(request.messages)
 
     # The internal message is built FIELD BY FIELD. Nothing is passed
     # through: the role, the content, the sender and the otid are the
@@ -256,11 +267,6 @@ async def _handle_chat_completion(
             # checked against a revoked or detached app
             attribution=getattr(headers, "attribution", None),
             principal_id=principal_storage_id(raw_request) if raw_request is not None else None,
-        )
-    else:
-        raise LettaInvalidArgumentError(
-            "Non-streaming chat completions not yet implemented. Please set stream=true.",
-            argument_name="stream",
         )
 
 

@@ -130,6 +130,8 @@ class PerUserConversationService:
         agent_id: str,
         user_id: str,
         conversation_id: str,
+        actor=None,
+        agent_state=None,
     ) -> Tuple[str, bool]:
         """The header's conversation, if the caller may name it."""
         if not is_a_conversation_id(conversation_id):
@@ -225,9 +227,15 @@ class PerUserConversationService:
         if updated.rowcount != 1:
             # Another request claimed it first. This transaction's
             # conversation is rolled back with it, so no orphan is
-            # left.
+            # left - and the request CONTINUES on the conversation the
+            # winner made. A 404 here would refuse a request that the
+            # conversation it named is perfectly good for.
             await session.rollback()
-            raise ConversationNotFound()
+            async with db_registry.async_session() as other:
+                row = await cls._the_default_row(other, organization_id, agent_id, user_id)
+                if row is None:
+                    raise ConversationNotFound()
+                return row.conversation_id, False
 
         await session.commit()
         return new_conversation_id, True

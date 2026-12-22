@@ -368,25 +368,27 @@ async def _send_agent_direct_message(
     # is not unique - two acquisitions with the same otids share it,
     # and one holder's release could then delete another's lock.
     lock_token = str(uuid4())
-    if not isinstance(redis_client, NoopAsyncRedisClient):
-        try:
-            await redis_client.acquire_conversation_lock(
-                conversation_id=agent_id,
-                token=lock_token,
-                # the request token travels WITH the lock: it is what
-                # recognises the holder as the SAME request, so the
-                # 409 can carry the holder's run_id
-                otid_hash=request_token,
-            )
+    # the lock is taken for every client: the no-Redis one holds the
+    # IN-PROCESS lock, which is non-blocking and token-checked
+    try:
+        await redis_client.acquire_conversation_lock(
+            conversation_id=agent_id,
+            token=lock_token,
+            # the request token travels WITH the lock: it is what
+            # recognises the holder as the SAME request, so the
+            # 409 can carry the holder's run_id
+            otid_hash=request_token,
+        )
 
-        except ConversationBusyError as e:
-            raise await enrich_conversation_busy_error(
-                redis_client,
-                e,
-                organization_id=actor.organization_id,
-                principal_id=principal_id,
-                conversation_id=agent_id,
-            )
+    except ConversationBusyError as e:
+        raise await enrich_conversation_busy_error(
+            redis_client,
+            e,
+            organization_id=actor.organization_id,
+            principal_id=principal_id,
+            conversation_id=agent_id,
+        )
+
 
     try:
         # Create a run for execution tracking

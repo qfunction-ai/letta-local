@@ -485,8 +485,13 @@ class StreamingService:
 
         # Attempt to acquire lock if lock_key is set
         # This prevents concurrent message processing for the same conversation/agent
-        # Skip locking if Redis is not available (graceful degradation)
-        if lock_key and not isinstance(redis_client, NoopAsyncRedisClient):
+        #
+        # The lock is taken for EVERY client, including the no-Redis
+        # one: that client holds the IN-PROCESS lock, which is
+        # non-blocking and token-checked. Skipping the lock there -
+        # as the tree did - meant a second turn started on a busy
+        # conversation.
+        if lock_key:
             # Check for existing run BEFORE acquiring the lock.
             # Same-otid retries should never acquire the lock — just read from Redis.
             # Only possible when background=True (Redis-backed streaming).
@@ -1068,7 +1073,10 @@ class StreamingService:
                 # Send [DONE] marker to properly close the stream
                 yield "data: [DONE]\n\n"
                 # Capture for Sentry but don't re-raise to allow stream to complete gracefully
-                capture_sentry_exception(e)
+                # the sentry capture leaves the MESSAGE out: it can
+                # carry the model's output, and a reporting sink is a
+                # place content reaches
+                capture_sentry_exception(e, include_message=False)
             finally:
                 # If run_status was never set and the stream ended without [DONE],
                 # mark as failed so the run doesn't stay "running" forever.

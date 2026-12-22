@@ -52,9 +52,9 @@ def _the_ttl_seconds() -> float:
     reclaimed here was reclaimed there.
     """
     try:
-        from letta.constants import conversation_lock_ttl_seconds
+        from letta.constants import CONVERSATION_LOCK_TTL_SECONDS
 
-        return float(conversation_lock_ttl_seconds())
+        return float(CONVERSATION_LOCK_TTL_SECONDS)
     except Exception:
         return 960.0
 
@@ -92,7 +92,11 @@ def release(conversation_id: str, token: Optional[str] = None) -> bool:
     if held is None:
         return False
     the_holder_token, _taken_at = held
-    if token is not None and token != the_holder_token:
+    # the release is TOKEN-CHECKED, and a release with NO token
+    # refuses: without the token, the caller cannot show it still
+    # holds the lock, and a holder that already gave the lock up
+    # would otherwise delete the next holder's.
+    if not token or token != the_holder_token:
         return False
     _the_locks.pop(conversation_id, None)
     return True
