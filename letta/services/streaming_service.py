@@ -172,6 +172,30 @@ async def _recover_the_duplicate_request(
     )
 
 
+async def _shielded(the_coro):
+    """Await the coroutine, even if this scope is cancelled.
+
+    A client that disconnects cancels the generator, and a cancelled
+    await never completes - so a release awaited plainly would be
+    abandoned and the lock would sit for its whole TTL. The shielded
+    scope lets the release finish.
+    """
+    the_task = asyncio.ensure_future(the_coro)
+    try:
+        await asyncio.shield(the_task)
+    except asyncio.CancelledError:
+        # the shield raised, but the task is still running: wait for
+        # it, so the release completes
+        try:
+            await the_task
+        except Exception:
+            pass
+    except Exception:
+        # the release is best-effort: a failure here must not fail
+        # the turn, and the lock's TTL is the backstop
+        logger.debug("the conversation lock could not be released", exc_info=True)
+
+
 async def _release_the_conversation_lock(redis_client, lock_key: str, lock_token: str) -> None:
     """Release the conversation lock, if this caller still holds it.
 
@@ -182,6 +206,11 @@ async def _release_the_conversation_lock(redis_client, lock_key: str, lock_token
     """
     try:
         await redis_client.release_conversation_lock(lock_key, token=lock_token)
+    except asyncio.CancelledError:
+        # the caller was cancelled: the release did not happen, and
+        # the lock sits for its TTL. The shield around the call is
+        # what stops this.
+        raise
     except Exception:
         # the release is best-effort: a failure here must not fail
         # the turn, and the lock's TTL is the backstop
@@ -613,6 +642,10 @@ class StreamingService:
         run_update_metadata = None
         # whether the turn failed before the generator was returned
         the_turn_failed = False
+        # the run's status, initialised: a cancellation during the
+        # setup raises before any branch sets it, and the finally
+        # reads it
+        run_status = None
         # initialized so the finally-path's security-flag merge cannot hit
         # an unbound name when the loop load itself fails
         agent_loop = None
@@ -790,6 +823,14 @@ class StreamingService:
             the_turn_failed = True
             if settings.track_agent_run:
                 run_update_metadata = {"error": str(e)}
+                run_status = RunStatus.failed
+            raise
+        except asyncio.CancelledError:
+            # the client went away during the setup: the lock is
+            # released, because no run update will release it
+            the_turn_failed = True
+            if settings.track_agent_run:
+                run_update_metadata = {"error": "the turn was cancelled"}
                 run_status = RunStatus.failed
             raise
         except Exception as e:
@@ -1196,7 +1237,15 @@ class StreamingService:
                         # until it expired
                         lock_token=lock_release_token,
                     )
-                elif lock_key and lock_release_token and not (run_id and run_status):
+                # The counters come FIRST: they are not awaits, so
+                # they run even when the scope below is cancelled.
+                in_flight_counter.add(-1, attributes=in_flight_attrs)
+                if is_background:
+                    _load_gate.on_bg_end()
+                else:
+                    _load_gate.on_fg_end()
+
+                if lock_key and lock_release_token and not (run_id and run_status):
                     # No run update will release the lock: either the
                     # runs are not tracked, or the run was never
                     # created, or it has no status.
@@ -1207,17 +1256,20 @@ class StreamingService:
                     # and a release before that would let a second turn
                     # in beside the first.
                     #
-                    # A run that EXISTS but has no status yet is not
-                    # released here: the run's own terminal update
-                    # releases it, and that update may still be
-                    # coming.
-                    await _release_the_conversation_lock(lock_release_client, lock_key, lock_release_token)
-
-                in_flight_counter.add(-1, attributes=in_flight_attrs)
-                if is_background:
-                    _load_gate.on_bg_end()
-                else:
-                    _load_gate.on_fg_end()
+                    # The condition is not (run_id and run_status):
+                    # a run that EXISTS but has no status DOES take
+                    # this path. That is safe at the END of the turn:
+                    # the turn is over, so no terminal update is
+                    # coming, and the lock must not be left for its
+                    # TTL. A run with a status is released by its own
+                    # terminal update instead.
+                    #
+                    # The release is SHIELDED: a client that
+                    # disconnects cancels this scope, and a cancelled
+                    # await of the release would leave the lock for
+                    # its whole TTL - about sixteen minutes of busy
+                    # 409s for the caller's own conversation.
+                    await _shielded(_release_the_conversation_lock(lock_release_client, lock_key, lock_release_token))
 
         return error_aware_stream()
 

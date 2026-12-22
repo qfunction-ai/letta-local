@@ -246,6 +246,22 @@ so an operator can decide whether it affects their deployment.
   deployment needs Redis and gets no 503**, because the server cannot see
   that it is one - and two processes would run the same conversation's
   turns beside each other.
+- **A malformed request body is a 400, not a 422.** The surface's
+  handler reads the body itself, with a byte counter, so the model's
+  own validation error would have been a 422. The refusal is a 400
+  with a fixed message and the field's path - and not the body, which
+  the validation error quotes.
+- **The native conversation routes now lock without Redis.** The lock is
+  taken for every client, so the native routes hold it too, and the
+  in-process lock is released on the paths where no run update would
+  release it.
+- **The stream transformer's error chunk is fixed text.** The chunk the
+  client gets carries a fixed message and the error's type, and not
+  the exception's own text.
+- **The OpenAI client's exception message still reaches the error the
+  client is given.** The client's LOGS carry the type, but the error it
+  hands the caller still carries the message.
+
 - **A cancellation after the run is created leaves the lock for its
   TTL.** The lock is released by the run's terminal update, and a
   cancellation that never produces one leaves the conversation locked

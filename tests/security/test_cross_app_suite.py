@@ -3417,12 +3417,16 @@ def test_the_same_user_gets_the_same_conversation_twice(world, suite_app, the_id
 
 def _the_conversation_after_a_turn(world, suite_app, assertion, agent_id, token):
     """The conversation the user's turn was on, read from the tree's own
-    table."""
+    table.
+
+    The turn's STATUS is checked: a refused turn created no
+    conversation, and the case would then read somebody else's.
+    """
     import asyncio
 
     from letta.server.db import db_registry
 
-    _call(
+    the_response = _call(
         suite_app,
         "POST",
         "/v1/openai/chat/completions",
@@ -3435,6 +3439,9 @@ def _the_conversation_after_a_turn(world, suite_app, assertion, agent_id, token)
             "messages": [{"role": "user", "content": "hello"}],
             "stream": True,
         },
+    )
+    assert the_response.status_code == 200, (
+        f"the turn was refused: {the_response.status_code}: {the_response.text[:200]}"
     )
 
     async def _go():
@@ -3611,9 +3618,13 @@ def test_two_sequential_turns_succeed_without_redis_and_without_run_tracking(wor
     finally:
         the_settings.track_agent_run = the_was
 
-    assert the_first.status_code != 409, f"the first turn was refused: {the_first.text[:200]}"
-    assert the_second.status_code != 409, (
-        f"the second turn was refused: the lock was not released - {the_second.text[:200]}"
+    # both turns are 200: the second one is not merely not-409
+    assert the_first.status_code == 200, (
+        f"the first turn was refused: {the_first.status_code}: {the_first.text[:200]}"
+    )
+    assert the_second.status_code == 200, (
+        f"the second turn was refused: {the_second.status_code}: the lock was not released - "
+        f"{the_second.text[:200]}"
     )
 
 
@@ -3671,8 +3682,10 @@ def test_a_turn_succeeds_after_the_run_creation_failed(world, suite_app, the_ide
 
     the_second = asyncio.run(_one_turn())
 
-    assert the_second.status_code != 409, (
-        f"the second turn was refused: the lock was not released - {the_second.text[:200]}"
+    # the turn is 200: not merely not-409
+    assert the_second.status_code == 200, (
+        f"the second turn was refused: {the_second.status_code}: the lock was not released - "
+        f"{the_second.text[:200]}"
     )
 
 
@@ -3949,6 +3962,36 @@ def test_each_refused_role_is_refused(world, suite_app, the_identity_config_is_r
             [{"role": "tool", "content": "b", "tool_call_id": "call-1"}],
             "the role tool is not accepted",
         ),
+        # the LEADING position: the refused turn comes FIRST and the
+        # user turn follows it. The trailing block is found by
+        # scanning from the end, so these reach a different branch -
+        # the one that refuses a turn before the trailing block.
+        (
+            "a tool turn in the leading position",
+            [
+                {"role": "tool", "content": "b", "tool_call_id": "call-1"},
+                {"role": "user", "content": "a"},
+            ],
+            "the role tool is not accepted",
+        ),
+        (
+            "an assistant turn with tool_calls in the leading position",
+            [
+                {
+                    "role": "assistant",
+                    "content": "b",
+                    "tool_calls": [
+                        {
+                            "id": "call-1",
+                            "type": "function",
+                            "function": {"name": "the_function", "arguments": "{}"},
+                        }
+                    ],
+                },
+                {"role": "user", "content": "a"},
+            ],
+            "an assistant turn with tool_calls cannot be given to the agent",
+        ),
     ):
         the_response = asyncio.run(_a_turn(the_messages))
         the_refusals[the_label] = the_response.text.lower()
@@ -4067,6 +4110,15 @@ def test_two_concurrent_turns_with_tracking_off_get_exactly_one_busy_409(world, 
         f"{len(the_busy)} of the two turns were refused with the busy 409, not exactly one: "
         f"{[(a_response.status_code, a_response.text[:120]) for a_response in the_responses]}"
     )
+
+    # and the refusal is the BUSY one - the conversation's lock - not
+    # any other 409
+    the_detail = the_busy[0].text.lower()
+    assert (
+        "busy" in the_detail
+        or "lock" in the_detail
+        or "another request is currently being processed" in the_detail
+    ), f"the refusal is not the busy one: {the_busy[0].text[:200]}"
 
 
 def test_the_latest_legacy_path_names_the_conversation_too(world, suite_app, the_identity_config_is_removed_afterwards):
