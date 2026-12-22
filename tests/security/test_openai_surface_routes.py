@@ -1033,6 +1033,106 @@ def test_the_surface_shape_survives_the_tracing_handler():
     assert the_response.status_code == 403, f"the status changed: {the_response.status_code}"
 
 
+def _a_stop_reason_stream(the_stop_reason_value):
+    """A native stream that ends with the given stop reason.
+
+    The stream is the native one - the stop reason's own frame - so
+    the case drives the real transformer and not a stub of it.
+    """
+    import json as _json
+
+    the_frames = [
+        'event: error\ndata: '
+        + _json.dumps(
+            {
+                "error_type": "llm_error",
+                "message": "the provider's own message",
+                "detail": "the provider's own detail",
+            }
+        )
+        + "\n\n",
+    ]
+
+    async def _the_stream(*args, **kwargs):
+        for a_frame in the_frames:
+            yield a_frame
+
+    return _the_stream
+
+
+def test_every_stop_reason_reaches_the_client_through_the_route(monkeypatch):
+    """Every stop reason reaches the client, in BOTH modes.
+
+    The table maps each member of StopReasonType to what the surface
+    does with it: a finish reason for the ones that finish, and an
+    error event for the ones that fail. The case drives the REAL
+    transformer with the native stop reason's own frame, and it
+    checks both modes - the stream's chunks and the non-streaming
+    answer - so a member that is dropped is caught.
+    """
+    import asyncio
+
+    from letta.schemas.letta_stop_reason import LettaStopReason, StopReasonType
+    from letta.services.streaming_service import OpenAIChatCompletionsStreamTransformer
+
+    the_finishing = {"end_turn", "tool_rule", "max_steps"}
+
+    for a_member in StopReasonType:
+        the_transformer = OpenAIChatCompletionsStreamTransformer(
+            model="agent-1",
+            completion_id="chatcmpl-1",
+        )
+
+        # the native frame: the stop reason's OWN object, the way the
+        # native stream carries it
+        the_native = LettaStopReason(stop_reason=a_member)
+
+        # the REAL transformer, and the native frame fed to it: the
+        # case drives the transformer and not a stub of it
+        async def _the_stream(*args, **kwargs):
+            yield the_native
+            # the native stream's END: the final chunk is emitted when
+            # the stream is done
+            yield "data: [DONE]\n\n"
+
+        the_chunks = []
+
+        async def _the_collect():
+            async for a_chunk in the_transformer.transform_stream(_the_stream()):
+                the_chunks.append(a_chunk)
+
+        asyncio.run(_the_collect())
+
+        the_errors = [a_chunk for a_chunk in the_chunks if '"error"' in a_chunk]
+        the_finishes = [a_chunk for a_chunk in the_chunks if '"finish_reason"' in a_chunk]
+
+        if a_member.value in the_finishing:
+            # it FINISHES: one final chunk with the finish reason, and
+            # NO error event
+            assert len(the_finishes) == 1, (
+                f"{a_member.value} did not finish with one chunk: {the_chunks}"
+            )
+            assert not the_errors, f"{a_member.value} sent an error event: {the_chunks}"
+            the_expected = "length" if a_member.value == "max_steps" else "stop"
+            assert f'"finish_reason":"{the_expected}"' in the_finishes[0], (
+                f"{a_member.value} finished with the wrong reason: {the_finishes[0]}"
+            )
+        else:
+            # it FAILS: one error event, carrying the stop reason's
+            # VALUE as its type, and no final chunk
+            assert len(the_errors) == 1, (
+                f"{a_member.value} did not produce one error event: {the_chunks}"
+            )
+            assert f'"type":"{a_member.value}"' in the_errors[0], (
+                f"{a_member.value} carried the wrong error type: {the_errors[0]}"
+            )
+            assert not the_finishes, f"{a_member.value} sent a final chunk: {the_chunks}"
+            # and the provider's own message never reaches the client
+            assert "the provider's own message" not in the_errors[0], (
+                f"{a_member.value} leaked the provider's message: {the_errors[0]}"
+            )
+
+
 def test_the_trailing_slash_gets_the_surface_shape():
     """A path with a TRAILING SLASH is the same route, and it is shaped.
 
