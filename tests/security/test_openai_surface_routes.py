@@ -1216,14 +1216,18 @@ def test_the_error_frame_gives_a_fixed_message_and_not_the_providers():
 
     from letta.services.streaming_service import OpenAIChatCompletionsStreamTransformer
 
+    the_canary = "the provider's own message"
+    the_detail_canary = "the provider's own detail"
+    the_frame = "event: error\ndata: " + json.dumps(
+        {
+            "error_type": "llm_timeout",
+            "message": the_canary,
+            "detail": the_detail_canary,
+        }
+    ) + "\n\n"
+
     async def _the_stream():
-        yield "event: error\ndata: " + json.dumps(
-            {
-                "error_type": "llm_timeout",
-                "message": "the provider's own message",
-                "detail": "the provider's own detail",
-            }
-        ) + "\n\n"
+        yield the_frame
 
     async def _the_chunks():
         the_transformer = OpenAIChatCompletionsStreamTransformer(model="agent-1", completion_id="chatcmpl-1")
@@ -1234,6 +1238,10 @@ def test_the_error_frame_gives_a_fixed_message_and_not_the_providers():
 
     the_chunks = asyncio.run(_the_chunks())
 
+    # The canary really WAS in the input: the case cannot pass on a
+    # stream that never carried it.
+    assert the_canary in the_frame and the_detail_canary in the_frame, "the canary was not in the frame"
+
     the_errors = [a_chunk for a_chunk in the_chunks if '"error"' in a_chunk]
     assert len(the_errors) == 1, f"the error frame did not produce one error event: {the_chunks}"
 
@@ -1241,8 +1249,8 @@ def test_the_error_frame_gives_a_fixed_message_and_not_the_providers():
     assert "The LLM request timed out" in the_errors[0], f"the fixed message is not there: {the_errors[0]}"
 
     # and NOT the provider's own text
-    assert "the provider's own message" not in the_errors[0], f"the provider's message leaked: {the_errors[0]}"
-    assert "the provider's own detail" not in the_errors[0], f"the provider's detail leaked: {the_errors[0]}"
+    assert the_canary not in the_errors[0], f"the provider's message leaked: {the_errors[0]}"
+    assert the_detail_canary not in the_errors[0], f"the provider's detail leaked: {the_errors[0]}"
 
     # and no stop chunk follows
     the_stops = [a_chunk for a_chunk in the_chunks if '"finish_reason":"stop"' in a_chunk]
