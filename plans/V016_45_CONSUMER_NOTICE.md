@@ -255,6 +255,18 @@ so an operator can decide whether it affects their deployment.
   taken for every client, so the native routes hold it too, and the
   in-process lock is released on the paths where no run update would
   release it.
+- **A client that times out before the run does.** The server's
+  wall-clock budget for a run is **900 seconds** by default
+  (`run_wall_clock_seconds`), and a run that reaches it stops with the
+  `max_wall_clock_exceeded` stop reason. The **Letta Python SDK's
+  default request timeout is 60 seconds** (`httpx.Timeout(timeout=60,
+  connect=5.0)` in `letta_client`, as installed here - **the SDK's
+  defaults are unverified against the SDK's own documentation, and a
+  different SDK version may differ**), so by default the client gives
+  up long before the server's budget. A client that wants to wait for
+  the run must raise its own timeout to at least the server's budget;
+  a client that does not will see a client-side timeout on a run the
+  server is still working on, and the run continues on the server.
 - **The stream transformer's error chunk is fixed text.** The chunk the
   client gets carries a FIXED message and a FIXED type
   (`server_error`), and not the exception's own text and not its
