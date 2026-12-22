@@ -3833,3 +3833,117 @@ def test_no_redis_with_more_than_one_worker_refuses_with_503(world, suite_app, t
     assert the_response.status_code == 503, (
         f"the answer was {the_response.status_code}: {the_response.text[:200]}"
     )
+
+
+def test_each_refused_role_is_refused(world, suite_app, the_identity_config_is_removed_afterwards):
+    """Each refused role is refused - with ITS OWN refusal.
+
+    The roles AFTER the trailing block, the tool roles, and a turn with
+    tool_calls. Each reaches its own branch: the trailing block is
+    found by scanning from the end, so a list that ends in a tool turn
+    has no trailing user turn, and without this the refusal would be
+    "no new user message" for all of them.
+    """
+    import asyncio
+
+    import httpx
+
+    token = world["tokens"]["b"]
+    assertion = _a_verified_assertion(world)
+    agent_id = _an_agent_on_side_b(world, suite_app, assertion)
+
+    async def _a_turn(the_messages):
+        transport = httpx.ASGITransport(app=suite_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            return await http.post(
+                "/v1/openai/chat/completions",
+                json={
+                    "model": agent_id,
+                    "messages": the_messages,
+                    "stream": True,
+                },
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "X-Letta-User-Assertion": assertion,
+                },
+            )
+
+    the_refusals = {}
+    for the_label, the_messages in (
+        ("system after the block", [{"role": "user", "content": "a"}, {"role": "system", "content": "b"}]),
+        ("assistant after the block", [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]),
+        ("tool after the block", [{"role": "user", "content": "a"}, {"role": "tool", "content": "b"}]),
+        ("function after the block", [{"role": "user", "content": "a"}, {"role": "function", "content": "b"}]),
+        (
+            "tool_calls after the block",
+            [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b", "tool_calls": [{"id": "t"}]}],
+        ),
+        ("a non-text content part", [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}]),
+        ("no trailing user turn", [{"role": "system", "content": "a"}]),
+    ):
+        the_response = asyncio.run(_a_turn(the_messages))
+        the_refusals[the_label] = the_response.text.lower()
+
+    for the_label, the_text in the_refusals.items():
+        assert "400" in the_text or "invalid_argument" in the_text, (
+            f"{the_label} was not refused: {the_text[:200]}"
+        )
+
+    # and the tool roles reach their OWN refusal, not the generic one
+    assert "no new user message" not in the_refusals["tool after the block"], (
+        f"the tool role stopped at the generic refusal: {the_refusals['tool after the block'][:200]}"
+    )
+    assert "no new user message" not in the_refusals["function after the block"], (
+        f"the function role stopped at the generic refusal: {the_refusals['function after the block'][:200]}"
+    )
+    assert "no new user message" not in the_refusals["tool_calls after the block"], (
+        f"the tool_calls role stopped at the generic refusal: {the_refusals['tool_calls after the block'][:200]}"
+    )
+
+
+def test_the_delivered_turns_are_capped(world, suite_app, the_identity_config_is_removed_afterwards):
+    """The caps are on the DELIVERED turns: the count and the length.
+
+    The caps are 32 turns, 32000 characters per turn and 128000 in
+    total - and they are the server's, so the client cannot raise them.
+    """
+    import asyncio
+
+    import httpx
+
+    token = world["tokens"]["b"]
+    assertion = _a_verified_assertion(world)
+    agent_id = _an_agent_on_side_b(world, suite_app, assertion)
+
+    async def _a_turn(the_messages):
+        transport = httpx.ASGITransport(app=suite_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            return await http.post(
+                "/v1/openai/chat/completions",
+                json={
+                    "model": agent_id,
+                    "messages": the_messages,
+                    "stream": True,
+                },
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "X-Letta-User-Assertion": assertion,
+                },
+            )
+
+    # too many turns
+    the_response = asyncio.run(_a_turn([{"role": "user", "content": "a"} for _ in range(33)]))
+    assert the_response.status_code == 400, f"33 turns were accepted: {the_response.text[:200]}"
+
+    # one turn too long
+    the_response = asyncio.run(_a_turn([{"role": "user", "content": "x" * 32001}]))
+    assert the_response.status_code == 400, f"a 32001-character turn was accepted: {the_response.text[:200]}"
+
+    # and the total: several turns that are each under the per-turn cap
+    # but together over the total
+    the_response = asyncio.run(_a_turn([{"role": "user", "content": "x" * 32000} for _ in range(5)]))
+    assert the_response.status_code == 400, f"the total cap was not enforced: {the_response.text[:200]}"
+
+    # and a turn AT the cap is fine
+    the_response = asyncio.run(_a_turn([{"role": "user", "content": "x" * 32000}]))
+    assert the_response.status_code != 400, f"a turn at the cap was refused: {the_response.text[:200]}"

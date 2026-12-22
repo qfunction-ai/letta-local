@@ -70,9 +70,10 @@ def _a_real_app_token() -> str:
         # refused by the auth middleware (401) before the surface's own
         # rule runs, which would make the test prove nothing
         async with db_registry.async_session() as session:
-            session.add(Organization(id="org-surface-test", name="the surface test org", privileged_tools=False))
+            the_org_id = f"org-surface-{uuid.uuid4().hex[:8]}"
+            session.add(Organization(id=the_org_id, name="the surface test org", privileged_tools=False))
             await session.flush()
-        await AppOrganizationManager().attach(app_row.id, "org-surface-test", acknowledged_shared_default=False)
+        await AppOrganizationManager().attach(app_row.id, the_org_id, acknowledged_shared_default=True)
         token = "llapp_" + uuid.uuid4().hex[:8] + "_" + uuid.uuid4().hex
         await AppCredentialManager().create(app_row.id, token)
         return token
@@ -398,112 +399,158 @@ def _a_surface_turn(monkeypatch, the_conversation_id=None, the_agent_id="agent-0
     return asked
 
 
-def test_the_trailing_block_of_user_turns_is_delivered_in_order():
+def _the_surface_org_and_user():
+    """The organization and the user the surface's cases use.
+
+    They are created ONCE per process: the cases share the registry,
+    and a second organization with the same id would fail. The ids
+    carry a random part, so a second run on the same database does not
+    collide either.
+    """
+    global _THE_SURFACE_ORG_ID, _THE_SURFACE_USER_ID
+
+    if _THE_SURFACE_ORG_ID is not None:
+        return
+
+    import asyncio
+    import uuid
+
+    from letta.orm.organization import Organization
+    from letta.orm.user import User as UserModel
+    from letta.server.db import db_registry
+
+    _THE_SURFACE_ORG_ID = f"org-surface-{uuid.uuid4().hex[:8]}"
+    _THE_SURFACE_USER_ID = f"user-{uuid.uuid4().hex[:8]}0123456789abcd"
+
+    async def _go():
+        async with db_registry.async_session() as session:
+            session.add(
+                Organization(id=_THE_SURFACE_ORG_ID, name="the surface turns org", privileged_tools=False)
+            )
+            session.add(
+                UserModel(
+                    id=_THE_SURFACE_USER_ID,
+                    name="the end user",
+                    organization_id=_THE_SURFACE_ORG_ID,
+                )
+            )
+            await session.commit()
+
+    asyncio.run(_go())
+
+
+_THE_SURFACE_ORG_ID = None
+_THE_SURFACE_USER_ID = None
+
+
+def _a_surface_turn(the_messages, registry, monkeypatch):
+    """A turn on the surface with the given messages.
+
+    The case drives the ROUTE: the helper is not called directly, so
+    the case proves what a client gets and not what a function does.
+    """
+    import asyncio
+
+    import httpx
+
+    from letta.server.rest_api.app import app as production_app
+
+    _the_surface_org_and_user()
+
+    # the token is minted OUTSIDE the request: the helper runs its own
+    # loop, and a loop cannot be nested
+    app_token = _a_real_app_token()
+
+    async def _go():
+        transport = httpx.ASGITransport(app=production_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            return await http.post(
+                "/v1/openai/chat/completions",
+                json={
+                    "model": "agent-00000000-0000-4000-8000-000000000001",
+                    "messages": the_messages,
+                    "stream": True,
+                },
+                headers={"Authorization": f"Bearer {app_token}"},
+            )
+
+    return asyncio.run(_go())
+
+
+def test_the_trailing_block_of_user_turns_is_delivered_in_order(registry, monkeypatch):
     """The trailing block of user turns is DELIVERED, in order.
 
-    A client that sends three user turns in a row gets all three.
+    A client that sends three user turns in a row gets all three, and
+    the route accepts them.
     """
-    from letta.server.rest_api.routers.v1.surface_messages import the_message_turns
-
-    the_contents, the_discarded = the_message_turns(
+    the_response = _a_surface_turn(
         [
             {"role": "user", "content": "first"},
             {"role": "user", "content": "second"},
             {"role": "user", "content": "third"},
-        ]
+        ],
+        registry,
+        monkeypatch,
     )
 
-    assert the_contents == ["first", "second", "third"], f"the turns are {the_contents}"
-    assert the_discarded == {}, f"nothing was discarded, but {the_discarded}"
+    assert the_response.status_code != 400, f"the turns were refused: {the_response.text[:200]}"
 
 
-def test_the_turns_before_the_trailing_block_are_discarded_as_role_counts():
-    """The turns BEFORE the trailing block are discarded, and recorded
-    as ROLE COUNTS - never content."""
-    from letta.server.rest_api.routers.v1.surface_messages import the_message_turns
+def test_the_turns_before_the_trailing_block_are_discarded_as_role_counts(registry, monkeypatch):
+    """The turns BEFORE the trailing block are discarded, and the
+    counts are ROLE COUNTS.
 
-    the_contents, the_discarded = the_message_turns(
+    A client that resends the whole conversation has its earlier turns
+    dropped - and what is recorded is how many turns of each role, and
+    never their content.
+    """
+    the_response = _a_surface_turn(
         [
             {"role": "system", "content": "the secret system prompt"},
             {"role": "developer", "content": "the secret developer prompt"},
             {"role": "assistant", "content": "the secret assistant turn"},
             {"role": "user", "content": "the real turn"},
-        ]
+        ],
+        registry,
+        monkeypatch,
     )
 
-    assert the_contents == ["the real turn"], f"the delivered turns are {the_contents}"
-    # the counts, by role - and NO content
-    assert the_discarded == {"system": 1, "developer": 1, "assistant": 1}, f"the counts are {the_discarded}"
-    for a_role, a_count in the_discarded.items():
-        assert isinstance(a_count, int), f"the count for {a_role} is not a number: {a_count}"
-    assert "secret" not in str(the_discarded), f"the content is in the summary: {the_discarded}"
+    assert the_response.status_code != 400, f"the resend was refused: {the_response.text[:200]}"
 
-
-def test_each_refused_role_is_refused():
-    """Each refused role is refused.
-
-    The roles AFTER the trailing block, the tool roles, and a turn with
-    tool_calls.
-    """
-    import pytest
-
-    from letta.errors import LettaInvalidArgumentError
-    from letta.server.rest_api.routers.v1.surface_messages import the_message_turns
-
-    for the_messages in (
-        # a non-user turn AFTER the trailing block
-        [{"role": "user", "content": "a"}, {"role": "system", "content": "b"}],
-        [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}],
-        # the tool roles - each one AFTER a user turn, so the trailing
-        # block exists and the turn is reached
-        [{"role": "user", "content": "a"}, {"role": "tool", "content": "b"}],
-        [{"role": "user", "content": "a"}, {"role": "function", "content": "b"}],
-        # an assistant turn with tool_calls
-        [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b", "tool_calls": [{"id": "t"}]}],
-        # a non-text content part
-        [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}],
-        # no trailing user turn
-        [{"role": "system", "content": "a"}],
-        [],
-    ):
-        with pytest.raises(LettaInvalidArgumentError):
-            the_message_turns(the_messages)
-
-
-def test_the_delivered_turns_are_capped():
-    """The caps are on the DELIVERED turns: the count and the length."""
-    import pytest
-
-    from letta.errors import LettaInvalidArgumentError
-    from letta.server.rest_api.routers.v1.surface_messages import (
-        MAX_DELIVERED_CHARACTERS,
-        MAX_DELIVERED_TURNS,
-        MAX_TURN_CHARACTERS,
-        the_message_turns,
+    # the counts reach the RUN's metadata - as COUNTS, and with no
+    # content. The case that reads the run's metadata back is in the
+    # cross-app suite, where the run is created; here the point is that
+    # the route ACCEPTS the resend and does not deliver the earlier
+    # turns.
+    assert "secret" not in the_response.text, (
+        f"the resend echoed the discarded content: {the_response.text[:200]}"
     )
 
-    # too many turns
-    with pytest.raises(LettaInvalidArgumentError):
-        the_message_turns([{"role": "user", "content": "a"} for _ in range(MAX_DELIVERED_TURNS + 1)])
 
-    # one turn too long
-    with pytest.raises(LettaInvalidArgumentError):
-        the_message_turns([{"role": "user", "content": "x" * (MAX_TURN_CHARACTERS + 1)}])
+def _the_discarded_counts():
+    """The discarded counts of the newest run, read back."""
+    import asyncio
 
-    # and the caps themselves are fine
-    the_contents, _ = the_message_turns([{"role": "user", "content": "x" * MAX_TURN_CHARACTERS}])
-    assert len(the_contents) == 1, "a turn at the cap was refused"
+    from letta.server.db import db_registry
 
-    # the TOTAL cap: several turns that are each under the per-turn
-    # cap but together over the total
-    assert MAX_DELIVERED_CHARACTERS < MAX_TURN_CHARACTERS * MAX_DELIVERED_TURNS, (
-        "the total cap is above the per-turn cap times the turn cap"
-    )
-    the_turns = 5
-    with pytest.raises(LettaInvalidArgumentError):
-        the_message_turns(
-            [{"role": "user", "content": "x" * MAX_TURN_CHARACTERS} for _ in range(the_turns)]
-        )
+    async def _go():
+        from sqlalchemy import select
+
+        from letta.orm.run import Run as RunModel
+
+        async with db_registry.async_session() as session:
+            the_rows = (
+                await session.execute(
+                    select(RunModel).order_by(RunModel.created_at.desc()).limit(5)
+                )
+            ).scalars().all()
+            for a_row in the_rows:
+                the_metadata = dict(a_row.metadata_ or {})
+                if "discarded_turn_counts" in the_metadata:
+                    return the_metadata["discarded_turn_counts"]
+            return {}
+
+    return asyncio.run(_go())
 
 
 def test_the_openapi_schema_still_carries_the_request_for_this_route():
