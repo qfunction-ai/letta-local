@@ -3947,3 +3947,61 @@ def test_the_delivered_turns_are_capped(world, suite_app, the_identity_config_is
     # and a turn AT the cap is fine
     the_response = asyncio.run(_a_turn([{"role": "user", "content": "x" * 32000}]))
     assert the_response.status_code != 400, f"a turn at the cap was refused: {the_response.text[:200]}"
+
+
+def test_two_concurrent_turns_with_tracking_off_get_exactly_one_busy_409(world, suite_app, the_identity_config_is_removed_afterwards):
+    """Two concurrent turns with the runs NOT tracked: exactly one gets
+    the busy 409.
+
+    The turn is the lazy generator: it runs while the response
+    streams. So the lock must be held for the WHOLE streaming, and
+    released when the generator finishes - not when the setup returns.
+
+    The case drives the route twice at the same time, with no Redis
+    and with the runs not tracked, and it asserts that exactly one of
+    the two is refused.
+    """
+    import asyncio
+
+    import httpx
+
+    from letta.settings import settings as the_settings
+
+    token = world["tokens"]["b"]
+    assertion = _a_verified_assertion(world)
+    agent_id = _an_agent_on_side_b(world, suite_app, assertion)
+    the_conversation_id = _the_conversation_after_a_turn(world, suite_app, assertion, agent_id, token)
+
+    the_was = the_settings.track_agent_run
+    the_settings.track_agent_run = False
+
+    async def _one_turn():
+        transport = httpx.ASGITransport(app=suite_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            return await http.post(
+                "/v1/openai/chat/completions",
+                json={
+                    "model": agent_id,
+                    "messages": [{"role": "user", "content": "hello"}],
+                    "stream": True,
+                },
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "X-Letta-User-Assertion": assertion,
+                    "X-Letta-Conversation-Id": the_conversation_id,
+                },
+            )
+
+    async def _both():
+        return await asyncio.gather(_one_turn(), _one_turn())
+
+    try:
+        the_responses = asyncio.run(_both())
+    finally:
+        the_settings.track_agent_run = the_was
+
+    the_busy = [a_response for a_response in the_responses if a_response.status_code == 409]
+    assert len(the_busy) == 1, (
+        f"{len(the_busy)} of the two turns were refused with the busy 409, not exactly one: "
+        f"{[(a_response.status_code, a_response.text[:120]) for a_response in the_responses]}"
+    )

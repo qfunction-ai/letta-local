@@ -611,6 +611,8 @@ class StreamingService:
         # create run if tracking is enabled
         run = None
         run_update_metadata = None
+        # whether the turn failed before the generator was returned
+        the_turn_failed = False
         # initialized so the finally-path's security-flag merge cannot hit
         # an unbound name when the loop load itself fails
         agent_loop = None
@@ -687,6 +689,7 @@ class StreamingService:
                 conversation_id=conversation_id,
                 lock_key=lock_key,  # For lock release (may differ from conversation_id)
                 lock_token=lock_token,
+                redis_client=redis_client,
                 client_tools=request.client_tools,
                 client_skills=request.client_skills,
                 override_system=request.override_system,
@@ -784,11 +787,13 @@ class StreamingService:
             return run, result
 
         except PendingApprovalError as e:
+            the_turn_failed = True
             if settings.track_agent_run:
                 run_update_metadata = {"error": str(e)}
                 run_status = RunStatus.failed
             raise
         except Exception as e:
+            the_turn_failed = True
             if settings.track_agent_run:
                 run_update_metadata = {"error": str(e)}
                 run_status = RunStatus.failed
@@ -802,12 +807,16 @@ class StreamingService:
                     actor=actor,
                     lock_token=lock_token,
                 )
-            elif lock_key and lock_token:
-                # No run update will release the lock: either the runs
-                # are not tracked, or the run was never created, or it
-                # has no status yet. Without this the lock would sit
-                # for its whole TTL - about sixteen minutes of busy
-                # 409s after every turn - so it is released here.
+            elif lock_key and lock_token and the_turn_failed:
+                # The turn FAILED before the generator was returned, so
+                # nothing else will release the lock.
+                #
+                # The release is NOT here for the ordinary path: the
+                # turn itself is the lazy generator, and it runs later
+                # while the response streams. Releasing the lock here
+                # would release it BEFORE the turn runs, and a second
+                # turn arriving during the streaming would be admitted.
+                # The generator releases it instead, in its own finally.
                 await _release_the_conversation_lock(redis_client, lock_key, lock_token)
 
     async def create_agent_stream_openai_chat_completions(
@@ -900,6 +909,7 @@ class StreamingService:
         # the holder's lock token: the terminal update releases the
         # lock with it
         lock_token: Optional[str] = None,
+        redis_client=None,
         client_tools: Optional[list[ClientToolSchema]] = None,
         client_skills=None,
         override_system: str | None = None,
@@ -916,8 +926,10 @@ class StreamingService:
             Async iterator that yields chunks with proper error handling
         """
 
-        # the lock token, captured for the generator's terminal update
+        # the lock token and the client, captured for the generator's
+        # terminal update and its release
         lock_release_token = lock_token
+        lock_release_client = redis_client
 
         async def error_aware_stream():
             """Stream that handles early LLM errors gracefully in streaming format."""
@@ -1184,6 +1196,22 @@ class StreamingService:
                         # until it expired
                         lock_token=lock_release_token,
                     )
+                elif lock_key and lock_release_token and not (run_id and run_status):
+                    # No run update will release the lock: either the
+                    # runs are not tracked, or the run was never
+                    # created, or it has no status.
+                    #
+                    # The lock is released HERE - in the generator's own
+                    # finally - because the turn is the lazy
+                    # generator: it runs while the response streams,
+                    # and a release before that would let a second turn
+                    # in beside the first.
+                    #
+                    # A run that EXISTS but has no status yet is not
+                    # released here: the run's own terminal update
+                    # releases it, and that update may still be
+                    # coming.
+                    await _release_the_conversation_lock(lock_release_client, lock_key, lock_release_token)
 
                 in_flight_counter.add(-1, attributes=in_flight_attrs)
                 if is_background:
