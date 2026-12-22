@@ -282,8 +282,18 @@ so an operator can decide whether it affects their deployment.
     the runs TRACKED, which is the default, the release is the run's
     terminal update in the generator's finally, and that update is
     NOT shielded: a disconnect can cancel it, and the lock sits for
-    its TTL. It affects only the caller's own conversation, and only
-    that caller is locked out until the TTL expires.
+    its TTL.
+- **Who a stranded lock locks out, and which route.** It depends on
+  the route's lock key:
+  - **The surface** locks the CONVERSATION, so a stranded lock locks
+    out that one end user's own conversation, and only that caller.
+  - **The native conversation routes** lock the AGENT
+    (`conversations.py:330`, the `should_lock=True`), so a stranded
+    lock there blocks EVERY caller of that agent on that route, for
+    the whole TTL. The native conversation routes are org-scoped, so
+    that is every end user of the app in that organization.
+  - **The native agent stream** (`agents.py:1961`) takes no lock at
+    all, so a stranded lock cannot affect it.
 - **The downgrade drops the mappings.** The mapping table is dropped with
   the rest of the schema, so a downgrade leaves no per-user conversation
   markers behind - and the conversations themselves are the tree's own and

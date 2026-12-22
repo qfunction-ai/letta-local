@@ -1355,8 +1355,6 @@ def registry():
             pass
 
 
-class _TheClientWentAway(Exception):
-    """The client hung up mid-stream."""
 
 def test_the_shielded_release_completes_under_a_real_disconnect():
     """The shielded release COMPLETES under a real disconnect.
@@ -1436,7 +1434,7 @@ def test_the_shielded_release_completes_under_a_real_disconnect():
 
         try:
             await the_app(the_scope, _receive, _send)
-        except BaseException:
+        except Exception:
             # the disconnect cancels the app; that is the case
             pass
 

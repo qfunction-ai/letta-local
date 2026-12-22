@@ -4305,6 +4305,127 @@ def test_the_background_branch_of_the_setup_runs_the_running_update(world, suite
     )
 
 
+def test_the_background_failure_path_propagates_and_frees_nothing(world, suite_app, the_identity_config_is_removed_afterwards):
+    """The BACKGROUND branch's FAILURE path: the error propagates, and
+    the setup frees nothing.
+
+    The refetch after the processor starts raises. The background
+    processor owns the lock from that moment, so the setup's finally
+    must neither release the lock nor write a terminal update - the
+    processor does both, when the turn ends.
+
+    This is the case the success path could not see: on the tree with
+    the OLD finally, this setup's finally released the lock.
+    """
+    import asyncio
+
+    from letta.services import streaming_service as the_streaming
+
+    the_updates = []
+    the_releases = []
+    the_raised = []
+
+    async def _go():
+        from letta.services.run_manager import RunManager
+
+        the_real_update = RunManager.update_run_by_id_async
+        the_real_get_run = RunManager.get_run_by_id
+        the_real_processor = the_streaming.create_background_stream_processor
+        the_real_create_run = the_streaming.StreamingService._create_run
+        the_real_release = the_streaming._release_the_conversation_lock
+        the_real_get_redis = the_streaming.get_redis_client
+
+        async def _the_doing_nothing_processor(*args, **kwargs):
+            """The processor, doing nothing: the setup must complete."""
+            await asyncio.sleep(30)
+
+        async def _the_recording_update(self, **kwargs):
+            the_updates.append(kwargs.get("update"))
+            return None
+
+        async def _the_raising_get_run(self, **kwargs):
+            """The refetch, which FAILS."""
+            raise RuntimeError("the refetch failed")
+
+        async def _the_recording_release(redis_client, lock_key, lock_token):
+            the_releases.append(lock_key)
+            return None
+
+        async def _the_fake_create_run(self, *args, **kwargs):
+            from letta.schemas.enums import RunStatus
+
+            class _TheRun:
+                id = "run-00000000-0000-4000-8000-000000000001"
+                status = RunStatus.created
+
+            return _TheRun()
+
+        async def _the_fake_redis():
+            from letta.data_sources.redis_client import AsyncRedisClient
+
+            the_client = AsyncRedisClient.__new__(AsyncRedisClient)
+
+            async def _the_true(*args, **kwargs):
+                return True
+
+            async def _the_nothing(*args, **kwargs):
+                return None
+
+            the_client.acquire_conversation_lock = _the_true
+            the_client.release_conversation_lock = _the_true
+            the_client.set = _the_nothing
+            the_client.set_otid_run_mapping = _the_nothing
+            the_client.get_otid_run_mapping = _the_nothing
+            the_client.get_run_id_by_otid = _the_nothing
+            the_client.get = _the_nothing
+            return the_client
+
+        RunManager.get_run_by_id = _the_raising_get_run
+        RunManager.update_run_by_id_async = _the_recording_update
+        the_streaming.create_background_stream_processor = _the_doing_nothing_processor
+        the_streaming.StreamingService._create_run = _the_fake_create_run
+        the_streaming._release_the_conversation_lock = _the_recording_release
+        the_streaming.get_redis_client = _the_fake_redis
+        try:
+            await _the_setup_with_a_background_turn(agent_id, the_user_id)
+        except BaseException as the_error:
+            the_raised.append(type(the_error).__name__)
+        finally:
+            RunManager.update_run_by_id_async = the_real_update
+            RunManager.get_run_by_id = the_real_get_run
+            the_streaming.create_background_stream_processor = the_real_processor
+            the_streaming.StreamingService._create_run = the_real_create_run
+            the_streaming._release_the_conversation_lock = the_real_release
+            the_streaming.get_redis_client = the_real_get_redis
+
+    # the agent and the actor come first: their helpers run on the
+    # suite's loop, and they must NOT run inside it
+    assertion = _a_verified_assertion(world)
+    agent_id = _an_agent_on_side_b(world, suite_app, assertion)
+    the_user_id = world["users"]["b"]
+
+    # the setup runs on the suite's own loop
+    _run(_go())
+
+    # the error PROPAGATES: the caller sees it
+    assert the_raised, "the failure was swallowed: the caller got a response"
+    assert "RuntimeError" in the_raised, f"the wrong error propagated: {the_raised}"
+
+    # and the setup freed NOTHING: the processor owns the lock
+    assert not the_releases, f"the setup's finally released the lock: {the_releases}"
+
+    # and it wrote no TERMINAL update: a terminal one would release the
+    # lock while the background turn is still running
+    from letta.schemas.enums import RunStatus
+
+    the_terminal = {RunStatus.completed, RunStatus.failed, RunStatus.cancelled}
+    the_written = [getattr(a_update, "status", None) for a_update in the_updates]
+    assert not any(a_status in the_terminal for a_status in the_written), (
+        f"the setup's finally wrote a terminal update: {the_written}"
+    )
+
+
+
 async def _the_setup_with_a_background_turn(agent_id, the_user_id):
     """The setup's own path, with a background turn.
 
