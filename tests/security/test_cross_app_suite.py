@@ -3134,7 +3134,7 @@ def test_the_surface_names_the_conversation_the_header_carries(world, suite_app,
     )
 
     # the status is 200: the user's own default conversation is
-    # ACCEPTED, not merely not-404
+    # ACCEPTED, and not merely spared
     assert response.status_code == 200, (
         f"the user's own conversation was refused: {response.status_code}: {response.text[:200]}"
     )
