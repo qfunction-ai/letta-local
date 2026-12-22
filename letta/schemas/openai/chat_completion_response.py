@@ -307,6 +307,10 @@ def _the_status_from_the_app(exc: Exception) -> Optional[int]:
             continue
         the_status = getattr(the_handler, "keywords", {}).get("code")
         if the_status is None:
+            # the app WRAPS every handler once, and the wrapper keeps
+            # the status the handler it wraps gives
+            the_status = getattr(the_handler, "_the_status", None)
+        if the_status is None:
             the_status = getattr(the_handler, "status_code", None)
         if isinstance(the_status, int):
             the_best = the_status

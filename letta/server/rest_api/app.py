@@ -500,6 +500,74 @@ def _the_surface_template(request: Request) -> Optional[str]:
     return the_path
 
 
+def _the_shape_everywhere(app: "FastAPI") -> None:
+    """Wrap every registered handler ONCE, so the surface's shape is
+    everywhere - and only on the surface.
+
+    A handler registered LATER replaces the earlier one, so the OTLP
+    tracing's own handler took the surface's shape away the moment the
+    tracing was turned on. So the wrappers are installed AFTER the
+    tracing is set up, and each wrapper calls the handler it wraps and
+    re-shapes the answer on a surface route.
+
+    This covers the refusals the handler for ONE exception does not
+    reach: the malformed user_id, the 405, the unknown path, the
+    models list, and the tracing's own handler.
+    """
+    for the_exception, the_handler in list(app.exception_handlers.items()):
+        if getattr(the_handler, "_the_wrapped", False):
+            # already wrapped: the wrapper is not wrapped again
+            continue
+
+        async def _the_wrapper(request: Request, exc: Exception, the_handler=the_handler):
+            the_response = await the_handler(request, exc)
+            return _the_reshaped(request, the_response)
+
+        # the wrapper KEEPS the status the handler it wraps gives, so
+        # the status is still readable from the registered handler
+        the_status = getattr(the_handler, "keywords", {}).get("code")
+        if the_status is None:
+            the_status = getattr(the_handler, "status_code", None)
+        if isinstance(the_status, int):
+            _the_wrapper._the_status = the_status
+        _the_wrapper._the_wrapped = True
+
+        app.add_exception_handler(the_exception, _the_wrapper)
+
+
+def _the_reshaped(request: Request, the_response):
+    """The answer, in the surface's shape when the route is the
+    surface's.
+
+    The status stays the status the handler gave - and the body is the
+    surface's one error shape. Off the surface the answer is the
+    handler's own, byte for byte.
+    """
+    if not is_openai_surface_route(_the_surface_template(request)):
+        return the_response
+
+    the_body = getattr(the_response, "body", None)
+    if the_body is None:
+        return the_response
+
+    import json as _json
+
+    try:
+        the_parsed = _json.loads(the_body)
+    except Exception:
+        return the_response
+    if not isinstance(the_parsed, dict) or "error" in the_parsed:
+        return the_response
+
+    # the status the handler gave, and the surface's shape for it
+    from letta.schemas.openai.chat_completion_response import the_surface_error_response as _the_response_for
+
+    the_status = getattr(the_response, "status_code", 500)
+    the_new = _the_response_for(Exception(the_parsed.get("detail", "the request was refused")), the_status)
+    the_new.headers.update(dict(the_response.headers))
+    return the_new
+
+
 async def _the_surface_http_exception_handler(request: Request, exc: HTTPException):
     """The surface's refusals carry the surface's ONE error shape.
 
@@ -1214,6 +1282,12 @@ def create_application() -> "FastAPI":
     # Generate OpenAPI schema after all routes are mounted
     if not no_generation:
         generate_openapi_schema(app)
+
+    # The ONE shape everywhere: every registered handler is wrapped
+    # ONCE, and the wrappers are installed LAST - a handler registered
+    # later replaces the earlier one, and the tracing registers its own
+    # handlers after the app's.
+    _the_shape_everywhere(app)
 
     return app
 
