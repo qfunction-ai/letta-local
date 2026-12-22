@@ -2,7 +2,7 @@ import json
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from openai.types.chat import ChatCompletion
 from openai.types.chat.chat_completion_message_param import ChatCompletionMessageParam
 from pydantic import BaseModel, Field
@@ -168,6 +168,85 @@ def _the_unsupported_parameters_are_refused(the_body: bytes) -> None:
                 f"the request carries the unknown field '{a_key}'",
                 argument_name=a_key,
             )
+
+
+# The surface's ONE error shape: the status map the design fixes, and
+# the FIXED message for each one. The exception's own text never
+# reaches the client - it quotes the client's values and the
+# provider's messages.
+#
+# The shape is applied HERE, at the surface's own route, and not at
+# the app level: an app-level handler for these exceptions would
+# change every route that is not the surface's.
+_THE_SURFACE_ERRORS = {
+    400: ("invalid_request", "the request could not be processed"),
+    401: ("unauthorized", "the request is not authenticated"),
+    402: ("insufficient_credits", "the request ran out of credits"),
+    403: ("forbidden", "the request is not allowed"),
+    404: ("not_found", "the resource was not found"),
+    409: ("conflict", "the request conflicts with the current state"),
+    422: ("unprocessable", "the request could not be processed"),
+    429: ("rate_limited", "the request was rate limited"),
+    499: ("client_closed_request", "the client closed the request"),
+    503: ("service_unavailable", "the service is unavailable"),
+}
+
+# The statuses a retry cannot fix: the conversation is busy, the run
+# needs an approval, or the credits are gone. The header says so, so
+# the client does not repeat the side effect.
+_THE_NO_RETRY_STATUSES = (402, 409)
+
+
+def _the_surface_status(exc: Exception) -> int:
+    """The status for an exception on the surface.
+
+    The map is the design's: 400, 401, 402, 403, 404, 409, 422, 429,
+    499 and 503. An exception with no status of its own is a 503 - the
+    service could not do it - and never a 500 carrying the message.
+    """
+    from letta.errors import (
+        ConversationBusyError,
+        InsufficientCreditsError,
+        LettaInvalidArgumentError,
+        LLMInsufficientCreditsError,
+        MemoryRepoBusyError,
+        PendingApprovalError,
+    )
+    from letta.services.in_process_lock import InProcessLockBusy
+
+    the_code = getattr(exc, "status_code", None)
+    if isinstance(the_code, int) and the_code in _THE_SURFACE_ERRORS:
+        return the_code
+
+    if isinstance(exc, (ConversationBusyError, MemoryRepoBusyError, PendingApprovalError, InProcessLockBusy)):
+        return 409
+    if isinstance(exc, (InsufficientCreditsError, LLMInsufficientCreditsError)):
+        return 402
+    if isinstance(exc, LettaInvalidArgumentError):
+        return 400
+    return 503
+
+
+def _the_surface_error_response(exc: Exception) -> JSONResponse:
+    """The surface's error response: the shape, with a FIXED message.
+
+    The body is `{"error": {"type": ..., "message": ...}}` - the same
+    on every route, so a client parses one thing. The message is FIXED
+    by the status; the exception's own text never reaches the client.
+    """
+    the_status = _the_surface_status(exc)
+    the_type, the_message = _THE_SURFACE_ERRORS.get(the_status, ("error", "the request could not be processed"))
+
+    the_headers = {}
+    if the_status in _THE_NO_RETRY_STATUSES:
+        # a retry would fail the same way
+        the_headers["x-should-retry"] = "false"
+
+    return JSONResponse(
+        status_code=the_status,
+        content={"error": {"type": the_type, "message": the_message}},
+        headers=the_headers,
+    )
 
 
 def _the_raw_messages(the_body: bytes) -> List[Dict[str, Any]]:
@@ -453,5 +532,18 @@ async def create_chat_completion(
     # counter could run, so an over-cap body would be parsed before it
     # was refused. Reading the raw stream holds for a chunked body
     # too - a chunked body carries no Content-Length to check.
-    request, the_raw_messages = await _the_request_from_the_raw_body(raw_request)
-    return await _handle_chat_completion(request, server, headers, raw_request, the_raw_messages)
+    try:
+        request, the_raw_messages = await _the_request_from_the_raw_body(raw_request)
+        return await _handle_chat_completion(request, server, headers, raw_request, the_raw_messages)
+    except Exception as the_error:
+        # the surface's ONE error shape: a FIXED message and the
+        # error's type, and never the exception's own text - which
+        # quotes the client's values and the provider's messages.
+        #
+        # The route's own refusals (the cap, a bad credential) are
+        # HTTPExceptions, and they keep the tree's shape.
+        from fastapi import HTTPException
+
+        if isinstance(the_error, HTTPException):
+            raise
+        return _the_surface_error_response(the_error)

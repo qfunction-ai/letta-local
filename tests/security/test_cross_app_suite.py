@@ -3563,13 +3563,17 @@ def test_two_concurrent_turns_on_one_conversation_get_the_busy_409(world, suite_
     )
 
     # and the refusal is the BUSY one - the conversation's lock, not
-    # some other 409
-    the_detail = the_busy[0].text.lower()
-    assert (
-        "busy" in the_detail
-        or "lock" in the_detail
-        or "another request is currently being processed" in the_detail
-    ), f"the refusal is not the busy one: {the_busy[0].text[:200]}"
+    # some other 409. The MESSAGE is FIXED by the status, so the case
+    # checks the shape and the header, and not the text.
+    the_body = the_busy[0].json()
+    assert the_body.get("error", {}).get("type") == "conflict", (
+        f"the refusal is not the surface's conflict: {the_busy[0].text[:200]}"
+    )
+    # a retry would fail the same way, and the client must not repeat
+    # the side effect
+    assert the_busy[0].headers.get("x-should-retry") == "false", (
+        f"the busy refusal does not say not to retry: {dict(the_busy[0].headers)}"
+    )
 
 
 def test_two_sequential_turns_succeed_without_redis_and_without_run_tracking(world, suite_app, the_identity_config_is_removed_afterwards):
@@ -3996,13 +4000,21 @@ def test_each_refused_role_is_refused(world, suite_app, the_identity_config_is_r
         the_response = asyncio.run(_a_turn(the_messages))
         the_refusals[the_label] = the_response.text.lower()
 
-        # each refusal is ITS OWN: the message says what was wrong
-        assert the_expected in the_refusals[the_label], (
-            f"{the_label}: the refusal does not say '{the_expected}': {the_refusals[the_label][:300]}"
+        # each refusal is a 400, and it carries the surface's ONE
+        # error shape. The MESSAGE is FIXED by the status - it never
+        # quotes the client's values - so the case checks the shape
+        # and the status, and not the text.
+        assert the_response.status_code == 400, (
+            f"{the_label} was not refused with a 400: {the_response.status_code} {the_refusals[the_label][:200]}"
         )
-        # and it is a 400, not a parse error
-        assert "400" in the_refusals[the_label] or "invalid_argument" in the_refusals[the_label], (
-            f"{the_label} was not refused with a 400: {the_refusals[the_label][:200]}"
+        the_body = the_response.json()
+        assert "error" in the_body, f"{the_label}: the refusal is not the surface's shape: {the_refusals[the_label][:300]}"
+        assert the_body["error"].get("type") == "invalid_request", (
+            f"{the_label}: the refusal is not an invalid request: {the_refusals[the_label][:300]}"
+        )
+        # and it does not echo the client's values
+        assert the_expected not in the_refusals[the_label], (
+            f"{the_label}: the refusal quotes the client: {the_refusals[the_label][:300]}"
         )
 
 
@@ -4112,13 +4124,17 @@ def test_two_concurrent_turns_with_tracking_off_get_exactly_one_busy_409(world, 
     )
 
     # and the refusal is the BUSY one - the conversation's lock - not
-    # any other 409
-    the_detail = the_busy[0].text.lower()
-    assert (
-        "busy" in the_detail
-        or "lock" in the_detail
-        or "another request is currently being processed" in the_detail
-    ), f"the refusal is not the busy one: {the_busy[0].text[:200]}"
+    # any other 409. The MESSAGE is FIXED by the status, so the case
+    # checks the shape and the header, and not the text.
+    the_body = the_busy[0].json()
+    assert the_body.get("error", {}).get("type") == "conflict", (
+        f"the refusal is not the surface's conflict: {the_busy[0].text[:200]}"
+    )
+    # a retry would fail the same way, and the client must not repeat
+    # the side effect
+    assert the_busy[0].headers.get("x-should-retry") == "false", (
+        f"the busy refusal does not say not to retry: {dict(the_busy[0].headers)}"
+    )
 
 
 def test_the_latest_legacy_path_names_the_conversation_too(world, suite_app, the_identity_config_is_removed_afterwards):
