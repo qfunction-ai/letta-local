@@ -1201,6 +1201,9 @@ def test_the_streaming_service_passes_its_own_scope_to_the_recovery():
     the recovery directly - and this case does not cover them. So it
     is a guard on the wrapper, not a proof that every call site uses
     it.
+
+    It FAILS on the base by an AttributeError - the wrapper is new -
+    so it is a RED for the new function, not a regression test.
     """
     from types import SimpleNamespace
 
