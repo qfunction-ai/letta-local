@@ -1,11 +1,11 @@
 import json
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Annotated, Any, Dict, List, Optional, Tuple, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from openai.types.chat import ChatCompletion
 from openai.types.chat.chat_completion_message_param import ChatCompletionMessageParam
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, FailFast, Field
 
 from letta.errors import LettaInvalidArgumentError
 from letta.log import get_logger
@@ -39,7 +39,11 @@ class ChatCompletionRequest(BaseModel):
     """OpenAI-compatible chat completion request - exactly matching OpenAI's schema."""
 
     model: str = Field(..., description="ID of the model to use")
-    messages: list[ChatCompletionMessageParam] = Field(..., description="Messages comprising the conversation so far")
+    # FailFast: a body with many invalid items would otherwise make
+    # the validator build an error for EVERY one of them, and the
+    # memory and the time grow with the body. The first error is
+    # enough.
+    messages: Annotated[list[ChatCompletionMessageParam], FailFast()] = Field(..., description="Messages comprising the conversation so far")
 
     # optional parameters
     temperature: Optional[float] = Field(None, ge=0, le=2, description="Sampling temperature")
@@ -49,7 +53,10 @@ class ChatCompletionRequest(BaseModel):
     # the client's stream options: `include_usage` asks for the token
     # counts in the stream, and the surface honours it
     stream_options: Optional[Dict[str, Any]] = Field(None, description="The client's stream options")
-    stop: Optional[Union[str, list[str]]] = Field(None, description="Sequences where the API will stop generating")
+    # the list form fails fast too: a body with many invalid items
+    # would otherwise make the validator build an error for EVERY one
+    # of them
+    stop: Optional[Union[str, Annotated[list[str], FailFast()]]] = Field(None, description="Sequences where the API will stop generating")
     max_tokens: Optional[int] = Field(None, description="Maximum number of tokens to generate")
     presence_penalty: Optional[float] = Field(None, ge=-2, le=2, description="Presence penalty")
     frequency_penalty: Optional[float] = Field(None, ge=-2, le=2, description="Frequency penalty")

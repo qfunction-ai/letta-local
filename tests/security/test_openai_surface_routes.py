@@ -19,6 +19,7 @@ middleware, the scope table and the dependencies all take part.
 """
 
 import asyncio
+import json
 import os
 import uuid
 
@@ -1081,6 +1082,49 @@ def test_the_trailing_slash_gets_the_surface_shape():
     assert the_body["error"].get("type") == "unauthorized", f"the type is wrong: {the_response.text[:200]}"
 
 
+def test_a_malformed_body_is_refused_quickly():
+    """A malformed body is refused QUICKLY.
+
+    A body with many invalid items made the validator build an error
+    for EVERY one of them: 234 KB took 3 seconds and 1.2 GB, on the
+    event loop. So the validator fails fast - the first error is
+    enough - and the case has a TIME LIMIT.
+    """
+    import time
+
+    import httpx
+
+    from letta.server.rest_api.app import app
+
+    # a body with many invalid items: 300 of them
+    the_body = {
+        "model": "agent-1",
+        "messages": [{"role": "user", "content": "x" * 700, "extra": "y" * 700} for _ in range(300)],
+    }
+    the_raw = json.dumps(the_body).encode("utf-8")
+    assert len(the_raw) > 100_000, f"the body is not big enough to matter: {len(the_raw)}"
+
+    async def _the_call():
+        the_transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=the_transport, base_url="http://localhost", timeout=60) as the_client:
+            return await the_client.post(
+                "/v1/openai/chat/completions",
+                content=the_raw,
+                headers={"Content-Type": "application/json", "Authorization": "Bearer not-a-real-token"},
+            )
+
+    import asyncio
+
+    the_start = time.monotonic()
+    the_response = asyncio.run(_the_call())
+    the_elapsed = time.monotonic() - the_start
+
+    assert the_elapsed < 5.0, f"the malformed body took {the_elapsed:.1f} seconds"
+    assert the_response.status_code in (400, 401, 422), (
+        f"the malformed body was not refused: {the_response.status_code}"
+    )
+
+
 def test_the_status_table_agrees_with_the_apps_own_handlers():
     """The status table agrees with the app's OWN handlers.
 
@@ -1090,8 +1134,8 @@ def test_the_status_table_agrees_with_the_apps_own_handlers():
     handler the app registers has a status, and the status is the one
     the handler gives.
     """
-    from letta.server.rest_api.app import app
     from letta.schemas.openai.chat_completion_response import the_surface_status
+    from letta.server.rest_api.app import app
 
     # the app's own handlers, by the exception they handle, and the
     # status each one answers with
