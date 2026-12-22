@@ -234,11 +234,6 @@ class ConversationManager:
 
     @trace_method
     async def _create_the_conversation_row(
-        """The conversation's row, in the CALLER's session.
-
-        The caller commits: the row, the mapping row and the system
-        message go in ONE transaction.
-        """
         self,
         session,
         agent_id: str,
@@ -251,8 +246,12 @@ class ConversationManager:
         The per-user conversation writes its row, its mapping row and
         its system message in ONE transaction, so the row has to be
         creatable inside a session the caller owns. That is what this
-        is: `create_conversation` uses it too, so there is one way to
-        make a conversation row.
+        is: the row is added and NOT committed, and the caller commits
+        the whole transaction.
+
+        The native conversation path has its own row creation - it
+        commits its own session - so this is not the one way to make a
+        conversation row.
         """
         conversation = ConversationModel(
             id=conversation_id or f"conv-{uuid.uuid4()}",
