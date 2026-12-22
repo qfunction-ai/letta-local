@@ -143,6 +143,22 @@ async def _the_run_belongs_to_the_caller(
         return False
 
 
+async def _release_the_conversation_lock(redis_client, lock_key: str, lock_token: str) -> None:
+    """Release the conversation lock, if this caller still holds it.
+
+    The lock is released on the paths where no run update will do it:
+    the runs are not tracked, the run was never created, or it has no
+    status yet. The release is token-checked, so a holder that already
+    gave the lock up does not delete the next holder's.
+    """
+    try:
+        await redis_client.release_conversation_lock(lock_key, token=lock_token)
+    except Exception:
+        # the release is best-effort: a failure here must not fail
+        # the turn, and the lock's TTL is the backstop
+        logger.debug("the conversation lock could not be released", exc_info=True)
+
+
 def _the_scope_of_this_request(agent_id: str, conversation_id: Optional[str] = None) -> str:
     """The scope a request's mapping is written and read under.
 
@@ -704,12 +720,19 @@ class StreamingService:
                     run_manager=self.runs_manager,
                     run_id=run.id,
                     actor=actor,
-                    cancellation_event=get_cancellation_event_for_run(run.id),
+                    # the run may be None: the runs are not tracked, or
+                    # the run's creation failed. There is no run to
+                    # cancel then.
+                    cancellation_event=get_cancellation_event_for_run(run.id) if run is not None else None,
                 )
 
             # conditionally wrap with keepalive based on request parameter
             if request.include_pings and settings.enable_keepalive:
-                stream = add_keepalive_to_stream(stream, keepalive_interval=settings.keepalive_interval, run_id=run.id)
+                stream = add_keepalive_to_stream(
+                    stream,
+                    keepalive_interval=settings.keepalive_interval,
+                    run_id=run.id if run is not None else None,
+                )
 
             # Track SSE lifecycle metrics on the final stream returned to clients.
             stream = self._create_sse_lifecycle_stream(stream, route_class=route_class)
@@ -750,6 +773,13 @@ class StreamingService:
                     actor=actor,
                     lock_token=lock_token,
                 )
+            elif lock_key and lock_token:
+                # No run update will release the lock: either the runs
+                # are not tracked, or the run was never created, or it
+                # has no status yet. Without this the lock would sit
+                # for its whole TTL - about sixteen minutes of busy
+                # 409s after every turn - so it is released here.
+                await _release_the_conversation_lock(redis_client, lock_key, lock_token)
 
     async def create_agent_stream_openai_chat_completions(
         self,

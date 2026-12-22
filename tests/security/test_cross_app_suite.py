@@ -3455,3 +3455,114 @@ def test_two_concurrent_turns_on_one_conversation_get_the_busy_409(world, suite_
         or "lock" in the_detail
         or "another request is currently being processed" in the_detail
     ), f"the refusal is not the busy one: {the_busy[0].text[:200]}"
+
+
+def test_two_sequential_turns_succeed_without_redis_and_without_run_tracking(world, suite_app, the_identity_config_is_removed_afterwards):
+    """Two SEQUENTIAL turns, with no Redis and with the runs not
+    tracked, both succeed.
+
+    Without a run there is no run update to release the lock, so the
+    lock would sit for its whole TTL - about sixteen minutes of busy
+    409s after the first turn. The lock is released on the paths where
+    no run update will release it, and this case is what proves it.
+    """
+    import asyncio
+
+    import httpx
+
+    from letta.settings import settings as the_settings
+
+    token = world["tokens"]["b"]
+    assertion = _a_verified_assertion(world)
+    agent_id = _an_agent_on_side_b(world, suite_app, assertion)
+    the_conversation_id = _the_conversation_after_a_turn(world, suite_app, assertion, agent_id, token)
+
+    the_was = the_settings.track_agent_run
+    the_settings.track_agent_run = False
+
+    async def _one_turn():
+        transport = httpx.ASGITransport(app=suite_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            return await http.post(
+                "/v1/openai/chat/completions",
+                json={
+                    "model": agent_id,
+                    "messages": [{"role": "user", "content": "hello"}],
+                    "stream": True,
+                },
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "X-Letta-User-Assertion": assertion,
+                    "X-Letta-Conversation-Id": the_conversation_id,
+                },
+            )
+
+    try:
+        the_first = asyncio.run(_one_turn())
+        the_second = asyncio.run(_one_turn())
+    finally:
+        the_settings.track_agent_run = the_was
+
+    assert the_first.status_code != 409, f"the first turn was refused: {the_first.text[:200]}"
+    assert the_second.status_code != 409, (
+        f"the second turn was refused: the lock was not released - {the_second.text[:200]}"
+    )
+
+
+def test_a_turn_succeeds_after_the_run_creation_failed(world, suite_app, the_identity_config_is_removed_afterwards):
+    """A turn succeeds after the run creation FAILED.
+
+    The run's creation can raise, and then no run update will release
+    the lock either - so the lock is released on that path too.
+    """
+    import asyncio
+
+    import httpx
+
+    from letta.services import streaming_service as the_streaming
+
+    token = world["tokens"]["b"]
+    assertion = _a_verified_assertion(world)
+    agent_id = _an_agent_on_side_b(world, suite_app, assertion)
+    the_conversation_id = _the_conversation_after_a_turn(world, suite_app, assertion, agent_id, token)
+
+    async def _one_turn():
+        transport = httpx.ASGITransport(app=suite_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            return await http.post(
+                "/v1/openai/chat/completions",
+                json={
+                    "model": agent_id,
+                    "messages": [{"role": "user", "content": "hello"}],
+                    "stream": True,
+                },
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "X-Letta-User-Assertion": assertion,
+                    "X-Letta-Conversation-Id": the_conversation_id,
+                },
+            )
+
+    # the run's creation raises
+    the_real = the_streaming.StreamingService._create_run
+
+    async def _the_failing_create(self, *args, **kwargs):
+        raise RuntimeError("the run could not be created")
+
+    the_streaming.StreamingService._create_run = _the_failing_create
+    try:
+        # the first turn fails - the run could not be created - but
+        # the lock must not be left behind
+        try:
+            asyncio.run(_one_turn())
+        except RuntimeError:
+            # the turn failed, which is what the case arranges
+            pass
+    finally:
+        the_streaming.StreamingService._create_run = the_real
+
+    the_second = asyncio.run(_one_turn())
+
+    assert the_second.status_code != 409, (
+        f"the second turn was refused: the lock was not released - {the_second.text[:200]}"
+    )
