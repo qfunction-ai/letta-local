@@ -4386,7 +4386,13 @@ async def _pg_an_agent_and_an_org():
         id=f"agent-{uuid.uuid4()}",
         name="the agent",
         agent_type=AgentType.letta_v1_agent,
-        llm_config=LLMConfig.default_config("gpt-4o-mini"),
+        llm_config=LLMConfig(
+            model="nemotron-3-nano:4b",
+            model_endpoint_type="ollama",
+            model_endpoint="",
+            context_window=8192,
+            handle="ollama/nemotron-3-nano:4b",
+        ),
         embedding_config=EmbeddingConfig.default_config(provider="openai"),
         tags=[],
         memory=Memory(
@@ -4399,6 +4405,39 @@ async def _pg_an_agent_and_an_org():
         sources=[],
     )
 
+    # a provider and its model, so the agent's stored config can be
+    # re-validated against the provider's models
+    from letta.orm.provider import Provider as ProviderOrm
+    from letta.orm.provider_model import ProviderModel as ProviderModelOrm
+
+    provider_id = f"provider-{uuid.uuid4()}"
+    async with db_registry.async_session() as session:
+        session.add(
+            ProviderOrm(
+                id=provider_id,
+                name="ollama",
+                provider_type="ollama",
+                provider_category="byok",
+                base_url="http://host.invalid/v1",
+                organization_id=org_id,
+            )
+        )
+        session.add(
+            ProviderModelOrm(
+                id=f"model-{uuid.uuid4()}",
+                provider_id=provider_id,
+                handle="ollama/nemotron-3-nano:4b",
+                display_name="nemotron-3-nano:4b",
+                name="nemotron-3-nano:4b",
+                model_type="llm",
+                model_endpoint_type="ollama",
+                max_context_window=8192,
+                supports_tool_calling=True,
+                organization_id=org_id,
+            )
+        )
+        await session.commit()
+
     # the agent's row
     from letta.orm.agent import Agent as AgentModel
 
@@ -4410,7 +4449,20 @@ async def _pg_an_agent_and_an_org():
                 organization_id=org_id,
                 message_buffer_autoclear=False,
                 hidden=False,
-                llm_config=LLMConfig.default_config("gpt-4o-mini").model_dump(),
+                # the state is compiled from the agent's row, so the row
+                # needs the system's text and the agent's type
+                system=agent_state.system,
+                agent_type=agent_state.agent_type.value,
+                # the stored config names the provider's model: the
+                # agent's state is read back from the row, and the
+                # config is re-validated against the provider's models
+                llm_config={
+                    "model": "nemotron-3-nano:4b",
+                    "model_endpoint_type": "ollama",
+                    "model_endpoint": "",
+                    "context_window": 8192,
+                    "handle": "ollama/nemotron-3-nano:4b",
+                },
                 embedding_config=EmbeddingConfig.default_config(provider="openai").model_dump(),
             )
         )
@@ -4599,20 +4651,18 @@ def test_pg_a_deleted_conversation_is_re_pointed_and_the_loser_leaves_no_orphan(
     fresh_pg()
 
     async def _run():
-        from letta.orm.agent import Agent as AgentModel
         from letta.orm.conversation import Conversation as ConversationModel
         from letta.orm.conversation_user_scope import ConversationUserScope
         from letta.server.db import db_registry
         from sqlalchemy import func, select
 
-        async with db_registry.async_session() as session:
-            agent = AgentModel(name="the agent", organization_id="org-one", created_by_id="user-one", message_buffer_autoclear=False)
-            await agent.create_async(session, actor=None, no_commit=True)
-            await session.commit()
-            agent_id = agent.id
+        # the suite's own fixture: an organization, a user, an agent and
+        # the agent's state - the system message is compiled from the
+        # state, so the conversation needs one
+        org_id, agent_id, actor, _agent_state = await _pg_an_agent_and_an_org()
 
         # the user's default conversation
-        the_first, _ = await PerUserConversationService.resolve("org-one", agent_id, "user-one", None)
+        the_first, _ = await PerUserConversationService.resolve(org_id, agent_id, actor.id, None, actor=actor)
 
         # the conversation is DELETED (softly), so the mapping row stays
         async with db_registry.async_session() as session:
@@ -4622,8 +4672,8 @@ def test_pg_a_deleted_conversation_is_re_pointed_and_the_loser_leaves_no_orphan(
 
         # two concurrent requests for the same pair
         results = await asyncio.gather(
-            PerUserConversationService.resolve("org-one", agent_id, "user-one", None),
-            PerUserConversationService.resolve("org-one", agent_id, "user-one", None),
+            PerUserConversationService.resolve(org_id, agent_id, actor.id, None, actor=actor),
+            PerUserConversationService.resolve(org_id, agent_id, actor.id, None, actor=actor),
             return_exceptions=True,
         )
 
@@ -4654,7 +4704,7 @@ def test_pg_a_deleted_conversation_is_re_pointed_and_the_loser_leaves_no_orphan(
                 await session.execute(
                     select(ConversationUserScope).where(
                         ConversationUserScope.agent_id == agent_id,
-                        ConversationUserScope.user_id == "user-one",
+                        ConversationUserScope.user_id == actor.id,
                     )
                 )
             ).scalar_one()
