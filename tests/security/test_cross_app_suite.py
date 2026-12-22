@@ -3005,3 +3005,178 @@ def test_creating_a_block_with_a_reserved_label_is_refused(world, suite_app, fac
             assert reserved not in labels, f"the reserved label {reserved} was stored: {labels}"
 
     _run(_wrapped(suite_app, body_fn))
+
+
+def _an_agent_on_side_b(world, suite_app):
+    """An agent on side B, created through the native route.
+
+    The surface's turn names the agent in its `model` field, so the
+    case needs one.
+    """
+    import httpx
+    import uuid
+
+    token = world["tokens"]["b"]
+    assertion = _a_verified_assertion(world)
+
+    async def _make_agent():
+        transport = httpx.ASGITransport(app=suite_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+            auth = {
+                "Authorization": f"Bearer {token}",
+                "X-Letta-User-Assertion": assertion,
+            }
+            provider_name = _PROVIDER_NAMES.get("b")
+            if not provider_name:
+                provider = await http.post(
+                    "/v1/providers/",
+                    json={
+                        "name": f"provider-b-{uuid.uuid4().hex[:6]}",
+                        "provider_type": "openai",
+                        "api_key": "sk-b-models-list",
+                        "base_url": _loopback_url(),
+                    },
+                    headers=auth,
+                )
+                assert provider.status_code in (200, 201), provider.text
+                provider_name = provider.json().get("name")
+                _PROVIDER_NAMES["b"] = provider_name
+            r = await http.post(
+                "/v1/agents/",
+                json={
+                    "name": "surface-conversation-agent",
+                    "include_base_tool_rules": False,
+                    "include_default_source": False,
+                    "memory_blocks": [],
+                    "llm_config": _llm_config(provider_name=provider_name),
+                },
+                headers=auth,
+            )
+            assert r.status_code in (200, 201), r.text
+            return r.json()["id"]
+
+    return _run(_make_agent())
+
+
+def _call(app, method, path, headers, body=None):
+    """One request against the app."""
+    import httpx
+
+    async def _go():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            if method == "GET":
+                return await http.get(path, headers=headers)
+            return await http.post(path, json=body if body is not None else {}, headers=headers)
+
+    return _run(_go())
+
+# ---------------------------------------------------------------------------
+# The surface's conversation: the header, and the fixed 404.
+# ---------------------------------------------------------------------------
+
+
+def test_the_surface_names_the_conversation_the_header_carries(world, suite_app, the_identity_config_is_removed_afterwards):
+    """The header's conversation is the one the turn is on.
+
+    The header is read ONLY from the header - the body cannot name a
+    conversation - and the resolved conversation is the one the run and
+    the lock use.
+    """
+    import letta.services.per_user_conversation as _per_user
+
+    asked = {}
+
+    class _TheService:
+        @staticmethod
+        async def resolve(organization_id, agent_id, user_id, conversation_id, actor=None, agent_state=None):
+            asked["organization_id"] = organization_id
+            asked["agent_id"] = agent_id
+            asked["user_id"] = user_id
+            asked["conversation_id"] = conversation_id
+            return "conv-00000000-0000-4000-8000-000000000009", False
+
+    monkeypatch = _monkeypatch_for_the_service(_per_user, _TheService)
+    try:
+        token = world["tokens"]["b"]
+        assertion = _a_verified_assertion(world)
+        agent_id = _an_agent_on_side_b(world, suite_app)
+
+        response = _call(
+            suite_app,
+            "POST",
+            "/v1/openai/chat/completions",
+            {
+                "Authorization": f"Bearer {token}",
+                "X-Letta-User-Assertion": assertion,
+                "X-Letta-Conversation-Id": "conv-00000000-0000-4000-8000-000000000009",
+            },
+            {
+                "model": agent_id,
+                "messages": [{"role": "user", "content": "hello"}],
+            },
+        )
+
+        # the service was asked for the header's conversation
+        assert asked.get("conversation_id") == "conv-00000000-0000-4000-8000-000000000009", (
+            f"the route did not ask for the header's conversation: {asked}"
+        )
+        assert response.status_code != 404, f"a namable conversation was refused: {response.text[:200]}"
+    finally:
+        monkeypatch.stop()
+
+
+def test_a_header_the_caller_may_not_name_is_one_fixed_404(world, suite_app, the_identity_config_is_removed_afterwards):
+    """Every header failure is ONE fixed 404.
+
+    The service raises one exception for every failure - a wrong
+    shape, another user's conversation, another organization's, a
+    deleted one, one on another agent - so the answer is the same 404
+    with the same body, and it says nothing about what exists.
+    """
+    import letta.services.per_user_conversation as _per_user
+
+    class _TheService:
+        @staticmethod
+        async def resolve(organization_id, agent_id, user_id, conversation_id, actor=None, agent_state=None):
+            raise _per_user.ConversationNotFound()
+
+    monkeypatch = _monkeypatch_for_the_service(_per_user, _TheService)
+    try:
+        token = world["tokens"]["b"]
+        assertion = _a_verified_assertion(world)
+        agent_id = _an_agent_on_side_b(world, suite_app)
+
+        response = _call(
+            suite_app,
+            "POST",
+            "/v1/openai/chat/completions",
+            {
+                "Authorization": f"Bearer {token}",
+                "X-Letta-User-Assertion": assertion,
+                "X-Letta-Conversation-Id": "conv-00000000-0000-4000-8000-00000000000f",
+            },
+            {
+                "model": agent_id,
+                "messages": [{"role": "user", "content": "hello"}],
+            },
+        )
+
+        assert response.status_code == 404, f"the answer was {response.status_code}: {response.text[:200]}"
+        # and the body is the FIXED one - it does not carry the query
+        # conditions the way the tree's NoResultFound does
+        assert "conversation not found" in response.text.lower(), f"the body is not the fixed one: {response.text[:200]}"
+        assert "organization_id" not in response.text, f"the body carries the query conditions: {response.text[:300]}"
+        assert "user_id" not in response.text, f"the body carries the query conditions: {response.text[:300]}"
+    finally:
+        monkeypatch.stop()
+
+
+def _monkeypatch_for_the_service(the_module, the_service):
+    """Replace the per-user conversation service, and give the undo
+    back."""
+    import unittest.mock
+
+    the_patch = unittest.mock.patch.object(the_module, "PerUserConversationService", the_service)
+    the_patch.start()
+    return the_patch

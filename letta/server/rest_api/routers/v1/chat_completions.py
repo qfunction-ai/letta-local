@@ -13,6 +13,7 @@ from letta.schemas.letta_request import LettaStreamingRequest
 from letta.schemas.message import MessageCreate
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
 from letta.server.rest_api.principal import principal_storage_id
+from letta.server.rest_api.routers.v1.surface_messages import the_message_turns
 from letta.server.server import SyncServer
 from letta.services.streaming_service import StreamingService
 
@@ -166,33 +167,27 @@ async def _handle_chat_completion(
         agent_id=resolved_agent_id,
     )
 
-    # convert OpenAI messages to Letta MessageCreate format
-    # NOTE: we only process the last user message
-    if len(request.messages) > 1:
-        logger.warning(
-            f"Chat completions endpoint received {len(request.messages)} messages. "
-            "Letta maintains conversation state internally, so only the last user message will be processed. "
-            "Previous messages are already stored in the agent's memory."
-        )
+    # The client's messages, separated into the DELIVERED turns (the
+    # trailing block of user turns) and the discarded ones.
+    #
+    # The content is the server's own string, built from the text
+    # parts only: the client's list admits tool-call, tool-return and
+    # reasoning parts, and those are not the content of a user turn.
+    the_contents, the_discarded = the_message_turns(request.messages)
 
-    last_user_message = None
-    for msg in reversed(request.messages):
-        role = msg.get("role", "user")
-        if role == "user":
-            last_user_message = msg
-            break
-
-    if not last_user_message:
-        raise LettaInvalidArgumentError(
-            "No user message found in the request. Please include at least one message with role='user'.",
-            argument_name="messages",
-        )
-
+    # The internal message is built FIELD BY FIELD. Nothing is passed
+    # through: the role, the content, the sender and the otid are the
+    # server's, and the request-level fields stay at the server's
+    # defaults - the client cannot set override_model, client_tools,
+    # client_skills, max_steps or background.
     letta_messages = [
         MessageCreate(
             role=MessageRole.user,
-            content=last_user_message.get("content", ""),
+            content=a_content,
+            name=None,
+            sender_id=None,
         )
+        for a_content in the_contents
     ]
 
     letta_request = LettaStreamingRequest(

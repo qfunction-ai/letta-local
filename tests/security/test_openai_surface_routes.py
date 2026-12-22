@@ -358,12 +358,6 @@ def test_the_duplicate_registration_is_gone():
 # ---------------------------------------------------------------------------
 
 
-def _the_surface_app():
-    from letta.server.rest_api.app import app as production_app
-
-    return production_app
-
-
 def _a_surface_turn(monkeypatch, the_conversation_id=None, the_agent_id="agent-00000000-0000-4000-8000-000000000001"):
     """A chat-completions turn on the surface, with the header.
 
@@ -388,88 +382,96 @@ def _a_surface_turn(monkeypatch, the_conversation_id=None, the_agent_id="agent-0
     return asked
 
 
-def test_the_surface_names_the_conversation_the_header_carries(registry, monkeypatch):
-    """The header's conversation is the one the turn is on.
+def test_the_trailing_block_of_user_turns_is_delivered_in_order():
+    """The trailing block of user turns is DELIVERED, in order.
 
-    The header is read ONLY from the header - the body cannot name a
-    conversation - and the resolved conversation is the one the run
-    and the lock use.
+    A client that sends three user turns in a row gets all three.
     """
-    import asyncio
+    from letta.server.rest_api.routers.v1.surface_messages import the_message_turns
 
-    import httpx
-
-    asked = _a_surface_turn(monkeypatch, the_conversation_id="conv-00000000-0000-4000-8000-000000000009")
-    app_token = _a_real_app_token()
-
-    async def _go():
-        transport = httpx.ASGITransport(app=_the_surface_app())
-        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
-            return await http.post(
-                "/v1/openai/chat/completions",
-                json={
-                    "model": "agent-00000000-0000-4000-8000-000000000001",
-                    "messages": [{"role": "user", "content": "hello"}],
-                },
-                headers={
-                    "Authorization": f"Bearer {app_token}",
-                    "X-Letta-Conversation-Id": "conv-00000000-0000-4000-8000-000000000009",
-                },
-            )
-
-    response = asyncio.run(_go())
-
-    # the service was asked for the header's conversation
-    assert asked.get("conversation_id") == "conv-00000000-0000-4000-8000-000000000009", (
-        f"the route did not ask for the header's conversation: {asked}"
+    the_contents, the_discarded = the_message_turns(
+        [
+            {"role": "user", "content": "first"},
+            {"role": "user", "content": "second"},
+            {"role": "user", "content": "third"},
+        ]
     )
-    # and the answer is NOT the fixed 404 - the header named a
-    # conversation the caller may name
-    assert response.status_code != 404, f"a namable conversation was refused: {response.text[:200]}"
+
+    assert the_contents == ["first", "second", "third"], f"the turns are {the_contents}"
+    assert the_discarded == {}, f"nothing was discarded, but {the_discarded}"
 
 
-def test_a_header_the_caller_may_not_name_is_one_fixed_404(registry, monkeypatch):
-    """Every header failure is ONE fixed 404.
+def test_the_turns_before_the_trailing_block_are_discarded_as_role_counts():
+    """The turns BEFORE the trailing block are discarded, and recorded
+    as ROLE COUNTS - never content."""
+    from letta.server.rest_api.routers.v1.surface_messages import the_message_turns
 
-    The service raises one exception for every failure - a wrong
-    shape, another user's conversation, another organization's, a
-    deleted one, one on another agent - so the answer is the same
-    404 with the same body, and it says nothing about what exists.
+    the_contents, the_discarded = the_message_turns(
+        [
+            {"role": "system", "content": "the secret system prompt"},
+            {"role": "developer", "content": "the secret developer prompt"},
+            {"role": "assistant", "content": "the secret assistant turn"},
+            {"role": "user", "content": "the real turn"},
+        ]
+    )
+
+    assert the_contents == ["the real turn"], f"the delivered turns are {the_contents}"
+    # the counts, by role - and NO content
+    assert the_discarded == {"system": 1, "developer": 1, "assistant": 1}, f"the counts are {the_discarded}"
+    for a_role, a_count in the_discarded.items():
+        assert isinstance(a_count, int), f"the count for {a_role} is not a number: {a_count}"
+    assert "secret" not in str(the_discarded), f"the content is in the summary: {the_discarded}"
+
+
+def test_each_refused_role_is_refused():
+    """Each refused role is refused.
+
+    The roles AFTER the trailing block, the tool roles, and a turn with
+    tool_calls.
     """
-    import asyncio
+    import pytest
 
-    import httpx
+    from letta.errors import LettaInvalidArgumentError
+    from letta.server.rest_api.routers.v1.surface_messages import the_message_turns
 
-    import letta.services.per_user_conversation as _per_user
+    for the_messages in (
+        # a non-user turn after the trailing block
+        [{"role": "user", "content": "a"}, {"role": "system", "content": "b"}],
+        [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}],
+        # the tool roles
+        [{"role": "tool", "content": "a"}],
+        [{"role": "function", "content": "a"}],
+        # an assistant turn with tool_calls
+        [{"role": "assistant", "content": "a", "tool_calls": [{"id": "t"}]}],
+        # a non-text content part
+        [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}],
+        # no trailing user turn
+        [{"role": "system", "content": "a"}],
+        [],
+    ):
+        with pytest.raises(LettaInvalidArgumentError):
+            the_message_turns(the_messages)
 
-    class _TheService:
-        @staticmethod
-        async def resolve(organization_id, agent_id, user_id, conversation_id, actor=None, agent_state=None):
-            raise _per_user.ConversationNotFound()
 
-    monkeypatch.setattr(_per_user, "PerUserConversationService", _TheService)
-    app_token = _a_real_app_token()
+def test_the_delivered_turns_are_capped():
+    """The caps are on the DELIVERED turns: the count and the length."""
+    import pytest
 
-    async def _go():
-        transport = httpx.ASGITransport(app=_the_surface_app())
-        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
-            return await http.post(
-                "/v1/openai/chat/completions",
-                json={
-                    "model": "agent-00000000-0000-4000-8000-000000000001",
-                    "messages": [{"role": "user", "content": "hello"}],
-                },
-                headers={
-                    "Authorization": f"Bearer {app_token}",
-                    "X-Letta-Conversation-Id": "conv-00000000-0000-4000-8000-00000000000f",
-                },
-            )
+    from letta.errors import LettaInvalidArgumentError
+    from letta.server.rest_api.routers.v1.surface_messages import (
+        MAX_DELIVERED_TURNS,
+        MAX_TURN_CHARACTERS,
+        the_message_turns,
+    )
 
-    response = asyncio.run(_go())
+    # too many turns
+    with pytest.raises(LettaInvalidArgumentError):
+        the_message_turns([{"role": "user", "content": "a"} for _ in range(MAX_DELIVERED_TURNS + 1)])
 
-    assert response.status_code == 404, f"the answer was {response.status_code}: {response.text[:200]}"
-    # and the body is the FIXED one - it does not carry the query
-    # conditions the way the tree's NoResultFound does
-    assert "conversation not found" in response.text.lower(), f"the body is not the fixed one: {response.text[:200]}"
-    assert "organization_id" not in response.text, f"the body carries the query conditions: {response.text[:300]}"
-    assert "user_id" not in response.text, f"the body carries the query conditions: {response.text[:300]}"
+    # one turn too long
+    with pytest.raises(LettaInvalidArgumentError):
+        the_message_turns([{"role": "user", "content": "x" * (MAX_TURN_CHARACTERS + 1)}])
+
+    # and the caps themselves are fine
+    the_contents, _ = the_message_turns([{"role": "user", "content": "x" * MAX_TURN_CHARACTERS}])
+    assert len(the_contents) == 1, "a turn at the cap was refused"
