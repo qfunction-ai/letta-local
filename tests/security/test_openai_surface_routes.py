@@ -1033,6 +1033,27 @@ def test_the_surface_shape_survives_the_tracing_handler():
     assert the_response.status_code == 403, f"the status changed: {the_response.status_code}"
 
 
+def test_the_trailing_slash_gets_the_surface_shape():
+    """A path with a TRAILING SLASH is the same route, and it is shaped.
+
+    The client asked for "/v1/openai/models/" and the server routes it
+    to the same handler, so the refusal it gets carries the surface's
+    shape and not the tree's.
+    """
+    the_app = _app()
+
+    the_response = _call(
+        the_app,
+        "GET",
+        "/v1/openai/models/",
+        {"Authorization": "Bearer not-a-real-token"},
+    )
+    assert the_response.status_code == 401, f"the trailing slash was not refused: {the_response.status_code}"
+    the_body = the_response.json()
+    assert "error" in the_body, f"the trailing slash missed the shape: {the_response.text[:200]}"
+    assert the_body["error"].get("type") == "unauthorized", f"the type is wrong: {the_response.text[:200]}"
+
+
 def test_the_final_chunk_carries_the_mapped_finish_reason():
     """The final chunk's finish_reason comes from the stop reason.
 

@@ -134,9 +134,17 @@ OPENAI_SURFACE_KEPT_ROUTES = frozenset({"/v1/chat/completions"})
 
 def is_openai_surface_route(path_template: "str | None") -> bool:
     """Whether the route template belongs to the OpenAI-compatible
-    surface - the surface's own routes and the kept legacy path."""
+    surface - the surface's own routes and the kept legacy path.
+
+    A path with a TRAILING SLASH is the same route: the client asked
+    for "/v1/openai/models/" and the server routes it to the same
+    handler. So the refusal it gets carries the surface's shape and
+    not the tree's.
+    """
     if not path_template:
         return False
+    if path_template != "/" and path_template.endswith("/"):
+        path_template = path_template[:-1]
     if is_openai_surface_template(path_template):
         return True
     if path_template.startswith("/latest/"):
