@@ -543,9 +543,33 @@ def test_the_openapi_schema_still_carries_the_request_for_this_route():
         assert the_ref == "#/components/schemas/ChatCompletionRequest", (
             f"{the_path}: the published body is {the_ref}, not the request's schema"
         )
+
+        # and EVERY ref in this route's schema RESOLVES: a ref that
+        # points at a component nobody generated is a dangling ref, and
+        # a nested definition that was not hoisted is one
+        the_components = the_schema.get("components", {}).get("schemas", {})
+        the_dangling = _the_dangling_refs(the_operation, the_components)
+        assert not the_dangling, f"{the_path}: these refs point at nothing: {the_dangling}"
         break
     else:
         raise AssertionError(f"the surface's chat completion route is not in the schema: {list(the_paths)[:10]}")
+
+
+def _the_dangling_refs(the_thing, the_components, the_path="") -> list:
+    """The refs under this part of the schema that point at nothing."""
+    the_dangling = []
+    if isinstance(the_thing, dict):
+        the_ref = the_thing.get("$ref")
+        if isinstance(the_ref, str):
+            the_name = the_ref.rsplit("/", 1)[-1]
+            if the_name not in the_components:
+                the_dangling.append(f"{the_path or 'the route'}: {the_ref}")
+        for a_key, a_value in the_thing.items():
+            the_dangling += _the_dangling_refs(a_value, the_components, f"{the_path}.{a_key}")
+    elif isinstance(the_thing, list):
+        for an_item in the_thing:
+            the_dangling += _the_dangling_refs(an_item, the_components, the_path)
+    return the_dangling
 
 
 def test_the_trace_dependency_does_not_read_the_surface_body(registry, monkeypatch):

@@ -155,9 +155,16 @@ def generate_openapi_schema(app: FastAPI):
     # request the surface expects.
     from letta.server.rest_api.routers.v1.chat_completions import ChatCompletionRequest
 
-    letta_docs["components"]["schemas"]["ChatCompletionRequest"] = ChatCompletionRequest.model_json_schema(
-        ref_template="#/components/schemas/{model}"
-    )
+    # the request's schema, with its NESTED definitions HOISTED to the
+    # top level: a `$ref` inside the component points at
+    # `#/components/schemas/...`, so a definition that stays inside
+    # the component is a ref that points at nothing.
+    the_request_schema = ChatCompletionRequest.model_json_schema(ref_template="#/components/schemas/{model}")
+    the_nested = the_request_schema.pop("$defs", {})
+    the_components = letta_docs["components"]["schemas"]
+    for a_name, a_schema in the_nested.items():
+        the_components.setdefault(a_name, a_schema)
+    the_components["ChatCompletionRequest"] = the_request_schema
 
     # Update the app's schema with our modified version
     app.openapi_schema = letta_docs
