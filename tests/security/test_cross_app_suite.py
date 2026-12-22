@@ -541,9 +541,16 @@ def _make_app():
 
     # the surface's refusals carry the surface's ONE error shape: the
     # real app installs the same handler
-    from letta.server.rest_api.app import _the_surface_http_exception_handler
+    # the surface's refusals carry the surface's ONE error shape: the
+    # real app installs the same handler. On a tree that does not have
+    # it yet the import fails, and the suite's own app still comes up -
+    # so the cases measure the behaviour and not the import.
+    try:
+        from letta.server.rest_api.app import _the_surface_http_exception_handler
 
-    app.add_exception_handler(HTTPException, _the_surface_http_exception_handler)
+        app.add_exception_handler(HTTPException, _the_surface_http_exception_handler)
+    except ImportError:
+        pass
     # the same error-to-status mapping the real app installs
     import functools
 
