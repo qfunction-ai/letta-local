@@ -3161,10 +3161,21 @@ def test_every_header_failure_is_one_fixed_404(world, suite_app, the_identity_co
     the_conversation_id = _the_default_conversation_id(world, suite_app, assertion, agent_id, token)
     assert the_conversation_id is not None, "the first turn created no conversation"
 
+    # the REAL rows: another user's conversation, another agent's, and
+    # another organization's. An invented id proves only that the id is
+    # not there.
+    the_real_rows = _the_conversations_the_caller_may_not_name(world, suite_app, assertion, agent_id)
+
     the_bodies = []
     for the_header in (
         # another user's conversation
-        "conv-00000000-0000-4000-8000-00000000ffff",
+        the_real_rows["another_user"],
+        # another agent's
+        the_real_rows["another_agent"],
+        # another organization's
+        the_real_rows["another_org"],
+        # a deleted one
+        the_real_rows["deleted"],
         # `default` and `agent-*` are not conversation ids
         "default",
         "agent-00000000-0000-4000-8000-000000000001",
@@ -3191,6 +3202,83 @@ def test_every_header_failure_is_one_fixed_404(world, suite_app, the_identity_co
 
     # every body is the SAME, byte for byte
     assert len(set(the_bodies)) == 1, f"the 404 bodies differ: {the_bodies}"
+
+
+def _the_conversations_the_caller_may_not_name(world, suite_app, assertion, agent_id):
+    """The conversations the caller may NOT name: real rows.
+
+    Another user's, another agent's, another organization's, and a
+    deleted one. An invented id proves only that the id is not there;
+    a real row proves the check refuses a conversation that EXISTS.
+    """
+    import asyncio
+    import uuid
+
+    from letta.server.db import db_registry
+
+    the_user_id = world["users"]["b"]
+
+    async def _go():
+        from letta.orm.conversation import Conversation as ConversationModel
+        from letta.orm.conversation_user_scope import ConversationUserScope
+        from letta.schemas.user import User as PydanticUser
+
+        the_actor = PydanticUser(id=the_user_id, organization_id="org-b", name="the end user")
+
+        async def _a_conversation_for(the_user, the_org, the_agent):
+            async with db_registry.async_session() as session:
+                the_conversation_id = f"conv-{uuid.uuid4()}"
+                # the conversation carries the agent and the
+                # organization; the USER is on the mapping row
+                the_row = ConversationModel(
+                    id=the_conversation_id,
+                    agent_id=the_agent,
+                    organization_id=the_org,
+                    is_deleted=False,
+                )
+                session.add(the_row)
+                session.add(
+                    ConversationUserScope(
+                        conversation_id=the_conversation_id,
+                        agent_id=the_agent,
+                        organization_id=the_org,
+                        user_id=the_user,
+                        # NOT the default row: the partial unique index
+                        # covers the defaults only, and a second
+                        # default for the same pair would be refused
+                        is_default=False,
+                    )
+                )
+                await session.commit()
+                return the_conversation_id
+
+        # another user's, on the same agent and organization
+        the_other_user = f"user-{uuid.uuid4().hex[:8]}"
+        the_another_user = await _a_conversation_for(the_other_user, "org-b", agent_id)
+
+        # another agent's
+        the_other_agent = f"agent-{uuid.uuid4()}"
+        the_another_agent = await _a_conversation_for(the_user_id, "org-b", the_other_agent)
+
+        # another organization's
+        the_other_org = f"org-{uuid.uuid4().hex[:8]}"
+        the_another_org = await _a_conversation_for(the_user_id, the_other_org, agent_id)
+
+        # a DELETED one, on the caller's own pair
+        the_deleted = await _a_conversation_for(the_user_id, "org-b", agent_id)
+        async with db_registry.async_session() as session:
+            the_row = await session.get(ConversationModel, the_deleted)
+            await the_row.delete_async(session)
+            await session.commit()
+
+        return {
+            "another_user": the_another_user,
+            "another_agent": the_another_agent,
+            "another_org": the_another_org,
+            "deleted": the_deleted,
+        }
+
+    return asyncio.run(_go())
 
 
 def _the_default_conversation_id(world, suite_app, assertion, agent_id, token):
