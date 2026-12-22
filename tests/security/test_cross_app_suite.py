@@ -3223,8 +3223,6 @@ def _the_conversations_the_caller_may_not_name(world, suite_app, assertion, agen
         from letta.orm.conversation_user_scope import ConversationUserScope
         from letta.schemas.user import User as PydanticUser
 
-        the_actor = PydanticUser(id=the_user_id, organization_id="org-b", name="the end user")
-
         async def _a_conversation_for(the_user, the_org, the_agent):
             async with db_registry.async_session() as session:
                 the_conversation_id = f"conv-{uuid.uuid4()}"
@@ -3783,3 +3781,57 @@ def test_the_discarded_counts_reach_the_runs_metadata(world, suite_app, the_iden
     assert the_found.get("assistant") == 1, f"the assistant's count is wrong: {the_found}"
     # and NO content
     assert "prompt" not in str(the_found), f"the counts carry content: {the_found}"
+
+
+def test_no_redis_with_more_than_one_worker_refuses_with_503(world, suite_app, the_identity_config_is_removed_afterwards):
+    """No Redis and more than one worker: the request is REFUSED with
+    503.
+
+    Without Redis the conversation lock is the IN-PROCESS one, and it
+    is per process: it serialises the turns within one worker and
+    cannot serialise across them. A server with more than one worker
+    and no Redis refuses the request rather than running turns that
+    can collide.
+
+    The case goes through the ROUTE, with a VERIFIED assertion - so
+    the request reaches the route's own refusal - and the worker count
+    is read from the settings OBJECT, the way the route reads it. It
+    does not rely on `letta.settings` being shadowed.
+    """
+    import asyncio
+
+    import httpx
+
+    from letta.settings import settings as the_settings
+
+    token = world["tokens"]["b"]
+    assertion = _a_verified_assertion(world)
+    agent_id = _an_agent_on_side_b(world, suite_app, assertion)
+
+    the_workers_was = the_settings.uvicorn_workers
+    the_settings.uvicorn_workers = 2
+
+    try:
+        async def _go():
+            transport = httpx.ASGITransport(app=suite_app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+                return await http.post(
+                    "/v1/openai/chat/completions",
+                    json={
+                        "model": agent_id,
+                        "messages": [{"role": "user", "content": "hello"}],
+                        "stream": True,
+                    },
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "X-Letta-User-Assertion": assertion,
+                    },
+                )
+
+        the_response = asyncio.run(_go())
+    finally:
+        the_settings.uvicorn_workers = the_workers_was
+
+    assert the_response.status_code == 503, (
+        f"the answer was {the_response.status_code}: {the_response.text[:200]}"
+    )

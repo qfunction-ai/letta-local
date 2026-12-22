@@ -10,10 +10,8 @@ then A's cancel and A's terminal update each leave B's lock in place.
 """
 import asyncio
 import re
-from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
 
 
 def _the_pattern_of(script: str) -> str:
@@ -1322,42 +1320,24 @@ def test_a_release_with_the_wrong_token_deletes_nothing():
     asyncio.run(_run())
 
 
-def test_no_redis_with_more_than_one_worker_refuses_with_503(monkeypatch):
-    """No Redis and more than one worker: the request is REFUSED with
-    503.
+@pytest.fixture()
+def registry():
+    """The sqlite registry, so a real app credential can be minted.
 
-    The in-process lock is per process: it serialises the turns within
-    one worker and cannot serialise across them. So a deployment with
-    more than one worker and no Redis refuses the request rather than
-    running turns that can collide.
+    The shared rig's own fixture, unwrapped so this fixture can be
+    the one that yields it.
     """
-    import asyncio
+    from tests.security.test_opt_out_routes_real_registry import registry as _registry
 
-    from letta.server.rest_api.routers.v1 import chat_completions as the_surface
+    gen = _registry.__wrapped__()
+    engine = next(gen)
+    try:
+        yield engine
+    finally:
+        try:
+            next(gen)
+        except StopIteration:
+            pass
 
-    async def _run():
-        from letta.services import in_process_lock
 
-        in_process_lock._clear_for_the_tests()
 
-        # the worker count is the setting the server's own launchers
-        # use
-        import letta.settings as the_settings
-
-        monkeypatch.setattr(the_settings, "uvicorn_workers", 2)
-
-        with pytest.raises(HTTPException) as the_error:
-            await the_surface._the_conversation_for_the_request(
-                server=None,
-                headers=SimpleNamespace(
-                    actor=SimpleNamespace(organization_id="org-one", id="user-one"),
-                    conversation_id=None,
-                ),
-                agent_id="agent-00000000-0000-4000-8000-000000000001",
-            )
-
-        assert the_error.value.status_code == 503, f"the answer was {the_error.value.status_code}"
-
-        in_process_lock._clear_for_the_tests()
-
-    asyncio.run(_run())
