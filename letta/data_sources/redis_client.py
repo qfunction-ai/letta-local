@@ -775,11 +775,40 @@ class NoopAsyncRedisClient(AsyncRedisClient):
         self,
         conversation_id: str,
         token: str,
+        otid_hash: Optional[str] = None,
     ) -> Optional["Lock"]:
+        """The IN-PROCESS lock, when there is no Redis.
+
+        This client is the one the service gets when Redis is not
+        available, and before this the conversation lock was SKIPPED
+        there: the acquire and the release did nothing, so a second
+        turn started on a busy conversation.
+
+        The in-process lock is non-blocking - a busy conversation gets
+        the same busy 409 the Redis lock gives, so a queued SDK retry
+        cannot repeat the side effects - token-checked on release, and
+        TTL-bounded as a backstop. It is per process: it serialises the
+        turns within one worker, and it cannot serialise across
+        workers - which is why a deployment with more than one worker
+        and no Redis refuses the request with 503.
+        """
+        from letta.errors import ConversationBusyError
+        from letta.services import in_process_lock
+
+        try:
+            in_process_lock.acquire(conversation_id, token)
+        except in_process_lock.InProcessLockBusy as busy:
+            raise ConversationBusyError(
+                conversation_id=conversation_id,
+                lock_holder_token=busy.lock_holder_token,
+            )
         return None
 
     async def release_conversation_lock(self, conversation_id: str, token: Optional[str] = None) -> bool:
-        return False
+        """Release the in-process lock, if this caller still holds it."""
+        from letta.services import in_process_lock
+
+        return in_process_lock.release(conversation_id, token)
 
     async def set_otid_run_mapping(
         self,

@@ -1,6 +1,6 @@
 from typing import Optional, Union
 
-from fastapi import APIRouter, Body, Depends, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from openai.types.chat import ChatCompletion
 from openai.types.chat.chat_completion_message_param import ChatCompletionMessageParam
@@ -50,6 +50,39 @@ class ChatCompletionRequest(BaseModel):
     user: Optional[str] = Field(None, description="A unique identifier representing your end-user")
 
 
+async def _the_conversation_for_the_request(
+    server: SyncServer,
+    headers: HeaderParams,
+    agent_id: str,
+) -> str:
+    """The conversation the request is on.
+
+    With no header: the end user's own conversation on the agent,
+    created on first use and stable after that.
+
+    With a header: the conversation it names - and every failure is the
+    SAME 404, so the answer never says which check failed.
+    """
+    from letta.services.per_user_conversation import ConversationNotFound, PerUserConversationService
+
+    actor = headers.actor
+    organization_id = getattr(actor, "organization_id", None) or ""
+    user_id = getattr(actor, "id", None) or ""
+
+    try:
+        the_conversation_id, _is_new = await PerUserConversationService.resolve(
+            organization_id=organization_id,
+            agent_id=agent_id,
+            user_id=user_id,
+            conversation_id=headers.conversation_id,
+            actor=actor,
+        )
+    except ConversationNotFound:
+        raise HTTPException(status_code=404, detail="conversation not found")
+
+    return the_conversation_id
+
+
 async def _handle_chat_completion(
     request: ChatCompletionRequest,
     server: SyncServer,
@@ -76,6 +109,23 @@ async def _handle_chat_completion(
             argument_name="model",
         )
     await server.agent_manager.validate_agent_exists_async(resolved_agent_id, actor)
+
+    # The conversation this turn is on.
+    #
+    # With no header, the end user's own conversation on the `model`
+    # agent - created on first use, and the same one after that. With a
+    # header, the conversation it names, which the caller may only name
+    # if it is on the `model` agent and belongs to the same end user.
+    #
+    # Every failure of the header's check is the SAME 404: a wrong
+    # shape, another user's conversation, another organization's, a
+    # deleted one and one on another agent all answer the same way, so
+    # the answer says nothing about what exists.
+    the_conversation_id = await _the_conversation_for_the_request(
+        server=server,
+        headers=headers,
+        agent_id=resolved_agent_id,
+    )
 
     # convert OpenAI messages to Letta MessageCreate format
     # NOTE: we only process the last user message
@@ -118,6 +168,7 @@ async def _handle_chat_completion(
             actor=actor,
             request=letta_request,
             billing_context=headers.billing_context,
+            conversation_id=the_conversation_id,
             # the run carries the request's principal, so resumed work is
             # checked against a revoked or detached app
             attribution=getattr(headers, "attribution", None),

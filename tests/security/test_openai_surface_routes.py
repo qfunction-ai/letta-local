@@ -351,3 +351,125 @@ def test_the_duplicate_registration_is_gone():
     assert templates.count("/v1/openai/chat/completions") == 1, (
         f"the chat-completions route is registered {templates.count('/v1/openai/chat/completions')} times"
     )
+
+
+# ---------------------------------------------------------------------------
+# The surface's conversation: the header, and the fixed 404.
+# ---------------------------------------------------------------------------
+
+
+def _the_surface_app():
+    from letta.server.rest_api.app import app as production_app
+
+    return production_app
+
+
+def _a_surface_turn(monkeypatch, the_conversation_id=None, the_agent_id="agent-00000000-0000-4000-8000-000000000001"):
+    """A chat-completions turn on the surface, with the header.
+
+    The route's own resolution is driven: the per-user conversation
+    service is replaced by a stub that records what it was asked and
+    answers with the conversation the test wants.
+    """
+    import letta.services.per_user_conversation as _per_user
+
+    asked = {}
+
+    class _TheService:
+        @staticmethod
+        async def resolve(organization_id, agent_id, user_id, conversation_id, actor=None, agent_state=None):
+            asked["organization_id"] = organization_id
+            asked["agent_id"] = agent_id
+            asked["user_id"] = user_id
+            asked["conversation_id"] = conversation_id
+            return the_conversation_id or "conv-00000000-0000-4000-8000-000000000002", False
+
+    monkeypatch.setattr(_per_user, "PerUserConversationService", _TheService)
+    return asked
+
+
+def test_the_surface_names_the_conversation_the_header_carries(registry, monkeypatch):
+    """The header's conversation is the one the turn is on.
+
+    The header is read ONLY from the header - the body cannot name a
+    conversation - and the resolved conversation is the one the run
+    and the lock use.
+    """
+    import asyncio
+
+    import httpx
+
+    asked = _a_surface_turn(monkeypatch, the_conversation_id="conv-00000000-0000-4000-8000-000000000009")
+    app_token = _a_real_app_token()
+
+    async def _go():
+        transport = httpx.ASGITransport(app=_the_surface_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            return await http.post(
+                "/v1/openai/chat/completions",
+                json={
+                    "model": "agent-00000000-0000-4000-8000-000000000001",
+                    "messages": [{"role": "user", "content": "hello"}],
+                },
+                headers={
+                    "Authorization": f"Bearer {app_token}",
+                    "X-Letta-Conversation-Id": "conv-00000000-0000-4000-8000-000000000009",
+                },
+            )
+
+    response = asyncio.run(_go())
+
+    # the service was asked for the header's conversation
+    assert asked.get("conversation_id") == "conv-00000000-0000-4000-8000-000000000009", (
+        f"the route did not ask for the header's conversation: {asked}"
+    )
+    # and the answer is NOT the fixed 404 - the header named a
+    # conversation the caller may name
+    assert response.status_code != 404, f"a namable conversation was refused: {response.text[:200]}"
+
+
+def test_a_header_the_caller_may_not_name_is_one_fixed_404(registry, monkeypatch):
+    """Every header failure is ONE fixed 404.
+
+    The service raises one exception for every failure - a wrong
+    shape, another user's conversation, another organization's, a
+    deleted one, one on another agent - so the answer is the same
+    404 with the same body, and it says nothing about what exists.
+    """
+    import asyncio
+
+    import httpx
+
+    import letta.services.per_user_conversation as _per_user
+
+    class _TheService:
+        @staticmethod
+        async def resolve(organization_id, agent_id, user_id, conversation_id, actor=None, agent_state=None):
+            raise _per_user.ConversationNotFound()
+
+    monkeypatch.setattr(_per_user, "PerUserConversationService", _TheService)
+    app_token = _a_real_app_token()
+
+    async def _go():
+        transport = httpx.ASGITransport(app=_the_surface_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            return await http.post(
+                "/v1/openai/chat/completions",
+                json={
+                    "model": "agent-00000000-0000-4000-8000-000000000001",
+                    "messages": [{"role": "user", "content": "hello"}],
+                },
+                headers={
+                    "Authorization": f"Bearer {app_token}",
+                    "X-Letta-Conversation-Id": "conv-00000000-0000-4000-8000-00000000000f",
+                },
+            )
+
+    response = asyncio.run(_go())
+
+    assert response.status_code == 404, f"the answer was {response.status_code}: {response.text[:200]}"
+    # and the body is the FIXED one - it does not carry the query
+    # conditions the way the tree's NoResultFound does
+    assert "conversation not found" in response.text.lower(), f"the body is not the fixed one: {response.text[:200]}"
+    assert "organization_id" not in response.text, f"the body carries the query conditions: {response.text[:300]}"
+    assert "user_id" not in response.text, f"the body carries the query conditions: {response.text[:300]}"

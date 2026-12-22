@@ -752,6 +752,7 @@ class StreamingService:
         billing_context: "BillingContext | None" = None,
         attribution=None,
         principal_id: Optional[str] = None,
+        conversation_id: Optional[str] = None,
     ) -> StreamingResponse:
         """
         Create OpenAI-compatible chat completions streaming response.
@@ -772,6 +773,11 @@ class StreamingService:
         agent = await self.server.agent_manager.get_agent_by_id_async(agent_id, actor)
 
         # create standard Letta stream (returns SSE-formatted stream)
+        #
+        # The conversation goes with it: the surface's turns are on a
+        # conversation, and the conversation is the lock's key - so a
+        # second turn on the same conversation is refused with the busy
+        # 409 rather than running beside the first.
         run, letta_stream_response = await self.create_agent_stream(
             agent_id=agent_id,
             actor=actor,
@@ -780,6 +786,7 @@ class StreamingService:
             billing_context=billing_context,
             attribution=attribution,
             principal_id=principal_id,
+            conversation_id=conversation_id,
         )
 
         # extract the stream iterator from the response

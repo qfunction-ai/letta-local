@@ -161,6 +161,12 @@ class HeaderParams(BaseModel):
     sdk_version: Optional[str] = None
     experimental_params: Optional[ExperimentalParams] = None
     billing_context: Optional[BillingContext] = None
+    # the conversation the request names, read ONLY from the header
+    # (X-Letta-Conversation-Id). The surface's turns are on a
+    # conversation: with no header the user's own conversation is used,
+    # and with one the conversation must be one the caller may name -
+    # on the `model` agent, and the same end user's.
+    conversation_id: Optional[str] = None
 
 
 # Admin on the data plane: the audit event is written at most once per
@@ -174,6 +180,9 @@ async def get_headers(
     letta_organization: Optional[str] = Header(None, alias="X-Letta-Organization", include_in_schema=False),
     user_agent: Optional[str] = Header(None, alias="User-Agent"),
     project_id: Optional[str] = Header(None, alias="X-Project-Id"),
+    # the conversation the request names. Read ONLY from the header -
+    # never from the body - and only the surface uses it.
+    letta_conversation_id: Optional[str] = Header(None, alias="X-Letta-Conversation-Id", include_in_schema=False),
     letta_source: Optional[str] = Header(None, alias="X-Letta-Source", include_in_schema=False),
     sdk_version: Optional[str] = Header(None, alias="X-Stainless-Package-Version", include_in_schema=False),
     message_async: Optional[str] = Header(None, alias="X-Experimental-Message-Async", include_in_schema=False),
@@ -528,6 +537,7 @@ async def get_headers(
             attribution=attribution,
             user_agent=user_agent,
             project_id=project_id,
+            conversation_id=letta_conversation_id,
             letta_source=letta_source,
             sdk_version=sdk_version,
             experimental_params=ExperimentalParams(
