@@ -36,9 +36,9 @@ def _the_registry():
     `letta.server.db.db_registry`, and a module that bound it at
     import would keep the old one.
     """
-    from letta.server.db import db_registry
+    from letta.server import db as _db_module
 
-    return db_registry
+    return _db_module.db_registry
 
 
 class ConversationManager:
