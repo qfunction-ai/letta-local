@@ -220,6 +220,33 @@ so an operator can decide whether it affects their deployment.
 
 ### The other known limits
 
+- **The surface's conversation is per end user; the native routes are
+  not.** The native conversation routes stay **organization-scoped**, so the
+  per-user separation holds on the OpenAI-compatible surface only. Two
+  apps in one organization that share an OIDC issuer share an end user.
+  Insecure loopback mode honours a `user_id` header. Each new end user
+  adds a user row and a conversation. Memory is shared: the per-user
+  conversation separates the **message history**, not the core memory
+  blocks, the archival memory or `conversation_search`.
+- **The conversation header can only name the user's default
+  conversation.** Nothing writes a non-default row for the surface yet, so
+  `X-Letta-Conversation-Id` names the user's own default conversation and
+  nothing else. A fork on the native routes is not a surface conversation.
+- **The caps on the surface's delivered turns.** The body cap is **1 MiB**
+  of the whole body, resent history included, and it is enforced as the
+  bytes arrive - so a chunked body is capped too. The delivered turns are
+  capped at **32 turns**, **32 000 characters per turn** and **128 000
+  characters in total**.
+- **A deployment with more than one worker needs Redis.** Without Redis the
+  conversation lock is the in-process one, and it is per process: it
+  serialises the turns within one worker and cannot serialise across them.
+  A server with more than one worker and no Redis refuses the request with
+  **503**.
+- **The run's metadata still carries the error's detail.** The log sinks
+  carry the error's TYPE, but a failed run's metadata keeps `str(e)`, and
+  so do the records that put the exception's message into their own text.
+
+
 - The **run routes by run_id** are still **organization**-scoped: `/v1/runs/{run_id}/stream`, `/v1/runs/{run_id}`, `/v1/runs/{run_id}/messages`, and the abort and delete routes read the run under the organization, not under the principal that started it. The conversations stream route is principal-scoped; these are not, so a run in one app's organization can be read, aborted or deleted by another app in the same organization. The **admin** credential is refused on the abort and delete routes and allowed on the retrieve and messages routes.
 - The **recovery and the run ownership are scoped to the APP**, not to the end user inside it: two users of one app share the scope, so a user who learns another user's otids can recover that user's run. Scoping to the user would mean the app's own service identities, and it is not done here.
 - The **batch's order** is the owner's queued write first, and then the entries whose pre-check could not decide - one at a time, in their arrival order. An unknown entry for a block is written after the owner's write to that block, so for a block the LAST unknown entry to arrive is the one that lands; the owner's own write to that block is applied before all of them.

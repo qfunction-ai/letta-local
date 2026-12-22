@@ -2533,11 +2533,8 @@ def _a_verified_assertion(world):
     import uuid as _uuid
 
     import jwt as _jwt
-
     from cryptography.hazmat.primitives import hashes as _hashes
-    from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric import padding as _padding
-    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.hazmat.primitives.asymmetric import padding as _padding, rsa
 
     from letta.server.rest_api.routers.v1.admin import set_app_identity
 
@@ -2778,8 +2775,6 @@ def test_the_verified_identity_boundary_on_the_cross_app_world(world, suite_app)
     import uuid as _uuid
 
     import jwt as _jwt
-
-    import jwt as _jwt
     from cryptography.hazmat.primitives.asymmetric import rsa as _rsa
 
     from letta.server.rest_api.routers.v1.admin import set_app_identity
@@ -3014,8 +3009,9 @@ def _an_agent_on_side_b(world, suite_app, assertion):
     case needs one. The assertion is passed in, because minting one
     seeds the deployment id and a second one would collide with it.
     """
-    import httpx
     import uuid
+
+    import httpx
 
     token = world["tokens"]["b"]
 
@@ -3180,3 +3176,43 @@ def _monkeypatch_for_the_service(the_module, the_service):
     the_patch = unittest.mock.patch.object(the_module, "PerUserConversationService", the_service)
     the_patch.start()
     return the_patch
+
+
+def test_an_over_cap_chunked_body_is_refused_with_413(world, suite_app, the_identity_config_is_removed_afterwards):
+    """An over-cap body is refused with 413, and it is NOT parsed.
+
+    The handler reads the raw stream with a byte counter, so the cap
+    holds for a chunked body - a chunked body carries no Content-Length
+    to check. And the refusal happens as the bytes arrive, BEFORE the
+    model is validated: an over-cap body is never parsed.
+    """
+    import httpx
+
+    from letta.server.rest_api.routers.v1.surface_messages import BODY_CAP_BYTES
+
+    token = world["tokens"]["b"]
+    assertion = _a_verified_assertion(world)
+    agent_id = _an_agent_on_side_b(world, suite_app, assertion)
+
+    async def _the_body():
+        yield b'{"model": "' + agent_id.encode() + b'", "messages": ['
+        yield b'{"role": "user", "content": "'
+        yield b"x" * (BODY_CAP_BYTES + 1024)
+        yield b'"}]}'
+
+    async def _go():
+        transport = httpx.ASGITransport(app=suite_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+            return await http.post(
+                "/v1/openai/chat/completions",
+                content=_the_body(),
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "X-Letta-User-Assertion": assertion,
+                    "Content-Type": "application/json",
+                },
+            )
+
+    response = _run(_go())
+
+    assert response.status_code == 413, f"the answer was {response.status_code}: {response.text[:200]}"

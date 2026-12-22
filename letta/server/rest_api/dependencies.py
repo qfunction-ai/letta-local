@@ -182,7 +182,6 @@ async def get_headers(
     project_id: Optional[str] = Header(None, alias="X-Project-Id"),
     # the conversation the request names. Read ONLY from the header -
     # never from the body - and only the surface uses it.
-    letta_conversation_id: Optional[str] = Header(None, alias="X-Letta-Conversation-Id", include_in_schema=False),
     letta_source: Optional[str] = Header(None, alias="X-Letta-Source", include_in_schema=False),
     sdk_version: Optional[str] = Header(None, alias="X-Stainless-Package-Version", include_in_schema=False),
     message_async: Optional[str] = Header(None, alias="X-Experimental-Message-Async", include_in_schema=False),
@@ -537,7 +536,10 @@ async def get_headers(
             attribution=attribution,
             user_agent=user_agent,
             project_id=project_id,
-            conversation_id=letta_conversation_id,
+            # the conversation the request names. Read ONLY from the
+            # header - never from the body - and only the surface uses
+            # it.
+            conversation_id=request.headers.get("X-Letta-Conversation-Id"),
             letta_source=letta_source,
             sdk_version=sdk_version,
             experimental_params=ExperimentalParams(
