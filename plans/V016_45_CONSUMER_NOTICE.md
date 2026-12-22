@@ -220,6 +220,14 @@ so an operator can decide whether it affects their deployment.
 
 ### The other known limits
 
+- **Approvals are cleared on the native route, and the native route is
+  organization-scoped.** A tool call that waits for an approval is
+  answered on the native conversation routes, and those routes are
+  scoped to the ORGANIZATION: so another end user in the same
+  organization can answer an approval that belongs to someone else. On
+  the OpenAI-compatible surface the approval is refused with a 409, and
+  the surface's own conversations are per end user - so on the surface
+  the approval has to be cleared by the person who raised it.
 - **The surface's conversation is per end user; the native routes are
   not.** The native conversation routes stay **organization-scoped**, so the
   per-user separation holds on the OpenAI-compatible surface only. Two
@@ -258,20 +266,34 @@ so an operator can decide whether it affects their deployment.
 - **A client that times out before the run does.** The server's
   wall-clock budget for a run is **900 seconds** by default
   (`run_wall_clock_seconds`), and a run that reaches it stops with the
-  `max_wall_clock_exceeded` stop reason. The **Letta Python SDK's
-  default request timeout is 60 seconds** (`httpx.Timeout(timeout=60,
-  connect=5.0)` in `letta_client`, as installed here - **the SDK's
-  defaults are unverified against the SDK's own documentation, and a
-  different SDK version may differ**), so by default the client gives
-  up long before the server's budget. A client that wants to wait for
-  the run must raise its own timeout to at least the server's budget;
-  a client that does not will see a client-side timeout on a run the
-  server is still working on, and the run continues on the server.
+  `max_wall_clock_exceeded` stop reason. The callers of this endpoint
+  use the **OpenAI SDK**, and its default request timeout is **600
+  seconds** with **two retries** (`openai/_constants.py:9-10`, as
+  installed here - **the SDK's defaults are unverified against the
+  SDK's own documentation, and a different SDK version may differ**).
+  That is still under the server's 900-second budget, so a client that
+  waits the full default timeout may still see the run go on after the
+  client gave up. A client that wants to wait for the whole run must
+  raise its own timeout to at least the server's budget and turn the
+  retries off - a retry repeats the turn, and the turn's tool side
+  effects with it.
+  - For a **stream**, a client-side timeout is a disconnect: the turn
+    stops where the client stopped reading it, and the run can stay
+    `running`. The run does NOT carry on to the end on the server.
+  - For a **non-streaming** request, the server's work continues while
+    the client waits.
 - **The stream transformer's error chunk is fixed text.** The chunk the
   client gets carries a FIXED message and a FIXED type
   (`server_error`), and not the exception's own text and not its
   type. The exception's real type is in the log, and not in the
   chunk.
+  - The fixed `server_error` type is true of a TRANSFORMER failure
+    only. A failure that the native stream reports - the provider's
+    error, a failed stop reason - carries the error's own type
+    instead: the stop reason's value (`llm_api_error`,
+    `insufficient_credits`, `cancelled`, and so on) for a failed stop,
+    and the native error frame's type for a provider error. The
+    MESSAGE is fixed in both cases.
 - **The OpenAI client's exception message still reaches the error the
   client is given.** The client's LOGS carry the type, but the error it
   hands the caller still carries the message.
@@ -298,7 +320,7 @@ so an operator can decide whether it affects their deployment.
 - **Who a stranded lock locks out, and which route.** It depends on
   the route's lock key:
   - **The surface** locks the CONVERSATION, so a stranded lock locks
-    out that one end user's own conversation, and only that caller.
+    out that one end user's own conversation, on that conversation.
   - **The native conversation routes** lock the AGENT
     (`conversations.py:330`, the `should_lock=True`), so a stranded
     lock there blocks EVERY caller of that agent on that route, for
@@ -306,6 +328,14 @@ so an operator can decide whether it affects their deployment.
     that is every end user of the app in that organization.
   - **The native agent stream** (`agents.py:1961`) takes no lock at
     all, so a stranded lock cannot affect it.
+  - The lock is SHARED between the surface and the native routes on
+    the same conversation: a lock taken by one is the lock the other
+    meets. So a stranded lock on the surface's conversation locks out
+    the native routes on that conversation too - it is not only the
+    caller that took it.
+  - The native routes lock the AGENT only in agent-direct mode. In
+    the conversation mode the key is the conversation, and the lock
+    does not reach every caller of the agent.
 - **The downgrade drops the mappings.** The mapping table is dropped with
   the rest of the schema, so a downgrade leaves no per-user conversation
   markers behind - and the conversations themselves are the tree's own and

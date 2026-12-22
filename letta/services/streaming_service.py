@@ -945,7 +945,7 @@ class StreamingService:
         except Exception as e:
             the_turn_failed = True
             if settings.track_agent_run:
-                run_update_metadata = {"error": str(e)}
+                run_update_metadata = {"error": _the_error_for_the_run(run_type, e)}
                 run_status = RunStatus.failed
             raise
         finally:
@@ -1863,6 +1863,19 @@ def _the_exception_for(error_type: str) -> Exception:
     if the_status == 402:
         return LLMInsufficientCreditsError("the run ran out of credits")
     return LLMError("the run ended in an error")
+
+
+def _the_error_for_the_run(run_type: str, the_error: Exception) -> str:
+    """What the run's metadata says about a failed turn.
+
+    The exception's own text is the PROVIDER's or the CLIENT's, and on
+    a surface run it never lands in the row: the metadata carries the
+    exception's TYPE, and not its message. The native routes keep the
+    message, because their operators read the run's row.
+    """
+    if run_type == "openai_chat_completions":
+        return type(the_error).__name__
+    return str(the_error)
 
 
 def _the_stop_reason_value(stop_reason_type) -> str:
