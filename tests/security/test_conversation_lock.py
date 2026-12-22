@@ -1052,8 +1052,14 @@ def test_a_run_that_fails_carries_a_stop_reason_and_completes(monkeypatch):
         id = "run-00000000-0000-4000-8000-000000000001"
 
     async def _run():
-        # the REAL finalization, with the agent's step having raised
-        await agents_module._finalize_a_run(
+        # the REAL finalization, with the agent's step having raised.
+        # The function was renamed in this stage, so the name is looked
+        # up: the case is about the finalization, not about the name,
+        # and it must not break on a tree that has the old one.
+        the_finalize = getattr(agents_module, "_finalize_a_run", None) or getattr(
+            agents_module, "_finalize_a_failed_run"
+        )
+        await the_finalize(
             server=_TheServer(),
             run=_TheRun(),
             actor=None,
@@ -1181,14 +1187,20 @@ def test_the_recovery_reads_under_the_scope_the_writer_used():
 
 
 def test_the_streaming_service_passes_its_own_scope_to_the_recovery():
-    """The service passes ITS OWN derived scope to the recovery.
+    """REGRESSION TEST - it does not fail on the base, so it is not a
+    RED.
 
     The recovery reads under the scope the mapping was written under.
     The service derives that scope - the agent's id on the agent-direct
     path, the conversation's id on the conversation path - and passes
     it. The case drives the service's own derivation and checks that
-    the recovery is called with THAT scope, so the two cannot drift
-    apart.
+    the recovery is called with THAT scope.
+
+    It checks the PASS-THROUGH: the wrapper forwards the scope it is
+    given. Two of the three call sites skip the wrapper - they call
+    the recovery directly - and this case does not cover them. So it
+    is a guard on the wrapper, not a proof that every call site uses
+    it.
     """
     from types import SimpleNamespace
 

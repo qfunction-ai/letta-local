@@ -865,3 +865,5 @@ def test_the_service_works_on_sqlite(registry):
 
     # and another user gets another one
     assert the_fourth != the_first, f"the two users share a conversation on SQLite: {the_fourth}"
+
+

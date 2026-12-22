@@ -3517,8 +3517,6 @@ def test_two_concurrent_turns_on_one_conversation_get_the_busy_409(world, suite_
 
     import httpx
 
-    from letta.services import in_process_lock
-
     token = world["tokens"]["b"]
     assertion = _a_verified_assertion(world)
     agent_id = _an_agent_on_side_b(world, suite_app, assertion)
@@ -3527,8 +3525,6 @@ def test_two_concurrent_turns_on_one_conversation_get_the_busy_409(world, suite_
     # turns below are on it
     the_conversation_id = _the_conversation_after_a_turn(world, suite_app, assertion, agent_id, token)
     assert the_conversation_id is not None, "the first turn created no conversation"
-
-    in_process_lock._clear_for_the_tests()
 
     async def _one_turn():
         transport = httpx.ASGITransport(app=suite_app)
@@ -3551,8 +3547,6 @@ def test_two_concurrent_turns_on_one_conversation_get_the_busy_409(world, suite_
         return await asyncio.gather(_one_turn(), _one_turn())
 
     the_responses = asyncio.run(_both())
-
-    in_process_lock._clear_for_the_tests()
 
     # one of them was refused with the busy 409
     the_busy = [a_response for a_response in the_responses if a_response.status_code == 409]
@@ -4072,4 +4066,55 @@ def test_two_concurrent_turns_with_tracking_off_get_exactly_one_busy_409(world, 
     assert len(the_busy) == 1, (
         f"{len(the_busy)} of the two turns were refused with the busy 409, not exactly one: "
         f"{[(a_response.status_code, a_response.text[:120]) for a_response in the_responses]}"
+    )
+
+
+def test_the_latest_legacy_path_names_the_conversation_too(world, suite_app, the_identity_config_is_removed_afterwards):
+    """The /latest LEGACY path names the conversation too.
+
+    There are two surfaces: /openai/chat/completions and the legacy
+    /chat/completions. The /latest mirror carries both, and the legacy
+    one is the path a client on the older API uses - so its header
+    works, and a conversation the caller may not name is the same
+    fixed 404.
+
+    The request goes to the PRODUCTION app: the suite's own app
+    registers the /v1 routes only, so the /latest mirror is not
+    there.
+    """
+    import asyncio
+
+    import httpx
+
+    from letta.server.rest_api.app import app as production_app
+
+    token = world["tokens"]["b"]
+    assertion = _a_verified_assertion(world)
+    agent_id = _an_agent_on_side_b(world, suite_app, assertion)
+
+    async def _go():
+        transport = httpx.ASGITransport(app=production_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            return await http.post(
+                "/latest/chat/completions",
+                json={
+                    "model": agent_id,
+                    "messages": [{"role": "user", "content": "hello"}],
+                    "stream": True,
+                },
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "X-Letta-User-Assertion": assertion,
+                    "X-Letta-Conversation-Id": "conv-00000000-0000-4000-8000-00000000fffe",
+                },
+            )
+
+    the_response = asyncio.run(_go())
+
+    assert the_response.status_code == 404, (
+        f"the answer was {the_response.status_code}: {the_response.text[:200]}"
+    )
+    # and it is the FIXED 404 - the same body the /v1 path gives
+    assert "conversation not found" in the_response.text.lower(), (
+        f"the body is not the fixed one: {the_response.text[:200]}"
     )
