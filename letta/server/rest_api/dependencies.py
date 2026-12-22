@@ -218,8 +218,13 @@ async def get_headers(
 
     with tracer.start_as_current_span("dependency.get_headers"):
         if actor_id is not None and PRIMITIVE_ID_PATTERNS[PrimitiveType.USER.value].match(actor_id) is None:
+            # The client's own value is NOT echoed: it may be anything,
+            # and the refusal says what was wrong and not what it said.
             raise LettaInvalidArgumentError(
-                message=(f"Invalid user ID format: {actor_id}. Expected format: '{PrimitiveType.USER.value}-<uuid4>'"),
+                message=(
+                    "the user id is not in the expected format: "
+                    f"'{PrimitiveType.USER.value}-<uuid4>'"
+                ),
                 argument_name="user_id",
             )
 

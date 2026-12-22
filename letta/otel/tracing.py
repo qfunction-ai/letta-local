@@ -739,10 +739,47 @@ def setup_tracing(
         # Add middleware first
         app.middleware("http")(_trace_request_middleware)
 
-        # Register exception handlers for tracing
-        app.exception_handler(HTTPException)(_trace_error_handler)
+        # Register exception handlers for tracing.
+        #
+        # The HTTPException handler is the SURFACE's handler, wrapped:
+        # the tracing handler records the exception on the span, and
+        # then the surface's shape is applied - so turning the tracing
+        # on does not REMOVE the shape from the surface's refusals.
+        app.exception_handler(HTTPException)(_the_traced_surface_handler)
         app.exception_handler(RequestValidationError)(_trace_error_handler)
         app.exception_handler(Exception)(_trace_error_handler)
+
+
+async def _the_traced_surface_handler(request: Request, exc: HTTPException):
+    """The tracing RECORDS the exception, and the surface ANSWERS.
+
+    The tracing handler replaces the app's HTTPException handler, so
+    without this the surface's refusals would lose their shape the
+    moment the tracing is turned on.
+
+    So the exception is recorded on the span HERE - the type only,
+    and never the message - and the ANSWER comes from the surface's
+    own handler: the shape on a surface route, and the tree's own
+    answer everywhere else.
+    """
+    from letta.server.rest_api.app import _the_surface_http_exception_handler
+
+    span = trace.get_current_span()
+    if span:
+        if _payload_capture_enabled():
+            span.record_exception(
+                exc,
+                attributes={
+                    "exception.message": str(exc),
+                    "exception.type": type(exc).__name__,
+                },
+            )
+        else:
+            # the type only, and NOT through record_exception (which
+            # records the message itself)
+            _record_exception_type(span, exc)
+
+    return await _the_surface_http_exception_handler(request, exc)
 
 
 def _record_exception_type(span, exc: Exception) -> None:

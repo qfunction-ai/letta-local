@@ -165,16 +165,19 @@ class UsageStatistics(BaseModel):
 # route.
 _THE_SURFACE_ERRORS = {
     400: ("invalid_request", "the request could not be processed"),
-    413: ("payload_too_large", "the request body is over the cap"),
     401: ("unauthorized", "the request is not authenticated"),
     402: ("insufficient_credits", "the request ran out of credits"),
     403: ("forbidden", "the request is not allowed"),
     404: ("not_found", "the resource was not found"),
     409: ("conflict", "the request conflicts with the current state"),
+    413: ("payload_too_large", "the request body is over the cap"),
     422: ("unprocessable", "the request could not be processed"),
     429: ("rate_limited", "the request was rate limited"),
     499: ("client_closed_request", "the client closed the request"),
+    500: ("internal_error", "the service could not complete the request"),
+    502: ("bad_gateway", "the service could not reach the model provider"),
     503: ("service_unavailable", "the service is unavailable"),
+    504: ("gateway_timeout", "the model provider did not answer in time"),
 }
 
 # The statuses a retry cannot fix: the conversation is busy, the run
@@ -186,9 +189,15 @@ _THE_NO_RETRY_STATUSES = (402, 409)
 def the_surface_status(exc: Exception) -> int:
     """The status for an exception on the surface.
 
-    The map is the design's: 400, 401, 402, 403, 404, 409, 422, 429,
-    499 and 503. An exception with no status of its own is a 503 - the
-    service could not do it - and never a 500 carrying the message.
+    Each exception gets the status the TREE'S OWN handler gives it
+    (app.py): a 429 for the rate limit, a 404 for an unknown agent, a
+    400 for a bad request, and so on. A status that invites a retry
+    where a retry cannot work wastes the caller's time - so the rate
+    limit is a 429 and the unknown agent is a 404.
+
+    An exception with no status of its own is a 500: the service
+    failed in a way nobody planned for, and the client must be told
+    that a retry is not what it wants.
     """
     from letta.errors import (
         ConversationBusyError,
@@ -200,6 +209,11 @@ def the_surface_status(exc: Exception) -> int:
     )
     from letta.services.in_process_lock import InProcessLockBusy
 
+    # the tree's own handlers, by the exception they handle
+    the_tree_status = _the_tree_status(exc)
+    if the_tree_status is not None:
+        return the_tree_status
+
     the_code = getattr(exc, "status_code", None)
     if isinstance(the_code, int) and the_code in _THE_SURFACE_ERRORS:
         return the_code
@@ -210,20 +224,63 @@ def the_surface_status(exc: Exception) -> int:
         return 402
     if isinstance(exc, LettaInvalidArgumentError):
         return 400
-    return 503
+    return 500
 
 
-def the_surface_error_response(exc: Exception):
+def _the_tree_status(exc: Exception) -> Optional[int]:
+    """The status the TREE'S OWN handler gives this exception.
+
+    The tree's handlers are the truth: a 429 for the rate limit, a 400
+    for a bad request, a 401 for an authentication failure, a 402 for
+    the credits, a 403 for a denied permission, a 502 for a broken MCP
+    connection, a 503 for a database timeout and a 504 for a timeout.
+    """
+    from letta.errors import (
+        BedrockPermissionError,
+        LettaMCPConnectionError,
+        LLMAuthenticationError,
+        LLMBadRequestError,
+        LLMInsufficientCreditsError,
+        LLMRateLimitError,
+        LLMTimeoutError,
+    )
+    from letta.orm.errors import DatabaseTimeoutError
+
+    if isinstance(exc, LLMRateLimitError):
+        return 429
+    if isinstance(exc, LLMBadRequestError):
+        return 400
+    if isinstance(exc, LLMAuthenticationError):
+        return 401
+    if isinstance(exc, LLMInsufficientCreditsError):
+        return 402
+    if isinstance(exc, BedrockPermissionError):
+        return 403
+    if isinstance(exc, LLMTimeoutError):
+        return 504
+    if isinstance(exc, LettaMCPConnectionError):
+        return 502
+    if isinstance(exc, DatabaseTimeoutError):
+        return 503
+    return None
+
+
+def the_surface_error_response(exc: Exception, the_status: Optional[int] = None, the_message: Optional[str] = None):
     """The surface's error response: the shape, with a FIXED message.
 
     The body is `{"error": {"type": ..., "message": ...}}` - the same
     on every route, so a client parses one thing. The message is FIXED
     by the status; the exception's own text never reaches the client.
+
+    The status may be given, for the errors the surface builds itself
+    - the ones that happen after the turn has started, where the
+    status comes from the error's type and not from an exception.
     """
     from fastapi.responses import JSONResponse
 
-    the_status = the_surface_status(exc)
-    the_type, the_message = _THE_SURFACE_ERRORS.get(the_status, ("error", "the request could not be processed"))
+    if the_status is None:
+        the_status = the_surface_status(exc)
+    the_type, the_fixed_message = _THE_SURFACE_ERRORS.get(the_status, ("error", "the request could not be processed"))
 
     the_headers = {}
     if the_status in _THE_NO_RETRY_STATUSES:
@@ -232,7 +289,7 @@ def the_surface_error_response(exc: Exception):
 
     return JSONResponse(
         status_code=the_status,
-        content={"error": {"type": the_type, "message": the_message}},
+        content={"error": {"type": the_type, "message": the_message or the_fixed_message}},
         headers=the_headers,
     )
 

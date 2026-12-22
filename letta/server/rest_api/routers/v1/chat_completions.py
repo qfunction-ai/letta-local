@@ -112,14 +112,47 @@ async def _the_request_from_the_raw_body(raw_request: Request) -> Tuple[ChatComp
     return the_parsed, _the_raw_messages(the_body)
 
 
-# The parameters the surface does NOT honour. A client that sets one
-# and gets a 200 has been told a lie, so they are refused - and they
-# are checked on the RAW body, before the conversation is resolved, so
-# a refusal costs nothing.
+# The parameters the surface ACCEPTS AND IGNORES: they ask for
+# nothing the surface cannot give, and an ordinary OpenAI client
+# sends them. Refusing them would refuse a client that did nothing
+# wrong.
 #
-# The SAMPLING parameters are not here: the surface accepts them and
+# The SAMPLING parameters are here too: the surface accepts them and
 # ignores them, which is what an OpenAI-compatible endpoint does.
-_THE_UNSUPPORTED_PARAMETERS = ("tools", "tool_choice", "functions", "response_format", "logprobs")
+_THE_IGNORED_PARAMETERS = (
+    "stream_options",
+    "max_completion_tokens",
+    "seed",
+    "store",
+    "metadata",
+    "parallel_tool_calls",
+    "service_tier",
+    "reasoning_effort",
+    "temperature",
+    "top_p",
+    "stop",
+    "max_tokens",
+    "presence_penalty",
+    "frequency_penalty",
+    "user",
+)
+
+# The parameters the surface does NOT honour, with the values that ask
+# for nothing. A value that DOES ask for something - a tool, a tool
+# choice, a logprobs request - is refused, and the message NAMES the
+# parameter, so the caller knows what to change.
+#
+# The values are the ones that ask for nothing:
+#   tools: [] or null, functions: [] or null, tool_choice: "none" or
+#   null, response_format: {"type": "text"} or null, logprobs: false
+#   or null.
+_THE_NO_OP_VALUES = {
+    "tools": ([], None),
+    "functions": ([], None),
+    "tool_choice": ("none", None),
+    "response_format": ({"type": "text"}, None),
+    "logprobs": (False, None),
+}
 
 
 def _the_unsupported_parameters_are_refused(the_body: bytes) -> None:
@@ -142,32 +175,45 @@ def _the_unsupported_parameters_are_refused(the_body: bytes) -> None:
         return
 
     # `n` above one asks for several choices, and the surface makes
-    # one
+    # one. The value is checked AFTER it is parsed, so `n: 2.0` and
+    # `n: "2"` are caught too.
     the_n = the_parsed.get("n")
-    if isinstance(the_n, int) and the_n > 1:
-        raise LettaInvalidArgumentError(
-            "the request asks for more than one choice, and this endpoint makes one",
-            argument_name="n",
-        )
-
-    for a_parameter in _THE_UNSUPPORTED_PARAMETERS:
-        if a_parameter in the_parsed:
+    if the_n is not None:
+        try:
+            the_n_number = int(the_n)
+        except (TypeError, ValueError):
+            the_n_number = 1
+        if the_n_number > 1:
             raise LettaInvalidArgumentError(
-                f"the request carries the parameter '{a_parameter}', and this endpoint does not support it",
-                argument_name=a_parameter,
+                "the request asks for more than one choice, and this endpoint makes one",
+                argument_name="n",
             )
+
+    for a_parameter, the_no_op_values in _THE_NO_OP_VALUES.items():
+        if a_parameter not in the_parsed:
+            continue
+        the_value = the_parsed[a_parameter]
+        if the_value in the_no_op_values:
+            # the value asks for nothing: it is accepted and ignored
+            continue
+        raise LettaInvalidArgumentError(
+            f"the request carries the parameter '{a_parameter}', and this endpoint does not support it",
+            argument_name=a_parameter,
+        )
 
     # a key the request's own shape does NOT know is a typo or an
     # internal field name: the shape drops unknown fields, so it would
     # reach the client as a 200 that silently ignored it. A key the
     # shape DOES know and the surface accepts-and-ignores - the
-    # sampling ones - is fine.
-    the_known = set(ChatCompletionRequest.model_fields.keys())
+    # sampling ones and the ordinary OpenAI ones - is fine.
+    the_known = set(ChatCompletionRequest.model_fields.keys()) | set(_THE_IGNORED_PARAMETERS)
     for a_key in the_parsed:
         if a_key not in the_known:
+            # the key is NOT echoed: it may be the client's own value
+            # and not a name the caller can act on
             raise LettaInvalidArgumentError(
-                f"the request carries the unknown field '{a_key}'",
-                argument_name=a_key,
+                "the request carries a field this endpoint does not know",
+                argument_name="body",
             )
 
 
@@ -474,4 +520,16 @@ async def create_chat_completion(
 
         if isinstance(the_error, HTTPException):
             raise
+
+        # The exception is LOGGED, or an error that never reaches the
+        # log is an error nobody can see. The log carries the
+        # exception's TYPE and the run id - and NOT the message,
+        # which is the provider's or the client's own text.
+        import logging as _logging
+
+        _logging.getLogger("letta.surface").error(
+            "the surface's turn failed: %s (run %s)",
+            type(the_error).__name__,
+            getattr(the_error, "run_id", None),
+        )
         return the_surface_error_response(the_error)

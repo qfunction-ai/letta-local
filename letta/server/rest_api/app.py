@@ -489,10 +489,15 @@ async def _the_surface_http_exception_handler(request: Request, exc: HTTPExcepti
     surface, a missing assertion, the body's cap - are HTTPExceptions,
     and the surface's client parses one thing on every route.
 
-    A route that is NOT the surface's keeps the tree's own shape.
+    A route that is NOT the surface's keeps the tree's own shape: the
+    answer is FastAPI's OWN handler's, called directly, so the
+    exception's headers and the 304's empty body are exactly what they
+    were before.
     """
     if not is_openai_surface_route(_the_surface_template(request)):
-        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+        from fastapi.exception_handlers import http_exception_handler
+
+        return await http_exception_handler(request, exc)
 
     from letta.schemas.openai.chat_completion_response import the_surface_error_response
 

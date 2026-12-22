@@ -163,7 +163,7 @@ def _the_background_still_writes_its_update(run, run_status) -> bool:
     return run_status == RunStatus.running
 
 
-async def _the_approval_pre_check(agent_id: str, conversation_id: Optional[str], actor) -> None:
+async def _the_approval_pre_check(agent_id: str, conversation_id: Optional[str], actor, is_surface: bool = False) -> None:
     """Refuse a turn while the conversation is waiting for an approval.
 
     The check reads the CONVERSATION's pending approval - not the
@@ -173,19 +173,26 @@ async def _the_approval_pre_check(agent_id: str, conversation_id: Optional[str],
 
     A caller that is refused gets a 409 that says the run is waiting
     for an approval, and a header that says not to retry.
+
+    It runs ONLY for the surface. The native conversation route shares
+    this code, and it must be able to ANSWER an approval and to
+    deliver a client-side tool result - so a check that refuses every
+    turn on a paused conversation would make it unresumable.
     """
     from letta.errors import PendingApprovalError
+
+    if not is_surface:
+        # the native route: it answers approvals and delivers tool
+        # results, so the check does not run there at all
+        return
 
     if conversation_id is None:
         # the agent-direct path: the agent's own pending approval is
         # the agent's business, and the native route clears it
         return
 
-
-
     # the conversation's LAST message, read through the loop's own
     # reader: the conversation's messages, and the role on them
-    from letta.agents.helpers import _maybe_get_approval_messages
     from letta.services.conversation_manager import ConversationManager
 
     the_messages = await ConversationManager().get_messages_for_conversation(
@@ -195,11 +202,16 @@ async def _the_approval_pre_check(agent_id: str, conversation_id: Optional[str],
     if not the_messages:
         return
 
-    # the last two messages are an approval REQUEST and no answer yet:
-    # the conversation is waiting for a human
-    the_request, the_response = _maybe_get_approval_messages(the_messages)
-    if the_request is not None and the_response is None:
-        raise PendingApprovalError(pending_request_id=the_request.id)
+    # The LAST message is an approval REQUEST and no answer yet: the
+    # conversation is waiting for a human.
+    #
+    # The helper `_maybe_get_approval_messages` looks for a request
+    # AND an answer together, so it returns (None, None) exactly in
+    # the case the check is for. The last message's own role is the
+    # test.
+    the_last = the_messages[-1]
+    if getattr(the_last, "role", None) == "approval":
+        raise PendingApprovalError(pending_request_id=the_last.id)
 
 
 async def _recover_the_duplicate_request(
@@ -732,7 +744,15 @@ class StreamingService:
             # message AFTER the response has started, and its error is
             # dropped, so the client gets a 200 "stop". Here the
             # refusal happens before anything is streamed.
-            await _the_approval_pre_check(agent_id, conversation_id, actor)
+            # The check runs ONLY for the surface: the run type is
+            # the discriminator, because the native conversation route
+            # shares this code and must be able to ANSWER an approval.
+            await _the_approval_pre_check(
+                agent_id,
+                conversation_id,
+                actor,
+                is_surface=(run_type == "openai_chat_completions"),
+            )
 
             if settings.track_agent_run:
                 run = await self._create_run(
@@ -1103,12 +1123,18 @@ class StreamingService:
             completion_id=completion_id,
         )
 
-        # the assistant's text, the finish reason, and the error, read
-        # out of the transformed stream
+        # the assistant's text, the finish reason, the usage and the
+        # error, read out of the transformed stream
         the_parts: List[str] = []
         the_finish_reason: Optional[str] = None
         the_error: Optional[Dict[str, str]] = None
+        the_usage: Optional[Dict[str, int]] = None
 
+        # The stream is read to its END, even after an error. The
+        # native generator's finally writes the run's terminal update
+        # and releases the lock, so stopping early strands both: the
+        # run stays `running` and every later turn on that conversation
+        # gets the busy 409.
         async for a_chunk in transformer.transform_stream(letta_stream):
             if not isinstance(a_chunk, str):
                 continue
@@ -1120,10 +1146,15 @@ class StreamingService:
             except Exception:
                 continue
 
-            the_error = the_parsed.get("error")
-            if the_error:
-                # the error is the end of the turn
-                break
+            # the FIRST error is the one that is kept: the stream may
+            # carry a generic one and then a specific one, and the
+            # specific one is the answer.
+            if the_parsed.get("error") and the_error is None:
+                the_error = the_parsed["error"]
+
+            # the usage, from the native stream's usage message
+            if the_parsed.get("usage"):
+                the_usage = the_parsed["usage"]
 
             for a_choice in the_parsed.get("choices") or []:
                 the_delta = a_choice.get("delta") or {}
@@ -1134,16 +1165,40 @@ class StreamingService:
                     the_finish_reason = a_choice["finish_reason"]
 
         if the_error:
-            # the turn failed: the answer is the ERROR, in the surface's
-            # ONE error shape, and never a 200 with empty content.
+            # The turn failed: the answer is the ERROR, in the
+            # surface's ONE error shape, and never a 200 with empty
+            # content.
             #
             # The error's own message is the PROVIDER's, and it never
             # reaches the client: the shape's message is fixed.
+            #
+            # The status comes from the error's TYPE, through the same
+            # table the stream uses, and every error after the turn
+            # has started carries x-should-retry: false - a retry
+            # would run the whole turn again, tool side effects
+            # included.
             from letta.schemas.openai.chat_completion_response import the_surface_error_response
 
-            raise the_surface_error_response(
-                LLMError(the_error.get("message", "the turn failed")),
+            the_error_type = the_error.get("type") or ""
+            the_response = the_surface_error_response(
+                _the_exception_for(the_error_type),
+                the_status=_the_status_for(the_error_type),
             )
+            the_response.headers["x-should-retry"] = "false"
+            return the_response
+
+        if the_finish_reason is None:
+            # the stream ended without a final chunk: that is a
+            # failure, and it fails CLOSED - never a 200 with an empty
+            # message that reads as a completed completion.
+            from letta.schemas.openai.chat_completion_response import the_surface_error_response
+
+            the_response = the_surface_error_response(
+                LLMError("the stream ended without a final chunk"),
+                the_status=500,
+            )
+            the_response.headers["x-should-retry"] = "false"
+            return the_response
 
         return ChatCompletion(
             id=completion_id,
@@ -1154,16 +1209,16 @@ class StreamingService:
                         role="assistant",
                         content="".join(the_parts),
                     ),
-                    finish_reason=the_finish_reason or "stop",
+                    finish_reason=the_finish_reason,
                 )
             ],
             created=int(datetime.now(timezone.utc).timestamp()),
             model=agent_id,
             object="chat.completion",
             usage=CompletionUsage(
-                prompt_tokens=0,
-                completion_tokens=0,
-                total_tokens=0,
+                prompt_tokens=(the_usage or {}).get("prompt_tokens", 0),
+                completion_tokens=(the_usage or {}).get("completion_tokens", 0),
+                total_tokens=(the_usage or {}).get("total_tokens", 0),
             ),
         )
 
@@ -1746,6 +1801,82 @@ _THE_FIXED_ERROR_MESSAGES = {
 }
 
 
+# The status each error TYPE gets, on the surface. The tree's own
+# handlers are the truth: a rate limit is a 429, a timeout is a 504, a
+# bad request is a 400, and so on.
+_THE_ERROR_TYPE_STATUSES = {
+    "llm_rate_limit": 429,
+    "llm_timeout": 504,
+    "llm_authentication": 401,
+    "llm_bad_request": 400,
+    "llm_empty_response": 500,
+    "llm_error": 500,
+    "stream_incomplete": 500,
+    # the stop reasons that are errors
+    "error": 500,
+    "llm_api_error": 500,
+    "invalid_llm_response": 500,
+    "invalid_tool_call": 500,
+    "no_tool_call": 500,
+    "max_tokens_exceeded": 500,
+    "max_wall_clock_exceeded": 500,
+    "context_window_overflow_in_system_prompt": 400,
+    "cancelled": 409,
+    "insufficient_credits": 402,
+    "requires_approval": 409,
+}
+
+
+def _the_status_for(error_type: str) -> int:
+    """The status for an error TYPE the surface built itself.
+
+    An error type that is not in the table is a 500: the service
+    failed in a way nobody planned for, and a client that retries it
+    must be told so.
+    """
+    return _THE_ERROR_TYPE_STATUSES.get(error_type, 500)
+
+
+def _the_exception_for(error_type: str) -> Exception:
+    """The exception that carries an error TYPE's status.
+
+    The status is the point; the exception is only how the shape is
+    built. Its own text never reaches the client.
+    """
+    from letta.errors import (
+        LLMAuthenticationError,
+        LLMBadRequestError,
+        LLMInsufficientCreditsError,
+        LLMRateLimitError,
+        LLMTimeoutError,
+    )
+
+    the_status = _the_status_for(error_type)
+    if the_status == 429:
+        return LLMRateLimitError("the model provider's rate limit")
+    if the_status == 504:
+        return LLMTimeoutError("the model provider did not answer in time")
+    if the_status == 401:
+        return LLMAuthenticationError("the model provider refused the credential")
+    if the_status == 400:
+        return LLMBadRequestError("the model provider refused the request")
+    if the_status == 402:
+        return LLMInsufficientCreditsError("the run ran out of credits")
+    return LLMError("the run ended in an error")
+
+
+def _the_stop_reason_value(stop_reason_type) -> str:
+    """The stop reason's VALUE, and not the class name.
+
+    `str(StopReasonType.llm_api_error)` is "StopReasonType.llm_api_error"
+    - an internal class name, and the client parses the error's type.
+    """
+    the_value = getattr(stop_reason_type, "value", None)
+    if isinstance(the_value, str):
+        return the_value
+    return str(stop_reason_type)
+
+
 def _the_fixed_error_message(error_type: str) -> str:
     """The FIXED message for an error type.
 
@@ -1793,6 +1924,9 @@ class OpenAIChatCompletionsStreamTransformer:
         self._the_finish_reason = "stop"
         # whether an error frame came: then no final chunk follows
         self._the_saw_an_error = False
+        # the generic error frame, held until a stop reason says
+        # whether a more specific error follows it
+        self._the_pending_error = None
 
     def _the_error_chunk(self, the_error: LettaErrorMessage) -> ChatCompletionChunk:
         """The OpenAI error chunk for a native error frame.
@@ -1826,7 +1960,11 @@ class OpenAIChatCompletionsStreamTransformer:
             created=self.created,
             model=self.model,
             choices=[],
-            error={"message": the_message, "type": str(stop_reason_type)},
+            # the type is the stop reason's VALUE ("llm_api_error"),
+            # and not the class name ("StopReasonType.llm_api_error"):
+            # the client parses it, and the class name means nothing
+            # outside this tree.
+            error={"message": the_message, "type": _the_stop_reason_value(stop_reason_type)},
         )
 
     # TODO: This is lowkey really ugly and poor code design, but this works fine for now
@@ -1919,12 +2057,15 @@ class OpenAIChatCompletionsStreamTransformer:
                 # detail are the provider's, and they never reach the
                 # client. No stop chunk follows.
                 elif isinstance(chunk, LettaErrorMessage):
-                    yield f"data: {self._the_error_chunk(chunk).model_dump_json()}\n\n"
-                    # the stream is NOT closed here: the native
-                    # generator's finally writes the run's terminal
-                    # update and releases the lock, and a closed
-                    # generator never gets there. The flag says the
-                    # final chunk must NOT follow the error.
+                    # the native stream carries BOTH an error frame
+                    # and a stop reason, and the client must get ONE
+                    # error event - the specific one, which carries
+                    # the stop reason's value as its type.
+                    #
+                    # So the generic error frame is HELD: it is sent
+                    # when the stream ends, unless a stop reason has
+                    # already sent the specific one.
+                    self._the_pending_error = chunk
                     self._the_saw_an_error = True
 
                 # the STOP REASON: it decides the final chunk's
@@ -1934,6 +2075,12 @@ class OpenAIChatCompletionsStreamTransformer:
                     if the_error_message is not None:
                         # a failed stop is an ERROR event, never a 200
                         # with empty content
+                        #
+                        # This is the SPECIFIC error: the generic
+                        # error frame that came before it is dropped,
+                        # so the client gets one error event and not
+                        # two.
+                        self._the_pending_error = None
                         yield f"data: {self._the_error_event(chunk.stop_reason, the_error_message).model_dump_json()}\n\n"
                         # the stream is NOT closed here: the native
                         # generator's finally writes the run's terminal
@@ -1974,6 +2121,13 @@ class OpenAIChatCompletionsStreamTransformer:
                     )
                     yield f"data: {final_chunk.model_dump_json()}\n\n"
                     yield "data: [DONE]\n\n"
+
+            # The stream ended. If an error frame was held and no
+            # stop reason sent the specific error, the held one IS
+            # the error: ONE event, and it is sent now.
+            if self._the_pending_error is not None:
+                yield f"data: {self._the_error_chunk(self._the_pending_error).model_dump_json()}\n\n"
+                self._the_pending_error = None
 
         except Exception as e:
             # the log carries the error TYPE, not the message; and the

@@ -32,7 +32,9 @@ def test_get_headers_user_id_allows_none():
 
 
 def test_get_headers_user_id_rejects_invalid_format():
-    with pytest.raises(LettaInvalidArgumentError, match="Invalid user ID format"):
+    # the message does NOT echo the client's value: it says what was
+    # wrong and not what it said
+    with pytest.raises(LettaInvalidArgumentError, match="the user id is not in the expected format") as the_error:
         get_headers(
             actor_id="not-a-user-id",
             user_agent=None,
@@ -47,6 +49,11 @@ def test_get_headers_user_id_rejects_invalid_format():
             billing_cost_source=None,
             billing_customer_id=None,
         )
+
+    # and the client's own value is nowhere in the message
+    assert "not-a-user-id" not in str(the_error.value), (
+        f"the refusal echoes the client's value: {the_error.value}"
+    )
 
 
 def test_get_headers_user_id_accepts_valid_format():
