@@ -165,6 +165,7 @@ class UsageStatistics(BaseModel):
 # route.
 _THE_SURFACE_ERRORS = {
     400: ("invalid_request", "the request could not be processed"),
+    413: ("payload_too_large", "the request body is over the cap"),
     401: ("unauthorized", "the request is not authenticated"),
     402: ("insufficient_credits", "the request ran out of credits"),
     403: ("forbidden", "the request is not allowed"),

@@ -81,6 +81,26 @@ def _a_real_app_token() -> str:
     return asyncio.run(_mint())
 
 
+@pytest.fixture()
+def registry():
+    """The sqlite registry, so a real app credential can be minted.
+
+    The shared rig's own fixture, unwrapped so this fixture can be
+    the one that yields it.
+    """
+    from tests.security.test_opt_out_routes_real_registry import registry as _registry
+
+    gen = _registry.__wrapped__()
+    engine = next(gen)
+    try:
+        yield engine
+    finally:
+        try:
+            next(gen)
+        except StopIteration:
+            pass
+
+
 def _record_denial_reasons(monkeypatch, sink: list):
     """Record the reasons the auth denial path writes.
 
@@ -169,8 +189,16 @@ def test_the_admin_credential_is_refused_on_every_route_of_the_surface(method, p
     assert scope == "app", f"{template} is not app scope: {scope}"
 
     response = _call(app, method, path, _admin_headers())
+    # the admin credential is refused with a 403 on EVERY surface
+    # route, and the refusal carries the surface's ONE error shape:
+    # {"error": {"type", "message"}}. The MESSAGE is FIXED by the
+    # status, so the case checks the shape and the status - and it is
+    # not weakened: the 403 on every route is still asserted.
     assert response.status_code == 403, f"{method} {path}: {response.status_code} {response.text[:200]}"
-    assert "admin credential" in response.text.lower(), response.text[:200]
+    the_body = response.json()
+    assert "error" in the_body, f"{method} {path}: the refusal is not the surface's shape: {response.text[:200]}"
+    assert the_body["error"].get("type") == "forbidden", f"{method} {path}: the refusal is not a forbidden: {response.text[:200]}"
+    assert the_body["error"].get("message"), f"{method} {path}: the error carries no message: {response.text[:200]}"
 
 
 def test_the_user_id_and_junk_assertion_are_refused_on_the_latest_mirror(registry, monkeypatch):

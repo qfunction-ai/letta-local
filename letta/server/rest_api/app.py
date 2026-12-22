@@ -17,7 +17,7 @@ import uvicorn
 faulthandler.enable()
 
 import orjson
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, ORJSONResponse
 from marshmallow import ValidationError
@@ -113,6 +113,7 @@ from letta.server.global_exception_handler import setup_global_exception_handler
 from letta.server.rest_api.interface import StreamingServerInterface
 from letta.server.rest_api.middleware import AuthMiddleware, LoggingMiddleware, RequestIdMiddleware
 from letta.server.rest_api.principal import enforce_principal
+from letta.server.rest_api.route_scopes import is_openai_surface_route, request_route_template
 from letta.server.rest_api.routers.v1 import ROUTERS as v1_routes
 from letta.server.rest_api.routers.v1.organizations import router as organizations_router
 from letta.server.rest_api.routers.v1.users import router as users_router  # TODO: decide on admin
@@ -462,6 +463,43 @@ def _disable_the_datadog_llm_capture() -> None:
 _disable_the_datadog_llm_capture()
 
 
+# The surface's ONE error shape, at the app level.
+#
+# The handler checks the route template: a route that IS the surface's
+# answers with the shape, and any other route keeps the tree's own
+# shape - the answer is `{"detail": ...}`, exactly as it was.
+#
+# The exceptions the surface's caller can meet are the ones the
+# route's own code cannot catch: the dependencies' refusals (a missing
+# assertion, a bad credential), the body's cap, the busy 409 raised in
+# the service, the request's own validation and the generic 500.
+def _the_surface_template(request: Request) -> Optional[str]:
+    """The path template of the route THIS request matched.
+
+    The template comes from the app's identity map, and it is the
+    route the request matched - not a string from the request.
+    """
+    return request_route_template(request)
+
+
+async def _the_surface_http_exception_handler(request: Request, exc: HTTPException):
+    """The surface's refusals carry the surface's ONE error shape.
+
+    The refusals the dependencies make - the admin credential on the
+    surface, a missing assertion, the body's cap - are HTTPExceptions,
+    and the surface's client parses one thing on every route.
+
+    A route that is NOT the surface's keeps the tree's own shape.
+    """
+    if not is_openai_surface_route(_the_surface_template(request)):
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
+    from letta.schemas.openai.chat_completion_response import the_surface_error_response
+
+    return the_surface_error_response(exc)
+
+
+
 def create_application() -> "FastAPI":
     """the application start routine"""
     # global server
@@ -615,6 +653,9 @@ def create_application() -> "FastAPI":
 
     # === Exception Handlers ===
     # TODO (cliandy): move to separate file
+
+    # the surface's refusals carry the surface's ONE error shape
+    app.add_exception_handler(HTTPException, _the_surface_http_exception_handler)
 
     @app.exception_handler(anyio.BrokenResourceError)
     @app.exception_handler(anyio.ClosedResourceError)

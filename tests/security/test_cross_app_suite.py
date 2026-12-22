@@ -381,7 +381,7 @@ def _make_app():
     """The real routers with the principal stack. The LLM boundary is
     stubbed (a manual patch, restored by the fixture teardown) so
     provider-calling routes are genuinely 2xx."""
-    from fastapi import Depends, FastAPI, Request
+    from fastapi import Depends, FastAPI, HTTPException, Request
     from fastapi.responses import JSONResponse
 
     from letta.llm_api.llm_client_base import LLMClientBase
@@ -538,6 +538,12 @@ def _make_app():
         return JSONResponse(status_code=404, content={"detail": str(exc)})
 
     app.add_exception_handler(NoResultFound, _not_found)
+
+    # the surface's refusals carry the surface's ONE error shape: the
+    # real app installs the same handler
+    from letta.server.rest_api.app import _the_surface_http_exception_handler
+
+    app.add_exception_handler(HTTPException, _the_surface_http_exception_handler)
     # the same error-to-status mapping the real app installs
     import functools
 
@@ -2472,7 +2478,9 @@ def test_the_admin_credential_is_refused_on_the_kept_chat_completions(world, sui
 
     r = _run(go())
     assert r.status_code == 403, f"the admin credential was accepted: {r.status_code} {r.text[:300]}"
-    assert "admin credential" in r.text.lower(), r.text[:300]
+    # the surface's ONE error shape: the message is FIXED by the
+    # status, so the case checks the shape and the status
+    assert r.json().get("error", {}).get("type") == "forbidden", r.text[:300]
 
 
 # the app the models test configures; the fixture removes the config
@@ -3667,7 +3675,10 @@ def test_the_latest_mirror_names_the_conversation_too(world, suite_app, the_iden
 
     assert response.status_code == 404, f"the answer was {response.status_code}: {response.text[:200]}"
     # and it is the FIXED 404 - the same body the /v1 path gives
-    assert "conversation not found" in response.text.lower(), (
+    # the surface's ONE error shape: the message is FIXED by the
+    # status, so the case checks the shape and the status, and not the
+    # text
+    assert response.json().get("error", {}).get("type") == "not_found", (
         f"the body is not the fixed one: {response.text[:200]}"
     )
 
@@ -4346,7 +4357,7 @@ def test_the_latest_legacy_path_names_the_conversation_too(world, suite_app, the
         f"the answer was {the_response.status_code}: {the_response.text[:200]}"
     )
     # and it is the FIXED 404 - the same body the /v1 path gives
-    assert "conversation not found" in the_response.text.lower(), (
+    assert the_response.json().get("error", {}).get("type") == "not_found", (
         f"the body is not the fixed one: {the_response.text[:200]}"
     )
 
