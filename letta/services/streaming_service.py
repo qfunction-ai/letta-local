@@ -890,7 +890,12 @@ class StreamingService:
                     await self.server.run_manager.update_run_by_id_async(
                         run_id=run.id,
                         conversation_id=lock_key,  # Use lock_key for lock release
-                        update=_merge_security_flags(RunUpdate(status=run_status, metadata=run_update_metadata)),
+                        # the agent loop: the security-flag merge takes
+                        # it, and without it every background turn
+                        # raises a TypeError in this finally
+                        update=_merge_security_flags(
+                            RunUpdate(status=run_status, metadata=run_update_metadata), agent_loop
+                        ),
                         actor=actor,
                         lock_token=lock_token,
                     )
