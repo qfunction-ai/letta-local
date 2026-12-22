@@ -3090,8 +3090,6 @@ def test_the_surface_names_the_conversation_the_header_carries(world, suite_app,
     conversation - and the resolved conversation is the one the run and
     the lock use.
     """
-    import letta.services.per_user_conversation as _per_user
-
     asked = {}
 
     class _TheService:
@@ -3103,7 +3101,11 @@ def test_the_surface_names_the_conversation_the_header_carries(world, suite_app,
             asked["conversation_id"] = conversation_id
             return "conv-00000000-0000-4000-8000-000000000009", False
 
-    monkeypatch = _monkeypatch_for_the_service(_per_user, _TheService)
+    # the patch is on the ROUTE's module, not on the service's: the
+    # route resolves the conversation, so the case fails on a tree
+    # where the route does not ask - and the base has no service
+    # module to patch at all.
+    monkeypatch = _monkeypatch_for_the_service("letta.server.rest_api.routers.v1.chat_completions", _TheService)
     try:
         token = world["tokens"]["b"]
         assertion = _a_verified_assertion(world)
@@ -3141,14 +3143,13 @@ def test_a_header_the_caller_may_not_name_is_one_fixed_404(world, suite_app, the
     deleted one, one on another agent - so the answer is the same 404
     with the same body, and it says nothing about what exists.
     """
-    import letta.services.per_user_conversation as _per_user
-
     class _TheService:
         @staticmethod
         async def resolve(organization_id, agent_id, user_id, conversation_id, actor=None, agent_state=None):
-            raise _per_user.ConversationNotFound()
+            raise _the_not_found()
 
-    monkeypatch = _monkeypatch_for_the_service(_per_user, _TheService)
+    # the patch is on the ROUTE's module - see the case above
+    monkeypatch = _monkeypatch_for_the_service("letta.server.rest_api.routers.v1.chat_completions", _TheService)
     try:
         token = world["tokens"]["b"]
         assertion = _a_verified_assertion(world)
@@ -3179,14 +3180,37 @@ def test_a_header_the_caller_may_not_name_is_one_fixed_404(world, suite_app, the
         monkeypatch.stop()
 
 
-def _monkeypatch_for_the_service(the_module, the_service):
-    """Replace the per-user conversation service, and give the undo
-    back."""
+def _monkeypatch_for_the_service(the_module_name, the_service):
+    """Replace the route's reference to the per-user conversation
+    service, and give the undo back.
+
+    The patch is on the ROUTE's module, because that is where the
+    route resolves the conversation - so the case fails on a tree
+    where the route does not ask, and the base (which has no service
+    module at all) fails the same way.
+    """
+    import importlib
     import unittest.mock
 
-    the_patch = unittest.mock.patch.object(the_module, "PerUserConversationService", the_service)
+    the_module = importlib.import_module(the_module_name)
+    the_patch = unittest.mock.patch.object(the_module, "_the_per_user_conversation_service", the_service, create=True)
     the_patch.start()
     return the_patch
+
+
+def _the_not_found():
+    """The exception the service raises for a header the caller may
+    not name.
+
+    It is built from the service module when it exists, so the case
+    works on a tree where it does not.
+    """
+    try:
+        from letta.services.per_user_conversation import ConversationNotFound
+
+        return ConversationNotFound()
+    except ImportError:
+        return RuntimeError("the conversation is not one the caller may name")
 
 
 def test_an_over_cap_chunked_body_is_refused_with_413(world, suite_app, the_identity_config_is_removed_afterwards):
@@ -3199,7 +3223,7 @@ def test_an_over_cap_chunked_body_is_refused_with_413(world, suite_app, the_iden
     """
     import httpx
 
-    from letta.server.rest_api.routers.v1.surface_messages import BODY_CAP_BYTES
+    from letta.server.rest_api.routers.v1.chat_completions import BODY_CAP_BYTES
 
     token = world["tokens"]["b"]
     assertion = _a_verified_assertion(world)

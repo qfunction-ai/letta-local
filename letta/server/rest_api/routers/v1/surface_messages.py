@@ -36,10 +36,9 @@ from letta.errors import LettaInvalidArgumentError
 
 # The caps. The units are in the names, and the notice states them.
 #
-# The BODY cap: the whole body, resent history included. It is
-# enforced by reading the raw stream, so it holds for a chunked body
-# that carries no Content-Length.
-BODY_CAP_BYTES = 1_048_576  # 1 MiB
+# The BODY cap is the route's own - it is the route that reads the
+# raw stream - so it lives there, and the DELIVERED turns' caps are
+# here.
 
 # The DELIVERED turns: how many, and how long each may be.
 MAX_DELIVERED_TURNS = 32

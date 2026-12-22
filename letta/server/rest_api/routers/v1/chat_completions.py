@@ -82,8 +82,6 @@ async def _the_request_from_the_raw_body(raw_request: Request) -> ChatCompletion
     is enforced as the bytes arrive, so an over-cap body is refused
     with 413 before it is parsed.
     """
-    from letta.server.rest_api.routers.v1.surface_messages import BODY_CAP_BYTES
-
     the_chunks = []
     the_size = 0
     async for a_chunk in raw_request.stream():
@@ -105,6 +103,23 @@ async def _the_request_from_the_raw_body(raw_request: Request) -> ChatCompletion
         )
 
 
+# The BODY cap: the whole body, resent history included. It is
+# enforced by reading the raw stream, so it holds for a chunked body
+# that carries no Content-Length.
+BODY_CAP_BYTES = 1_048_576  # 1 MiB
+
+
+def _the_per_user_conversation_service():
+    """The per-user conversation service.
+
+    A module-level name, so the route resolves the conversation
+    through something a test can replace.
+    """
+    from letta.services.per_user_conversation import PerUserConversationService
+
+    return PerUserConversationService
+
+
 async def _the_conversation_for_the_request(
     server: SyncServer,
     headers: HeaderParams,
@@ -118,7 +133,11 @@ async def _the_conversation_for_the_request(
     With a header: the conversation it names - and every failure is the
     SAME 404, so the answer never says which check failed.
     """
-    from letta.services.per_user_conversation import ConversationNotFound, PerUserConversationService
+    from letta.services.per_user_conversation import ConversationNotFound
+
+    # the service is a module-level name, so a test can replace it -
+    # and the route's own behaviour is what the case checks.
+    the_service = _the_per_user_conversation_service()
 
     actor = headers.actor
     organization_id = getattr(actor, "organization_id", None) or ""
@@ -140,7 +159,7 @@ async def _the_conversation_for_the_request(
         )
 
     try:
-        the_conversation_id, _is_new = await PerUserConversationService.resolve(
+        the_conversation_id, _is_new = await the_service.resolve(
             organization_id=organization_id,
             agent_id=agent_id,
             user_id=user_id,
