@@ -50,6 +50,30 @@ class ChatCompletionRequest(BaseModel):
     user: Optional[str] = Field(None, description="A unique identifier representing your end-user")
 
 
+def _the_worker_count() -> int:
+    """The server's worker count."""
+    try:
+        from letta.settings import settings
+
+        return int(getattr(settings, "uvicorn_workers", 1))
+    except Exception:
+        return 1
+
+
+async def _there_is_redis() -> bool:
+    """Whether this server has a Redis to lock with.
+
+    The client is the noop one when Redis is not configured, and the
+    noop client is the one that holds the in-process lock.
+    """
+    try:
+        from letta.data_sources.redis_client import NoopAsyncRedisClient, get_redis_client
+
+        return not isinstance(await get_redis_client(), NoopAsyncRedisClient)
+    except Exception:
+        return False
+
+
 async def _the_conversation_for_the_request(
     server: SyncServer,
     headers: HeaderParams,
@@ -68,6 +92,21 @@ async def _the_conversation_for_the_request(
     actor = headers.actor
     organization_id = getattr(actor, "organization_id", None) or ""
     user_id = getattr(actor, "id", None) or ""
+
+    # Without Redis the conversation lock is the IN-PROCESS one, and it
+    # is per process: it serialises the turns within one worker and
+    # cannot serialise across them. So a deployment with more than one
+    # worker and no Redis refuses the request rather than running
+    # turns that can collide.
+    #
+    # The worker count is the setting the server's own launchers use
+    # (letta/settings.py:699, uvicorn_workers; app.py passes it to
+    # uvicorn.run).
+    if _the_worker_count() > 1 and not await _there_is_redis():
+        raise HTTPException(
+            status_code=503,
+            detail="this deployment has more than one worker and no Redis; the conversation lock needs Redis",
+        )
 
     try:
         the_conversation_id, _is_new = await PerUserConversationService.resolve(

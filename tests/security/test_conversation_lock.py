@@ -10,6 +10,10 @@ then A's cancel and A's terminal update each leave B's lock in place.
 """
 import asyncio
 import re
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
 
 
 def _the_pattern_of(script: str) -> str:
@@ -1212,3 +1216,123 @@ def test_the_streaming_service_passes_its_own_scope_to_the_recovery():
         f"{the_calls} recovery call sites and {the_with_scope} of them pass the scope: "
         "a call site reads under a different scope than the writer"
     )
+
+
+# ---------------------------------------------------------------------------
+# The in-process lock: what holds the conversation when there is no Redis.
+# ---------------------------------------------------------------------------
+
+
+def test_a_busy_conversation_is_refused_without_redis():
+    """A busy conversation is REFUSED, not run beside.
+
+    Without Redis the conversation lock was SKIPPED: the no-Redis
+    client's acquire and release did nothing, so a second turn started
+    on a conversation that was already busy.
+
+    The in-process lock is non-blocking: the second turn gets the same
+    busy 409 the Redis lock gives, so a queued SDK retry cannot repeat
+    the side effects.
+    """
+    import asyncio
+
+    from letta.data_sources.redis_client import NoopAsyncRedisClient
+    from letta.errors import ConversationBusyError
+    from letta.services import in_process_lock
+
+    async def _run():
+        client = NoopAsyncRedisClient()
+        in_process_lock._clear_for_the_tests()
+
+        # the first turn takes the lock
+        await client.acquire_conversation_lock(conversation_id="conv-busy", token="token-one")
+
+        # the second turn is refused
+        with pytest.raises(ConversationBusyError):
+            await client.acquire_conversation_lock(conversation_id="conv-busy", token="token-two")
+
+        # and the refusal names the holder, so the busy error can
+        # carry the run id
+        try:
+            await client.acquire_conversation_lock(conversation_id="conv-busy", token="token-three")
+        except ConversationBusyError as busy:
+            assert busy.lock_holder_token == "token-one", f"the holder is not named: {busy.lock_holder_token}"
+
+        # the release frees it
+        assert await client.release_conversation_lock("conv-busy", token="token-one") is True
+        await client.acquire_conversation_lock(conversation_id="conv-busy", token="token-four")
+
+        in_process_lock._clear_for_the_tests()
+
+    asyncio.run(_run())
+
+
+def test_a_release_with_the_wrong_token_deletes_nothing():
+    """A release with the wrong token deletes NOTHING.
+
+    Without the check, a holder whose lock had already been taken over
+    would delete the new holder's lock.
+    """
+    import asyncio
+
+    from letta.data_sources.redis_client import NoopAsyncRedisClient
+    from letta.services import in_process_lock
+
+    async def _run():
+        client = NoopAsyncRedisClient()
+        in_process_lock._clear_for_the_tests()
+
+        await client.acquire_conversation_lock(conversation_id="conv-token", token="token-one")
+
+        # the wrong token does not release it
+        assert await client.release_conversation_lock("conv-token", token="the-wrong-token") is False
+        assert in_process_lock.is_held("conv-token") is True, "the wrong token released the lock"
+
+        # the right one does
+        assert await client.release_conversation_lock("conv-token", token="token-one") is True
+        assert in_process_lock.is_held("conv-token") is False
+
+        in_process_lock._clear_for_the_tests()
+
+    asyncio.run(_run())
+
+
+def test_no_redis_with_more_than_one_worker_refuses_with_503(monkeypatch):
+    """No Redis and more than one worker: the request is REFUSED with
+    503.
+
+    The in-process lock is per process: it serialises the turns within
+    one worker and cannot serialise across them. So a deployment with
+    more than one worker and no Redis refuses the request rather than
+    running turns that can collide.
+    """
+    import asyncio
+
+    from letta.server.rest_api.routers.v1 import chat_completions as the_surface
+
+    async def _run():
+        from letta.services import in_process_lock
+
+        in_process_lock._clear_for_the_tests()
+
+        # the worker count is the setting the server's own launchers
+        # use
+        import letta.settings as the_settings
+
+        monkeypatch.setattr(the_settings, "uvicorn_workers", 2)
+
+        with pytest.raises(HTTPException) as the_error:
+            await the_surface._the_conversation_for_the_request(
+                server=None,
+                headers=SimpleNamespace(
+                    actor=SimpleNamespace(organization_id="org-one", id="user-one"),
+                    conversation_id=None,
+                ),
+                agent_id="agent-00000000-0000-4000-8000-000000000001",
+            )
+
+        assert the_error.value.status_code == 503, f"the answer was {the_error.value.status_code}"
+
+        in_process_lock._clear_for_the_tests()
+
+    asyncio.run(_run())
