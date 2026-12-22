@@ -620,20 +620,174 @@ def test_the_trace_dependency_does_not_read_the_surface_body(registry, monkeypat
     assert not the_surface_reads, f"the trace dependency read the surface's body: {the_surface_reads}"
 
 
-def test_the_service_works_on_sqlite():
-    """REGRESSION TEST - it passes on the base, so it is not a RED.
-
-    The service is importable and present on any tree; this guards
-    that the import works.
-    """
+def test_the_service_works_on_sqlite(registry):
     """The service works on SQLite too.
 
     The mapping table's partial unique index is a Postgres feature, and
-    SQLite builds a full one - so the create has to work on both. The
-    case runs the service on the SQLite registry the suite already has.
+    SQLite builds a FULL one - so the service's OWN logic has to work
+    on both. The case drives the service on the SQLite registry: two
+    end users get two conversations, and the same user gets the same
+    one twice.
+
+    The service is driven directly - the agent's own state needs a
+    provider the tree can resolve, and that is the agent manager's
+    business, not the conversation service's.
     """
+    import asyncio
+
     from letta.services.per_user_conversation import PerUserConversationService
 
-    assert PerUserConversationService is not None, "the service is missing"
+    # the organization and the user the conversation is for
+    async def _make_the_org_and_the_user():
+        from letta.orm.organization import Organization
+        from letta.orm.user import User as UserModel
+        from letta.server.db import db_registry
 
+        async with db_registry.async_session() as session:
+            session.add(Organization(id="org-one", name="the org", privileged_tools=False))
+            session.add(
+                UserModel(
+                    id="user-0123456789abcdef0123456789abcdef",
+                    name="the end user",
+                    organization_id="org-one",
+                )
+            )
+            # the agent the conversation is on
+            # the provider and its model: the stored config is rebuilt
+            # from the handle, and the handle names a model the
+            # provider must know
+            import uuid
 
+            from letta.orm.agent import Agent as AgentModel
+            from letta.orm.provider import Provider as ProviderOrm
+            from letta.orm.provider_model import ProviderModel as ProviderModelOrm
+            from letta.schemas.embedding_config import EmbeddingConfig
+
+            provider_id = f"provider-{uuid.uuid4()}"
+            session.add(
+                ProviderOrm(
+                    id=provider_id,
+                    name="ollama",
+                    provider_type="ollama",
+                    provider_category="byok",
+                    base_url="http://host.invalid/v1",
+                    organization_id="org-one",
+                )
+            )
+            session.add(
+                ProviderModelOrm(
+                    id=f"model-{uuid.uuid4()}",
+                    provider_id=provider_id,
+                    handle="ollama/nemotron-3-nano:4b",
+                    display_name="nemotron-3-nano:4b",
+                    name="nemotron-3-nano:4b",
+                    model_type="llm",
+                    model_endpoint_type="ollama",
+                    max_context_window=8192,
+                    supports_tool_calling=True,
+                    organization_id="org-one",
+                )
+            )
+            session.add(
+                AgentModel(
+                    id="agent-00000000-0000-4000-8000-000000000001",
+                    name="the agent",
+                    organization_id="org-one",
+                    message_buffer_autoclear=False,
+                    hidden=False,
+                    system="the system",
+                    agent_type="letta_v1_agent",
+                    llm_config={
+                        "model": "nemotron-3-nano:4b",
+                        "model_endpoint_type": "ollama",
+                        "model_endpoint": "",
+                        "context_window": 8192,
+                        "handle": "ollama/nemotron-3-nano:4b",
+                    },
+                    embedding_config=EmbeddingConfig.default_config(provider="openai").model_dump(),
+                )
+            )
+            await session.commit()
+
+    asyncio.run(_make_the_org_and_the_user())
+
+    from letta.schemas.user import User as PydanticUser
+
+    the_user_id = "user-0123456789abcdef0123456789abcdef"
+    the_actor = PydanticUser(id=the_user_id, organization_id="org-one", name="the end user")
+
+    # the agent's state: the system message is compiled from it
+    from letta.schemas.agent import AgentState, AgentType
+    from letta.schemas.block import Block
+    from letta.schemas.embedding_config import EmbeddingConfig
+    from letta.schemas.llm_config import LLMConfig
+    from letta.schemas.memory import Memory
+
+    the_state = AgentState(
+        id="agent-00000000-0000-4000-8000-000000000001",
+        name="the agent",
+        agent_type=AgentType.letta_v1_agent,
+        llm_config=LLMConfig.default_config("gpt-4o-mini"),
+        embedding_config=EmbeddingConfig.default_config(provider="openai"),
+        tags=[],
+        memory=Memory(
+            agent_type=AgentType.letta_v1_agent,
+            blocks=[Block(label="system/persona", value="the persona", limit=500)],
+        ),
+        system="the system",
+        blocks=[],
+        tools=[],
+        sources=[],
+    )
+
+    async def _go():
+        the_first, _ = await PerUserConversationService.resolve(
+            organization_id="org-one",
+            agent_id=the_state.id,
+            user_id=the_user_id,
+            conversation_id=None,
+            actor=the_actor,
+            agent_state=the_state,
+        )
+        the_second, _ = await PerUserConversationService.resolve(
+            organization_id="org-one",
+            agent_id="agent-00000000-0000-4000-8000-000000000001",
+            user_id=the_user_id,
+            conversation_id=None,
+            actor=the_actor,
+            agent_state=the_state,
+        )
+        the_other, _ = await PerUserConversationService.resolve(
+            organization_id="org-one",
+            agent_id="agent-00000000-0000-4000-8000-000000000001",
+            user_id=the_user_id,
+            conversation_id=None,
+            actor=the_actor,
+            agent_state=the_state,
+        )
+        return the_first, the_second, the_other
+
+    async def _go_two_users():
+        the_other_actor = PydanticUser(
+            id="user-fedcba9876543210fedcba9876543210",
+            organization_id="org-one",
+            name="the other end user",
+        )
+        return await PerUserConversationService.resolve(
+            organization_id="org-one",
+            agent_id="agent-00000000-0000-4000-8000-000000000001",
+            user_id=the_other_actor.id,
+            conversation_id=None,
+            actor=the_other_actor,
+            agent_state=the_state,
+        )
+
+    the_first, the_second, the_other = asyncio.run(_go())
+    the_fourth, _ = asyncio.run(_go_two_users())
+
+    # the same user gets the SAME conversation twice
+    assert the_first is not None, "the service created no conversation on SQLite"
+    assert the_second == the_first, f"the conversation changed on SQLite: {the_first} then {the_second}"
+
+    # and another user gets another one
+    assert the_fourth != the_first, f"the two users share a conversation on SQLite: {the_fourth}"

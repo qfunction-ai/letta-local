@@ -4651,10 +4651,11 @@ def test_pg_a_deleted_conversation_is_re_pointed_and_the_loser_leaves_no_orphan(
     fresh_pg()
 
     async def _run():
+        from sqlalchemy import func, select
+
         from letta.orm.conversation import Conversation as ConversationModel
         from letta.orm.conversation_user_scope import ConversationUserScope
         from letta.server.db import db_registry
-        from sqlalchemy import func, select
 
         # the suite's own fixture: an organization, a user, an agent and
         # the agent's state - the system message is compiled from the

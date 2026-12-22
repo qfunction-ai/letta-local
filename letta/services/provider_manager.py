@@ -15,7 +15,6 @@ from letta.schemas.provider_model import ProviderModel as PydanticProviderModel
 from letta.schemas.providers import Provider as PydanticProvider, ProviderCheck, ProviderCreate, ProviderUpdate
 from letta.schemas.secret import Secret
 from letta.schemas.user import User as PydanticUser
-from letta.server.db import db_registry
 from letta.utils import enforce_types
 from letta.validators import raise_on_invalid_id
 
@@ -109,6 +108,18 @@ def provider_endpoint(typed_provider, provider_type: ProviderType) -> Optional[s
     return server_base_url(provider_type.value)
 
 
+def _the_registry():
+    """The tree's current database registry.
+
+    It is read at CALL time, not bound at import: the tests patch
+    `letta.server.db.db_registry`, and a module that bound it at
+    import would keep the old one.
+    """
+    from letta.server.db import db_registry
+
+    return db_registry
+
+
 class ProviderManager:
     @enforce_types
     @trace_method
@@ -125,7 +136,7 @@ class ProviderManager:
             from letta.llm_api.provider_posture import check_allowed
 
             check_allowed(request.provider_type, request.base_url)
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             # Check for name conflicts
             if is_byok:
                 # BYOK providers cannot use the same name as base providers, nor a prefix that
@@ -288,7 +299,7 @@ class ProviderManager:
     @trace_method
     async def update_provider_async(self, provider_id: str, provider_update: ProviderUpdate, actor: PydanticUser) -> PydanticProvider:
         """Update provider details."""
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             # Retrieve the existing provider by ID
             existing_provider = await ProviderModel.read_async(
                 db_session=session, identifier=provider_id, actor=actor, check_is_deleted=True
@@ -351,7 +362,7 @@ class ProviderManager:
         """
         from datetime import datetime, timezone
 
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             provider = await ProviderModel.read_async(db_session=session, identifier=provider_id, actor=actor)
             provider.last_synced = datetime.now(timezone.utc)
             await session.commit()
@@ -361,7 +372,7 @@ class ProviderManager:
     @trace_method
     async def delete_provider_by_id_async(self, provider_id: str, actor: PydanticUser):
         """Delete a provider and its associated models."""
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             # Clear api key field
             existing_provider = await ProviderModel.read_async(
                 db_session=session, identifier=provider_id, actor=actor, check_is_deleted=True
@@ -414,7 +425,7 @@ class ProviderManager:
             filter_kwargs["name"] = name
         if provider_type:
             filter_kwargs["provider_type"] = provider_type
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             # Get organization-specific providers
             org_providers = await ProviderModel.list_async(
                 db_session=session,
@@ -477,7 +488,7 @@ class ProviderManager:
             filter_kwargs["name"] = name
         if provider_type:
             filter_kwargs["provider_type"] = provider_type
-        with db_registry.get_session() as session:
+        with _the_registry().get_session() as session:
             # Get organization-specific providers
             org_providers = ProviderModel.list(
                 db_session=session,
@@ -511,7 +522,7 @@ class ProviderManager:
     @raise_on_invalid_id(param_name="provider_id", expected_prefix=PrimitiveType.PROVIDER)
     @trace_method
     async def get_provider_async(self, provider_id: str, actor: PydanticUser) -> PydanticProvider:
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             # First try to get as organization-specific provider
             try:
                 provider_model = await ProviderModel.read_async(db_session=session, identifier=provider_id, actor=actor)
@@ -670,7 +681,7 @@ class ProviderManager:
         logger = get_logger(__name__)
         logger.info(f"Syncing {len(base_providers)} base providers to database")
 
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             for provider in base_providers:
                 try:
                     # Check if base provider already exists (base providers have organization_id=None)
@@ -729,7 +740,7 @@ class ProviderManager:
         logger.info(f"  LLM models to sync: {[m.handle for m in llm_models]}")
         logger.info(f"  Embedding models to sync: {[m.handle for m in embedding_models]}")
 
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             # Get all existing models for this provider and organization
             # We need to handle None organization_id specially for SQL NULL comparisons
             from sqlalchemy import and_, select
@@ -940,7 +951,7 @@ class ProviderManager:
         model_type: Optional[str] = None,
     ) -> Optional[PydanticProviderModel]:
         """Get a model by its handle. Handles are unique per organization."""
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             from sqlalchemy import and_, or_, select
 
             # Build conditions for the query
@@ -976,7 +987,7 @@ class ProviderManager:
         limit: Optional[int] = None,
     ) -> List[PydanticProviderModel]:
         """List models available to an actor (both global and org-scoped)."""
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             # Build filters
             filters = {}
             if model_type:

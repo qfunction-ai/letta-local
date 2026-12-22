@@ -25,9 +25,20 @@ from letta.schemas.conversation import Conversation as PydanticConversation, Cre
 from letta.schemas.letta_message import LettaMessage, MessageType
 from letta.schemas.message import Message as PydanticMessage
 from letta.schemas.user import User as PydanticUser
-from letta.server.db import db_registry
 from letta.services.helpers.agent_manager_helper import validate_agent_exists_async
 from letta.utils import enforce_types
+
+
+def _the_registry():
+    """The tree's current database registry.
+
+    It is read at CALL time, not bound at import: the tests patch
+    `letta.server.db.db_registry`, and a module that bound it at
+    import would keep the old one.
+    """
+    from letta.server.db import db_registry
+
+    return db_registry
 
 
 class ConversationManager:
@@ -67,7 +78,7 @@ class ConversationManager:
         Returns:
             The created conversation with isolated_block_ids if any were created
         """
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             # Validate that the agent exists before creating the conversation
             await validate_agent_exists_async(session, agent_id, actor)
             conversation = ConversationModel(
@@ -124,7 +135,7 @@ class ConversationManager:
         Returns:
             The newly created forked conversation
         """
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             source_conversation = await ConversationModel.read_async(
                 db_session=session,
                 identifier=conversation_id,
@@ -192,7 +203,7 @@ class ConversationManager:
         # Skip the system message (always position 0); the fork gets its own.
         message_ids_to_copy = source_message_ids[1:] if source_message_ids else []
 
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             new_conversation = ConversationModel(
                 agent_id=agent_id,
                 summary=None,
@@ -431,7 +442,7 @@ class ConversationManager:
         actor: PydanticUser,
     ) -> PydanticConversation:
         """Retrieve a conversation by its ID, including in-context message IDs."""
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             conversation = await ConversationModel.read_async(
                 db_session=session,
                 identifier=conversation_id,
@@ -476,7 +487,7 @@ class ConversationManager:
         Returns:
             List of conversations matching the criteria
         """
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             # Build base query with optional join for last_run_completion
             if sort_by == "last_run_completion":
                 # Subquery to get the latest completed_at for each conversation
@@ -640,7 +651,7 @@ class ConversationManager:
         actor: PydanticUser,
     ) -> PydanticConversation:
         """Update a conversation."""
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             conversation = await ConversationModel.read_async(
                 db_session=session,
                 identifier=conversation_id,
@@ -676,7 +687,7 @@ class ConversationManager:
         actor: PydanticUser,
     ) -> None:
         """Soft delete a conversation and hard-delete its isolated blocks."""
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             conversation = await ConversationModel.read_async(
                 db_session=session,
                 identifier=conversation_id,
@@ -759,7 +770,7 @@ class ConversationManager:
         Returns message IDs ordered by position in the conversation.
         Only returns messages that are currently in_context.
         """
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             return await self._get_message_ids_for_conversation_with_session(
                 session=session,
                 conversation_id=conversation_id,
@@ -779,7 +790,7 @@ class ConversationManager:
         Returns full Message objects ordered by position in the conversation.
         Only returns messages that are currently in_context.
         """
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             query = (
                 select(MessageModel)
                 .join(
@@ -853,7 +864,7 @@ class ConversationManager:
             actor: The user performing the action
             starting_position: Optional starting position (defaults to next available)
         """
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             await self._add_messages_to_conversation_with_session(
                 session=session,
                 conversation_id=conversation_id,
@@ -913,7 +924,7 @@ class ConversationManager:
             in_context_message_ids: List of message IDs in the desired order
             actor: The user performing the action
         """
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             # Get all conversation messages for this conversation
             query = select(ConversationMessageModel).where(
                 ConversationMessageModel.conversation_id == conversation_id,
@@ -972,7 +983,7 @@ class ConversationManager:
         Returns:
             List of LettaMessage objects
         """
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             # Build base query joining Message with ConversationMessage
             query = (
                 select(MessageModel)
@@ -1119,7 +1130,7 @@ class ConversationManager:
         Returns:
             Dictionary mapping block labels to their conversation-specific blocks
         """
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             conversation = await ConversationModel.read_async(
                 db_session=session,
                 identifier=conversation_id,

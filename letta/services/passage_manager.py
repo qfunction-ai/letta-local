@@ -22,12 +22,23 @@ from letta.schemas.enums import VectorDBProvider
 from letta.schemas.file import FileMetadata as PydanticFileMetadata
 from letta.schemas.passage import Passage as PydanticPassage
 from letta.schemas.user import User as PydanticUser
-from letta.server.db import db_registry
 from letta.services.archive_manager import ArchiveManager
 from letta.utils import enforce_types
 
 logger = get_logger(__name__)
 
+
+
+def _the_registry():
+    """The tree's current database registry.
+
+    It is read at CALL time, not bound at import: the tests patch
+    `letta.server.db.db_registry`, and a module that bound it at
+    import would keep the old one.
+    """
+    from letta.server.db import db_registry
+
+    return db_registry
 
 class PassageManager:
     """Manager class to handle business logic related to Passages."""
@@ -78,7 +89,7 @@ class PassageManager:
     @trace_method
     async def get_agent_passage_by_id_async(self, passage_id: str, actor: PydanticUser) -> Optional[PydanticPassage]:
         """Fetch an agent passage by ID."""
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             try:
                 passage = await ArchivalPassage.read_async(db_session=session, identifier=passage_id, actor=actor)
                 return passage.to_pydantic()
@@ -90,7 +101,7 @@ class PassageManager:
     @trace_method
     async def get_source_passage_by_id_async(self, passage_id: str, actor: PydanticUser) -> Optional[PydanticPassage]:
         """Fetch a source passage by ID."""
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             try:
                 passage = await SourcePassage.read_async(db_session=session, identifier=passage_id, actor=actor)
                 return passage.to_pydantic()
@@ -105,7 +116,7 @@ class PassageManager:
             "get_passage_by_id_async is deprecated. Use get_agent_passage_by_id_async() or get_source_passage_by_id_async() instead."
         )
 
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             # Try source passages first
             try:
                 passage = await SourcePassage.read_async(db_session=session, identifier=passage_id, actor=actor)
@@ -181,7 +192,7 @@ class PassageManager:
         agent_fields = {"archive_id": data["archive_id"]}
         passage = ArchivalPassage(**common_fields, **agent_fields)
 
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             passage = await passage.create_async(session, actor=actor)
 
             # dual storage: save tags to junction table for efficient queries
@@ -262,7 +273,7 @@ class PassageManager:
             passage = ArchivalPassage(**common_fields, **agent_fields)
             passage_objects.append(passage)
 
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             # Batch create all passages in a single transaction
             created_passages = await ArchivalPassage.batch_create_async(
                 items=passage_objects,
@@ -351,7 +362,7 @@ class PassageManager:
         }
         passage = SourcePassage(**common_fields, **source_fields)
 
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             passage = await passage.create_async(session, actor=actor)
             return passage.to_pydantic()
 
@@ -363,7 +374,7 @@ class PassageManager:
 
         # Common fields for both passage types
         passage = self._preprocess_passage_for_creation(pydantic_passage=pydantic_passage)
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             passage = await passage.create_async(session, actor=actor)
             return passage.to_pydantic()
 
@@ -446,7 +457,7 @@ class PassageManager:
             archival_fields = {"archive_id": data["archive_id"]}
             archival_passages.append(ArchivalPassage(**common_fields, **archival_fields))
 
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             archival_created = await ArchivalPassage.batch_create_async(items=archival_passages, db_session=session, actor=actor)
             return [p.to_pydantic() for p in archival_created]
 
@@ -516,7 +527,7 @@ class PassageManager:
             }
             source_passages.append(SourcePassage(**common_fields, **source_fields))
 
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             source_created = await SourcePassage.batch_create_async(items=source_passages, db_session=session, actor=actor)
             return [p.to_pydantic() for p in source_created]
 
@@ -542,7 +553,7 @@ class PassageManager:
             stacklevel=2,
         )
 
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             agent_passages = []
             source_passages = []
 
@@ -685,7 +696,7 @@ class PassageManager:
         if not passage_id:
             raise ValueError("Passage ID must be provided.")
 
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             try:
                 curr_passage = await ArchivalPassage.read_async(
                     db_session=session,
@@ -756,7 +767,7 @@ class PassageManager:
         if not passage_id:
             raise ValueError("Passage ID must be provided.")
 
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             try:
                 curr_passage = await SourcePassage.read_async(
                     db_session=session,
@@ -798,7 +809,7 @@ class PassageManager:
         if not passage_id:
             raise ValueError("Passage ID must be provided.")
 
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             try:
                 passage = await ArchivalPassage.read_async(db_session=session, identifier=passage_id, actor=actor)
                 archive_id = passage.archive_id
@@ -831,7 +842,7 @@ class PassageManager:
         if not passage_id:
             raise ValueError("Passage ID must be provided.")
 
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             try:
                 passage = await SourcePassage.read_async(db_session=session, identifier=passage_id, actor=actor)
                 await passage.hard_delete_async(session, actor=actor)
@@ -852,7 +863,7 @@ class PassageManager:
         if not passage_id:
             raise ValueError("Passage ID must be provided.")
 
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             # Try source passages first
             try:
                 passage = await SourcePassage.read_async(db_session=session, identifier=passage_id, actor=actor)
@@ -893,7 +904,7 @@ class PassageManager:
         if not passages:
             return True
 
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             # Delete from SQL first
             await ArchivalPassage.bulk_hard_delete_async(db_session=session, identifiers=[p.id for p in passages], actor=actor)
 
@@ -942,7 +953,7 @@ class PassageManager:
         actor: PydanticUser,
         passages: List[PydanticPassage],
     ) -> bool:
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             await SourcePassage.bulk_hard_delete_async(db_session=session, identifiers=[p.id for p in passages], actor=actor)
             return True
 
@@ -991,7 +1002,7 @@ class PassageManager:
             actor: The user requesting the count
             agent_id: The agent ID of the messages
         """
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             if agent_id:
                 # Count passages through the archives relationship
                 from sqlalchemy import func, select
@@ -1022,7 +1033,7 @@ class PassageManager:
             actor: The user requesting the count
             source_id: The source ID of the passages
         """
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             return await SourcePassage.size_async(db_session=session, actor=actor, source_id=source_id)
 
     @enforce_types
@@ -1055,7 +1066,7 @@ class PassageManager:
         """
         List all source passages associated with a given file_id.
         """
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             result = await session.execute(
                 select(SourcePassage)
                 .options(noload(SourcePassage.organization))
@@ -1081,7 +1092,7 @@ class PassageManager:
         Returns:
             List of unique tag values
         """
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             stmt = (
                 select(PassageTag.tag)
                 .distinct()
@@ -1114,7 +1125,7 @@ class PassageManager:
         Returns:
             Dictionary mapping tag values to their counts
         """
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             stmt = (
                 select(PassageTag.tag, func.count(PassageTag.id).label("count"))
                 .where(

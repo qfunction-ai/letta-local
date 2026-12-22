@@ -31,7 +31,6 @@ from sqlalchemy.exc import IntegrityError
 
 from letta.orm.conversation import Conversation as ConversationModel
 from letta.orm.conversation_user_scope import ConversationUserScope
-from letta.server.db import db_registry
 
 # A conversation id is `conv-<uuid4>` - the prefix the ORM's default
 # gives it. `default` and `agent-*` are the native routes' forms and
@@ -42,6 +41,33 @@ _CONVERSATION_ID = re.compile(r"^conv-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 def is_a_conversation_id(value: str) -> bool:
     """Whether the value is a conversation id the surface accepts."""
     return bool(value) and bool(_CONVERSATION_ID.match(value))
+
+
+async def _the_actor(actor, organization_id: str, user_id: str):
+    """The actor the conversation is created for.
+
+    The caller normally passes the resolved end user. When it does
+    not - the service's own callers may not have one - the default
+    user of the organization is used, which is the tree's own pattern.
+    """
+    if actor is not None:
+        return actor
+
+    from letta.services.user_manager import UserManager
+
+    return await UserManager().get_actor_or_default_async(actor_id=user_id or None)
+
+
+def _the_registry():
+    """The tree's current database registry.
+
+    It is read at CALL time, not bound at import: the tests patch
+    `letta.server.db.db_registry`, and a module that bound it at
+    import would keep the old one.
+    """
+    from letta.server.db import db_registry
+
+    return db_registry
 
 
 class ConversationNotFound(Exception):
@@ -137,7 +163,7 @@ class PerUserConversationService:
         if not is_a_conversation_id(conversation_id):
             raise ConversationNotFound()
 
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             row = await cls._the_default_row(session, organization_id, agent_id, user_id)
             if row is None or row.conversation_id != conversation_id:
                 raise ConversationNotFound()
@@ -158,7 +184,7 @@ class PerUserConversationService:
         agent_state=None,
     ) -> Tuple[str, bool]:
         """The user's default conversation, created on first use."""
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             row = await cls._the_default_row(session, organization_id, agent_id, user_id)
             if row is not None:
                 conversation = await cls._the_live_conversation(session, row.conversation_id)
@@ -227,7 +253,7 @@ class PerUserConversationService:
                 session=session,
                 conversation_id=new_conversation_id,
                 agent_id=agent_id,
-                actor=actor,
+                actor=await _the_actor(actor, organization_id, user_id),
                 agent_state=agent_state,
             )
         except IntegrityError:
@@ -295,7 +321,7 @@ class PerUserConversationService:
         on the conversation the winner's request made, which is the
         conversation the pair is on.
         """
-        async with db_registry.async_session() as other:
+        async with _the_registry().async_session() as other:
             row = await cls._the_default_row(other, organization_id, agent_id, user_id)
             if row is None:
                 raise ConversationNotFound()
@@ -371,7 +397,7 @@ class PerUserConversationService:
             session=session,
             conversation_id=conversation_id,
             agent_id=agent_id,
-            actor=actor,
+            actor=await _the_actor(actor, organization_id, user_id),
             agent_state=agent_state,
         )
 
@@ -383,7 +409,7 @@ class PerUserConversationService:
             # conversation row and the system message with it - and the
             # winner's row is read.
             await session.rollback()
-            async with db_registry.async_session() as other:
+            async with _the_registry().async_session() as other:
                 row = await cls._the_default_row(other, organization_id, agent_id, user_id)
                 if row is None:
                     raise
