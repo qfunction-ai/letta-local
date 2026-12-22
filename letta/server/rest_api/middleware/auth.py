@@ -86,6 +86,22 @@ def _credential_refusal_clock() -> float:
     return time.monotonic()
 
 
+def _the_refusal_body(request, the_status: int, the_type: str, the_message: str) -> dict:
+    """The body for a refusal.
+
+    On the surface the refusal carries the surface's ONE error shape,
+    so a client parses one thing on every route. Off the surface it is
+    the tree's own `{"detail": ...}`.
+    """
+    from letta.server.rest_api.route_scopes import is_openai_surface_route
+
+    the_route = request.scope.get("route")
+    the_template = the_route.path_template if the_route is not None else None
+    if is_openai_surface_route(the_template):
+        return {"error": {"type": the_type, "message": the_message}}
+    return {"detail": the_message}
+
+
 async def _record_credential_refusal(request, reason: str, app_id: str | None = None) -> None:
     """Write the deployment-scope auth_credential_refused event,
     rate-limited: the first N of a flood individually, then a count;
@@ -213,7 +229,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 attachments = await AppOrganizationManager().list_for_app(row.app_id)
                 if not attachments:
                     await _record_credential_refusal(request, "app_detached", app_id=row.app_id)
-                    return JSONResponse(content={"detail": "Unauthorized"}, status_code=401)
+                    return JSONResponse(
+                        content=_the_refusal_body(request, 401, "unauthorized", "the request is not authenticated"),
+                        status_code=401,
+                    )
                 request.state.principal = Principal(kind="app", app_id=row.app_id, credential_id=row.id)
                 # mounts (static files) never run route dependencies, so the
                 # app principal must be refused here on any path outside the
@@ -230,6 +249,6 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
         await _record_credential_refusal(request, "unknown_or_bad_credential")
         return JSONResponse(
-            content={"detail": "Unauthorized"},
+            content=_the_refusal_body(request, 401, "unauthorized", "the request is not authenticated"),
             status_code=401,
         )

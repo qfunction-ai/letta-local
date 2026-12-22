@@ -2,6 +2,7 @@ import json
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
 from fastapi.responses import StreamingResponse
 from openai.types.chat import ChatCompletion
 from openai.types.chat.chat_completion_message_param import ChatCompletionMessageParam
@@ -32,6 +33,17 @@ router = APIRouter(prefix="/openai", tags=["chat"])
 
 # the legacy mount: the same handler under the old path
 legacy_router = APIRouter(tags=["chat"])
+
+
+def _the_surface_http_exception_handler(request: Request, exc: HTTPException):
+    """The surface's shape for the refusals the dependencies make.
+
+    Registered on BOTH routers - the surface's and the legacy one - so
+    the client gets the same shape on either path.
+    """
+    from letta.server.rest_api.routers.v1.chat_completions import _the_surface_http_exception_response
+
+    return _the_surface_http_exception_response(request, exc)
 
 
 class ChatCompletionRequest(BaseModel):
@@ -109,6 +121,99 @@ async def _the_request_from_the_raw_body(raw_request: Request) -> Tuple[ChatComp
         )
 
     return the_parsed, _the_raw_messages(the_body)
+
+
+# The surface's ONE error shape: the status map the design fixes, and
+# the FIXED message for each one. The exception's own text never
+# reaches the client - it quotes the client's values and the
+# provider's messages.
+_THE_SURFACE_ERRORS = {
+    400: ("invalid_request", "the request could not be processed"),
+    401: ("unauthorized", "the request is not authenticated"),
+    402: ("insufficient_credits", "the request ran out of credits"),
+    403: ("forbidden", "the request is not allowed"),
+    404: ("not_found", "the resource was not found"),
+    409: ("conflict", "the request conflicts with the current state"),
+    422: ("unprocessable", "the request could not be processed"),
+    429: ("rate_limited", "the request was rate limited"),
+    499: ("client_closed_request", "the client closed the request"),
+    503: ("service_unavailable", "the service is unavailable"),
+}
+
+
+def _the_surface_status(exc: Exception) -> int:
+    """The status for an exception on the surface.
+
+    The map is the design's: 400, 401, 402, 403, 404, 409, 422, 429,
+    499 and 503. An exception with no status of its own is a 503 - the
+    service could not do it - and never a 500 carrying the message.
+    """
+    from letta.errors import (
+        ConversationBusyError,
+        InsufficientCreditsError,
+        LLMInsufficientCreditsError,
+        MemoryRepoBusyError,
+        PendingApprovalError,
+    )
+
+    if isinstance(exc, (ConversationBusyError, MemoryRepoBusyError, PendingApprovalError)):
+        return 409
+    if isinstance(exc, (InsufficientCreditsError, LLMInsufficientCreditsError)):
+        return 402
+    if isinstance(exc, LettaInvalidArgumentError):
+        return 400
+    return 503
+
+
+def _the_surface_error(exc: Exception) -> tuple[int, str, str]:
+    """The status, the type and the FIXED message for an exception.
+
+    The message is FIXED by the status: the exception's own text
+    quotes the client's values and the provider's messages, and it
+    never reaches the client.
+    """
+    the_status = _the_surface_status(exc)
+    the_type, the_message = _THE_SURFACE_ERRORS.get(the_status, ("error", "the request could not be processed"))
+    return (the_status, the_type, the_message)
+
+
+def _the_surface_http_exception_response(request: Request, exc: HTTPException) -> JSONResponse:
+    """The surface's shape for an HTTPException.
+
+    The surface's routes raise HTTPException for the refusals the
+    dependencies make - a missing assertion, a bad credential. Those
+    are not the surface's own errors, but the client gets the SAME
+    shape on every route.
+    """
+    the_status = exc.status_code if exc.status_code in _THE_SURFACE_ERRORS else 503
+    the_type, the_message = _THE_SURFACE_ERRORS[the_status]
+    the_headers = {}
+    if the_status in (409, 402):
+        the_headers["x-should-retry"] = "false"
+    return JSONResponse(
+        status_code=the_status,
+        content={"error": {"type": the_type, "message": the_message}},
+        headers=the_headers,
+    )
+
+
+def _the_surface_error_response(exc: Exception) -> JSONResponse:
+    """The surface's error response: the shape, with a FIXED message.
+
+    The body is `{"error": {"type": ..., "message": ...}}` - the same
+    on every route, so a client parses one thing. The message is FIXED
+    by the status; the exception's own text never reaches the client.
+    """
+    the_status, the_type, the_message = _the_surface_error(exc)
+    the_headers = {}
+    if the_status in (409, 402):
+        # a retry would fail the same way
+        the_headers["x-should-retry"] = "false"
+    return JSONResponse(
+        status_code=the_status,
+        content={"error": {"type": the_type, "message": the_message}},
+        headers=the_headers,
+    )
 
 
 # The parameters the surface does NOT honour. A client that sets one
@@ -453,5 +558,15 @@ async def create_chat_completion(
     # counter could run, so an over-cap body would be parsed before it
     # was refused. Reading the raw stream holds for a chunked body
     # too - a chunked body carries no Content-Length to check.
-    request, the_raw_messages = await _the_request_from_the_raw_body(raw_request)
-    return await _handle_chat_completion(request, server, headers, raw_request, the_raw_messages)
+    try:
+        request, the_raw_messages = await _the_request_from_the_raw_body(raw_request)
+    except LettaInvalidArgumentError as the_error:
+        # the surface's ONE error shape: a FIXED message and the
+        # error's type, and never the exception's own text - which
+        # quotes the client's values
+        return _the_surface_error_response(the_error)
+
+    try:
+        return await _handle_chat_completion(request, server, headers, raw_request, the_raw_messages)
+    except LettaInvalidArgumentError as the_error:
+        return _the_surface_error_response(the_error)

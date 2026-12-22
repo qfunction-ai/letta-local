@@ -381,7 +381,7 @@ def _make_app():
     """The real routers with the principal stack. The LLM boundary is
     stubbed (a manual patch, restored by the fixture teardown) so
     provider-calling routes are genuinely 2xx."""
-    from fastapi import Depends, FastAPI, Request
+    from fastapi import Depends, FastAPI, HTTPException, Request
     from fastapi.responses import JSONResponse
 
     from letta.llm_api.llm_client_base import LLMClientBase
@@ -538,6 +538,12 @@ def _make_app():
         return JSONResponse(status_code=404, content={"detail": str(exc)})
 
     app.add_exception_handler(NoResultFound, _not_found)
+
+    # the surface's ONE error shape: the refusals the dependencies
+    # make answer with it too
+    from letta.server.rest_api.routers.v1.chat_completions import _the_surface_http_exception_handler
+
+    app.add_exception_handler(HTTPException, _the_surface_http_exception_handler)
     # the same error-to-status mapping the real app installs
     import functools
 
@@ -4522,3 +4528,67 @@ def test_the_unsupported_parameters_are_refused(world, suite_app, the_identity_c
             assert a_status == 200, f"the sampling parameters were refused: {a_status}"
         else:
             assert a_status == 400, f"the parameter '{a_parameter}' was not refused: {a_status}"
+
+
+def test_the_surface_answers_with_one_error_shape(world, suite_app, the_identity_config_is_removed_afterwards):
+    """The surface's routes answer with ONE error shape.
+
+    The message is FIXED by the status, and the exception's own text -
+    which quotes the client's values - never reaches the client.
+    """
+    import asyncio
+
+    import httpx
+
+    token = world["tokens"]["b"]
+    assertion = _a_verified_assertion(world)
+
+    async def _a_turn(the_body, the_headers=None):
+        transport = httpx.ASGITransport(app=suite_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            return await http.post(
+                "/v1/openai/chat/completions",
+                json=the_body,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "X-Letta-User-Assertion": assertion,
+                    **(the_headers or {}),
+                },
+            )
+
+    async def _go():
+        the_results = {}
+
+        # a malformed model: the CLIENT's own value, which must not be
+        # echoed back
+        the_response = await _a_turn({"model": "not-an-agent-id", "messages": [{"role": "user", "content": "hi"}]})
+        the_results["malformed_model"] = (the_response.status_code, the_response.text)
+
+        # an unknown field
+        the_response = await _a_turn({"model": "agent-1", "messages": [], "internal_field_name": "secret-value"})
+        the_results["unknown_field"] = (the_response.status_code, the_response.text)
+
+        # and a refusal without an assertion: the 401
+        the_response = await _a_turn(
+            {"model": "agent-1", "messages": []},
+            the_headers={"X-Letta-User-Assertion": ""},
+        )
+        the_results["no_assertion"] = (the_response.status_code, the_response.text)
+
+        return the_results
+
+    the_results = asyncio.run(_go())
+
+    # every refusal carries the SAME shape: an error with a type and a
+    # message
+    for a_label, (a_status, a_body) in the_results.items():
+        assert a_status >= 400, f"{a_label} was not refused: {a_status}"
+        assert '"error"' in a_body, f"{a_label} does not carry the error shape: {a_body[:200]}"
+
+    # and the client's own value is NOT echoed back
+    the_malformed = the_results["malformed_model"][1]
+    assert "not-an-agent-id" not in the_malformed, f"the client's value was echoed back: {the_malformed[:200]}"
+
+    the_unknown = the_results["unknown_field"][1]
+    assert "internal_field_name" not in the_unknown, f"the client's field name was echoed back: {the_unknown[:200]}"
+    assert "secret-value" not in the_unknown, f"the client's value was echoed back: {the_unknown[:200]}"
