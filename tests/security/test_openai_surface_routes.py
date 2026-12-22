@@ -945,6 +945,64 @@ def test_the_middlewares_refusal_carries_the_surface_shape():
     assert "detail" in the_tree_body, f"the tree's route lost its own shape: {the_tree.text[:200]}"
 
 
+def test_the_approval_pre_check_refuses_the_surface_and_not_the_native_route():
+    """The approval pre-check fires for the SURFACE, and not for the native route.
+
+    The native conversation route shares the streaming service, and it
+    must be able to ANSWER an approval and to deliver a client-side
+    tool result - so the check must not run there. A check that ran
+    everywhere would make a paused conversation unresumable.
+    """
+    import asyncio
+
+    from letta.errors import PendingApprovalError
+    from letta.services import streaming_service as _streaming
+
+    class _TheRequest:
+        """A message that is an approval REQUEST and no answer yet."""
+
+        id = "approval-request-1"
+        role = "approval"
+
+    async def _the_messages(*args, **kwargs):
+        return [_TheRequest()]
+
+    from letta.services import conversation_manager as _conversation_manager
+
+    the_original = _conversation_manager.ConversationManager.get_messages_for_conversation
+    _conversation_manager.ConversationManager.get_messages_for_conversation = staticmethod(_the_messages)
+    try:
+        # the SURFACE: the check refuses with the approval error
+        raised = None
+        try:
+            asyncio.run(
+                _streaming._the_approval_pre_check(
+                    "agent-1",
+                    "conv-1",
+                    object(),
+                    is_surface=True,
+                )
+            )
+        except PendingApprovalError as the_error:
+            raised = the_error
+        assert raised is not None, "the surface's check did not refuse the pending approval"
+        assert raised.pending_request_id == "approval-request-1", (
+            f"the refusal does not name the request: {raised.pending_request_id}"
+        )
+
+        # the NATIVE route: the check does not run, so it never refuses
+        asyncio.run(
+            _streaming._the_approval_pre_check(
+                "agent-1",
+                "conv-1",
+                object(),
+                is_surface=False,
+            )
+        )
+    finally:
+        _conversation_manager.ConversationManager.get_messages_for_conversation = the_original
+
+
 def test_the_final_chunk_carries_the_mapped_finish_reason():
     """The final chunk's finish_reason comes from the stop reason.
 
