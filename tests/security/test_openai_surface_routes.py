@@ -162,6 +162,12 @@ def _admin_headers():
 
 @pytest.mark.parametrize("method,path", SURFACE_ROUTES)
 def test_the_admin_credential_is_refused_on_every_route_of_the_surface(method, path, monkeypatch):
+    """REGRESSION TEST - it passes on the base, so it is not a RED.
+
+    The admin credential is refused on every surface route. This
+    behaviour is unchanged from the base, so the case guards it
+    against a change rather than proving a new one.
+    """
     """The admin credential is always refused with a 403 on this
     surface - including under LETTA_ADMIN_DATA_PLANE=allow.
 
@@ -187,6 +193,11 @@ def test_the_admin_credential_is_refused_on_every_route_of_the_surface(method, p
 
 
 def test_the_user_id_and_junk_assertion_are_refused_on_the_latest_mirror(registry, monkeypatch):
+    """REGRESSION TEST - it passes on the base, so it is not a RED.
+
+    The `user_id` header and a junk assertion are refused on the
+    /latest mirror of the surface too. Unchanged from the base.
+    """
     """The `user_id` header and a junk assertion are refused on the
     /latest mirror of the surface too.
 
@@ -247,6 +258,11 @@ def test_the_user_id_and_junk_assertion_are_refused_on_the_latest_mirror(registr
 
 
 def test_the_insecure_mode_is_exempt_from_the_admin_refusal():
+    """REGRESSION TEST - it passes on the base, so it is not a RED.
+
+    INSECURE loopback mode is exempt from the admin refusal.
+    Unchanged from the base.
+    """
     """INSECURE loopback mode (LETTA_SERVER_SECURE=false) is exempt
     from the surface's admin refusal.
 
@@ -491,6 +507,12 @@ def test_the_delivered_turns_are_capped():
 
 
 def test_the_openapi_schema_still_carries_the_request_for_this_route():
+    """REGRESSION TEST - it passes on the base, so it is not a RED.
+
+    On the base the handler declares the body, so FastAPI generates
+    the component. This case guards that the component is still there
+    after the handler stopped declaring it.
+    """
     """The published schema still carries the request for this route.
 
     The handler does not declare a body parameter - it reads the raw
@@ -575,6 +597,11 @@ def test_the_trace_dependency_does_not_read_the_surface_body(registry, monkeypat
 
 
 def test_the_service_works_on_sqlite():
+    """REGRESSION TEST - it passes on the base, so it is not a RED.
+
+    The service is importable and present on any tree; this guards
+    that the import works.
+    """
     """The service works on SQLite too.
 
     The mapping table's partial unique index is a Postgres feature, and
