@@ -912,6 +912,39 @@ def test_the_stop_reason_table_covers_every_member():
     )
 
 
+def test_the_middlewares_refusal_carries_the_surface_shape():
+    """The MIDDLEWARE's refusal carries the surface's ONE error shape.
+
+    The middleware runs before the route's dependencies, so its
+    refusal is one the route's own code cannot catch. On the surface it
+    carries the shape; off it, the tree's own `{"detail": ...}`.
+    """
+    the_app = _app()
+
+    # a bad bearer on the surface
+    the_surface = _call(
+        the_app,
+        "GET",
+        "/v1/openai/models",
+        {"Authorization": "Bearer not-a-real-token"},
+    )
+    assert the_surface.status_code == 401, f"the bad bearer was not refused: {the_surface.status_code}"
+    the_body = the_surface.json()
+    assert "error" in the_body, f"the middleware's refusal is not the surface's shape: {the_surface.text[:200]}"
+    assert the_body["error"].get("type") == "unauthorized", f"the refusal is not an unauthorized: {the_surface.text[:200]}"
+
+    # and the same bad bearer off the surface keeps the tree's own shape
+    the_tree = _call(
+        the_app,
+        "GET",
+        "/v1/agents",
+        {"Authorization": "Bearer not-a-real-token"},
+    )
+    assert the_tree.status_code == 401, f"the bad bearer was not refused: {the_tree.status_code}"
+    the_tree_body = the_tree.json()
+    assert "detail" in the_tree_body, f"the tree's route lost its own shape: {the_tree.text[:200]}"
+
+
 def test_the_final_chunk_carries_the_mapped_finish_reason():
     """The final chunk's finish_reason comes from the stop reason.
 

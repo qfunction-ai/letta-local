@@ -86,6 +86,35 @@ def _credential_refusal_clock() -> float:
     return time.monotonic()
 
 
+def _the_refusal_body(request, the_status: int) -> dict:
+    """The body for a refusal.
+
+    On the surface the refusal carries the surface's ONE error shape,
+    so a client parses one thing on every route. Off the surface it is
+    the tree's own `{"detail": ...}`.
+
+    The middleware runs BEFORE the route's dependencies, so the route
+    is not always in the scope: the request's own path is checked, and
+    the /latest mirror is the /v1 path.
+    """
+
+    from letta.server.rest_api.route_scopes import is_openai_surface_route
+
+    the_path = request.url.path
+    if the_path.startswith("/latest/"):
+        the_path = "/v1/" + the_path[len("/latest/") :]
+
+    if not is_openai_surface_route(the_path):
+        return {"detail": "Unauthorized"}
+
+    from letta.schemas.openai.chat_completion_response import (
+        _THE_SURFACE_ERRORS,
+    )
+
+    the_type, the_message = _THE_SURFACE_ERRORS.get(the_status, ("error", "the request could not be processed"))
+    return {"error": {"type": the_type, "message": the_message}}
+
+
 async def _record_credential_refusal(request, reason: str, app_id: str | None = None) -> None:
     """Write the deployment-scope auth_credential_refused event,
     rate-limited: the first N of a flood individually, then a count;
@@ -213,7 +242,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 attachments = await AppOrganizationManager().list_for_app(row.app_id)
                 if not attachments:
                     await _record_credential_refusal(request, "app_detached", app_id=row.app_id)
-                    return JSONResponse(content={"detail": "Unauthorized"}, status_code=401)
+                    return JSONResponse(content=_the_refusal_body(request, 401), status_code=401)
                 request.state.principal = Principal(kind="app", app_id=row.app_id, credential_id=row.id)
                 # mounts (static files) never run route dependencies, so the
                 # app principal must be refused here on any path outside the
@@ -230,6 +259,6 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
         await _record_credential_refusal(request, "unknown_or_bad_credential")
         return JSONResponse(
-            content={"detail": "Unauthorized"},
+            content=_the_refusal_body(request, 401),
             status_code=401,
         )
