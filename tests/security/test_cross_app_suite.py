@@ -3193,10 +3193,23 @@ def test_the_non_streaming_error_comes_in_the_surface_shape(world, suite_app, th
         },
     )
 
-    assert the_response.status_code != 200, "the failed turn was a 200"
+    # The STATUS, the type and the header: a case that only says "not
+    # 200" passes on a TypeError, and a retryable 500 would invite the
+    # client to repeat the whole turn - tool side effects included.
+    assert the_response.status_code == 500, (
+        f"the failed turn was not a 500: {the_response.status_code} {the_response.text[:200]}"
+    )
     the_parsed = the_response.json()
     assert "error" in the_parsed, f"the failure is not the surface's shape: {the_parsed}"
-    assert "type" in the_parsed["error"] and "message" in the_parsed["error"], f"the error carries no type and message: {the_parsed}"
+    assert the_parsed["error"].get("type") == "internal_error", (
+        f"the error's type is wrong: {the_parsed}"
+    )
+    assert the_parsed["error"].get("message"), f"the error carries no message: {the_parsed}"
+    # and the client is told NOT to retry: a retry would run the whole
+    # turn again
+    assert the_response.headers.get("x-should-retry") == "false", (
+        f"the failed turn does not say not to retry: {dict(the_response.headers)}"
+    )
     # the provider's own message never reaches the client
     assert "the provider refused" not in the_response.text, f"the provider's message reached the client: {the_response.text[:200]}"
 
