@@ -46,16 +46,19 @@ def is_a_conversation_id(value: str) -> bool:
 async def _the_actor(actor, organization_id: str, user_id: str):
     """The actor the conversation is created for.
 
-    The caller normally passes the resolved end user. When it does
-    not - the service's own callers may not have one - the default
-    user of the organization is used, which is the tree's own pattern.
+    The caller MUST pass the resolved end user. There is no fallback:
+    the default user of the organization is not the caller's, and
+    resolving it here would create that user and hand back a
+    conversation for the wrong end user.
+
+    So a caller without an actor is a caller that gets nothing.
     """
     if actor is not None:
         return actor
 
-    from letta.services.user_manager import UserManager
-
-    return await UserManager().get_actor_or_default_async(actor_id=user_id or None)
+    raise ConversationNotFound(
+        "the conversation's end user is not resolved: a conversation is never resolved without the caller's actor"
+    )
 
 
 def _the_registry():
