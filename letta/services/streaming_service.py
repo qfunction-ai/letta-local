@@ -160,6 +160,45 @@ def _the_background_still_writes_its_update(run, run_status) -> bool:
     return run_status == RunStatus.running
 
 
+async def _the_approval_pre_check(agent_id: str, conversation_id: Optional[str], actor) -> None:
+    """Refuse a turn while the conversation is waiting for an approval.
+
+    The check reads the CONVERSATION's pending approval - not the
+    agent's - and it runs BEFORE the run is created, so the refusal
+    names nothing that does not exist yet and the lock is released by
+    the caller's finally.
+
+    A caller that is refused gets a 409 that says the run is waiting
+    for an approval, and a header that says not to retry.
+    """
+    from letta.errors import PendingApprovalError
+
+    if conversation_id is None:
+        # the agent-direct path: the agent's own pending approval is
+        # the agent's business, and the native route clears it
+        return
+
+
+
+    # the conversation's LAST message, read through the loop's own
+    # reader: the conversation's messages, and the role on them
+    from letta.agents.helpers import _maybe_get_approval_messages
+    from letta.services.conversation_manager import ConversationManager
+
+    the_messages = await ConversationManager().get_messages_for_conversation(
+        conversation_id=conversation_id,
+        actor=actor,
+    )
+    if not the_messages:
+        return
+
+    # the last two messages are an approval REQUEST and no answer yet:
+    # the conversation is waiting for a human
+    the_request, the_response = _maybe_get_approval_messages(the_messages)
+    if the_request is not None and the_response is None:
+        raise PendingApprovalError(pending_request_id=the_request.id)
+
+
 async def _recover_the_duplicate_request(
     redis_client,
     request,
@@ -681,6 +720,17 @@ class StreamingService:
         agent_loop = None
 
         try:
+            # The APPROVAL pre-check, on the surface's own path: the
+            # lock is taken and the run is NOT yet created, so a pending
+            # approval is refused here - with the run's own error, and
+            # the lock released by the finally below.
+            #
+            # The loop's own check reads the conversation's last
+            # message AFTER the response has started, and its error is
+            # dropped, so the client gets a 200 "stop". Here the
+            # refusal happens before anything is streamed.
+            await _the_approval_pre_check(agent_id, conversation_id, actor)
+
             if settings.track_agent_run:
                 run = await self._create_run(
                     agent_id,

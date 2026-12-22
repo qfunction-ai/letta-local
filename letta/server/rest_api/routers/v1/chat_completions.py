@@ -2,8 +2,7 @@ import json
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from openai.types.chat import ChatCompletion
 from openai.types.chat.chat_completion_message_param import ChatCompletionMessageParam
 from pydantic import BaseModel, Field
@@ -38,10 +37,16 @@ legacy_router = APIRouter(tags=["chat"])
 def _the_surface_http_exception_handler(request: Request, exc: HTTPException):
     """The surface's shape for the refusals the dependencies make.
 
-    Registered on BOTH routers - the surface's and the legacy one - so
-    the client gets the same shape on either path.
+    Registered app-wide, so it checks the route: a route that is not
+    the surface's keeps the tree's own shape.
     """
-    from letta.server.rest_api.routers.v1.chat_completions import _the_surface_http_exception_response
+    from letta.server.rest_api.app import _the_surface_template
+    from letta.server.rest_api.route_scopes import is_openai_surface_route
+
+    if not is_openai_surface_route(_the_surface_template(request)):
+        # not the surface's route: the tree's own answer. The
+        # exception's detail is the tree's own text, and it stays.
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
     return _the_surface_http_exception_response(request, exc)
 
@@ -155,8 +160,9 @@ def _the_surface_status(exc: Exception) -> int:
         MemoryRepoBusyError,
         PendingApprovalError,
     )
+    from letta.services.in_process_lock import InProcessLockBusy
 
-    if isinstance(exc, (ConversationBusyError, MemoryRepoBusyError, PendingApprovalError)):
+    if isinstance(exc, (ConversationBusyError, MemoryRepoBusyError, PendingApprovalError, InProcessLockBusy)):
         return 409
     if isinstance(exc, (InsufficientCreditsError, LLMInsufficientCreditsError)):
         return 402
@@ -197,13 +203,23 @@ def _the_surface_http_exception_response(request: Request, exc: HTTPException) -
     )
 
 
-def _the_surface_error_response(exc: Exception) -> JSONResponse:
+def _the_surface_error_response(request: Request, exc: Exception) -> JSONResponse:
     """The surface's error response: the shape, with a FIXED message.
 
     The body is `{"error": {"type": ..., "message": ...}}` - the same
     on every route, so a client parses one thing. The message is FIXED
     by the status; the exception's own text never reaches the client.
+
+    It takes the request and the exception, so it can be registered
+    as an exception handler - and the request is what tells it whether
+    the route is the surface's.
     """
+    from letta.server.rest_api.app import _the_surface_template
+    from letta.server.rest_api.route_scopes import is_openai_surface_route
+
+    if not is_openai_surface_route(_the_surface_template(request)):
+        return JSONResponse(status_code=500, content={"detail": "An unknown error occurred"})
+
     the_status, the_type, the_message = _the_surface_error(exc)
     the_headers = {}
     if the_status in (409, 402):
@@ -564,9 +580,9 @@ async def create_chat_completion(
         # the surface's ONE error shape: a FIXED message and the
         # error's type, and never the exception's own text - which
         # quotes the client's values
-        return _the_surface_error_response(the_error)
+        return _the_surface_error_response(raw_request, the_error)
 
     try:
         return await _handle_chat_completion(request, server, headers, raw_request, the_raw_messages)
     except LettaInvalidArgumentError as the_error:
-        return _the_surface_error_response(the_error)
+        return _the_surface_error_response(raw_request, the_error)

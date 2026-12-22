@@ -481,6 +481,51 @@ _THE_SURFACE_ERRORS = {
 }
 
 
+async def _the_tree_s_own_handler(request: Request, exc: Exception):
+    """The tree's own error handler, for the routes that are not the
+    surface's.
+
+    The surface's handler is registered app-wide, so a route that is
+    not the surface's needs the tree's own answer: the generic 500,
+    with a FIXED message. The exception's text goes to the log and to
+    Sentry, and not to the client.
+    """
+    logger.error(f"{type(exc).__name__}", exc_info=exc)
+
+    if SENTRY_ENABLED:
+        sentry_sdk.capture_exception(exc)
+
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "An unknown error occurred"},
+    )
+
+
+def _the_surface_template(request: Request) -> Optional[str]:
+    """The path template for a request, for the surface's check.
+
+    The scope's route is used when it is there - it is the template
+    the route was registered with. Otherwise the request's path is
+    normalised: the /latest mirror is the /v1 path, and the
+    application's prefix is stripped.
+    """
+    the_route = request.scope.get("route")
+    if the_route is not None and getattr(the_route, "path_template", None):
+        return the_route.path_template
+
+    # the request's path IS the template's shape: the routes are
+    # mounted under /v1 (or /latest), and the check takes the whole
+    # path. A path parameter is not a template, but the surface's
+    # routes have no path parameters of their own.
+    the_path = request.url.path
+    if not the_path:
+        return None
+    # the /latest mirror is the /v1 path
+    if the_path.startswith("/latest/"):
+        the_path = "/v1/" + the_path[len("/latest/") :]
+    return the_path
+
+
 def _the_surface_status(exc: Exception) -> int:
     """The status for an exception on the surface.
 
@@ -500,8 +545,9 @@ def _the_surface_status(exc: Exception) -> int:
         MemoryRepoBusyError,
         PendingApprovalError,
     )
+    from letta.services.in_process_lock import InProcessLockBusy
 
-    if isinstance(exc, (ConversationBusyError, MemoryRepoBusyError, PendingApprovalError)):
+    if isinstance(exc, (ConversationBusyError, MemoryRepoBusyError, PendingApprovalError, InProcessLockBusy)):
         return 409
     if isinstance(exc, (InsufficientCreditsError, LLMInsufficientCreditsError)):
         return 402
@@ -737,9 +783,17 @@ def create_application() -> "FastAPI":
         """
         from letta.server.rest_api.route_scopes import is_openai_surface_route
 
-        if not is_openai_surface_route(request.scope.get("route").path_template if request.scope.get("route") else None):
-            # not a surface route: the tree's own handler
-            raise exc
+        # the request's PATH, not the route template: by the time an
+        # exception handler runs, the scope may not carry the route,
+        # and the path is what the client asked for.
+        if not is_openai_surface_route(_the_surface_template(request)):
+            # NOT a surface route: the tree's own handler must run.
+            # The handler is registered app-wide, so this check is what
+            # keeps the tree's routes unchanged - and the tree's
+            # handler is called directly, because re-raising from
+            # inside a handler turns the exception into a 500 with no
+            # body.
+            return await _the_tree_s_own_handler(request, exc)
 
         the_status = _the_surface_status(exc)
         the_type, the_message = _the_surface_error(exc, the_status)
@@ -868,15 +922,27 @@ def create_application() -> "FastAPI":
 
     async def _conversation_busy_handler(request: Request, exc: ConversationBusyError):
         logger.error(f"{type(exc).__name__}", exc_info=exc)
+        # the client must NOT retry: the conversation is busy with
+        # another turn, and a retry would repeat the side effect
+        the_headers = {"x-should-retry": "false"}
+
+        from letta.server.rest_api.route_scopes import is_openai_surface_route
+
+        if is_openai_surface_route(_the_surface_template(request)):
+            # the surface's shape: a FIXED message and the error's type
+            return JSONResponse(
+                status_code=409,
+                content={"error": {"type": "conflict", "message": "the conversation is busy"}},
+                headers=the_headers,
+            )
+
         content = {"detail": str(exc)}
         if exc.run_id:
             content["run_id"] = exc.run_id
-        # the client must NOT retry: the conversation is busy with
-        # another turn, and a retry would repeat the side effect
         return JSONResponse(
             status_code=409,
             content=content,
-            headers={"x-should-retry": "false"},
+            headers=the_headers,
         )
 
     async def _pending_approval_handler(request: Request, exc: PendingApprovalError):
@@ -1228,12 +1294,15 @@ def create_application() -> "FastAPI":
         # exceptions the surface can raise go through it. The handler
         # checks the route template: a route that is not the surface's
         # gets the tree's own handler.
+        from letta.services.in_process_lock import InProcessLockBusy
+
         for the_surface_exception in (
             LettaInvalidArgumentError,
             ConversationBusyError,
             MemoryRepoBusyError,
             PendingApprovalError,
             InsufficientCreditsError,
+            InProcessLockBusy,
         ):
             app.add_exception_handler(the_surface_exception, _the_surface_error_handler)
 

@@ -577,6 +577,24 @@ def _make_app():
             if exc is None:
                 continue
             app.add_exception_handler(exc, functools.partial(_code_handler, code=code))
+
+    # the surface's ONE error shape, on the exceptions the surface can
+    # raise: the tree's own handler is registered above, and this one
+    # is registered AFTER it, so the surface's shape wins on the
+    # surface's routes and the tree's handler answers the rest
+    from letta.server.rest_api.routers.v1.chat_completions import (
+        _the_surface_error_response,
+        _the_surface_http_exception_handler,
+    )
+
+    for name in ("LettaInvalidArgumentError", "ConversationBusyError", "MemoryRepoBusyError", "PendingApprovalError"):
+        exc = getattr(_errors, name, None)
+        if exc is None:
+            continue
+        app.add_exception_handler(exc, _the_surface_error_response)
+
+    app.add_exception_handler(HTTPException, _the_surface_http_exception_handler)
+
     stub = _RealServerStub()
     app.dependency_overrides[get_letta_server] = lambda: stub
     return app
