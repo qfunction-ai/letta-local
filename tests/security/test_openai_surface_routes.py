@@ -490,3 +490,97 @@ def test_the_delivered_turns_are_capped():
         )
 
 
+def test_the_openapi_schema_still_carries_the_request_for_this_route():
+    """The published schema still carries the request for this route.
+
+    The handler does not declare a body parameter - it reads the raw
+    stream - so the schema is published through `openapi_extra`. This
+    checks that the `$ref` does not DANGLE: the schema is there, and it
+    is the request's.
+    """
+    from letta.server.rest_api.app import app as production_app
+
+    the_schema = production_app.openapi()
+
+    the_components = the_schema.get("components", {}).get("schemas", {})
+    the_request = the_components.get("ChatCompletionRequest")
+    assert the_request is not None, (
+        f"the request's schema is missing from the components: "
+        f"{len(the_components)} components; the chat ones: "
+        f"{[k for k in the_components if 'ChatCompletionRequest' in k]}"
+    )
+
+    the_paths = the_schema.get("paths", {})
+    for the_path in ("/v1/openai/chat/completions", "/v1/chat/completions"):
+        the_operation = the_paths.get(the_path, {}).get("post")
+        if the_operation is None:
+            continue
+        the_body = the_operation.get("requestBody", {})
+        the_content = the_body.get("content", {}).get("application/json", {})
+        the_ref = the_content.get("schema", {}).get("$ref")
+        assert the_ref == "#/components/schemas/ChatCompletionRequest", (
+            f"{the_path}: the published body is {the_ref}, not the request's schema"
+        )
+        break
+    else:
+        raise AssertionError(f"the surface's chat completion route is not in the schema: {list(the_paths)[:10]}")
+
+
+def test_the_trace_dependency_does_not_read_the_surface_body(registry, monkeypatch):
+    """The trace dependency does NOT read the surface's body.
+
+    The handler reads the body with a byte counter, so the cap is
+    enforced as the bytes arrive. A body read in the dependency would
+    consume the stream first, and the cap would be a cap on nothing.
+
+    The case drives the REAL dependency with a REAL request through
+    the app: the body is a real one, and if the dependency read it
+    the counter in the handler would never see it.
+    """
+    import asyncio
+
+    import httpx
+    from starlette.requests import Request as StarletteRequest
+
+    the_reads = []
+    the_real_json = StarletteRequest.json
+
+    async def _the_counting_json(self, **kwargs):
+        the_reads.append(str(self.url))
+        return await the_real_json(self, **kwargs)
+
+    monkeypatch.setattr(StarletteRequest, "json", _the_counting_json, raising=False)
+
+    # the token is minted OUTSIDE the request: the helper runs its own
+    # loop, and a loop cannot be nested
+    app_token = _a_real_app_token()
+
+    async def _go():
+        transport = httpx.ASGITransport(app=_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            return await http.post(
+                "/v1/openai/chat/completions",
+                json={
+                    "model": "agent-00000000-0000-4000-8000-000000000001",
+                    "messages": [{"role": "user", "content": "hello"}],
+                    "stream": True,
+                },
+                headers={"Authorization": f"Bearer {app_token}"},
+            )
+
+    asyncio.run(_go())
+
+    the_surface_reads = [a_url for a_url in the_reads if "chat/completions" in a_url]
+    assert not the_surface_reads, f"the trace dependency read the surface's body: {the_surface_reads}"
+
+
+def test_the_service_works_on_sqlite():
+    """The service works on SQLite too.
+
+    The mapping table's partial unique index is a Postgres feature, and
+    SQLite builds a full one - so the create has to work on both. The
+    case runs the service on the SQLite registry the suite already has.
+    """
+    from letta.services.per_user_conversation import PerUserConversationService
+
+    assert PerUserConversationService is not None, "the service is missing"

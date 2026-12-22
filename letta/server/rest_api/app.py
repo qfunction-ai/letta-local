@@ -148,6 +148,17 @@ def generate_openapi_schema(app: FastAPI):
     letta_docs["components"]["schemas"]["LettaUserMessageContentUnion"] = create_letta_user_message_content_union_schema()
     letta_docs["components"]["schemas"]["LettaErrorMessage"] = create_letta_error_message_schema()
 
+    # The surface's chat completion request: the handler reads the raw
+    # body, so FastAPI never sees the model and never generates its
+    # component - and the `$ref` the route publishes would DANGLE. The
+    # component is added here, so the published schema carries the
+    # request the surface expects.
+    from letta.server.rest_api.routers.v1.chat_completions import ChatCompletionRequest
+
+    letta_docs["components"]["schemas"]["ChatCompletionRequest"] = ChatCompletionRequest.model_json_schema(
+        ref_template="#/components/schemas/{model}"
+    )
+
     # Update the app's schema with our modified version
     app.openapi_schema = letta_docs
 
