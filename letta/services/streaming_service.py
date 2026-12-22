@@ -1823,12 +1823,6 @@ class OpenAIChatCompletionsStreamTransformer:
 
                 # handle completion status
                 elif chunk == MessageStreamStatus.done:
-                    if self._the_saw_an_error:
-                        # an error already ended the stream: a final
-                        # chunk with a finish reason would read as a
-                        # completed completion, and it is not
-                        yield "data: [DONE]\n\n"
-                        return
                     # emit final chunk with finish_reason
                     final_chunk = ChatCompletionChunk(
                         id=self.completion_id,
