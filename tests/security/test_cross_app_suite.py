@@ -2557,9 +2557,17 @@ def _a_verified_assertion(world):
         from letta.server.db import db_registry
 
         async with db_registry.async_session() as session:
-            session.add(
-                DeploymentState(key="deployment_id", value=deployment_id, updated_at=datetime.now(timezone.utc))
-            )
+            # the deployment id row: the key is UNIQUE, so a row left
+            # by an earlier test would make a plain insert raise. The
+            # row is fetched, and written only when it is absent.
+            the_row = await session.get(DeploymentState, "deployment_id")
+            if the_row is None:
+                session.add(
+                    DeploymentState(key="deployment_id", value=deployment_id, updated_at=datetime.now(timezone.utc))
+                )
+            else:
+                the_row.value = deployment_id
+                the_row.updated_at = datetime.now(timezone.utc)
             user = await session.get(UserModel, world["users"]["b"])
             user.external_issuer = app_b_id
             user.external_subject = "verified-user-b"
@@ -3040,7 +3048,10 @@ def _an_agent_on_side_b(world, suite_app, assertion):
             r = await http.post(
                 "/v1/agents/",
                 json={
-                    "name": "surface-conversation-agent",
+                    # the name is unique: another test creates an agent
+                    # with the same name, and the agents table is
+                    # unique on it
+                    "name": f"surface-conversation-agent-{uuid.uuid4().hex[:6]}",
                     "include_base_tool_rules": False,
                     "include_default_source": False,
                     "memory_blocks": [],
