@@ -37,9 +37,8 @@ from letta.schemas.block import Block, BlockUpdate, CreateBlock
 from letta.schemas.embedding_config import EmbeddingConfig
 
 # openai schemas
-from letta.schemas.enums import AgentType, JobStatus, ProviderCategory, ProviderType, ToolSourceType
+from letta.schemas.enums import AgentType, ProviderCategory, ProviderType, ToolSourceType
 from letta.schemas.group import GroupCreate, SleeptimeManager, VoiceSleeptimeManager
-from letta.schemas.job import Job, JobUpdate
 from letta.schemas.letta_message import LettaMessage, MessageType, ToolReturnMessage
 from letta.schemas.llm_config import LLMConfig
 from letta.schemas.memory import Memory
@@ -1201,42 +1200,6 @@ class SyncServer(object):
         await self.passage_manager.delete_source_passages_async(actor=actor, passages=passages_to_be_deleted)
 
         # TODO: delete data from agent passage stores (?)
-
-    async def load_file_to_source(self, source_id: str, file_path: str, job_id: str, actor: User) -> Job:
-        # update job
-        job = await self.job_manager.get_job_by_id_async(job_id, actor=actor)
-        job.status = JobStatus.running
-        await self.job_manager.update_job_by_id_async(job_id=job_id, job_update=JobUpdate(**job.model_dump()), actor=actor)
-
-        # try:
-        from letta.data_sources.connectors import DirectoryConnector
-
-        # TODO: move this into a thread
-        source = await self.source_manager.get_source_by_id(source_id=source_id, actor=actor)
-        connector = DirectoryConnector(input_files=[file_path])
-        num_passages, num_documents = await self.load_data(user_id=source.created_by_id, source_name=source.name, connector=connector)
-
-        # update all agents who have this source attached
-        agent_states = await self.source_manager.list_attached_agents(source_id=source_id, actor=actor)
-        for agent_state in agent_states:
-            agent_id = agent_state.id
-
-            # Attach source to agent
-            curr_passage_size = await self.agent_manager.passage_size_async(actor=actor, agent_id=agent_id)
-            agent_state = await self.agent_manager.attach_source_async(agent_id=agent_state.id, source_id=source_id, actor=actor)
-            new_passage_size = await self.agent_manager.passage_size_async(actor=actor, agent_id=agent_id)
-            assert new_passage_size >= curr_passage_size  # in case empty files are added
-
-        # update job status
-        job.status = JobStatus.completed
-        job.metadata["num_passages"] = num_passages
-        job.metadata["num_documents"] = num_documents
-        await self.job_manager.update_job_by_id_async(job_id=job_id, job_update=JobUpdate(**job.model_dump()), actor=actor)
-
-        return job
-
-    async def load_file_to_source_via_mistral(self):
-        pass
 
     async def sleeptime_document_ingest_async(
         self, main_agent: AgentState, source: Source, actor: User, clear_history: bool = False, principal_id: str | None = None

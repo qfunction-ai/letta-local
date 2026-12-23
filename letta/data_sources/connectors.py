@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, Dict, Iterator, List, Tuple
+from typing import TYPE_CHECKING, Dict, Iterator, Tuple
 
 if TYPE_CHECKING:
     from letta.schemas.user import User
@@ -6,7 +6,6 @@ if TYPE_CHECKING:
 import typer
 
 from letta.constants import EMBEDDING_BATCH_SIZE
-from letta.data_sources.connectors_helper import assert_all_files_exist_locally, extract_metadata_from_files, get_filenames_in_dir
 from letta.schemas.file import FileMetadata
 from letta.schemas.passage import Passage
 from letta.schemas.source import Source
@@ -144,70 +143,3 @@ async def load_data(connector: DataConnector, source: Source, passage_manager: P
 
     return passage_count, file_count
 
-
-class DirectoryConnector(DataConnector):
-    def __init__(
-        self,
-        input_files: List[str] | None = None,
-        input_directory: str | None = None,
-        recursive: bool = False,
-        extensions: List[str] | None = None,
-    ):
-        """
-        Connector for reading text data from a directory of files.
-
-        Args:
-            input_files (List[str], optional): List of file paths to read. Defaults to None.
-            input_directory (str, optional): Directory to read files from. Defaults to None.
-            recursive (bool, optional): Whether to read files recursively from the input directory. Defaults to False.
-            extensions (List[str], optional): List of file extensions to read. Defaults to None.
-        """
-        self.connector_type = "directory"
-        self.input_files = input_files
-        self.input_directory = input_directory
-        self.recursive = recursive
-        self.extensions = extensions
-
-        if self.recursive:
-            assert self.input_directory is not None, "Must provide input directory if recursive is True."
-
-    def find_files(self, source: Source) -> Iterator[FileMetadata]:
-        if self.input_directory is not None:
-            files = get_filenames_in_dir(
-                input_dir=self.input_directory,
-                recursive=self.recursive,
-                required_exts=[ext.strip() for ext in str(self.extensions).split(",")],
-                exclude=["*png", "*jpg", "*jpeg"],
-            )
-        else:
-            files = self.input_files
-
-        # Check that file paths are valid
-        assert_all_files_exist_locally(files)
-
-        for metadata in extract_metadata_from_files(files):
-            yield FileMetadata(
-                source_id=source.id,
-                file_name=metadata.get("file_name"),
-                file_path=metadata.get("file_path"),
-                file_type=metadata.get("file_type"),
-                file_size=metadata.get("file_size"),
-                file_creation_date=metadata.get("file_creation_date"),
-                file_last_modified_date=metadata.get("file_last_modified_date"),
-            )
-
-    def generate_passages(self, file: FileMetadata, chunk_size: int = 1024) -> Iterator[Tuple[str, Dict]]:
-        from llama_index.core import SimpleDirectoryReader
-        from llama_index.core.node_parser import TokenTextSplitter
-
-        parser = TokenTextSplitter(chunk_size=chunk_size)
-        if file.file_type == "application/pdf":
-            from llama_index.readers.file import PDFReader
-
-            reader = PDFReader()
-            documents = reader.load_data(file=file.file_path)
-        else:
-            documents = SimpleDirectoryReader(input_files=[file.file_path]).load_data()
-        nodes = parser.get_nodes_from_documents(documents)
-        for node in nodes:
-            yield node.text, None

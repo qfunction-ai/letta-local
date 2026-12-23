@@ -1,7 +1,4 @@
-import asyncio
 import mimetypes
-import os
-import tempfile
 from pathlib import Path
 from typing import List, Optional
 
@@ -489,22 +486,6 @@ async def delete_file_from_source(
         await delete_file_records_from_pinecone_index(file_id=file_id, actor=actor)
 
     safe_create_task(sleeptime_document_ingest_async(server, source_id, actor, clear_history=True, principal_id=principal_storage_id(request)), label="document_ingest_after_delete")
-
-
-async def load_file_to_source_async(server: SyncServer, source_id: str, job_id: str, filename: str, bytes: bytes, actor: User):
-    # Create a temporary directory (deleted after the context manager exits)
-    with tempfile.TemporaryDirectory() as tmpdirname:
-        file_path = os.path.join(tmpdirname, filename)
-
-        # Write the file to the sanitized path (wrapped to avoid blocking event loop)
-        def _write_file():
-            with open(file_path, "wb") as buffer:
-                buffer.write(bytes)
-
-        await asyncio.to_thread(_write_file)
-
-        # Pass the file to load_file_to_source
-        await server.load_file_to_source(source_id, file_path, job_id, actor)
 
 
 async def sleeptime_document_ingest_async(
