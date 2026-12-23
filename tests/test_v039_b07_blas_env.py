@@ -1,4 +1,4 @@
-"""B-7 witness: spawn-side sandbox env pins BLAS thread pools to 1.
+"""Witness: spawn-side sandbox env pins BLAS thread pools to 1.
 
 The numpy/OpenBLAS hang (RC-8): custom tools importing numpy/pandas wedge
 under the sandbox's seccomp clone restriction because OpenBLAS starts

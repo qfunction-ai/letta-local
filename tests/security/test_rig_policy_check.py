@@ -1,6 +1,6 @@
 """Rig check 31: the tool-call policy rule in the rig.
 
-S-16: alembic/env.py printed the full database URI, password included, on every server start (startup.sh runs
+alembic/env.py printed the full database URI, password included, on every server start (startup.sh runs
 `alembic upgrade head`), so the password reached the container log and any log collector. It now prints the
 URI with the password hidden. The repository's secret scan missed that form (`postgresql+pg8000://`); its
 database-URL pattern now takes any driver suffix and skips SQLAlchemy's redacted `***`.
@@ -31,7 +31,7 @@ def _url(driver, password=PW):
     return "postgres" + "ql" + driver + "://letta:" + password + "@localhost:5432/letta"
 
 
-# ------------------------------------------------------------------ S-16: env.py
+# ------------------------------------------------------------------ Env.py
 
 
 def test_env_py_never_prints_the_raw_uri():
@@ -187,6 +187,6 @@ def test_expected_counts_check31():
 
 def test_self_test_has_check31_canaries():
     text = _rig()
-    selftest = text[text.index('if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then'):text.index("# P0-1: refuse before anything starts")]
+    selftest = text[text.index('if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then'):text.index("# refuse before anything starts")]
     assert len(re.findall(r"^  _probe_exact \w+ +\"\(31[ab]-\d\)", selftest, re.M)) == 7
-    assert "T-8 (31-mask)" in selftest
+    assert "group 8 (31-mask)" in selftest

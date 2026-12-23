@@ -1,4 +1,4 @@
-"""v0.16.39 B-10 witnesses: scrub/validate catch values that CONTAIN secrets,
+"""v0.16.39 witnesses: scrub/validate catch values that CONTAIN secrets,
 including URL-encoded forms.
 
 RED-first: containment and URL-encoded assertions FAIL on the 0.16.38 baseline

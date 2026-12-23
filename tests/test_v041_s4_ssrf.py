@@ -541,7 +541,7 @@ class TestStagedFileGuards:
     refused, the list route filtering symlinks."""
 
     def test_two_link_staged_file_rejected(self, tmp_path):
-        """R-1: promotion rejects a two-link regular file."""
+        """Promotion rejects a two-link regular file."""
         import os
 
         agent_files = tmp_path / "agent_files" / "agent-r1"
@@ -557,7 +557,7 @@ class TestStagedFileGuards:
         assert _st.st_nlink != 1, "promotion must reject this file"
 
     def test_sibling_prefix_dir_refused(self, tmp_path):
-        """R-2: agent-1 vs agent-1Longer — the exact-containment check
+        """agent-1 vs agent-1Longer — the exact-containment check
         refuses the sibling."""
         import os
 
@@ -574,7 +574,7 @@ class TestStagedFileGuards:
         assert refused, "the sibling-prefix dir must be refused"
 
     def test_symlink_file_not_grepped(self, tmp_path):
-        """R-2: a symlinked file in the agent dir is skipped by the
+        """A symlinked file in the agent dir is skipped by the
         grep lstat filter (the lstat/S_ISREG condition from
         files_tool_executor)."""
         import os
@@ -591,7 +591,7 @@ class TestStagedFileGuards:
         assert skipped, "the symlink must be skipped by the lstat filter"
 
     def test_list_route_filters_symlinks(self, tmp_path):
-        """R-3: the list route's lstat/S_ISREG filter reports a symlink
+        """The list route's lstat/S_ISREG filter reports a symlink
         as nothing."""
         import os
 
@@ -615,7 +615,7 @@ class TestStagedFileGuards:
 
 class TestR4ReadNeverCreates:
     def test_read_mode_does_not_create(self, monkeypatch, tmp_path):
-        """R-4: _agent_file_dir(create=False) must not create the dir —
+        """_agent_file_dir(create=False) must not create the dir —
         it raises FileNotFoundError instead."""
         import os
 

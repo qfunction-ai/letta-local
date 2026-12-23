@@ -64,7 +64,7 @@ def test_rig_check32_and_its_canaries():
     block = text[text.index('echo "== check 32:'):]
     assert '"/usr/local/bin/otelcol-contrib --config"*)' in block  # a prefix match: the probe's own cmdline mentions it
     assert 'sed -n "s/^LETTA_LOG_DIR=//p"' in block
-    selftest = text[text.index('if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then'):text.index("# P0-1: refuse before anything starts")]
+    selftest = text[text.index('if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then'):text.index("# refuse before anything starts")]
     assert len(re.findall(r'^  _probe_exact \w+ +"\(32-\d\)', selftest, re.M)) == 4
 
 

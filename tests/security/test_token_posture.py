@@ -125,7 +125,7 @@ def _openai_gateway_row(base_url):
 
 @pytest.mark.asyncio
 async def test_byok_openai_generic_gateway_handle_is_allowed(_anthropic_off, monkeypatch):
-    """B-1 (a): a BYOK openai provider pointing at a non-OpenAI gateway is
+    """A BYOK openai provider pointing at a non-OpenAI gateway is
     a generic endpoint — the gate judges the provider's own base_url, so
     the handle resolves even with OPENAI_API_BASE unset."""
     monkeypatch.delenv("OPENAI_API_BASE", raising=False)
@@ -168,7 +168,7 @@ async def test_byok_openai_generic_gateway_handle_is_allowed(_anthropic_off, mon
 
 @pytest.mark.asyncio
 async def test_byok_openai_real_openai_url_still_refused(_anthropic_off, monkeypatch):
-    """B-1 (b): the same BYOK openai provider pointing at api.openai.com is
+    """The same BYOK openai provider pointing at api.openai.com is
     the real cloud — still refused while openai is off."""
     monkeypatch.delenv("OPENAI_API_BASE", raising=False)
     from letta.llm_api.provider_posture import ProviderDisabled
@@ -203,7 +203,7 @@ async def test_byok_openai_real_openai_url_still_refused(_anthropic_off, monkeyp
 
 @pytest.mark.asyncio
 async def test_db_model_branch_gate_uses_the_provider_row_endpoint(_anthropic_off, monkeypatch):
-    """B-1 (c): the DB-model branch also judges the provider's own
+    """The DB-model branch also judges the provider's own
     base_url. A DB model whose provider points at the gateway passes the
     gate and proceeds past it (pinned by a sentinel raised from the next
     call); with the old provider-type-only gate it was refused."""

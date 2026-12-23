@@ -1,11 +1,11 @@
 """Tooling checks: the CI self-test and the grep gate.
 
-P0-1: the smoke rig and post_evidence.sh refuse to start without SMOKE_IMAGE and SMOKE_PROMPT_MODEL (no
+The smoke rig and post_evidence.sh refuse to start without SMOKE_IMAGE and SMOKE_PROMPT_MODEL (no
 default image tag; check 19 can't silently go unobserved).
-P0-5: check 27 read ${PC_RAW} before assigning it (the rig printed "PC_RAW: unbound variable").
-P0-13: post_evidence.sh has no default issue, takes GH_TOKEN_CMD like post_log.sh (run before the preflight
+Check 27 read ${PC_RAW} before assigning it (the rig printed "PC_RAW: unbound variable").
+post_evidence.sh has no default issue, takes GH_TOKEN_CMD like post_log.sh (run before the preflight
 and again before posting), and checks it can read the issue before the rig runs.
-P0-16: the rig's self-test and refusal paths start no container, so they must not run the cleanup trap's
+The rig's self-test and refusal paths start no container, so they must not run the cleanup trap's
 `docker compose down -v` (which would remove a running smoke stack and its volumes).
 The CI half of this part (P0-12/P0-6) is in test_ci_self_checks.py, which lands with the workflow change.
 

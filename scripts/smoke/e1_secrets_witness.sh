@@ -1,5 +1,5 @@
 #!/bin/bash
-# v0.16.40 (E-1) rig witness: re-encryption end-to-end on a real image.
+# v0.16.40 rig witness: re-encryption end-to-end on a real image.
 #
 # REQUIRED for v0.16.40 and for any later release touching secret.py or the
 # secret-holding managers (per the plan's rig-cost ruling).
@@ -310,4 +310,4 @@ done
 echo "PASS: no secret value in any generation's logs or command output"
 
 echo
-echo "E-1 WITNESS: ALL PASS"
+echo "RE-ENCRYPTION WITNESS: ALL PASS"

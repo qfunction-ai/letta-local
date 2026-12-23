@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Backup and restore witness (v0.16.43 item 4; reviewer-authored, Protocol v1.2).
+# Backup and restore witness.
 #
 # The documented backup for the image's internal Postgres works end to end:
 #   gen 1 (IMAGE, NO LETTA_ENCRYPTION_KEY — since v0.16.44 the startup generates the key into

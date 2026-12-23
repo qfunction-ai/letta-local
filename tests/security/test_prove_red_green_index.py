@@ -5,7 +5,7 @@ removed it for GREEN with `rm -f`, which doesn't unstage it. A test that reads t
 then still saw the deleted file at GREEN: a commit that renamed files could not prove GREEN (Interim-250,
 the naming sweep's plan-file renames). Added files had the mirror problem at RED.
 
-Every git and script call runs without the caller's GIT_* variables (P0-10): this file runs inside the
+Every git and script call runs without the caller's GIT_* variables: this file runs inside the
 pre-push hook.
 """
 

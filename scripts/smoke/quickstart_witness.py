@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""B-13 witness: runs the README quick-start code path against a live server.
+"""Quick-start witness: runs the README quick-start code path against a live server.
 
 The README's step-5 snippet, parameterized by env so the smoke rig can run it
-against its own server/model values. Validates the two things B-13 fixed:
+against its own server/model values. Validates the two things that were wrong before:
   - password auth (api_key) instead of an anonymous client (401 under secure mode)
   - a LOCAL embedding model instead of the removed upstream cloud preset
 

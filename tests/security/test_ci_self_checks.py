@@ -2,7 +2,7 @@
 
 Every `uv sync` in CI uses --locked, so a stale uv.lock fails CI. tests.yml installs the image's extras
 (the Dockerfile's) plus dev, so CI tests what ships. A host-suite job runs the pre-push test set and the
-rig, evidence and K-8 witness self-tests on Linux, and tests.yml runs on pushes to release branches.
+rig, evidence and endpoint key witness self-tests on Linux, and tests.yml runs on pushes to release branches.
 These land in their own commits: pushing a workflow change needs the `workflows` permission, which the
 the bot identity can't hold.
 """

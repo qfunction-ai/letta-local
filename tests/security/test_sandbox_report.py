@@ -188,5 +188,5 @@ def test_rig_runs_check_33_and_counts_it():
     text = RIG.read_text()
     assert "\nEXPECTED=87\n" in text  # check 33 is the 71st
     assert 'verdict_33 "$(docker compose -f "${COMPOSE_FILE}" logs --no-color letta 2>&1)"' in text
-    selftest = text[text.index('if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then'):text.index("# P0-1: refuse before anything starts")]
+    selftest = text[text.index('if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then'):text.index("# refuse before anything starts")]
     assert len(re.findall(r'^  _probe_exact \w+ +"\(33-\d\)', selftest, re.M)) == 3

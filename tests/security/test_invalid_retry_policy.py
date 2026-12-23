@@ -139,7 +139,7 @@ def test_an_attempt_that_exits_is_a_fail_and_the_rig_keeps_running(tmp_path):
 def test_only_checks_19_and_23b_retry():
     text = _rig()
     start = text.index('if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then')
-    end = text.index("# P0-1: refuse before anything starts")
+    end = text.index("# refuse before anything starts")
     outside = text[:start] + text[end:]
     calls = re.findall(r"_retry_invalid \"([^\"]+)\"", outside)
     labels = {c.split()[0] for c in calls}
@@ -179,5 +179,5 @@ def test_summary_reports_retries_and_the_expected_count():
 
 def test_self_test_has_retry_canaries():
     text = _rig()
-    selftest = text[text.index('if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then'):text.index("# P0-1: refuse before anything starts")]
+    selftest = text[text.index('if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then'):text.index("# refuse before anything starts")]
     assert selftest.count("_probe_retry ") >= 8

@@ -1,4 +1,4 @@
-"""v0.16.39 B-8 witnesses: the generated password survives restarts.
+"""v0.16.39 witnesses: the generated password survives restarts.
 
 RED-first: all persistence assertions FAIL on the 0.16.38 baseline
 (resolve_server_password generates fresh every call, never reads the file).

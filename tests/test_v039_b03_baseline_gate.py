@@ -1,4 +1,4 @@
-"""B-3 baseline-gated scan witnesses (v0.16.39 review decision 3.1).
+"""Baseline-gated scan witnesses (v0.16.39 review decision 3.1).
 
 Covers the three required witnesses:
   1. the gate PASSES on the current lockfile's advisories when the baseline is in place;

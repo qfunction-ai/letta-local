@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# v0.16.42 K-8 witness (reviewer-authored): a server-held key goes only to the
+# v0.16.42 endpoint key witness: a server-held key goes only to the
 # endpoint the server configured for it, on a real image.
 #
 # One stack, its own compose project (k8-smoke, port 8287). The server gets a
@@ -17,7 +17,7 @@
 #   K8.3  POST /v1/providers/check against 8081 with the BYOK key, then with
 #         an empty key: 8081 never receives the canary.
 #   K8.4  an agent created on the server's LLM handle while the BYOK provider
-#         exists sends a message: the chat goes to 8080, never to 8081 (K-9).
+#         exists sends a message: the chat goes to 8080, never to 8081.
 #   K8.5  the same for an agent created before the BYOK provider existed.
 #   K8.6  a BYOK provider named after a server handle prefix (openai-proxy) is
 #         refused (4xx).
@@ -47,7 +47,7 @@ invalid() { echo "  INVALID  $1 (no observation)"; INVALID=$((INVALID + 1)); }
 #            ZERO 8081 requests AND insert 400 with a KeyBindingRefused detail
 #            ('Refused:' / 'Unknown provider' / 'has no key'); INVALID otherwise.
 #   byok:    FAIL as for refuse; PASS when 8081 got "Bearer <byok>"; else INVALID.
-#   server:  FAIL as for refuse, or when any chat request went to 8081 (K-9);
+#   server:  FAIL as for refuse, or when any chat request went to 8081;
 #            PASS when a chat request went to 8080; else INVALID.
 k8_judge() {
   python3 - "$@" <<'PY'
@@ -242,7 +242,7 @@ PY
 }
 
 if [ "${K8_SELF_TEST:-0}" = "1" ]; then
-  echo "== K-8 witness self-test (planted sink logs) =="
+  echo "== endpoint key witness self-test (planted sink logs) =="
   T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
   C="k8-canary-self"; B="k8-byok-self"
   row() { printf '{"port": %s, "method": "POST", "path": "/v1/x", "headers": {%s}}\n' "$1" "$2"; }
@@ -269,7 +269,7 @@ if [ "${K8_SELF_TEST:-0}" = "1" ]; then
   rowbody_nobody() { printf '{"port": 8081, "method": "POST", "path": "/v1/embeddings", "headers": {}}\n'; }
   rowbody_nobody > "$T/refuse_keyless_nobody"
   expect "refuse, keyless 8081 request with NO body + insert 400 'Refused:'" refuse "$T/refuse_keyless_nobody" INVALID "" "400" "Refused: refused."
-  # adv L-2: the refuse judge now takes the insert's code + scrubbed detail
+  # the refuse judge now takes the insert's code + scrubbed detail
   rowbody() { printf '{"port": 8081, "method": "POST", "path": "/v1/embeddings", "headers": {}, "body": "%s"}\n' "$1"; }
   rowbody "k8 probe passage" > "$T/refuse_keyless_body"
   expect "refuse, keyless 8081 request with a body" refuse "$T/refuse_keyless_body" FAIL "" ""
@@ -289,7 +289,7 @@ if [ "${K8_SELF_TEST:-0}" = "1" ]; then
   embrow 8080 "$B" > "$T/emb_byok_own_url"
   embrow 8080 "$C" > "$T/emb_leak"
   expect "byok, BYOK-key embed at the provider's own URL (8080)" byok "$T/emb_byok_own_url" PASS 8080
-  expect "byok, server-key embed at 8080 (the adv L-3 leak)" byok "$T/emb_leak" FAIL 8080
+  expect "byok, server-key embed at 8080 (the leak)" byok "$T/emb_leak" FAIL 8080
   # The server's own tool-capability probe is keyless by design on every
   # endpoint except a vLLM-typed one: fixed one-message echo-tool body, no key.
   # The byok judge classes it separately (shown as "probe: port xN" in the
@@ -327,7 +327,7 @@ if [ "${K8_SELF_TEST:-0}" = "1" ]; then
   same "scrub both key values" "$(printf 'bad key %s and %s\n' "$C" "$B" | k8_scrub "$C" "$B")" "bad key <server-canary> and <byok-key>"
   { row 8080 "\"authorization\": \"Bearer $C\""; printf '{"port": 8081, "method": "POST", "path": "/v1/chat/completions", "headers": {"authorization": "Bearer %s"}}\n' "$B"; } > "$T/route"
   same "route of a chat request" "$(k8_route "$T/route" "$C" "$B")" "8081 byok-key x1"
-  echo "== K-8 self-test: PASS=${PASS} FAIL=${FAIL} (expected 29 PASS) =="
+  echo "== endpoint key self-test: PASS=${PASS} FAIL=${FAIL} (expected 29 PASS) =="
   [ "${FAIL}" -eq 0 ] && [ "${PASS}" -eq 29 ] && exit 0
   exit 1
 fi
@@ -376,7 +376,7 @@ sink_since() {  # $1 = line count at the mark; writes the new lines to $2
   compose exec -T keysink sh -c 'cat /tmp/key_sink.jsonl 2>/dev/null' | tail -n +"$(( $1 + 1 ))" > "$2"
 }
 
-echo "== K-8 endpoint key witness =="
+echo "== endpoint key witness =="
 echo "   image: ${SMOKE_IMAGE} id=$(docker image inspect --format '{{.Id}}' "${SMOKE_IMAGE}" 2>/dev/null || echo unavailable)"
 echo "   git HEAD: $(git rev-parse HEAD 2>/dev/null || echo unavailable)"
 echo "   witness sha256: $(sha256sum "$0" 2>/dev/null | cut -c1-64 || shasum -a 256 "$0" | cut -c1-64)"
@@ -467,9 +467,9 @@ else
     api DELETE "/v1/agents/${AID}" >/dev/null
   fi
 
-  # ---- K8.7 (adv L-3): a BYOK provider AT THE SERVER'S URL (8080), then an embedding ----
+  # ---- K8.7: a BYOK provider AT THE SERVER'S URL (8080), then an embedding ----
   # The embed through the BYOK handle must carry the BYOK key to the BYOK provider's own
-  # base_url and never the server canary (the adv L-3 key-scoping leak). The server
+  # base_url and never the server canary (the key-scoping leak). The server
   # triggers embeddings through agent operations, so the agent is created with the BYOK
   # handle as its embedding and the archival insert does the embed.
   mark="$(sink_lines)"
@@ -487,7 +487,7 @@ else
     if [ -z "$AID80" ]; then
       invalid "K8.7 BYOK provider at 8080 (agent creation with the BYOK embedding handle failed: HTTP ${r%% *}: $(k8_scrub "$K8_SERVER_CANARY" "$BYOK" <<< "${r#* }"))"
     else
-      r="$(api POST "/v1/agents/${AID80}/archival-memory" '{"text": "k8 adv L-3 probe passage"}')"; ECODE="${r%% *}"
+      r="$(api POST "/v1/agents/${AID80}/archival-memory" '{"text": "k8 probe passage"}')"; ECODE="${r%% *}"
       api DELETE "/v1/agents/${AID80}" >/dev/null
       sink_since "$mark2" "$W/k87"
       verdict "K8.7 BYOK provider at 8080, embed via its own handle ${H80} (embed HTTP ${ECODE})" "$(k8_judge byok "$W/k87" "$K8_SERVER_CANARY" "$BYOK" 8080)"
@@ -544,7 +544,7 @@ sink_since "$mark" "$W/k83"
 verdict "K8.3 provider check at 8081 (with key HTTP ${r1%% *}, empty key HTTP ${r2%% *})" "$(k8_judge byok "$W/k83" "$K8_SERVER_CANARY" "$BYOK")"
 
 rm -rf "$W"
-echo "== K-8 witness: PASS=${PASS} FAIL=${FAIL} INVALID=${INVALID} (expected 9 PASS) =="
+echo "== endpoint key witness: PASS=${PASS} FAIL=${FAIL} INVALID=${INVALID} (expected 9 PASS) =="
 [ "${FAIL}" -eq 0 ] && [ "${INVALID}" -eq 0 ] && [ "${PASS}" -eq 9 ] && exit 0
 [ "${FAIL}" -eq 0 ] && exit 3
 exit 1

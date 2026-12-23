@@ -145,7 +145,7 @@ class TestAddressValidation:
         assert ip in pinned
 
     def test_validate_prefers_ipv4(self, monkeypatch):
-        """A-2: mixed v4/v6 answer -> the IPv4 address is pinned (an
+        """Mixed v4/v6 answer -> the IPv4 address is pinned (an
         IPv6-first answer on an IPv4-only host must not break the fetch)."""
         import letta.helpers.message_helper as mh
 
@@ -159,7 +159,7 @@ class TestAddressValidation:
         assert _validate_image_fetch_address("http://example.com/x") == str(v4)
 
     def test_validate_ipv6_only_answer(self, monkeypatch):
-        """A-2: IPv6-only answer -> the (validated) IPv6 is pinned."""
+        """IPv6-only answer -> the (validated) IPv6 is pinned."""
         import letta.helpers.message_helper as mh
 
         v6 = ipaddress.ip_address("2606:2800:220:1:248:1899:10:10")

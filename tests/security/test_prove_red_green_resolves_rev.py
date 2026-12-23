@@ -4,7 +4,7 @@ The script runs `git -C <worktree> checkout <fix>^` and `<fix>` to swap product 
 HEAD~1 then resolves against the worktree's own HEAD (the fix commit), not the caller's, so RED and GREEN
 silently used the wrong commits. This builds a four-commit repo and proves the fix commit as HEAD~1.
 
-Every git and script call here runs without the caller's GIT_* variables (the P0-10 convention). Git exports GIT_DIR (and others)
+Every git and script call here runs without the caller's GIT_* variables. Git exports GIT_DIR (and others)
 to hooks, and this file runs inside the pre-push hook: an inherited GIT_DIR would point these commands at
 the caller's repository instead of the temporary one.
 """

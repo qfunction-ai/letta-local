@@ -65,7 +65,7 @@ def test_witness_self_test_passes(tmp_path):
         ["bash", str(WITNESS)], env=_env(tmp_path, K8_SELF_TEST="1"), cwd=tmp_path, capture_output=True, text=True, timeout=120
     )
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "== K-8 self-test: PASS=29 FAIL=0 (expected 29 PASS) ==" in r.stdout
+    assert "== endpoint key self-test: PASS=29 FAIL=0 (expected 29 PASS) ==" in r.stdout
     assert _stub_log(tmp_path) == ""
 
 
@@ -352,7 +352,7 @@ def _stub_run(tmp_path, mode="clean", renamed=False, reserved_ok=False, reserved
 def test_live_path_against_stubs_passes_and_prints_no_key(tmp_path):
     r, out = _stub_run(tmp_path)
     assert r.returncode == 0, out
-    assert "== K-8 witness: PASS=9 FAIL=0 INVALID=0 (expected 9 PASS) ==" in out, out
+    assert "== endpoint key witness: PASS=9 FAIL=0 INVALID=0 (expected 9 PASS) ==" in out, out
     assert "PASS  K8.7 BYOK provider at 8080, embed via its own handle k8byok80/text-embedding-3-small (embed HTTP 200) (8080:byok-key=1)" in out, out
     assert "server LLM handle: openai-proxy/k8-model" in out
     assert "tried k8byok/k8-model: HTTP 200" in out
@@ -390,7 +390,7 @@ def test_live_path_k8_6_invalid_on_4xx_that_is_not_the_refusal(tmp_path):
     assert r.returncode == 3, out  # exit 3: no FAIL but INVALID>0
     assert "INVALID  K8.6 BYOK provider named openai-proxy (HTTP 422: " in out, out
     assert "the refusal reason is unproven" in out, out
-    assert "== K-8 witness: PASS=8 FAIL=0 INVALID=1 (expected 9 PASS) ==" in out, out
+    assert "== endpoint key witness: PASS=8 FAIL=0 INVALID=1 (expected 9 PASS) ==" in out, out
 
 
 def test_live_path_k8_1_invalid_when_the_insert_succeeds_with_no_traffic(tmp_path):
@@ -417,7 +417,7 @@ def test_live_path_k8_6_invalid_on_400_with_an_unrelated_detail(tmp_path):
     assert r.returncode == 3, out  # exit 3: no FAIL but INVALID>0
     assert "INVALID  K8.6 BYOK provider named openai-proxy (HTTP 400: " in out, out
     assert "the refusal reason is unproven" in out, out
-    assert "== K-8 witness: PASS=8 FAIL=0 INVALID=1 (expected 9 PASS) ==" in out, out
+    assert "== endpoint key witness: PASS=8 FAIL=0 INVALID=1 (expected 9 PASS) ==" in out, out
 
 
 def test_api_keeps_whole_response_bodies():

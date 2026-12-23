@@ -1,4 +1,4 @@
-"""v0.16.40 (U-8) live telemetry witness.
+"""v0.16.40 live telemetry witness.
 
 Runs INSIDE the container against a no-keys, no-telemetry server: captures
 outbound connections during a full quick-start flow. Allowed destinations:

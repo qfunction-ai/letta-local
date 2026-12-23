@@ -41,7 +41,7 @@ RUN uv python install 3.12.12
 COPY pyproject.toml uv.lock README.md ./
 
 # Install dependencies before copying source — source changes don't invalidate the dep cache
-# v0.16.40 C-2 step 1: explicit extras, not --all-extras. The dev extra is
+# explicit extras, not --all-extras. The dev extra is
 # GONE (test tooling in a production image; 43 advisory IDs of noise — pytest,
 # virtualenv, tornado, filelock). Remaining extras pending the consumer matrix
 # (plans/V016_40_CONSUMER_EXTRAS_REQUEST.md): postgres+sqlite+server+external-tools

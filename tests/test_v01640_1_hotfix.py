@@ -4,7 +4,7 @@ Every test here is RED on v0.16.40 (verified pre-fix) and must stay green:
 - : model-supplied tool argument names/values were interpolated as raw
   code into the sandbox script (three vectors: the args_json_schema branch,
   the coercion block, and allow_unsafe_eval=True on annotation strings).
-- A-1: HOST was never exported by startup.sh, so app.py's os.getenv("HOST")
+- HOST was never exported by startup.sh, so app.py's os.getenv("HOST")
   fell back to "localhost" and the U-7 guard misclassified a 0.0.0.0 bind.
 """
 
@@ -216,17 +216,17 @@ class TestS1SourceGuards:
 
 
 # ---------------------------------------------------------------------------
-# A-1: HOST export +  guard honesty
+# HOST export +  guard honesty
 # ---------------------------------------------------------------------------
 
 class TestA1HostExport:
     def test_startup_sh_exports_host(self):
         src = open(os.path.join(REPO_ROOT, "letta/server/startup.sh")).read()
-        assert "export HOST" in src, "startup.sh must export HOST (A-1)"
+        assert "export HOST" in src, "startup.sh must export HOST"
 
     def test_dockerfile_env_host(self):
         src = open(os.path.join(REPO_ROOT, "Dockerfile")).read()
-        assert "HOST=0.0.0.0" in src, "Dockerfile must set ENV HOST=0.0.0.0 (A-1)"
+        assert "HOST=0.0.0.0" in src, "Dockerfile must set ENV HOST=0.0.0.0"
 
 
 class TestK1GuardAdvisoryLog:
@@ -364,14 +364,14 @@ def _ok_response():
 
 
 # ---------------------------------------------------------------------------
-# T-1 / T-2 (interim review 2026-11-26 10:30): sibling gaps
+# Sibling gaps
 # ---------------------------------------------------------------------------
 
 from letta.services.tool_sandbox.typescript_generator import convert_param_to_ts_value
 
 
 class TestT1TypescriptNumberInjection:
-    """T-1: convert_param_to_ts_value(number/integer, str) used str(),
+    """convert_param_to_ts_value(number/integer, str) used str(),
     emitting model-supplied strings verbatim into TypeScript code."""
 
     def test_numeric_string_hostile_payload_rejected(self):

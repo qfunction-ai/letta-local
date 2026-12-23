@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/smoke/post_evidence.sh  (reviewer-authored, the maintainer 15:02 PT; commit unchanged)
+# scripts/smoke/post_evidence.sh
 #
 # Runs a rig and posts ITS OWN output to the review issue, so no person or
 # agent transcribes results. The comment carries: git HEAD, tree state, the
@@ -16,7 +16,7 @@
 # The run's environment passes through (SMOKE_IMAGE, SMOKE_MODEL,
 # SMOKE_PROMPT_MODEL, OLD_IMAGE, NEW_IMAGE, ...). The secret scan runs on the
 # log BEFORE anything is posted; on a hit nothing is posted (exit 2).
-# A failed post exits 3. P0-1/P0-13: before the rig runs, a preflight
+# A failed post exits 3. Before the rig runs, a preflight
 # refuses (exit 4, nothing run, nothing posted) when the rig's inputs are
 # missing, when EVIDENCE_ISSUE is unset (no default issue), or when the
 # GitHub credentials can't read the issue. GitHub access comes from
@@ -39,7 +39,7 @@ kind, rig, log, rc, outdir = sys.argv[1:6]
 dry = os.environ.get("EVIDENCE_DRY_RUN") == "1"
 raw = open(log, "rb").read()
 text = raw.decode("utf-8", errors="replace")
-# P0-4: the one secret scan (scripts/secret_scan.py) runs on the log before anything is built or posted.
+# the one secret scan (scripts/secret_scan.py) runs on the log before anything is built or posted.
 # A missing or failing scanner refuses too (fail closed).
 _scan = subprocess.run([sys.executable, os.path.join("scripts", "secret_scan.py"), log], capture_output=True, text=True)
 if _scan.returncode != 0:

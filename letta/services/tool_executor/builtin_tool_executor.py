@@ -95,7 +95,7 @@ def _make_pinned_adapter(pinned_ip, orig_host, scheme, http_adapter_cls):
             # before _new_conn runs — urllib3's connect() reads it for
             # SNI and certificate verification. The broken form set it
             # on the returned socket, where no such attribute exists, so
-            # the IP was used for SNI/cert (the reviewer's reproduction).
+            # the IP was used for SNI/cert.
             self2._dns_host = self2._pinned_ip_addr
             self2.server_hostname = self2._orig_hostname
             return HTTPSConnection._new_conn(self2)

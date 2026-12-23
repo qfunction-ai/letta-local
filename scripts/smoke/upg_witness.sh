@@ -18,7 +18,7 @@
 # smoke-data at /root/.letta (a .40-era line) ON TOP of the base /data/letta
 # mount, so gen 2 booted on the old layout and refused tools BY DESIGN
 # by design, tools refused). v2 writes its own per-generation overrides instead.
-# v3 (reviewer-authored, the duplicate-tool-call-policy migration): UPG_FROM=0.16.40.1|0.16.41 picks the
+# v3 (the duplicate-tool-call-policy migration): UPG_FROM=0.16.40.1|0.16.41 picks the
 # shipped version (provenance: OLD_IMAGE's startup.sh must match that tag's).
 # From 0.16.41 there is no layout move (both generations use /data/letta).
 # Both paths plant a duplicate tool-call policy in gen 1 (one saved through
@@ -1350,7 +1350,7 @@ if [ "${UPG_FROM}" = "0.16.43" ]; then
     if [ "${KEYLESS_REFUSED:-0}" != "0" ]; then
       echo "== STOP: 0.16.43 refuses to boot without a key =="
       echo "  The plan assumed .43 boots keyless (encryption-required-by-default arrived in .44)."
-      echo "  Do not invent an opt-out here: report this to the reviewer and stop."
+      echo "  Do not invent an opt-out here: report this and stop."
     fi
     inv "gen-1 server never became healthy (keyless)"
     exit 3

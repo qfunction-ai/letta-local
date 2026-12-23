@@ -244,7 +244,7 @@ class TestSourceShape:
 
 
 class TestR1NoRawFallback:
-    """R-1: execution must consume canonical_args[tc.id] with NO
+    """Execution must consume canonical_args[tc.id] with NO
     raw re-parse fallback. A missing entry is rejected with a named error."""
 
     def test_v3_no_fallback_in_source(self):

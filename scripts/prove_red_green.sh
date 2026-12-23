@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # usage: scripts/prove_red_green.sh <fix-commit> <pytest-node> [<pytest-node>...]
 # Optional: TESTS_FROM=<rev> copies the test files named in the nodes from
-# <rev> into the worktree (for tests written after the fix, e.g. R-1/R-3).
+# <rev> into the worktree (for tests written after the fix).
 # v1.1: only pytest exit 1 (tests failed) counts as RED; any other exit
 # (2 interrupted, 3 internal, 4 usage/file not found, 5 no tests) is an ERROR.
 # v1.2: a fix that ADDS a product file has that file removed for RED, and a fix

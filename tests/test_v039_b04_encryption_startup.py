@@ -1,4 +1,4 @@
-"""v0.16.39 B-4 witnesses: fail loudly when secrets would be stored in plaintext.
+"""v0.16.39 witnesses: fail loudly when secrets would be stored in plaintext.
 
 RED-first protocol: (a) and (b) must FAIL on the 0.16.38 baseline (the startup
 helper does not exist); (c) is a regression guard (green on baseline by design —

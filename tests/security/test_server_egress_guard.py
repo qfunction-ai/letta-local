@@ -149,7 +149,7 @@ def test_executor_pinned_all_internal_raises(monkeypatch):
 
 
 def test_executor_pinned_dual_stack_returns_the_ipv4(monkeypatch):
-    """D-1 (a): a mixed public IPv4 + public IPv6 answer previously raised
+    """A mixed public IPv4 + public IPv6 answer previously raised
     TypeError (the families don't compare under a bare sorted); the
     version-keyed sort pins the public IPv4."""
     from letta.services.tool_executor import builtin_tool_executor as bte
@@ -164,7 +164,7 @@ def test_executor_pinned_dual_stack_returns_the_ipv4(monkeypatch):
 
 
 def test_executor_pinned_v6_only_returns_the_lowest(monkeypatch):
-    """D-1 (b): only public IPv6 answers -> the lowest one (same-family
+    """Only public IPv6 answers -> the lowest one (same-family
     comparison, unchanged behavior)."""
     from letta.services.tool_executor import builtin_tool_executor as bte
 
@@ -178,7 +178,7 @@ def test_executor_pinned_v6_only_returns_the_lowest(monkeypatch):
 
 
 def test_executor_pinned_v4_and_loopback_v6_pins_the_ipv4(monkeypatch):
-    """D-1 (c): a public IPv4 + a loopback IPv6 (refused by the judgment)
+    """A public IPv4 + a loopback IPv6 (refused by the judgment)
     -> the IPv4."""
     from letta.services.tool_executor import builtin_tool_executor as bte
 
@@ -191,7 +191,7 @@ def test_executor_pinned_v4_and_loopback_v6_pins_the_ipv4(monkeypatch):
     assert pinned == "93.184.216.34"
 
 
-# --- D-2: the deprecated / documentation IPv6 ranges ---
+# --- The deprecated / documentation IPv6 ranges ---
 
 
 def test_fec0_site_local_refused():

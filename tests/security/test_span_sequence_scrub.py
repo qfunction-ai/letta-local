@@ -1,6 +1,6 @@
 """L6: the span-export scrubber closes two gaps.
 
-E-1: EVERY exported attribute is scrubbed — events carried only
+EVERY exported attribute is scrubbed — events carried only
 exception.message/exception.stacktrace through the message scrub, but
 log_event records tool arguments and results on ordinary event
 attributes, and those exported verbatim. A single helper now scrubs a
@@ -8,7 +8,7 @@ value: a str through the message scrub, a list or tuple of strings
 element by element (returned as the same type), URL keys through
 _url_for_span. Span attributes no longer skip non-str values.
 
-E-2: userinfo shapes that slipped through — the authority cut assumed
+Userinfo shapes that slipped through — the authority cut assumed
 the userinfo contained no '/', and JSON-escaped (backslash-slash) text
 broke the '://' marker. A userinfo-tail sweep now runs on the whole
 value BEFORE the token pass: for each '@' from the right, the zone
@@ -69,7 +69,7 @@ def _export(span):
     return inner.spans
 
 
-# --- E-1: every event attribute scrubbed; sequences kept as sequences ---
+# --- Every event attribute scrubbed; sequences kept as sequences ---
 
 
 def test_event_args_tuple_and_scalars_scrubbed():
@@ -119,7 +119,7 @@ def test_span_attribute_tuple_is_scrubbed():
     assert "P4" not in repr(got)
 
 
-# --- E-2: the userinfo shapes that leaked ---
+# --- The userinfo shapes that leaked ---
 
 
 @pytest.mark.parametrize(

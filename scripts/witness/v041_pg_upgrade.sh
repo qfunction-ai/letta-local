@@ -20,7 +20,7 @@ IMG="${WITNESS_IMAGE:-letta-local:v041-dev}"
 NET=w041net
 FAIL=0
 
-# I12-2 canaries: prove the asserts can fail.
+# prove the asserts can fail.
 #   CANARY=restart: the restart-mode checks run against an UNMODIFIED image
 #   (the reload is NOT broken) — the restart-branch-line assert must FAIL.
 #   CANARY=exit: the container exits early for an UNRELATED reason (entry
@@ -172,7 +172,7 @@ fi
 
 # NOTE (AA-2 nit): PGPASSWORD on the docker exec command line is acceptable
 # ONLY for this throwaway witness volume — never copy this pattern into the
-# rig or product code (U-3: /proc/<pid>/cmdline is world-readable).
+# rig or product code (/proc/<pid>/cmdline is world-readable).
 GENPW=$(docker exec w-new cat /data/letta/pg_password 2>/dev/null || echo "")
 if [ -z "$GENPW" ]; then
   w_fail "generated password file missing"

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""The one secret scan for posted evidence and logs (v0.16.42 P0-4).
+"""The one secret scan for posted evidence and logs.
 
 Usage: secret_scan.py FILE [FILE ...]
 Exit 0 = clean, 1 = a possible secret (pattern name and line numbers printed, never the match), 2 = usage
-error. post_evidence.sh runs it on every log before posting; the reviewer kit's post_log.sh uses it too.
+error. post_evidence.sh runs it on every log before posting.
 
 Environment:
   SECRET_SCAN_ALLOW  a file of exact strings (one per line) that are approved test fixtures; they are masked

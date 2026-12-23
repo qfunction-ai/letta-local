@@ -198,7 +198,7 @@ class TestMissingContentType:
 
 
 class TestW1SingleLookup:
-    """W-1 (348518b review): one DNS lookup per URL, ever. The old
+    """One DNS lookup per URL, ever. The old
     `_pin_host_to_ip` did a second lookup and fell back to the UNPINNED
     url when it failed — an attacker answering validation with a public IP
     and connect with 127.0.0.1. These witnesses pin the structural
@@ -209,7 +209,7 @@ class TestW1SingleLookup:
         import ipaddress as _ipa
 
         def fake_getaddrinfo(host, *a, **kw):
-            # A-1: count only lookups of HOSTNAMES. The transport resolves
+            # Count only lookups of HOSTNAMES. The transport resolves
             # the pinned numeric literal too (instantly); that must not
             # inflate the count or the witness tests the wrong thing.
             try:
