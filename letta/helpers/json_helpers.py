@@ -169,7 +169,8 @@ def _strip_one_code_fence(text: str) -> str:
     whole reply and decides.
     """
     stripped = text.strip()
-    if not stripped.startswith("```"):
+    # words on the fence's own line are prose too, and prose makes it a text reply
+    if not re.match(r"```[\w+-]*[ \t]*(\r?\n|$)", stripped):
         return stripped
     # the opening fence, then the optional language tag
     lines = stripped.split("\n")
@@ -180,7 +181,7 @@ def _strip_one_code_fence(text: str) -> str:
     # drop the closing fence line (the last non-empty line, if it is a fence)
     while lines and not lines[-1].strip():
         lines.pop()
-    if lines and lines[-1].strip().startswith("```"):
+    if lines and lines[-1].strip() == "```":
         lines.pop()
     return "\n".join(lines).strip()
 

@@ -588,7 +588,9 @@ class OpenAIClient(LLMClientBase):
             from letta.agents.helpers import format_tools_as_text
 
             tool_count = len(tools)
-            tool_documentation = format_tools_as_text(tools)
+            tool_documentation = format_tools_as_text(
+                tools, a_call_is_required=force_tool_call is not None or requires_subsequent_tool_call
+            )
             # Inject tool docs into the system message
             system_msg = request_messages[0]
             # Handle both string and list[TextContent] content formats

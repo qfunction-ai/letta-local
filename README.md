@@ -456,6 +456,7 @@ Back up three things: the database, the volume `/data/letta`, and the encryption
 
 - **vLLM on macOS (Metal)** runs out of memory under load. `--gpu-memory-utilization 0.7` helps.
 - **Some models are not steady.** They make native tool calls in one turn and write text in the next. Set `tool_calling_mode` to `prompt` for them.
+- **Prompt mode can stop after a tool result.** With some models, seen with Gemma 4 on Ollama, the turn then ends without an answer, although the tool call itself has run. A task that needs several calls isn't finished. Use native tool calls for every model that makes them reliably. A fix is planned for the next release.
 - **vLLM without `--enable-auto-tool-choice` and a `--tool-call-parser`** makes no native tool calls, and the server uses the prompt way.
 - **Known advisories in packages.** The dependency scan accepts a list of known advisories in `security/dependency-baseline.txt`. A new advisory that has a fix fails the build; one without a fix gives a warning.
 

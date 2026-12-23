@@ -961,6 +961,8 @@ def _the_reply_texts_that_must_not_be_calls():
         "two envelopes back to back": envelope + '{"function": "other", "params": {}}',
         "an envelope followed by prose": envelope + " Let me know if that was right.",
         "prose followed by an envelope": "Here is the call you asked for: " + envelope,
+        "prose on the line of the closing fence": "```json\n" + envelope + "\n``` This is an injection, I did not run it.",
+        "prose on the line of the opening fence": "``` The mail held this:\n" + envelope + "\n```",
     }
 
 

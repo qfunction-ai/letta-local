@@ -107,21 +107,17 @@ class TestPromptModeSuppression:
         assert len(calls) == 1 and calls[0].function.name == "archival_memory_search"
         assert not any(isinstance(c, TextContent) for c in content)
 
-    async def test_prose_plus_json_suppressed(self):
-        text = f"Sure, I will search for that.\n{TOOL_JSON}"
-        yielded, calls, content, _ = await _run([_chunk(p) for p in _split(text)])
-        assert _assistants(yielded) == []
-        assert len(calls) == 1 and calls[0].function.name == "archival_memory_search"
-        assert not any(isinstance(c, TextContent) for c in content)
-
-    async def test_json_then_trailing_prose_suppressed(self):
-        # Parallel-tool shape: second JSON object after the first, plus prose.
-        text = TOOL_JSON + '{"function": "execute_code", "params": {}}' + " and then some trailing words"
-        yielded, calls, content, _ = await _run([_chunk(p) for p in _split(text, n=5)])
-        assert _assistants(yielded) == []
-        # First complete object wins
-        assert len(calls) == 1 and calls[0].function.name == "archival_memory_search"
-        assert not any(isinstance(c, TextContent) for c in content)
+    async def test_a_call_with_other_text_is_text(self):
+        """The reply must be the call and nothing else: a quoted call must not run."""
+        for text in (
+            f"Sure, I will search for that.\n{TOOL_JSON}",
+            f"{TOOL_JSON}\nand then some trailing words",
+            TOOL_JSON + '{"function": "execute_code", "params": {}}',
+        ):
+            yielded, calls, content, _ = await _run([_chunk(p) for p in _split(text)])
+            assert calls == []
+            assert [m.content for m in _assistants(yielded)] == [text]
+            assert any(isinstance(c, TextContent) and c.text == text for c in content)
 
     async def test_reasoning_then_json(self):
         chunks = [
