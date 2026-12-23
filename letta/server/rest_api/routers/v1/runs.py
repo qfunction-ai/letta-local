@@ -451,7 +451,7 @@ async def abort_run(
     #    worst case a cosmetically wrong final status.)
     run = await runs_manager.update_run_by_id_async(
         run_id=run_id,
-        update=RunUpdate(status=RunStatus.cancelled),
+        update=RunUpdate(status=RunStatus.cancelled, stop_reason=StopReasonType.cancelled),
         actor=actor,
     )
 

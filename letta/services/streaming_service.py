@@ -248,6 +248,19 @@ async def _recover_the_duplicate_request(
 _the_pending_releases = set()
 
 
+def _a_release_ended(the_task) -> None:
+    """Log a failure here: a cancelled `shield` drops the exception, so
+    the caller may never see it.
+
+    The TYPE only, and NOT the traceback: the traceback carries the
+    exception's text, and the text is the provider's.
+    """
+    _the_pending_releases.discard(the_task)
+    if not the_task.cancelled() and the_task.exception() is not None:
+        the_name = type(the_task.exception()).__name__
+        logger.error(f"the end of a turn was not recorded, or its lock not released ({the_name})")
+
+
 async def _shielded(the_coro):
     """Await the coroutine, even if this scope is cancelled.
 
@@ -258,7 +271,7 @@ async def _shielded(the_coro):
     """
     the_task = asyncio.ensure_future(the_coro)
     _the_pending_releases.add(the_task)
-    the_task.add_done_callback(_the_pending_releases.discard)
+    the_task.add_done_callback(_a_release_ended)
     try:
         await asyncio.shield(the_task)
     except asyncio.CancelledError:
@@ -268,13 +281,11 @@ async def _shielded(the_coro):
         # delivered again, and a second plain await would cancel the
         # release itself.
         raise
-    except Exception as the_error:
+    except Exception:
         # the release is best-effort: a failure here must not fail
-        # the turn, and the lock's TTL is the backstop.
-        #
-        # The TYPE only, and NOT the traceback: the traceback carries
-        # the exception's text, and the text is the provider's.
-        logger.error(f"the end of a turn was not recorded, or its lock not released ({type(the_error).__name__})")
+        # the turn, and the lock's TTL is the backstop. The task's own
+        # callback logs it.
+        pass
 
 
 async def _the_end_of_the_turn(redis_client, lock_key: Optional[str], lock_token: Optional[str], the_update) -> None:
@@ -497,6 +508,9 @@ async def prepend_initial_run_ping(
             await stream_generator.athrow(e)
         except (StopAsyncIteration, RunCancelledException):
             pass
+        # It is suspended at its [DONE] now. Closing it runs its finally,
+        # and the finally releases the conversation's lock.
+        await stream_generator.aclose()
         raise
 
 
@@ -1002,18 +1016,24 @@ class StreamingService:
                         lock_token=lock_token,
                     )
             elif settings.track_agent_run and run and run_status:
-                await self.server.run_manager.update_run_by_id_async(
-                    run_id=run.id,
-                    conversation_id=lock_key,  # Use lock_key for lock release
-                    update=_merge_security_flags(
-                        RunUpdate(
-                            status=run_status,
-                            metadata=_the_metadata_for_the_surface(run_type, run_update_metadata, the_failed_with),
+                # a failed update releases the lock: the turn never starts
+                await _the_end_of_the_turn(
+                    redis_client,
+                    lock_key,
+                    lock_token,
+                    self.server.run_manager.update_run_by_id_async(
+                        run_id=run.id,
+                        conversation_id=lock_key,  # Use lock_key for lock release
+                        update=_merge_security_flags(
+                            RunUpdate(
+                                status=run_status,
+                                metadata=_the_metadata_for_the_surface(run_type, run_update_metadata, the_failed_with),
+                            ),
+                            agent_loop,
                         ),
-                        agent_loop,
+                        actor=actor,
+                        lock_token=lock_token,
                     ),
-                    actor=actor,
-                    lock_token=lock_token,
                 )
             elif lock_key and lock_token and the_turn_failed:
                 # The turn FAILED before the generator was returned, so
@@ -1604,7 +1624,7 @@ class StreamingService:
                             ),
                         )
                     )
-                if lock_key and lock_release_token and not (run_id and run_status):
+                if not (run_id and run_status):
                     # No run update will release the lock: either the
                     # runs are not tracked, or the run was never
                     # created, or it has no status.
@@ -1628,7 +1648,17 @@ class StreamingService:
                     # await of the release would leave the lock for
                     # its whole TTL - about sixteen minutes of busy
                     # 409s for the caller's own conversation.
-                    await _shielded(_release_the_conversation_lock(lock_release_client, lock_key, lock_release_token))
+                    await _shielded(_the_end_without_a_status())
+
+        async def _the_end_without_a_status() -> None:
+            """The lock's release, and the security flags a cancelled turn
+            collected: its status is already recorded, its flags are not."""
+            if lock_key and lock_release_token:
+                await _release_the_conversation_lock(lock_release_client, lock_key, lock_release_token)
+            if run_id and self.runs_manager and getattr(agent_loop, "_security_flags", None):
+                await self.runs_manager.update_run_by_id_async(
+                    run_id=run_id, update=_merge_security_flags(RunUpdate(), agent_loop), actor=actor
+                )
 
         return error_aware_stream()
 
@@ -2232,7 +2262,7 @@ class OpenAIChatCompletionsStreamTransformer:
                     # error chunk does not need it
                     the_error.setdefault("run_id", "")
                     return LettaErrorMessage(**the_error)
-                return None
+                raise ValueError("an error frame with no data")
 
             # strip SSE formatting
             if sse_string.startswith("data: "):
@@ -2263,11 +2293,9 @@ class OpenAIChatCompletionsStreamTransformer:
             return None
         except Exception as e:
             logger.warning(f"Failed to parse an SSE chunk ({type(e).__name__})")
-            if sse_string.startswith("event: error") or '"stop_reason"' in sse_string:
-                # an error frame or a stop reason that cannot be read is
-                # an error, and never a good ending
-                return LettaErrorMessage(run_id="", error_type="error", message="", detail=None)
-            return None
+            # A frame that cannot be read is an error, and never a good
+            # ending: it may have been the error, or part of the answer.
+            return LettaErrorMessage(run_id="", error_type="error", message="", detail=None)
 
     async def transform_stream(self, letta_stream: AsyncIterator) -> AsyncIterator[str]:
         """

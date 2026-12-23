@@ -135,8 +135,7 @@ class _TheStubHandler(BaseHTTPRequestHandler):
 
         # The failure AFTER the first chunk: the stream carries one
         # chunk with text, and then it breaks. The client sees the text
-        # and then the failure - which is the failure the reviewer
-        # describes.
+        # and then the failure.
         #
         # The bytes are CHUNKED: a header that says chunked and
         # unchunked bytes leaves the client reading the text as chunk
@@ -1174,8 +1173,9 @@ def test_the_parameters_that_cannot_be_parsed_are_refused(the_live_world):
         ({"n": float("inf")}, "n"),
         ({"n": "2.0"}, "n"),
         ({"logprobs": 0}, "logprobs"),
-        ({"stop": [1, 2, 3]}, "stop"),
-        ({"messages": [{"content": "no role here"}]}, "messages"),
+        # these two come from the schema, and its answer names nothing
+        ({"stop": [1, 2, 3]}, None),
+        ({"messages": [{"content": "no role here"}]}, None),
     ):
         the_body = {"model": the_live_world["agent_id"], "messages": [{"role": "user", "content": "hi"}], **the_extra}
         with httpx.Client(follow_redirects=True, timeout=60) as the_http:
@@ -1189,6 +1189,7 @@ def test_the_parameters_that_cannot_be_parsed_are_refused(the_live_world):
         )
         the_error = the_response.json().get("error", {})
         assert the_error.get("type") == "invalid_request", f"{the_extra} is not the surface's shape: {the_response.text[:200]}"
+        assert not the_name or the_name in the_error["message"], f"{the_extra}: {the_error['message']}"
 
 
 def _the_client(the_base_url, the_token, the_assertion):
@@ -1440,17 +1441,68 @@ def _wait_for_a_running_run(the_agent):
     raise AssertionError("no run started")
 
 
+def test_a_native_turn_without_a_lock_records_its_flags_when_it_is_aborted(the_live_world, monkeypatch):
+    """The native agent stream takes no conversation lock. An abort there
+    must not hide what the turn already found."""
+    from letta.agents.agent_loop import AgentLoop
+
+    the_real_load = AgentLoop.load
+    the_loops = []
+
+    def _and_keep_it(*args, **kwargs):
+        the_loops.append(the_real_load(*args, **kwargs))
+        return the_loops[-1]
+
+    monkeypatch.setattr(AgentLoop, "load", _and_keep_it)
+    the_agent = the_live_world["agent_id"]
+    _STATE.mode = "slow"
+    the_body = {"messages": [{"role": "user", "content": "hello"}], "stream_tokens": True}
+    the_turn = _in_the_background(lambda: _the_call(the_live_world, "POST", f"/v1/agents/{the_agent}/messages/stream", json=the_body))
+    the_run = _wait_for_a_running_run(the_agent)
+    the_loops[-1]._security_flags.append({"type": "a-test-flag"})
+    assert _the_call(the_live_world, "POST", f"/v1/runs/{the_run.id}/abort").status_code == 200
+    assert the_turn.result(30).status_code == 200
+    the_row = next(a_row for a_row in _the_run_row(the_agent) if a_row.id == the_run.id)
+    assert (the_row.status, the_row.stop_reason) == ("cancelled", "cancelled")
+    assert (the_row.metadata_ or {}).get("security_flags") == [{"type": "a-test-flag"}]
+
+
+@pytest.mark.parametrize("the_route", ["cancel", "abort"])
 @pytest.mark.parametrize("the_stream", [True, False])
-def test_a_cancelled_turn_is_one_error_and_frees_the_conversation(the_live_world, the_stream):
+def test_a_cancelled_turn_is_one_error_and_frees_the_conversation(the_live_world, monkeypatch, the_stream, the_route):
+    """Both ways to stop a turn, and what the turn still has to record."""
+    from letta.agents.agent_loop import AgentLoop
+    from letta.monitoring.load_gate import get_load_gate
+
+    the_real_load = AgentLoop.load
+    the_flag = {"type": "a-test-flag"}
+    the_loops = []
+
+    def _and_keep_it(*args, **kwargs):
+        the_loops.append(the_real_load(*args, **kwargs))
+        return the_loops[-1]
+
+    monkeypatch.setattr(AgentLoop, "load", _and_keep_it)
+    the_turns_before = get_load_gate()._fg_count
     the_agent = the_live_world["agent_id"]
     _STATE.mode = "slow"
     the_turn = _in_the_background(lambda: _a_turn(the_live_world, the_stream))
     the_run = _wait_for_a_running_run(the_agent)
-    the_cancel = _the_call(the_live_world, "POST", f"/v1/agents/{the_agent}/messages/cancel", json={"run_ids": [the_run.id]})
+    assert get_load_gate()._fg_count == the_turns_before + 1, "the turn was not counted, so this case proves nothing"
+    # raised in mid-turn, after the update that says `running`
+    the_loops[-1]._security_flags.append(the_flag)
+    if the_route == "cancel":
+        the_cancel = _the_call(the_live_world, "POST", f"/v1/agents/{the_agent}/messages/cancel", json={"run_ids": [the_run.id]})
+    else:
+        the_cancel = _the_call(the_live_world, "POST", f"/v1/runs/{the_run.id}/abort")
     assert the_cancel.status_code == 200, the_cancel.text[:200]
     _is_one_error(the_turn.result(30), the_stream, "cancelled", 409)
-    assert _the_run_row(the_agent)[0].status == "cancelled"
+    monkeypatch.undo()
     _the_next_turn_is_free(the_live_world)
+    the_row = next(a_row for a_row in _the_run_row(the_agent) if a_row.id == the_run.id)
+    assert (the_row.status, the_row.stop_reason) == ("cancelled", "cancelled")
+    assert the_row.metadata_["security_flags"] == [the_flag]
+    assert get_load_gate()._fg_count == the_turns_before, "the turn is over and still counted"
 
 
 @pytest.mark.parametrize("the_stream", [True, False])
@@ -1552,6 +1604,34 @@ def test_a_database_lock_before_the_turn_says_when_to_retry(the_live_world, monk
     assert the_response.status_code == 409, the_response.text[:200]
     assert the_response.headers.get("retry-after") == "1"
     assert "x-should-retry" not in the_response.headers
+    assert "the-private-text" not in the_response.text
+
+
+@pytest.mark.parametrize("the_surface", [True, False])
+def test_a_database_deadlock_says_when_to_retry(the_live_world, monkeypatch, the_surface):
+    """The error as SQLAlchemy raises it for asyncpg: `orig` is the
+    dialect's own error, and the driver's class is only its cause."""
+    from asyncpg.exceptions import DeadlockDetectedError
+    from sqlalchemy.dialects.postgresql.asyncpg import AsyncAdapt_asyncpg_dbapi
+    from sqlalchemy.exc import DBAPIError
+
+    from letta.services.agent_manager import AgentManager
+
+    async def _deadlocks(self, *args, **kwargs):
+        the_cause = DeadlockDetectedError("the-private-text")
+        the_error = AsyncAdapt_asyncpg_dbapi.Error("the-private-text")
+        the_error.pgcode = the_error.sqlstate = the_cause.sqlstate
+        the_error.__cause__ = the_cause
+        raise DBAPIError("SELECT the-private-text", {}, the_error)
+
+    if the_surface:
+        monkeypatch.setattr(AgentManager, "validate_agent_exists_async", _deadlocks)
+        the_response, _ = _a_turn(the_live_world, False)
+    else:
+        monkeypatch.setattr(AgentManager, "get_agent_by_id_async", _deadlocks)
+        the_response = _the_call(the_live_world, "GET", f"/v1/agents/{the_live_world['agent_id']}")
+    assert the_response.status_code == 409, the_response.text[:200]
+    assert the_response.headers.get("retry-after") == "1"
     assert "the-private-text" not in the_response.text
 
 
@@ -1663,7 +1743,16 @@ def _change_the_native_frames(monkeypatch, the_change):
 
 
 @pytest.mark.parametrize("the_stream", [True, False])
-@pytest.mark.parametrize("the_frame", ["event: error\ndata: {broken\n\n", 'data: {"message_type": "stop_reason", broken\n\n'])
+@pytest.mark.parametrize(
+    "the_frame",
+    [
+        "event: error\ndata: {broken\n\n",
+        "event: error\n\n",
+        'data: {"message_type": "stop_reason", broken\n\n',
+        'data: {"message_type": "assistant_message", broken\n\n',
+        'data: {"message_type": "assistant_message", "content": 7}\n\n',
+    ],
+)
 def test_a_frame_that_cannot_be_read_is_an_error(the_live_world, monkeypatch, the_frame, the_stream):
     """Even after a stop reason that says all went well."""
     _change_the_native_frames(monkeypatch, lambda a_frame: [the_frame, a_frame] if a_frame.startswith("data: [DONE]") else [a_frame])
@@ -1693,6 +1782,77 @@ def test_a_failure_in_the_transformer_is_one_error_and_the_run_still_ends(the_li
     _the_next_turn_is_free(the_live_world)
 
 
+@pytest.mark.parametrize("the_stream", [True, False])
+def test_a_native_stream_that_breaks_is_one_error(the_live_world, monkeypatch, the_stream):
+    """It raises where its last frames should be."""
+    from letta.services.streaming_service import StreamingService
+
+    the_real = StreamingService._create_error_aware_stream
+
+    def _breaks(self, **the_arguments):
+        async def _the_frames():
+            async for a_frame in the_real(self, **the_arguments):
+                if '"stop_reason"' not in a_frame and "[DONE]" not in a_frame:
+                    yield a_frame
+            raise RuntimeError("the-private-text")
+
+        return _the_frames()
+
+    monkeypatch.setattr(StreamingService, "_create_error_aware_stream", _breaks)
+    the_answer = _a_turn(the_live_world, the_stream)
+    _is_one_error(the_answer, the_stream, "stream_incomplete", 500)
+    assert "the-private-text" not in the_answer[0].text
+    monkeypatch.undo()
+    _the_next_turn_is_free(the_live_world)
+
+
+def test_a_turn_that_cannot_be_recorded_as_running_frees_the_conversation(the_live_world, monkeypatch):
+    from letta.services.run_manager import RunManager
+
+    the_real = RunManager.update_run_by_id_async
+
+    async def _fails_at_the_start(self, *args, **kwargs):
+        if kwargs["update"].status == "running":
+            raise RuntimeError("the-private-text")
+        return await the_real(self, *args, **kwargs)
+
+    monkeypatch.setattr(RunManager, "update_run_by_id_async", _fails_at_the_start)
+    the_response, _ = _a_turn(the_live_world, True)
+    assert the_response.status_code == 500, the_response.text[:200]
+    assert "the-private-text" not in the_response.text
+    monkeypatch.undo()
+    _the_next_turn_is_free(the_live_world)
+
+
+@pytest.mark.parametrize("the_later", ["running", "completed", "failed"])
+def test_no_later_update_revives_a_cancelled_run(the_live_world, the_later):
+    import asyncio
+
+    from letta.schemas.run import RunUpdate
+    from letta.schemas.user import User
+    from letta.services.run_manager import RunManager
+
+    _a_turn(the_live_world, False)
+    the_run = _the_run_row(the_live_world["agent_id"])[0]
+    the_actor = User.model_construct(id="user-1", name="a", organization_id=the_run.organization_id)
+
+    async def _updates():
+        from letta.server.db import db_registry
+
+        async with db_registry.async_session() as session:
+            the_row = await session.get(type(the_run), the_run.id)
+            the_row.status, the_row.stop_reason, the_row.completed_at = "cancelled", "cancelled", None
+            await session.commit()
+        the_update = RunUpdate(status=the_later, metadata={"kept": 1, "error": {"message": "x"}})
+        await RunManager().update_run_by_id_async(run_id=the_run.id, update=the_update, actor=the_actor)
+
+    asyncio.run(_updates())
+    the_row = next(a_row for a_row in _the_run_row(the_live_world["agent_id"]) if a_row.id == the_run.id)
+    assert (the_row.status, the_row.stop_reason) == ("cancelled", "cancelled")
+    assert the_row.metadata_["kept"] == 1
+    assert "error" not in the_row.metadata_, "a cancelled run did not fail"
+
+
 def test_a_cancelled_turn_stays_cancelled_when_the_client_leaves(the_live_world):
     """What a stop button does: cancel, then close the stream."""
     import httpx
@@ -1715,10 +1875,13 @@ def test_a_cancelled_turn_stays_cancelled_when_the_client_leaves(the_live_world)
     # long enough for the abandoned stream to be cleaned up
     time.sleep(2)
     assert _the_run_row(the_agent)[0].status == "cancelled"
+    the_last = _the_call(the_live_world, "GET", f"/v1/agents/{the_agent}").json()["last_stop_reason"]
+    assert the_last == "cancelled", f"the agent's last stop reason is {the_last}"
     _the_next_turn_is_free(the_live_world)
 
 
-def test_a_final_update_that_fails_still_frees_the_conversation(the_live_world, monkeypatch):
+@pytest.mark.parametrize("the_client_leaves", [True, False])
+def test_a_final_update_that_fails_still_frees_the_conversation(the_live_world, monkeypatch, the_client_leaves):
     from letta.services.run_manager import RunManager
 
     the_real = RunManager.update_run_by_id_async
@@ -1728,7 +1891,61 @@ def test_a_final_update_that_fails_still_frees_the_conversation(the_live_world, 
             raise RuntimeError("the-private-text")
         return await the_real(self, *args, **kwargs)
 
+    import logging
+
+    import httpx
+
+    import letta.services.streaming_service as the_module
+
+    the_lines = []
+
+    class _TheCapture(logging.Handler):
+        def emit(self, record):
+            the_lines.append(self.format(record))
+
+    the_handler = _TheCapture()
+    the_module.logger.addHandler(the_handler)
     monkeypatch.setattr(RunManager, "update_run_by_id_async", _fails_at_the_end)
-    _a_turn(the_live_world, True)
-    monkeypatch.undo()
+    try:
+        if the_client_leaves:
+            _STATE.mode = "slow"
+            the_headers = {"Authorization": f"Bearer {the_live_world['token']}", "X-Letta-User-Assertion": the_live_world["assertion"]()}
+            the_body = {"model": the_live_world["agent_id"], "stream": True, "messages": [{"role": "user", "content": "hello"}]}
+            the_url = f"{the_live_world['base_url']}/v1/openai/chat/completions"
+            with httpx.Client(timeout=30) as the_http, the_http.stream("POST", the_url, headers=the_headers, json=the_body) as the_response:
+                for a_line in the_response.iter_lines():
+                    if "tick" in a_line:
+                        break
+            time.sleep(2)
+        else:
+            _a_turn(the_live_world, True)
+    finally:
+        the_module.logger.removeHandler(the_handler)
+        monkeypatch.undo()
+    # the operator can see that the run's row is wrong, and why
+    assert [a_line for a_line in the_lines if "the end of a turn was not recorded" in a_line and "RuntimeError" in a_line], the_lines
+    assert "the-private-text" not in "\n".join(the_lines)
     _the_next_turn_is_free(the_live_world)
+
+
+def test_sleeptime_needs_an_embedding_model_and_leaves_nothing_behind(the_live_world):
+    def _agents(the_name):
+        return [an_agent for an_agent in _the_call(the_live_world, "GET", "/v1/agents/?limit=100").json() if an_agent["name"].startswith(the_name)]
+
+    the_body = {"name": "a-sleeper", "model": "openai/the-stub", "include_base_tools": False}
+    the_response = _the_call(the_live_world, "POST", "/v1/agents/", json={**the_body, "enable_sleeptime": True})
+    assert the_response.status_code == 400, the_response.text[:200]
+    assert "needs an embedding model" in the_response.text
+    assert not _agents("a-sleeper"), "the refused create left an agent behind"
+
+    the_agent = _the_call(the_live_world, "POST", "/v1/agents/", json=the_body).json()["id"]
+    the_response = _the_call(the_live_world, "PATCH", f"/v1/agents/{the_agent}", json={"enable_sleeptime": True})
+    assert the_response.status_code == 400, the_response.text[:200]
+    assert not _the_call(the_live_world, "GET", f"/v1/agents/{the_agent}").json()["enable_sleeptime"]
+    assert len(_agents("a-sleeper")) == 1
+
+    # both in one request
+    the_change = {"enable_sleeptime": True, "embedding": "openai/the-stub-embed"}
+    the_response = _the_call(the_live_world, "PATCH", f"/v1/agents/{the_agent}", json=the_change)
+    assert the_response.status_code == 200, the_response.text[:300]
+    assert len(_agents("a-sleeper")) == 2, "the companion was not created"

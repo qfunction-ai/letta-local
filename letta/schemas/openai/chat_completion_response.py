@@ -292,7 +292,11 @@ def _the_tree_status(exc: Exception) -> Optional[int]:
 
 def _is_a_raw_deadlock(exc: Exception) -> bool:
     """A deadlock in the driver's own wrapper: the app has a handler for it."""
-    return type(getattr(exc, "orig", None)).__name__ == "DeadlockDetectedError"
+    from sqlalchemy.exc import DBAPIError
+
+    from letta.orm.sqlalchemy_base import _is_deadlock_error
+
+    return isinstance(exc, DBAPIError) and _is_deadlock_error(exc)
 
 
 def _the_error_type_of(exc: Exception) -> Optional[str]:

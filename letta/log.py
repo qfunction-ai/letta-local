@@ -1,6 +1,8 @@
+import enum
 import json
 import logging
 import os
+import re
 import traceback
 from datetime import datetime, timezone
 from logging.config import dictConfig
@@ -12,6 +14,53 @@ from letta.log_context import get_log_context
 from letta.settings import log_settings, settings, telemetry_settings
 
 selected_log_level = logging.DEBUG if settings.debug else logging.INFO
+
+
+# A short plain word. No dash: a key such as `sk-...` is not a code.
+_A_CODE = re.compile(r"[A-Za-z0-9_.]{1,64}")
+_A_REQUEST_ID = re.compile(r"req[A-Za-z0-9_-]{1,64}")
+
+
+def describe_code(code: Any) -> str:
+    """A provider's code, type or reason for a log line.
+
+    The provider chooses it, so it is written only when it is a short
+    plain word: anything else could be text, or a second log line.
+    """
+    if isinstance(code, enum.Enum):
+        code = code.value
+    if code is None:
+        return "None"
+    return str(code) if isinstance(code, (int, str)) and _A_CODE.fullmatch(str(code)) else "(not a plain code)"
+
+
+def describe_error(error: Optional[BaseException]) -> str:
+    """An error for a log line: its type, status, code and request id.
+
+    A provider's error text can quote the request, so it can carry the
+    conversation. The rest cannot, and it is what an operator needs to
+    act on the error or to ask the provider about it. The text itself
+    is never part of the result.
+    """
+    if error is None:
+        return "None"
+    the_parts = [type(error).__name__]
+    the_status = getattr(error, "status_code", None)
+    if the_status is None:
+        # httpx keeps it on the response
+        the_status = getattr(getattr(error, "response", None), "status_code", None)
+    if isinstance(the_status, int):
+        the_parts.append(f"status={the_status}")
+    the_code = getattr(error, "code", None)
+    if isinstance(the_code, (int, str, enum.Enum)):
+        the_parts.append(f"code={describe_code(the_code)}")
+    the_request = getattr(error, "request_id", None)
+    if isinstance(the_request, str) and _A_REQUEST_ID.fullmatch(the_request):
+        the_parts.append(f"request={the_request}")
+    the_cause = error.__cause__
+    if the_cause is not None:
+        the_parts.append(f"cause={type(the_cause).__name__}")
+    return " ".join(the_parts)
 
 
 def _the_exception_info(exc_info) -> dict:

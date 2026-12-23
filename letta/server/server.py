@@ -704,6 +704,11 @@ class SyncServer(object):
             except ProviderDisabled as e:
                 raise LettaInvalidArgumentError(str(e), argument_name="embedding")
 
+        # Checked BEFORE anything is created: a refusal after the agent's
+        # row exists would leave a half-made agent behind.
+        if request.enable_sleeptime and request.embedding_config is None:
+            raise LettaInvalidArgumentError(self.SLEEPTIME_NEEDS_AN_EMBEDDING_MODEL, argument_name="embedding")
+
         # If git-backed memory is requested on create, we enable it *after* agent creation.
         # We strip the tag during creation so `enable_git_memory_for_agent` can be the
         # single place that both creates the repo and writes the tag.
@@ -851,6 +856,9 @@ class SyncServer(object):
 
         if request.enable_sleeptime:
             agent = await self.agent_manager.get_agent_by_id_async(agent_id=agent_id, actor=actor)
+            if request.embedding_config is not None:
+                # the same request sets the embedding model
+                agent = agent.model_copy(update={"embedding_config": request.embedding_config})
             if agent.multi_agent_group is None:
                 if agent.agent_type == AgentType.voice_convo_agent:
                     await self.create_voice_sleeptime_agent_async(main_agent=agent, actor=actor)
@@ -877,10 +885,13 @@ class SyncServer(object):
 
         return updated_agent
 
-    async def create_sleeptime_agent_async(self, main_agent: AgentState, actor: User) -> Optional[AgentState]:
+    SLEEPTIME_NEEDS_AN_EMBEDDING_MODEL = (
+        "enable_sleeptime needs an embedding model: set `embedding` on the agent, or leave enable_sleeptime off"
+    )
+
+    async def create_sleeptime_agent_async(self, main_agent: AgentState, actor: User) -> AgentState:
         if main_agent.embedding_config is None:
-            logger.warning(f"Skipping sleeptime agent creation for agent {main_agent.id}: no embedding config provided")
-            return None
+            raise LettaInvalidArgumentError(self.SLEEPTIME_NEEDS_AN_EMBEDDING_MODEL, argument_name="embedding")
         request = CreateAgent(
             name=main_agent.name + "-sleeptime",
             agent_type=AgentType.sleeptime_agent,
@@ -912,10 +923,9 @@ class SyncServer(object):
         )
         return await self.agent_manager.get_agent_by_id_async(agent_id=main_agent.id, actor=actor)
 
-    async def create_voice_sleeptime_agent_async(self, main_agent: AgentState, actor: User) -> Optional[AgentState]:
+    async def create_voice_sleeptime_agent_async(self, main_agent: AgentState, actor: User) -> AgentState:
         if main_agent.embedding_config is None:
-            logger.warning(f"Skipping voice sleeptime agent creation for agent {main_agent.id}: no embedding config provided")
-            return None
+            raise LettaInvalidArgumentError(self.SLEEPTIME_NEEDS_AN_EMBEDDING_MODEL, argument_name="embedding")
         # TODO: Inject system
         request = CreateAgent(
             name=main_agent.name + "-sleeptime",

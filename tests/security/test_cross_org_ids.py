@@ -5040,3 +5040,111 @@ def test_pg_a_deleted_conversation_is_re_pointed_and_the_loser_leaves_no_orphan(
             assert the_row.conversation_id == the_new, f"the mapping row points at {the_row.conversation_id}"
 
     asyncio.run(_run())
+
+
+def test_pg_deleting_an_agent_deletes_its_own_canary_and_no_other(fresh_pg):
+    """On Postgres, through the DELETE route: the security canary's block
+    goes with its agent. Another agent's canary, a canary that another
+    agent also uses, and the agent's ordinary blocks all stay."""
+    engine, factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
+
+    async def _body():
+        from letta.orm.agent import Agent as AgentModel
+        from letta.orm.block import Block as BlockModel
+        from letta.security.canary import CanaryChecker
+        from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
+        from letta.services.agent_manager import AgentManager
+
+        org_id = await _pg_seed_org_user(factory)
+        the_deleted = await _pg_make_agent(factory, org_id, "the deleted agent")
+        the_other = await _pg_make_agent(factory, org_id, "the other agent")
+        the_label = CanaryChecker.CANARY_BLOCK_LABEL
+        the_blocks = {
+            # owned, as it is after sleeptime was enabled: the owner's
+            # foreign key must not stop the delete
+            "own": await _pg_make_block(factory, org_id, the_label, "one", owner_agent_id=the_deleted),
+            "other": await _pg_make_block(factory, org_id, the_label, "two"),
+            "shared": await _pg_make_block(factory, org_id, "persona", "three"),
+        }
+        async with factory() as session:
+            the_rows = {a_name: await session.get(BlockModel, an_id) for a_name, an_id in the_blocks.items()}
+            the_first_agent = await session.get(AgentModel, the_deleted)
+            the_second_agent = await session.get(AgentModel, the_other)
+            the_first_agent.core_memory.extend([the_rows["own"], the_rows["shared"]])
+            the_second_agent.core_memory.extend([the_rows["other"], the_rows["shared"]])
+            await session.commit()
+        actor = await _pg_actor_for(factory, org_id)
+
+        class _TheUsers:
+            async def get_actor_or_default_async(self, *args, **kwargs):
+                return actor
+
+        class _TheServer:
+            user_manager = _TheUsers()
+            agent_manager = AgentManager()
+
+        app = FastAPI()
+        app.include_router(agents_router, prefix="/v1")
+        app.dependency_overrides[get_letta_server] = lambda: _TheServer()
+        app.dependency_overrides[get_headers] = lambda: HeaderParams(actor_id=actor.id)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as http:
+            the_answer = await http.delete(f"/v1/agents/{the_deleted}")
+        assert the_answer.status_code == 200, the_answer.text
+
+        the_left = {a_name for a_name, an_id in the_blocks.items() if await _pg_read_block(factory, an_id) is not None}
+        assert the_left == {"other", "shared"}
+
+        # a canary that a second agent also uses stays until the last one goes
+        the_third = await _pg_make_agent(factory, org_id, "the third agent")
+        async with factory() as session:
+            the_third_agent = await session.get(AgentModel, the_third)
+            the_third_agent.core_memory.append(await session.get(BlockModel, the_blocks["other"]))
+            await session.commit()
+        await AgentManager().delete_agent_async(agent_id=the_other, actor=actor)
+        assert await _pg_read_block(factory, the_blocks["other"]) is not None, "a canary still in use was deleted"
+        await AgentManager().delete_agent_async(agent_id=the_third, actor=actor)
+        assert await _pg_read_block(factory, the_blocks["other"]) is None
+
+    try:
+        asyncio.run(_body())
+    finally:
+        asyncio.run(engine.dispose())
+
+
+def test_pg_an_organization_with_kept_records_is_not_deleted_and_the_answer_has_no_database_text(fresh_pg):
+    """On Postgres: security events outlive the organization, so its
+    delete is refused, with one fixed message, and nothing changes: the
+    agents still own their memory blocks."""
+    from letta.orm.errors import ForeignKeyConstraintViolationError
+
+    engine, factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
+
+    async def _body():
+        from sqlalchemy import select
+
+        from letta.orm.organization import Organization
+        from letta.orm.security_event import SecurityEvent
+        from letta.services.organization_manager import OrganizationManager
+
+        org_id = await _pg_seed_org_user(factory)
+        the_agent = await _pg_make_agent(factory, org_id, "the owner")
+        the_block = await _pg_make_block(factory, org_id, "persona", "the memory", owner_agent_id=the_agent)
+        async with factory() as session:
+            session.add(SecurityEvent(id=f"sevt-{uuid.uuid4()}", organization_id=org_id, scope="organization", event_type="tool_executed"))
+            await session.commit()
+        with pytest.raises(ForeignKeyConstraintViolationError) as the_refusal:
+            await OrganizationManager().delete_organization_by_id_async(org_id)
+        assert "still has records that must be kept" in str(the_refusal.value)
+        for a_word in ("security_events", "foreign key", "DETAIL", "asyncpg", org_id):
+            assert a_word not in str(the_refusal.value)
+        async with factory() as session:
+            assert (await session.execute(select(Organization).where(Organization.id == org_id))).scalar_one_or_none() is not None
+        the_row = await _pg_read_block(factory, the_block)
+        assert (the_row.owner_agent_id, the_row.owner_cleared_at) == (the_agent, None), "the refused delete took the block's owner"
+
+    try:
+        asyncio.run(_body())
+    finally:
+        asyncio.run(engine.dispose())

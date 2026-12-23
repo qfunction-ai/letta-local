@@ -1,8 +1,10 @@
 import datetime
 from typing import List, Optional
 
+from sqlalchemy.exc import IntegrityError
+
 from letta.constants import DEFAULT_ORG_ID, DEFAULT_ORG_NAME
-from letta.orm.errors import NoResultFound
+from letta.orm.errors import ForeignKeyConstraintViolationError, NoResultFound
 from letta.orm.organization import Organization as OrganizationModel
 from letta.otel.tracing import trace_method
 from letta.schemas.organization import Organization as PydanticOrganization, OrganizationUpdate
@@ -121,9 +123,19 @@ class OrganizationManager:
             for block in owned:
                 block.owner_agent_id = None
                 block.owner_cleared_at = datetime.datetime.now(datetime.timezone.utc)
-            await session.commit()
+            # flushed, and NOT committed: when the delete is refused, the
+            # blocks keep their owners
+            await session.flush()
 
-            await organization.hard_delete_async(session)
+            try:
+                await organization.hard_delete_async(session)
+            except ValueError as e:
+                if isinstance(e.__cause__, IntegrityError):
+                    raise ForeignKeyConstraintViolationError(
+                        "This organization still has records that must be kept, such as security events or the steps of its runs, "
+                        "so it can't be deleted. Nothing was deleted."
+                    ) from e
+                raise
 
     @enforce_types
     @trace_method

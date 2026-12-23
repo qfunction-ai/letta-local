@@ -1759,6 +1759,26 @@ class AgentManager:
                 if sleeptime_group_to_delete is not None:
                     await session.delete(sleeptime_group_to_delete)
                     await session.commit()
+                # The security canary's block belongs to the framework, and
+                # no caller may delete it, so it goes with its agent. One
+                # that a surviving agent also uses stays.
+                from letta.security.canary import CanaryChecker
+
+                the_ids = [agent.id for agent in agents_to_delete]
+                the_canaries = (
+                    (
+                        await session.execute(
+                            select(BlockModel).where(
+                                BlockModel.label == CanaryChecker.CANARY_BLOCK_LABEL,
+                                BlockModel.organization_id == actor.organization_id,
+                                BlockModel.agents.any(AgentModel.id.in_(the_ids)),
+                                ~BlockModel.agents.any(AgentModel.id.not_in(the_ids)),
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
                 for agent in agents_to_delete:
                     # blocks owned by this agent: clear the owner and stamp
                     # owner_cleared_at (no reassign). The blocks survive;
@@ -1775,6 +1795,12 @@ class AgentManager:
                     await session.delete(agent)
                     # context manager now handles commits
                     # await session.commit()
+                # Flushed first: the cleared owners must reach the database
+                # before the agents go, because the owner's foreign key
+                # refuses the delete of an agent that still owns a block.
+                await session.flush()
+                for the_canary in the_canaries:
+                    await session.delete(the_canary)
                 # Update the manager agent's enable_sleeptime flag if we deleted a sleeptime agent
                 if manager_agent_to_update is not None:
                     manager_agent_to_update.enable_sleeptime = None
@@ -1782,7 +1808,7 @@ class AgentManager:
             except Exception as e:
                 await session.rollback()
                 logger.exception(f"Failed to hard delete Agent with ID {agent_id}")
-                raise ValueError(f"Failed to hard delete Agent with ID {agent_id}: {e}")
+                raise ValueError(f"Failed to hard delete Agent with ID {agent_id}") from e
             else:
                 logger.debug(f"Agent with ID {agent_id} successfully hard deleted")
 

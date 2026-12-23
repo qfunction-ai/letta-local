@@ -258,18 +258,6 @@ async def lifespan(app_: FastAPI):
     except Exception as e:
         logger.warning(f"[Worker {worker_id}] Failed to start watchdog: {type(e).__name__}")
 
-    # Pre-download NLTK data to avoid blocking during requests (fallback if Docker build failed)
-    try:
-        import asyncio
-
-        import nltk
-
-        logger.info(f"[Worker {worker_id}] Checking NLTK data availability...")
-        await asyncio.to_thread(nltk.download, "punkt_tab", quiet=True)
-        logger.info(f"[Worker {worker_id}] NLTK data ready")
-    except Exception as e:
-        logger.warning(f"[Worker {worker_id}] Failed to download NLTK data: {type(e).__name__}")
-
     # Log effective database timeout settings for debugging
     try:
         from sqlalchemy import text
@@ -971,9 +959,9 @@ def create_application() -> "FastAPI":
 
     @app.exception_handler(DBAPIError)
     async def dbapi_error_handler(request: Request, exc: DBAPIError):
-        from asyncpg.exceptions import DeadlockDetectedError
+        from letta.orm.sqlalchemy_base import _is_deadlock_error
 
-        if isinstance(exc.orig, DeadlockDetectedError):
+        if _is_deadlock_error(exc):
             logger.error(f"Deadlock detected (DBAPIError wrapper): {type(exc).__name__}")
             return JSONResponse(
                 status_code=409,

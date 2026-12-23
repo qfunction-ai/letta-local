@@ -16,7 +16,7 @@ from pathlib import Path
 def test_v3_narrowed_handler():
     src = Path("letta/agents/letta_agent_v3.py").read_text()
     narrow = src.find("except NoResultFound:")
-    broad = src.find('self.logger.warning(f"Error during post-completion step tracking: {e}")')
+    broad = src.find('self.logger.warning(f"Error during post-completion step tracking: {describe_error(e)}")')
     assert narrow != -1 and broad != -1
     assert narrow < broad, "NoResultFound handler must precede the broad Exception handler"
     assert "Skipping post-completion step tracking" in src
@@ -27,7 +27,7 @@ def test_v3_narrowed_handler():
 def test_v2_narrowed_and_normalized():
     src = Path("letta/agents/letta_agent_v2.py").read_text()
     narrow = src.find("except NoResultFound:")
-    broad = src.find('self.logger.warning(f"Error during post-completion step tracking: {e}")')
+    broad = src.find('self.logger.warning(f"Error during post-completion step tracking: {describe_error(e)}")')
     assert narrow != -1 and broad != -1
     assert narrow < broad
     # V2 previously logged the broad case at ERROR — must be normalized away

@@ -708,7 +708,7 @@ class SqlalchemyBase(CommonSqlalchemyMetaMixins, Base):
                     continue
                 await db_session.rollback()
                 logger.exception(f"Failed to hard delete {obj_class} with ID {obj_id}")
-                raise ValueError(f"Failed to hard delete {obj_class} with ID {obj_id}: {e}")
+                raise ValueError(f"Failed to hard delete {obj_class} with ID {obj_id}") from e
 
     @classmethod
     @handle_db_timeout
@@ -747,7 +747,7 @@ class SqlalchemyBase(CommonSqlalchemyMetaMixins, Base):
                     continue
                 await db_session.rollback()
                 logger.exception(f"Failed to hard delete {cls.__name__} with identifiers {identifiers}")
-                raise ValueError(f"Failed to hard delete {cls.__name__} with identifiers {identifiers}: {e}")
+                raise ValueError(f"Failed to hard delete {cls.__name__}") from e
 
     @handle_db_timeout
     async def update_async(

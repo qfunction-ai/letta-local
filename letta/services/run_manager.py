@@ -363,9 +363,9 @@ class RunManager:
                     logger.error(
                         f"Run {run_id} is already completed with stop reason {run.stop_reason}, but is being marked as {update.status} with stop reason {update.stop_reason}"
                     )
-            if run.status in {RunStatus.failed, RunStatus.cancelled}:
+            if run.status in {RunStatus.failed, RunStatus.cancelled} and update.status is not None:
                 logger.error(
-                    f"Run {run_id} is already in a terminal state {run.status} with stop reason {run.stop_reason}, but is being updated with data {update.model_dump()}"
+                    f"Run {run_id} is already in a terminal state {run.status} with stop reason {run.stop_reason}, but is being updated with status {update.status} and stop reason {update.stop_reason}"
                 )
 
             # Housekeeping only when the run is actually completing
@@ -381,9 +381,10 @@ class RunManager:
 
             # A cancelled run stays cancelled. The old turn's own ending
             # comes later - the client left, or the model call finished -
-            # and it must not say `failed` or `completed`. What else it
-            # knows, such as the security flags, is kept.
-            stays_cancelled = run.status == RunStatus.cancelled and is_terminal_update
+            # and it must not say `failed` or `completed`. A turn that is
+            # only starting must not say `running` either. What else the
+            # update knows, such as the security flags, is kept.
+            stays_cancelled = run.status == RunStatus.cancelled and update.status is not None
             if stays_cancelled:
                 for a_key in ("status", "stop_reason", "completed_at"):
                     update_data.pop(a_key, None)
