@@ -832,6 +832,7 @@ def test_a_malformed_body_is_refused_quickly(the_live_world):
     import time
 
     import httpx
+    from pydantic import ValidationError
 
     # the `stop` list is the part that FAILS: every item is not a
     # string, so every item is an error - and a validator that builds
@@ -840,11 +841,32 @@ def test_a_malformed_body_is_refused_quickly(the_live_world):
     # body that is merely large is a VALID body.)
     the_body = {
         "model": the_live_world["agent_id"],
-        "messages": [{"role": "user", "content": "x" * 700} for _ in range(300)],
-        "stop": [{"not": "a string"} for _ in range(300)],
+        # each message is a STRING and not a message: every one of
+        # them is an error, and a validator that builds an error for
+        # every one of them makes the memory and the time grow with
+        # the body (the error it builds is 300 times bigger without
+        # the fail-fast).
+        "messages": ["x" * 700 for _ in range(300)],
     }
     the_raw = json.dumps(the_body).encode("utf-8")
     assert len(the_raw) > 100_000, f"the body is not big enough to matter: {len(the_raw)}"
+
+    # WHAT THE VALIDATOR BUILDS is the cost: without the fail-fast
+    # the validator builds an error for EVERY invalid item, and the
+    # error it builds is 300 times bigger (454 KB against 1.5 KB) -
+    # and it is built on the event loop, for every request.
+    from letta.server.rest_api.routers.v1.chat_completions import ChatCompletionRequest
+
+    the_start = time.monotonic()
+    try:
+        ChatCompletionRequest.model_validate_json(the_raw)
+        raise AssertionError("the malformed body was accepted")
+    except ValidationError as the_error:
+        the_built = len(str(the_error))
+    the_elapsed = time.monotonic() - the_start
+
+    assert the_built < 20_000, f"the validator built a {the_built} character error for a {len(the_raw)} byte body"
+    assert the_elapsed < 5.0, f"the malformed body took {the_elapsed:.1f} seconds"
 
     the_headers = {
         "Content-Type": "application/json",
