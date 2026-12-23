@@ -58,5 +58,5 @@ def test_defaults_are_the_checkout_files(tmp_path, monkeypatch):
 
 def test_readme_states_the_credential_model():
     readme = (ROOT / "README.md").read_text()
-    assert "The password is a single shared credential." in readme
+    assert "It is a single shared credential" in readme
     assert "LETTA_SSL_KEYFILE" in readme

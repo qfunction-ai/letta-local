@@ -90,7 +90,7 @@ The admin's budget increase (`PUT` and `DELETE /v1/agents/{agent_id}/run_budget_
 ### Reasoning can be changed after an agent is created
 
 - `PATCH /v1/agents/{agent_id}` with `reasoning: true` or `false` now changes the agent. Before, it answered 200 and changed nothing. It still has no effect on a cloud model whose reasoning can't be turned off.
-- For a vLLM model, `reasoning_effort: "none"` in `model_settings` now turns the model's thinking off, and every other value turns it on. vLLM has no levels between the two. If you leave `reasoning` out, nothing changes.
+- For a vLLM model, `model_settings: {"provider_type": "vllm", "reasoning": {"reasoning_effort": "none"}}` now turns the model's thinking off, and every other value turns it on. vLLM has no levels between the two. If you leave `reasoning` out, nothing changes.
 - An agent on vLLM now reads back the value that is in use. Before, it always read back `none`, so writing the settings back unchanged could look like a request to turn thinking off.
 - **Check conversations on vLLM that have their own `model_settings` with `none`:** they ignored it until now, and they run without thinking from this release on. Set the value again if you want it on.
 
@@ -184,15 +184,19 @@ The integrations that can sample the model's prompt and completion — the **Ope
 
 ### Libraries that left the image
 
-The image no longer contains `pypdf`, `striprtf`, `llama-parse`, `llama-cloud` or any `llama-index` package except its core and its workflows. Nothing in the server used them, and the `pypdf` version they required has a known vulnerability. PDF files are read as before. If a tool of yours imports one of these libraries from the server's own environment, add it to that tool's own requirements.
+The image no longer contains `pypdf`, `striprtf`, `llama-parse`, `llama-cloud` or any `llama-index` package except its core and its workflows. Nothing in the server used them, and the `pypdf` version they required has a known vulnerability. PDF files are read as before. If a tool of yours imports one of these libraries from the server's own environment, build an image of your own that contains it: the local sandbox does not install the requirements of a tool.
 
 ### The server downloads nothing when it starts
 
 The server no longer tries to download sentence-splitting data at startup. The data ships with the library that uses it, so splitting files works without internet access, as before.
 
+### The compose stack keeps the agents' files
+
+`compose.yaml` had no volume for `/data/letta`, so the agents' files were lost when the server's container was created again. It now has the named volume `letta_data`. To keep the files you have, copy them out before you update (`docker compose cp letta_server:/data/letta ./letta-data`), and back in after the first start, and then restart the server.
+
 ### Approvals and tools without arguments
 
-The points about approvals are true for the default agent type (`letta_v1_agent`).
+The points about approvals are true for the default agent type (`letta_v1_agent`) only. Older agent types do not record the answer to an approval.
 
 - A tool in the policy list `approval_required_tools` now runs once a person has approved the call. Before, the call was denied even then. The same is true for a policy whose default action is `require_approval`. Deny rules still count after an approval.
 - An answer that both approves and denies the same call now counts as a denial. A denial that names the request's message id works, as an approval did before.
@@ -273,6 +277,37 @@ literal `\n`.
 These are the limits this release is known to carry. Each one is stated
 so an operator can decide whether it affects their deployment.
 
+### What became of the limits of 0.16.44
+
+| Limit in 0.16.44 | Now | What it means for you |
+| --- | --- | --- |
+| The older agent loop (v2) shows raw tool-call pieces in the stream before the check runs | still there | On older agent types, a blocked tool call can be visible in the stream before it is blocked. |
+| A run stops at 70% of the context window, before it can be compacted | changed | The default agent type now compacts at 90% and goes on. The v1 and v2 loops still stop at 70%. |
+| Custom tools of different apps run as the same sandbox user | still there | All custom tools run as one sandbox user, and only the folder rules keep them apart. Do not let apps that must not trust each other share one server if both bring their own tools. |
+| No rights per user inside an organization | still there | Every user of an organization can do the same things on the native routes, and can read the secrets stored on its agents. |
+| An assertion can be used again until it expires | still there | Keep assertions short and send them only over TLS. |
+| An OIDC token is accepted until its own expiry | still there | Set `max_token_age_seconds` if your identity provider issues long tokens. |
+| Tool results are scanned in the default loop only | still there | Older agent types and voice agents do not scan tool results. |
+| Validation records, it does not refuse | still there | Set `LETTA_ARG_VALIDATION_MODE=deny` to refuse flagged calls. |
+| Three accepted vulnerability groups in the image (npm's tar, gosu, fastmcp server parts) | closed | The affected parts are no longer in the image. The image still starts as root. This is an accepted finding of our scan, and we must look at it again by 2027-03-31. |
+| A run that hits the time limit reports `max_tokens_exceeded` | changed | It now reports `max_wall_clock_exceeded`. |
+| The step limit counts for one agent loop, not for a group's turns | still there | The step limit is per loop. A group shares one token and time budget. No route starts the old group chats today. |
+| Run budgets above 500,000 are cut | closed | The operator's own value is now the limit, also above 500,000. |
+| Tools get no network when the grants cannot be read, for example on SQLite | still there | Without a readable grants table no tool gets network. |
+| App-supplied model addresses may be in a private network | still there | An app can point a model provider at an address in your own network. Loopback and cloud metadata addresses are refused. |
+| Everything in the default organization is shared | still there | An app gets the default organization only when the admin confirms that it is shared. |
+| No tool to move data between organizations | still there | Existing data stays in its organization. |
+| A generated key on a Kubernetes `emptyDir` is lost with the pod | still there | Use a persistent volume, or set the key from a Secret. |
+| The upgrade is one way, and the server cannot see a 0.16.43 server beside it | still there | Stop all old servers first. To go back, restore a backup. |
+| The single-container image does not start on Postgres 15 or 16 data | still there | Move the data with a dump and a restore. |
+| A server from the MCP config file cannot be addressed by name through the API | still there | Add MCP servers through the API. |
+
+Three more limits, which are not new:
+
+- Each custom tool gets all secrets of its agent.
+- Messages, memory and files are stored as plain text. Only secrets are encrypted.
+- There is no limit on requests, on runs at the same time, or on the size of a file upload.
+
 ### SQLite is not a supported database for a fresh install
 
 - **A fresh SQLite database cannot be brought up by the migrations in
@@ -289,7 +324,7 @@ so an operator can decide whether it affects their deployment.
   It is the last supported configuration that carries these limits, and
   the next product line drops it — so the SQLite limits do not have to be
   fixed, only carried until then.
-- **What to do:** run on Postgres. The compose stack's Postgres is 17.
+- **What to do:** run on Postgres.
 
 ### The retention's SQLite lock is a best-effort guard
 
@@ -471,7 +506,7 @@ on it.
   and it is a limit.
 
 
-- The **run routes by run_id** are still **organization**-scoped: `/v1/runs/{run_id}/stream`, `/v1/runs/{run_id}`, `/v1/runs/{run_id}/messages`, and the abort and delete routes read the run under the organization, not under the principal that started it. The conversations stream route is principal-scoped; these are not, so a run in one app's organization can be read, aborted or deleted by another app in the same organization. The **admin** credential is refused on the abort and delete routes and allowed on the retrieve and messages routes.
+- The **run routes by run_id** are still **organization**-scoped: `/v1/runs/{run_id}/stream`, `/v1/runs/{run_id}`, `/v1/runs/{run_id}/messages`, and the abort and delete routes read the run under the organization, not under the principal that started it. The conversations stream route is principal-scoped; these are not, so a run in one app's organization can be read, aborted or deleted by another app in the same organization. The **admin** credential is refused on all of them by default, as on every data route.
 - The **recovery and the run ownership are scoped to the APP**, not to the end user inside it: two users of one app share the scope, so a user who learns another user's otids can recover that user's run. Scoping to the user would mean the app's own service identities, and it is not done here.
 - The **batch's order** is the owner's queued write first, and then the entries whose pre-check could not decide - one at a time, in their arrival order. An unknown entry for a block is written after the owner's write to that block, so for a block the LAST unknown entry to arrive is the one that lands; the owner's own write to that block is applied before all of them.
 - A record that puts the exception's **message** into its own **text** is not covered by the rule: the rule covers the records that CARRY the exception (the ones logged with `exc_info`, or with the exception passed on), and it rewrites those to the type and the frames. A line that writes `{e}` into its own text is a line of its own - there are several hundred of them in the tree, and they are a known limit. The paths this release touches - the SQL handlers, the batch paths, the HTTP handlers, uvicorn's logger, and the lines around model calls and summaries - are covered.
@@ -524,8 +559,8 @@ on it.
   eight prompts that named the old company and the old agent role now
   carry a neutral role line ("you are a ReAct agent: you reason step by
   step and call one tool at a time"), and the old brand and company
-  names are gone from the prompt files. The DEFAULT agent's prompt is
-  unchanged in this release.
+  names are gone from the prompt files. The default agent type has a new
+  text of its own: see "New agents get a new default system prompt".
 
 - **Model output is not validated** — a disabled tool is refused, but
   nothing validates what a model produces in general.

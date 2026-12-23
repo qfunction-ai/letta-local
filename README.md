@@ -1,48 +1,43 @@
 # Letta Local
 
-An independently maintained fork of [Letta's V1 API server](https://github.com/letta-ai/letta). Letta retired the V1 server in August 2026 and moved its active development to Letta Code, a different architecture. QFunction maintains this V1 lineage for self-hosted, local-model use, including all of its security fixes. There are no upstream merges.
+An independently maintained fork of [Letta's V1 API server](https://github.com/letta-ai/letta). Letta retired the V1 server in August 2026 and moved its active development to Letta Code, a different architecture. QFunction maintains this V1 lineage for self-hosted use with local models, including its security fixes. There are no upstream merges.
 
-> **Security posture:** production-ready for trusted tools. Secure mode is **on by default**: the REST API requires password authentication, and sandboxed tool environments are allowlisted (no inherited server secrets). L-3, L-1 and L-2 are closed as of v0.16.38. L-10 (SSRF in the image fetch) is closed as of v0.16.40. Still open, each with a tracking ID: L-7, L-8 (kernels without Landlock network rules only), L-9, and approval run-scoping (RC-7). The numpy/OpenBLAS sandbox hang (RC-8) is mitigated as of v0.16.39. See [Known security holes](#known-security-holes).
+Letta Local gives agents memory, tools and conversations that last, and runs them on model servers of your own: Ollama, vLLM, SGLang, LocalAI, llama.cpp, MLX, or any server with an OpenAI-compatible API. It needs no cloud API key.
 
-The upstream Letta project is built for cloud models (OpenAI, Anthropic, etc.). This fork makes Letta's stateful agent framework work with local inference servers — Ollama, vLLM, SGLang, LocalAI, llama.cpp, and MLX — without requiring a cloud API key.
+> **Security in short:** the API needs a credential by default, and custom tools don't receive the server's own secrets. Some limits remain. Read [Known security limits](#known-security-limits) before you give the server to other people or connect it to a network.
 
-## What this fork does differently
+**Contents:** [What it adds](#what-it-adds) · [Model servers](#model-servers) · [Quick start](#quick-start) · [Run the published image](#run-the-published-image) · [Who may do what](#who-may-do-what) · [Use an agent from an OpenAI client](#use-an-agent-from-an-openai-client) · [Tools and the sandbox](#tools-and-the-sandbox) · [Policies](#policies) · [Limits on a run](#limits-on-a-run) · [Settings](#settings) · [Encryption keys](#encryption-keys) · [Backup and restore](#backup-and-restore) · [Known issues](#known-issues) · [Known security limits](#known-security-limits)
 
-Upstream assumes models support native OpenAI-style tool calling. Most local models don't. This fork adds:
+## What it adds
 
-- **Auto-detection of tool calling capability.** A runtime probe checks whether the model supports native tool calling. If it does (e.g., Qwen2.5 on vLLM), native mode is used. If it doesn't (e.g., phi3:mini on Ollama), tools are embedded in the system prompt and parsed from text output.
-- **Prompt-based tool calling.** For models that don't support the `tools` API parameter, tool schemas are injected into the system prompt as text, and the model's text output is parsed as a JSON tool call.
-- **Tool call repair pipeline.** Local models produce malformed JSON — code fences, extra text, missing brackets. The repair pipeline handles it.
-- **ModelConstraints schema.** Declarative capability degradation: `tool_calling_mode`, `json_repair_level`, `tool_call_retry_count`, `disable_structured_output`. Auto-applied for local providers.
-- **6 new provider types.** Ollama, vLLM, SGLang, LocalAI, llama.cpp, and BitNet — with model discovery via each server's API.
-- **Token accuracy for local models.** Model-family correction factors (default 2.5x) replace the naive `bytes/4` token estimate. Live calibration caches server-reported `prompt_tokens` after the first call for accurate subsequent estimates.
-- **Token budget enforcement.** Per-step, per-run, and context-window ratio (default 0.7) budget checks break the agent out of VRAM OOM death spirals on local hardware.
-- **Circuit breaker for error loops.** Tracks consecutive LLM errors (3) and context overflows (2). When threshold is exceeded, force-clears the context window instead of retrying with an even larger prompt.
-- **Landlock + seccomp-BPF sandbox.** Kernel-level filesystem and network isolation for tool execution subprocesses. Works inside Docker Desktop containers with zero extra flags, on bare Linux, no external dependencies. Replaces the Docker sandbox backend (which required root-equivalent Docker socket access).
-- **Agent OS-compatible policy engine.** Argument-level rules, rate limiting, regex matching, YAML loading. Schema matches Microsoft's Agent Governance Toolkit so policy files are interchangeable. No AGT dependency.
-- **Unified audit logging.** Every security event (tool execution, denial, approval request, canary detection, secret detection, message sent) is logged with agent ID, actor, step/run IDs, and matched rule. Fork-only module — no upstream equivalent.
-- **Canary exfiltration detection.** A random canary value is injected into the agent's memory. Before every tool call, the arguments are checked for the canary — the parsed arguments and the raw string, before any approval or rejection path. If found, the tool call is blocked — that's a prompt exfiltration attack — and a call rejected for any other reason (an unknown or disallowed tool, malformed arguments) is checked first too, its arguments stored redacted. Post-LLM output filtering also redacts canary tokens from assistant messages before they reach the user.
-- **Secret scanning.** Entropy + regex detection in tool arguments. Shannon entropy ≥4.5 bits/char in strings of 20+ chars is the primary signal. Regex patterns (AWS keys, GitHub tokens, PEM keys, Slack tokens, Stripe keys) are confirmatory. Routed through the policy engine via `CONTAINS_SECRET` operator. Default: audit (log + warn in tool result, don't block). Configurable to deny or require approval.
-- **Tool calling mode override.** `tool_calling_mode: "native" | "prompt"` on LLMConfig overrides auto-detection entirely. For models unreliable at native tool calling under the real system prompt (e.g., reasoning models on Ollama), set `tool_calling_mode="prompt"` and skip the probe.
-- **Ollama reasoning model auto-detection.** The Ollama provider detects the `thinking` capability via `/api/show` and sets `enable_reasoner=True`. The V1 agent path now honors provider-detected reasoning capability instead of overriding it to `False`. Thinking mode (`chat_template_args: {enable_thinking: true}`) is sent in the LLM request for all `enable_reasoner` models.
-- **Prompt-based send_message fallback.** When prompt-based tool calling can't parse a tool call from the model's text, the fallback now checks if `send_message` is in the agent's tool list. Custom agents without `send_message` get the text as an assistant message instead of a crash loop.
-- **Sandbox staging directory.** Sandbox tools that return large data (e.g., 2.5MB query results) can write to `LETTA_STAGING_DIR` instead of returning everything in the tool result. The runtime validates staged files (1MB per-file, 50MB per-agent, path safety) and moves them to the agent's persistent file directory. The sandbox can only write to `.staging/` — not directly to agent files.
-- **grep_files.** Searches the agent's file workspace recursively. Supports regex pattern, include filter (regex on filename), context lines, and pagination (20 matches per page). Skips `.staging/` and binary files.
+**For local models**
+- **Two ways to call tools.** Models that support native tool calls use them. For the others, the tools are described in the system prompt and the model answers with a JSON tool call. The server finds out which way works, or you set it. See [How tool calls work](#how-tool-calls-work).
+- **Repair of small JSON errors** in the arguments of native tool calls.
+- **Model lists from the server itself** for Ollama, vLLM and SGLang, and provider types for LocalAI, llama.cpp, llamafile, MLX and any OpenAI-compatible server.
+- **An OpenAI-compatible endpoint**, so that an agent can be used like a model.
+- **Better context estimates.** Most local tokenizers need more tokens than the usual guess of four bytes for each token. The server corrects the guess (by 2.5 for most models) and uses the model server's own count after every call.
+- **`grep_files`**, which searches an agent's files by pattern, and a staging folder for tools with large results: up to 10 MB for a file and 50 MB for an agent.
 
-## Supported providers
+**For control**
+- **A sandbox for custom tools**, made with the Linux features Landlock and seccomp. It needs no Docker socket.
+- **Policies** that allow, deny, log or ask a person before a tool call, by tool name and by argument.
+- **Security events** in one database table: tool runs, refusals, approval requests, sent messages, refused requests, and the findings below. For the default agent type, the answer to an approval is recorded too, with the user who gave it. If the database write fails, the event is lost and the server goes on; `audit_write_failures` in `GET /v1/admin/posture` counts most of these losses, not all. After ten refused requests in a minute, the rest become one summary.
+- **A canary value** in each agent's memory. If this value appears in a tool call, the call is blocked and logged. If it appears in an answer, it is removed; for older agent types this works only in answers that are not streamed. It is an alarm for simple leaks, not a protection against all of them.
+- **A search for secrets** in tool arguments, by known patterns and by randomness. By default a finding is logged and the call goes on. Only tools that write memory also get a warning in their result. A policy can deny the call or ask a person.
+- **Limits** on tokens, time and steps for every run.
 
-| Provider | Status | Model discovery | Tool calling |
-|----------|--------|-----------------|--------------|
-| Ollama | Working | /api/tags + /api/show | Auto (native or prompt) |
-| vLLM | Working | /v1/models | Auto (native with --enable-auto-tool-choice) |
-| SGLang | Code ready, untested | /v1/models | Auto (generic probe) |
-| LocalAI | Code ready, untested | /v1/models | Auto (generic probe) |
-| llama.cpp | Code ready, untested | /v1/models | Auto (generic probe) |
-| MLX | Code ready, untested | /v1/models | Auto (generic probe) |
-| BitNet | Stub | — | — |
-| Generic OpenAI-compatible endpoint | Supported (rig test pending) | /v1/models | Auto (generic probe) |
+## Model servers
 
-A generic endpoint is provider type `openai` with a base URL that isn't OpenAI's own host: `OPENAI_API_BASE` on the server, or a bring-your-own-key `openai` provider with its own `base_url` (an enterprise gateway, a local server).
+| Server | How to connect it | State |
+|---|---|---|
+| Ollama | `OLLAMA_BASE_URL` | in use |
+| vLLM | `VLLM_API_BASE` (and `VLLM_API_KEY`) | in use |
+| SGLang | `SGLANG_API_BASE` | not tested |
+| LM Studio | `LMSTUDIO_BASE_URL` | not tested |
+| LocalAI, llama.cpp, llamafile, MLX and others | `POST /v1/providers` with the type `openai_compatible` | not tested |
+| Any OpenAI-compatible server | `OPENAI_BASE_URL` and `OPENAI_API_KEY`, or `POST /v1/providers` | not tested |
+
+If your server needs no key, set `OPENAI_API_KEY` to any text: without it, `OPENAI_BASE_URL` is ignored. An app can't add a provider with a `localhost` address; an operator sets those with the variables.
 
 ### Cloud providers are off by default
 
@@ -52,62 +47,37 @@ Local model servers and generic endpoints are always on. The named cloud provide
 LETTA_CLOUD_PROVIDERS=anthropic,openai   # comma-separated provider types; "openai" means OpenAI's own host
 ```
 
-While a provider type is off, its environment configuration is ignored, a bring-your-own-key provider of that type can't be created, its models aren't listed, and any request to it is refused with a message naming `LETTA_CLOUD_PROVIDERS`. The server logs one `Model providers:` line at startup saying what is on. The setting governs LettaLocal's provider integrations only; it is not an egress control. Use network policy to restrict outbound traffic.
+While a provider type is off, its environment configuration is ignored, a bring-your-own-key provider of that type can't be created, its models aren't listed, and any request to it is refused with a message naming `LETTA_CLOUD_PROVIDERS`. The server logs one `Model providers:` line at startup saying what is on. The setting is about these integrations only; it doesn't stop other outbound traffic. Use a network policy for that.
 
 ## Quick start
 
+This runs the server from the source on your own machine. For anything else, [run the published image](#run-the-published-image).
+
 ### Prerequisites
 
-- Python 3.11.5+
-- PostgreSQL 17 with the pgvector extension. The three ways this
-  repository ships a Postgres are not all on the same major today: an
-  external Postgres is tested with 17 in CI; the single-container image
-  bundles 17; the shipped compose file currently runs the older pinned
-  image `ankane/pgvector:v0.5.1` (Postgres 15) — that changes when the
-  compose default is hardened.
-- At least one local inference server (Ollama, vLLM, etc.)
+- Python 3.11.5 or newer, below 3.14
+- PostgreSQL 17 with the pgvector extension (step 2 starts one in Docker)
+- A model server, such as Ollama
 
-> **Upgrading the single-container image from a postgres 15 volume:**
-> the .44 image base is postgres 17 and refuses to start on a data
-> directory initialised by an older major — it prints the
-> dump-and-restore instructions and leaves the directory untouched.
-> Dump with `pg_dumpall` from the old image, strip the old client's
-> restriction markers with a filtered copy (the new client refuses a
-> marker it did not mint and would restore the later sections into the
-> wrong database):
->
-> ```bash
-> grep -vE '^\\(un)?restrict ' letta-dump.sql > letta-dump.clean.sql
-> ```
->
-> Then restore with the sequence the upgrade witness uses:
->
-> 1. Start the new image on an **empty** data volume, with the postgres
->    command overridden so no server, migrations or seed run:
->    `docker run -d --name <tmp> -v <data-volume>:/var/lib/postgresql/data -e POSTGRES_USER=letta -e POSTGRES_PASSWORD=<pw> -e POSTGRES_DB=letta <new-image> postgres -c listen_addresses=''`
-> 2. Restore into it with the same user and database:
->    `docker exec -i <tmp> psql -U letta -d postgres -q < letta-dump.clean.sql`
-> 3. Stop that container (`docker stop <tmp>`).
-> 4. Start the new image normally on the same volume.
->
-> Fresh installs are unaffected: new volumes initialise directly on 17.
-> Compose and external databases are unaffected.
+Without `LETTA_PG_URI` the server uses SQLite. Don't: a new SQLite database can't be set up completely in this release.
 
 ### 1. Install
 
 ```bash
 cd letta-local
-pip install -e .
+pip install -e '.[postgres,server]'
 ```
+
+One of the database drivers is built from source, so you need a C compiler and the Postgres client headers (`libpq-dev` on Debian, `libpq` with Homebrew).
 
 ### 2. Set up PostgreSQL
 
-Generate the password into `.env` (never commit that file; the same
-base64url form as the compose section, so it holds no quote characters):
+Make a password for the database and one for the server, and keep them in `.env`. Never commit that file.
 
 ```bash
 touch .env && chmod 600 .env   # only you can read it
 grep -q '^LETTA_PG_PASSWORD=' .env || echo "LETTA_PG_PASSWORD=$(openssl rand -base64 24 | tr '+/' '-_')" >> .env
+grep -q '^LETTA_SERVER_PASSWORD=' .env || echo "LETTA_SERVER_PASSWORD=$(openssl rand -base64 24 | tr '+/' '-_')" >> .env
 set -a; . ./.env; set +a
 ```
 
@@ -117,115 +87,202 @@ docker run -d --name letta-postgres -p 127.0.0.1:5433:5432 \
   pgvector/pgvector:pg17
 ```
 
-The pgvector image ships the extension but does not enable it per
-database; enable it before the migrations:
+Turn the extension on, and create the tables. Run this in the folder that holds `alembic.ini`:
 
 ```bash
 docker exec letta-postgres psql -U letta -d letta \
   -c "CREATE EXTENSION IF NOT EXISTS vector;"
-```
 
-Export the database URI built from that password, then run the
-migrations against it:
-
-```bash
 export LETTA_PG_URI="postgresql+asyncpg://letta:$LETTA_PG_PASSWORD@localhost:5433/letta"
-
-cd letta
 alembic upgrade head
 ```
 
-### 3. Start a local inference server
+### 3. Start a model server
 
-Ollama (one chat model, one embedding model):
+Ollama needs a chat model that supports tools, and an embedding model:
+
 ```bash
-ollama pull phi3:mini
+ollama serve &
+ollama pull qwen2.5:1.5b
 ollama pull embeddinggemma
-ollama serve
 ```
 
-vLLM (with native tool calling):
+Ollama models that don't declare tool support are not offered by the server. vLLM needs two options for native tool calls:
+
 ```bash
 vllm serve Qwen/Qwen2.5-1.5B-Instruct --port 9000 \
   --enable-auto-tool-choice --tool-call-parser hermes
 ```
 
-### 4. Start the Letta server
+### 4. Start the server
 
-Secure mode is on by default (v0.16.38+): the server requires a password. Set one and pass it to every client. Since v0.16.44 an encryption key is also required — without one the server refuses to start and secrets are refused at the API (see [Keys](#keys)).
-
-Make the key **once** and keep it: a restart with a different key cannot read the secrets stored before it, and a key generated inline would change on every start. Back the file up with your credentials.
+The server needs a password and an encryption key. Make the key **once** and keep it: without this key, the secrets in the database can't be read. Back the file up, in a safe place.
 
 ```bash
-python -c "import secrets;print(secrets.token_urlsafe(48))" > ~/.letta-encryption-key && chmod 600 ~/.letta-encryption-key
-LETTA_SERVER_PASSWORD="my-local-password" \
-LETTA_ENCRYPTION_KEY_FILE=~/.letta-encryption-key \
-LETTA_PG_URI="postgresql+asyncpg://letta:$LETTA_PG_PASSWORD@localhost:5433/letta" \
+[ -s ~/.letta-encryption-key ] || (umask 077; python -c "import secrets;print(secrets.token_urlsafe(48))" > ~/.letta-encryption-key)
+
+export LETTA_ENCRYPTION_KEY_FILE="$HOME/.letta-encryption-key"
+letta deployment preflight        # once: writes a check value for this key into the database
+```
+
+Then start it. The password `LETTA_SERVER_PASSWORD` comes from `.env` (step 2):
+
+```bash
+LETTA_ADMIN_DATA_PLANE=allow \
+OLLAMA_BASE_URL=http://localhost:11434 \
 python -c "from letta.server.rest_api.app import start_server; start_server(port=8383)"
 ```
 
-The password is a single shared credential. There are no per-user accounts or scopes: everyone who has it has full access to the API, every agent and every stored secret. Give it only to people you'd give the server itself, never to tools, and rotate it by restarting with a new `LETTA_SERVER_PASSWORD`.
-
-Since v0.16.44 the server password is **not accepted on data routes** (agents, chat/completions, messages, providers, model listing — everything except the admin, internal and documentation routes). Data routes want an app credential (`llapp_…`, created through `/v1/admin`) naming the acting user — with a verified delegated identity (below) or, for an app without identity config, the `LETTA_ALLOW_APP_USER_HEADER` migration switch restoring the attribution-only `user_id` header — or, for local single-user use, `LETTA_ADMIN_DATA_PLANE=allow`, which restores the password's data-route access with a deprecation warning and an audit event per route. Insecure loopback mode (`LETTA_SERVER_SECURE=false`) is unaffected. See the [consumer notice](plans/V016_44_CONSUMER_NOTICE.md) for the full explanation.
-
-#### Delegated identity (apps acting as verified users)
-
-An app can verify its end users instead of naming them. Configure the
-app with an identity config (admin-written: inline public keys or an
-OIDC issuer URL for JWKS), and have the client send each request with a
-signed assertion in the `X-Letta-User-Assertion` header. The server
-verifies the assertion and maps the subject to a user by (organization,
-issuer, subject).
-
-- **Assertion claims.** `iss` is the app id; `aud` is the deployment's
-  `deployment_id`, which an admin reads from `GET /v1/admin/posture`;
-  `sub` is the user's external subject; `exp` and `iat` are required,
-  the lifetime at most the configured maximum (300 seconds or less)
-  with 60-second leeway.
-- **Identity limits.** An app assertion lives at most 300 s plus the
-  60 s leeway. An OIDC ID token is accepted until its own `exp` —
-  set `max_token_age_seconds` in the identity config to bound
-  long-lived issuer tokens. Users map on `sub`, never on mutable
-  claims like email.
-- **The migration switch.** `LETTA_ALLOW_APP_USER_HEADER` (both the
-  documented name and `LETTA_APP_ALLOW_USER_HEADER` are accepted)
-  restores the trusted `user_id` header for apps **without** identity
-  config — a migration aid, default off, warned once at startup; it
-  never applies to an app with identity config.
-
-The [consumer notice](plans/V016_44_CONSUMER_NOTICE.md) points here for
-the delegated-identity details.
-
-HTTPS: `LOCAL_HTTPS=true` serves TLS with the key and certificate named by `LETTA_SSL_KEYFILE` and `LETTA_SSL_CERTFILE` (default `certs/localhost-key.pem` and `certs/localhost.pem` in a checkout). The image doesn't include those files, and the repository's localhost key is public, so in a container mount your own pair. For anything beyond one machine, terminate TLS at a reverse proxy.
+- For vLLM, use `VLLM_API_BASE=http://localhost:9000` in place of `OLLAMA_BASE_URL`.
+- `LETTA_ADMIN_DATA_PLANE=allow` lets the password work with agents and messages. It is meant for one person on one machine. For everything else leave it out, and create an app credential: see [Who may do what](#who-may-do-what).
+- If you set no password, the server makes one and writes it to `server_password` in its data folder.
+- Warnings that start with `SECURITY: Listing` or `SECURITY: Reading` are normal at the start.
 
 ### 5. Create an agent
 
 ```python
+import os
+
 from letta_client import Letta
 
-client = Letta(base_url="http://localhost:8383", api_key="my-local-password")
+client = Letta(base_url="http://localhost:8383", api_key=os.environ["LETTA_SERVER_PASSWORD"])
 
-# Create an agent using local models (no cloud API keys)
 agent = client.agents.create(
     name="my-local-agent",
-    model="ollama/phi3:mini",  # or "vllm/Qwen/Qwen2.5-1.5B-Instruct"
-    embedding="ollama/embeddinggemma",
+    model="ollama/qwen2.5:1.5b",  # or "vllm/Qwen/Qwen2.5-1.5B-Instruct"
+    embedding="ollama/embeddinggemma:latest",
 )
 
-# Send a message
 response = client.agents.messages.create(
     agent_id=agent.id,
     messages=[{"role": "user", "content": "Hello!"}],
 )
 ```
 
-The auto-detection probe runs on the first request. If the model supports native tool calling, it uses that. Otherwise, it falls back to prompt-based tool calling automatically.
+Give the full model name with its tag. A new agent starts with a system prompt for security operations; pass your own text as `system` if your agent does something else.
 
-### 6. Talk to an agent from an OpenAI client
+To start again later: `docker start letta-postgres`, load `.env` (step 2), set `LETTA_PG_URI` and `LETTA_ENCRYPTION_KEY_FILE` again, and run the start command.
 
-The server has an OpenAI-compatible endpoint at `/v1/openai` (chat completions and the model list). Each agent is a "model": its name there is the agent's id. Any client that can set a base URL and a header can use it, such as the OpenAI SDK or [aisuite](https://github.com/andrewyng/aisuite).
+**Custom tools don't work after an install like this one. If you need them, use the published image.** To make them work here, run the server as root on Linux, create a user named `letta`, install `libseccomp2`, set `LETTA_DIR` to a folder outside `/root`, and use a Python under `/usr`.
 
-It needs an app credential and a signed assertion that says which user is asking (see [delegated identity](#delegated-identity-apps-acting-as-verified-users)). The server password isn't accepted here.
+## Run the published image
+
+The image holds the server and a Postgres 17. It needs two volumes: one for the database, and one for the encryption key, the passwords and the agents' files. **Without them you lose all of it when the container is replaced.**
+
+```bash
+# outside the repository; never commit letta.env
+(umask 077; echo "LETTA_SERVER_PASSWORD=$(openssl rand -base64 24 | tr '+/' '-_')" > letta.env)
+
+docker run -d --name letta -p 127.0.0.1:8283:8283 \
+  -v letta-db:/var/lib/postgresql/data -v letta-data:/data/letta \
+  --env-file letta.env \
+  -e OLLAMA_BASE_URL=http://host.docker.internal:11434 \
+  ghcr.io/qfunction-ai/letta-local:0.16.44
+```
+
+On the first start the image makes a database password and an encryption key, and keeps both in the second volume. Volumes from before 0.16.41 were mounted at `/root/.letta`: the server still starts with such a volume, tells you how to move it, and refuses to run tools until you do.
+
+On Linux add `--add-host host.docker.internal:host-gateway`, or give the address of your model server. Ollama must then listen on more than `127.0.0.1`: set `OLLAMA_HOST=0.0.0.0` for it, and close port 11434 to other machines.
+
+**Next:** create an app credential, see [Who may do what](#who-may-do-what). If you are the only user, add `-e LETTA_ADMIN_DATA_PLANE=allow` instead, and go on with [step 5](#5-create-an-agent) on port 8283.
+
+Moving from an image with Postgres 15? See [docs/backup-restore.md](docs/backup-restore.md#moving-from-postgres-15-to-17).
+
+### With Docker Compose
+
+`compose.yaml` runs the server with a separate database (Postgres 15) and nginx. The database is kept in `.persist/pgdata`, and the agents' files in the volume `letta_data`.
+
+#### Keys and passwords
+
+The stack refuses to start without a database password and an encryption key. Make them once, in `.env`:
+
+```bash
+touch .env && chmod 600 .env   # only you can read it
+grep -q '^LETTA_PG_PASSWORD=' .env || echo "LETTA_PG_PASSWORD=$(openssl rand -base64 24 | tr '+/' '-_')" >> .env
+grep -q '^LETTA_ENCRYPTION_KEY=' .env || echo "LETTA_ENCRYPTION_KEY=$(openssl rand -hex 32)" >> .env
+grep -q '^LETTA_SERVER_PASSWORD=' .env || echo "LETTA_SERVER_PASSWORD=$(openssl rand -base64 24 | tr '+/' '-_')" >> .env
+docker compose up -d
+```
+
+Put your model server into `.env` too, for example `OLLAMA_BASE_URL=http://host.docker.internal:11434`. Do this in a new shell: a `LETTA_PG_URI` that is left from the quick start would point the server at the wrong database.
+
+The ports 8283, 8083, 80 and 5432 are open on this machine only. To reach the server from other machines, put a proxy with TLS in front of it.
+
+**Existing volume?** If your database was created with the old default
+password, rotate it without losing data:
+
+1. Put the old default into `.env` as the database password (the value `letta`) and start the stack.
+2. Generate the new password into a shell variable, then pipe the `ALTER USER` statement into psql — the password never appears on a command line. Update `.env` to the new value before dropping the variable:
+   ```bash
+   NEWPW="$(openssl rand -base64 24 | tr '+/' '-_')"
+   printf "ALTER USER letta PASSWORD '%s';\n" "$NEWPW" | docker compose exec -T letta_db psql -U letta -d letta
+   grep -v '^LETTA_PG_PASSWORD=' .env > .env.new
+   printf '%s=%s\n' LETTA_PG_PASSWORD "$NEWPW" >> .env.new
+   mv .env.new .env && chmod 600 .env
+   unset NEWPW
+   ```
+3. If you set `LETTA_PG_URI`, update its password part too, then restart the stack.
+
+While the server connects with the old default password, it logs a warning at every start.
+
+### TLS
+
+`LOCAL_HTTPS=true` serves TLS with the key and certificate named by `LETTA_SSL_KEYFILE` and `LETTA_SSL_CERTFILE` (default `certs/localhost-key.pem` and `certs/localhost.pem` in a checkout). The image doesn't include those files, and the repository's localhost key is public, so in a container mount your own pair. For anything beyond one machine, terminate TLS at a reverse proxy.
+
+## Who may do what
+
+**The server password** is for the operator. It is a single shared credential, and whoever has it controls the server: they can create app credentials for every organization. Give it only to people you would give the server itself, and never to a tool. Change it by restarting with a new `LETTA_SERVER_PASSWORD`. It works on the operator's routes: `/v1/admin`, sandbox settings, security events, traces, direct tool runs, and the API documentation. It is refused on the routes that apps use, unless you set `LETTA_ADMIN_DATA_PLANE=allow`.
+
+**An app credential** (`llapp_…`) is for each application that uses the server. An app works in its own organization, or in others that the operator attaches. **Whoever has the credential, and can name a user, controls everything in that organization:** agents, conversations, custom tools, policies and approvals. They can also read the secrets of its agents. Keep it on your app's own server.
+
+1. Create the app with `POST /v1/admin/apps`.
+2. Create its credential with `POST /v1/admin/apps/{app_id}/credentials`. It is shown once.
+3. Tell the server how to recognise the app's users with `PUT /v1/admin/apps/{app_id}/identity`, as described below.
+4. Create the users with `POST /v1/admin/apps/{app_id}/users`.
+
+For an app that signs with its own key, the four steps look like this. Put the server's password in `LETTA_SERVER_PASSWORD` first, and use your server's port:
+
+```bash
+B=http://localhost:8283
+A="Authorization: Bearer $LETTA_SERVER_PASSWORD"
+J="Content-Type: application/json"
+(umask 077; openssl genrsa -out app-key.pem 2048)     # the app's private key: keep it secret
+
+APP=$(curl -s -X POST $B/v1/admin/apps -H "$A" -H "$J" -d '{"name": "my-app"}' \
+  | python -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+curl -s -X POST $B/v1/admin/apps/$APP/credentials -H "$A"     # shows the credential, once
+
+python - > identity.json <<'PY'
+import json
+from jwt.algorithms import RSAAlgorithm
+key = RSAAlgorithm(RSAAlgorithm.SHA256).prepare_key(open("app-key.pem").read()).public_key()
+jwk = {**json.loads(RSAAlgorithm.to_jwk(key)), "kid": "key-1"}
+print(json.dumps({"app_assertion": {"public_keys": [jwk], "algorithms": ["RS256"]}}))
+PY
+curl -s -X PUT $B/v1/admin/apps/$APP/identity -H "$A" -H "$J" -d @identity.json
+curl -s -X POST $B/v1/admin/apps/$APP/users -H "$A" -H "$J" \
+  -d "{\"name\": \"Ann\", \"external_issuer\": \"$APP\", \"external_subject\": \"user-42\"}"
+curl -s $B/v1/admin/posture -H "$A"           # holds the deployment_id
+echo $APP                                     # the app's id
+```
+
+The Python part needs the package `pyjwt[crypto]`. In the [example for the OpenAI SDK](#use-an-agent-from-an-openai-client), `app_id` is the app's id, `app_private_key` is the text of `app-key.pem`, and `app_key_id` is `key-1`.
+
+Every request needs a credential, except the health and ready checks and the return address of an MCP sign-in. `LETTA_SERVER_SECURE=false` switches this off: the server then starts only on `localhost`, every program on that machine has full access, and `/v1/admin` is closed.
+
+### Delegated identity (apps acting as verified users)
+
+An app says who its user is with a signed statement, and the server checks the signature. If the app signs with its own key, the server trusts the app to name the right user. Give the app an identity setting with either its own public keys, or an OIDC issuer with its `jwks_uri` (https), audiences and algorithms. The app then sends a signed assertion with every request, in the header `X-Letta-User-Assertion`. The server checks it and finds the user by organization, issuer and subject.
+
+- **What an assertion holds.** `iss` is the app's id. `aud` is the server's `deployment_id`, which the operator reads from `GET /v1/admin/posture`. `sub` is the user. `iat` and `exp` are required.
+- **How long it is valid.** 300 seconds at most, plus 60 seconds for clocks that differ. It can be used more than once in that time. An OIDC token is valid until its own `exp`; set `max_token_age_seconds` to shorten that.
+- **New users.** By default a user must exist first (`POST /v1/admin/apps/{app_id}/users`), and an unknown one gets a 401. With `"provisioning": "jit"` the first request creates the user.
+- **Which claim is the user.** `sub`, unless you set `subject_claim`. Don't choose a claim that can change, such as an email address.
+- **Older apps.** `LETTA_ALLOW_APP_USER_HEADER=true` brings back the unchecked `user_id` header for apps without an identity setting. It is off by default and only there to give you time to change such an app.
+
+## Use an agent from an OpenAI client
+
+The server has an OpenAI-compatible endpoint at `/v1/openai` (chat completions and the model list). Each agent is a "model": its name there is the agent's id. Any client that can set a base URL and a header can use it, such as the OpenAI SDK or [aisuite](https://github.com/andrewyng/aisuite). It needs an app credential and an assertion, as described above; the server password isn't accepted.
 
 ```python
 import os
@@ -267,382 +324,186 @@ print(answer.choices[0].message.content)
 
 The [consumer notice](plans/V016_45_CONSUMER_NOTICE.md) lists the parameters, the limits and the errors.
 
-## How tool calling works
+## How tool calls work
 
-### Native mode (models that support it)
+**Native.** The tools go to the model in the `tools` parameter, and the model answers with structured calls. If the arguments hold a small JSON error, the server repairs it.
 
-The standard OpenAI `tools` parameter is used. The model returns structured `tool_calls` in the response. Works with Qwen2.5, Gemma 4, Mistral, etc. on vLLM (with `--enable-auto-tool-choice`).
+**Prompt.** The tools are described in the system prompt. The model must answer with one JSON object and nothing else; a code fence around it is allowed. A reply that mixes text and a call is treated as text, and nothing runs.
 
-### Prompt mode (models that don't support it)
+**Auto** is the default for local models. With the first request the server sends one or two small test requests with one tool, and remembers the result until it restarts. A model that is unreliable with native calls can be set to one way, when you create the agent or later:
 
-1. Tool schemas are converted to text and injected into the system prompt.
-2. The model generates text containing a JSON tool call.
-3. The repair pipeline handles malformed output (code fences, extra text, etc.).
-4. The parsed tool call is executed and the result is returned to the model.
+```python
+config = agent.llm_config.model_dump()
+client.agents.update(agent.id, llm_config={**config, "tool_calling_mode": "prompt"})   # or "native"
+```
 
-### Auto mode (default for local providers)
+The server chooses the other settings for local models itself (`constraints` in the agent's `llm_config`), and doesn't take them from a request.
 
-On first request, the probe sends a test request with one tool:
-- **Ollama**: Queries `/api/show` for the model's `capabilities` array. If `"tools"` is present, native mode. Zero inference cost.
-- **Other providers**: Sends a minimal test request. If the response contains native `tool_calls`, native mode. Otherwise, prompt mode.
+**Thinking.** An agent asks its model to think first, whatever the model is. Turn it off with `reasoning=False`, when you create the agent or later with `PATCH /v1/agents/{agent_id}`. For vLLM, `model_settings` can say the same:
 
-Results are cached in-memory. The probe only runs once per model per process.
+```python
+model_settings={"provider_type": "vllm", "reasoning": {"reasoning_effort": "none"}}
+```
+
+## Tools and the sandbox
+
+**What is in it.** Custom tools and the file tools (`file_write`, `file_read`, `file_list`) run in the sandbox: a separate process that can write only to its own folders. It can read the system folders, such as `/etc`, and the server's program folder `/app`, so keep no secrets there. It can't read the server's data, start other programs or see other processes, and it has no network unless you allow it. All custom tools use the same system user and share the kernel with the server. If you set an E2B or Modal key, custom tools can run in that cloud service instead, and the network rules below do not apply there. **What is not in it:** the other built-in tools and the connections to MCP servers run in the server's own process. `run_code` is different: it needs E2B and runs there. An MCP server that is started as a program (stdio) runs with all the rights of the server, which is why stdio is off by default (`MCP_DISABLE_STDIO`). The image doesn't include `npx`.
+
+**What it needs.** Linux 6.2 or newer (Landlock version 3). On older kernels tools are refused, unless you set `LETTA_ALLOW_LANDLOCK_ABI_BELOW_3=true`. Tools with network access need Linux 6.7 (Landlock version 4). Docker Desktop works. If the sandbox isn't available at all, custom tools are refused; `LETTA_ALLOW_UNSANDBOXED=true` runs them without it, with the rights of the server. `GET /v1/admin/posture` shows what is active.
+
+**Network access.** A tool gets it only when the operator grants it, for this one tool:
+
+```bash
+curl -X POST http://localhost:8283/v1/admin/tools/<tool_id>/network-grant \
+  -H "Authorization: Bearer $LETTA_SERVER_PASSWORD"
+```
+
+Use your server's port, and put the password in `LETTA_SERVER_PASSWORD` first. The answer `null` means it worked. The grant ends when the tool's name, code, schema or requirements change. A tool with a grant can connect to ports 53 and 443 on **any** address, internal ones included. `LETTA_LANDLOCK_TCP_CONNECT_PORTS` changes the list. Ports 5432, 6379, 8283, 4317, 4318 and 8888 can't be opened, nor the port in the variable `PORT`. If your database or your server uses another port, don't put it on the list.
+
+**What a tool receives.** All variables of its agent and of the sandbox settings, not only the ones it needs. It does not receive the server's own variables. Give an agent only the secrets that all of its tools may see. The server puts no credential for its API into a tool, so a call to a protected route is refused.
+
+**Settings.** The defaults in the image are right for most uses. A tool is stopped after 180 seconds. To change that, send `{"config": {"block_fork": true, "timeout": 60}}` to `POST /v1/sandbox-config/` with the server password. If you change the paths, keep the default ones in the list, or no tool can start.
+
+**Packages for tools.** Extra Python packages go into `/extra-packages`, with `PYTHONPATH=/extra-packages` set for the server. Packages that a tool lists in its own requirements are not installed.
+
+**Connections to providers.** Provider and model HTTP clients do not follow redirects: a redirect is an error. A provider address from an app may not be a loopback, link-local, unspecified or cloud metadata address (Alibaba's 100.100.100.200 included), and is checked again when the model list is refreshed. Other addresses in your own network are allowed, because model servers are often there. Protect your internal services with network rules. Variables that change how an interpreter starts are refused in tool environments; proxy and certificate variables can be set by the operator only.
+
+## Policies
+
+A policy decides about each tool call of one agent: allow, deny, log (`audit`), or ask a person (`require_approval`). **Without a policy every tool of the agent is allowed.** Set it with `PUT /v1/agents/{agent_id}/policy`, in JSON:
+
+```json
+{
+  "rules": [
+    {
+      "name": "no-destructive-sql",
+      "condition": {"field": "tool_name", "operator": "eq", "value": "database_query"},
+      "pattern": "(?i)\\b(drop|truncate|delete)\\b",
+      "action": "deny",
+      "priority": 100,
+      "message": "This query is not allowed."
+    },
+    {
+      "name": "ask-before-mail",
+      "condition": {"field": "tool_name", "operator": "eq", "value": "send_email"},
+      "action": "require_approval",
+      "priority": 80
+    },
+    {
+      "name": "no-internal-words-in-searches",
+      "condition": {"field": "tool_args.query", "operator": "matches", "value": "(?i)internal|confidential|secret"},
+      "action": "deny",
+      "priority": 60
+    }
+  ],
+  "defaults": {"action": "allow", "max_tool_calls": 100},
+  "max_calls_per_tool": {"web_search": 10}
+}
+```
+
+- Upper and lower case count, unless the pattern starts with `(?i)`.
+- **A text pattern is a help, not a wall.** The same action can be written in another way. To protect a database, give the tool a database user that may only read.
+- The shorter lists `denied_tools` and `approval_required_tools` also work.
+- Every app of the organization can change the policies of its agents.
+
+The rule format follows Microsoft's Agent Governance Toolkit and adds some features of its own: dot paths such as `tool_args.path`, `require_approval`, and the search for secrets.
+
+## Limits on a run
+
+| Limit | Default | How to change it |
+|---|---|---|
+| Tokens for one run | 500,000 | `LETTA_DEFAULT_TOKEN_BUDGET_RUN` (`0` turns it off). An agent can lower it with `token_budget_run` in its `metadata` |
+| Tokens for one step | none | `token_budget_step` in the agent's `metadata` |
+| Size of the conversation | it is summarised at 90% of the context window. Older agent types stop at 70% instead | `token_budget_context_ratio` in the agent's `metadata`, below 0.7: the run stops there |
+| Time for one run | 900 seconds | `LETTA_RUN_WALL_CLOCK_SECONDS` |
+| Steps for one run | 50 | `max_steps` in the request, up to `LETTA_MAX_STEPS_CEILING` |
+| The same tool call again and again | the fourth equal call among the last 8 is refused | `LETTA_DEFAULT_LOOP_DETECTION`, or a policy |
+
+The limits are checked between the steps. They stop the next step; they can't interrupt a model call that is already running, so they can't prevent an out-of-memory error on your graphics card. A model error ends the run. If the conversation is too large for the model, the server summarises it and tries again, three times at most.
+
+## Settings
+
+All settings are environment variables. These matter most, next to the ones above:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `LETTA_REDIS_HOST` | not set | Needed as soon as more than one server process or container uses the same database. A source install also needs the extra `redis` |
+| `LETTA_ALLOWED_HOSTS`, `ACCEPTABLE_ORIGINS` | local names only | Web pages from other origins get a 403 until you add them to `ACCEPTABLE_ORIGINS`. Other host names get a 403 only if the server listens on one named address; if it listens on all, as the image does, they are logged and allowed |
+| `LETTA_ARG_VALIDATION_MODE` | `audit` | Suspicious tool arguments are logged; `deny` refuses them |
+| `LETTA_CONTENT_VALIDATION_DEFAULT` | `true` | For the default agent type, text in a tool result that looks like an injected instruction gets a warning. `false` turns this off, and the check of tool arguments too, also when `LETTA_ARG_VALIDATION_MODE` is `deny` |
+| `LETTA_TRACK_PROVIDER_TRACE` | `false` | Stores every prompt and answer in the database. An older `conf.yaml` may still turn it on |
+| `LETTA_TELEMETRY_PROVIDER_TRACE_RETENTION_DAYS` | `7` | Older traces are deleted |
+| `LETTA_IMAGE_FETCH_ALLOW_PRIVATE` | `false` | Lets image links in messages point to internal addresses |
+
+## Encryption keys
+
+The secrets in the database (agent variables, provider keys, MCP tokens) are encrypted with one key. The server doesn't start without it. Nothing else is encrypted: messages, memory, files and tool results are stored as plain text. Encrypt the disk and the backups.
+
+- **Where the key comes from:** `LETTA_ENCRYPTION_KEY`, or the file named by `LETTA_ENCRYPTION_KEY_FILE`. If both are set they must hold the same key. The published image makes its own key on the first start, in `/data/letta/keys/encryption_key`, and never replaces it.
+- **The key can't be changed** in this release. With a different key a source install doesn't start, and the image answers every request with a 503 and the reason `key_mismatch`. This check needs the value that `letta deployment preflight` writes; the image does that by itself.
+- **If you lose it,** you lose the stored secrets and nothing else. `docker exec <container> letta deployment key-reset --discard-secrets --yes` removes them, and you enter them again.
+- **Without a key:** `LETTA_ALLOW_PLAINTEXT_SECRETS`, set to `true`, stores secrets as plain text. It is refused on a database that is encrypted already.
+
+### Turning on encryption on an existing install
+
+Older versions could store secrets as plain text. Back up the database, set a key and restart. The image and the compose stack then encrypt the old secrets by themselves. After a source install, run `letta deployment preflight` once. If it reports secrets that it can't judge, enter those again. You can't go back to an older version afterwards, except by restoring the backup. The details are in [docs/backup-restore.md](docs/backup-restore.md#turning-on-encryption-on-an-existing-install).
 
 ## Backup and restore
 
-Back up the database, the `/data/letta` volume, and the encryption key — in the single-container image the key file is `/data/letta/keys/encryption_key`, and it is backed up as a **separate `keys/` archive** so one stolen data archive never holds both the data and the key. The procedure, and the witness that tests it, are in [docs/backup-restore.md](docs/backup-restore.md).
-
-## Turning on encryption on an existing install
-
-If the server ran without an encryption key, secrets (agent API keys, provider keys, MCP tokens) were stored as plaintext. Since v0.16.44 setting a key is enough to converge them — but how depends on the install:
-
-- **Single-container image**: just restart. The startup script runs the deployment preflight, which **re-encrypts the plaintext rows with the current key automatically**, then records a key check.
-- **Other installs** (pip, `python -c`): there is no startup preflight — after setting the key, run it once yourself:
-  ```bash
-  letta deployment preflight
-  ```
-  It performs the same convergence and records the key check.
-
-Manual run (optional — the same convergence the startup preflight performs, useful when you want to see the counts first or converge a running server without waiting for a restart):
-
-```bash
-docker exec <container> letta secrets reencrypt            # dry run: counts, never values
-docker exec <container> letta secrets reencrypt --apply --yes
-```
-
-Ambiguous rows block `--apply` unless you re-enter those secrets through the API (the write path now encrypts them) or pass `--treat-ambiguous-as-plaintext --yes`, declaring no other key has ever been used on this database. A second `--apply` changes nothing (idempotent). The command also encrypts and moves plaintext left in the legacy columns beside the encrypted ones (old MCP tokens, OAuth tokens, provider keys, environment variables), and clears those copies. It is safe to run against a live server: each row is rewritten only if it still holds the value the scan read, and rows changed mid-run are listed as "changed while this ran" — run it again for them. Run it as documented, then restart: tool execution stays on (an exec-run CLI no longer trips the old-layout volume detection at startup).
-
-**Do not downgrade below v0.16.40 after secrets have been written (or after `--apply`) without restoring a database backup taken before the upgrade** — older versions read the marked ciphertext (`enc:v1:...`) as plaintext, silently handing garbage credentials to tools. The same rule covers the whole v0.16.44 upgrade: its database migrations are one-way, so in a compose deployment a plain image swap back to an older release fails against the migrated schema — the rollback is restoring the pre-upgrade backup (see [docs/backup-restore.md](docs/backup-restore.md)), and an older-version replica must not run against the migrated database alongside the new one.
-
-### Keys
-
-- **Where the key comes from**, in resolution order: `LETTA_ENCRYPTION_KEY` in the environment, then the file named by `LETTA_ENCRYPTION_KEY_FILE`, then — in the single-container image only — the generated file `/data/letta/keys/encryption_key` (created on first boot, mode 0600 in a 0700 directory, reused on every later boot, never replaced).
-- **Compose and external-database users must set `LETTA_ENCRYPTION_KEY`** before starting: there is no managed volume to generate into, and without a key the server refuses to start. The single-container image with a `/data` volume needs no change.
-- **Make a key** with, for example:
-  ```bash
-  python -c "import secrets;print(secrets.token_urlsafe(48))"
-  ```
-- **The plaintext opt-out**: `LETTA_ALLOW_PLAINTEXT_SECRETS=true` restores the old plaintext behaviour for deployments that cannot set a key. It is **refused on a database that is already encrypted** — once the key check row exists, the server and the preflight stop with "this database is encrypted; the plaintext opt-out cannot be used on it".
-
-#### Keys and passwords (docker compose)
-
-Compose requires both a database password and an encryption key — the
-stack refuses to start without them.
-
-The shipped `compose.yaml` publishes its host ports (8083, 8283 and nginx's 80) on loopback only — they are reachable from this host, not from the network. Exposing them beyond the host means putting TLS in front and changing the binding knowingly.
-
-Generate both into `.env` (never commit that file), appending only when
-absent so a re-run never replaces a key that already reads stored
-secrets. The encryption key is generated **once** and kept — a key regenerated on every boot cannot
-read the secrets stored before it:
-
-```bash
-touch .env && chmod 600 .env   # only you can read it
-grep -q '^LETTA_PG_PASSWORD=' .env || echo "LETTA_PG_PASSWORD=$(openssl rand -base64 24 | tr '+/' '-_')" >> .env
-grep -q '^LETTA_ENCRYPTION_KEY=' .env || echo "LETTA_ENCRYPTION_KEY=$(openssl rand -hex 32)" >> .env
-```
-
-The password uses base64url, so it holds no quote characters — safe to
-embed in the `ALTER USER` statement below.
-
-**Existing volume?** If your database was created with the old default
-password, rotate it without losing data:
-
-1. Put the old default into `.env` as the database password (the value `letta`) and start the stack.
-2. Generate the new password into a shell variable, then pipe the `ALTER USER` statement into psql — the password never appears on a command line. Update `.env` to the new value before dropping the variable:
-   ```bash
-   NEWPW="$(openssl rand -base64 24 | tr '+/' '-_')"
-   printf "ALTER USER letta PASSWORD '%s';\n" "$NEWPW" | docker compose exec -T letta_db psql -U letta -d letta
-   grep -v '^LETTA_PG_PASSWORD=' .env > .env.new
-   printf 'LETTA_PG_PASSWORD=%s\n' "$NEWPW" >> .env.new
-   mv .env.new .env && chmod 600 .env
-   unset NEWPW
-   ```
-3. If you set `LETTA_PG_URI`, update its password part too, then restart the stack.
-
-While the server connects with the known default it logs a warning at
-startup (the value itself is never logged). `GET /v1/admin/posture`
-(admin credential) carries the sandbox/audit detail that used to be on
-`/v1/health`.
-- **There is no key rotation in this release**: changing the key on a database that holds encrypted rows trips the mismatch check (maintenance mode, `key_mismatch`). Losing the key costs only the stored secrets: agents, memory and messages are unaffected, and the recovery is `docker exec <container> letta deployment key-reset --discard-secrets --yes` followed by re-entering the secrets — see [docs/backup-restore.md](docs/backup-restore.md).
-
-## Configuration
-
-### ModelConstraints
-
-Set on agent creation or via `model_settings`:
-
-```python
-model_settings = {
-    "constraints": {
-        "tool_calling_mode": "auto",     # "native", "prompt", or "auto"
-        "tool_call_retry_count": 3,      # retries on malformed tool calls
-        "disable_structured_output": True,
-        "json_repair_level": "aggressive",  # "none", "minimal", "aggressive"
-    }
-}
-```
-
-### Explicit mode
-
-If you know your model doesn't support native tool calling, force prompt mode:
-
-```python
-model_settings = {
-    "constraints": {
-        "tool_calling_mode": "prompt",
-    }
-}
-```
-
-## Token accuracy
-
-Local models don't all use the same tokenizer. The fork's default `bytes/4` estimate underestimates for most subword tokenizers (GPT-4, BPE, SentencePiece). The `token_correction` module fixes this:
-
-- **Static correction table.** `TOKEN_ESTIMATE_CORRECTION` maps model family prefixes (e.g., `"qwen"`, `"llama"`) to measured ratios. Unmeasured models fall back to `DEFAULT_TOKEN_CORRECTION = 2.5`.
-- **Live calibration.** `LiveTokenCalibration` caches server-reported `prompt_tokens` from the first API response. Subsequent estimates use the measured ratio instead of the static table. Cold start uses the static table; warm path uses live data.
-
-The correction factors are wired into:
-- Pre-call token estimates in Ollama, vLLM, llama.cpp, and chat_completion_proxy adapters
-- Context window estimation in the summarizer
-- `LettaUsageStatistics.context_tokens` population from server-reported values
-
-## Token budget enforcement
-
-The `TokenBudget` class enforces three budget layers after each LLM call:
-
-| Budget type | Default | Config key |
-|---|---|---|
-| Per-step | No limit | `agent.metadata.max_step_tokens` |
-| Per-run | No limit | `agent.metadata.max_run_tokens` |
-| Context window | 70% of `context_window` | `agent.metadata.context_window_ratio` |
-
-The 0.7 default matches vLLM's `--gpu-memory-utilization 0.7`. When the budget is exceeded, the agent stops with `max_tokens_exceeded` instead of OOMing the GPU.
-
-## Circuit breaker
-
-The `AgentCircuitBreaker` breaks consecutive error death spirals:
-
-| Error type | Threshold | Recovery action |
-|---|---|---|
-| `llm_api_error` | 3 consecutive | Force-clear context window |
-| `context_window_overflow` | 2 consecutive | Force-clear context window |
-
-Without the circuit breaker, a context overflow causes another overflow on retry (larger context), causing another overflow, forever. The breaker detects the spiral and force-clears the context window (memory blocks persist across compactions).
-
-## Landlock sandbox
-
-Kernel-level isolation for tool execution subprocesses. No Docker socket, no external dependencies, no C compilation. Works inside Docker Desktop containers (tested on kernel 7.0.14-linuxkit, Landlock ABI 8; older Docker Desktop kernels such as 6.12.76 have ABI 6) and on bare Linux 6.2+ (Landlock ABI 3). Older kernels with Landlock ABI 1-2 can't restrict file truncation, so tools are refused there unless the operator sets `LETTA_ALLOW_LANDLOCK_ABI_BELOW_3=true` in the server environment (v0.16.42). Network-enabled tools need ABI 4 (Linux 6.7+) and are refused below it.
-
-**How it works:** A wrapper script (`letta/bin/letta_landlock_wrapper.py`) is launched as a separate process via `asyncio.create_subprocess_exec(close_fds=True)`. The wrapper applies Landlock filesystem/network restrictions and a seccomp-BPF syscall filter, then execs the tool script. Restrictions are irreversible once applied.
-
-**Security properties:**
-- Filesystem: read/write/execute only on explicitly allowed paths
-- Network: TCP connect/bind opt-in via `allow_tcp_connect`/`allow_tcp_bind` (Landlock ABI v4+)
-- IPC: abstract Unix socket and signal scoping (Landlock ABI v6)
-- Syscalls: seccomp blocks fork/clone/clone3/vfork/ptrace/mount/chroot/etc.
-- `/proc` access: denied except `/proc/self/`
-- FD isolation: `close_fds=True` prevents access to parent's DB connections and HTTP sockets
-
-**Sandbox type selection hierarchy:** E2B → Modal → Landlock → Local. Landlock is auto-detected at runtime via `tool_settings.landlock_available` (queries the kernel ABI version). If Landlock is not available, LOCAL sandbox execution is **refused (fail-closed, S-3)** unless the operator sets `LETTA_ALLOW_UNSANDBOXED=true` in the server environment — which emits a loud startup warning, because tools then run without isolation.
-
-**Network access for tools (grant-only):** a tool gets network egress
-only through an explicit ToolNetworkGrant written by the admin
-(`grant-only` — nothing in tool metadata auto-promotes a grant, and
-the grant hash covers the tool's source, requirements, schemas, name
-and type, so any change voids it with an audited event). At runtime
-the executor checks the grant and applies the Landlock TCP
-allow/deny to exactly the granted tool's calls; a tool without a
-grant runs with TCP connect denied.
-
-DNS over TCP is forced via `options use-vc` in `/etc/resolv.conf` (added in the Dockerfile) because Landlock blocks UDP.
-
-**Configuration:**
-```python
-from letta.schemas.sandbox_config import LandlockSandboxConfig
-
-config = LandlockSandboxConfig(
-    allowed_read_paths=["/usr", "/lib", "/lib64", "/etc"],
-    allowed_write_paths=["/path/to/tool_exec_dir"],
-    allowed_execute_paths=["/usr/bin", "/usr/local/bin"],
-    allow_tcp_bind=False,     # opt-in
-    block_fork=True,          # prevent fork bombs
-    timeout=180,
-)
-```
-
-**Docker sandbox removed.** The Docker sandbox backend (which required Docker socket access — a root-equivalent privilege) has been removed from this fork. Landlock replaces it with kernel-level isolation that doesn't require any special host access. Existing agents with `sandbox_type='docker'` are migrated to `sandbox_type='local'` via Alembic; runtime auto-detection routes to Landlock when the kernel supports it.
-
-- **Provider and model egress.** Provider and model HTTP clients do not follow redirects: a 3xx is an error, never a hop to another host. Provider/model URLs from apps are refused for link-local, cloud metadata (including Alibaba's 100.100.100.200), loopback and unspecified addresses at write time and re-checked at refresh. Environment keys that change how an interpreter starts or which code it loads are refused on agent and sandbox-config env and dropped at spawn; proxy/CA keys (`*_PROXY`, the CA bundles) are admin-only via the sandbox-config env, so granted tools work behind a corporate proxy or a TLS-inspecting CA; sidecar packages are found through the server process's own `PYTHONPATH`.
-
-## Policy engine
-
-Agent OS-compatible policy engine for fine-grained tool call control. Schema matches Microsoft's Agent Governance Toolkit — policy files are interchangeable. No AGT dependency.
-
-**Features:**
-- Argument-level rules: deny `web_search` if `query` contains "internal"
-- Rate limiting: per-tool and global call limits
-- Regex matching on tool arguments
-- YAML policy loading
-- Backwards compatible with legacy `denied_tools` / `approval_required_tools` lists
-
-**Example policy (YAML):**
-
-```yaml
-version: "1.0"
-name: local-model-safety
-rules:
-  - name: block-destructive-sql
-    condition:
-      field: tool_name
-      operator: eq
-      value: database_query
-    pattern: "DROP|TRUNCATE"
-    action: deny
-    priority: 100
-    message: "Destructive SQL operations are blocked"
-
-  - name: block-internal-queries
-    condition:
-      field: tool_args.query
-      operator: matches
-      value: "internal|confidential|secret"
-    action: deny
-    priority: 80
-    message: "Queries containing internal/confidential/secret are blocked"
-
-  - name: audit-archival
-    condition:
-      field: tool_name
-      operator: eq
-      value: archival_memory_insert
-    action: audit
-    priority: 10
-    message: "Archival memory insert logged for audit"
-
-defaults:
-  action: allow
-  max_tool_calls: 100
-```
-
-**Rate limiting:**
-
-```python
-from letta.security.policy import ToolCallPolicy, PolicyDefaults
-
-policy = ToolCallPolicy(
-    max_calls_per_tool={"web_search": 10, "archival_memory_insert": 5},
-    defaults=PolicyDefaults(max_tool_calls=100),  # global limit
-)
-```
-
-**Dot-path resolution** (Agent OS can't do this):
-
-```yaml
-rules:
-  - name: block-sensitive-paths
-    condition:
-      field: tool_args.file_path
-      operator: matches
-      value: "/etc/|/var/log/|~/.ssh/"
-    action: deny
-```
-
-## Running tests
-
-```bash
-# Unit tests (108 tests, no servers needed)
-pytest tests/test_tool_capability_probe.py tests/test_model_constraints.py \
-       tests/test_tool_call_repair.py tests/test_prompt_tool_calling.py \
-       tests/test_ollama_capability_filter.py tests/test_local_model_providers.py
-
-# Local model hardening tests (43 tests, no servers needed)
-pytest tests/test_local_model_hardening.py
-
-# Security tests (196 tests, no servers needed)
-pytest tests/test_audit_logger.py tests/test_canary_checker.py \
-       tests/test_policy_engine.py tests/test_policy_checker.py \
-       tests/test_agent_step_recorder.py tests/test_constraint_relaxation.py \
-       tests/test_tool_capability_probe.py tests/test_ollama_capability_filter.py
-
-# Landlock sandbox tests (28 tests, Linux with Landlock ABI >= 1 required)
-pytest tests/test_landlock_sandbox.py tests/test_landlock_ctypes.py
-
-# Integration tests (requires live servers)
-RUN_LOCAL_INTEGRATION_TESTS=1 \
-LETTA_SERVER_URL=http://localhost:8383 \
-VLLM_SERVER_URL=http://localhost:9000 \
-pytest tests/integration_test_local_model_agent.py -v
-```
+Back up three things: the database, the volume `/data/letta`, and the encryption key. In the published image the key is the file `/data/letta/keys/encryption_key`; leave the folder `keys/` out of the archive of the volume, and keep it in a **separate** place, so that one stolen archive never holds the data and the key. The steps are in [docs/backup-restore.md](docs/backup-restore.md), and a script in `scripts/smoke/` tests them.
 
 ## Known issues
 
-- **Security: see [Known security holes](#known-security-holes) below.**
-- **vLLM on macOS Metal GPU**: OOMs under sustained load. Use `--gpu-memory-utilization 0.7` to reduce KV cache allocation. The token budget enforcer (default `context_window_ratio=0.7`) helps prevent this by stopping the agent before it exceeds the GPU's real capacity.
-- **Non-deterministic tool calling**: Some models (Gemma 4 on vLLM) produce native tool calls sometimes and text other times. The probe tries twice; the agent loop's retry mechanism handles occasional failures. For models that are unreliable at native tool calling, set `tool_calling_mode="prompt"` to skip the probe.
-- **vLLM requires flags**: Native tool calling on vLLM needs `--enable-auto-tool-choice --tool-call-parser hermes`. Without these, all models fall back to prompt mode (which still works).
-- **Correction factor placeholders**: `TOKEN_ESTIMATE_CORRECTION` values for specific model families (qwen, llama, etc.) are placeholders (`None`). They fall back to `DEFAULT_TOKEN_CORRECTION = 2.5` until a benchmark script measures real ratios. Live calibration makes this less critical — the first API response provides the real ratio.
-- **vLLM reasoning models**: vLLM doesn't expose model capability metadata like Ollama's `/api/show`. The `enable_reasoner` flag is not auto-detected: an agent on vLLM asks for thinking unless you turn it off with `reasoning=False` or with `reasoning_effort: "none"` in `model_settings`, on agent creation or later with `PATCH /v1/agents/{agent_id}`.
-- **numpy/OpenBLAS hang under the sandbox (RC-8) — MITIGATED as of v0.16.39**: Custom tools importing numpy or pandas used to hang under the sandbox's seccomp `clone` restriction (OpenBLAS thread pools at import time). v0.16.39 pins `OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREADS=1` in sandboxed tool environments. **Confirmed live on v0.16.39**: a sandboxed custom tool importing numpy 2.3.2 and computing a 100x1000 array sum completes in seconds under Landlock. If you still see hangs, report them.
-- **Third-party dependency advisories.** A dependency scan of the full container lockfile reports known advisories in third-party packages, several with fixed versions available. New advisories fail CI against a recorded baseline; a targeted upgrade of the dependencies that handle untrusted input (pillow, aiohttp, urllib3) is the first item of v0.16.40.
-## Known security holes
+- **vLLM on macOS (Metal)** runs out of memory under load. `--gpu-memory-utilization 0.7` helps.
+- **Some models are not steady.** They make native tool calls in one turn and write text in the next. Set `tool_calling_mode` to `prompt` for them.
+- **vLLM without `--enable-auto-tool-choice` and a `--tool-call-parser`** makes no native tool calls, and the server uses the prompt way.
+- **Known advisories in packages.** The dependency scan accepts a list of known advisories in `security/dependency-baseline.txt`. A new advisory that has a fix fails the build; one without a fix gives a warning.
 
-**L-3, L-1 and L-2 affected every release up to and including v0.16.37, in every deployment. All three are closed as of v0.16.38 (shipped 2026-11-22). The holes below are the ones that remain.**
+## Known security limits
 
-### Closed in v0.16.38: L-3, L-1, L-2
+These are open in this release:
 
-- **L-3 — sandboxed tool code could reach the server's own REST API without authentication** and rewrite its own sandbox/policy configuration. Closed: secure mode is on by default (opt out with `LETTA_SERVER_SECURE=false`); password middleware guards every endpoint except health/ready. The release rig proves the closure on every run (check 20: a sandboxed tool attempts the full attack — env-credential theft, direct PATCH with the password, /proc and file reads — and every path is blocked).
-- **L-1 — local sandbox environment inheritance.** Sandboxed tools received a copy of the server's process environment, including `LETTA_SERVER_PASSWORD`, database URIs, encryption keys, and provider API keys. Closed: tool environments are an explicit allowlist plus DB-provided variables (the intended credential channel); password-valued env vars are rejected at the API (R-1) and scrubbed at spawn.
-- **L-2 — `/data/config` readable from the sandbox.** Closed in v0.16.38.
+- **People in one organization are not separated from each other.** On the native routes another user can read conversations, memory and the secrets of agents, answer an approval, change policies, and stop or delete runs. The OpenAI-compatible endpoint keeps a conversation for each user, but the agent's memory and search are shared there too.
+- **An app credential is powerful.** An app can add its own tool code and change the policies and approvals of its agents. No admin has to agree.
+- **Built-in tools and MCP connections are not sandboxed.** They use the server's process and network, and need no network grant. A remote MCP server can change its tools at any time.
+- **All custom tools share one system user, and the kernel of the server.** The sandbox is not a virtual machine. Each tool gets all secrets of its agent.
+- **The server can read everything:** the database, the encryption key and all secrets. The published image starts as root.
+- **Messages, memory and files are not encrypted by the server.** Only secrets are.
+- **There is no limit on requests, on runs at the same time, or on the size of a file upload.** Use a proxy that limits them.
+- **A signed assertion can be used again until it expires.** Use TLS, and keep the time short.
+- **Error texts can contain content.** Some log lines, the record of failed steps, and Sentry if you use it, can hold text from a model or a tool.
+- **Older agent types have fewer checks.** Their tool results are not searched for injected instructions, blocked calls can be visible in a stream, and answers to approvals are not recorded. Use the default type.
+- **Answers are not checked.** Treat the text of a model as untrusted before you show or run it.
+- **A model can be fooled.** Text in a document or a tool result can change what an agent does. The warnings, the canary and the system prompt make this harder; they don't prevent it. What protects you is what the agent's tools can do.
+- **The sandbox's filter for system calls** blocks a list of known calls and allows all others.
+- **A granted tool reaches internal addresses** on the allowed ports.
+- **An approval belongs to one tool call,** and is not tied to a run.
+- **There is no key rotation.**
+- **In a container the server accepts any host name** and only logs unknown ones. A web page that misuses this still has no credential.
+- **Security events stay in the database.** There is no export to a monitoring system yet, and someone who controls the database can change them.
 
-**Design consequence that remains:** on kernels without Landlock network rules (L-8), sandboxed tools can still *open connections* to the local API, so authentication is the only barrier there. **The server password must never be given to tools.** Agent-aware and multi-agent tools fail under secure mode with a visible 401 until scoped tool credentials exist (v0.16.39 design item).
+The [consumer notice](plans/V016_45_CONSUMER_NOTICE.md) has more details.
 
-**U-7 note (Origin/Host guard):** the Host header check is advisory when the server binds a wildcard address (`0.0.0.0` — the container default). That is safe *because* U-6 forces secure mode in the container: a DNS-rebinding page hitting a wildcard bind still faces password authentication, and a browser rebinding attack has no password to present. Named (loopback) binds enforce the Host allowlist strictly.
+**Fixed earlier:** until 0.16.37 a tool could read the server's environment and `/data/config`, and could call the server's API without a password (fixed in 0.16.38). Image links could make the server fetch internal addresses (fixed in 0.16.40). Update older installations.
 
-### Closed in v0.16.40: L-10
+**The OWASP lists.** [docs/owasp.md](docs/owasp.md) says for each risk of the two current OWASP lists what this server does about it and what is left for you.
 
-- **L-10 — SSRF in the server-side image fetch.** Any authenticated caller could put an arbitrary URL in an image message and the server would fetch it — loopback, RFC 1918, link-local, the cloud metadata address (169.254.169.254) — and feed the response to the model. Closed in v0.16.40: destination addresses are resolved and validated before connecting (the connection is pinned to the validated IP, closing DNS-rebinding), redirects are followed manually with re-validation at each hop (max 3), the content type must be `image/*`, and the body is capped at 10 MB with a streamed abort. Lab setups serving images internally can set `LETTA_IMAGE_FETCH_ALLOW_PRIVATE=true` (logs a startup note; defaults off).
-### Open holes
+## How it differs from Letta's V1 server
 
-- **L-7 — encryption key handling.**
-- **Landlock network rules depend on the kernel.** Where the kernel accepts them (Docker Desktop with kernel 7.0.14 / ABI 8 in our tests; Linux 6.7+), sandboxed tools can connect only to the allowed ports (default 53, 443); the database, Redis and server ports are always refused, and the release rig checks this on every run. Where the kernel rejects them (seen on older Docker Desktop kernels; `GET /v1/admin/posture` reports `landlock_net_rules_enforced: false`), network-enabled tools are refused, and other tools' connections are not port-restricted by Landlock, so authentication is what protects the local API.
-- **L-9 — seccomp filter coverage.**
-- **Approval run-scoping (RC-7).** Approval binding matches `tool_call_id` only, with no run_id check; the last-two-messages gate is the only temporal scope.
-- **numpy/OpenBLAS sandbox hang (RC-8) — mitigated in v0.16.39.** Sandboxed tools now run with single-threaded BLAS; confirmed live (numpy 2.3.2 import + compute under Landlock). See [Known issues](#known-issues).
+| Area | V1 server | Letta Local |
+|---|---|---|
+| Models | cloud providers first | local servers first, cloud providers off |
+| Tool calls | native | native or through the prompt |
+| Sandbox | a plain subprocess, or a cloud service | Landlock and seccomp |
+| Policies | two lists of tool names | rules on names and arguments, limits, search for secrets |
+| Security events | none | one table |
+| Credentials | one password | a password for the operator, credentials for apps, verified users |
 
-### Canary note
+The V1 server's last version was 0.16.8. This repository starts a new history, and its versions from 0.16.9 on are QFunction's own: upstream tags with the same numbers are something else.
 
-Agent creation payloads may include a `__canary__` block with a client-chosen value (intended for consumers that set their own canaries). Creating an agent requires authentication as of v0.16.38, so this is no longer reachable by unauthenticated callers. Existing agents are unaffected.
+## Verify a published image
 
-## Differences from upstream
-
-Letta archived the V1 server in August 2026 and now develops Letta Code, a separate architecture. This table describes how this fork diverged from the V1 server; it is not a comparison with Letta Code.
-
-| Area | Upstream | This fork |
-|------|----------|-----------|
-| Target | Cloud models (OpenAI, Anthropic) | Local inference servers |
-| Tool calling | Assumes native support | Auto-detects, falls back to prompt, mode override |
-| Provider types | Cloud-focused | 6 additional local providers |
-| Reasoning models | Hardcoded lists | Provider-detected (Ollama thinking capability) |
-| Model constraints | Not implemented | Full schema with auto-apply |
-| Repair pipeline | None | Handles malformed JSON from local models |
-| Model settings | OpenAI-centric | OllamaModelSettings, VLLMModelSettings |
-| Token estimation | bytes/4 (inaccurate for subword tokenizers) | Model-family correction + live calibration |
-| Token budget | No enforcement | Per-step, per-run, context-window ratio |
-| Error loops | Retry until max steps | Circuit breaker with force-compact |
-| Sandbox | LOCAL (host subprocess), E2B, Modal | + LANDLOCK (kernel-level isolation, no Docker socket) |
-| Policy engine | Two-list (denied_tools, approval_required_tools) | Agent OS-compatible rules + rate limiting + YAML + secret scanning |
-| Audit logging | None | Unified audit trail for all security events |
-| Exfiltration detection | None | Canary injection + output filtering |
-| Secret scanning | None | Entropy + regex via policy engine |
-| File tools | grep_files is a stub | grep_files implemented, sandbox staging dir for large output |
-## Lineage
-
-This code comes from the Letta V1 server (archived upstream; last upstream version 0.16.8). LettaLocal's history was re-rooted, so it shares no git history with upstream. Versions 0.16.9 and later are QFunction's own — upstream 0.16.x tags do not correspond to LettaLocal releases.
-
-## Verifying published images
-
-Release images are published to `ghcr.io/qfunction-ai/letta-local` and signed with Sigstore keyless signing (cosign v3.1.5, the installer's default). Verify with cosign v3 or later:
+Images are published to `ghcr.io/qfunction-ai/letta-local` and signed with Sigstore. Check one with cosign 3 or newer:
 
 ```
 cosign verify \
@@ -653,10 +514,20 @@ cosign verify \
 
 Replace `v0.16.44` with the release tag you pulled (the image tag drops the leading `v`). A signature whose certificate identity does not match this workflow at that tag reference refuses to verify.
 
+## Run the tests
+
+```bash
+pip install -e '.[postgres,server,dev]'
+pytest tests/security                       # takes about 20 minutes; most of it needs no other server
+pytest tests/test_landlock_sandbox.py       # Linux only
+```
+
+Tests that need Postgres are skipped until `LETTA_TEST_PG_URI` names an empty database. Its user must be allowed to create databases, and `template1` needs the extension: `psql -d template1 -c 'CREATE EXTENSION vector'`.
+
 ## Contributing
 
-Changes land through a plan-and-review pipeline, not PR gating: work starts with a written plan, gets reviewer passes, and ships by fast-forwarding a work branch to `main`. Releases are annotated tags carrying full release notes; CI (Test Package Installation + Publish container image) fires on tags. GitHub branch protection with required review approvals is deliberately not used — it would deadlock the plan-review cycle. For security issues, use [private vulnerability reporting](https://github.com/qfunction-ai/letta-local/security/advisories/new) — do not open a public issue; see [SECURITY.md](SECURITY.md).
+Work starts with a written plan and is reviewed before it reaches `main`. Tests run on pull requests and on pushes to `main`. A release is a tag, and the image is built from it. For security problems use [private vulnerability reporting](https://github.com/qfunction-ai/letta-local/security/advisories/new), not a public issue; see [SECURITY.md](SECURITY.md).
 
 ## License
 
-Apache 2.0 — see [LICENSE](LICENSE).
+Apache 2.0. See [LICENSE](LICENSE).

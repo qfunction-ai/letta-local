@@ -105,8 +105,9 @@ def test_the_readme_quick_start_makes_the_key_once_and_keeps_it():
         # in the environment
         if _re.search(r'LETTA_ENCRYPTION_KEY=.*\$\(', line) and 'grep -q' not in line:
             raise AssertionError(f"inline key generation loses secrets: {line}")
-    assert 'python -c "import secrets;print(secrets.token_urlsafe(48))" > ~/.letta-encryption-key && chmod 600 ~/.letta-encryption-key' in readme
-    assert "LETTA_ENCRYPTION_KEY_FILE=~/.letta-encryption-key" in readme
+    # the umask: a chmod afterwards leaves the file open to others for a moment
+    assert '(umask 077; python -c "import secrets;print(secrets.token_urlsafe(48))" > ~/.letta-encryption-key)' in readme
+    assert 'export LETTA_ENCRYPTION_KEY_FILE' in readme and '="$HOME/.letta-encryption-key"' in readme
     # the keep-and-back-up sentence is present
     assert "Back the file up" in readme
 
