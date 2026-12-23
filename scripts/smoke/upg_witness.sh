@@ -60,10 +60,10 @@
 # (images, volumes, agent ID) are printed for the evidence file.
 #
 # Usage (from repo root; the images must already exist):
-#   UPG_FROM=0.16.40.1 OLD_IMAGE=letta-local:v0.16.40.1 NEW_IMAGE=letta-local:smoke scripts/smoke/upg_witness.sh
-#   UPG_FROM=0.16.41   OLD_IMAGE=letta-local:v0.16.41   NEW_IMAGE=letta-local:smoke scripts/smoke/upg_witness.sh
-#   UPG_FROM=0.16.42   OLD_IMAGE=letta-local:v0.16.42   NEW_IMAGE=letta-local:smoke scripts/smoke/upg_witness.sh
-#   UPG_FROM=0.16.44   OLD_IMAGE=letta-local:v0.16.44   NEW_IMAGE=letta-local:smoke UPG_MODE=compose|single scripts/smoke/upg_witness.sh
+#   UPG_FROM=0.16.40.1 OLD_IMAGE=theta:v0.16.40.1 NEW_IMAGE=theta:smoke scripts/smoke/upg_witness.sh
+#   UPG_FROM=0.16.41   OLD_IMAGE=theta:v0.16.41   NEW_IMAGE=theta:smoke scripts/smoke/upg_witness.sh
+#   UPG_FROM=0.16.42   OLD_IMAGE=theta:v0.16.42   NEW_IMAGE=theta:smoke scripts/smoke/upg_witness.sh
+#   UPG_FROM=0.16.44   OLD_IMAGE=theta:v0.16.44   NEW_IMAGE=theta:smoke UPG_MODE=compose|single scripts/smoke/upg_witness.sh
 #                                      (UPG_NEGATIVE=1 deletes the gen-1 agent between generations; the run
 #                                       must then exit nonzero with exactly the agent verdicts failing)
 #   UPG_SELF_TEST=1 scripts/smoke/upg_witness.sh      # verdict canaries only, no Docker

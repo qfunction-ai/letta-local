@@ -1,5 +1,5 @@
 # vLLM reference deployment — DRAFT (2026-11-26), untested: written without a GPU or Docker daemon.
-# Implements ER-8.4 as described in the "vLLM Testing Process" doc. Overlay on the LettaLocal smoke compose:
+# Implements ER-8.4 as described in the "vLLM Testing Process" doc. Overlay on the Theta smoke compose:
 #
 #   docker compose -f scripts/smoke/docker-compose.smoke.yml -f docker-compose.vllm.yml up -d
 #
@@ -11,7 +11,7 @@
 
 services:
   letta:
-    # Interim-311 (N-1 landed): LettaLocal now reads VLLM_API_BASE + VLLM_API_KEY. The
+    # Interim-311 (N-1 landed): Theta now reads VLLM_API_BASE + VLLM_API_KEY. The
     # base points at the PROXY (the only vLLM surface on the default network); the key
     # is the PROXY key from the vllm_proxy_key secret — never the upstream key, which
     # stays on the inference side only (the vllm service below).
@@ -19,7 +19,7 @@ services:
       - VLLM_API_BASE=http://vllm-proxy:8080/v1
       # export VLLM_PROXY_KEY="$(cat "${VLLM_SECRETS_DIR}/proxy_key")" before compose up
       - VLLM_API_KEY=${VLLM_PROXY_KEY:?export VLLM_PROXY_KEY from the proxy_key secret first}
-      - OPENAI_API_KEY=   # must stay empty: LettaLocal falls back to it for OpenAI-compatible endpoints
+      - OPENAI_API_KEY=   # must stay empty: Theta falls back to it for OpenAI-compatible endpoints
     networks: [default]
 
   vllm-proxy:
@@ -105,7 +105,7 @@ networks:
     internal: true    # no external connectivity: vLLM cannot phone home even if misconfigured
 
 secrets:
-  vllm_proxy_key:       # what LettaLocal presents to the proxy (stored in LettaLocal as a BYOK provider key)
+  vllm_proxy_key:       # what Theta presents to the proxy (stored in Theta as a BYOK provider key)
     file: ${VLLM_SECRETS_DIR:?set VLLM_SECRETS_DIR}/proxy_key
   vllm_upstream_key:    # what the proxy presents to vLLM; never leaves the inference side
     file: ${VLLM_SECRETS_DIR}/upstream_key

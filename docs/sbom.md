@@ -6,8 +6,8 @@ provenance for every image it publishes, for both `linux/amd64` and `linux/arm64
 ## Fetching them by digest
 
 ```
-docker buildx imagetools inspect ghcr.io/qfunction-ai/letta-local@sha256:<digest> --format '{{ json .SBOM }}'
-docker buildx imagetools inspect ghcr.io/qfunction-ai/letta-local@sha256:<digest> --format '{{ json .Provenance }}'
+docker buildx imagetools inspect ghcr.io/qfunction-ai/theta@sha256:<digest> --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/qfunction-ai/theta@sha256:<digest> --format '{{ json .Provenance }}'
 ```
 
 The publish job fails closed if either attestation is missing for either platform.

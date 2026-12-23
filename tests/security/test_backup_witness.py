@@ -74,8 +74,8 @@ def test_the_docs_name_the_key_path_exclude_and_key_reset():
     assert "keys.tgz" in doc
     assert "chmod 700" in doc and "chmod 600" in doc
     # losing the key: the documented recovery is key-reset
-    assert "letta deployment key-reset --discard-secrets --yes" in doc
-    assert "letta deployment key-reset" in readme
+    assert "theta deployment key-reset --discard-secrets --yes" in doc
+    assert "theta deployment key-reset" in readme
     # maintenance mode and the recovery order are documented
     assert "key_mismatch" in doc and "ambiguous_secrets" in doc
     assert "reencrypt --apply --yes" in doc and "restart" in doc.lower()

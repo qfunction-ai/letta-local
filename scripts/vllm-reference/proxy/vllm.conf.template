@@ -1,8 +1,8 @@
 # vLLM reverse proxy — DRAFT. Rendered by entrypoint.sh; keys substituted at start.
-# Allowlist: exactly the two endpoints LettaLocal 0.16.40 calls for a vLLM provider
+# Allowlist: exactly the two endpoints Theta 0.16.40 calls for a vLLM provider
 #   GET  /v1/models             (provider model listing; needs max_model_len in the response)
 #   POST /v1/chat/completions   (inference, streaming and non-streaming)
-# Embeddings are NOT allowed: LettaLocal's vLLM provider does not support them
+# Embeddings are NOT allowed: Theta's vLLM provider does not support them
 # (VLLMProvider.list_embedding_models_async returns [], so embeddings stay on Ollama).
 # Everything else returns 403, including vLLM's unauthenticated endpoints (/invocations, /pause, /pooling,
 # /classify, /score, /rerank, /tokenize, /metrics, /version, /collective_rpc, ...).

@@ -94,6 +94,7 @@ dependencies = [
 
 [project.scripts]
 letta = "letta.main:app"
+theta = "letta.main:app"
 
 [project.optional-dependencies]
 # ====== Databases ======

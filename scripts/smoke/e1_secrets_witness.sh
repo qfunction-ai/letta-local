@@ -12,7 +12,7 @@
 #
 # Usage (from repo root, rig compose already up is NOT required — this brings
 # its own):
-#   SMOKE_IMAGE=letta-local:v040smoke scripts/smoke/e1_secrets_witness.sh
+#   SMOKE_IMAGE=theta:v040smoke scripts/smoke/e1_secrets_witness.sh
 set -euo pipefail
 
 PORT="${E1_PORT:-8286}"

@@ -1,4 +1,4 @@
-"""Emissions tracking for letta-local.
+"""Emissions tracking for Theta.
 
 Three-layer estimation:
   Layer 1: EcoLogits for supported cloud providers (OpenAI, Anthropic, etc.)

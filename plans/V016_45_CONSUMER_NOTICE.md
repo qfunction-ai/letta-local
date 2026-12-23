@@ -1,7 +1,38 @@
 # v0.16.45 consumer notice
 
-**From:** the LettaLocal maintainers
+**From:** the Theta maintainers
 **Date:** 2026-12-15
+
+## The product is now called Theta
+
+This release renames the product. It was called Letta Local until
+version 0.16.44.
+
+- **The new name:** Theta.
+- **The new image address:** `ghcr.io/qfunction-ai/theta`. The old
+  address, `ghcr.io/qfunction-ai/letta-local`, gets **no new
+  versions**; the versions already published there stay where they
+  are.
+- **The new command:** `theta`, next to `letta`. Both start the same
+  program, and `letta` keeps working, so nothing that calls `letta`
+  has to change.
+
+**An installation needs one change: the address of the image.** Pull
+`ghcr.io/qfunction-ai/theta:0.16.45` instead of
+`ghcr.io/qfunction-ai/letta-local:0.16.45`.
+
+Everything else keeps its name, so nothing else has to change:
+
+- every `LETTA_…` setting, and the volume `/data/letta`;
+- the database, its user and its volumes, and the container names in
+  `compose.yaml`;
+- the Python package `letta` and every import of it;
+- the `letta` command;
+- `LICENSE`, and the credits to the Letta project in `NOTICE` — the
+  licence requires them.
+
+The notices of the older releases keep their old name: they describe
+what those releases were called at the time.
 
 ## What changes for consumers
 

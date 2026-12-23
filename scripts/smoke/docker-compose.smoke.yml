@@ -1,15 +1,15 @@
-# Disposable smoke-test environment for LettaLocal release candidates.
+# Disposable smoke-test environment for Theta release candidates.
 # Spin up, run scripts/smoke/smoke_test.sh, tear down. Nothing persists.
 #
 # Usage:
-#   docker build -t letta-local:smoke .
-#   SMOKE_IMAGE=letta-local:smoke scripts/smoke/smoke_test.sh
+#   docker build -t theta:smoke .
+#   SMOKE_IMAGE=theta:smoke scripts/smoke/smoke_test.sh
 
 name: letta-smoke
 
 services:
   letta:
-    image: ${SMOKE_IMAGE:-letta-local:smoke}
+    image: ${SMOKE_IMAGE:-theta:smoke}
     ports:
       - "${SMOKE_PORT:-8284}:8283"
     environment:

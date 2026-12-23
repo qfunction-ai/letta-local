@@ -14,7 +14,7 @@ In short: AI tools are welcome, but you must disclose their use, and a human mus
 
 First things first, let's get you a personal copy of Letta to play with. Think of it as your very own playground. 🎪
 
-1. Head over to the LettaLocal repository (qfunction-ai/letta-local) on GitHub.
+1. Head over to the Theta repository (qfunction-ai/theta) on GitHub.
 2. In the upper-right corner, hit the 'Fork' button.
 
 ### 🚀 Clone the Repository
@@ -22,7 +22,7 @@ First things first, let's get you a personal copy of Letta to play with. Think o
 Now, let's bring your new playground to your local machine.
 
 ```shell
-git clone https://github.com/your-username/letta-local.git
+git clone https://github.com/your-username/theta.git
 ```
 
 ### 🧩 Install dependencies & configure environment
@@ -82,7 +82,7 @@ uv run alembic upgrade head
 
 Now when you want to use `letta`, you can use `uv run` to run any letta command:
 ```shell
-uv run letta server
+uv run theta server
 ```
 
 #### Installing pre-commit
@@ -159,14 +159,14 @@ You're almost there! It's time to share your work. 🌍
 This fork does not use PR-gated merging. Instead:
 
 1. Branch from `main` and do the work with a written plan (a plan states the goal, the changes, the risks and how each change is tested).
-2. Push your branch to `qfunction-ai/letta-local` and send the diff for a reviewer pass.
+2. Push your branch to `qfunction-ai/theta` and send the diff for a reviewer pass.
 3. Once approved, the maintainer fast-forwards `main` to your branch and tags a release if one is warranted.
 
 Do not open pull requests against `letta-ai/letta`: Letta archived the V1 server there in August 2026, and it does not accept changes to it. Contribute to this repository instead.
 
 ## 6. 🔍 Review and Approval
 
-The maintainer will review your plan and diff, and might suggest changes or ask for more details. Once they give the thumbs up, your work becomes part of LettaLocal!
+The maintainer will review your plan and diff, and might suggest changes or ask for more details. Once they give the thumbs up, your work becomes part of Theta!
 
 ## 7. 📜 Code of Conduct
 
@@ -174,9 +174,9 @@ Please be sure to follow the project's Code of Conduct.
 
 ## 8. 📫 Contact
 
-Reach out by filing an issue on this GitHub repository (qfunction-ai/letta-local). For security issues, use private vulnerability reporting — do not open a public issue.
+Reach out by filing an issue on this GitHub repository (qfunction-ai/theta). For security issues, use private vulnerability reporting — do not open a public issue.
 
-Thanks for making LettaLocal even more fantastic!
+Thanks for making Theta even more fantastic!
 
 ## WIP - 🐋 Docker Development
 If you prefer to keep your resources isolated by developing purely in containers, you can start Letta in development with:

@@ -25,7 +25,7 @@
 # v1.2: the key lives in /data/letta/keys/encryption_key (generated); keys/ is backed up separately
 #       and excluded from the data tarball; the wrong-key generation expects maintenance mode.
 # Usage (from repo root; the image must already exist):
-#   IMAGE=letta-local:v043-dev scripts/smoke/backup_witness.sh
+#   IMAGE=theta:v043-dev scripts/smoke/backup_witness.sh
 #   BKP_SELF_TEST=1 scripts/smoke/backup_witness.sh     # verdict canaries only, no Docker
 set -uo pipefail
 

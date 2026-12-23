@@ -314,7 +314,7 @@ def test_the_update_seam_gates_the_resolved_embedding_config():
     from letta.server.server import SyncServer
 
     # a config the posture REFUSES: a CLOUD provider that the
-    # operator has not enabled. LettaLocal uses local models by
+    # operator has not enabled. Theta uses local models by
     # default, so the cloud providers are off.
     bad = EmbeddingConfig(
         embedding_endpoint_type="openai",

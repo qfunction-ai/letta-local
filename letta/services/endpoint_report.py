@@ -114,7 +114,7 @@ def report_lines(results) -> List[str]:
 # the embedding tables get the BYOK-handle skip: a row whose handle prefix names a BYOK provider
 # IN THE ROW'S OWN ORGANIZATION is served by the identity path and is not refused for
 # its stored endpoint. Skipped in PYTHON (works on Postgres and SQLite — a split_part NOT EXISTS
-# would raise on SQLite, the LettaLocal default backend, and the caught exception would silence
+# would raise on SQLite, the Theta default backend, and the caught exception would silence
 # the whole report). Org-scoped via each row's own organization_id (: a handle naming a
 # provider in ANOTHER org is not in this row's set and stays reported).
 _PROVIDERS_BYOK_SQL = "SELECT name, organization_id FROM providers WHERE provider_category = 'byok' AND is_deleted = false"

@@ -1,6 +1,6 @@
-# Backing up and restoring LettaLocal
+# Backing up and restoring Theta
 
-LettaLocal keeps state in three places. A backup needs all three.
+Theta keeps state in three places. A backup needs all three.
 
 | What | Where | Notes |
 |---|---|---|
@@ -57,14 +57,14 @@ To restore, create empty volumes, untar into them preserving ownership (`tar xzp
 
 ## External Postgres
 
-Use your database's normal backup (`pg_dump -Fc`, or your managed service's snapshots), plus the `/data/letta` volume (without `keys/`), plus `keys.tgz` if you run the image, or your copy of `LETTA_ENCRYPTION_KEY`. On restore into a database that already holds rows (an upgrade in place, a failed migration), reset the schema first — drop and recreate the public schema — before `pg_restore`, so the dump's objects land cleanly; then start LettaLocal against the restored database with the same key; migrations run at startup.
+Use your database's normal backup (`pg_dump -Fc`, or your managed service's snapshots), plus the `/data/letta` volume (without `keys/`), plus `keys.tgz` if you run the image, or your copy of `LETTA_ENCRYPTION_KEY`. On restore into a database that already holds rows (an upgrade in place, a failed migration), reset the schema first — drop and recreate the public schema — before `pg_restore`, so the dump's objects land cleanly; then start Theta against the restored database with the same key; migrations run at startup.
 
 ## Losing the key
 
 If the key is lost, only the stored secrets are lost: agents, memory, messages, tools and policies are unaffected — they are not encrypted with it. The recovery is:
 
 ```bash
-docker exec <container> letta deployment key-reset --discard-secrets --yes
+docker exec <container> theta deployment key-reset --discard-secrets --yes
 ```
 
 which discards every stored secret (a dry run without `--yes` prints counts per table/column), writes a fresh key check, and then the secrets are re-entered through the API. Anything still running re-encrypts new writes with the current key.
@@ -119,7 +119,7 @@ If the server ran without an encryption key, secrets (agent API keys, provider k
 - **The image, also in the compose stack**: just restart. The startup script runs the deployment preflight, which **re-encrypts the plaintext rows with the current key automatically**, then records a key check.
 - **Other installs** (pip, `python -c`): there is no startup preflight — after setting the key, run it once yourself:
   ```bash
-  letta deployment preflight
+  theta deployment preflight
   ```
   It does the same and records the key check.
 

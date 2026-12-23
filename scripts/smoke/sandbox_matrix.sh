@@ -9,7 +9,7 @@ run_matrix() {
   local IMAGE="$1" PORT="$2" TAG="$3"
   local CN="matrix-${TAG}"
   echo "=================================================================="
-  echo "== image letta-local:${IMAGE} (container ${CN}, port ${PORT}) =="
+  echo "== image theta:${IMAGE} (container ${CN}, port ${PORT}) =="
   echo "=================================================================="
   docker rm -f "${CN}" >/dev/null 2>&1 || true
   docker volume rm "${CN}_data" >/dev/null 2>&1 || true
@@ -23,7 +23,7 @@ run_matrix() {
   docker run -d --name "${CN}" -p "127.0.0.1:${PORT}:8283" \
     -v "${CN}_data:/data/letta" \
     --env-file "${ENVF}" \
-    "letta-local:${IMAGE}" >/dev/null
+    "theta:${IMAGE}" >/dev/null
   until curl -sf "http://localhost:${PORT}/v1/health" >/dev/null 2>&1; do sleep 3; done
   echo "-- healthy; seeding the provider rows --"
   docker exec -i "${CN}" sh -c 'PGPASSWORD=$(cat /data/letta/pg_password) psql -h localhost -U letta -d letta -v ON_ERROR_STOP=1' <<'SQL'

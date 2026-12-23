@@ -5,7 +5,7 @@
 # docker-compose.vllm.yml (read-only rootfs, tmpfs conf, cap_drop ALL, no-new-privileges,
 # uid 101, the committed entrypoint + template).
 #
-# Usage (from the LettaLocal repo root, the smoke stack is the base):
+# Usage (from the Theta repo root, the smoke stack is the base):
 #   UK="$(security find-generic-password -s vllm-host-api-key -w)"
 #   PK="$(security find-generic-password -s vllm-proxy-key -w)"
 #   VLLM_UPSTREAM_KEY="$UK" VLLM_PROXY_KEY="$PK" \
@@ -33,8 +33,8 @@
 services:
   letta:
     # Same contract as the local overlay: the server path is server -> proxy -> tunnel
-    # -> vLLM; LettaLocal never talks to the tunnel directly. OPENAI_API_KEY must stay
-    # empty: LettaLocal falls back to it for OpenAI-compatible endpoints. The PROXY key
+    # -> vLLM; Theta never talks to the tunnel directly. OPENAI_API_KEY must stay
+    # empty: Theta falls back to it for OpenAI-compatible endpoints. The PROXY key
     # only — the upstream key never appears in this service.
     environment:
       - VLLM_API_BASE=http://vllm-proxy:8080/v1

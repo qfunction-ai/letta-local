@@ -146,7 +146,7 @@ def _write_digests(tmp_path, digests):
 def _run(step, tmp_path, digests, bin_dir=None):
     bin_dir = bin_dir or _write_stub(tmp_path)
     path = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
-    full_env = {**os.environ, "PATH": path, "REG": "ghcr.io/qfunction-ai/letta-local", "VERSION": "0.16.43"}
+    full_env = {**os.environ, "PATH": path, "REG": "ghcr.io/qfunction-ai/theta", "VERSION": "0.16.43"}
     d = _write_digests(tmp_path, digests)
     return subprocess.run(["bash", "-c", step["run"]], capture_output=True, text=True, env=full_env, cwd=str(d))
 
@@ -258,7 +258,7 @@ def test_tagged_list_arm64_spdx_empty_fails(tmp_path, monkeypatch):
     bin_dir = _write_stub(tmp_path, tag_sbom=json.dumps({AMD64: {"SPDX": {"k": "t"}}, ARM64: {"SPDX": {}}}))
     r = _run(_tagged_step(), tmp_path, {}, bin_dir)
     assert r.returncode == 1
-    assert f"MISSING: SBOM on ghcr.io/qfunction-ai/letta-local:0.16.43 for {ARM64}" in r.stderr
+    assert f"MISSING: SBOM on ghcr.io/qfunction-ai/theta:0.16.43 for {ARM64}" in r.stderr
     assert f"VERIFIED: {AMD64} SBOM+provenance" in r.stdout
 
 
@@ -269,7 +269,7 @@ def test_tagged_list_bare_shape_rejected_on_two_platform_index(tmp_path, monkeyp
     bin_dir = _write_stub(tmp_path, tag_sbom=TAG_ENTRY_SBOM, tag_prov=TAG_ENTRY_PROV, manifest=MANIFEST_TWO)
     r = _run(_tagged_step(), tmp_path, {}, bin_dir)
     assert r.returncode == 1
-    assert "MISSING: SBOM on ghcr.io/qfunction-ai/letta-local:0.16.43 for linux/amd64" in r.stderr
+    assert "MISSING: SBOM on ghcr.io/qfunction-ai/theta:0.16.43 for linux/amd64" in r.stderr
 
 
 def test_tagged_list_missing_platform_key_fails(tmp_path, monkeypatch):
@@ -287,7 +287,7 @@ def test_tagged_list_arm64_without_slsa_fails(tmp_path, monkeypatch):
     bin_dir = _write_stub(tmp_path, tag_prov=json.dumps({AMD64: {"SLSA": {"k": "t"}}, ARM64: {}}))
     r = _run(_tagged_step(), tmp_path, {}, bin_dir)
     assert r.returncode == 1
-    assert f"MISSING: Provenance on ghcr.io/qfunction-ai/letta-local:0.16.43 for {ARM64}" in r.stderr
+    assert f"MISSING: Provenance on ghcr.io/qfunction-ai/theta:0.16.43 for {ARM64}" in r.stderr
     assert f"VERIFIED: {AMD64} SBOM+provenance" in r.stdout
 
 

@@ -9,7 +9,7 @@ from letta.schemas.llm_config import LLMConfig
 
 @pytest.fixture()
 def _anthropic_off(monkeypatch):
-    """The anthropic cloud provider is off (the LettaLocal default)."""
+    """The anthropic cloud provider is off (the Theta default)."""
     monkeypatch.setenv("LETTA_CLOUD_PROVIDERS", "")
     return None
 

@@ -20,7 +20,7 @@
 #   G  converged db, no copy anywhere: no LEGACY -> named ERROR; LEGACY -> start
 # Verdicts: PASS / FAIL. Exit 0 only when every verdict PASSes.
 # Usage (Linux userland; run it inside the image):
-#   docker run --rm -v "$PWD":/w -w /w --entrypoint bash letta-local:v041-dev scripts/smoke/pg_password_witness.sh
+#   docker run --rm -v "$PWD":/w -w /w --entrypoint bash theta:v041-dev scripts/smoke/pg_password_witness.sh
 #   STARTUP=/path/to/other/startup.sh ...   (e.g. the pre-fix file for the red run)
 set -uo pipefail
 SRC="${STARTUP:-letta/server/startup.sh}"

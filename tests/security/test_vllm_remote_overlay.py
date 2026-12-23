@@ -172,8 +172,14 @@ def test_local_render_is_byte_identical_to_the_pre_change_template():
         new_stripped)
     # the embeddings sentence now carries the fact inline (the draft notes
     # it used to point at are gone), so the comment is one line longer
+    # the product name changed in the allowlist line and in the embeddings
+    # sentence, so both are restored to the old name: the pinned commit
+    # holds the old file byte for byte
     new_stripped = new_stripped.replace(
-        "# Embeddings are NOT allowed: LettaLocal's vLLM provider does not support them\n"
+        "# Allowlist: exactly the two endpoints Theta 0.16.40 calls for a vLLM provider",
+        "# Allowlist: exactly the two endpoints LettaLocal 0.16.40 calls for a vLLM provider")
+    new_stripped = new_stripped.replace(
+        "# Embeddings are NOT allowed: Theta's vLLM provider does not support them\n"
         "# (VLLMProvider.list_embedding_models_async returns [], so embeddings stay on Ollama).\n",
         "# Embeddings are NOT allowed: LettaLocal's vLLM provider does not support them (see NOTES.md, N-2).\n")
     assert new_stripped == orig_rendered

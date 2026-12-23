@@ -94,7 +94,7 @@ def test_rig_refuses_without_prompt_model(tmp_path, stubs):
 
 
 def test_rig_has_no_default_image():
-    assert "letta-local:smoke}" not in RIG.read_text()
+    assert "theta:smoke}" not in RIG.read_text()
 
 
 def test_self_test_does_not_touch_docker(tmp_path, stubs):

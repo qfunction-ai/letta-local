@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# LettaLocal release-candidate smoke test.
+# Theta release-candidate smoke test.
 #
 # Spins up the candidate image on an isolated port (default 8284) with a
 # disposable SQLite volume, runs the checks below, and tears everything
@@ -16,8 +16,8 @@
 #   8. Delete agent
 #
 # Usage:
-#   docker build -t letta-local:smoke .
-#   SMOKE_IMAGE=letta-local:smoke SMOKE_PROMPT_MODEL=<ollama model> scripts/smoke/smoke_test.sh
+#   docker build -t theta:smoke .
+#   SMOKE_IMAGE=theta:smoke SMOKE_PROMPT_MODEL=<ollama model> scripts/smoke/smoke_test.sh
 # Both are required: there are no defaults, so a run can't silently
 # test a stale image or leave check 19 without an observation.
 
@@ -1157,7 +1157,7 @@ msgs = d if isinstance(d, list) else d.get("messages", [])
 print(len(msgs))'
 }
 
-echo "== LettaLocal smoke test ==
+echo "== Theta smoke test ==
    rig sha256: $(sha256sum "$0" 2>/dev/null | cut -d' ' -f1 || echo unavailable)
    git HEAD: $(git rev-parse HEAD 2>/dev/null || echo unavailable)
    rig sha256 (recheck at end): recorded in the integrity section above
@@ -2250,7 +2250,7 @@ import asyncio, sys
 import letta.helpers.message_helper as mh
 from letta.helpers.message_helper import _fetch_image_from_url
 
-UA = "LettaLocal-rig/0.16.40 (+https://github.com/qfunction-ai/letta-local)"
+UA = "Theta-rig/0.16.40 (+https://github.com/qfunction-ai/theta)"
 URL = "https://commons.wikimedia.org/wiki/Special:FilePath/Example.png"
 
 # Nit 2 (ceb43f3 review): confirm the redirect actually happened. Wrap the

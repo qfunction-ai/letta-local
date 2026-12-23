@@ -123,7 +123,7 @@ def test_the_shipped_compose_pins_our_image_loopback_and_services():
     pyproject = (REPO / "pyproject.toml").read_text()
     version = re.search(r'^version = "(.+)"', pyproject, flags=re.MULTILINE).group(1)
 
-    assert services["letta_server"]["image"] == f"ghcr.io/qfunction-ai/letta-local:{version}", services["letta_server"]["image"]
+    assert services["letta_server"]["image"] == f"ghcr.io/qfunction-ai/theta:{version}", services["letta_server"]["image"]
 
     for name, svc in services.items():
         for env in svc.get("environment", []) or []:

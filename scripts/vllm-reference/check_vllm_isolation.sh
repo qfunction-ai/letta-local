@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Stage 1 (config) and stage 3 (isolation) checks for the vLLM reference deployment — DRAFT, 2026-11-26, untested.
-# Follows the LettaLocal rig rules from v0.16.40:
+# Follows the Theta rig rules from v0.16.40:
 #   - no `cmd | grep -q` (pipefail turns an early grep exit into a false result); values are captured, then compared;
 #   - every negative check has a positive control, so a dead probe can't pass;
 #   - a canary self-test proves the comparison function fails when it should.
 #
-# Usage (from the LettaLocal repo root, stack already up):
+# Usage (from the Theta repo root, stack already up):
 #   COMPOSE="docker compose -f scripts/smoke/docker-compose.smoke.yml -f docker-compose.vllm.yml" \
 #   VLLM_SECRETS_DIR=/path/to/secrets VLLM_SERVED_NAME=gemma-4-26b bash check_vllm_isolation.sh
 set -euo pipefail

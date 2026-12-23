@@ -27,7 +27,7 @@
 # values are never printed, only their classification.
 #
 # Usage (from the repo root; brings its own stack):
-#   SMOKE_IMAGE=letta-local:v042-dev scripts/smoke/endpoint_key_witness.sh
+#   SMOKE_IMAGE=theta:v042-dev scripts/smoke/endpoint_key_witness.sh
 #   K8_SELF_TEST=1 scripts/smoke/endpoint_key_witness.sh   (verdict logic only; no Docker)
 # Exit 0 only when all 9 verdicts PASS.
 set -uo pipefail

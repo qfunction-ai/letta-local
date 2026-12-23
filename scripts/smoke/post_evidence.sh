@@ -136,7 +136,7 @@ run_kind() {  # $1 = smoke|upg|keys
 self_test() {
   local d; d="$(mktemp -d)"; local fail=0
   export EVIDENCE_DRY_RUN=1 EVIDENCE_LABEL=selftest
-  printf '== LettaLocal smoke test ==\n  PASS  1. one\n~~~~ odd fence in output\n  INVALID  2. two\n' > "$d/clean.log"
+  printf '== Theta smoke test ==\n  PASS  1. one\n~~~~ odd fence in output\n  INVALID  2. two\n' > "$d/clean.log"
   build_and_post smoke scripts/smoke/smoke_test.sh "$d/clean.log" 3 "$d/out1" >/dev/null || { echo "  BAD   clean log not built"; fail=1; }
   # round trip: the log inside the body must be byte-identical to the input
   python3 - "$d/out1/evidence-selftest-part1.md" "$d/clean.log" <<'PY' || fail=1

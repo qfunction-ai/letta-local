@@ -1,6 +1,6 @@
 """Local-first provider posture.
 
-LettaLocal runs local models by default. Ollama, vLLM and the other local servers are always on. So is a generic
+Theta runs local models by default. Ollama, vLLM and the other local servers are always on. So is a generic
 OpenAI-compatible endpoint: provider type `openai` with a base URL that isn't OpenAI's own host. Named cloud
 providers stay in the code but are off unless the operator lists them in LETTA_CLOUD_PROVIDERS (comma-separated
 provider types). "Off" means:

@@ -13,7 +13,7 @@ assumes it is invoked relative to the repo root:
     docker compose -f scripts/smoke/docker-compose.vllm.yml ...
     (paths inside the files reference scripts/smoke/docker-compose.smoke.yml)
 
-N-1 (the OPENAI_API_KEY fallback disclosure) is fixed in .41: LettaLocal
+N-1 (the OPENAI_API_KEY fallback disclosure) is fixed in .41: Theta
 reads VLLM_API_BASE + VLLM_API_KEY from the environment, so the BYOK
 registration is no longer needed.
 N-2: embeddings stay on Ollama — this stage tests chat/tool-calling/streaming.

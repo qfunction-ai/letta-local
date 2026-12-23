@@ -20,7 +20,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "container-publish.yml"
 TRIVYIGNORE = ROOT / ".trivyignore.yaml"
 README = ROOT / "README.md"
-IDENTITY_PREFIX = "https://github.com/qfunction-ai/letta-local/.github/workflows/container-publish.yml@refs/tags/"
+IDENTITY_PREFIX = "https://github.com/qfunction-ai/theta/.github/workflows/container-publish.yml@refs/tags/"
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 ANY_CONTAINER_STARTS_AS_ROOT = (
     "The single-container image starts as root so its entrypoint can drop to the "
@@ -300,7 +300,7 @@ def test_the_release_tags_are_created_from_the_index_digest_and_the_sha_referenc
 
 def test_the_workflow_derives_the_image_name_from_the_repository():
     text = WORKFLOW.read_text()
-    assert "qfunction-ai/letta-local" not in text, "the image name must come from github.repository, not a hardcoded repo string"
+    assert "qfunction-ai/theta" not in text, "the image name must come from github.repository, not a hardcoded repo string"
     workflow = _workflow()
     assert workflow["env"]["IMAGE_NAME"] == "${{ github.repository }}", "IMAGE_NAME must derive from github.repository"
 
@@ -326,7 +326,7 @@ def test_the_lowercase_guard_precedes_the_first_push_in_each_job():
 
 def test_the_readme_keeps_the_fixed_public_identity_and_image():
     text = README.read_text()
-    assert "qfunction-ai/letta-local" in text, "the README keeps the fixed public image"
+    assert "qfunction-ai/theta" in text, "the README keeps the fixed public image"
     assert IDENTITY_PREFIX in text, "the README keeps the fixed public identity"
 
 
