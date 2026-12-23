@@ -45,6 +45,9 @@ class SecurityEventType(str, Enum):
     # (the rows deleted, the cutoff, the window). No ids, no content.
     PROVIDER_TRACE_RETENTION = "provider_trace_retention"
     TOOL_APPROVAL_REQUESTED = "tool_approval_requested"
+    # the answer: the event carries who gave it, and not the reason they wrote
+    TOOL_APPROVAL_GRANTED = "tool_approval_granted"
+    TOOL_APPROVAL_DENIED = "tool_approval_denied"
 
     # Canary events
     CANARY_DETECTED = "canary_detected"          # tool-call interception
@@ -241,6 +244,8 @@ Attribution.NO_API_PRINCIPAL = NO_API_PRINCIPAL
 # never a warning-level loss
 ERROR_ALWAYS_EVENT_TYPES = frozenset(
     {
+        "tool_approval_granted",
+        "tool_approval_denied",
         "auth_request_denied",
         "auth_request_denied_overflow",
         "auth_credential_refused",

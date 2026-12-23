@@ -117,13 +117,38 @@ async def log_tool_approval_requested(
     run_id: str | None,
     *,
     attribution: Attribution,
+    tool_call_id: str | None = None,
 ) -> None:
     """Log a tool_approval_requested audit event."""
     event_data = {"tool_name": tool_name, "reason": reason}
+    if tool_call_id:
+        event_data["tool_call_id"] = tool_call_id
     await audit_log(
         audit_logger, agent_id, actor,
         SecurityEventType.TOOL_APPROVAL_REQUESTED, event_data,
         step_id, run_id, "tool_approval_requested",
+        attribution=attribution,
+    )
+
+
+async def log_tool_approval_answered(
+    audit_logger: "AuditLogger",
+    agent_id: str,
+    actor: "User | None",
+    tool_name: str,
+    tool_call_id: str,
+    is_granted: bool,
+    step_id: str | None,
+    run_id: str | None,
+    *,
+    attribution: Attribution,
+) -> None:
+    """Log the answer to an approval request, with the one who gave it."""
+    the_type = SecurityEventType.TOOL_APPROVAL_GRANTED if is_granted else SecurityEventType.TOOL_APPROVAL_DENIED
+    await audit_log(
+        audit_logger, agent_id, actor,
+        the_type, {"tool_name": tool_name, "tool_call_id": tool_call_id},
+        step_id, run_id, the_type.value,
         attribution=attribution,
     )
 

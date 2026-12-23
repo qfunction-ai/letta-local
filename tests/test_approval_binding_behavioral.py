@@ -629,6 +629,16 @@ class TestV3ExtractApprovalActions:
         assert denials[0].id == "call-x"
         assert denials[0].reason == "not on my watch"
 
+    @pytest.mark.parametrize("the_order", [(True, False), (False, True)])
+    def test_a_call_that_is_approved_and_denied_is_denied(self, the_order):
+        agent_id = f"agent-{uuid.uuid4()}"
+        request = _approval_request(agent_id, [_oai_tool_call("web_search", ARGS_X, call_id="call-x")])
+        # one names the call, the other the request's message: the same call
+        the_ids = ("call-x", "message-abc123")
+        answers = [ApprovalReturn(tool_call_id=an_id, approve=is_yes) for an_id, is_yes in zip(the_ids, the_order)]
+        tool_calls, denials, _ = self._extract(request, _approval_response(agent_id, approvals=answers))
+        assert tool_calls == [] and [d.id for d in denials] == ["call-x"]
+
     def test_backfill_id_legacy_case(self):
         """Legacy responses approve by assistant-message id (message-*) — the
         extractor maps that onto the request's first call (backfill)."""

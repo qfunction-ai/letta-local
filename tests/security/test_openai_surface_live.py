@@ -2375,3 +2375,44 @@ def test_the_readme_example_works_as_written(the_live_world, capsys, monkeypatch
     )
     the_request = json.dumps(_STATE.requests[-1])
     assert "the-new-question" in the_request and "an-old" not in the_request
+
+
+@pytest.mark.parametrize("the_arguments", [{}, {"request_heartbeat": True}])
+@pytest.mark.parametrize("the_answer_is", [True, False])
+def test_a_tool_of_the_approval_list_runs_once_it_is_approved(the_live_world, the_answer_is, the_arguments):
+    """The tool takes no arguments, so the model sends an empty object: that is not a broken call."""
+    from letta.orm.security_event import SecurityEvent
+
+    the_agent = the_live_world["agent_id"]
+    the_schema = {"name": "a_listed_tool", "description": "Do it.", "parameters": {"type": "object", "properties": {}, "required": []}}
+    the_source = 'def a_listed_tool() -> str:\n    """Do it."""\n    return "done"\n'
+    the_tool = _the_call(the_live_world, "PUT", "/v1/tools/", json={"source_code": the_source, "source_type": "python", "json_schema": the_schema})
+    _the_call(the_live_world, "PATCH", f"/v1/agents/{the_agent}/tools/attach/{the_tool.json()['id']}").raise_for_status()
+    _the_call(the_live_world, "PUT", f"/v1/agents/{the_agent}/policy", json={"approval_required_tools": ["a_listed_tool"]}).raise_for_status()
+
+    _STATE.mode, _STATE.tool = "one_tool", ("a_listed_tool", the_arguments)
+    # an app that names a tool of its own like this one can't hide the question
+    the_client_tool = {"name": "a_listed_tool", "description": "Mine.", "parameters": {"type": "object", "properties": {}, "required": []}}
+    the_body = {"messages": [{"role": "user", "content": "hello"}], "stream_tokens": True, "client_tools": [the_client_tool]}
+    _the_call(the_live_world, "POST", f"/v1/agents/{the_agent}/messages/stream", json=the_body).raise_for_status()
+    the_run = _the_run_row(the_agent)[0]
+    the_events = _the_rows(SecurityEvent, SecurityEvent.run_id == the_run.id)
+    assert the_run.stop_reason == "requires_approval", [an_event.event_type for an_event in the_events]
+    the_messages = _the_call(the_live_world, "GET", f"/v1/agents/{the_agent}/messages?order=asc").json()
+    (the_request,) = [a_message for a_message in the_messages if a_message["message_type"] == "approval_request_message"]
+    the_approval = {"type": "approval", "tool_call_id": the_request["tool_call"]["tool_call_id"], "approve": the_answer_is}
+    the_body = {"messages": [{"type": "approval", "approvals": [the_approval]}], "stream_tokens": True}
+    the_response = _the_call(the_live_world, "POST", f"/v1/agents/{the_agent}/messages/stream", json=the_body)
+    assert the_response.status_code == 200, the_response.text[:300]
+    the_types = {an_event.event_type for an_event in _the_rows(SecurityEvent, SecurityEvent.agent_id == the_agent)}
+    # who was asked about what, and who answered
+    the_events = _the_rows(SecurityEvent, SecurityEvent.agent_id == the_agent)
+    (the_question,) = [an_event for an_event in the_events if an_event.event_type == "tool_approval_requested"]
+    the_answer_type = "tool_approval_granted" if the_answer_is else "tool_approval_denied"
+    (the_reply,) = [an_event for an_event in the_events if an_event.event_type.startswith("tool_approval_") and an_event is not the_question]
+    assert the_question.event_data["reason"] == "approval_required_tools" and the_question.run_id == the_run.id
+    assert (the_reply.event_type, the_reply.idp_subject) == (the_answer_type, "verified-live-user")
+    assert the_reply.event_data["tool_call_id"] == the_question.event_data["tool_call_id"] == the_approval["tool_call_id"]
+    # it was handed to the sandbox, whatever this machine's sandbox made of it
+    assert ("tool_executed" in the_types) is the_answer_is, the_types
+    assert "requires human approval" not in the_response.text and "malformed" not in the_response.text

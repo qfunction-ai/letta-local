@@ -235,8 +235,9 @@ def safe_load_tool_call_str(tool_call_args_str: str, llm_config=None) -> dict:
         tool_args = json.loads(tool_call_args_str, strict=False)
         if not isinstance(tool_args, dict):
             # Anthropic sometimes returns weird nested JSON
-            tool_args = json.loads(tool_args)
-        return tool_args
+            tool_args = json.loads(tool_args) if isinstance(tool_args, str) else None
+        # null, a list or a number are no arguments at all
+        return tool_args if isinstance(tool_args, dict) else {}
     except json.JSONDecodeError:
         pass
 

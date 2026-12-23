@@ -135,3 +135,21 @@ def test_core_memory_replace_tool_call():
     assert result["function"] == "core_memory_replace"
     assert result["params"]["label"] == "human"
     assert "Alice" in result["params"]["new_content"]
+
+
+def test_arguments_that_are_no_object_are_no_arguments():
+    """Some local models send null or a list for a tool without arguments."""
+    for a_text in ("null", "[]", "3", '"null"'):
+        assert _safe_load_tool_call_str(a_text) == {}, a_text
+    assert _safe_load_tool_call_str('"{\\"a\\": 1}"') == {"a": 1}
+
+
+def test_only_text_that_is_no_object_is_a_broken_call():
+    from types import SimpleNamespace
+
+    from letta.llm_api.tool_call_repair import handle_malformed_args
+
+    the_config = SimpleNamespace(constraints=SimpleNamespace(tool_call_retry_count=3))
+    for a_text, is_broken in (("{}", False), (" { } ", False), ('{"thinking": "x"}', False), ("null", True), ("[]", True), ("{", True)):
+        the_agent = SimpleNamespace(canary_checker=None)
+        assert bool(handle_malformed_args(the_agent, "call-1", "a_tool", a_text, {}, the_config)) is is_broken, a_text

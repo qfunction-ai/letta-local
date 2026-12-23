@@ -100,6 +100,21 @@ EMPTY_RESPONSE_NOTICE = (
 )
 
 
+def _the_answers(approval_request: Message, approval_response: Message) -> tuple[set[str], dict[str, ApprovalReturn]]:
+    """The approved call ids, and the denials by call id.
+
+    An answer may name the request's MESSAGE id, which stands for its first
+    call (the older form). A call that is both approved and denied is denied.
+    """
+    the_answers = [a for a in approval_response.approvals or [] if isinstance(a, ApprovalReturn)]
+
+    def _the_call_id(an_answer) -> str:
+        return approval_request.tool_calls[0].id if an_answer.tool_call_id.startswith("message-") else an_answer.tool_call_id
+
+    denies = {_the_call_id(a): a for a in the_answers if not a.approve}
+    return {_the_call_id(a) for a in the_answers if a.approve} - set(denies), denies
+
+
 def _extract_approval_actions(
     approval_request: Message,
     approval_response: Message,
@@ -122,25 +137,13 @@ def _extract_approval_actions(
       - ToolReturn entries are client-side executions, passed through as-is.
     """
     # Get tool calls that are pending
-    backfill_tool_call_id = approval_request.tool_calls[0].id  # legacy case
-    if approval_response.approvals:
-        approved_tool_call_ids = {
-            backfill_tool_call_id if a.tool_call_id.startswith("message-") else a.tool_call_id
-            for a in approval_response.approvals
-            if isinstance(a, ApprovalReturn) and a.approve
-        }
-    else:
-        approved_tool_call_ids = {}
+    approved_tool_call_ids, denies = _the_answers(approval_request, approval_response)
     tool_calls = [tool_call for tool_call in approval_request.tool_calls if tool_call.id in approved_tool_call_ids]
     pending_tool_call_message = _maybe_get_pending_tool_call_message(messages)
     if pending_tool_call_message:
         tool_calls.extend(pending_tool_call_message.tool_calls)
 
     # Get tool calls that were denied
-    if approval_response.approvals:
-        denies = {d.tool_call_id: d for d in approval_response.approvals if isinstance(d, ApprovalReturn) and not d.approve}
-    else:
-        denies = {}
     tool_call_denials = [
         ToolCallDenial(**t.model_dump(), reason=denies.get(t.id).reason) for t in approval_request.tool_calls if t.id in denies
     ]
@@ -1742,14 +1745,7 @@ class LettaAgentV3(LettaAgentV2):
             # pending parallel passengers stay subject to the rules.
             _approved_ids: set[str] = set()
             if approval_response is not None and approval_response.approvals:
-                from letta.schemas.letta_message import ApprovalReturn
-
-                _req_first_id = approval_request.tool_calls[0].id if approval_request and approval_request.tool_calls else None
-                _approved_ids = {
-                    (_req_first_id if a.tool_call_id.startswith("message-") else a.tool_call_id)
-                    for a in approval_response.approvals
-                    if isinstance(a, ApprovalReturn) and a.approve
-                }
+                _approved_ids, _ = _the_answers(approval_request, approval_response)
             new_messages, self.should_continue, self.stop_reason = await self._handle_ai_response(
                 tool_calls=tool_calls,
                 valid_tool_names=[tool["name"] for tool in valid_tools],
@@ -2312,6 +2308,17 @@ class LettaAgentV3(LettaAgentV2):
                     attribution=self.attribution
                 )
 
+        # who approved or denied which call: the caller of THIS request
+        if is_approval_response:
+            for a_call, is_granted in [
+                *((tc, True) for tc in tool_calls if tc.id in approved_tool_call_ids),
+                *((a_denial, False) for a_denial in tool_call_denials),
+            ]:
+                await _ah_audit.log_tool_approval_answered(
+                    self.audit_logger, self.agent_id, self.actor, a_call.function.name, a_call.id, is_granted, step_id, run_id,
+                    attribution=self.attribution
+                )
+
         # 2. Check whether tool call requires approval (includes client-side tools)
         if not is_approval_response:
             # Get names of client-side tools (these are executed by client, not server)
@@ -2416,6 +2423,16 @@ class LettaAgentV3(LettaAgentV2):
                     step_id=step_id,
                     run_id=run_id,
                 )
+                for _t in requested_tool_calls:
+                    _decision = policy_decisions.get(_t.id)
+                    _by_policy = _decision is not None and _decision.action == "require_approval"
+                    if not _by_policy and not tool_rules_solver.is_requires_approval_tool(_t.function.name):
+                        continue  # a tool that the client runs: nobody is asked
+                    await _ah_audit.log_tool_approval_requested(
+                        self.audit_logger, self.agent_id, self.actor, _t.function.name,
+                        (_decision.matched_rule or "policy default") if _by_policy else "the tool requires approval",
+                        step_id, run_id, tool_call_id=_t.id, attribution=self.attribution
+                    )
                 messages_to_persist = (initial_messages or []) + approval_messages
                 if _canary_blocked_approval_candidates:
                     messages_to_persist += create_tool_returns_for_denials(

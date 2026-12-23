@@ -563,7 +563,9 @@ class PolicyChecker:
                 audit_entry={"tool_name": tool_name, "matched_rule": "denied_tools", "action": "deny", "reason": "denied_tools list"},
             )
 
-        if tool_name in self.policy.approval_required_tools:
+        # an approved call is released from this list, and still meets every
+        # deny rule and limit below
+        if tool_name in self.policy.approval_required_tools and not waive_approval:
             return PolicyDecision(
                 allowed=False,  # not auto-allowed — needs approval
                 action="require_approval",
@@ -689,6 +691,8 @@ class PolicyChecker:
         defaults = self.policy.defaults
         if defaults is not None:
             default_action = defaults.action
+            if default_action == PolicyAction.REQUIRE_APPROVAL and waive_approval:
+                default_action = PolicyAction.ALLOW
             allowed = default_action in (PolicyAction.ALLOW, PolicyAction.AUDIT)
             return PolicyDecision(
                 allowed=allowed,
