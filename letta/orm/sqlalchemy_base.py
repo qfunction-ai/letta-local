@@ -938,12 +938,12 @@ class SqlalchemyBase(CommonSqlalchemyMetaMixins, Base):
         # Handle SQLite-specific errors
         if "UNIQUE constraint failed" in error_message:
             raise UniqueConstraintViolationError(
-                f"A unique constraint was violated for {cls.__name__}. Check your input for duplicates: {e}"
+                f"A unique constraint was violated for {cls.__name__}. Check your input for duplicates."
             ) from e
 
         if "FOREIGN KEY constraint failed" in error_message:
             raise ForeignKeyConstraintViolationError(
-                f"A foreign key constraint was violated for {cls.__name__}. Check your input for missing or invalid references: {e}"
+                f"A foreign key constraint was violated for {cls.__name__}. Check your input for missing or invalid references."
             ) from e
 
         # For psycopg2
@@ -960,13 +960,13 @@ class SqlalchemyBase(CommonSqlalchemyMetaMixins, Base):
         # Handle unique constraint violations
         if error_code == "23505":
             raise UniqueConstraintViolationError(
-                f"A unique constraint was violated for {cls.__name__}. Check your input for duplicates: {e}"
+                f"A unique constraint was violated for {cls.__name__}. Check your input for duplicates."
             ) from e
 
         # Handle foreign key violations
         if error_code == "23503":
             raise ForeignKeyConstraintViolationError(
-                f"A foreign key constraint was violated for {cls.__name__}. Check your input for missing or invalid references: {e}"
+                f"A foreign key constraint was violated for {cls.__name__}. Check your input for missing or invalid references."
             ) from e
 
         # Handle deadlock detected

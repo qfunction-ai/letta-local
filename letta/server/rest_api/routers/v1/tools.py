@@ -870,7 +870,7 @@ async def connect_mcp_server(
                     yield oauth_stream_event(OauthStreamEvent.ERROR, message="OAuth not supported for stdio")
                     return
                 # Continue to OAuth flow
-                logger.info(f"Attempting OAuth flow for {request}...")
+                logger.info(f"Attempting OAuth flow for {request.server_name!r}...")
             except Exception as e:
                 yield oauth_stream_event(OauthStreamEvent.ERROR, message=f"Connection failed: {str(e)}")
                 return

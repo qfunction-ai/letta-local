@@ -17,6 +17,7 @@ import asyncio
 import logging
 import os
 import secrets as _secrets
+import sys
 import time
 from pathlib import Path
 from urllib.parse import quote
@@ -31,6 +32,11 @@ _server_password: str | None = None
 def get_registered_server_password() -> str:
     """The password resolve_server_password registered, or "" before that."""
     return _server_password or ""
+
+
+def server_is_insecure() -> bool:
+    """The operator's opt-out: LETTA_SERVER_SECURE=false and no --secure flag."""
+    return os.getenv("LETTA_SERVER_SECURE", "true").lower() == "false" and "--secure" not in sys.argv
 
 
 def resolve_server_password() -> str:

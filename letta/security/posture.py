@@ -66,7 +66,7 @@ async def build_posture() -> dict:
     from letta.orm.app_security_managers import ToolNetworkGrantManager
     from letta.security.app_identity import get_deployment_id_async
     from letta.security.audit import get_audit_write_failures
-    from letta.security.server_credentials import db_password_is_legacy_default, get_registered_server_password
+    from letta.security.server_credentials import db_password_is_legacy_default, get_registered_server_password, server_is_insecure
     from letta.services.tool_sandbox._landlock_ctypes import WrongKernelError
     from letta.services.tool_sandbox._landlock_detect import detect_sandbox_health
     from letta.services.tool_sandbox.landlock_sandbox import reduced_isolation_opt_in_active
@@ -105,7 +105,7 @@ async def build_posture() -> dict:
         "audit_write_failures": get_audit_write_failures(),
         "sandbox_reduced_isolation": reduced,
         "sandbox_enforced": derive_sandbox_enforced(executor, allow_unsandboxed, reduced),
-        "secure_mode": get_registered_server_password() != "",
+        "secure_mode": not server_is_insecure() and get_registered_server_password() != "",
         "encryption": key_source != "none",
         "key_source": key_source,
         "arg_validation_mode": settings.arg_validation_mode,

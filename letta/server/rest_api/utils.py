@@ -153,11 +153,9 @@ async def sse_async_generator(
 def capture_sentry_exception(e: BaseException, include_message: bool = True):
     """Capture the exception in Sentry.
 
-    `include_message=False` sends the exception's TYPE and not its
-    message: the message can carry the model's output or the tool's
-    text, and a reporting sink is a place content reaches. The frames
-    are still sent - the frames say where the failure happened, and the
-    frames are not content.
+    `include_message=False` sends the exception's type and nothing else:
+    its message, and the local variables in its frames, can carry the
+    model's output or a tool's text.
     """
     if not SENTRY_ENABLED:
         return
@@ -166,12 +164,7 @@ def capture_sentry_exception(e: BaseException, include_message: bool = True):
         sentry_sdk.capture_exception(e)
         return
 
-    # the type, and the frames, and not the message
-    sentry_sdk.capture_message(
-        f"{type(e).__name__} raised",
-        level="error",
-        extra={"exception_type": type(e).__name__},
-    )
+    sentry_sdk.capture_message(f"{type(e).__name__} raised", level="error", tags={"exception_type": type(e).__name__})
 
 async def create_input_messages(
     input_messages: List[MessageCreate], agent_id: str, timezone: str, run_id: str, actor: User

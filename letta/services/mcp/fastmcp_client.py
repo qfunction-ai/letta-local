@@ -19,7 +19,7 @@ from mcp import Tool as MCPTool
 from letta.errors import LettaMCPConnectionError
 from letta.functions.mcp_client.types import SSEServerConfig, StreamableHTTPServerConfig
 from letta.log import get_logger
-from letta.services.mcp.base_client import _log_mcp_tool_error
+from letta.services.mcp.base_client import _log_mcp_tool_error, without_queries
 from letta.services.mcp.http_guard import guarded_mcp_http_client
 from letta.services.mcp.server_side_oauth import ServerSideOAuth
 
@@ -83,20 +83,21 @@ class AsyncFastMCPSSEClient:
             if e.response.status_code == 401:
                 raise LettaMCPConnectionError(message="401 Unauthorized", server_name=self.server_config.server_name) from e
             raise LettaMCPConnectionError(
-                message=f"HTTP error connecting to MCP server at {self.server_config.server_url}: {e}",
+                message=without_queries(f"HTTP error connecting to MCP server at {self.server_config.server_url}: {e}"),
                 server_name=self.server_config.server_name,
             ) from e
         except LettaMCPConnectionError:
             raise
         except ConnectionError as e:
-            raise LettaMCPConnectionError(message=str(e), server_name=self.server_config.server_name) from e
+            raise LettaMCPConnectionError(message=without_queries(str(e)), server_name=self.server_config.server_name) from e
         except Exception as e:
-            logger.warning(
-                f"Connecting to MCP server failed. Please review your server config: {self.server_config.model_dump_json(indent=4)}. Error: {str(e)}"
-            )
+            # not the configuration: it holds the token and the headers
+            logger.warning(f"Connecting to the MCP server {self.server_config.server_name!r} failed: {type(e).__name__}")
             raise LettaMCPConnectionError(
-                message=f"Failed to connect to MCP server at '{self.server_config.server_url}'. "
-                f"Please check your configuration and ensure the server is accessible. Error: {str(e)}",
+                message=without_queries(
+                    f"Failed to connect to MCP server at '{self.server_config.server_url}'. "
+                    f"Please check your configuration and ensure the server is accessible. Error: {str(e)}"
+                ),
                 server_name=self.server_config.server_name,
             ) from e
 
@@ -149,7 +150,7 @@ class AsyncFastMCPSSEClient:
             if hasattr(e, "exceptions") and e.exceptions and len(e.exceptions) == 1:
                 exception_to_check = e.exceptions[0]
             _log_mcp_tool_error(logger, tool_name, exception_to_check)
-            return str(exception_to_check), False
+            return without_queries(str(exception_to_check)), False
 
         # Parse content from result
         parsed_content = []
@@ -180,7 +181,7 @@ class AsyncFastMCPSSEClient:
             try:
                 await self.client.close()
             except Exception as e:
-                logger.warning(f"Error during FastMCP client cleanup: {e}")
+                logger.warning(f"Error during FastMCP client cleanup: {type(e).__name__}")
         self.initialized = False
 
 
@@ -241,20 +242,21 @@ class AsyncFastMCPStreamableHTTPClient:
             if e.response.status_code == 401:
                 raise LettaMCPConnectionError(message="401 Unauthorized", server_name=self.server_config.server_name) from e
             raise LettaMCPConnectionError(
-                message=f"HTTP error connecting to MCP server at {self.server_config.server_url}: {e}",
+                message=without_queries(f"HTTP error connecting to MCP server at {self.server_config.server_url}: {e}"),
                 server_name=self.server_config.server_name,
             ) from e
         except LettaMCPConnectionError:
             raise
         except ConnectionError as e:
-            raise LettaMCPConnectionError(message=str(e), server_name=self.server_config.server_name) from e
+            raise LettaMCPConnectionError(message=without_queries(str(e)), server_name=self.server_config.server_name) from e
         except Exception as e:
-            logger.warning(
-                f"Connecting to MCP server failed. Please review your server config: {self.server_config.model_dump_json(indent=4)}. Error: {str(e)}"
-            )
+            # not the configuration: it holds the token and the headers
+            logger.warning(f"Connecting to the MCP server {self.server_config.server_name!r} failed: {type(e).__name__}")
             raise LettaMCPConnectionError(
-                message=f"Failed to connect to MCP server at '{self.server_config.server_url}'. "
-                f"Please check your configuration and ensure the server is accessible. Error: {str(e)}",
+                message=without_queries(
+                    f"Failed to connect to MCP server at '{self.server_config.server_url}'. "
+                    f"Please check your configuration and ensure the server is accessible. Error: {str(e)}"
+                ),
                 server_name=self.server_config.server_name,
             ) from e
 
@@ -307,7 +309,7 @@ class AsyncFastMCPStreamableHTTPClient:
             if hasattr(e, "exceptions") and e.exceptions and len(e.exceptions) == 1:
                 exception_to_check = e.exceptions[0]
             _log_mcp_tool_error(logger, tool_name, exception_to_check)
-            return str(exception_to_check), False
+            return without_queries(str(exception_to_check)), False
 
         # Parse content from result
         parsed_content = []
@@ -338,5 +340,5 @@ class AsyncFastMCPStreamableHTTPClient:
             try:
                 await self.client.close()
             except Exception as e:
-                logger.warning(f"Error during FastMCP client cleanup: {e}")
+                logger.warning(f"Error during FastMCP client cleanup: {type(e).__name__}")
         self.initialized = False

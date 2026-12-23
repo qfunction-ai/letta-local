@@ -14,10 +14,8 @@ nowhere.
 """
 
 import hmac
-import os
 import secrets
 import string
-import sys
 import uuid
 from typing import Optional
 
@@ -26,7 +24,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from letta.security.audit import AuditLogger
-from letta.security.server_credentials import get_registered_server_password
+from letta.security.server_credentials import get_registered_server_password, server_is_insecure
 
 _APP_TOKEN_ALPHABET = string.ascii_letters + string.digits + "-_"
 APP_TOKEN_PREFIX = "llapp_"
@@ -57,11 +55,6 @@ class AppCredentialResponse(BaseModel):
 # ---- the admin dependency ----
 
 
-def _insecure_mode() -> bool:
-    """The same opt-out the app uses: LETTA_SERVER_SECURE=false and no --secure flag."""
-    return os.getenv("LETTA_SERVER_SECURE", "true").lower() == "false" and "--secure" not in sys.argv
-
-
 def _header_bytes(value: Optional[str]) -> bytes:
     if not value:
         return b""
@@ -81,7 +74,7 @@ async def require_admin(
     password (Authorization as "Bearer <pw>", X-BARE-PASSWORD as
     "password <pw>" — the same forms the middleware compares) is admin,
     compared with hmac.compare_digest; anything else is 401."""
-    if _insecure_mode():
+    if server_is_insecure():
         raise HTTPException(status_code=403, detail="the admin API requires secure mode (LETTA_SERVER_SECURE=false is set)")
     presented_bearer = _header_bytes(authorization)
     presented_bare = _header_bytes(x_bare_password)

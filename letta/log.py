@@ -438,6 +438,10 @@ DEVELOPMENT_LOGGING = {
             "handlers": [],
             "propagate": True,
         },
+        # one line for each request, with the whole address: some servers
+        # take a token there
+        "httpx": {"level": "WARNING", "propagate": True},
+        "httpx2": {"level": "WARNING", "propagate": True},
         # Reduce noise from ddtrace internal logging
         "ddtrace": {
             "level": "WARNING",

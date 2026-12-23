@@ -251,7 +251,7 @@ class MCPServerManager:
         except Exception as e:
             # MCP tool listing errors are often due to connection/configuration issues, not system errors
             # Log at info level to avoid triggering Sentry alerts for expected failures
-            logger.warning(f"Error listing tools for MCP server {mcp_server_id}: {e}")
+            logger.warning(f"Error listing tools for MCP server {mcp_server_id}: {type(e).__name__}")
             raise e
         finally:
             if mcp_client:
@@ -330,7 +330,7 @@ class MCPServerManager:
                         else:
                             logger.warning(f"MCP tool {mcp_tool_name} still INVALID after normalization. Reasons: {health_reasons}")
                     except Exception as e:
-                        logger.error(f"Failed to normalize schema for tool {mcp_tool_name}: {e}", exc_info=True)
+                        logger.error(f"Failed to normalize schema for tool {mcp_tool_name}: {type(e).__name__}", exc_info=True)
 
                 # After normalization attempt, check if still INVALID
                 if mcp_tool.health and mcp_tool.health.status == "INVALID":
@@ -377,7 +377,7 @@ class MCPServerManager:
             if "MCP stdio servers are disabled" not in str(e):
                 # a genuine upstream ValueError is a connection-class
                 # failure: the wrapper's 502 below
-                logger.error(f"Failed to fetch tools from MCP server {mcp_server_name}: {e}")
+                logger.error(f"Failed to fetch tools from MCP server {mcp_server_name}: {type(e).__name__}")
                 raise HTTPException(
                     status_code=502,
                     detail={
@@ -390,7 +390,7 @@ class MCPServerManager:
             # connection failure: let it surface as the caller's 400
             raise
         except Exception as e:
-            logger.error(f"Failed to fetch tools from MCP server {mcp_server_name}: {e}")
+            logger.error(f"Failed to fetch tools from MCP server {mcp_server_name}: {type(e).__name__}")
             # a connection failure is an upstream problem, not a missing
             # row: 404 stays reserved for the isolation refusal
             raise HTTPException(
@@ -595,7 +595,7 @@ class MCPServerManager:
                     if oauth_sessions:
                         logger.info(
                             f"Linked {len(oauth_sessions)} OAuth sessions to MCP server {mcp_server.id} "
-                            f"(URL: {server_url}, name: {server_name}) for user {actor.id}"
+                            f"(name: {server_name}) for user {actor.id}"
                         )
 
                 # context manager now handles commits
@@ -737,10 +737,10 @@ class MCPServerManager:
                 try:
                     await self.delete_mcp_server_by_id(created_server.id, actor=actor)
                 except Exception as cleanup_error:
-                    logger.warning(f"Failed to roll back the MCP server record after the failed connect: {cleanup_error}")
+                    logger.warning(f"Failed to roll back the MCP server record after the failed connect: {type(cleanup_error).__name__}")
                 raise MCPStdioConnectError(command or "stdio") from e
             logger.warning(
-                f"Failed to connect to MCP server {created_server.server_name}: {e}; "
+                f"Failed to connect to MCP server {created_server.server_name}: {type(e).__name__}; "
                 f"storing the server with an empty tool set"
             )
             mcp_tools = []
@@ -773,7 +773,7 @@ class MCPServerManager:
                                 await self.create_mcp_tool_mapping(created_server.id, result.id, actor)
                                 successful_count += 1
                             except Exception as e:
-                                logger.warning(f"Failed to create mapping for tool {result.id}: {e}")
+                                logger.warning(f"Failed to create mapping for tool {result.id}: {type(e).__name__}")
                     except Exception as e:
                         results.append(e)
 
@@ -789,7 +789,7 @@ class MCPServerManager:
         except Exception as e:
             # Log the error but don't fail the server creation
             logger.warning(
-                f"Failed to auto-sync tools from MCP server {created_server.server_name}: {e}. "
+                f"Failed to auto-sync tools from MCP server {created_server.server_name}: {type(e).__name__}. "
                 f"Server was created successfully but tools were not persisted."
             )
 
@@ -1031,7 +1031,7 @@ class MCPServerManager:
 
                 if oauth_count > 0:
                     logger.info(
-                        f"Deleted {oauth_count} OAuth sessions for MCP server {mcp_server_id} (URL: {server_url}) for user {actor.id}"
+                        f"Deleted {oauth_count} OAuth sessions for MCP server {mcp_server_id} for user {actor.id}"
                     )
 
                 # Delete the MCP server, will cascade delete to linked OAuth sessions
@@ -1049,7 +1049,7 @@ class MCPServerManager:
                 raise ValueError(f"MCP server with id {mcp_server_id} not found.")
             except Exception as e:
                 await session.rollback()
-                logger.error(f"Failed to delete MCP server {mcp_server_id}: {e}")
+                logger.error(f"Failed to delete MCP server {mcp_server_id}: {type(e).__name__}")
                 raise
 
     async def get_mcp_client(
@@ -1459,7 +1459,7 @@ class MCPServerManager:
             redirect_uri = f"{LETTA_AGENTS_ENDPOINT}/v1/tools/mcp/oauth/callback"
         else:
             logger.error(
-                f"No redirect URI found for request and base urls: {http_request.headers if http_request else 'No headers'} {NEXT_PUBLIC_CURRENT_HOST} {LETTA_AGENTS_ENDPOINT}"
+                f"No redirect URI found for request and base urls: {NEXT_PUBLIC_CURRENT_HOST} {LETTA_AGENTS_ENDPOINT}"
             )
             raise HTTPException(status_code=400, detail="No redirect URI found")
 
@@ -1503,7 +1503,7 @@ class MCPServerManager:
             yield oauth_stream_event(OauthStreamEvent.SUCCESS, tools=tools)
 
         except Exception as e:
-            logger.error(f"Error triggering OAuth flow: {e}")
+            logger.error(f"Error triggering OAuth flow: {type(e).__name__}")
             yield oauth_stream_event(OauthStreamEvent.ERROR, message=f"Failed to trigger OAuth: {str(e)}")
             raise e
         finally:
@@ -1518,4 +1518,4 @@ class MCPServerManager:
                 try:
                     await temp_client.cleanup()
                 except Exception as cleanup_error:
-                    logger.warning(f"Error during temp MCP client cleanup: {cleanup_error}")
+                    logger.warning(f"Error during temp MCP client cleanup: {type(cleanup_error).__name__}")

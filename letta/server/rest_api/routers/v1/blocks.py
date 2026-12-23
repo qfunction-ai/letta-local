@@ -28,14 +28,10 @@ router = APIRouter(prefix="/blocks", tags=["blocks"])
 
 
 
-def _refuse_a_reserved_label(exc: ValueError) -> HTTPException:
-    """A reserved label is a client error: answer 422, not 500.
+def _refuse_the_block(exc: ValueError) -> HTTPException:
+    """A read-only block, a reserved label: the caller's mistake, and a 400 as on the agent routes."""
+    return HTTPException(status_code=400, detail=str(exc))
 
-    The check raises a ValueError naming the reserved label; letting it
-    escape the route makes it a 500, which reads as a server fault.
-    """
-
-    return HTTPException(status_code=422, detail=str(exc))
 
 @router.get("/", response_model=List[BlockResponse], operation_id="list_blocks")
 async def list_blocks(
@@ -171,8 +167,7 @@ async def create_block(
             actor=actor, block=block, attribution=getattr(headers, "attribution", None), writer=PrincipalWriter(actor_id=actor.id)
         )
     except ValueError as exc:
-        # a reserved label is a client error, not a server fault
-        raise _refuse_a_reserved_label(exc) from exc
+        raise _refuse_the_block(exc) from exc
 
 
 @router.patch("/{block_id}", response_model=BlockResponse, operation_id="modify_block")
@@ -194,8 +189,7 @@ async def modify_block(
             writer=PrincipalWriter(actor_id=actor.id),
         )
     except ValueError as exc:
-        # a reserved label is a client error, not a server fault
-        raise _refuse_a_reserved_label(exc) from exc
+        raise _refuse_the_block(exc) from exc
 
 
 @router.delete("/{block_id}", operation_id="delete_block")

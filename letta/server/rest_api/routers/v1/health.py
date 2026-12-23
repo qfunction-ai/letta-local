@@ -23,7 +23,7 @@ async def check_health():
     GET /v1/admin/posture (admin credential)."""
     import os as _os
 
-    from letta.security.server_credentials import get_registered_server_password
+    from letta.security.server_credentials import get_registered_server_password, server_is_insecure
     from letta.services.tool_sandbox._landlock_ctypes import WrongKernelError
     from letta.services.tool_sandbox.landlock_sandbox import reduced_isolation_opt_in_active
     from letta.settings import settings, tool_settings
@@ -44,7 +44,7 @@ async def check_health():
     return Health(
         version=__version__,
         status="ok",
-        secure_mode=get_registered_server_password() != "",
+        secure_mode=not server_is_insecure() and get_registered_server_password() != "",
         encryption=key_source != "none",
         sandbox_enforced=derive_sandbox_enforced(executor, allow_unsandboxed, reduced),
     )

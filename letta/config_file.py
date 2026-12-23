@@ -46,6 +46,7 @@ Config file locations (in order of precedence):
 """
 
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -109,8 +110,12 @@ def load_config_file(config_path: str | Path | None = None) -> dict[str, Any]:
                 file_config = yaml.safe_load(f)
                 if file_config:
                     config = _deep_merge(config, file_config)
-        except Exception:
+        except OSError:
+            # a tool's process may not read it
             pass
+        except Exception as e:
+            # the log isn't set up yet
+            print(f"WARNING: the settings in {path} are NOT used, because the file can't be read: {type(e).__name__}", file=sys.stderr)
 
     return config
 
