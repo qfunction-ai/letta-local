@@ -40,3 +40,9 @@ def test_the_server_reads_the_encryption_key():
     parsed = _parsed()
     server_env = parsed["services"]["letta_server"]["environment"]
     assert any(str(x).startswith("LETTA_ENCRYPTION_KEY=") and "LETTA_ENCRYPTION_KEY:?" in str(x) for x in server_env)
+
+
+def test_the_agents_files_are_on_a_volume():
+    parsed = _parsed()
+    assert "letta_data:/data/letta" in parsed["services"]["letta_server"]["volumes"]
+    assert "letta_data" in parsed["volumes"]

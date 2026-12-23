@@ -2353,7 +2353,7 @@ def test_the_readme_example_works_as_written(the_live_world, capsys, monkeypatch
     from pathlib import Path
 
     the_readme = (Path(__file__).resolve().parents[2] / "README.md").read_text()
-    the_section = the_readme.split("### 6. Talk to an agent from an OpenAI client")[1]
+    the_section = the_readme.split("## Use an agent from an OpenAI client")[1]
     the_code = the_section.split("```python\n")[1].split("```")[0]
     the_address = "http://localhost:8383"
     assert the_address in the_code

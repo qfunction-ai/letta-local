@@ -50,7 +50,9 @@ services:
       - CLICKHOUSE_DATABASE=${CLICKHOUSE_DATABASE}
       - CLICKHOUSE_USERNAME=${CLICKHOUSE_USERNAME}
       - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD}
-    # volumes:
+    volumes:
+      # the agents' files, and what the server makes for itself on the first start
+      - letta_data:/data/letta
     # - ./configs/server_config.yaml:/data/letta/config # config file
     # - ~/.letta/credentials:/data/letta/credentials # credentials file
     # Uncomment this line to mount a local directory for tool execution, and specify the mount path
@@ -63,3 +65,5 @@ services:
       - ./nginx.conf:/etc/nginx/nginx.conf
     ports:
       - "127.0.0.1:80:80"
+volumes:
+  letta_data:
