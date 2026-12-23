@@ -931,7 +931,8 @@ async def set_run_budget_increase(
         raise HTTPException(status_code=403, detail="budget increases need the admin credential")
 
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
-    await _verify_agent_access(agent_id, server, actor)
+    # the agent usually belongs to an app's organization, not the admin's
+    agent_org_id = await _resolve_agent_at_deployment_scope(agent_id)
 
     from letta.orm.app_security_managers import AgentSecurityOverrideManager
     from letta.security.audit import AuditLogger
@@ -944,7 +945,7 @@ async def set_run_budget_increase(
     )
     await AuditLogger().log(
         agent_id=agent_id,
-        organization_id=getattr(actor, "organization_id", None),
+        organization_id=agent_org_id,
         event_type="budget_increase_override_recorded",
         event_data={"token_budget_run": request.token_budget_run},
         actor_id=getattr(actor, "id", None),
@@ -972,7 +973,8 @@ async def revoke_run_budget_increase(
         raise HTTPException(status_code=403, detail="budget increases need the admin credential")
 
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
-    await _verify_agent_access(agent_id, server, actor)
+    # the agent usually belongs to an app's organization, not the admin's
+    agent_org_id = await _resolve_agent_at_deployment_scope(agent_id)
 
     from letta.orm.app_security_managers import AgentSecurityOverrideManager
     from letta.security.audit import AuditLogger
@@ -980,7 +982,7 @@ async def revoke_run_budget_increase(
     await AgentSecurityOverrideManager().revoke(agent_id=agent_id, kind="budget_increase")
     await AuditLogger().log(
         agent_id=agent_id,
-        organization_id=getattr(actor, "organization_id", None),
+        organization_id=agent_org_id,
         event_type="budget_increase_override_revoked",
         event_data={},
         actor_id=getattr(actor, "id", None),

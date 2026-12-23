@@ -672,11 +672,9 @@ async def check_policy(
 # Token budget creation — called per step
 # ---------------------------------------------------------------------------
 
-# A stored per-agent run budget above this clamps at load (the release
-# notice). Only the operator's setting may disable a budget: a per-agent
-# 0, a negative value, or a non-integer falls back to the deployment
-# default and is logged.
-RUN_BUDGET_LOAD_CLAMP = 500_000
+# Only the operator's setting may raise or disable a run budget: a
+# per-agent value above it is lowered to it, and a per-agent 0, a
+# negative value, or a non-integer falls back to it and is logged.
 
 
 def _typed_int(value) -> Optional[int]:
@@ -706,8 +704,7 @@ def create_token_budget(
     An admin-written increase arrives through ``admin_increase`` — the
     value of an agent_security_overrides row of kind 'budget_increase'
     written by the admin (audited) — and replaces the run budget
-    outright; metadata never raises a budget. Stored metadata values
-    above 500,000 clamp at load (the release notice).
+    outright; metadata never raises a budget.
 
     Metadata keys:
     - token_budget_run: int — max cumulative tokens per run
@@ -744,8 +741,6 @@ def create_token_budget(
         max_run = deployment_run
     else:
         max_run = min(typed_run, deployment_run)
-    if max_run is not None and admin_increase is None and max_run > RUN_BUDGET_LOAD_CLAMP:
-        max_run = RUN_BUDGET_LOAD_CLAMP  # the release notice clamp
 
     raw_step = metadata.get("token_budget_step")
     typed_step = _typed_int(raw_step)
@@ -761,13 +756,18 @@ def create_token_budget(
     raw_ratio = metadata.get("token_budget_context_ratio", 0.7)
     try:
         ratio = float(raw_ratio)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         ratio = 0.7
+        explicit_ratio = False
     import math
 
     if not math.isfinite(ratio) or ratio <= 0:
         ratio = 0.7  # NaN survives min(); a non-finite or non-positive ratio fails open
+        explicit_ratio = False
     else:
+        # 0.7 is the highest limit there is: asking for it, or for more,
+        # asks for nothing lower than the default
+        explicit_ratio = explicit_ratio and ratio < 0.7
         ratio = min(ratio, 0.7)
 
     return TokenBudget(
@@ -780,6 +780,7 @@ def create_token_budget(
         # per-agent ratio). An explicit app ratio is the app's deliberate
         # headroom and keeps its exact (clamped) value.
         compaction_trigger=None if explicit_ratio else compaction_trigger,
+        context_ratio_is_explicit=explicit_ratio,
     )
 
 

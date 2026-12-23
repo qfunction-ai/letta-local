@@ -10,7 +10,7 @@ from typing import Dict, List, Optional
 
 from letta.data_sources.redis_client import AsyncRedisClient
 from letta.errors import LettaError
-from letta.log import get_logger
+from letta.log import describe_error, get_logger
 from letta.schemas.enums import RunStatus
 from letta.schemas.letta_message import LettaErrorMessage
 from letta.schemas.letta_stop_reason import LettaStopReason, StopReasonType
@@ -196,6 +196,25 @@ class RedisSSEStreamWriter:
         await self.write_chunk(run_id, "data: [DONE]\n\n", is_complete=True)
 
 
+# After Redis failed in a background run: how often, and how long apart,
+# its stream is ended and its lock is released again. The run's own row is
+# in the database and does not wait for this.
+REDIS_RETRIES = 5
+REDIS_RETRY_SECONDS = 3.0
+
+
+async def _release_the_lock(redis_client: AsyncRedisClient, conversation_id: Optional[str], lock_token: Optional[str]) -> bool:
+    """Release the conversation lock. True when it is released, or there is none."""
+    if not conversation_id:
+        return True
+    try:
+        # False: Redis could not be asked, or somebody else holds the lock now
+        return await redis_client.release_conversation_lock(conversation_id, token=lock_token)
+    except Exception as lock_error:
+        logger.warning(f"Failed to release conversation lock for {conversation_id}: {describe_error(lock_error)}")
+        return False
+
+
 async def create_background_stream_processor(
     stream_generator: AsyncGenerator[str | bytes | tuple[str | bytes, int], None],
     redis_client: AsyncRedisClient,
@@ -225,6 +244,7 @@ async def create_background_stream_processor(
     saw_done = False
     saw_error = False
     error_metadata = None
+    redis_failed = False
 
     if writer is None:
         writer = RedisSSEStreamWriter(redis_client)
@@ -320,8 +340,12 @@ async def create_background_stream_processor(
         logger.info(f"Stream processing stopped due to cancellation for run {run_id}")
         # The cancellation event was already yielded by cancellation_aware_stream_wrapper
         # Write [DONE] marker to properly close the stream for clients reading from Redis
-        await writer.write_chunk(run_id=run_id, data="data: [DONE]\n\n", is_complete=True)
         saw_done = True
+        try:
+            await writer.write_chunk(run_id=run_id, data="data: [DONE]\n\n", is_complete=True)
+        except Exception as write_err:
+            redis_failed = True
+            logger.warning(f"Failed to write terminal cancelled marker for run {run_id}: {describe_error(write_err)}")
     except asyncio.CancelledError:
         # Task-level cancellation can happen for different reasons:
         # - runtime/pod shutdown
@@ -349,7 +373,8 @@ async def create_background_stream_processor(
                 )
                 await writer.write_chunk(run_id=run_id, data="data: [DONE]\n\n", is_complete=True)
             except Exception as write_err:
-                logger.warning(f"Failed to write terminal cancelled marker for run {run_id}: {write_err}")
+                redis_failed = True
+                logger.warning(f"Failed to write terminal cancelled marker for run {run_id}: {describe_error(write_err)}")
             saw_done = True
         else:
             stop_reason = StopReasonType.error.value
@@ -373,39 +398,45 @@ async def create_background_stream_processor(
                 )
                 await writer.write_chunk(run_id=run_id, data="data: [DONE]\n\n", is_complete=True)
             except Exception as write_err:
-                logger.warning(f"Failed to write terminal error marker after cancellation for run {run_id}: {write_err}")
+                redis_failed = True
+                logger.warning(f"Failed to write terminal error marker after cancellation for run {run_id}: {describe_error(write_err)}")
             saw_error = True
             saw_done = True
     except Exception as e:
         # the TYPE only, and NOT the exception's text: the text is the
         # provider's, and it carries the model's output
         logger.error(f"Error processing stream for run {run_id} ({type(e).__name__})")
-        # Write error chunk
+        # Write error chunk. The app reads it, and the run's row too: only our
+        # own errors are written for it. Redis names its host and port.
+        the_text = str(e) if isinstance(e, LettaError) else describe_error(e)
         stop_reason = StopReasonType.error.value
         error_message = LettaErrorMessage(
             run_id=run_id,
             error_type="internal_error",
             message=str(e) if isinstance(e, LettaError) else "An unknown error occurred with the LLM streaming request.",
-            detail=str(e),
+            detail=the_text,
         )
-        await writer.write_chunk(
-            run_id=run_id, data=f"data: {LettaStopReason(stop_reason=stop_reason).model_dump_json()}\n\n", is_complete=False
-        )
-        await writer.write_chunk(run_id=run_id, data=f"event: error\ndata: {error_message.model_dump_json()}\n\n", is_complete=False)
-        await writer.write_chunk(run_id=run_id, data="data: [DONE]\n\n", is_complete=True)
         saw_error = True
         saw_done = True
-
-        # Mark run as failed immediately
-        if run_manager and actor:
-            await run_manager.update_run_by_id_async(
-                run_id=run_id,
-                update=RunUpdate(status=RunStatus.failed, stop_reason=StopReasonType.error.value, metadata={"error": str(e)}),
-                actor=actor,
+        error_metadata = {"error": the_text}
+        # Redis itself may be what failed. The run must still end, so its
+        # status is written below whether or not these lines arrive.
+        try:
+            await writer.write_chunk(
+                run_id=run_id, data=f"data: {LettaStopReason(stop_reason=stop_reason).model_dump_json()}\n\n", is_complete=False
             )
+            await writer.write_chunk(run_id=run_id, data=f"event: error\ndata: {error_message.model_dump_json()}\n\n", is_complete=False)
+            await writer.write_chunk(run_id=run_id, data="data: [DONE]\n\n", is_complete=True)
+        except Exception as write_err:
+            redis_failed = True
+            logger.warning(f"Failed to write terminal error marker for run {run_id}: {describe_error(write_err)}")
     finally:
         if should_stop_writer:
-            await writer.stop()
+            try:
+                await writer.stop()
+            except Exception as stop_err:
+                redis_failed = True
+                logger.warning(f"Failed to stop the stream writer for run {run_id}: {describe_error(stop_err)}")
 
         # Release the conversation lock BEFORE run status bookkeeping.
         # The client sees [DONE] and immediately submits the next message
@@ -413,11 +444,7 @@ async def create_background_stream_processor(
         # the client hits a 409 race (~1-2s window). The bookkeeping
         # (run status, metrics, last_stop_reason) is safe to race with
         # the next request — they touch different rows/fields.
-        if conversation_id:
-            try:
-                await redis_client.release_conversation_lock(conversation_id, token=lock_token)
-            except Exception as lock_error:
-                logger.warning(f"Failed to release conversation lock for {conversation_id}: {lock_error}")
+        lock_is_released = await _release_the_lock(redis_client, conversation_id, lock_token)
 
         # Derive a final stop_reason if one wasn't observed explicitly
         final_stop_reason = stop_reason
@@ -441,11 +468,14 @@ async def create_background_stream_processor(
             if run_status == RunStatus.failed and error_metadata is not None:
                 update_kwargs["metadata"] = error_metadata
 
-            await run_manager.update_run_by_id_async(
-                run_id=run_id,
-                update=RunUpdate(**update_kwargs),
-                actor=actor,
-            )
+            try:
+                await run_manager.update_run_by_id_async(
+                    run_id=run_id,
+                    update=RunUpdate(**update_kwargs),
+                    actor=actor,
+                )
+            except Exception as update_err:
+                logger.error(f"The end of run {run_id} was not recorded: {describe_error(update_err)}")
 
         # Belt-and-suspenders: always append a terminal [DONE] chunk to ensure clients terminate
         # Even if a previous chunk set `complete`, an extra [DONE] is harmless and ensures SDKs that
@@ -457,10 +487,21 @@ async def create_background_stream_processor(
             saw_done,
             final_stop_reason,
         )
-        try:
-            await writer.mark_complete(run_id)
-        except Exception as e:
-            logger.warning(f"Failed to append terminal [DONE] for run {run_id}: {e}")
+        for an_attempt in range(REDIS_RETRIES):
+            try:
+                await writer.mark_complete(run_id)
+                break
+            except Exception as e:
+                redis_failed = True
+                logger.warning(f"Failed to append terminal [DONE] for run {run_id}: {describe_error(e)}")
+                await asyncio.sleep(REDIS_RETRY_SECONDS)
+        # Redis was away when the turn ended: the conversation would stay
+        # locked for the lock's whole TTL
+        for an_attempt in range(REDIS_RETRIES):
+            if lock_is_released or not redis_failed:
+                break
+            await asyncio.sleep(REDIS_RETRY_SECONDS)
+            lock_is_released = await _release_the_lock(redis_client, conversation_id, lock_token)
 
 
 async def redis_sse_stream_generator(

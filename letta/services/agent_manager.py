@@ -1040,7 +1040,9 @@ class AgentManager:
             agent.last_updated_by_id = actor.id
 
             if agent_update.reasoning is not None:
-                llm_config = agent_update.llm_config or agent.llm_config
+                # a COPY: changed in place, the agent's own config looks
+                # unchanged to the database layer and is never written
+                llm_config = (agent_update.llm_config or agent.llm_config).model_copy()
                 agent_update.llm_config = LLMConfig.apply_reasoning_setting_to_config(
                     llm_config,
                     agent_update.reasoning,

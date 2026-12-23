@@ -1247,8 +1247,13 @@ class LettaAgentV2(BaseAgentV2):
             # context_window ratio trip to its own post-step compaction —
             # the stop fires only if the context is still above the limit
             # after the attempt. v2 has no compaction and stops here as
-            # before.
-            if budget_decision.budget_type == "context_window" and getattr(self, "compaction_defers_ratio_stop", False):
+            # before. An EXPLICIT ratio is never deferred: the app set its
+            # own limit, and the run stops there.
+            if (
+                budget_decision.budget_type == "context_window"
+                and getattr(self, "compaction_defers_ratio_stop", False)
+                and not self.token_budget.context_ratio_is_explicit
+            ):
                 self._pending_ratio_trip = budget_decision.reason
                 self.logger.warning(
                     f"Context above the ratio floor; deferring the stop to compaction: {budget_decision.reason}"

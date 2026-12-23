@@ -295,6 +295,10 @@ class VLLMModelSettings(OpenAIModelSettings):
     def _to_legacy_config_params(self) -> dict:
         params = super()._to_legacy_config_params()
         params["strict"] = self.strict
+        # vLLM has no levels of effort, only on and off: "none" is off.
+        # Left alone when the caller said nothing about reasoning.
+        if "reasoning" in self.model_fields_set:
+            params["enable_reasoner"] = self.reasoning.reasoning_effort != "none"
         return params
 
 

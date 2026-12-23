@@ -398,6 +398,10 @@ async def lifespan(app_: FastAPI):
     set_readiness_state(reason="draining", source="lifespan_shutdown")
     logger.info(f"[Worker {worker_id}] Starting lifespan shutdown")
 
+    from letta.services.streaming_service import wait_for_the_pending_releases
+
+    await wait_for_the_pending_releases()
+
     # Stop watchdog thread (important for clean test/worker shutdown)
     try:
         from letta.monitoring.event_loop_watchdog import stop_watchdog

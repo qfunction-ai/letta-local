@@ -697,10 +697,12 @@ class LLMConfig(BaseModel):
                 strict=False,
             )
         elif self.model_endpoint_type == "vllm":
+            # what is true today, so that writing it back changes nothing
+            the_effort = self.reasoning_effort if self.reasoning_effort not in (None, "none") else "high"
             return VLLMModelSettings(
                 max_output_tokens=self.max_tokens or 4096,
                 temperature=self.temperature,
-                reasoning=OpenAIReasoning(reasoning_effort="none"),
+                reasoning=OpenAIReasoning(reasoning_effort=the_effort if self.enable_reasoner else "none"),
                 strict=False,
             )
         elif self.model_endpoint_type == "minimax":

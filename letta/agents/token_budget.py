@@ -65,6 +65,7 @@ class TokenBudget:
         context_window_limit: int | None = None,
         context_window_ratio: float = 0.7,
         compaction_trigger: int | None = None,
+        context_ratio_is_explicit: bool = False,
     ) -> None:
         self.max_run_tokens = max_run_tokens
         self.max_step_tokens = max_step_tokens
@@ -75,6 +76,9 @@ class TokenBudget:
         # an explicit app ratio is deliberate headroom and keeps its exact
         # value. None on loops without compaction (v1/v2).
         self.compaction_trigger = compaction_trigger
+        # an explicit ratio is a hard stop: compaction does not get to
+        # shrink the context first
+        self.context_ratio_is_explicit = context_ratio_is_explicit
         self._run_tokens_used: int = 0
 
     def check(

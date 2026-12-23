@@ -48,6 +48,18 @@ class RunCancelledException(Exception):
         super().__init__(message or f"Run {run_id} was explicitly cancelled")
 
 
+async def close_stream(stream) -> None:
+    """Close a wrapped stream, so its `finally` blocks run now.
+
+    A wrapper that is closed at its own `yield` leaves the generator it
+    wraps suspended: nothing closes that one until the garbage collector
+    finds it, and a turn frees its conversation in its `finally`.
+    """
+    the_close = getattr(stream, "aclose", None)
+    if the_close is not None:
+        await the_close()
+
+
 async def add_keepalive_to_stream(
     stream_generator: AsyncIterator[str | bytes],
     run_id: str,
@@ -86,7 +98,17 @@ async def add_keepalive_to_stream(
         try:
             async for item in stream_generator:
                 await queue.put(("data", item))
-        finally:
+        except asyncio.CancelledError:
+            # nobody reads the queue any more: an "end" would wait for
+            # room in it for ever
+            stream_exhausted = True
+            await close_stream(stream_generator)
+            raise
+        except BaseException:
+            stream_exhausted = True
+            await queue.put(("end", None))
+            raise
+        else:
             stream_exhausted = True
             await queue.put(("end", None))
 
@@ -227,6 +249,8 @@ async def cancellation_aware_stream_wrapper(
     except Exception as e:
         logger.error(f"Error in cancellation-aware stream wrapper for run {run_id}: {describe_error(e)}")
         raise
+    finally:
+        await close_stream(stream_generator)
 
 
 class StreamingResponseWithStatusCode(StreamingResponse):

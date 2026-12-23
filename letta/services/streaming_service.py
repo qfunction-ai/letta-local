@@ -53,6 +53,7 @@ from letta.server.rest_api.streaming_response import (
     StreamingResponseWithStatusCode,
     add_keepalive_to_stream,
     cancellation_aware_stream_wrapper,
+    close_stream,
     get_cancellation_event_for_run,
 )
 from letta.server.rest_api.utils import capture_sentry_exception
@@ -288,6 +289,38 @@ async def _shielded(the_coro):
         pass
 
 
+class _ClosingStreamingResponse(StreamingResponse):
+    """Ends the turn when the client leaves while a chunk is being sent.
+
+    That cancellation lands in `send`, outside the generators: they stay
+    suspended at their `yield`, and the turn would keep its conversation
+    locked and its model connection open.
+    """
+
+    def __init__(self, *args, the_turn, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._the_turn = the_turn
+
+    async def stream_response(self, send) -> None:
+        try:
+            await super().stream_response(send)
+        finally:
+            await _shielded(self._the_close())
+
+    async def _the_close(self) -> None:
+        try:
+            await close_stream(self.body_iterator)
+        finally:
+            await close_stream(self._the_turn)
+
+
+async def wait_for_the_pending_releases(the_seconds: float = 10) -> None:
+    """At shutdown: let the turns whose clients left write their end, or
+    their conversations stay locked after the restart."""
+    if _the_pending_releases:
+        await asyncio.wait(set(_the_pending_releases), timeout=the_seconds)
+
+
 async def _the_end_of_the_turn(redis_client, lock_key: Optional[str], lock_token: Optional[str], the_update) -> None:
     """The run's final update. If it fails, the lock is still released.
 
@@ -486,19 +519,21 @@ async def prepend_initial_run_ping(
     before it can attach the run. Prepending a ping lets clients bind earlier
     without changing the streaming schema surface.
     """
-    yield (
-        "data: "
-        + LettaPing(
-            id=f"ping-{uuid4()}",
-            date=datetime.now(timezone.utc),
-            run_id=run_id,
-        ).model_dump_json()
-        + "\n\n"
-    )
-
     try:
+        yield (
+            "data: "
+            + LettaPing(
+                id=f"ping-{uuid4()}",
+                date=datetime.now(timezone.utc),
+                run_id=run_id,
+            ).model_dump_json()
+            + "\n\n"
+        )
         async for chunk in stream_generator:
             yield chunk
+    except GeneratorExit:
+        await close_stream(stream_generator)
+        raise
     except RunCancelledException as e:
         # Forward cancellation to the inner generator so its handler fires
         # (sets saw_done, run_status=None, emits [DONE]) before the finally block.
@@ -1123,9 +1158,10 @@ class StreamingService:
         # transform Letta SSE stream to OpenAI format (parser handles SSE strings)
         openai_stream = transformer.transform_stream(letta_stream)
 
-        return StreamingResponse(
+        return _ClosingStreamingResponse(
             openai_stream,
             media_type="text/event-stream",
+            the_turn=letta_stream,
         )
 
     async def create_agent_openai_chat_completion(
@@ -1753,6 +1789,7 @@ class StreamingService:
                 disconnect_reason = "timeout"
                 raise
             finally:
+                await close_stream(stream_generator)
                 MetricRegistry().sse_active_sessions_counter.add(-1, attributes=attrs)
 
                 duration_ms = (get_utc_timestamp_ns() - start_ns) / 1_000_000
