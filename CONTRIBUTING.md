@@ -158,7 +158,7 @@ You're almost there! It's time to share your work. 🌍
 
 This fork does not use PR-gated merging. Instead:
 
-1. Branch from `main` and do the work with a written plan (see `plans/` for the format).
+1. Branch from `main` and do the work with a written plan (a plan states the goal, the changes, the risks and how each change is tested).
 2. Push your branch to `qfunction-ai/letta-local` and send the diff for a reviewer pass.
 3. Once approved, the maintainer fast-forwards `main` to your branch and tags a release if one is warranted.
 

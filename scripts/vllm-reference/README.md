@@ -13,8 +13,9 @@ assumes it is invoked relative to the repo root:
     docker compose -f scripts/smoke/docker-compose.vllm.yml ...
     (paths inside the files reference scripts/smoke/docker-compose.smoke.yml)
 
-N-1 (the OPENAI_API_KEY fallback disclosure) is fixed in .41; the BYOK
-interim documented in NOTES.md step 5 remains the registration path.
+N-1 (the OPENAI_API_KEY fallback disclosure) is fixed in .41: LettaLocal
+reads VLLM_API_BASE + VLLM_API_KEY from the environment, so the BYOK
+registration is no longer needed.
 N-2: embeddings stay on Ollama — this stage tests chat/tool-calling/streaming.
 At first run: replace every `PIN_ME_*` value (digests, keys) and confirm the
 N-4 pin list (image digests, VLLM_TOOL_PARSER per model, limit-mm-per-prompt

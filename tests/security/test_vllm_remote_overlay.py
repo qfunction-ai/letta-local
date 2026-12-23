@@ -170,6 +170,12 @@ def test_local_render_is_byte_identical_to_the_pre_change_template():
         r'    "~\^Bearer __PROXY_KEY__\$"     1;',
         '    "Bearer __PROXY_KEY__"     1;',
         new_stripped)
+    # the embeddings sentence now carries the fact inline (the draft notes
+    # it used to point at are gone), so the comment is one line longer
+    new_stripped = new_stripped.replace(
+        "# Embeddings are NOT allowed: LettaLocal's vLLM provider does not support them\n"
+        "# (VLLMProvider.list_embedding_models_async returns [], so embeddings stay on Ollama).\n",
+        "# Embeddings are NOT allowed: LettaLocal's vLLM provider does not support them (see NOTES.md, N-2).\n")
     assert new_stripped == orig_rendered
 
 

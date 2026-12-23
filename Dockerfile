@@ -43,10 +43,11 @@ COPY pyproject.toml uv.lock README.md ./
 # Install dependencies before copying source — source changes don't invalidate the dep cache
 # explicit extras, not --all-extras. The dev extra is
 # GONE (test tooling in a production image; 43 advisory IDs of noise — pytest,
-# virtualenv, tornado, filelock). Remaining extras pending the consumer matrix
-# (plans/V016_40_CONSUMER_EXTRAS_REQUEST.md): postgres+sqlite+server+external-tools
-# are load-bearing for the rig; desktop/experimental/modal/profiling/bedrock/
-# pinecone/redis/cloud-tool-sandbox await KEEP/DROP answers.
+# virtualenv, tornado, filelock). The consumer matrix settled the image extras
+# as postgres, server, redis and sqlite; `external-tools` is dropped (no
+# consumer uses web_search; exa-py stays in base regardless). desktop/
+# experimental/modal/profiling/bedrock/pinecone/cloud-tool-sandbox are not
+# installed in the image.
 RUN uv sync --frozen --no-dev --python 3.12.12 \
     --extra postgres --extra sqlite --extra server --extra redis
 

@@ -552,8 +552,8 @@ class TestApprovalMessageGate:
     def test_tool_result_after_pair_breaks_gate(self):
         """The temporal gate: once anything follows the approval pair, it is
         no longer 'pending' — this is the only thing standing between a
-        stale approval pair and a later run (see the run-scoping FINDING in
-        plans/V016_38_L3_L1_PLAN.md)."""
+        stale approval pair and a later run (the run-scoping FINDING of the
+        v0.16.38 L-3 work)."""
         from letta.schemas.message import TextContent
 
         agent_id = f"agent-{uuid.uuid4()}"

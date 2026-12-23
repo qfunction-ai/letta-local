@@ -1,6 +1,6 @@
 """v0.16.40: SSRF guard for the server-side image fetch.
 
-Witnesses from the plan (V016_40_PLAN.md, U-5): loopback rejected,
+Witnesses from the v0.16.40 plan (U-5): loopback rejected,
 metadata address rejected, ::1 rejected, redirect hops re-validated,
 non-image content type rejected, oversize aborted, escape hatch works,
 normal fetch works.
