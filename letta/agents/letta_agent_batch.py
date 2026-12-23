@@ -111,7 +111,7 @@ async def execute_tool_wrapper(params: ToolExecutionParams) -> tuple[str, ToolEx
     except Exception as e:
         # The model sees a fixed refusal; the exception detail is logged
         # server-side, never returned.
-        logger.error(f"Policy gate failed for {params.tool_call_name} on {params.agent_id}: {type(e).__name__}")
+        logger.error(f"Policy gate failed for {params.tool_call_name!r} on {params.agent_id}: {type(e).__name__}")
         return params.agent_id, ToolExecutionResult(
             func_return=f"Tool '{params.tool_call_name}' was refused by the security policy.",
             status="error",
@@ -136,7 +136,7 @@ async def execute_tool_wrapper(params: ToolExecutionParams) -> tuple[str, ToolEx
     except Exception as e:
         # The model sees a fixed failure message; the exception detail is
         # logged server-side, never returned.
-        logger.error(f"Tool execution failed for {params.tool_call_name} on {params.agent_id}: {type(e).__name__}")
+        logger.error(f"Tool execution failed for {params.tool_call_name!r} on {params.agent_id}: {type(e).__name__}")
         return params.agent_id, ToolExecutionResult(func_return=f"Tool '{params.tool_call_name}' failed to execute.", status="error")
 
 
@@ -653,7 +653,7 @@ class LettaAgentBatch(BaseAgent):
                     param.agent_state, param.actor, target_tool, param.tool_call_name, param.tool_args, direct_attribution=getattr(self, "attribution", None)
                 )
             except Exception as e:
-                logger.error(f"Policy gate failed for {param.tool_call_name} on {param.agent_id}: {type(e).__name__}")
+                logger.error(f"Policy gate failed for {param.tool_call_name!r} on {param.agent_id}: {type(e).__name__}")
                 result.append(
                     (
                         param.agent_id,
@@ -1032,7 +1032,7 @@ class LettaAgentBatch(BaseAgent):
         try:
             tool_args = json.loads(tool_call_args_str)
         except json.JSONDecodeError:
-            logger.warning(f"Failed to JSON decode tool call argument string: {tool_call_args_str}")
+            logger.warning(f"Failed to JSON decode tool call argument string: {len(tool_call_args_str)} characters")
             tool_args = {}
 
         # Get request heartbeats and coerce to bool

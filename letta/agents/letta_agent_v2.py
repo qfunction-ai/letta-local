@@ -29,7 +29,7 @@ from letta.helpers.step_ceiling import clamp_max_steps
 from letta.helpers.tool_execution_helper import enable_strict_mode
 from letta.llm_api.llm_client import LLMClient
 from letta.local_llm.constants import INNER_THOUGHTS_KWARG
-from letta.log import get_logger
+from letta.log import describe_error, get_logger
 from letta.observability import step_recorder_integration as _sri
 from letta.orm.errors import NoResultFound
 from letta.otel.tracing import _payload_capture_enabled, log_event, trace_method, tracer
@@ -779,7 +779,7 @@ class LettaAgentV2(BaseAgentV2):
             step_progression, step_metrics = await self._step_checkpoint_finish(step_metrics, agent_step_span, logged_step)
         except Exception as e:
             caught_exception = e
-            self.logger.warning(f"Error during step processing: {e}")
+            self.logger.warning(f"Error during step processing: {describe_error(e)}")
             self.job_update_metadata = {"error": str(e)}
 
             # This indicates we failed after we decided to stop stepping, which indicates a bug with our flow.
@@ -862,7 +862,7 @@ class LettaAgentV2(BaseAgentV2):
             except Exception as e:
                 # Normalized from ERROR to WARNING: an expected-condition handler
                 # logging at error level is part of the noise problem.
-                self.logger.warning(f"Error during post-completion step tracking: {e}")
+                self.logger.warning(f"Error during post-completion step tracking: {describe_error(e)}")
 
     def _initialize_state(self):
         self._initialize_security()
@@ -905,7 +905,7 @@ class LettaAgentV2(BaseAgentV2):
             return run.status == RunStatus.cancelled
         except Exception as e:
             # Log the error but don't fail the execution
-            self.logger.warning(f"Failed to check job cancellation status for job {run_id}: {e}")
+            self.logger.warning(f"Failed to check job cancellation status for job {run_id}: {describe_error(e)}")
             return False
 
     @trace_method
@@ -1033,7 +1033,7 @@ class LettaAgentV2(BaseAgentV2):
 
         diff = united_diff(curr_system_message_text, new_system_message_str)
         if len(diff) > 0:
-            self.logger.debug(f"Rebuilding system with new memory...\nDiff:\n{diff}")
+            self.logger.debug("Rebuilding the system message with new memory")
 
             # [DB Call] Update Messages
             new_system_message = await self.message_manager.update_message_by_id_async(
@@ -1565,7 +1565,7 @@ class LettaAgentV2(BaseAgentV2):
                         success=tool_execution_result.success_flag,
                     )
                 except Exception as _rec_err:
-                    self.logger.warning(f"Failed to record tool call: {_rec_err}")
+                    self.logger.warning(f"Failed to record tool call: {describe_error(_rec_err)}")
 
                 # OTel: tool executed (skip for denials and client returns — they don't reach here)
                 _sri.record_tool_executed(self, tool_name=tool_call_name, tool_args=tool_args, tool_result=str(tool_execution_result.func_return) if tool_execution_result.func_return else None, duration_ns=tool_end_time - tool_start_time, success=tool_execution_result.success_flag)
@@ -1820,7 +1820,7 @@ class LettaAgentV2(BaseAgentV2):
                         step_id=step_id,
                     )
             except Exception as e:
-                self.logger.error(f"Failed to summarize conversation history: {e}")
+                self.logger.error(f"Failed to summarize conversation history: {describe_error(e)}")
                 new_in_context_messages = in_context_messages + new_letta_messages
         else:
             new_in_context_messages = in_context_messages + new_letta_messages
@@ -1897,7 +1897,7 @@ class LettaAgentV2(BaseAgentV2):
                 actor=self.actor,
             )
         except Exception as e:
-            self.logger.error(f"Failed to update agent's last run metrics: {e}")
+            self.logger.error(f"Failed to update agent's last run metrics: {describe_error(e)}")
 
     def get_finish_chunks_for_stream(
         self,

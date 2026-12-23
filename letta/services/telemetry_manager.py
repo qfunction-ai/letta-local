@@ -2,7 +2,7 @@ import asyncio
 import os
 
 from letta.helpers.singleton import singleton
-from letta.log import get_logger
+from letta.log import describe_error, get_logger
 from letta.otel.tracing import trace_method
 from letta.schemas.provider_trace import ProviderTrace
 from letta.schemas.user import User as PydanticUser
@@ -82,7 +82,7 @@ class TelemetryManager:
         try:
             return await backend.create_async(actor=actor, provider_trace=provider_trace)
         except Exception as e:
-            logger.warning(f"Failed to write to {backend.__class__.__name__}: {e}")
+            logger.warning(f"Failed to write to {backend.__class__.__name__}: {describe_error(e)}")
             return None
 
     def create_provider_trace(
@@ -108,7 +108,7 @@ class TelemetryManager:
                 if result is None:
                     result = r
             except Exception as e:
-                logger.warning(f"Failed to write to {backend.__class__.__name__}: {e}")
+                logger.warning(f"Failed to write to {backend.__class__.__name__}: {describe_error(e)}")
         return result
 
 

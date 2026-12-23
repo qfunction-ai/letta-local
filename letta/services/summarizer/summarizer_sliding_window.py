@@ -230,7 +230,7 @@ async def summarize_via_sliding_window(
         billing_context=billing_context,
     )
 
-    logger.info(f"\n==================\nSummary message string: {summary_message_str[:100]}...\n==================\n")
+    logger.info(f"The summary has {len(summary_message_str)} characters")
 
     if summarizer_config.clip_chars is not None and len(summary_message_str) > summarizer_config.clip_chars:
         logger.warning(f"Summary length {len(summary_message_str)} exceeds clip length {summarizer_config.clip_chars}. Truncating.")

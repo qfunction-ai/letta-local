@@ -6,7 +6,7 @@ from typing import List, Optional
 from letta.errors import ContextWindowExceededError
 from letta.helpers.message_helper import convert_message_creates_to_messages
 from letta.llm_api.llm_client import LLMClient
-from letta.log import get_logger
+from letta.log import describe_error, get_logger
 from letta.otel.tracing import trace_method
 from letta.schemas.agent import AgentType
 from letta.schemas.enums import MessageRole
@@ -70,7 +70,7 @@ async def build_summarizer_llm_config(
         try:
             return await ProviderManager().get_llm_config_from_handle("anthropic/claude-haiku-4-5", actor)
         except Exception as e:
-            logger.warning(f"Failed to resolve haiku for auto mode summarizer: {e}. Falling back to zai/glm-5.")
+            logger.warning(f"Failed to resolve haiku for auto mode summarizer: {describe_error(e)}. Falling back to zai/glm-5.")
             try:
                 return await ProviderManager().get_llm_config_from_handle("zai/glm-5", actor)
             except Exception:
@@ -100,7 +100,7 @@ async def build_summarizer_llm_config(
                 base = await provider_manager.get_llm_config_from_handle("anthropic/claude-haiku-4-5", actor)
             except Exception as e:
                 logger.warning(
-                    f"Failed to resolve haiku for auto mode summarizer handle '{summarizer_config.model}': {e}. Falling back to zai/glm-5."
+                    f"Failed to resolve haiku for auto mode summarizer handle '{summarizer_config.model}': {describe_error(e)}. Falling back to zai/glm-5."
                 )
                 base = await provider_manager.get_llm_config_from_handle("zai/glm-5", actor)
         else:
@@ -111,7 +111,7 @@ async def build_summarizer_llm_config(
                 )
             except Exception as e:
                 logger.warning(
-                    f"Failed to load LLM config for summarizer handle '{summarizer_config.model}': {e}. Falling back to agent's LLM config."
+                    f"Failed to load LLM config for summarizer handle '{summarizer_config.model}': {describe_error(e)}. Falling back to agent's LLM config."
                 )
                 return agent_llm_config
 
@@ -227,7 +227,7 @@ async def compact_messages(
                 billing_context=billing_context,
             )
         except Exception as e:
-            logger.warning(f"Self summarization failed with exception: {str(e)}. Falling back to self sliding window mode.")
+            logger.warning(f"Self summarization failed with exception: {describe_error(e)}. Falling back to self sliding window mode.")
             try:
                 fallback_config = summarizer_config.model_copy(
                     update={
@@ -253,7 +253,7 @@ async def compact_messages(
                 )
                 summarization_mode_used = "self_compact_sliding_window"
             except Exception as e:
-                logger.warning(f"Self sliding window summarization failed with exception: {str(e)}. Falling back to all mode.")
+                logger.warning(f"Self sliding window summarization failed with exception: {describe_error(e)}. Falling back to all mode.")
                 fallback_config = summarizer_config.model_copy(
                     update={
                         "mode": "all",
@@ -294,7 +294,7 @@ async def compact_messages(
             raise
         except Exception as e:
             # Prompts for all and self mode should be similar --> can use original prompt
-            logger.warning(f"Self sliding window summarization failed with exception: {str(e)}. Falling back to all mode.")
+            logger.warning(f"Self sliding window summarization failed with exception: {describe_error(e)}. Falling back to all mode.")
             fallback_config = summarizer_config.model_copy(
                 update={
                     "mode": "all",
@@ -344,7 +344,7 @@ async def compact_messages(
             # the summarizer's context window, falling back to all mode will fail harder.
             raise
         except Exception as e:
-            logger.warning(f"Sliding window summarization failed with exception: {str(e)}. Falling back to all mode.")
+            logger.warning(f"Sliding window summarization failed with exception: {describe_error(e)}. Falling back to all mode.")
             fallback_config = summarizer_config.model_copy(
                 update={
                     "mode": "all",

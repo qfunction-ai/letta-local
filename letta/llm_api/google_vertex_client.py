@@ -36,7 +36,7 @@ from letta.helpers.json_helpers import json_dumps, json_loads, sanitize_unicode_
 from letta.llm_api.error_utils import is_insufficient_credits_message
 from letta.llm_api.llm_client_base import LLMClientBase
 from letta.local_llm.json_parser import clean_json_string_extra_backslash
-from letta.log import get_logger
+from letta.log import describe_error, get_logger
 from letta.otel.tracing import trace_method
 from letta.schemas.agent import AgentType
 from letta.schemas.enums import ProviderCategory
@@ -143,7 +143,7 @@ class GoogleVertexClient(LLMClientBase):
             # Handle Pydantic validation errors from the Google SDK
             # This occurs when tool schemas contain unsupported fields
             logger.error(
-                f"Pydantic validation error when calling {self._provider_name()} API. Tool schema contains unsupported fields. Error: {e}"
+                f"Pydantic validation error when calling {self._provider_name()} API. Tool schema contains unsupported fields. Error: {describe_error(e)}"
             )
             raise LLMBadRequestError(
                 message=f"Invalid tool schema for {self._provider_name()}: Tool parameters contain unsupported fields. "
@@ -180,7 +180,7 @@ class GoogleVertexClient(LLMClientBase):
                 # This occurs when tool schemas contain unsupported fields
                 logger.error(
                     f"Pydantic validation error when calling {self._provider_name()} API. "
-                    f"Tool schema contains unsupported fields. Error: {e}"
+                    f"Tool schema contains unsupported fields. Error: {describe_error(e)}"
                 )
                 raise LLMBadRequestError(
                     message=f"Invalid tool schema for {self._provider_name()}: Tool parameters contain unsupported fields. "
@@ -191,7 +191,7 @@ class GoogleVertexClient(LLMClientBase):
             except errors.APIError as e:
                 # Retry on 503 and 500 errors as well, usually ephemeral from Gemini
                 if e.code == 503 or e.code == 500 or e.code == 504:
-                    logger.warning(f"Received {e}, retrying {retry_count}/{self.MAX_RETRIES}")
+                    logger.warning(f"Received {describe_error(e)}, retrying {retry_count}/{self.MAX_RETRIES}")
                     retry_count += 1
                     if retry_count > self.MAX_RETRIES:
                         raise self.handle_llm_error(e, llm_config=llm_config)
@@ -250,7 +250,7 @@ class GoogleVertexClient(LLMClientBase):
             # Handle Pydantic validation errors from the Google SDK
             # This occurs when tool schemas contain unsupported fields
             logger.error(
-                f"Pydantic validation error when calling {self._provider_name()} API. Tool schema contains unsupported fields. Error: {e}"
+                f"Pydantic validation error when calling {self._provider_name()} API. Tool schema contains unsupported fields. Error: {describe_error(e)}"
             )
             raise LLMBadRequestError(
                 message=f"Invalid tool schema for {self._provider_name()}: Tool parameters contain unsupported fields. "
@@ -261,7 +261,7 @@ class GoogleVertexClient(LLMClientBase):
         except errors.APIError as e:
             raise self.handle_llm_error(e)
         except Exception as e:
-            logger.error(f"Error streaming {self._provider_name()} request: {e} with request data: {_request_excerpt(request_data)}")
+            logger.error(f"Error streaming {self._provider_name()} request: {describe_error(e)} with request data: {_request_excerpt(request_data)}")
             raise e
         # Direct yield - keeps response alive in generator's local scope throughout iteration
         # This is required because the SDK's connection lifecycle is tied to the response object
@@ -270,7 +270,7 @@ class GoogleVertexClient(LLMClientBase):
                 yield chunk
         except errors.ClientError as e:
             if e.code == 499:
-                logger.info(f"{self._provider_prefix()} Stream cancelled by client (499): {e}")
+                logger.info(f"{self._provider_prefix()} Stream cancelled by client (499): {describe_error(e)}")
                 return
             raise self.handle_llm_error(e, llm_config=llm_config)
         except errors.APIError as e:
@@ -673,7 +673,7 @@ class GoogleVertexClient(LLMClientBase):
                 # To patch this, if we have multiple parts we can take the last one
                 # Unless parallel tool calling is enabled, in which case multiple parts may be intentional
                 if len(parts) > 1 and not llm_config.enable_reasoner and not llm_config.parallel_tool_calls:
-                    logger.warning(f"Unexpected multiple parts in response from Google AI: {parts}")
+                    logger.warning(f"Unexpected multiple parts in response from Google AI: {len(parts)}")
                     # only truncate if reasoning is off and parallel tool calls are disabled
                     parts = [parts[-1]]
 
@@ -788,7 +788,7 @@ class GoogleVertexClient(LLMClientBase):
                                 raise LLMServerError("Could not parse response data from LLM: exceeded max token limit")
                             # Log the parsing error for debugging
                             logger.warning(
-                                f"Failed to parse structured output from LLM response: {e}. Response text: {response_message.text[:500]}"
+                                f"Failed to parse structured output from LLM response: {describe_error(e)}. Response length: {len(response_message.text)}"
                             )
                             # Inner thoughts are the content by default
                             inner_thoughts = response_message.text
@@ -931,14 +931,14 @@ class GoogleVertexClient(LLMClientBase):
         # Handle Google GenAI specific errors
         if isinstance(e, errors.ClientError):
             if e.code == 499:
-                logger.info(f"{self._provider_prefix()} Request cancelled by client (499): {e}")
+                logger.info(f"{self._provider_prefix()} Request cancelled by client (499): {describe_error(e)}")
                 return LLMConnectionError(
                     message=f"Request to {self._provider_name()} was cancelled (client disconnected): {str(e)}",
                     code=ErrorCode.INTERNAL_SERVER_ERROR,
                     details={"status_code": 499, "cause": "client_cancelled", "is_byok": is_byok},
                 )
 
-            logger.warning(f"{self._provider_prefix()} Client error ({e.code}): {e}")
+            logger.warning(f"{self._provider_prefix()} Client error ({e.code}): {describe_error(e)}")
 
             # Handle specific error codes
             if e.code == 400:
@@ -1012,7 +1012,7 @@ class GoogleVertexClient(LLMClientBase):
                 )
 
         if isinstance(e, errors.ServerError):
-            logger.warning(f"{self._provider_prefix()} Server error ({e.code}): {e}")
+            logger.warning(f"{self._provider_prefix()} Server error ({e.code}): {describe_error(e)}")
 
             # Handle specific server error codes
             if e.code == 500:
@@ -1059,7 +1059,7 @@ class GoogleVertexClient(LLMClientBase):
                 )
 
         if isinstance(e, errors.APIError):
-            logger.warning(f"{self._provider_prefix()} API error ({e.code}): {e}")
+            logger.warning(f"{self._provider_prefix()} API error ({e.code}): {describe_error(e)}")
             return LLMServerError(
                 message=f"{self._provider_name()} API error: {str(e)}",
                 code=ErrorCode.INTERNAL_SERVER_ERROR,
@@ -1074,7 +1074,7 @@ class GoogleVertexClient(LLMClientBase):
         # when the remote server closes the connection unexpectedly
         # (e.g., "peer closed connection without sending complete message body")
         if isinstance(e, httpx.RemoteProtocolError):
-            logger.warning(f"{self._provider_prefix()} Remote protocol error during streaming: {e}")
+            logger.warning(f"{self._provider_prefix()} Remote protocol error during streaming: {describe_error(e)}")
             return LLMConnectionError(
                 message=f"Connection error during {self._provider_name()} streaming: {str(e)}",
                 code=ErrorCode.INTERNAL_SERVER_ERROR,
@@ -1084,7 +1084,7 @@ class GoogleVertexClient(LLMClientBase):
         # Handle httpx network errors which can occur during streaming
         # when the connection is unexpectedly closed while reading/writing
         if isinstance(e, (httpx.ReadError, httpx.WriteError, httpx.ConnectError)):
-            logger.warning(f"{self._provider_prefix()} Network error during streaming: {type(e).__name__}: {e}")
+            logger.warning(f"{self._provider_prefix()} Network error during streaming: {describe_error(e)}")
             return LLMConnectionError(
                 message=f"Network error during {self._provider_name()} streaming: {str(e)}",
                 code=ErrorCode.INTERNAL_SERVER_ERROR,
@@ -1093,7 +1093,7 @@ class GoogleVertexClient(LLMClientBase):
 
         # Handle connection-related errors
         if "connection" in str(e).lower() or "timeout" in str(e).lower():
-            logger.warning(f"{self._provider_prefix()} Connection/timeout error: {e}")
+            logger.warning(f"{self._provider_prefix()} Connection/timeout error: {describe_error(e)}")
             return LLMConnectionError(
                 message=f"Failed to connect to {self._provider_name()}: {str(e)}",
                 code=ErrorCode.INTERNAL_SERVER_ERROR,

@@ -8,7 +8,7 @@ from letta.helpers.json_helpers import sanitize_unicode_surrogates
 from letta.llm_api.anthropic_client import AnthropicClient
 from letta.llm_api.http_clients import provider_async_anthropic_client, provider_sync_anthropic_client
 from letta.llm_api.key_binding import resolve_api_key
-from letta.log import get_logger
+from letta.log import describe_error, get_logger
 from letta.otel.tracing import trace_method
 from letta.schemas.agent import AgentType
 from letta.schemas.enums import ProviderCategory
@@ -110,7 +110,7 @@ class MiniMaxClient(AnthropicClient):
             if "streaming is required" in str(e).lower():
                 logger.warning(
                     "[MiniMax] Non-streaming request rejected. Falling back to streaming mode. Error: %s",
-                    str(e),
+                    describe_error(e),
                 )
                 return await self._request_via_streaming(request_data, llm_config, betas=[])
             raise
@@ -130,7 +130,7 @@ class MiniMaxClient(AnthropicClient):
         try:
             return await client.beta.messages.create(**request_data)
         except Exception as e:
-            logger.error(f"Error streaming MiniMax request: {e}")
+            logger.error(f"Error streaming MiniMax request: {describe_error(e)}")
             raise e
 
     @trace_method

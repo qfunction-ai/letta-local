@@ -42,7 +42,7 @@ from letta.llm_api.key_binding import PLACEHOLDER_KEY, resolve_api_key, server_b
 from letta.llm_api.llm_client_base import LLMClientBase
 from letta.llm_api.openai_ws_session import AsyncStreamCompat, OpenAIWSSessionManager
 from letta.local_llm.constants import INNER_THOUGHTS_KWARG, INNER_THOUGHTS_KWARG_DESCRIPTION, INNER_THOUGHTS_KWARG_DESCRIPTION_GO_FIRST
-from letta.log import get_logger
+from letta.log import describe_code, describe_error, get_logger
 from letta.otel.tracing import trace_method
 from letta.schemas.agent import AgentType
 from letta.schemas.embedding_config import EmbeddingConfig
@@ -840,7 +840,7 @@ class OpenAIClient(LLMClientBase):
                 response: ChatCompletion = client.chat.completions.create(**request_data)
                 return response.model_dump()
         except json.JSONDecodeError as e:
-            logger.error(f"[OpenAI] Failed to parse API response as JSON: {e}")
+            logger.error(f"[OpenAI] Failed to parse API response as JSON: {describe_error(e)}")
             raise LLMServerError(
                 message=f"OpenAI API returned invalid JSON response (likely an HTML error page): {str(e)}",
                 code=ErrorCode.INTERNAL_SERVER_ERROR,
@@ -866,7 +866,7 @@ class OpenAIClient(LLMClientBase):
                 response: ChatCompletion = await client.chat.completions.create(**request_data)
                 return response.model_dump()
         except json.JSONDecodeError as e:
-            logger.error(f"[OpenAI] Failed to parse API response as JSON: {e}")
+            logger.error(f"[OpenAI] Failed to parse API response as JSON: {describe_error(e)}")
             raise LLMServerError(
                 message=f"OpenAI API returned invalid JSON response (likely an HTML error page): {str(e)}",
                 code=ErrorCode.INTERNAL_SERVER_ERROR,
@@ -1084,7 +1084,7 @@ class OpenAIClient(LLMClientBase):
                     func_params = parsed.get("params", {})
                     logger.info(
                         f"Prompt-based tool calling: parsed tool call "
-                        f"{func_name}({list(func_params.keys())}) from text output"
+                        f"{describe_code(func_name)} with {len(func_params)} arguments from text output"
                     )
                     import json
                     tool_call = ToolCall(
@@ -1214,7 +1214,7 @@ class OpenAIClient(LLMClientBase):
                 # Wrap in AsyncStreamCompat so callers can use ``async with stream:``
                 return AsyncStreamCompat(ws_session.stream_responses(request_data))
             except Exception as e:
-                logger.error(f"Error streaming OpenAI Responses WebSocket request: {e}")
+                logger.error(f"Error streaming OpenAI Responses WebSocket request: {describe_error(e)}")
                 raise
 
         # --- HTTP SSE path (default) ---
@@ -1342,7 +1342,7 @@ class OpenAIClient(LLMClientBase):
 
         for idx, inp in enumerate(inputs):
             if not isinstance(inp, str):
-                logger.error(f"Invalid input at index {idx}: type={type(inp)}, value={inp}")
+                logger.error(f"Invalid input at index {idx}: type={type(inp)}")
                 raise ValueError(f"Input at index {idx} is not a string: {type(inp)}")
             if not inp or not inp.strip():
                 logger.warning(f"Empty or whitespace-only input at index {idx}, replacing with placeholder")
@@ -1428,11 +1428,9 @@ class OpenAIClient(LLMClientBase):
                         if chunk_inputs[mid:]:
                             failed_chunks.append((start_idx + mid, chunk_inputs[mid:], 1))
                     else:
-                        chunk_preview = str(chunk_inputs)[:500] if chunk_inputs else "None"
                         logger.error(
                             f"Failed to get embeddings for chunk starting at {start_idx} even with batch_size=1 "
-                            f"and minimum chunk size {min_chunk_size}. Error: {result}. "
-                            f"Chunk preview (first 500 chars): {chunk_preview}"
+                            f"and minimum chunk size {min_chunk_size}. Error: {describe_error(result)}"
                         )
                         raise result
                 else:
@@ -1466,7 +1464,7 @@ class OpenAIClient(LLMClientBase):
             # provider - the message can carry the upstream's body
             logger.warning(
                 f"[OPENROUTER_PROVIDER_ERROR] handle={llm_config.handle} "
-                f"upstream_provider={or_provider} error_type={type(e).__name__} "
+                f"upstream_provider={describe_code(or_provider)} error_type={type(e).__name__} "
                 f"status={getattr(e, 'status_code', None)}"
             )
 

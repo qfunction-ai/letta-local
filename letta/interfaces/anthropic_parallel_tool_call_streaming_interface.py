@@ -30,7 +30,7 @@ from anthropic.types.beta import (
     BetaToolUseBlock,
 )
 
-from letta.log import get_logger
+from letta.log import describe_error, get_logger
 from letta.schemas.letta_message import (
     ApprovalRequestMessage,
     AssistantMessage,
@@ -279,9 +279,8 @@ class SimpleAnthropicStreamingInterface:
                             # print(f"Yielding message: {message}")
                             yield message
                     except (asyncio.CancelledError, RunCancelledException) as e:
-                        import traceback
 
-                        logger.info("Cancelled stream attempt but overriding (%s) %s: %s", type(e).__name__, e, traceback.format_exc())
+                        logger.info("Cancelled stream attempt but overriding: %s", describe_error(e))
                         async for message in self._process_event(event, ttft_span, prev_message_type, message_index):
                             new_message_type = message.message_type
                             if new_message_type != prev_message_type:
@@ -294,7 +293,6 @@ class SimpleAnthropicStreamingInterface:
                         continue
 
         except Exception as e:
-            import traceback
 
             # the TYPE only, and NOT the traceback: the exception's
             # text is the provider's, and it carries the model's output
@@ -539,7 +537,7 @@ class SimpleAnthropicStreamingInterface:
             try:
                 self.raw_usage = usage.model_dump(exclude_none=True)
             except Exception as e:
-                logger.error(f"Failed to capture raw_usage from Anthropic: {e}")
+                logger.error(f"Failed to capture raw_usage from Anthropic: {describe_error(e)}")
                 self.raw_usage = None
 
         elif isinstance(event, BetaRawMessageDeltaEvent):

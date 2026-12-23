@@ -3,7 +3,7 @@
 from typing import List, Optional, Tuple
 
 from letta.llm_api.llm_client import LLMClient
-from letta.log import get_logger
+from letta.log import describe_error, get_logger
 from letta.otel.tracing import trace_method
 from letta.schemas.agent import AgentType
 from letta.schemas.enums import MessageRole, ProviderType
@@ -57,7 +57,7 @@ async def self_summarize_all(
     if compaction_settings.prompt is None:
         compaction_settings.prompt = get_default_prompt_for_mode(compaction_settings.mode)
 
-    logger.info(f"Summarizing {len(messages)} messages with prompt: {compaction_settings.prompt[:100]}...")
+    logger.info(f"Summarizing {len(messages)} messages")
     summary_request_message = Message(
         role=MessageRole.user,
         content=[TextContent(text=compaction_settings.prompt)],
@@ -123,13 +123,13 @@ async def self_summarize_all(
     try:
         summary_text = await _run_summarizer_request(request_data, messages_with_request, agent_llm_config, llm_client)
     except Exception as e:
-        logger.error(f"Self-summarization request failed: {e}")
+        logger.error(f"Self-summarization request failed: {describe_error(e)}")
 
         # handle LLM error (likely a context window exceeded error)
         try:
             raise llm_client.handle_llm_error(e, llm_config=agent_llm_config)
         except Exception as e:
-            logger.error(f"Self-summarization request failed: {e}")
+            logger.error(f"Self-summarization request failed: {describe_error(e)}")
             raise e
 
     # Clip if needed

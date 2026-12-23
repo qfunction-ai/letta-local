@@ -30,7 +30,7 @@ from letta.interfaces.openai_streaming_interface import OpenAIStreamingInterface
 from letta.llm_api.llm_client import LLMClient
 from letta.llm_api.llm_client_base import LLMClientBase
 from letta.local_llm.constants import INNER_THOUGHTS_KWARG
-from letta.log import get_logger
+from letta.log import describe_error, get_logger
 from letta.otel.context import get_ctx_attributes
 from letta.otel.metric_registry import MetricRegistry
 from letta.otel.tracing import _payload_capture_enabled, log_event, trace_method, tracer
@@ -179,7 +179,7 @@ class LettaAgent(BaseAgent):
             return job.status == JobStatus.cancelled
         except Exception as e:
             # Log the error but don't fail the execution
-            logger.warning(f"Failed to check job cancellation status for job {self.current_run_id}: {e}")
+            logger.warning(f"Failed to check job cancellation status for job {self.current_run_id}: {describe_error(e)}")
             return False
 
     @trace_method
@@ -504,7 +504,7 @@ class LettaAgent(BaseAgent):
                 except Exception as e:
                     caught_exception = e
                     # Handle any unexpected errors during step processing
-                    self.logger.error(f"Error during step processing: {e}")
+                    self.logger.error(f"Error during step processing: {describe_error(e)}")
                     job_update_metadata = {"error": str(e)}
 
                     # This indicates we failed after we decided to stop stepping, which indicates a bug with our flow.
@@ -593,7 +593,7 @@ class LettaAgent(BaseAgent):
                             )
 
                     except Exception as e:
-                        self.logger.error("Failed to update step: %s", e)
+                        self.logger.error("Failed to update step: %s", describe_error(e))
 
                 if not should_continue:
                     break
@@ -875,7 +875,7 @@ class LettaAgent(BaseAgent):
                 except Exception as e:
                     caught_exception = e
                     # Handle any unexpected errors during step processing
-                    self.logger.error(f"Error during step processing: {e}")
+                    self.logger.error(f"Error during step processing: {describe_error(e)}")
                     job_update_metadata = {"error": str(e)}
 
                     # This indicates we failed after we decided to stop stepping, which indicates a bug with our flow.
@@ -958,7 +958,7 @@ class LettaAgent(BaseAgent):
                             )
 
                     except Exception as e:
-                        self.logger.error("Failed to update step: %s", e)
+                        self.logger.error("Failed to update step: %s", describe_error(e))
 
             if not should_continue:
                 break
@@ -988,7 +988,7 @@ class LettaAgent(BaseAgent):
                 actor=self.actor,
             )
         except Exception as e:
-            self.logger.error(f"Failed to update agent's last run metrics: {e}")
+            self.logger.error(f"Failed to update agent's last run metrics: {describe_error(e)}")
 
     @trace_method
     async def step_stream(
@@ -1358,12 +1358,12 @@ class LettaAgent(BaseAgent):
                                 job_id=self.current_run_id,
                             )
                         except Exception as metrics_error:
-                            self.logger.warning(f"Failed to record step metrics: {metrics_error}")
+                            self.logger.warning(f"Failed to record step metrics: {describe_error(metrics_error)}")
 
                 except Exception as e:
                     caught_exception = e
                     # Handle any unexpected errors during step processing
-                    self.logger.error(f"Error during step processing: {e}")
+                    self.logger.error(f"Error during step processing: {describe_error(e)}")
                     job_update_metadata = {"error": str(e)}
 
                     # This indicates we failed after we decided to stop stepping, which indicates a bug with our flow.
@@ -1455,10 +1455,10 @@ class LettaAgent(BaseAgent):
                                     job_id=locals().get("run_id", self.current_run_id),
                                 )
                             except Exception as metrics_error:
-                                self.logger.warning(f"Failed to record step metrics: {metrics_error}")
+                                self.logger.warning(f"Failed to record step metrics: {describe_error(metrics_error)}")
 
                     except Exception as e:
-                        self.logger.error("Failed to update step: %s", e)
+                        self.logger.error("Failed to update step: %s", describe_error(e))
 
                 if not should_continue:
                     break
@@ -1526,7 +1526,7 @@ class LettaAgent(BaseAgent):
                 base_template_id=attrs.get("base_template.id"),
             )
         except Exception as metrics_error:
-            self.logger.warning(f"Failed to record step metrics: {metrics_error}")
+            self.logger.warning(f"Failed to record step metrics: {describe_error(metrics_error)}")
 
     # noinspection PyInconsistentReturns
     async def _build_and_request_from_llm(
@@ -2116,7 +2116,7 @@ class LettaAgent(BaseAgent):
                         request_id=tool_call_id,
                     )
                 except Exception as e:
-                    self.logger.warning(f"Failed to persist tool call record: {e}")
+                    self.logger.warning(f"Failed to persist tool call record: {describe_error(e)}")
 
                 # Security audit: log tool execution
                 await _ah.log_tool_executed(self.audit_logger, self.agent_id, self.actor,

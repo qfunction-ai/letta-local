@@ -43,7 +43,7 @@ from letta.constants import DEFAULT_MESSAGE_TOOL, DEFAULT_MESSAGE_TOOL_KWARG
 from letta.llm_api.error_utils import is_context_window_overflow_message
 from letta.llm_api.openai_client import is_openai_reasoning_model
 from letta.local_llm.utils import num_tokens_from_functions, num_tokens_from_messages
-from letta.log import get_logger
+from letta.log import describe_code, describe_error, get_logger
 from letta.schemas.letta_message import (
     ApprovalRequestMessage,
     AssistantMessage,
@@ -306,16 +306,11 @@ class OpenAIStreamingInterface:
                                 prev_message_type = new_message_type
                             yield message
                     except (asyncio.CancelledError, RunCancelledException) as e:
-                        import traceback
 
                         self.stream_was_cancelled = True
                         logger.warning(
-                            "Stream was cancelled (%s). Attempting to process current event. "
-                            f"Events received so far: {self.total_events_received}, last event: {self.last_event_type}. "
-                            f"Error: %s, trace: %s",
-                            type(e).__name__,
-                            e,
-                            traceback.format_exc(),
+                            f"Stream was cancelled. Attempting to process current event. Events received so far: {self.total_events_received}: %s",
+                            describe_error(e),
                         )
                         async for message in self._process_chunk(chunk, ttft_span, prev_message_type, message_index):
                             new_message_type = message.message_type
@@ -336,7 +331,6 @@ class OpenAIStreamingInterface:
                 )
 
         except Exception as e:
-            import traceback
 
             # the TYPE only, and NOT the traceback: the exception's
             # text is the provider's, and it carries the model's output
@@ -804,7 +798,7 @@ class SimpleOpenAIStreamingInterface:
                     func_params = parsed.get("params", {})
                     logger.info(
                         f"Prompt-based tool calling (streaming): parsed tool call "
-                        f"{func_name}({list(func_params.keys())}) from text output"
+                        f"{describe_code(func_name)} with {len(func_params)} arguments from text output"
                     )
                     # Dual-emission fix: the text was consumed as the tool call.
                     # get_content() drops it so it is not also persisted/rendered
@@ -940,16 +934,11 @@ class SimpleOpenAIStreamingInterface:
                                 prev_message_type = new_message_type
                             yield message
                     except (asyncio.CancelledError, RunCancelledException) as e:
-                        import traceback
 
                         self.stream_was_cancelled = True
                         logger.warning(
-                            "Stream was cancelled (%s). Attempting to process current event. "
-                            f"Events received so far: {self.total_events_received}, last event: {self.last_event_type}. "
-                            f"Error: %s, trace: %s",
-                            type(e).__name__,
-                            e,
-                            traceback.format_exc(),
+                            f"Stream was cancelled. Attempting to process current event. Events received so far: {self.total_events_received}: %s",
+                            describe_error(e),
                         )
                         async for message in self._process_chunk(chunk, ttft_span, prev_message_type, message_index):
                             new_message_type = message.message_type
@@ -1011,7 +1000,6 @@ class SimpleOpenAIStreamingInterface:
                             yield final_msg
 
         except Exception as e:
-            import traceback
 
             # IMPORTANT: If this is a context window overflow, we should propagate the
             # exception upward so the agent loop can compact/summarize + retry.
@@ -1072,7 +1060,7 @@ class SimpleOpenAIStreamingInterface:
             try:
                 self.raw_usage = chunk.usage.model_dump(exclude_none=True)
             except Exception as e:
-                logger.error(f"Failed to capture raw_usage from OpenAI chat completion chunk: {e}")
+                logger.error(f"Failed to capture raw_usage from OpenAI chat completion chunk: {describe_error(e)}")
                 self.raw_usage = None
             # Capture cache token details (OpenAI)
             # Use `is not None` to capture 0 values (meaning "provider reported 0 cached tokens")
@@ -1428,27 +1416,20 @@ class SimpleOpenAIResponsesStreamingInterface:
                             yield message
                     except (TypeError, AttributeError, KeyError, ValueError) as e:
                         # Event parsing/processing error - log and skip this event
-                        import traceback
 
                         logger.error(
-                            f"Error processing event {type(event).__name__} at position {self.total_events_received}: {e}. "
-                            f"Event data: {event if hasattr(event, '__dict__') else str(event)[:500]}. "
+                            f"Error processing event {type(event).__name__} at position {self.total_events_received}: {describe_error(e)}. "
                             f"Skipping this event and continuing stream.",
                             exc_info=True,
                         )
                         # Continue to next event rather than killing the stream
                         continue
                     except (asyncio.CancelledError, RunCancelledException) as e:
-                        import traceback
 
                         self.stream_was_cancelled = True
                         logger.warning(
-                            "Stream was cancelled (%s). Attempting to process current event. "
-                            f"Events received so far: {self.total_events_received}, last event: {self.last_event_type}. "
-                            f"Error: %s, trace: %s",
-                            type(e).__name__,
-                            e,
-                            traceback.format_exc(),
+                            f"Stream was cancelled. Attempting to process current event. Events received so far: {self.total_events_received}: %s",
+                            describe_error(e),
                         )
                         async for message in self._process_event(event, ttft_span, prev_message_type, message_index):
                             new_message_type = message.message_type
@@ -1462,7 +1443,6 @@ class SimpleOpenAIResponsesStreamingInterface:
                         continue
 
         except Exception as e:
-            import traceback
 
             # the TYPE only, and NOT the traceback: the exception's
             # text is the provider's, and it carries the model's output
@@ -1761,7 +1741,7 @@ class SimpleOpenAIResponsesStreamingInterface:
         elif isinstance(event, ResponseFailedEvent):
             error_info = getattr(event.response, "error", None)
             error_msg = str(error_info) if error_info else "unknown"
-            logger.error(f"OpenAI Responses API returned a failed response: {error_msg}")
+            logger.error(f"OpenAI Responses API returned a failed response: code={describe_code(getattr(error_info, 'code', None))}")
 
             # Still extract partial response + usage if available
             self.final_response = event.response
@@ -1778,7 +1758,7 @@ class SimpleOpenAIResponsesStreamingInterface:
 
         elif isinstance(event, ResponseErrorEvent):
             error_detail = getattr(event, "message", None) or str(event)
-            logger.error(f"OpenAI Responses API error event: {error_detail}")
+            logger.error(f"OpenAI Responses API error event: code={describe_code(getattr(event, 'code', None))}")
             from letta.errors import LLMError
 
             raise LLMError(f"OpenAI Responses API error: {error_detail}")
@@ -1794,7 +1774,7 @@ class SimpleOpenAIResponsesStreamingInterface:
                 )
                 reason = self.incomplete_reason or "unknown"
                 logger.warning(
-                    f"OpenAI Responses API returned an incomplete response (reason: {reason}). "
+                    f"OpenAI Responses API returned an incomplete response (reason: {describe_code(reason)}). "
                     f"Model: {event.response.model}, output_tokens: {event.response.usage.output_tokens if event.response.usage else 'N/A'}. "
                     f"The partial response content will still be used."
                 )
@@ -1812,7 +1792,7 @@ class SimpleOpenAIResponsesStreamingInterface:
                 try:
                     self.raw_usage = usage.model_dump(exclude_none=True)
                 except Exception as e:
-                    logger.error(f"Failed to capture raw_usage from OpenAI Responses API: {e}")
+                    logger.error(f"Failed to capture raw_usage from OpenAI Responses API: {describe_error(e)}")
                     self.raw_usage = None
 
                 # Capture cache token details (Responses API uses input_tokens_details)
@@ -1837,10 +1817,10 @@ class SimpleOpenAIResponsesStreamingInterface:
 
         else:
             event_type = type(event).__name__
-            logger.warning(f"Unhandled event type: {event_type}. Event details: {event if hasattr(event, '__dict__') else str(event)}")
+            logger.warning(f"Unhandled event type: {event_type}")
             # Check if this is an error event we should handle
             if hasattr(event, "error") and event.error is not None:
-                logger.error(f"Stream error event received: {event.error}")
+                logger.error(f"Stream error event received: code={describe_code(getattr(event.error, 'code', None))}")
             return
 
 

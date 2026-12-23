@@ -101,7 +101,7 @@ class LLMClientBase:
         (postgres, clickhouse, socket, etc.) configured via
         LETTA_TELEMETRY_PROVIDER_TRACE_BACKEND.
         """
-        from letta.log import get_logger
+        from letta.log import describe_error, get_logger
 
         logger = get_logger(__name__)
         response_data = None
@@ -140,7 +140,7 @@ class LLMClientBase:
                             ),
                         )
                     except Exception as e:
-                        logger.warning(f"Failed to log telemetry: {e}")
+                        logger.warning(f"Failed to log telemetry: {describe_error(e)}")
 
     async def log_provider_trace_async(
         self,
@@ -164,7 +164,7 @@ class LLMClientBase:
             error_msg: Error message if request failed (not used currently)
             error_type: Error type if request failed (not used currently)
         """
-        from letta.log import get_logger
+        from letta.log import describe_error, get_logger
 
         logger = get_logger(__name__)
 
@@ -202,7 +202,7 @@ class LLMClientBase:
                 ),
             )
         except Exception as e:
-            logger.warning(f"Failed to log telemetry: {e}")
+            logger.warning(f"Failed to log telemetry: {describe_error(e)}")
 
     @trace_method
     async def send_llm_request(
@@ -392,10 +392,10 @@ class LLMClientBase:
         # when the remote server closes the connection unexpectedly
         # (e.g., "peer closed connection without sending complete message body")
         if isinstance(e, httpx.RemoteProtocolError):
-            from letta.log import get_logger
+            from letta.log import describe_error, get_logger
 
             logger = get_logger(__name__)
-            logger.warning(f"[LLM] Remote protocol error during streaming: {e}")
+            logger.warning(f"[LLM] Remote protocol error during streaming: {describe_error(e)}")
             return LLMConnectionError(
                 message=f"Connection error during streaming: {str(e)}",
                 code=ErrorCode.INTERNAL_SERVER_ERROR,

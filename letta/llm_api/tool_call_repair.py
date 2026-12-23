@@ -81,7 +81,7 @@ def handle_malformed_args(
     else:
         agent._tool_call_retry_count = 0
         agent.logger.warning(
-            f"Tool call retry limit ({max_retries}) exceeded for {tool_name}. "
+            f"Tool call retry limit ({max_retries}) exceeded for {tool_name!r}. "
             f"Proceeding with empty args."
         )
         return None

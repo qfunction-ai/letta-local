@@ -42,7 +42,7 @@ from letta.errors import (
 )
 from letta.helpers.json_helpers import sanitize_unicode_surrogates
 from letta.llm_api.llm_client_base import LLMClientBase
-from letta.log import get_logger
+from letta.log import describe_code, describe_error, get_logger
 from letta.otel.tracing import trace_method
 from letta.schemas.enums import AgentType, ProviderCategory
 from letta.schemas.llm_config import LLMConfig
@@ -414,7 +414,7 @@ class ChatGPTOAuthClient(LLMClientBase):
                     wait = 2**attempt
                     logger.warning(
                         f"[ChatGPT] Retryable HTTP error on request (attempt {attempt + 1}/{self.MAX_RETRIES}), "
-                        f"retrying in {wait}s: {type(mapped).__name__}: {mapped}"
+                        f"retrying in {wait}s: {describe_error(mapped)}"
                     )
                     await asyncio.sleep(wait)
                     continue
@@ -429,7 +429,7 @@ class ChatGPTOAuthClient(LLMClientBase):
                     wait = 2**attempt
                     logger.warning(
                         f"[ChatGPT] Transient error on request (attempt {attempt + 1}/{self.MAX_RETRIES}), "
-                        f"retrying in {wait}s: {type(e).__name__}: {e}"
+                        f"retrying in {wait}s: {describe_error(e)}"
                     )
                     await asyncio.sleep(wait)
                     continue
@@ -639,7 +639,7 @@ class ChatGPTOAuthClient(LLMClientBase):
                             # Check for error status
                             if response.status_code != 200:
                                 error_body = await response.aread()
-                                logger.error(f"ChatGPT SSE error: {response.status_code} - {error_body}")
+                                logger.error(f"ChatGPT SSE error: {response.status_code}")
                                 raise self._handle_http_error_from_status(response.status_code, error_body.decode())
 
                             async for line in response.aiter_lines():
@@ -656,14 +656,16 @@ class ChatGPTOAuthClient(LLMClientBase):
 
                                     # Check for error events from the API (context window, rate limit, etc.)
                                     if event_type == "error":
-                                        logger.error(f"ChatGPT SSE error event: {json.dumps(raw_event, default=str)[:1000]}")
+                                        the_error = raw_event.get("error") if isinstance(raw_event.get("error"), dict) else raw_event
+                                        logger.error(f"ChatGPT SSE error event: code={describe_code(the_error.get('code'))}")
                                         raise self._handle_sse_error_event(raw_event)
 
                                     # Check for response.failed or response.incomplete events
                                     if event_type in ("response.failed", "response.incomplete"):
-                                        logger.error(f"ChatGPT SSE {event_type} event: {json.dumps(raw_event, default=str)[:1000]}")
                                         resp_obj = raw_event.get("response", {})
                                         error_info = resp_obj.get("error", {})
+                                        the_code = error_info.get("code") if isinstance(error_info, dict) else None
+                                        logger.error(f"ChatGPT SSE {event_type} event: code={describe_code(the_code)}")
                                         if error_info:
                                             raise self._handle_sse_error_event({"error": error_info, "type": event_type})
                                         else:
@@ -689,7 +691,7 @@ class ChatGPTOAuthClient(LLMClientBase):
                                         has_yielded = True
 
                                 except json.JSONDecodeError:
-                                    logger.warning(f"Failed to parse SSE event: {data_str[:100]}")
+                                    logger.warning(f"Failed to parse SSE event: {len(data_str)} characters")
                                     continue
 
                     # Stream completed successfully
@@ -702,7 +704,7 @@ class ChatGPTOAuthClient(LLMClientBase):
                     wait = 2**attempt
                     logger.warning(
                         f"[ChatGPT] Transient error on stream (attempt {attempt + 1}/{self.MAX_RETRIES}), "
-                        f"retrying in {wait}s: {type(e).__name__}: {e}"
+                        f"retrying in {wait}s: {describe_error(e)}"
                     )
                     await asyncio.sleep(wait)
 
@@ -1047,7 +1049,7 @@ class ChatGPTOAuthClient(LLMClientBase):
             return None
 
         # Unhandled event types
-        logger.warning(f"Unhandled ChatGPT SSE event type: {event_type}")
+        logger.warning(f"Unhandled ChatGPT SSE event type: {describe_code(event_type)}")
         return None
 
     @staticmethod
@@ -1127,7 +1129,7 @@ class ChatGPTOAuthClient(LLMClientBase):
         # Handle httpx network errors which can occur during streaming
         # when the connection is unexpectedly closed while reading/writing
         if isinstance(e, (httpx.ReadError, httpx.WriteError, httpx.ConnectError)):
-            logger.warning(f"[ChatGPT] Network error during streaming: {type(e).__name__}: {e}")
+            logger.warning(f"[ChatGPT] Network error during streaming: {describe_error(e)}")
             return LLMConnectionError(
                 message=f"Network error during ChatGPT streaming: {str(e)}",
                 code=ErrorCode.INTERNAL_SERVER_ERROR,

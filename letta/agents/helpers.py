@@ -241,7 +241,7 @@ async def _prepare_in_context_messages_no_persist_async(
                 if msg.role == "tool" and validate_persisted_tool_call_ids(msg, input_messages[0]):
                     logger.info(
                         f"Idempotency check: Found matching tool return in recent in-context history. "
-                        f"tool_returns={msg.tool_returns}, approval_response.approvals={input_messages[0].approvals}"
+                        f"message_id={msg.id}"
                     )
                     approval_already_processed = True
                     break
@@ -261,7 +261,7 @@ async def _prepare_in_context_messages_no_persist_async(
                 if len(last_tool_messages) == 1 and validate_persisted_tool_call_ids(last_tool_messages[0], input_messages[0]):
                     logger.info(
                         f"Idempotency check: Found matching tool return in full history (post-compaction). "
-                        f"tool_returns={last_tool_messages[0].tool_returns}, approval_response.approvals={input_messages[0].approvals}"
+                        f"message_id={last_tool_messages[0].id}"
                     )
                     approval_already_processed = True
 
@@ -285,8 +285,10 @@ async def _prepare_in_context_messages_no_persist_async(
                     input_messages=keep_alive_messages, agent_id=agent_state.id, timezone=agent_state.timezone, run_id=run_id, actor=actor
                 )
                 return current_in_context_messages, new_in_context_messages
-            logger.warn(
-                f"Cannot process approval response: No tool call is currently awaiting approval. Last message: {current_in_context_messages[-1]}"
+            the_last_message = current_in_context_messages[-1]
+            logger.warning(
+                "Cannot process approval response: No tool call is currently awaiting approval. "
+                f"Last message: {the_last_message.id}, role {the_last_message.role}"
             )
             raise ValueError(
                 "Cannot process approval response: No tool call is currently awaiting approval. "

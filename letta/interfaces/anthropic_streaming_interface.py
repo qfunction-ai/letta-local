@@ -32,7 +32,7 @@ from anthropic.types.beta import (
 from letta.constants import DEFAULT_MESSAGE_TOOL, DEFAULT_MESSAGE_TOOL_KWARG
 from letta.errors import LLMEmptyResponseError
 from letta.local_llm.constants import INNER_THOUGHTS_KWARG
-from letta.log import get_logger
+from letta.log import describe_error, get_logger
 from letta.schemas.letta_message import (
     ApprovalRequestMessage,
     AssistantMessage,
@@ -150,7 +150,7 @@ class AnthropicStreamingInterface:
             except Exception:
                 logger.warning(
                     f"Failed to decode tool call arguments for tool_call_id={self.tool_call_id}, "
-                    f"name={self.tool_call_name}. Raw input: {args_str!r}. Error: {e}"
+                    f"name={self.tool_call_name!r}. Input length: {len(args_str)}. Error: {describe_error(e)}"
                 )
                 raise e
         if "id" in tool_input and tool_input["id"].startswith("toolu_") and "function" in tool_input:
@@ -192,7 +192,7 @@ class AnthropicStreamingInterface:
                 # TODO: This will break on tools with 0 input
                 return len(parsed.keys()) > 1 and INNER_THOUGHTS_KWARG in parsed.keys()
         except Exception as e:
-            logger.error("Error checking inner thoughts: %s", e)
+            logger.error("Error checking inner thoughts: %s", describe_error(e))
             raise
 
     def get_reasoning_content(self) -> list[TextContent | ReasoningContent | RedactedReasoningContent]:
@@ -270,9 +270,8 @@ class AnthropicStreamingInterface:
                                 prev_message_type = new_message_type
                             yield message
                     except (asyncio.CancelledError, RunCancelledException) as e:
-                        import traceback
 
-                        logger.info("Cancelled stream attempt but overriding (%s) %s: %s", type(e).__name__, e, traceback.format_exc())
+                        logger.info("Cancelled stream attempt but overriding: %s", describe_error(e))
                         async for message in self._process_event(event, ttft_span, prev_message_type, message_index):
                             new_message_type = message.message_type
                             if new_message_type != prev_message_type:
@@ -285,7 +284,6 @@ class AnthropicStreamingInterface:
                         continue
 
         except Exception as e:
-            import traceback
 
             # the TYPE only, and NOT the traceback: the exception's
             # text is the provider's, and it carries the model's output
@@ -704,7 +702,7 @@ class SimpleAnthropicStreamingInterface:
             except Exception:
                 logger.warning(
                     f"Failed to decode tool call arguments for tool_call_id={self.tool_call_id}, "
-                    f"name={self.tool_call_name}. Raw input: {args_str!r}. Error: {e}"
+                    f"name={self.tool_call_name!r}. Input length: {len(args_str)}. Error: {describe_error(e)}"
                 )
                 raise e
         if "id" in tool_input and tool_input["id"].startswith("toolu_") and "function" in tool_input:
@@ -823,9 +821,8 @@ class SimpleAnthropicStreamingInterface:
                             # print(f"Yielding message: {message}")
                             yield message
                     except (asyncio.CancelledError, RunCancelledException) as e:
-                        import traceback
 
-                        logger.info("Cancelled stream attempt but overriding (%s) %s: %s", type(e).__name__, e, traceback.format_exc())
+                        logger.info("Cancelled stream attempt but overriding: %s", describe_error(e))
                         async for message in self._process_event(event, ttft_span, prev_message_type, message_index):
                             new_message_type = message.message_type
                             if new_message_type != prev_message_type:
@@ -838,7 +835,6 @@ class SimpleAnthropicStreamingInterface:
                         continue
 
         except Exception as e:
-            import traceback
 
             # the TYPE only, and NOT the traceback: the exception's
             # text is the provider's, and it carries the model's output

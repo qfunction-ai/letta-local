@@ -88,8 +88,8 @@ def parse_and_strip_skill_state(
                     )
                     existing.add(tool_name)
                     logger.info(
-                        f"Added RequiredBeforeExitToolRule for '{tool_name}' "
-                        f"from skill '{skill_name}'"
+                        f"Added RequiredBeforeExitToolRule for {tool_name!r} "
+                        f"from skill {skill_name!r}"
                     )
 
         # Pre-populate previously_called_tools by scanning message history

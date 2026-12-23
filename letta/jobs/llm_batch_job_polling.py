@@ -5,7 +5,7 @@ from typing import List
 from letta.agents.letta_agent_batch import LettaAgentBatch
 from letta.jobs.helpers import map_anthropic_batch_job_status_to_job_status, map_anthropic_individual_batch_item_status_to_job_status
 from letta.jobs.types import BatchPollingResult, ItemUpdateInfo
-from letta.log import get_logger
+from letta.log import describe_error, get_logger
 from letta.otel.tracing import trace_method
 from letta.schemas.enums import JobStatus, ProviderType
 from letta.schemas.letta_response import LettaBatchResponse
@@ -57,7 +57,7 @@ async def fetch_batch_status(server: SyncServer, batch_job: LLMBatchJob) -> Batc
         logger.debug(f"[Poll BatchJob] Batch {batch_job.id}: provider={response.processing_status} → internal={new_status}")
         return BatchPollingResult(batch_job.id, new_status, response)
     except Exception as e:
-        logger.error(f"[Poll BatchJob] Batch {batch_job.id}: failed to retrieve {batch_id_str}: {e}")
+        logger.error(f"[Poll BatchJob] Batch {batch_job.id}: failed to retrieve {batch_id_str}: {describe_error(e)}")
         # We treat a retrieval error as still running to try again next cycle
         return BatchPollingResult(batch_job.id, JobStatus.running, None)
 
@@ -84,7 +84,7 @@ async def fetch_batch_items(server: SyncServer, batch_id: str, batch_resp_id: st
             updates.append(ItemUpdateInfo(batch_id, item_result.custom_id, item_status, item_result))
         logger.info(f"[Poll BatchJob] Fetched {len(updates)} item updates for batch {batch_id}.")
     except Exception as e:
-        logger.error(f"[Poll BatchJob] Error fetching item updates for batch {batch_id}: {e}")
+        logger.error(f"[Poll BatchJob] Error fetching item updates for batch {batch_id}: {describe_error(e)}")
 
     return updates
 
@@ -178,7 +178,7 @@ async def process_completed_batches(
     item_updates = []
     for result in concurrent_results:
         if isinstance(result, Exception):
-            logger.error(f"[Poll BatchJob] A fetch_batch_items task failed with: {result}")
+            logger.error(f"[Poll BatchJob] A fetch_batch_items task failed with: {describe_error(result)}")
         elif isinstance(result, list):
             item_updates.extend(result)
 

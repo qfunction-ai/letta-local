@@ -8,6 +8,7 @@ from openai.types.chat.chat_completion_chunk import ChatCompletionChunk
 from letta.helpers.json_helpers import sanitize_unicode_surrogates
 from letta.llm_api.key_binding import resolve_api_key
 from letta.llm_api.openai_client import OpenAIClient
+from letta.log import describe_code, describe_error
 from letta.otel.tracing import trace_method
 from letta.schemas.enums import AgentType, ProviderCategory
 from letta.schemas.llm_config import LLMConfig
@@ -126,21 +127,10 @@ class BasetenClient(OpenAIClient):
     @trace_method
     def handle_llm_error(self, e: Exception, llm_config: Optional[LLMConfig] = None) -> Exception:
         """Log Baseten provider errors with searchable tag, then delegate to parent."""
-        status_code = getattr(e, "status_code", None)
+        # the code only: the body's message is the provider's text
         body = getattr(e, "body", None)
-
-        # Extract error details from the response body
-        error_code = None
-        error_message = None
-        if isinstance(body, dict):
-            error_data = body.get("error", {})
-            if isinstance(error_data, dict):
-                error_code = error_data.get("code") or error_data.get("type")
-                error_message = error_data.get("message")
-            elif isinstance(error_data, str):
-                error_message = error_data
-        if error_message is None:
-            error_message = str(e)[:500]
+        error_data = body.get("error") if isinstance(body, dict) else None
+        error_code = (error_data.get("code") or error_data.get("type")) if isinstance(error_data, dict) else None
 
         is_serverless = llm_config and llm_config.model_endpoint and llm_config.model_endpoint.startswith("https://")
 
@@ -148,10 +138,8 @@ class BasetenClient(OpenAIClient):
             f"[BASETEN_PROVIDER_ERROR] handle={llm_config.handle if llm_config else None} "
             f"model={llm_config.model if llm_config else None} "
             f"serverless={is_serverless} "
-            f"error_type={type(e).__name__} "
-            f"status={status_code} "
-            f"error_code={error_code} "
-            f"message={error_message}"
+            f"error={describe_error(e)} "
+            f"error_code={describe_code(error_code)}"
         )
 
         return super().handle_llm_error(e, llm_config=llm_config)

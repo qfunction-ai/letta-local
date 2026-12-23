@@ -40,6 +40,7 @@ from letta.helpers.tool_execution_helper import enable_strict_mode
 from letta.llm_api import tool_call_repair as _tcr
 from letta.llm_api.llm_client import LLMClient
 from letta.local_llm.constants import INNER_THOUGHTS_KWARG
+from letta.log import describe_error
 from letta.observability import step_recorder_integration as _sri
 from letta.orm.errors import NoResultFound
 from letta.otel.tracing import trace_method
@@ -1028,7 +1029,7 @@ class LettaAgentV3(LettaAgentV2):
                 yield f"data: {finish_chunk}\n\n"
         except Exception as cleanup_error:
             # Error during cleanup/finalization - ensure we still send a terminal event
-            self.logger.error(f"Error during stream cleanup: {cleanup_error}", exc_info=True)
+            self.logger.error(f"Error during stream cleanup: {describe_error(cleanup_error)}", exc_info=True)
 
             # Set stop_reason if not already set
             if self.stop_reason is None:
@@ -1291,7 +1292,7 @@ class LettaAgentV3(LettaAgentV2):
             try:
                 messages = await self._refresh_messages(messages)
             except Exception as e:
-                self.logger.warning(f"Failed to refresh messages at step start: {e}")
+                self.logger.warning(f"Failed to refresh messages at step start: {describe_error(e)}")
 
             approval_request, approval_response = _maybe_get_approval_messages(messages)
             tool_call_denials, tool_returns = [], []
@@ -1312,7 +1313,7 @@ class LettaAgentV3(LettaAgentV2):
                 # If all three lists are empty, this is a malformed approval response
                 if not tool_calls and not tool_call_denials and not tool_returns:
                     self.logger.error(
-                        f"Invalid approval response: approval_response.approvals is {approval_response.approvals} "
+                        f"Invalid approval response: message {approval_response.id} has approvals "
                         f"but no tool calls, denials, or returns were extracted. "
                         f"This likely indicates a corrupted or malformed approval payload."
                     )
@@ -1601,7 +1602,7 @@ class LettaAgentV3(LettaAgentV2):
                         if isinstance(e, ContextWindowExceededError) and llm_request_attempt < summarizer_settings.max_summarizer_retries:
                             # Retry case
                             self.logger.info(
-                                f"Context window exceeded (error {e}), trying to compact messages attempt {llm_request_attempt + 1} of {summarizer_settings.max_summarizer_retries + 1}"
+                                f"Context window exceeded (error {describe_error(e)}), trying to compact messages attempt {llm_request_attempt + 1} of {summarizer_settings.max_summarizer_retries + 1}"
                             )
                             try:
                                 # Capture pre-compaction state for metadata
@@ -1731,7 +1732,7 @@ class LettaAgentV3(LettaAgentV2):
                 if len(tool_calls) > 1 and not active_llm_config.parallel_tool_calls:
                     self.logger.warning(
                         f"LLM returned {len(tool_calls)} tool calls but parallel_tool_calls=false. "
-                        f"Truncating to first tool call: {tool_calls[0].function.name}"
+                        f"Truncating to first tool call: {tool_calls[0].function.name!r}"
                     )
                     tool_calls = [tool_calls[0]]
 
@@ -2047,7 +2048,7 @@ class LettaAgentV3(LettaAgentV2):
                     f"Skipping post-completion step tracking: step/run rows absent (abandoned run?) run_id={run_id}"
                 )
             except Exception as e:
-                self.logger.warning(f"Error during post-completion step tracking: {e}")
+                self.logger.warning(f"Error during post-completion step tracking: {describe_error(e)}")
 
     @trace_method
     async def _handle_ai_response(
@@ -2462,7 +2463,7 @@ class LettaAgentV3(LettaAgentV2):
                         self.logger.warning(f"Truncated client-side tool return (non-JSON) from {original_len} to {cap} chars")
                 except Exception as e:
                     # Unexpected error; log and skip truncation for this return
-                    self.logger.warning(f"Failed to truncate client-side tool return: {e}")
+                    self.logger.warning(f"Failed to truncate client-side tool return: {describe_error(e)}")
 
             continue_stepping = True
             stop_reason = None
@@ -2516,7 +2517,7 @@ class LettaAgentV3(LettaAgentV2):
                     }
                 )
                 self.logger.error(
-                    f"argument-canonicalization invariant violation: tool call {name} ({tc.id}) reached the exec-spec "
+                    f"argument-canonicalization invariant violation: tool call {name!r} ({tc.id}) reached the exec-spec "
                     "builder without a canonical_args entry — rejected."
                 )
                 continue
@@ -2554,7 +2555,7 @@ class LettaAgentV3(LettaAgentV2):
                     }
                 )
                 self.logger.warning(
-                    f"Rejecting unapproved passenger tool call {name} ({call_id}) "
+                    f"Rejecting unapproved passenger tool call {name!r} ({call_id}) "
                     "on an approval-response step"
                 )
                 continue
@@ -2751,7 +2752,7 @@ class LettaAgentV3(LettaAgentV2):
                     retrieval_results=_retrieval_results,
                 )
             except Exception as _rec_err:
-                self.logger.warning(f"Failed to record tool call: {_rec_err}")
+                self.logger.warning(f"Failed to record tool call: {describe_error(_rec_err)}")
             return res, dt
 
         if len(exec_specs) == 1:

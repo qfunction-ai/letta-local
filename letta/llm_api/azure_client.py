@@ -10,7 +10,7 @@ from letta.helpers.json_helpers import sanitize_unicode_surrogates
 from letta.llm_api.http_clients import provider_async_http_client, provider_sync_http_client
 from letta.llm_api.key_binding import KeyBindingRefused, resolve_api_key, server_base_url
 from letta.llm_api.openai_client import OpenAIClient
-from letta.log import get_logger
+from letta.log import describe_error, get_logger
 from letta.otel.tracing import trace_method
 from letta.schemas.embedding_config import EmbeddingConfig
 from letta.schemas.enums import ProviderCategory
@@ -152,7 +152,7 @@ class AzureClient(OpenAIClient):
                     stream=True,
                 )
             except Exception as e:
-                logger.error(f"Error streaming Azure Responses request: {e} with request data: {_request_excerpt(request_data)}")
+                logger.error(f"Error streaming Azure Responses request: {describe_error(e)} with request data: {_request_excerpt(request_data)}")
                 raise e
         else:
             try:
@@ -162,7 +162,7 @@ class AzureClient(OpenAIClient):
                     stream_options={"include_usage": True},
                 )
             except Exception as e:
-                logger.error(f"Error streaming Azure Chat Completions request: {e} with request data: {_request_excerpt(request_data)}")
+                logger.error(f"Error streaming Azure Chat Completions request: {describe_error(e)} with request data: {_request_excerpt(request_data)}")
                 raise e
         return response_stream
 

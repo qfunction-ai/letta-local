@@ -107,8 +107,7 @@ class EphemeralSummaryAgent(BaseAgent):
             writer=AgentToolWriter(agent_id=self.agent_id),
         )
 
-        logger.debug("block:", block)
-        logger.debug("summary:", summary)
+        logger.debug("The summary has %d characters", len(summary))
 
         return [
             Message(

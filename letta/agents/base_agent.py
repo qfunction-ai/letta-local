@@ -182,7 +182,7 @@ class BaseAgent(ABC):
 
             diff = united_diff(curr_system_message_text, new_system_message_str)
             if len(diff) > 0:
-                logger.debug(f"Rebuilding system with new memory...\nDiff:\n{diff}")
+                logger.debug("Rebuilding the system message with new memory")
 
                 # [DB Call] Update Messages
                 new_system_message = await self.message_manager.update_message_by_id_async(
