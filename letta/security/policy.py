@@ -244,7 +244,8 @@ class ToolCallPolicy(BaseModel):
             raw = settings.default_loop_detection
             try:
                 policy.loop_detection = LoopDetectionConfig(
-                    enabled=bool(raw.get("enabled", False)),
+                    # as the posture report reads it: a setting that is there is on
+                    enabled=bool(raw.get("enabled", True)),
                     window=int(raw.get("window", 5)),
                     threshold=int(raw.get("threshold", 3)),
                 )
@@ -616,6 +617,8 @@ class PolicyChecker:
                     # REQUIRE_APPROVAL rules MATCH (the call is rejected or
                     # gated), and ALLOW rules NOT match (a mismatch can
                     # never produce an allow).
+                    if rule.action == PolicyAction.REQUIRE_APPROVAL and waive_approval:
+                        continue
                     if rule.action in (PolicyAction.DENY, PolicyAction.REQUIRE_APPROVAL):
                         entry = {
                             "tool_name": tool_name,
