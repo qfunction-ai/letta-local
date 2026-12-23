@@ -98,16 +98,28 @@ The admin's budget increase (`PUT` and `DELETE /v1/agents/{agent_id}/run_budget_
 
 When Redis goes away during a background run, the run is recorded as `failed`. Before, it stayed `running`. The server then tries for about half a minute to finish the stream and to free the conversation. If Redis is away for longer, the conversation is free when the lock expires, about sixteen minutes later.
 
+### Apps that already use `/v1/chat/completions`
+
+The new address of the OpenAI-compatible endpoint is `/v1/openai/chat/completions`. The old one still works, but the new endpoint answers there too. If your app used it with 0.16.44, this changes:
+
+- **Each user has a conversation of their own, and it starts empty.** The model no longer sees what was said before the upgrade on this route. The agent's memory blocks stay as they are, and the old messages can still be read on the native routes.
+- **It needs an app credential and an assertion that names the user.** The server password is refused, also with `LETTA_ADMIN_DATA_PLANE=allow`.
+- **More requests are refused with a 400:** `tools`, images, keys that the server doesn't know (they were ignored before), and a list of messages whose last one isn't from the user. All user messages at the end of the list reach the agent now, and not only the last one. A request also has size limits.
+- **A second request of the same user to the same agent is a 409** while the first one is still running.
+- The field `model` of the answer holds the agent's id.
+
+Test your app against the new version before you upgrade. The parameters are listed under "The OpenAI-compatible surface's parameters".
+
 ### Block ownership and the single-owner tool-write model
 
 - Structure only: block contents can no longer forge prompt structure, but plain-language instructions in a block can still influence the agent, including on the sleeptime path.
 - Single-owner tool writes: blocks shared through the API now accept tool writes from the owner and its sleeptime companion only, and agents that shared a block before lose tool writes.
-- `owner_agent_id` is visible on block reads. It is set through `PATCH /v1/blocks/{block_id}/owner`, which now needs the **admin** credential (it was app-scoped before): assigning an owner moves the write authority, so it is an operator action, not an app action. The assignment is organization-checked and audited.
+- `owner_agent_id` is visible on block reads. It is set through `PATCH /v1/blocks/{block_id}/owner`, a new route that needs the **admin** credential: assigning an owner moves the write authority, so it is an operator action, not an app action. The assignment is organization-checked and audited.
 - The guard covers tool calls, and API calls with an app credential count as app writes.
 - The sleeptime companion can write every block its owner can, including blocks the owner shares.
 - There is no write isolation between apps in one organization: reassigning an owner or pairing a companion moves write authority.
 - Blocks whose owner agent was deleted are refused for tool writes until an operator assigns a new owner. The assignment clears the deletion marker, because a new owner is a new grant.
-- Conversation-isolated copies take their conversation agent as owner.
+- Conversation-isolated copies take their conversation agent as owner, also the copies that were made before the upgrade.
 - A read-only security-event API is available to the admin credential, and SIEM export of security events is planned for a later release.
 
 ### Agent creates that race in a fresh organization now both succeed
@@ -162,6 +174,17 @@ The same rule the spans follow applies to the server's own log lines, where a li
 - the **SQL statement** is not logged either: the SQL handlers name the exception's type, and not the original exception (which is the statement with its parameters). The **batch** paths name the type too - the message may carry the tool's text.
 
 - the lines written around a **model call** or a **summary** no longer carry the provider's text or the conversation. A failed call is logged with the error's type, HTTP status and short error code, for example `BadRequestError status=400 code=context_length_exceeded`, and a summary with its length. Before, the summary itself was logged at INFO each time a conversation was compacted. The full provider error is still in the steps table when it ends a step. An error that a retry or a fallback recovers from is stored in full only when the provider trace is on.
+
+**Change the tokens of your MCP servers if your logs left the machine.** Until this release, a failed connection to an MCP server wrote the server's whole configuration to the log, with its token and its secret headers. The log now gets the server's name and the kind of error. **Also make new app credentials** if an app connected to an MCP server that asks for a sign-in: in that case the request's own headers were logged, with the app credential. The old credentials stay valid until you revoke them. The server also no longer logs one line for each request it makes to other servers, because the address can hold a token.
+
+### Small corrections that you may notice
+
+- `secure_mode` in `/v1/health` and in the posture report is `false` when the server runs with `LETTA_SERVER_SECURE=false`. Before, it was `true` there too.
+- A value for `LETTA_DEFAULT_LOOP_DETECTION` that doesn't say `enabled` turns the loop stop on. Before, it turned it off without a word.
+- When a model gives two tool calls of one answer the same id, each call now gets a decision of its own. Before, the second call's policy decision counted for both. This needs `parallel_tool_calls`. It is off unless your app turns it on or sends `model_settings`: there the default is on.
+- After a refused memory write, the agent's other memory writes in the same turn work again.
+- A 409 about a duplicate no longer repeats the database's statement and its values.
+- A `conf.yaml` that can't be read because of a mistake in it is named at the start. Its settings are still not used.
 
 ### What the telemetry socket sends now
 
@@ -313,9 +336,8 @@ Three more limits, which are not new:
 - **A fresh SQLite database cannot be brought up by the migrations in
   this release.** `alembic upgrade head` on an empty SQLite database
   already failed at an earlier migration before this release, so this is
-  not new — but it means the two migrations this release adds (the
-  block-owner columns and the provider-trace retention lock table) have
-  no working SQLite upgrade path either. They are Postgres migrations.
+  not new — but it means the four migrations this release adds have no working SQLite
+  upgrade path either. They are Postgres migrations.
 - **What this affects:** the single-container install and the compose
   stack both use Postgres, so neither is affected. A deployment that
   points Letta at a SQLite file does not get the block-owner columns or
@@ -552,9 +574,8 @@ on it.
 - **In insecure loopback mode the surface uses the default user or
   any `user_id`.** The refusal of a user id needs the secure mode's
   verified assertion.
-- **A 409 constraint body can carry the failed statement.** The
-  constraint error's body is the database's own text, and the SQL
-  handlers' rule does not reach a body the database writes.
+- **A few 409s and 503s can still carry the database's own text,** when
+  the error doesn't come through the usual path.
 - **Eight other system prompts had their old persona text removed.** The
   eight prompts that named the old company and the old agent role now
   carry a neutral role line ("you are a ReAct agent: you reason step by

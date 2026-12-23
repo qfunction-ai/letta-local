@@ -4592,6 +4592,16 @@ def test_pg_migration_backfill_on_seeded_rows(fresh_pg):
         b=multi_block,
         b2=sharer_b,
     )
+    # case 9: a conversation's own copy, attached to no agent
+    conversation_block = "block-" + uuid.uuid4().hex
+    _block(conversation_block, "human", "the conversation's own")
+    conversation_id = "conv-" + uuid.uuid4().hex
+    conn.run("INSERT INTO conversations (id, agent_id, organization_id) VALUES (:c, :a, :org)", c=conversation_id, a=single_id, org=org_id)
+    conn.run(
+        "INSERT INTO blocks_conversations (conversation_id, block_id, block_label) VALUES (:c, :b, 'human')", c=conversation_id, b=conversation_block
+    )
+    # case 10: an agent without a date sorts last, and breaks nothing
+    conn.run("UPDATE agents SET created_at = NULL WHERE id = :a", a=sharer_a)
     # the membership rule 1 (and the guard's companion check) read:
     # groups_agents, with the companion's agent_type matching the group
     conn.run(
@@ -4648,6 +4658,9 @@ def test_pg_migration_backfill_on_seeded_rows(fresh_pg):
     assert _owner(multi_block) == oldest_sharer, (
         f"multi owner: {_owner(multi_block)}, expected the oldest {oldest_sharer}; attached rows: {_attached(multi_block)}"
     )
+    assert oldest_sharer == sharer_b
+    # case 9: the conversation's agent owns the conversation's own copy
+    assert _owner(conversation_block) == single_id
     # no backfilled block carries a marker
     for bid in (group_block, single_block, deleted_block, multi_block):
         assert _cleared(bid) is None, "the backfill stamped owner_cleared_at"

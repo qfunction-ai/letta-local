@@ -6,6 +6,7 @@ layer, the LLMObs gate and the shipped config.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -1351,14 +1352,15 @@ class TestConversationLock:
     is token-checked.
     """
 
-    def test_the_lock_ttl_outlasts_the_run_wall_clock(self):
-        from letta.constants import CONVERSATION_LOCK_TTL_SECONDS
+    def test_the_lock_ttl_outlasts_the_run_wall_clock(self, monkeypatch):
+        from letta.data_sources.redis_client import conversation_lock_ttl_seconds
+        from letta.services.in_process_lock import _the_ttl_seconds
         from letta.settings import settings
 
-        assert CONVERSATION_LOCK_TTL_SECONDS > settings.run_wall_clock_seconds, (
-            f"the lock's TTL ({CONVERSATION_LOCK_TTL_SECONDS}s) does not outlast the run wall clock "
-            f"({settings.run_wall_clock_seconds}s): the lock expires under a live run"
-        )
+        for a_limit in (900, 3600):
+            monkeypatch.setattr(settings, "run_wall_clock_seconds", a_limit)
+            # with Redis, and without it
+            assert conversation_lock_ttl_seconds() > a_limit and _the_ttl_seconds() > a_limit
 
     def test_a_release_with_the_wrong_token_deletes_nothing(self):
         """A release whose token is not the holder's leaves the lock
@@ -1507,3 +1509,22 @@ def test_the_redis_cache_spans_carry_no_exception_message():
         if "failed" not in line.lower() and "Failed" not in line:
             continue
         assert "type(e).__name__" in line or "type(exc).__name__" in line, f"the log carries the message: {line.strip()}"
+
+
+def test_sentry_gets_the_type_of_a_failed_turn_and_no_content(monkeypatch):
+    import sentry_sdk
+
+    from letta.server.rest_api import utils
+
+    the_events = []
+    with sentry_sdk.new_scope() as the_scope:
+        the_scope.set_client(sentry_sdk.Client(dsn="https://public@o1.ingest.sentry.io/2", transport=lambda an_event: the_events.append(an_event)))
+        monkeypatch.setattr(utils, "SENTRY_ENABLED", True)
+        monkeypatch.setattr(utils, "sentry_sdk", sentry_sdk, raising=False)
+        try:
+            the_model_said = "a planted text"
+            raise RuntimeError(the_model_said)
+        except RuntimeError as e:
+            utils.capture_sentry_exception(e, include_message=False)
+    (the_event,) = the_events
+    assert the_event["message"] == "RuntimeError raised" and "planted" not in json.dumps(the_event, default=str)

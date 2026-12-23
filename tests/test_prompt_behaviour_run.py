@@ -215,6 +215,14 @@ def test_the_verdict(the_results, the_runs, the_code):
     assert the_run.the_verdict(the_results, the_runs)[0] == the_code
 
 
+def test_a_verdict_about_one_mode_leaves_the_other_out():
+    the_results = [a_run | {"wrong": ["it gave no answer"]} if a_run["mode"] == "prompt" else a_run for a_run in _the_results()]
+    assert the_run.the_verdict(the_results, 5)[0] == 1
+    assert the_run.the_verdict(the_results, 5, ("native",)) == (0, ["The bar is met in the mode 'native'."])
+    the_native_ones = [a_run for a_run in the_results if a_run["mode"] == "native"]
+    assert the_run.the_verdict(the_native_ones, 5)[0] == 2 and the_run.the_verdict(the_native_ones, 5, ("native",))[0] == 0
+
+
 def test_a_row_that_misses_by_one_gets_more_runs():
     assert the_run.misses(the_run.KEEPS_WORKING, (5, 5), (4, 5), strict=True)
     assert not the_run.misses(the_run.KEEPS_WORKING, (19, 20), (17, 20), strict=False)

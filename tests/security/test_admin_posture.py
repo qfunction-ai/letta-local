@@ -91,6 +91,13 @@ def test_posture_builds_with_no_secret_leak(registry, monkeypatch):
     assert "encryption_key" not in serialized
 
 
+@pytest.mark.parametrize("a_setting, is_secure", [("true", True), ("false", False)])
+def test_posture_says_when_the_server_is_open(registry, monkeypatch, a_setting, is_secure):
+    _with_configured_secrets(monkeypatch)
+    monkeypatch.setenv("LETTA_SERVER_SECURE", a_setting)
+    assert _run(build_posture())["secure_mode"] is is_secure
+
+
 def test_the_leak_scan_catches_a_deliberately_leaky_builder(registry, monkeypatch):
     """Sanctioned negative: a builder that returns a configured secret
     verbatim must FAIL the same scan — proving the scan isn't vacuous."""

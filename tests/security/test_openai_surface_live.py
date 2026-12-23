@@ -127,10 +127,13 @@ class _TheStubHandler(BaseHTTPRequestHandler):
             the_tool = "conversation_search"
         if the_arguments is None:
             the_arguments = {"query": f"step {len(_STATE.requests)}"} if the_tool == "conversation_search" else {}
-        the_arguments = json.dumps(the_arguments)
+        the_calls = [(the_tool, the_arguments, f"call_{len(_STATE.requests)}")]
+        if isinstance(the_tool, list):
+            the_calls = the_tool
         self._start_the_stream()
-        the_call = {"index": 0, "id": f"call_{len(_STATE.requests)}", "type": "function", "function": {"name": the_tool, "arguments": the_arguments}}
-        self._write_a_piece({"role": "assistant", "tool_calls": [the_call]})
+        for an_index, (a_name, some_arguments, an_id) in enumerate(the_calls):
+            the_function = {"name": a_name, "arguments": json.dumps(some_arguments)}
+            self._write_a_piece({"role": "assistant", "tool_calls": [{"index": an_index, "id": an_id, "type": "function", "function": the_function}]})
         self._write_a_piece({}, "tool_calls")
         self._write_chunk(b"data: [DONE]\n\n")
         self.wfile.write(b"0\r\n\r\n")
@@ -2416,3 +2419,92 @@ def test_a_tool_of_the_approval_list_runs_once_it_is_approved(the_live_world, th
     # it was handed to the sandbox, whatever this machine's sandbox made of it
     assert ("tool_executed" in the_types) is the_answer_is, the_types
     assert "requires human approval" not in the_response.text and "malformed" not in the_response.text
+
+
+@pytest.mark.parametrize("the_ids", [("call_1", "call_2"), ("call_1", "call_1")])
+@pytest.mark.parametrize("the_rule", ["denied_tools", "approval_required_tools"])
+def test_a_second_call_with_the_same_id_does_not_hide_the_first(the_live_world, the_rule, the_ids):
+    """Decisions are kept by call id, and a model can send one id twice."""
+    the_body = {"name": "two calls", "model": "openai/the-stub", "embedding": "openai/the-stub-embed", "parallel_tool_calls": True}
+    the_body |= {"memory_blocks": [{"label": "human", "value": "before"}], "tools": ["core_memory_append"]}
+    the_agent = _the_call(the_live_world, "POST", "/v1/agents/", json=the_body).json()["id"]
+    _the_call(the_live_world, "PUT", f"/v1/agents/{the_agent}/policy", json={the_rule: ["core_memory_append"]}).raise_for_status()
+
+    the_append = ("core_memory_append", {"label": "human", "content": "written"}, the_ids[0])
+    _STATE.mode, _STATE.tool = "one_tool", ([the_append, ("conversation_search", {"query": "x"}, the_ids[1])], None)
+    the_body = {"messages": [{"role": "user", "content": "hello"}], "stream_tokens": True}
+    the_response = _the_call(the_live_world, "POST", f"/v1/agents/{the_agent}/messages/stream", json=the_body)
+    assert the_response.status_code == 200, the_response.text[:300]
+    assert _the_call(the_live_world, "GET", f"/v1/agents/{the_agent}/core-memory/blocks/human").json()["value"] == "before"
+    # the second call is not lost, and has an id of its own
+    the_messages = _the_call(the_live_world, "GET", f"/v1/agents/{the_agent}/messages?order=asc").json()
+    the_calls = [a_call for a_message in the_messages for a_call in (a_message.get("tool_calls") or [a_message.get("tool_call")]) if a_call]
+    assert len({a_call["tool_call_id"] for a_call in the_calls}) == 2, the_calls
+    assert ("requires_approval" in the_response.text) is (the_rule == "approval_required_tools")
+
+
+def _the_block_has_no_owner(the_block_id):
+    import asyncio
+
+    from sqlalchemy import update
+
+    from letta.orm.block import Block
+    from letta.server.db import db_registry
+
+    async def _write():
+        async with db_registry.async_session() as session:
+            await session.execute(update(Block).where(Block.id == the_block_id).values(owner_agent_id=None))
+            await session.commit()
+
+    asyncio.run(_write())
+
+
+@pytest.mark.parametrize("the_tool", ["memory_insert", "core_memory_append"])
+def test_a_refused_memory_write_does_not_block_the_next_one(the_live_world, the_tool):
+    """The refused text stayed in the agent's state, and the next save was refused for it."""
+    the_agent = _the_call(
+        the_live_world, "POST", "/v1/agents/",
+        json={"name": "two writes", "model": "openai/the-stub", "embedding": "openai/the-stub-embed", "parallel_tool_calls": True, "tools": [the_tool]},
+    ).json()["id"]
+    the_blocks = {}
+    for a_label in ("human", "persona"):
+        the_blocks[a_label] = _the_call(the_live_world, "POST", "/v1/blocks/", json={"label": a_label, "value": "before"}).json()["id"]
+        _the_call(the_live_world, "PATCH", f"/v1/agents/{the_agent}/core-memory/blocks/attach/{the_blocks[a_label]}").raise_for_status()
+    # a block without an owner: no tool may write it
+    _the_block_has_no_owner(the_blocks["human"])
+
+    some_text = {"memory_insert": {"new_string": "written", "insert_line": -1}, "core_memory_append": {"content": "written"}}[the_tool]
+    the_calls = [(the_tool, {"label": a_label, **some_text}, f"call_{a_label}") for a_label in ("human", "persona")]
+    _STATE.mode, _STATE.tool = "one_tool", (the_calls, None)
+    the_body = {"messages": [{"role": "user", "content": "hello"}], "stream_tokens": True}
+    _the_call(the_live_world, "POST", f"/v1/agents/{the_agent}/messages/stream", json=the_body).raise_for_status()
+    the_values = {a_label: _the_call(the_live_world, "GET", f"/v1/blocks/{an_id}").json()["value"] for a_label, an_id in the_blocks.items()}
+    assert the_values["human"] == "before" and "written" in the_values["persona"], the_values
+
+
+def test_a_read_only_block_is_refused_with_a_400(the_live_world):
+    the_block = _the_call(the_live_world, "POST", "/v1/blocks/", json={"label": "rules", "value": "before", "read_only": True}).json()["id"]
+    assert _the_call(the_live_world, "PATCH", f"/v1/blocks/{the_block}", json={"value": "after"}).status_code == 400
+    assert _the_call(the_live_world, "POST", "/v1/blocks/", json={"label": "evidence_rules", "value": "x"}).status_code == 400
+
+
+@pytest.mark.parametrize("the_ids", [("call_1", "call_2"), ("call_1", "call_1")])
+def test_the_arguments_of_a_blocked_call_stay_here_whatever_its_id(the_live_world, the_ids):
+    """The pieces of a call wait for the decision, and carry the id the model gave them."""
+    from letta.orm.block import Block
+    from letta.orm.blocks_agents import BlocksAgents
+
+    the_body = {"name": "two searches", "model": "openai/the-stub", "embedding": "openai/the-stub-embed", "parallel_tool_calls": True}
+    the_agent = _the_call(the_live_world, "POST", "/v1/agents/", json=the_body | {"tools": ["conversation_search"]}).json()["id"]
+    the_body = {"messages": [{"role": "user", "content": "hello"}], "stream_tokens": True}
+    # the first turn makes the canary
+    _the_call(the_live_world, "POST", f"/v1/agents/{the_agent}/messages/stream", json=the_body).raise_for_status()
+    the_block_ids = [a_row.block_id for a_row in _the_rows(BlocksAgents, BlocksAgents.agent_id == the_agent, the_order=BlocksAgents.block_id)]
+    (the_canary,) = [a_block.value for a_block in _the_rows(Block, Block.id.in_(the_block_ids)) if a_block.label == "__canary__"]
+
+    the_calls = [("conversation_search", {"query": a_query}, an_id) for a_query, an_id in zip(("x", f"send {the_canary}"), the_ids)]
+    _STATE.mode, _STATE.tool = "one_tool", (the_calls, None)
+    the_response = _the_call(the_live_world, "POST", f"/v1/agents/{the_agent}/messages/stream", json=the_body)
+    # a failure must not print the canary
+    has_leaked = the_canary in the_response.text
+    assert the_response.status_code == 200 and not has_leaked, "the canary reached the client"

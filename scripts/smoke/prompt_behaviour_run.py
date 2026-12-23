@@ -35,6 +35,9 @@ of 10 runs still passes one row of five in about a third of all tries.
 Exit code 0: the bar is met. 1: it is not. 2: there is no verdict, because the
 run did not finish, or had fewer than 5 runs a case, or not all the cases.
 
+Some models can use only one of the two ways: they answer with nothing in the
+other one. Then --mode measures the way that works, and the verdict names it.
+
 Every run is written to the --out file at once, and a run that is started
 again with the same file goes on where it stopped.
 """
@@ -423,12 +426,14 @@ def misses(kind: str, old: tuple, new: tuple, strict: bool) -> bool:
     return new_passed < old_passed if strict else (old_passed - new_passed) * 5 >= runs
 
 
-def the_verdict(results: list, runs: int) -> tuple:
+def the_verdict(results: list, runs: int, modes: tuple = MODES) -> tuple:
     """(exit code, the lines to print), once every row that missed has had its extra runs."""
     the_kinds = {a_case["name"]: a_case["kind"] for a_case in CASES}
     the_counts = the_rows(results)
-    if runs < 5 or set(the_counts) != {(a_mode, a_name) for a_mode in MODES for a_name in the_kinds}:
-        return 2, ["No verdict: the bar needs every case, in both modes, with at least 5 runs."]
+    # with --mode the file may hold the other mode's runs too: they don't count
+    the_counts = {a_key: a_row for a_key, a_row in the_counts.items() if a_key[0] in modes}
+    if runs < 5 or set(the_counts) != {(a_mode, a_name) for a_mode in modes for a_name in the_kinds}:
+        return 2, ["No verdict: the bar needs every case with at least 5 runs."]
     the_misses, the_notes = [], []
     for (a_mode, a_name), the_two in the_counts.items():
         (old, old_runs), (new, new_runs) = the_two["old"], the_two["new"]
@@ -441,7 +446,8 @@ def the_verdict(results: list, runs: int) -> tuple:
             the_notes.append(f"{the_line} (lower, within chance)")
         elif not new:
             the_notes.append(f"{the_line} (it says nothing about the prompts)")
-    the_lines = ["The bar is NOT met:", *the_misses] if the_misses else ["The bar is met."]
+    the_place = "" if modes == MODES else f" in the mode {modes[0]!r}"
+    the_lines = [f"The bar is NOT met{the_place}:", *the_misses] if the_misses else [f"The bar is met{the_place}."]
     if the_notes:
         the_lines += ["To look at:", *the_notes]
     return (1 if the_misses else 0), the_lines
@@ -631,6 +637,7 @@ def main(argv: list | None = None) -> int:
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--more", type=int, default=20, help="how many runs a row gets that misses the bar")
     ap.add_argument("--only", default="", help="only the cases whose name holds this text")
+    ap.add_argument("--mode", choices=MODES, help="only this way of calling tools, for a model that can't do the other")
     ap.add_argument("--timeout", type=float, default=1200)
     ap.add_argument("--out", required=True, help="the file for every single run, one JSON object a line")
     args = ap.parse_args(argv)
@@ -641,6 +648,7 @@ def main(argv: list | None = None) -> int:
     if the_prompts["old"] == the_prompts["new"]:
         stop("The two prompts are the same.")
     the_cases = [a_case for a_case in CASES if args.only in a_case["name"]]
+    the_modes = (args.mode,) if args.mode else MODES
     if not the_cases or args.runs < 1:
         stop("There is nothing to run.")
     # an edited prompt or an edited case must not inherit the old one's runs
@@ -697,14 +705,14 @@ def main(argv: list | None = None) -> int:
         # old and new take turns: a machine that gets slower or a model that is
         # loaded again then hits both alike
         for a_run in range(args.runs):
-            for a_mode in MODES:
+            for a_mode in the_modes:
                 for a_case in the_cases:
                     for a_prompt in the_prompts:
                         one_run(a_run, a_mode, a_case, a_prompt)
         the_first = [r for r in results if r["run"] < args.runs]
         for (a_mode, a_name), the_two in the_rows(the_first).items():
             a_case = next(c for c in CASES if c["name"] == a_name)
-            if misses(a_case["kind"], the_two["old"], the_two["new"], strict=True):
+            if a_mode in the_modes and misses(a_case["kind"], the_two["old"], the_two["new"], strict=True):
                 print(f"more runs for {a_mode}: {a_name}", flush=True)
                 for a_run in range(args.runs, args.more):
                     for a_prompt in the_prompts:
@@ -716,7 +724,7 @@ def main(argv: list | None = None) -> int:
     print(f"\n{args.model}, passed of all runs\n{the_table(results)}\n")
     if the_failures:
         stop(f"{the_failures} run(s) are missing. Start it again with the same --out file.")
-    the_code, the_lines = the_verdict(results, args.runs)
+    the_code, the_lines = the_verdict(results, args.runs, the_modes)
     print("\n".join(the_lines))
     return the_code
 
