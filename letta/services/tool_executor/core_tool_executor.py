@@ -89,6 +89,13 @@ class LettaCoreToolExecutor(ToolExecutor):
                 agent_state=agent_state,
             )
         except Exception as e:
+            # a refused write must not stay in the state: the next save would
+            # see it as a change, and be refused for it
+            try:
+                await self.agent_manager.refresh_memory_async(agent_state=agent_state, actor=actor)
+            except Exception as an_error:
+                # the model gets the first error, not this one
+                logger.warning(f"Reading the memory again after a failed tool call failed: {type(an_error).__name__}")
             return ToolExecutionResult(
                 status="error",
                 func_return=e,

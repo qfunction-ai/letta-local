@@ -115,6 +115,24 @@ def _the_answers(approval_request: Message, approval_response: Message) -> tuple
     return {_the_call_id(a) for a in the_answers if a.approve} - set(denies), denies
 
 
+def _one_call_for_each_id(tool_calls: list[ToolCall], is_approval_response: bool | None) -> list[ToolCall]:
+    """Every decision about a call is kept under the call's id, and a model can send one id twice, or none.
+
+    A new call gets an id of its own. A stored request can't change any more:
+    there only the first call with an id counts.
+    """
+    the_ids: set[str] = set()
+    the_calls = []
+    for tc in tool_calls:
+        if tc.id in the_ids and is_approval_response:
+            continue
+        if not tc.id or tc.id in the_ids:
+            tc = tc.model_copy(update={"id": f"call_{uuid.uuid4().hex[:24]}"})
+        the_ids.add(tc.id)
+        the_calls.append(tc)
+    return the_calls
+
+
 def _extract_approval_actions(
     approval_request: Message,
     approval_response: Message,
@@ -244,6 +262,7 @@ class LettaAgentV3(LettaAgentV2):
           - clean calls -> untouched, ordering preserved
         """
         blocked = getattr(self, "_security_blocked_tool_call_ids", set())
+        blocked = blocked | {getattr(self, "_the_streamed_ids", {}).get(an_id, an_id) for an_id in blocked}
         if not blocked:
             return chunk
 
@@ -2085,6 +2104,10 @@ class LettaAgentV3(LettaAgentV2):
         # approval candidates); consumed by the streaming chunk holdback and
         # the storage-time args redaction below.
         self._security_blocked_tool_call_ids = set()
+        the_streamed_ids = [tc.id for tc in tool_calls]
+        tool_calls = _one_call_for_each_id(tool_calls, is_approval_response)
+        # the pieces that wait for the verdict still have the model's own id
+        self._the_streamed_ids = {} if is_approval_response else {tc.id: an_id for tc, an_id in zip(tool_calls, the_streamed_ids)}
 
         # 1. Handle no-tool cases (content-only or no-op)
         if not tool_calls and not tool_call_denials and not tool_returns:

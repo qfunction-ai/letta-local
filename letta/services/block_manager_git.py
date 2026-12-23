@@ -148,6 +148,8 @@ class GitEnabledBlockManager(BlockManager):
                     read_only=read_only or False,
                     metadata_=metadata or {},
                     organization_id=actor.organization_id,
+                    # or the agent's own tools could not write it
+                    owner_agent_id=agent_id,
                 )
                 await block.create_async(db_session=session, actor=actor, no_commit=True)
 

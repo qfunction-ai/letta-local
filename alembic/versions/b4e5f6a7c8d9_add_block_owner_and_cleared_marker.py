@@ -14,7 +14,8 @@ Block ownership for the single-owner tool-write model:
 The backfill assigns owners by structure, in order:
 1. the block is attached via a sleeptime/voice_sleeptime group
    -> the group's manager_agent_id (the foreground agent);
-2. a single attachment -> that agent;
+2. a single attachment -> that agent; a conversation's own copy, which
+   is attached to no agent -> the conversation's agent;
 3. a group-shared block (groups_blocks) -> the group's manager;
 4. otherwise the oldest agents.created_at (agent_id as tiebreak).
 Deleted and cross-organization agents are excluded.
@@ -130,6 +131,22 @@ def upgrade() -> None:
         if owner is None and len(live) == 1:
             owner = live[0].agent_id
 
+        # a conversation's own copy of a block is attached to no agent
+        if owner is None and not live:
+            of_a_conversation = _q(
+                """
+                SELECT DISTINCT a.id
+                FROM blocks_conversations bc
+                JOIN conversations c ON c.id = bc.conversation_id
+                JOIN agents a ON a.id = c.agent_id
+                WHERE bc.block_id = :bid AND NOT a.is_deleted AND a.organization_id = :org
+                """,
+                bid=block_id,
+                org=org_id,
+            )
+            if len(of_a_conversation) == 1:
+                owner = of_a_conversation[0].id
+
         # rule 3: group-shared -> the group's manager
         if owner is None:
             shared = _q(
@@ -151,7 +168,8 @@ def upgrade() -> None:
 
         # rule 4: the oldest agents.created_at, agent_id tiebreak
         if owner is None and live:
-            ordered = sorted(live, key=lambda r: (r.created_at, r.agent_id))
+            # an agent without a date counts as the newest
+            ordered = sorted(live, key=lambda r: (r.created_at is None, r.created_at, r.agent_id))
             owner = ordered[0].agent_id
 
         if owner is not None:

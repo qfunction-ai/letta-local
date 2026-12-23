@@ -47,17 +47,10 @@ _the_locks: Dict[str, Tuple[str, float]] = {}
 
 
 def _the_ttl_seconds() -> float:
-    """The backstop: the run wall clock plus a margin.
+    """The backstop: the run wall clock plus a margin, as for the Redis lock."""
+    from letta.data_sources.redis_client import conversation_lock_ttl_seconds
 
-    The same margin the Redis lock's TTL uses, so an entry that is
-    reclaimed here was reclaimed there.
-    """
-    try:
-        from letta.constants import CONVERSATION_LOCK_TTL_SECONDS
-
-        return float(CONVERSATION_LOCK_TTL_SECONDS)
-    except Exception:
-        return 960.0
+    return float(conversation_lock_ttl_seconds())
 
 
 def acquire(conversation_id: str, token: Optional[str] = None) -> str:
