@@ -26,6 +26,9 @@ version 0.16.44.
   `User-Agent` of its web requests changes from `Letta/…` to
   `Theta/…`, and from `LettaBot/1.0` to `ThetaBot/1.0`. If a server
   of yours lets the old value through by name, add the new one.
+- **Two files are gone:** `PRIVACY.md` and `TERMS.md` were the Letta
+  project's texts about its hosted service. They never applied to this
+  server. The licence and the credits stay.
 
 **For the new name, an installation needs one change: the address of
 the image.** Use `ghcr.io/qfunction-ai/theta:0.16.45` in place of
