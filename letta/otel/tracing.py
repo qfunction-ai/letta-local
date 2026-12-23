@@ -779,6 +779,11 @@ async def _the_traced_surface_handler(request: Request, exc: HTTPException):
             # records the message itself)
             _record_exception_type(span, exc)
 
+    from letta.server.rest_api.app import _the_surface_template, is_openai_surface_route
+
+    if not is_openai_surface_route(_the_surface_template(request)):
+        # off the surface: the answer tracing always gave
+        return JSONResponse(status_code=exc.status_code, content={"detail": str(exc), "trace_id": get_trace_id() or ""})
     return await _the_surface_http_exception_handler(request, exc)
 
 

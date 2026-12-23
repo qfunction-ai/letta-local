@@ -379,6 +379,17 @@ class RunManager:
             # Update run attributes with only the fields that were explicitly set
             update_data = update.model_dump(to_orm=True, exclude_unset=True, exclude_none=True)
 
+            # A cancelled run stays cancelled. The old turn's own ending
+            # comes later - the client left, or the model call finished -
+            # and it must not say `failed` or `completed`. What else it
+            # knows, such as the security flags, is kept.
+            stays_cancelled = run.status == RunStatus.cancelled and is_terminal_update
+            if stays_cancelled:
+                for a_key in ("status", "stop_reason", "completed_at"):
+                    update_data.pop(a_key, None)
+                if isinstance(update_data.get("metadata_"), dict):
+                    update_data["metadata_"].pop("error", None)
+
             # Merge metadata updates instead of overwriting.
             # This is important for streaming/background flows where different components update
             # different parts of metadata (e.g., run_type set at creation, error payload set at terminal).
@@ -419,7 +430,7 @@ class RunManager:
 
         # Update agent's last_stop_reason when run completes
         # Do this after run update is committed to database
-        if is_terminal_update and update.stop_reason:
+        if is_terminal_update and update.stop_reason and not stays_cancelled:
             try:
                 from letta.schemas.agent import UpdateAgent
 

@@ -556,7 +556,11 @@ def _the_reshaped(request: Request, the_response, the_exception: Optional[Except
         the_parsed = _json.loads(the_body)
     except Exception:
         return the_response
-    if not isinstance(the_parsed, dict) or "error" in the_parsed:
+    if not isinstance(the_parsed, dict):
+        return the_response
+    the_error = the_parsed.get("error")
+    if isinstance(the_error, dict) and set(the_parsed) == {"error"} and set(the_error) == {"type", "message"}:
+        # already the surface's own shape
         return the_response
 
     # the status the handler gave, and the surface's shape for it

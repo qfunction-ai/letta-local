@@ -237,12 +237,10 @@ def _the_tree_status(exc: Exception) -> Optional[int]:
     gets, and a handler the app changes is a status the surface
     changes with it.
 
-    The LLM errors are the exception: they are not registered by the
-    app, and their statuses are the ones the LLM layer gives them - a
-    429 for the rate limit, a 400 for a bad request, a 401 for an
-    authentication failure, a 402 for the credits, a 403 for a denied
-    permission, a 502 for a broken MCP connection, a 503 for a
-    database timeout and a 504 for a timeout.
+    A handler that keeps its status in its own code has none to read:
+    those are listed below, with the same status. The one difference is
+    deliberate: when the model provider refuses the SERVER's key the
+    answer is a 502, because a 401 would blame the caller's own key.
     """
     the_from_the_app = _the_status_from_the_app(exc)
     if the_from_the_app is not None:
@@ -257,7 +255,18 @@ def _the_tree_status(exc: Exception) -> Optional[int]:
         LLMRateLimitError,
         LLMTimeoutError,
     )
-    from letta.orm.errors import DatabaseTimeoutError
+    from letta.orm.errors import (
+        DatabaseDeadlockError,
+        DatabaseLockNotAvailableError,
+        DatabaseTimeoutError,
+    )
+
+    if isinstance(exc, (DatabaseDeadlockError, DatabaseLockNotAvailableError)):
+        # a lock or a deadlock BEFORE the turn: a retry is safe
+        return 409
+
+    if _is_a_raw_deadlock(exc):
+        return 409
 
     if isinstance(exc, LLMRateLimitError):
         return 429
@@ -278,6 +287,52 @@ def _the_tree_status(exc: Exception) -> Optional[int]:
         return 502
     if isinstance(exc, DatabaseTimeoutError):
         return 503
+    return None
+
+
+def _is_a_raw_deadlock(exc: Exception) -> bool:
+    """A deadlock in the driver's own wrapper: the app has a handler for it."""
+    return type(getattr(exc, "orig", None)).__name__ == "DeadlockDetectedError"
+
+
+def _the_error_type_of(exc: Exception) -> Optional[str]:
+    """The error's own type, in the surface's vocabulary.
+
+    A provider's failure says WHAT went wrong: a rate limit, a
+    timeout, a refused key, a bad request. The generic `internal_error`
+    of a 500 says nothing, and the client reads the type.
+    """
+    the_own = getattr(exc, "error_type", None)
+    if isinstance(the_own, str) and the_own:
+        return the_own
+
+    from letta.errors import (
+        LLMAuthenticationError,
+        LLMBadRequestError,
+        LLMEmptyResponseError,
+        LLMError,
+        LLMInsufficientCreditsError,
+        LLMProviderOverloaded,
+        LLMRateLimitError,
+        LLMTimeoutError,
+    )
+
+    if isinstance(exc, LLMRateLimitError):
+        return "llm_rate_limit"
+    if isinstance(exc, LLMTimeoutError):
+        return "llm_timeout"
+    if isinstance(exc, LLMAuthenticationError):
+        return "llm_authentication"
+    if isinstance(exc, LLMInsufficientCreditsError):
+        return "insufficient_credits"
+    if isinstance(exc, LLMBadRequestError):
+        return "llm_bad_request"
+    if isinstance(exc, LLMEmptyResponseError):
+        return "llm_empty_response"
+    if isinstance(exc, LLMProviderOverloaded):
+        return "llm_error"
+    if isinstance(exc, LLMError):
+        return "llm_error"
     return None
 
 
@@ -318,7 +373,12 @@ def _the_status_from_the_app(exc: Exception) -> Optional[int]:
     return the_best
 
 
-def the_surface_error_response(exc: Exception, the_status: Optional[int] = None, the_message: Optional[str] = None):
+def the_surface_error_response(
+    exc: Exception,
+    the_status: Optional[int] = None,
+    the_message: Optional[str] = None,
+    the_error_type: Optional[str] = None,
+):
     """The surface's error response: the shape, with a FIXED message.
 
     The body is `{"error": {"type": ..., "message": ...}}` - the same
@@ -335,21 +395,38 @@ def the_surface_error_response(exc: Exception, the_status: Optional[int] = None,
         the_status = the_surface_status(exc)
     the_type, the_fixed_message = _THE_SURFACE_ERRORS.get(the_status, ("error", "the request could not be processed"))
 
+    # The error's OWN type: a provider's failure is `llm_error`,
+    # `llm_rate_limit` or `llm_authentication`, and not the generic
+    # `internal_error` of a 500. The client reads the type, and the
+    # generic one says nothing about what went wrong.
+    the_own_type = the_error_type or _the_error_type_of(exc)
+    if the_own_type:
+        the_type = the_own_type
+
     # the PARAMETER the surface does not support: the exception names
     # it, and the client needs to know which one. The message is
     # still FIXED - it carries the parameter's NAME and not the value,
     # and not the client's own text.
-    the_argument = getattr(exc, "argument_name", None)
-    if the_argument is None:
-        # the exception carries the parameter's name in its details
-        the_details = getattr(exc, "details", None)
-        if isinstance(the_details, dict):
-            the_argument = the_details.get("argument_name")
-    if the_argument:
+    # Only this exception's name is ours: another one's details can hold
+    # what the provider sent.
+    from letta.errors import LettaInvalidArgumentError
+
+    the_argument = None
+    if isinstance(exc, LettaInvalidArgumentError):
+        the_argument = getattr(exc, "argument_name", None) or (getattr(exc, "details", None) or {}).get("argument_name")
+    if the_argument == "messages":
+        # a kind of message, or an order of them, that cannot be answered
+        the_fixed_message = "the request carries messages this endpoint does not support"
+    elif the_argument and the_argument != "body":
+        # the BODY is not a parameter: a malformed body and an unknown
+        # key get the fixed message and name nothing
         the_fixed_message = f"the request carries the parameter '{the_argument}', and this endpoint does not support it"
 
     the_headers = {}
-    if the_status in _THE_NO_RETRY_STATUSES:
+    if type(exc).__name__ in ("DatabaseDeadlockError", "DatabaseLockNotAvailableError") or _is_a_raw_deadlock(exc):
+        # nothing ran yet: a retry is safe, as on the native routes
+        the_headers["Retry-After"] = "1"
+    elif the_status in _THE_NO_RETRY_STATUSES:
         # a retry would fail the same way
         the_headers["x-should-retry"] = "false"
 

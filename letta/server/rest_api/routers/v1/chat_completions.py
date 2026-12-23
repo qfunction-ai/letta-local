@@ -147,6 +147,12 @@ _THE_IGNORED_PARAMETERS = (
     "user",
 )
 
+# The roles a message may carry. A message with any other role (or
+# with no role at all) is refused HERE: pydantic would try every
+# message type in turn, and each one builds its own errors - so a
+# message with a long list inside it costs hundreds of megabytes.
+_THE_MESSAGE_ROLES = ("developer", "system", "user", "assistant", "tool", "function")
+
 # The parameters the surface does NOT honour, with the values that ask
 # for nothing. A value that DOES ask for something - a tool, a tool
 # choice, a logprobs request - is refused, and the message NAMES the
@@ -203,11 +209,20 @@ def _the_unsupported_parameters_are_refused(the_body: bytes) -> None:
     if not isinstance(the_parsed, dict):
         return
 
+    # A message without a known role is refused BEFORE the validator
+    # sees it: the validator would try every message type in turn, and
+    # each one builds its own errors - so a message with a long list
+    # inside it costs hundreds of megabytes.
+    the_messages = the_parsed.get("messages")
+    if isinstance(the_messages, list):
+        for a_message in the_messages:
+            if not isinstance(a_message, dict) or a_message.get("role") not in _THE_MESSAGE_ROLES:
+                raise LettaInvalidArgumentError("a message has no known role", argument_name="body")
+
     # `n` above one asks for several choices, and the surface makes
-    # one. The value is checked on the PARSED MODEL, so `n: 2.0` and
-    # `n: "2"` are caught too - and a value that is not a number at
-    # all (`n: Infinity`, `n: null`) is a refusal, and not a silent
-    # one.
+    # one. The value is turned into a number first, so `n: 2.0` and
+    # `n: "2"` are caught too, and one that cannot be a number
+    # (`n: Infinity`) is refused. `n: null` asks for nothing.
     the_n = the_parsed.get("n")
     if the_n is not None:
         try:
