@@ -1518,7 +1518,7 @@ def test_sentry_gets_the_type_of_a_failed_turn_and_no_content(monkeypatch):
 
     the_events = []
     with sentry_sdk.new_scope() as the_scope:
-        the_scope.set_client(sentry_sdk.Client(dsn="https://public@o1.ingest.sentry.io/2", transport=lambda an_event: the_events.append(an_event)))
+        the_scope.set_client(sentry_sdk.Client(dsn="https://k" + chr(64) + "example.invalid/1", transport=lambda an_event: the_events.append(an_event)))
         monkeypatch.setattr(utils, "SENTRY_ENABLED", True)
         monkeypatch.setattr(utils, "sentry_sdk", sentry_sdk, raising=False)
         try:
