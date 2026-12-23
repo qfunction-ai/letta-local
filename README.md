@@ -1,12 +1,14 @@
-# Letta Local
+# Theta
 
-An independently maintained fork of [Letta's V1 API server](https://github.com/letta-ai/letta). Letta retired the V1 server in August 2026 and moved its active development to Letta Code, a different architecture. QFunction maintains this V1 lineage for self-hosted use with local models, including its security fixes. There are no upstream merges.
+Theta is an independently maintained fork of [Letta's V1 API server](https://github.com/letta-ai/letta). Letta retired the V1 server in August 2026 and moved its active development to Letta Code, a different architecture. QFunction maintains this V1 lineage for self-hosted use with local models, including its security fixes. There are no upstream merges.
 
-Letta Local gives agents memory, tools and conversations that last, and runs them on model servers of your own: Ollama, vLLM, SGLang, LocalAI, llama.cpp, MLX, or any server with an OpenAI-compatible API. It needs no cloud API key.
+> **Theta was called Letta Local until version 0.16.44.** Your settings (`LETTA_…`), the volume `/data/letta`, the database and the `letta` command keep their names, so an existing installation doesn't have to be changed for the new name. The image has a new address: `ghcr.io/qfunction-ai/theta`.
 
-> **Security in short:** the API needs a credential by default, and custom tools don't receive the server's own secrets. Some limits remain. Read [Known security limits](#known-security-limits) before you give the server to other people or connect it to a network.
+Theta gives agents memory, tools and conversations that last, and runs them on model servers of your own: Ollama, vLLM, SGLang, LocalAI, llama.cpp, MLX, or any server with an OpenAI-compatible API. It needs no cloud API key.
 
-**Contents:** [What it adds](#what-it-adds) · [Model servers](#model-servers) · [Quick start](#quick-start) · [Run the published image](#run-the-published-image) · [Who may do what](#who-may-do-what) · [Use an agent from an OpenAI client](#use-an-agent-from-an-openai-client) · [Tools and the sandbox](#tools-and-the-sandbox) · [Policies](#policies) · [Limits on a run](#limits-on-a-run) · [Settings](#settings) · [Encryption keys](#encryption-keys) · [Backup and restore](#backup-and-restore) · [Known issues](#known-issues) · [Known security limits](#known-security-limits)
+> **Security in short:** the API needs a credential by default, and custom tools don't receive the server's own secrets. Some limits remain. Read [Known security limits](#known-security-limits) and [The OWASP Top 10 lists](#the-owasp-top-10-lists) before you give the server to other people or connect it to a network.
+
+**Contents:** [What it adds](#what-it-adds) · [Model servers](#model-servers) · [Quick start](#quick-start) · [Run the published image](#run-the-published-image) · [Who may do what](#who-may-do-what) · [Use an agent from an OpenAI client](#use-an-agent-from-an-openai-client) · [Tools and the sandbox](#tools-and-the-sandbox) · [Policies](#policies) · [Limits on a run](#limits-on-a-run) · [Settings](#settings) · [Encryption keys](#encryption-keys) · [Backup and restore](#backup-and-restore) · [The OWASP Top 10 lists](#the-owasp-top-10-lists) · [Known issues](#known-issues) · [Known security limits](#known-security-limits)
 
 ## What it adds
 
@@ -64,7 +66,7 @@ Without `LETTA_PG_URI` the server uses SQLite. Don't: a new SQLite database can'
 ### 1. Install
 
 ```bash
-cd letta-local
+cd theta
 pip install -e '.[postgres,server]'
 ```
 
@@ -122,7 +124,7 @@ The server needs a password and an encryption key. Make the key **once** and kee
 [ -s ~/.letta-encryption-key ] || (umask 077; python -c "import secrets;print(secrets.token_urlsafe(48))" > ~/.letta-encryption-key)
 
 export LETTA_ENCRYPTION_KEY_FILE="$HOME/.letta-encryption-key"
-letta deployment preflight        # once: writes a check value for this key into the database
+theta deployment preflight        # once: writes a check value for this key into the database
 ```
 
 Then start it. The password `LETTA_SERVER_PASSWORD` comes from `.env` (step 2):
@@ -173,11 +175,11 @@ The image holds the server and a Postgres 17. It needs two volumes: one for the 
 # outside the repository; never commit letta.env
 (umask 077; echo "LETTA_SERVER_PASSWORD=$(openssl rand -base64 24 | tr '+/' '-_')" > letta.env)
 
-docker run -d --name letta -p 127.0.0.1:8283:8283 \
+docker run -d --name theta -p 127.0.0.1:8283:8283 \
   -v letta-db:/var/lib/postgresql/data -v letta-data:/data/letta \
   --env-file letta.env \
   -e OLLAMA_BASE_URL=http://host.docker.internal:11434 \
-  ghcr.io/qfunction-ai/letta-local:0.16.44
+  ghcr.io/qfunction-ai/theta:0.16.45
 ```
 
 On the first start the image makes a database password and an encryption key, and keeps both in the second volume. Volumes from before 0.16.41 were mounted at `/root/.letta`: the server still starts with such a volume, tells you how to move it, and refuses to run tools until you do.
@@ -440,17 +442,61 @@ All settings are environment variables. These matter most, next to the ones abov
 The secrets in the database (agent variables, provider keys, MCP tokens) are encrypted with one key. The server doesn't start without it. Nothing else is encrypted: messages, memory, files and tool results are stored as plain text. Encrypt the disk and the backups.
 
 - **Where the key comes from:** `LETTA_ENCRYPTION_KEY`, or the file named by `LETTA_ENCRYPTION_KEY_FILE`. If both are set they must hold the same key. The published image makes its own key on the first start, in `/data/letta/keys/encryption_key`, and never replaces it.
-- **The key can't be changed** in this release. With a different key a source install doesn't start, and the image answers every request with a 503 and the reason `key_mismatch`. This check needs the value that `letta deployment preflight` writes; the image does that by itself.
-- **If you lose it,** you lose the stored secrets and nothing else. `docker exec <container> letta deployment key-reset --discard-secrets --yes` removes them, and you enter them again.
+- **The key can't be changed** in this release. With a different key a source install doesn't start, and the image answers every request with a 503 and the reason `key_mismatch`. This check needs the value that `theta deployment preflight` writes; the image does that by itself.
+- **If you lose it,** you lose the stored secrets and nothing else. `docker exec <container> theta deployment key-reset --discard-secrets --yes` removes them, and you enter them again.
 - **Without a key:** `LETTA_ALLOW_PLAINTEXT_SECRETS`, set to `true`, stores secrets as plain text. It is refused on a database that is encrypted already.
 
 ### Turning on encryption on an existing install
 
-Older versions could store secrets as plain text. Back up the database, set a key and restart. The image and the compose stack then encrypt the old secrets by themselves. After a source install, run `letta deployment preflight` once. If it reports secrets that it can't judge, enter those again. You can't go back to an older version afterwards, except by restoring the backup. The details are in [docs/backup-restore.md](docs/backup-restore.md#turning-on-encryption-on-an-existing-install).
+Older versions could store secrets as plain text. Back up the database, set a key and restart. The image and the compose stack then encrypt the old secrets by themselves. After a source install, run `theta deployment preflight` once. If it reports secrets that it can't judge, enter those again. You can't go back to an older version afterwards, except by restoring the backup. The details are in [docs/backup-restore.md](docs/backup-restore.md#turning-on-encryption-on-an-existing-install).
 
 ## Backup and restore
 
 Back up three things: the database, the volume `/data/letta`, and the encryption key. In the published image the key is the file `/data/letta/keys/encryption_key`; leave the folder `keys/` out of the archive of the volume, and keep it in a **separate** place, so that one stolen archive never holds the data and the key. The steps are in [docs/backup-restore.md](docs/backup-restore.md), and a script in `scripts/smoke/` tests them.
+
+## The OWASP Top 10 lists
+
+Theta is built for security teams, so it's measured against both current OWASP lists: the [Top 10 for LLM Applications 2026](https://genai.owasp.org/resource/owasp-genai-llm-top-10-2026/) and the [Top 10 for Agentic Applications 2026](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/). **It has built-in protection for 17 of the 20 risks, switched on by default or ready for you to set.**
+
+The strongest parts:
+- **A kernel sandbox for custom tools.** They run as a separate user, without network access until an admin allows it. If the kernel can't enforce the sandbox, the tool is refused, unless you switch that off.
+- **Policies and approvals before a tool runs,** by tool name and by argument. If the policy can't be loaded, every tool is denied.
+- **Data stays data.** Tool results and files are marked as data for the model, and memory text can't pose as a part of the prompt.
+- **An identity for every app,** with a credential of its own that you can revoke, and signed statements that name the user.
+- **Hard limits for every run** on tokens, time and steps.
+- **A release you can verify:** locked packages, a scanned and signed image, and an SBOM.
+
+We grade strictly: a verdict is never better than its weakest part, so "partly covered" means that real protection is there and something is left to plan for. The tables name both. This is our own assessment, not a certification. [docs/owasp.md](docs/owasp.md) has the details.
+
+**LLM applications**
+
+| Risk | Verdict | What Theta does | What to plan for |
+|---|---|---|---|
+| LLM01 Prompt Injection | Partly covered | Marks tool results and files as data, and warns about known injection phrases | A model can still be fooled: give agents few tools, and approve what matters |
+| LLM02 Sensitive Information Disclosure | Partly covered | Encrypts stored keys and tokens, and keeps the server's own secrets out of tools | Messages, memory and files aren't encrypted: encrypt disks and backups |
+| LLM03 Excessive Agency | Partly covered | Policies and approvals for each agent, and no network for sandboxed tools by default | Attached tools are allowed until you write a rule |
+| LLM04 Supply Chain | Partly covered | Locked packages, a scanned and signed image, an SBOM | Model files aren't checked: use sources you trust |
+| LLM05 Data and Model Poisoning | Not covered | Removes hidden characters from files and memory | Decide who may upload files and write to memory |
+| LLM06 Unbounded Consumption | Partly covered | Limits on tokens, time and steps for each run | There is no limit per user or app: put a proxy with rate limits in front |
+| LLM07 Misinformation | For your app to handle | Asks the model to name its sources | Show the sources, and have a person check what matters |
+| LLM08 Hidden Context Exposure | Partly covered | A marker in the hidden context raises an alarm when it leaks | It finds copies only: keep secrets out of prompts and memory |
+| LLM09 Vector and Embedding Weaknesses | Partly covered | Keeps each organization's memory and searches apart | Users of one agent share its memory: use separate agents where data must not mix |
+| LLM10 Improper Output Handling | Partly covered | Treats model output as data when the server itself uses it | The answer reaches your app unchecked: escape it before you use it |
+
+**Agentic applications**
+
+| Risk | Verdict | What Theta does | What to plan for |
+|---|---|---|---|
+| ASI01 Agent Goal Hijack | Partly covered | Marks data as data, and protects read-only memory from the agent | Nothing checks that an agent stays on its task: keep its rules in read-only blocks |
+| ASI02 Tool Misuse & Exploitation | Partly covered | Checks each tool call against the policy, and stops repeated identical calls | Unusual arguments are recorded, not refused, until you switch that on |
+| ASI03 Identity & Privilege Abuse | Partly covered | A credential for each app, and signed statements that name the user | There are no rights per user inside one organization: use one for each group |
+| ASI04 Agentic Supply Chain Vulnerabilities | Partly covered | Local MCP programs are off, and a network grant belongs to the exact tool code | A remote MCP server can change its tools: connect only to those you trust |
+| ASI05 Unexpected Code Execution (RCE) | Partly covered | Runs custom tools in a kernel sandbox, and refuses them if it can't | The sandbox shares the kernel with the server: add network rules outside |
+| ASI06 Memory & Context Poisoning | Partly covered | Escapes memory text, so it can't pose as a part of the prompt | An agent can still save something false that it read: review its memory |
+| ASI07 Insecure Inter-Agent Communication | Partly covered | Messages between agents are switched off in this release | Agents can influence each other through shared memory |
+| ASI08 Cascading Failures | Partly covered | Limits each run, and refuses the background work of a revoked app | The limits count for one run, not for all together: set up alerts |
+| ASI09 Human-Agent Trust Exploitation | For your app to handle | Can hold a tool call until a person answers | Your app decides who may answer, and shows them the real arguments |
+| ASI10 Rogue Agents | Partly covered | Records tool runs, refusals and approvals; you can abort a run or revoke an app | It doesn't raise alerts: read the events from the API |
 
 ## Known issues
 
@@ -487,11 +533,9 @@ The [consumer notice](plans/V016_45_CONSUMER_NOTICE.md) has more details.
 
 **Fixed earlier:** until 0.16.37 a tool could read the server's environment and `/data/config`, and could call the server's API without a password (fixed in 0.16.38). Image links could make the server fetch internal addresses (fixed in 0.16.40). Update older installations.
 
-**The OWASP lists.** [docs/owasp.md](docs/owasp.md) says for each risk of the two current OWASP lists what this server does about it and what is left for you.
-
 ## How it differs from Letta's V1 server
 
-| Area | V1 server | Letta Local |
+| Area | V1 server | Theta |
 |---|---|---|
 | Models | cloud providers first | local servers first, cloud providers off |
 | Tool calls | native | native or through the prompt |
@@ -504,16 +548,16 @@ The V1 server's last version was 0.16.8. This repository starts a new history, a
 
 ## Verify a published image
 
-Images are published to `ghcr.io/qfunction-ai/letta-local` and signed with Sigstore. Check one with cosign 3 or newer:
+Images are published to `ghcr.io/qfunction-ai/theta` and signed with Sigstore. Check one with cosign 3 or newer:
 
 ```
 cosign verify \
-  --certificate-identity "https://github.com/qfunction-ai/letta-local/.github/workflows/container-publish.yml@refs/tags/v0.16.44" \
+  --certificate-identity "https://github.com/qfunction-ai/theta/.github/workflows/container-publish.yml@refs/tags/v0.16.45" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-  ghcr.io/qfunction-ai/letta-local:0.16.44
+  ghcr.io/qfunction-ai/theta:0.16.45
 ```
 
-Replace `v0.16.44` with the release tag you pulled (the image tag drops the leading `v`). A signature whose certificate identity does not match this workflow at that tag reference refuses to verify.
+Replace `v0.16.45` with the release tag you pulled (the image tag drops the leading `v`). A signature whose certificate identity does not match this workflow at that tag reference refuses to verify.
 
 ## Run the tests
 
@@ -527,7 +571,7 @@ Tests that need Postgres are skipped until `LETTA_TEST_PG_URI` names an empty da
 
 ## Contributing
 
-Work starts with a written plan and is reviewed before it reaches `main`. Tests run on pull requests and on pushes to `main`. A release is a tag, and the image is built from it. For security problems use [private vulnerability reporting](https://github.com/qfunction-ai/letta-local/security/advisories/new), not a public issue; see [SECURITY.md](SECURITY.md).
+Work starts with a written plan and is reviewed before it reaches `main`. Tests run on pull requests and on pushes to `main`. A release is a tag, and the image is built from it. For security problems use [private vulnerability reporting](https://github.com/qfunction-ai/theta/security/advisories/new), not a public issue; see [SECURITY.md](SECURITY.md).
 
 ## License
 
