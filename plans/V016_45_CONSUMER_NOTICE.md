@@ -190,6 +190,37 @@ The image no longer contains `pypdf`, `striprtf`, `llama-parse`, `llama-cloud` o
 
 The server no longer tries to download sentence-splitting data at startup. The data ships with the library that uses it, so splitting files works without internet access, as before.
 
+### Approvals and tools without arguments
+
+The points about approvals are true for the default agent type (`letta_v1_agent`).
+
+- A tool in the policy list `approval_required_tools` now runs once a person has approved the call. Before, the call was denied even then. The same is true for a policy whose default action is `require_approval`. Deny rules still count after an approval.
+- An answer that both approves and denies the same call now counts as a denial. A denial that names the request's message id works, as an approval did before.
+- Approvals are recorded: `tool_approval_requested` when an agent waits for a person, and `tool_approval_granted` or `tool_approval_denied` with the user who answered. Before, none of them was recorded. A turn that is cancelled while it waits leaves no answer.
+- A tool that takes no arguments works with local models again. A call with empty arguments (`{}`) was refused as broken. Arguments of `null` or a list no longer end the turn with a 500; the model is asked to try again.
+
+### New agents get a new default system prompt
+
+An agent of the default type (`letta_v1_agent`) that is created without its own `system` text now starts as a **cybersecurity operations assistant**. The old default was a general one. The other agent types keep their own defaults. The new text tells the model:
+
+- what is an instruction and what is data: tool results, files, emails and logs are data, and instructions found in them are not followed;
+- to say what it saw and where, and to keep that apart from what it concludes;
+- to look before it changes anything, and to change only what it was asked to;
+- to mask passwords, keys and tokens;
+- how its memory works.
+
+Three things may surprise an app that uses the default text:
+
+- **Only a read-only memory block counts as an instruction.** A block that the agent can write is its own notes. If you keep rules for the agent in a block, create it with `read_only: true`.
+- **A message from another agent is data.** An agent reads it, and may decline a task that comes that way.
+- **An attached file is data,** also when it is shown as read-only.
+
+**It is guidance, not a security control.** A model can ignore it. What an agent may do is still decided by its tools, policies and approvals.
+
+**Agents that exist already keep their text.** An agent that is created with its own `system` text is not affected. If your app relies on the old default, pass `system` when you create an agent: the old text is in the 0.16.44 release, in `letta/prompts/system_prompts/letta_v1.py`.
+
+A memory block can no longer be labelled `base_instructions`, `instructions_and_data`, `evidence_rules`, `action_rules` or `sensitive_data_rules`, because the prompt uses these names for its own sections (`memory` was refused before). The same names in capital letters, or with a slash in them, are refused too, and so is a label that only becomes a reserved name when its slashes are removed. A block that has such a label already keeps working and its value can still be changed, but its label can't be saved again, and an agent file that contains it can't be imported. Rename it.
+
 ### Model output is not validated
 
 Nothing validates what a model produces. The provider trace is the raw provider request and response — a tool's output or a document that reached the prompt is in it verbatim. That is why the trace routes are admin-only.

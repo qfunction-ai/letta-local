@@ -54,6 +54,19 @@ RESERVED_TAG_NAMES = frozenset(
     }
 )
 
+# The sections of the default system prompt. A model reads <Action_Rules>
+# as it reads <action_rules>, so these are refused in every case.
+PROMPT_SECTION_NAMES = frozenset(
+    {
+        "base_instructions",
+        "instructions_and_data",
+        "evidence_rules",
+        "action_rules",
+        "sensitive_data_rules",
+        "memory",
+    }
+)
+
 
 def escape_block_text(text: str | None) -> str:
     """Escape the markup-significant characters in block text.
@@ -89,19 +102,20 @@ def validate_block_label(label: str) -> str:
     Refuses anything outside ``[A-Za-z0-9_/.-]`` (entity-escaping a tag
     name cannot stop forgery: a label like ``human read_only=true``
     needs none of ``<>&``) and refuses reserved structural names, on
-    the whole label and on each "/"-segment.
+    the whole label, on each "/"-segment, and on the tag that is left
+    when the flat renderers remove the "/" (``mem/ory``).
 
     Returns the label unchanged when valid; raises ValueError otherwise.
     """
     label = label or ""
     if not label:
         raise ValueError("Block label cannot be empty.")
-    if not _LABEL_ALLOWED_RE.match(label):
+    if not _LABEL_ALLOWED_RE.fullmatch(label):
         raise ValueError(
             f"Invalid block label '{label}': labels may only contain letters, digits, '_', '.', '/' and '-'."
         )
-    for segment in label.split("/"):
-        if segment in RESERVED_TAG_NAMES:
+    for segment in [*label.split("/"), sanitise_tag_name(label)]:
+        if segment in RESERVED_TAG_NAMES or segment.lower() in PROMPT_SECTION_NAMES:
             raise ValueError(
                 f"Invalid block label '{label}': '{segment}' is a reserved structural name and cannot be used."
             )
