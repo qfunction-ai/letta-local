@@ -128,6 +128,8 @@ The same rule the spans follow applies to the server's own log lines, where a li
 - an **exception's message** is no longer logged **where the exception is RAISED**: the **type** is, and not the message. The message may carry the model's output and the tool's text - the same content the spans must not carry. This is **one rule, installed on every log handler**: the stock deployment (the plain formatters), the Datadog one and the JSON one all write the exception's type and its FRAMES, and never the exception's line with its message. The **known limit**: the rule covers the records that carry the exception (the ones logged with `exc_info`, or with the exception passed on) - a record that puts the exception's **message** into its own text is not covered by it, and there are such records in the tree. The paths this release touches - the SQL handlers, the batch paths, the HTTP handlers and uvicorn's own logger - are covered; the rest are a known limit.
 - the **SQL statement** is not logged either: the SQL handlers name the exception's type, and not the original exception (which is the statement with its parameters). The **batch** paths name the type too - the message may carry the tool's text.
 
+- the lines written around a **model call** or a **summary** no longer carry the provider's text or the conversation. A failed call is logged with the error's type, HTTP status and short error code, for example `BadRequestError status=400 code=context_length_exceeded`, and a summary with its length. Before, the summary itself was logged at INFO each time a conversation was compacted. The full provider error is still in the steps table when it ends a step. An error that a retry or a fallback recovers from is stored in full only when the provider trace is on.
+
 ### What the telemetry socket sends now
 
 The socket collector's record changed shape: it now carries the **metadata only** — the ids, the tags, the type, the source, the timestamp and the error type. The provider request, the response, the reasoning, the tool arguments and results and the free-text error are **no longer sent**; the record is bounded and non-content-bearing. If a record cannot be reduced, **nothing is sent**.
@@ -137,6 +139,23 @@ The socket collector's record changed shape: it now carries the **metadata only*
 The Datadog LLMObs LLM capture (which recorded the model's prompt and completion) is **off** in this release, with no setting to turn it on; the environment variable that used to enable it no longer does, and the OpenAI-integration patch that fed it is gone.
 
 The integrations that can sample the model's prompt and completion — the **OpenAI** and the **Anthropic** ones — are switched **off in the code**, and so are the six that wrap the model clients and the agent frameworks (**google_genai**, **botocore**, **langchain**, **mistralai**, **langgraph** and **mcp**): `ddtrace.patch_all()` is called with all eight set to `False`. We do not rely on their defaults, because those defaults differ between ddtrace versions: so whatever version is installed, no prompt sample leaves through them. The three switches (`DD_LLMOBS_ENABLED`, `DD_TRACE_OPENAI_ENABLED`, `DD_TRACE_ANTHROPIC_ENABLED`) are also set **by assignment, before `ddtrace` is imported** — ddtrace reads them when it is imported, and an operator's own value does not win. The Datadog **APM** tracer and the profiler are unchanged: the APM tracer is `ddtrace.patch_all()`, which instruments FastAPI, HTTP and the database. The provider's own request and response reach Datadog only as part of the **span** the rules above govern.
+
+### Deleting agents and organizations
+
+- Deleting an agent also deletes the security canary's block that the server made for it. Before, that block stayed in the organization, and no caller was allowed to delete it. A block that another agent also uses stays. Blocks left by agents that were deleted on an earlier release are not removed.
+- An organization that still has records which must be kept, such as security events or the steps of its runs, can't be deleted in this release. The answer is now a **409** with one fixed message, and nothing is deleted. Before, it was a 400 that contained the database's own error text.
+
+### Sleeptime needs an embedding model
+
+`enable_sleeptime` on an agent without an embedding model is refused with a **400**, and nothing is created or changed. Before, creating such an agent failed with a 500 and left the agent behind without its companion, and updating one answered 200 without creating the companion.
+
+### Libraries that left the image
+
+The image no longer contains `pypdf`, `striprtf`, `llama-parse`, `llama-cloud` or any `llama-index` package except its core and its workflows. Nothing in the server used them, and the `pypdf` version they required has a known vulnerability. PDF files are read as before. If a tool of yours imports one of these libraries from the server's own environment, add it to that tool's own requirements.
+
+### The server downloads nothing when it starts
+
+The server no longer tries to download sentence-splitting data at startup. The data ships with the library that uses it, so splitting files works without internet access, as before.
 
 ### Model output is not validated
 
@@ -232,7 +251,7 @@ value `1` or `null`.
 `false` or `null`. Any other value of these, and an `n` above one, is a
 **400 that names the parameter**.
 
-**Refused with a 400 that names nothing:** a body that isn't valid (a wrong
+**Refused with a 400 that may name nothing:** a body that isn't valid (a wrong
 type, a value out of range, a message without a known role) and a key that
 isn't listed here, such as `logit_bias` or `prompt_cache_retention`. The
 refusal never repeats anything the client sent.
@@ -250,11 +269,13 @@ on it.
   answered on the native conversation routes, and those routes are
   scoped to the ORGANIZATION: so another end user in the same
   organization can answer an approval that belongs to someone else -
-  and can cancel the turn too. On the OpenAI-compatible surface the
-  approval is refused with a 409 and the no-retry header, and **nobody
-  can clear it there**: the surface has no route that answers an
-  approval. A tool that needs one therefore cannot run on the surface -
-  the turn is refused, and the caller has to use the native route.
+  and can cancel the turn too. **Nobody can clear it on the
+  OpenAI-compatible surface**: the surface has no route that answers an
+  approval, so a tool that needs one can't run there. The turn that asks
+  for the approval ends with the error `requires_approval`: a 409, or an
+  error event when the turn is streamed. Until it is answered on the
+  native route, every later turn is a 409. Both 409s carry the no-retry
+  header.
 - **The surface's conversation is per end user; the native routes are
   not.** The native conversation routes stay **organization-scoped**, so the
   per-user separation holds on the OpenAI-compatible surface only. Two
@@ -327,12 +348,12 @@ on it.
   table is the operator's record of what the provider said, and
   **any user of the organization can read it**. The row of a run on this
   surface carries the error's type only. The row of a native run still
-  carries the text, and some log lines do too, for example when a
-  request is larger than the context window, or when the provider is
-  Anthropic or Gemini.
+  carries the text.
 - **Cancelling a turn frees the conversation at once.** The old model
   call finishes on its own, so a new turn can run beside it, and the
-  old one's messages can be stored after the new one's.
+  old one's messages can be stored after the new one's. Aborting a run
+  (`POST /v1/runs/{run_id}/abort`) frees the conversation when the turn
+  stops, which is when the model sends its next piece.
 - **The stream transformer's error chunk is fixed text.** The chunk the
   client gets carries a FIXED message and a FIXED type
   (`server_error`), and not the exception's own text and not its
@@ -367,10 +388,15 @@ on it.
 - **Who a stranded lock locks out.** The lock belongs to the
   conversation, and this surface and the native conversation routes share
   it: a stranded lock blocks every caller of that conversation, on both.
+  Only a native message that isn't streamed takes no lock, and isn't
+  blocked.
   A native conversation route in **agent-direct mode** locks the agent
   instead, and a stranded lock there blocks every caller of that agent in
   that mode. The native agent stream (`/v1/agents/{agent_id}/messages/stream`)
   takes no lock.
+- **Sending the same tool result twice starts a second turn.** The tool
+  isn't run again, but the agent answers again. Send each tool result
+  once, and read the conversation if you don't know whether it arrived.
 - **The downgrade drops the mappings.** The mapping table is dropped with
   the rest of the schema, so a downgrade leaves no per-user conversation
   markers behind - and the conversations themselves are the tree's own and
@@ -387,7 +413,7 @@ on it.
 - The **run routes by run_id** are still **organization**-scoped: `/v1/runs/{run_id}/stream`, `/v1/runs/{run_id}`, `/v1/runs/{run_id}/messages`, and the abort and delete routes read the run under the organization, not under the principal that started it. The conversations stream route is principal-scoped; these are not, so a run in one app's organization can be read, aborted or deleted by another app in the same organization. The **admin** credential is refused on the abort and delete routes and allowed on the retrieve and messages routes.
 - The **recovery and the run ownership are scoped to the APP**, not to the end user inside it: two users of one app share the scope, so a user who learns another user's otids can recover that user's run. Scoping to the user would mean the app's own service identities, and it is not done here.
 - The **batch's order** is the owner's queued write first, and then the entries whose pre-check could not decide - one at a time, in their arrival order. An unknown entry for a block is written after the owner's write to that block, so for a block the LAST unknown entry to arrive is the one that lands; the owner's own write to that block is applied before all of them.
-- A record that puts the exception's **message** into its own **text** is not covered by the rule: the rule covers the records that CARRY the exception (the ones logged with `exc_info`, or with the exception passed on), and it rewrites those to the type and the frames. A line that writes `{e}` into its own text is a line of its own - there are several hundred of them in the tree, and they are a known limit. The paths this release touches - the SQL handlers, the batch paths, the HTTP handlers, uvicorn's logger - are covered.
+- A record that puts the exception's **message** into its own **text** is not covered by the rule: the rule covers the records that CARRY the exception (the ones logged with `exc_info`, or with the exception passed on), and it rewrites those to the type and the frames. A line that writes `{e}` into its own text is a line of its own - there are several hundred of them in the tree, and they are a known limit. The paths this release touches - the SQL handlers, the batch paths, the HTTP handlers, uvicorn's logger, and the lines around model calls and summaries - are covered.
 - The **Redis cache span** test is a source check: the span's attributes are read from the span object in some cases and the cache span's shape is checked in the code in others.
 
 - The **SQLAlchemy instrumentation** is the server's own, so its span status is rewritten too: with the provider capture off, a **SQL statement that fails** carries the driver's **type** and not its message - the message carries the bound SQL parameters, and those are the values the query was about.
@@ -418,7 +444,7 @@ on it.
   check compares the run's organization and its principal, and a run
   with neither is not refused by it.
 - **`str(e)` is kept in the run's metadata.** A failed run's metadata
-  carries the error's string form, which can carry the model's output
+  carries the error's string form (its type only, when the turn came through the OpenAI-compatible surface), which can carry the model's output
   and the tool's text.
 - **The lock's token is kept in the run's metadata and served on
   `GET /v1/runs/{id}`.** It is a server-random token, not the otid
