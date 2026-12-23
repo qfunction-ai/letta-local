@@ -106,6 +106,7 @@ Generate the password into `.env` (never commit that file; the same
 base64url form as the compose section, so it holds no quote characters):
 
 ```bash
+touch .env && chmod 600 .env   # only you can read it
 grep -q '^LETTA_PG_PASSWORD=' .env || echo "LETTA_PG_PASSWORD=$(openssl rand -base64 24 | tr '+/' '-_')" >> .env
 set -a; . ./.env; set +a
 ```
@@ -220,6 +221,52 @@ response = client.agents.messages.create(
 
 The auto-detection probe runs on the first request. If the model supports native tool calling, it uses that. Otherwise, it falls back to prompt-based tool calling automatically.
 
+### 6. Talk to an agent from an OpenAI client
+
+The server has an OpenAI-compatible endpoint at `/v1/openai` (chat completions and the model list). Each agent is a "model": its name there is the agent's id. Any client that can set a base URL and a header can use it, such as the OpenAI SDK or [aisuite](https://github.com/andrewyng/aisuite).
+
+It needs an app credential and a signed assertion that says which user is asking (see [delegated identity](#delegated-identity-apps-acting-as-verified-users)). The server password isn't accepted here.
+
+```python
+import os
+import time
+
+import jwt
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="http://localhost:8383/v1/openai",
+    # the app credential, starting with llapp_
+    api_key=os.environ["APP_CREDENTIAL"],
+    max_retries=0,  # a retry would repeat the turn, and what its tools did
+    timeout=900,  # a turn can take as long as the server's run limit
+)
+
+
+def sign_assertion(user):
+    now = int(time.time())
+    claims = {"iss": app_id, "aud": deployment_id, "sub": user, "iat": now, "exp": now + 120}
+    return jwt.encode(claims, app_private_key, algorithm="RS256", headers={"kid": app_key_id})
+
+
+answer = client.chat.completions.create(
+    model=agent_id,
+    messages=[{"role": "user", "content": "Hello!"}],
+    # a new one for each request: an assertion is valid for a few minutes only
+    extra_headers={"X-Letta-User-Assertion": sign_assertion("user-42")},
+)
+print(answer.choices[0].message.content)
+```
+
+- **Keep the credential and the private key on your app's own server,** never in a browser or a phone app, and use HTTPS for anything but `localhost`.
+- **The user has to exist** (`user-42` here), unless the app's identity settings create users on their first request (`"provisioning": "jit"`).
+- **The server keeps the conversation**, one per agent and user. Send only the new message: earlier messages in the request are ignored.
+- **Streaming** works with `stream=True`.
+- **A tool that needs a person's approval can't run here**, because the endpoint has no way to answer it.
+- **With aisuite**, put `base_url`, `api_key`, `max_retries` and `timeout` in the `openai` provider's configuration, name the model `openai:<agent id>`, and pass the same `extra_headers` with each call.
+
+The [consumer notice](plans/V016_45_CONSUMER_NOTICE.md) lists the parameters, the limits and the errors.
+
 ## How tool calling works
 
 ### Native mode (models that support it)
@@ -290,6 +337,7 @@ secrets. The encryption key is generated **once** and kept — a key regenerated
 read the secrets stored before it:
 
 ```bash
+touch .env && chmod 600 .env   # only you can read it
 grep -q '^LETTA_PG_PASSWORD=' .env || echo "LETTA_PG_PASSWORD=$(openssl rand -base64 24 | tr '+/' '-_')" >> .env
 grep -q '^LETTA_ENCRYPTION_KEY=' .env || echo "LETTA_ENCRYPTION_KEY=$(openssl rand -hex 32)" >> .env
 ```
@@ -534,7 +582,7 @@ pytest tests/integration_test_local_model_agent.py -v
 - **Non-deterministic tool calling**: Some models (Gemma 4 on vLLM) produce native tool calls sometimes and text other times. The probe tries twice; the agent loop's retry mechanism handles occasional failures. For models that are unreliable at native tool calling, set `tool_calling_mode="prompt"` to skip the probe.
 - **vLLM requires flags**: Native tool calling on vLLM needs `--enable-auto-tool-choice --tool-call-parser hermes`. Without these, all models fall back to prompt mode (which still works).
 - **Correction factor placeholders**: `TOKEN_ESTIMATE_CORRECTION` values for specific model families (qwen, llama, etc.) are placeholders (`None`). They fall back to `DEFAULT_TOKEN_CORRECTION = 2.5` until a benchmark script measures real ratios. Live calibration makes this less critical — the first API response provides the real ratio.
-- **vLLM reasoning models**: vLLM doesn't expose model capability metadata like Ollama's `/api/show`. Reasoning models served via vLLM need `reasoning=True` set explicitly on agent creation. The `enable_reasoner` flag is not auto-detected for vLLM.
+- **vLLM reasoning models**: vLLM doesn't expose model capability metadata like Ollama's `/api/show`. The `enable_reasoner` flag is not auto-detected: an agent on vLLM asks for thinking unless you turn it off with `reasoning=False` or with `reasoning_effort: "none"` in `model_settings`, on agent creation or later with `PATCH /v1/agents/{agent_id}`.
 - **numpy/OpenBLAS hang under the sandbox (RC-8) — MITIGATED as of v0.16.39**: Custom tools importing numpy or pandas used to hang under the sandbox's seccomp `clone` restriction (OpenBLAS thread pools at import time). v0.16.39 pins `OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREADS=1` in sandboxed tool environments. **Confirmed live on v0.16.39**: a sandboxed custom tool importing numpy 2.3.2 and computing a 100x1000 array sum completes in seconds under Landlock. If you still see hangs, report them.
 - **Third-party dependency advisories.** A dependency scan of the full container lockfile reports known advisories in third-party packages, several with fixed versions available. New advisories fail CI against a recorded baseline; a targeted upgrade of the dependencies that handle untrusted input (pillow, aiohttp, urllib3) is the first item of v0.16.40.
 ## Known security holes

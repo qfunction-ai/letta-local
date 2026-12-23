@@ -79,6 +79,25 @@ Sandboxed tools run under resource limits set before exec: no core dumps (`RLIMI
 
 This replaces the 0.16.44 known limit on the context ratio. On the default agent loop (v3), runs now compact at the 90% trigger instead of stopping at 70%: the context-ratio stop fires only when compaction cannot bring the context under the limit, or immediately when an app explicitly set a lower `token_budget_context_ratio` (the value stays capped at 0.7). The v1 and v2 loops keep the 70% cap (they have no compaction).
 
+The explicit limit is a hard stop: the run ends with `max_tokens_exceeded` after the step that crosses it, and it is not compacted first. While a conversation is over that limit, its turns keep ending this way: compact it (`POST /v1/conversations/{conversation_id}/compact`), raise the limit or remove it. A value of 0.7 or higher is the same as no value, and so is one that is not a usable number (text, zero, a negative number): the default applies.
+
+### The operator's run budget is the ceiling, also above 500,000
+
+In 0.16.44 every run was cut to 500,000 tokens, even when the operator had set `LETTA_DEFAULT_TOKEN_BUDGET_RUN` higher. Now the setting works. **If your setting is above 500,000, every agent without a lower value of its own may now use up to your setting in one run.** Lower the setting if you don't want that. With the default setting nothing changes. An agent's own `token_budget_run` can still only lower the limit.
+
+The admin's budget increase (`PUT` and `DELETE /v1/agents/{agent_id}/run_budget_increase`) now works for an agent in any organization, and its security event belongs to the organization that owns the agent. Before, it answered 404 for every agent outside the admin's own organization. The increase still has an effect only when the operator sets `LETTA_ALLOW_AGENT_BUDGET_INCREASE=true`.
+
+### Reasoning can be changed after an agent is created
+
+- `PATCH /v1/agents/{agent_id}` with `reasoning: true` or `false` now changes the agent. Before, it answered 200 and changed nothing. It still has no effect on a cloud model whose reasoning can't be turned off.
+- For a vLLM model, `reasoning_effort: "none"` in `model_settings` now turns the model's thinking off, and every other value turns it on. vLLM has no levels between the two. If you leave `reasoning` out, nothing changes.
+- An agent on vLLM now reads back the value that is in use. Before, it always read back `none`, so writing the settings back unchanged could look like a request to turn thinking off.
+- **Check conversations on vLLM that have their own `model_settings` with `none`:** they ignored it until now, and they run without thinking from this release on. Set the value again if you want it on.
+
+### A background run ends even when Redis fails
+
+When Redis goes away during a background run, the run is recorded as `failed`. Before, it stayed `running`. The server then tries for about half a minute to finish the stream and to free the conversation. If Redis is away for longer, the conversation is free when the lock expires, about sixteen minutes later.
+
 ### Block ownership and the single-owner tool-write model
 
 - Structure only: block contents can no longer forge prompt structure, but plain-language instructions in a block can still influence the agent, including on the sleeptime path.
@@ -110,6 +129,20 @@ The trace routes now need the **admin** credential:
 - `GET /v1/steps/{step_id}/trace` and `GET /v1/runs/{run_id}/trace` are **admin-only**. A client that read a trace before now gets an error; that is a behaviour change.
 - The deprecated `GET /v1/telemetry/{step_id}` route is **removed**; use `GET /v1/steps/{step_id}/trace`.
 - A refused request is recorded as an `auth_request_denied` audit event, with the route and the reason and no subject.
+
+### More refused requests are recorded
+
+These refusals now write an `auth_request_denied` security event, with the reason and the route and no subject. Before, they left no record.
+
+| Reason | What happened |
+| --- | --- |
+| `admin_credential_refused_on_openai_surface` | The admin credential was used on the OpenAI-compatible endpoint. |
+| `admin_credential_refused_on_data_route` | The admin credential was used on an app's data route, and `LETTA_ADMIN_DATA_PLANE` doesn't allow it. |
+| `organization_not_allowed` | A valid assertion named an organization that isn't one of the app's, or named none. |
+| `assertion_required` | A native route needs a user, and the request had no usable assertion. |
+| `identity_config_unavailable`, `assertion_keys_unavailable` | The server could not read the app's identity settings or fetch its keys. |
+
+Each server process writes at most ten of these events per app in a minute, and then one `auth_request_denied_overflow`. The admin credential has its own ten. So have the requests without an assertion, so an app that forgets its assertions doesn't hide its other refusals. The overflow event names the reason of the first refusal that was not written.
 
 ### Provider traces are deleted after seven days
 
@@ -332,8 +365,7 @@ on it.
   effects with it.
   - For a **stream on this surface**, a client-side timeout is a
     disconnect: the turn stops there, the run is `failed`, and the
-    conversation is normally free again within a few seconds (one
-    exception is listed below). A stream on the
+    conversation is normally free again within a few seconds. A stream on the
     native routes carries on to its end after the client has gone.
   - For a **non-streaming** request, the server's work continues
     **after the client has gone**: the turn runs to its end on the
@@ -373,6 +405,8 @@ on it.
 - **Three cases still hold the lock for its TTL.** The lock's TTL is
   about sixteen minutes, and the next turn on that conversation gets
   the busy 409 until it expires. The three are:
+  - **Redis is away when a turn ends.** A background run tries again for
+    about half a minute. Every other turn tries once.
   - **A response that is never iterated.** The client takes the
     connection and never consumes the body: the generator never runs,
     so its finally never runs, and the lock is never released.
@@ -381,10 +415,6 @@ on it.
     its terminal update, so no update releases the lock. (The
     BACKGROUND path is not one of them: once the background processor
     starts, it owns the lock, and it releases it when the turn ends.)
-  - **A client that leaves while the server is sending to it.** This
-    needs a reply that arrives faster than the client reads it. When the
-    server is waiting for the model, which is the usual case, a client
-    that leaves frees the conversation within a few seconds.
 - **Who a stranded lock locks out.** The lock belongs to the
   conversation, and this surface and the native conversation routes share
   it: a stranded lock blocks every caller of that conversation, on both.
@@ -446,6 +476,10 @@ on it.
 - **`str(e)` is kept in the run's metadata.** A failed run's metadata
   carries the error's string form (its type only, when the turn came through the OpenAI-compatible surface), which can carry the model's output
   and the tool's text.
+- **An assertion can be used more than once until it expires.** The server
+  doesn't remember the assertions it has seen. Keep their lifetime short
+  (an app's own assertions are capped at 300 seconds) and send them only
+  over TLS.
 - **The lock's token is kept in the run's metadata and served on
   `GET /v1/runs/{id}`.** It is a server-random token, not the otid
   hash, and the release does not hide it from the run's own reader.
