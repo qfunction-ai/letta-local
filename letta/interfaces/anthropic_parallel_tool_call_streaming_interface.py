@@ -296,7 +296,9 @@ class SimpleAnthropicStreamingInterface:
         except Exception as e:
             import traceback
 
-            logger.error("Error processing stream: %s\n%s", e, traceback.format_exc())
+            # the TYPE only, and NOT the traceback: the exception's
+            # text is the provider's, and it carries the model's output
+            logger.error("Error processing stream (%s)", type(e).__name__)
             if ttft_span:
                 ttft_span.add_event(
                     name="stop_reason",

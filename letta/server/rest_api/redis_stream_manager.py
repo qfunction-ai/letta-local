@@ -377,7 +377,9 @@ async def create_background_stream_processor(
             saw_error = True
             saw_done = True
     except Exception as e:
-        logger.error(f"Error processing stream for run {run_id}: {e}")
+        # the TYPE only, and NOT the exception's text: the text is the
+        # provider's, and it carries the model's output
+        logger.error(f"Error processing stream for run {run_id} ({type(e).__name__})")
         # Write error chunk
         stop_reason = StopReasonType.error.value
         error_message = LettaErrorMessage(
