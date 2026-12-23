@@ -220,28 +220,22 @@ so an operator can decide whether it affects their deployment.
 
 ### The OpenAI-compatible surface's parameters
 
-The surface accepts the ordinary OpenAI request shape, and it accepts
-and IGNORES the parameters that ask for nothing it cannot give. A
-parameter with a value the surface does not support is a **400**, and
-the refusal NAMES the parameter.
+**Accepted, and without effect on the answer:** `max_completion_tokens`,
+`max_tokens`, `seed`, `store`, `metadata`, `parallel_tool_calls`,
+`service_tier`, `reasoning_effort`, `temperature`, `top_p`,
+`presence_penalty`, `frequency_penalty`, `stop`, `user`, and `n` with the
+value `1` or `null`.
 
-**Accepted and ignored** (the value asks for nothing the surface
-cannot give):
-`stream_options`, `max_completion_tokens`, `max_tokens`, `seed`,
-`store`, `metadata`, `parallel_tool_calls`, `service_tier`,
-`reasoning_effort`, `temperature`, `top_p`, `presence_penalty`,
-`frequency_penalty`, `logit_bias`, `n` (the value `1` only), `user`,
-`prompt_cache_retention`.
+**Accepted only with a value that asks for nothing:** `tools` and
+`functions` with `[]` or `null`, `tool_choice` with `"none"` or `null`,
+`response_format` with `{"type": "text"}` or `null`, `logprobs` with
+`false` or `null`. Any other value of these, and an `n` above one, is a
+**400 that names the parameter**.
 
-**Accepted, because the value asks for nothing**:
-`tools` with `[]` or `null`, `functions` with `[]` or `null`,
-`tool_choice` with `"none"` or `null`, `response_format` with
-`{"type": "text"}` or `null`, `logprobs` with `false` or `null`.
-
-**Refused with a 400** (and the parameter is named): every other
-value of those, `n` above one, `tool_choice` other than `"none"`, a
-`tools` list with a tool in it, and a key the request's own shape
-does not know - and that key is NOT echoed.
+**Refused with a 400 that names nothing:** a body that isn't valid (a wrong
+type, a value out of range, a message without a known role) and a key that
+isn't listed here, such as `logit_bias` or `prompt_cache_retention`. The
+refusal never repeats anything the client sent.
 
 **`stream_options.include_usage`**: set it to `true` and the stream
 carries one usage chunk - with the native stream's token counts -
@@ -291,14 +285,8 @@ on it.
   lock.** It can run beside a surface turn on the same conversation,
   and the two are not serialized against each other. The STREAMING
   native route takes the lock.
-- **A malformed request body is a 400, not a 422.** The surface's
-  handler reads the body itself, with a byte counter, so the model's
-  own validation error would have been a 422. The refusal is a 400
-  with a fixed message, and it names the PARAMETER the surface does
-  not support - and not the body, which the validation error quotes.
-  A body with a key the request's own shape does not know is a 400
-  too, and the key is NOT echoed: the refusal says the shape does not
-  know it, and not what it was.
+- **A malformed request body is a 400, not a 422,** and the refusal is a
+  fixed message.
 - **The native conversation routes now lock without Redis.** The lock is
   taken for every client, so the native routes hold it too, and the
   in-process lock is released on the paths where no run update would
@@ -306,7 +294,11 @@ on it.
 - **A client that times out before the run does.** The server's
   wall-clock budget for a run is **900 seconds** by default
   (`run_wall_clock_seconds`), and a run that reaches it stops with the
-  `max_wall_clock_exceeded` stop reason. The callers of this endpoint
+  `max_wall_clock_exceeded` stop reason. The budget is checked
+  **between the steps**: it does not interrupt a model call. A call
+  that runs past the budget runs to its end. If it was the turn's last
+  call, the run is `completed`; if another step would follow, the run is
+  `failed`. The callers of this endpoint
   use the **OpenAI SDK**, and its default request timeout is **600
   seconds** with **two retries** (`openai/_constants.py:9-10`, as
   installed here - **the SDK's defaults are unverified against the
@@ -317,11 +309,30 @@ on it.
   raise its own timeout to at least the server's budget and turn the
   retries off - a retry repeats the turn, and the turn's tool side
   effects with it.
-  - For a **stream**, a client-side timeout is a disconnect: the turn
-    stops where the client stopped reading it, and the run can stay
-    `running`. The run does NOT carry on to the end on the server.
-  - For a **non-streaming** request, the server's work continues while
-    the client waits.
+  - For a **stream on this surface**, a client-side timeout is a
+    disconnect: the turn stops there, the run is `failed`, and the
+    conversation is normally free again within a few seconds (one
+    exception is listed below). A stream on the
+    native routes carries on to its end after the client has gone.
+  - For a **non-streaming** request, the server's work continues
+    **after the client has gone**: the turn runs to its end on the
+    server, and the client that stopped waiting hears nothing about
+    it. The run's row is the record of what happened.
+- **A native run that fails after its first chunk is `failed`.** The
+  run's status follows what the stream said: a turn that ended with
+  an error is `failed`, and not `completed`. A run that is waiting
+  for an approval stays `completed` - it is not a failure, it is a
+  turn that is waiting.
+- **The steps table keeps the provider's text and a traceback.** The
+  table is the operator's record of what the provider said, and
+  **any user of the organization can read it**. The row of a run on this
+  surface carries the error's type only. The row of a native run still
+  carries the text, and some log lines do too, for example when a
+  request is larger than the context window, or when the provider is
+  Anthropic or Gemini.
+- **Cancelling a turn frees the conversation at once.** The old model
+  call finishes on its own, so a new turn can run beside it, and the
+  old one's messages can be stored after the new one's.
 - **The stream transformer's error chunk is fixed text.** The chunk the
   client gets carries a FIXED message and a FIXED type
   (`server_error`), and not the exception's own text and not its
@@ -349,33 +360,17 @@ on it.
     its terminal update, so no update releases the lock. (The
     BACKGROUND path is not one of them: once the background processor
     starts, it owns the lock, and it releases it when the turn ends.)
-  - **A client that DISCONNECTS mid-stream, with the runs tracked.**
-    With the runs NOT tracked the release is the generator's own, and
-    it runs in a shielded scope, so it completes even though the scope
-    was cancelled - a disconnect is not one of the cases then. With
-    the runs TRACKED, which is the default, the release is the run's
-    terminal update in the generator's finally, and that update is
-    NOT shielded: a disconnect can cancel it, and the lock sits for
-    its TTL.
-- **Who a stranded lock locks out, and which route.** It depends on
-  the route's lock key:
-  - **The surface** locks the CONVERSATION, so a stranded lock locks
-    out that one end user's own conversation, on that conversation.
-  - **The native conversation routes** lock the AGENT
-    (`conversations.py:330`, the `should_lock=True`), so a stranded
-    lock there blocks EVERY caller of that agent on that route, for
-    the whole TTL. The native conversation routes are org-scoped, so
-    that is every end user of the app in that organization.
-  - **The native agent stream** (`agents.py:1961`) takes no lock at
-    all, so a stranded lock cannot affect it.
-  - The lock is SHARED between the surface and the native routes on
-    the same conversation: a lock taken by one is the lock the other
-    meets. So a stranded lock on the surface's conversation locks out
-    the native routes on that conversation too - it is not only the
-    caller that took it.
-  - The native routes lock the AGENT only in agent-direct mode. In
-    the conversation mode the key is the conversation, and the lock
-    does not reach every caller of the agent.
+  - **A client that leaves while the server is sending to it.** This
+    needs a reply that arrives faster than the client reads it. When the
+    server is waiting for the model, which is the usual case, a client
+    that leaves frees the conversation within a few seconds.
+- **Who a stranded lock locks out.** The lock belongs to the
+  conversation, and this surface and the native conversation routes share
+  it: a stranded lock blocks every caller of that conversation, on both.
+  A native conversation route in **agent-direct mode** locks the agent
+  instead, and a stranded lock there blocks every caller of that agent in
+  that mode. The native agent stream (`/v1/agents/{agent_id}/messages/stream`)
+  takes no lock.
 - **The downgrade drops the mappings.** The mapping table is dropped with
   the rest of the schema, so a downgrade leaves no per-user conversation
   markers behind - and the conversations themselves are the tree's own and

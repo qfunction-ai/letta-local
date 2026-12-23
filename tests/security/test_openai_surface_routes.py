@@ -960,10 +960,22 @@ def test_the_approval_pre_check_refuses_the_surface_and_not_the_native_route():
     from letta.services import streaming_service as _streaming
 
     class _TheRequest:
-        """A message that is an approval REQUEST and no answer yet."""
+        """A message that is an approval REQUEST and no answer yet.
+
+        The pre-check asks the message whether it is an approval
+        REQUEST, and not whether its role is `approval`: the role alone
+        also matches an approval ANSWER, and an answer is not a
+        request.
+        """
 
         id = "approval-request-1"
         role = "approval"
+
+        def is_approval_request(self):
+            return True
+
+        def is_approval_response(self):
+            return False
 
     async def _the_messages(*args, **kwargs):
         return [_TheRequest()]
@@ -1107,57 +1119,114 @@ def test_every_registered_handler_is_wrapped_once():
 
 
 def test_the_status_table_agrees_with_the_apps_own_handlers():
-    """The status table agrees with the app's OWN handlers.
+    """The surface answers every error with the status the app's OWN
+    handler answers with.
 
-    The surface's table gives each exception the status the tree's own
-    handler gives it. A handler that the table does not know is a
-    table that will drift - so the case compares the two lists: every
-    handler the app registers has a status, and the status is the one
-    the handler gives.
+    The handlers are CALLED, and their answers compared: a handler that
+    keeps its status in its own code is compared too.
     """
+    import asyncio
+
+    from starlette.requests import Request
+
     from letta.schemas.openai.chat_completion_response import the_surface_status
     from letta.server.rest_api.app import app
 
-    # the app's own handlers, by the exception they handle, and the
-    # status each one answers with
-    the_handlers = {}
-    for the_exception, the_handler in app.exception_handlers.items():
-        if not isinstance(the_exception, type):
-            continue
-        the_handlers[the_exception] = the_handler
+    the_deliberate_differences = {
+        # the provider refused the SERVER's key, not the caller's
+        "LLMAuthenticationError": (401, 502),
+        # the client is gone, so nobody reads the answer
+        "ClosedResourceError": (499, 500),
+        "BrokenResourceError": (499, 500),
+    }
+    # these are answered before the turn, by the framework or by the
+    # surface's own handler, or cannot be built by hand
+    the_not_compared = {"HTTPException", "RequestValidationError", "WebSocketRequestValidationError", "BedrockPermissionError"}
 
-    # the handler's status: the answer it builds for a refusal. The
-    # app's handlers are partials with a `code`, so that is where the
-    # status is.
-    the_expected = {}
-    for the_exception, the_handler in the_handlers.items():
-        the_status = getattr(the_handler, "keywords", {}).get("code")
-        if the_status is None:
-            the_status = getattr(the_handler, "_the_status", None)
-        if the_status is None:
-            the_status = getattr(the_handler, "status_code", None)
-        if the_status is None:
-            continue
-        the_expected[the_exception] = the_status
+    the_request = Request(
+        {"type": "http", "method": "POST", "path": "/v1/agents/", "headers": [], "query_string": b"", "app": app, "server": ("test", 80), "scheme": "http"}
+    )
 
-    assert the_expected, "the app registers no handler with a status"
-
-    for the_exception, the_status in the_expected.items():
-        # the probe: the exception with whatever arguments it needs
-        the_arguments = []
-        for a_parameter in __import__("inspect").signature(the_exception.__init__).parameters.values():
-            if a_parameter.default is not a_parameter.empty:
-                break
-            if a_parameter.name == "self":
+    def _an_instance_of(the_exception):
+        for the_count in range(4):
+            try:
+                return the_exception(*["the probe"] * the_count)
+            except Exception:
                 continue
-            the_arguments.append("the probe")
-        the_probe = the_exception(*the_arguments)
-        the_actual = the_surface_status(the_probe)
-        assert the_actual == the_status, (
-            f"{the_exception.__name__} is {the_actual} on the surface and "
-            f"{the_status} in the app's own handler"
-        )
+        return None
 
+    async def _the_answers():
+        the_answers = {}
+        for the_exception, the_handler in app.exception_handlers.items():
+            if not isinstance(the_exception, type) or the_exception.__name__ in the_not_compared:
+                continue
+            the_probe = _an_instance_of(the_exception)
+            assert the_probe is not None, f"{the_exception.__name__} cannot be built: compare it by hand"
+            the_response = await the_handler(the_request, the_probe)
+            the_answers[the_exception.__name__] = (the_response.status_code, the_surface_status(the_probe))
+        return the_answers
+
+    the_answers = asyncio.run(_the_answers())
+    assert len(the_answers) > 40, f"only {len(the_answers)} handlers were compared"
+    the_differences = {a_name: a_pair for a_name, a_pair in the_answers.items() if a_pair[0] != a_pair[1]}
+    assert the_differences == the_deliberate_differences
+
+
+def test_a_message_without_a_known_role_never_reaches_the_validator():
+    """The validator would try every message type, and build errors for
+    each one: a long list in one message costs hundreds of megabytes."""
+    from letta.errors import LettaInvalidArgumentError
+    from letta.server.rest_api.routers.v1.chat_completions import _the_unsupported_parameters_are_refused
+
+    for a_message in ({"content": "no role"}, {"role": "nobody"}, {"role": ["user"]}, "text", None):
+        with pytest.raises(LettaInvalidArgumentError):
+            _the_unsupported_parameters_are_refused(json.dumps({"model": "agent-1", "messages": [a_message]}).encode())
+    _the_unsupported_parameters_are_refused(b'{"model": "agent-1", "messages": [{"role": "user", "content": "hello"}]}')
+
+
+def test_the_approval_pre_check_lets_an_answer_through(monkeypatch):
+    """An ANSWER to an approval has the same role as the request."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from letta.services import streaming_service as _streaming
+    from letta.services.conversation_manager import ConversationManager
+
+    async def _the_messages(*args, **kwargs):
+        return [SimpleNamespace(id="message-1", role="approval", is_approval_request=lambda: False)]
+
+    monkeypatch.setattr(ConversationManager, "get_messages_for_conversation", _the_messages)
+    asyncio.run(_streaming._the_approval_pre_check("agent-1", "conv-1", object(), is_surface=True))
+
+
+def test_a_native_refusal_keeps_its_trace_id_with_the_tracing_on():
+    """The tracing's handler changes the surface's answers only."""
+    import json as _json
+
+    from fastapi import FastAPI, HTTPException
+    from fastapi.testclient import TestClient
+
+    from letta.otel import tracing as _tracing
+    from letta.server.rest_api.app import _the_shape_everywhere
+
+    the_app = FastAPI()
+
+    @the_app.get("/v1/agents/")
+    @the_app.get("/v1/openai/models")
+    async def _refused():
+        raise HTTPException(status_code=403, detail="no")
+
+    the_app.add_exception_handler(HTTPException, _tracing._the_traced_surface_handler)
+    _the_shape_everywhere(the_app)
+    the_client = TestClient(the_app)
+
+    the_native = the_client.get("/v1/agents/")
+    assert the_native.status_code == 403
+    assert set(the_native.json()) == {"detail", "trace_id"}, the_native.text
+
+    the_surface = the_client.get("/v1/openai/models")
+    assert the_surface.status_code == 403
+    assert set(the_surface.json()) == {"error"}, _json.dumps(the_surface.json())
 
 def test_the_final_chunk_carries_the_mapped_finish_reason():
     """The final chunk's finish_reason comes from the stop reason.

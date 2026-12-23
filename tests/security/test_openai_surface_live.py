@@ -56,16 +56,6 @@ class _TheStubHandler(BaseHTTPRequestHandler):
             return 500, {"error": {"message": "the provider failed", "type": "server_error"}}
 
 
-        if the_mode == "no_stop_reason":
-            # a normal reply, but the stop reason is missing
-            return 200, {
-                "id": the_id,
-                "object": "chat.completion.chunk",
-                "created": 1,
-                "model": "the-stub",
-                "choices": [{"index": 0, "delta": {"role": "assistant", "content": "hello"}, "finish_reason": None}],
-            }
-
         return 200, {
             "id": the_id,
             "object": "chat.completion.chunk",
@@ -74,6 +64,65 @@ class _TheStubHandler(BaseHTTPRequestHandler):
             "choices": [{"index": 0, "delta": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18},
         }
+
+    def _start_the_stream(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+
+    def _write_a_piece(self, the_piece, the_finish_reason=None):
+        """The normal reply's chunk, with this piece of a message in it."""
+        _, the_chunk = self._the_body()
+        the_chunk.pop("usage")
+        the_choice = the_chunk["choices"][0]
+        the_choice["finish_reason"] = the_finish_reason
+        the_message = next(a_value for a_value in the_choice.values() if isinstance(a_value, dict))
+        the_message.clear()
+        the_message.update(the_piece)
+        self._write_chunk(f"data: {json.dumps(the_chunk)}\n\n".encode("utf-8"))
+        self.wfile.flush()
+
+    def _the_slow_reply(self):
+        """A reply that takes about 12 seconds, a word at a time."""
+        self._start_the_stream()
+        try:
+            for _ in range(60):
+                self._write_a_piece({"role": "assistant", "content": " tick"})
+                time.sleep(0.2)
+            self._write_a_piece({}, "stop")
+            self._write_chunk(b"data: [DONE]\n\n")
+            self.wfile.write(b"0\r\n\r\n")
+        except OSError:
+            # nobody is reading any more
+            self.close_connection = True
+
+    def _the_tool_call(self):
+        """One tool call. False when the turn already has its answer."""
+        the_last = (_STATE.requests[-1].get("messages") or [{}])[-1]
+        if _STATE.mode == "needs_approval":
+            if the_last.get("role") != "user":
+                return False
+            the_tool = "the_risky_tool"
+        else:
+            # one step takes longer than the whole budget
+            time.sleep(1.5)
+            the_tool = "conversation_search"
+        the_arguments = json.dumps({"query": f"step {len(_STATE.requests)}"} if the_tool == "conversation_search" else {})
+        self._start_the_stream()
+        the_call = {"index": 0, "id": f"call_{len(_STATE.requests)}", "type": "function", "function": {"name": the_tool, "arguments": the_arguments}}
+        self._write_a_piece({"role": "assistant", "tool_calls": [the_call]})
+        self._write_a_piece({}, "tool_calls")
+        self._write_chunk(b"data: [DONE]\n\n")
+        self.wfile.write(b"0\r\n\r\n")
+        self.wfile.flush()
+        return True
+
+    def _write_chunk(self, the_bytes: bytes):
+        """One chunk, in the chunked encoding."""
+        self.wfile.write(f"{len(the_bytes):x}\r\n".encode("ascii"))
+        self.wfile.write(the_bytes)
+        self.wfile.write(b"\r\n")
 
     def do_POST(self):
         the_length = int(self.headers.get("Content-Length") or 0)
@@ -85,9 +134,13 @@ class _TheStubHandler(BaseHTTPRequestHandler):
         _STATE.headers = dict(self.headers)
 
         # The failure AFTER the first chunk: the stream carries one
-        # chunk with text, and then the connection breaks. The client
-        # sees the text and then the error - which is the failure the
-        # reviewer describes.
+        # chunk with text, and then it breaks. The client sees the text
+        # and then the failure - which is the failure the reviewer
+        # describes.
+        #
+        # The bytes are CHUNKED: a header that says chunked and
+        # unchunked bytes leaves the client reading the text as chunk
+        # headers, and the text never arrives.
         if _STATE.mode == "fail_after_text":
             the_chunk = json.dumps(
                 {
@@ -102,14 +155,47 @@ class _TheStubHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Transfer-Encoding", "chunked")
             self.end_headers()
-            self.wfile.write(f"data: {the_chunk}\n\n".encode("utf-8"))
+            self._write_chunk(f"data: {the_chunk}\n\n".encode("utf-8"))
             self.wfile.flush()
-            # the stream ends in the middle: the client sees a broken
-            # stream, and the turn failed
+            # the stream ends in the middle: the chunked body is
+            # truncated, and the client sees a broken stream
             self.close_connection = True
             return
 
-        the_status, the_body = self._the_body()
+        if _STATE.mode == "slow":
+            self._the_slow_reply()
+            return
+
+        if _STATE.mode == "error_after_text":
+            self._start_the_stream()
+            # enough text to pass the filter that holds back the newest words
+            for _ in range(40):
+                self._write_a_piece({"role": "assistant", "content": " hello there"})
+                time.sleep(0.02)
+            self._write_chunk(b'data: {"error": {"message": "the-private-text", "type": "server_error", "code": 500}}\n\n')
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+            return
+
+        if _STATE.mode in ("needs_approval", "slow_steps"):
+            if self._the_tool_call():
+                return
+
+        # The EMBEDDING request is not the chat: the provider's
+        # failure is about the CHAT, and an embedding call that fails
+        # with the same status would be a different failure. So the
+        # embedding is always answered normally.
+        the_path = self.path or ""
+        if "/embeddings" in the_path:
+            the_status = 200
+            the_body = {
+                "object": "list",
+                "data": [{"object": "embedding", "index": 0, "embedding": [0.1] * 768}],
+                "model": "the-stub-embed",
+                "usage": {"prompt_tokens": 1, "total_tokens": 1},
+            }
+        else:
+            the_status, the_body = self._the_body()
 
         # The client asks for a STREAM, so the stub answers with the
         # SSE form: the chunks, and then the DONE. The error answers
@@ -128,12 +214,14 @@ class _TheStubHandler(BaseHTTPRequestHandler):
 
         # the SSE form: the chunk, and then the DONE
         the_chunk = json.dumps(the_body)
-        the_payload = f"data: {the_chunk}\n\ndata: [DONE]\n\n".encode("utf-8")
         self.send_response(the_status)
         self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Content-Length", str(len(the_payload)))
+        self.send_header("Transfer-Encoding", "chunked")
         self.end_headers()
-        self.wfile.write(the_payload)
+        self._write_chunk(f"data: {the_chunk}\n\n".encode("utf-8"))
+        self._write_chunk(b"data: [DONE]\n\n")
+        self.wfile.write(b"0\r\n\r\n")
+        self.wfile.flush()
 
 
 def _the_free_port():
@@ -488,6 +576,9 @@ def the_live_world(the_live_app, the_live_identity):
             "model_endpoint": the_stub_url,
             "context_window": 128000,
             "handle": "openai/the-stub",
+            # native tool calls: in prompt mode the reply is held back
+            # until it is complete, and nothing here would really stream
+            "tool_calling_mode": "native",
         },
         "embedding_config": {
             "embedding_model": "the-stub-embed",
@@ -530,8 +621,6 @@ def test_a_normal_streamed_turn_completes_and_frees_the_conversation(the_live_wo
     )
     for a_chunk in the_stream:
         the_events.append(a_chunk)
-    with open("/tmp/w12_stub_saw.txt", "w") as the_file:
-        the_file.write(json.dumps(_STATE.requests)[:2000])
 
     # the client saw the reply
     the_text = "".join(
@@ -893,6 +982,215 @@ def test_a_malformed_body_is_refused_quickly(the_live_world):
 # --- the client's side --------------------------------------------------
 
 
+def _the_provider_failures(the_live_world, the_mode, the_expected_status, the_expected_type):
+    """The provider's failure reaches the client as ONE error.
+
+    Streamed and not streamed: the status, the error's type, the
+    no-retry header, one DONE, and the provider's text nowhere in the
+    run's row or in the log.
+    """
+    import httpx
+
+    the_client = _the_client(the_live_world["base_url"], the_live_world["token"], the_live_world["assertion"]())
+    the_agent = the_live_world["agent_id"]
+
+    # --- NOT streamed: the answer is a status and a body -----------
+    _STATE.mode = the_mode
+    _STATE.requests = []
+
+    with httpx.Client(follow_redirects=True, timeout=60) as the_http:
+        the_response = the_http.post(
+            f"{the_live_world['base_url']}/v1/openai/chat/completions",
+            json={"model": the_agent, "messages": [{"role": "user", "content": "hello"}]},
+            headers={
+                "Authorization": f"Bearer {the_live_world['token']}",
+                "X-Letta-User-Assertion": the_live_world["assertion"](),
+            },
+        )
+
+    assert the_response.status_code == the_expected_status, (
+        f"the provider's {the_mode} was {the_response.status_code}, not {the_expected_status}: "
+        f"{the_response.text[:200]}"
+    )
+    the_body = the_response.json()
+    assert "error" in the_body, f"the refusal is not the surface's shape: {the_body}"
+    assert the_body["error"]["type"] == the_expected_type, f"the error's type is {the_body['error']['type']}, not {the_expected_type}"
+    # the provider's own text never reaches the client
+    assert "the provider" not in the_response.text, f"the provider's text reached the client: {the_response.text[:200]}"
+
+    # --- streamed: ONE error, and then the DONE --------------------
+    _STATE.mode = the_mode
+    _STATE.requests = []
+
+    the_events = []
+    the_error = None
+    the_stream = the_client.chat.completions.create(
+        model=the_agent,
+        messages=[{"role": "user", "content": "hello"}],
+        stream=True,
+    )
+    try:
+        for a_chunk in the_stream:
+            the_events.append(a_chunk)
+    except Exception as the_exception:
+        the_error = the_exception
+
+    assert the_error is not None, f"the provider's {the_mode} did not raise: {the_events}"
+
+    # and the run's row carries no text
+    the_rows = _the_run_row(the_agent)
+    assert the_rows, "the failed turn wrote no run row"
+    the_row = the_rows[0]
+    the_row_text = json.dumps(the_row.metadata_ or {}, default=str)
+    assert "the provider" not in the_row_text, f"the provider's text is in the run's row: {the_row_text[:300]}"
+    assert the_row.status == "failed", f"the run is {the_row.status}, not failed"
+
+    # --- and the NEXT turn is a 200 --------------------------------
+    _STATE.mode = "normal"
+    _STATE.requests = []
+    the_next = the_client.chat.completions.create(
+        model=the_agent,
+        messages=[{"role": "user", "content": "again"}],
+        stream=True,
+    )
+    the_next_events = []
+    for a_chunk in the_next:
+        the_next_events.append(a_chunk)
+    assert the_next_events, "the next turn returned nothing"
+
+    # the mode is restored, or the next test inherits this one
+    _STATE.mode = "normal"
+    _STATE.requests = []
+
+
+def test_the_provider_text_is_in_neither_the_run_row_nor_the_log(the_live_world):
+    """The provider's text is in NEITHER the run's row NOR the log.
+
+    The row is read by any user of the organization, and the log is
+    read by the operator: the provider's text carries the model's
+    output, and it is in neither.
+    """
+    import logging
+
+    the_client = _the_client(the_live_world["base_url"], the_live_world["token"], the_live_world["assertion"]())
+    the_agent = the_live_world["agent_id"]
+
+    # The log is captured while the turn runs. Only the TREE's own
+    # loggers are captured: the httpx and the SDK's DEBUG lines carry
+    # the request and the response, and they are not on in production.
+    the_records = []
+
+    class _TheCapture(logging.Handler):
+        def emit(self, record):
+            try:
+                the_records.append((record.name, record.getMessage()))
+            except Exception:
+                pass
+
+    the_handler = _TheCapture()
+    the_handler.setLevel(logging.DEBUG)
+
+    the_tree_loggers = [
+        the_name
+        for the_name in logging.root.manager.loggerDict
+        if the_name.startswith("letta") or the_name.startswith("Letta")
+    ]
+    for the_name in the_tree_loggers:
+        logging.getLogger(the_name).addHandler(the_handler)
+
+    try:
+        _STATE.mode = "provider_500"
+        _STATE.requests = []
+        the_stream = the_client.chat.completions.create(
+            model=the_agent,
+            messages=[{"role": "user", "content": "hello"}],
+            stream=True,
+        )
+        try:
+            for a_chunk in the_stream:
+                pass
+        except Exception:
+            pass
+    finally:
+        for the_name in the_tree_loggers:
+            logging.getLogger(the_name).removeHandler(the_handler)
+
+    _STATE.mode = "normal"
+    _STATE.requests = []
+
+    # the LOG carries the type, and not the provider's text. The
+    # text the provider sent is "the provider failed" - and the log's
+    # line about the failure names the TYPE.
+    the_log_text = "\n".join(f"{the_name}: {the_message}" for the_name, the_message in the_records)
+    if "the provider failed" in the_log_text:
+        # the log lines that carry it
+        the_carrying = [
+            f"{the_name}: {the_message}"
+            for the_name, the_message in the_records
+            if "the provider failed" in the_message
+        ]
+        raise AssertionError(f"the provider's text is in the log: {the_carrying[:3]}")
+    assert "the provider failed" not in the_log_text, f"the provider's text is in the log: {the_log_text[:800]}"
+
+    # and the RUN's row carries no text either
+    the_rows = _the_run_row(the_agent)
+    assert the_rows, "the failed turn wrote no run row"
+    the_row = the_rows[0]
+    the_row_text = json.dumps(the_row.metadata_ or {}, default=str)
+    assert "the provider failed" not in the_row_text, f"the provider's text is in the run's row: {the_row_text[:300]}"
+
+
+def test_the_provider_failures_reach_the_client_as_one_error(the_live_world):
+    """The provider's failures reach the client as ONE error each.
+
+    The status, the error's own type, and the provider's text
+    nowhere - not in the client, not in the run's row.
+    """
+    for the_mode, the_expected_status, the_expected_type in (
+        ("provider_400", 500, "llm_error"),
+        ("provider_500", 500, "llm_error"),
+        ("provider_429", 429, "llm_rate_limit"),
+        # the provider refused the SERVER'S key: that is an upstream
+        # failure, and a 401 would tell the caller that its own key is
+        # wrong
+        ("provider_401", 502, "llm_authentication"),
+    ):
+        _the_provider_failures(the_live_world, the_mode, the_expected_status, the_expected_type)
+
+
+def test_the_parameters_that_cannot_be_parsed_are_refused(the_live_world):
+    """The parameters that cannot be parsed are refused with a 400."""
+    import httpx
+
+    the_headers = {
+        "Authorization": f"Bearer {the_live_world['token']}",
+        "X-Letta-User-Assertion": the_live_world["assertion"](),
+        "Content-Type": "application/json",
+    }
+
+    for the_extra, the_name in (
+        ({"n": "Infinity"}, "n"),
+        # not JSON by the book, but Python writes it and reads it
+        ({"n": float("inf")}, "n"),
+        ({"n": "2.0"}, "n"),
+        ({"logprobs": 0}, "logprobs"),
+        ({"stop": [1, 2, 3]}, "stop"),
+        ({"messages": [{"content": "no role here"}]}, "messages"),
+    ):
+        the_body = {"model": the_live_world["agent_id"], "messages": [{"role": "user", "content": "hi"}], **the_extra}
+        with httpx.Client(follow_redirects=True, timeout=60) as the_http:
+            the_response = the_http.post(
+                f"{the_live_world['base_url']}/v1/openai/chat/completions",
+                content=json.dumps(the_body),
+                headers=the_headers,
+            )
+        assert the_response.status_code == 400, (
+            f"{the_extra} was not a 400: {the_response.status_code} {the_response.text[:200]}"
+        )
+        the_error = the_response.json().get("error", {})
+        assert the_error.get("type") == "invalid_request", f"{the_extra} is not the surface's shape: {the_response.text[:200]}"
+
+
 def _the_client(the_base_url, the_token, the_assertion):
     """The REAL OpenAI client, pointed at the app."""
     from openai import OpenAI
@@ -1055,3 +1353,382 @@ def _seed_the_stub_provider(the_stub_url):
                 )
 
     asyncio.run(_seed())
+
+
+# --- the turns that do not end normally ---------------------------------
+
+
+@pytest.fixture(autouse=True)
+def the_stub_is_normal_again():
+    """Every case starts and ends with a stub that answers normally."""
+    _STATE.mode = "normal"
+    _STATE.requests = []
+    yield
+    _STATE.mode = "normal"
+    _STATE.requests = []
+
+
+def _the_call(the_world, the_method, the_path, **the_arguments):
+    import httpx
+
+    the_headers = {"Authorization": f"Bearer {the_world['token']}", "X-Letta-User-Assertion": the_world["assertion"]()}
+    with httpx.Client(follow_redirects=True, timeout=60) as the_http:
+        return the_http.request(the_method, f"{the_world['base_url']}{the_path}", headers=the_headers, **the_arguments)
+
+
+def _a_turn(the_world, the_stream, the_agent=None, the_text="hello"):
+    """One turn. Returns the status, the headers, the events and the body.
+
+    An event is "text", "DONE", ("error", its type) or ("finish", its reason).
+    """
+    the_body = {"model": the_agent or the_world["agent_id"], "stream": the_stream, "messages": [{"role": "user", "content": the_text}]}
+    the_response = _the_call(the_world, "POST", "/v1/openai/chat/completions", json=the_body)
+    the_events = []
+    for a_line in the_response.text.splitlines():
+        if a_line == "data: [DONE]":
+            the_events.append("DONE")
+        elif a_line.startswith("data: "):
+            the_chunk = json.loads(a_line[6:])
+            if the_chunk.get("error"):
+                the_events.append(("error", the_chunk["error"]["type"]))
+            elif the_chunk["choices"] and the_chunk["choices"][0].get("finish_reason"):
+                the_events.append(("finish", the_chunk["choices"][0]["finish_reason"]))
+            else:
+                the_events.append("text")
+    return the_response, the_events
+
+
+def _is_one_error(the_answer, the_stream, the_type, the_status):
+    """The turn ended in ONE error of this type, and says not to retry."""
+    the_response, the_events = the_answer
+    if the_stream:
+        the_ends = [an_event for an_event in the_events if an_event != "text"]
+        assert the_ends == [("error", the_type), "DONE"], f"the stream ended with {the_ends}"
+        return
+    assert the_response.status_code == the_status, f"{the_response.status_code}: {the_response.text[:200]}"
+    assert the_response.json()["error"]["type"] == the_type, the_response.text[:200]
+    assert the_response.headers.get("x-should-retry") == "false"
+
+
+def _the_next_turn_is_free(the_world, the_agent=None, the_seconds=5):
+    """The conversation is free again within a few seconds."""
+    _STATE.mode = "normal"
+    the_deadline = time.monotonic() + the_seconds
+    while True:
+        the_response, _ = _a_turn(the_world, False, the_agent)
+        if the_response.status_code == 200:
+            return
+        assert time.monotonic() < the_deadline, f"still {the_response.status_code}: {the_response.text[:200]}"
+        time.sleep(0.3)
+
+
+def _in_the_background(the_function):
+    from concurrent.futures import ThreadPoolExecutor
+
+    the_pool = ThreadPoolExecutor(1)
+    the_future = the_pool.submit(the_function)
+    the_pool.shutdown(wait=False)
+    return the_future
+
+
+def _wait_for_a_running_run(the_agent):
+    for _ in range(100):
+        the_rows = _the_run_row(the_agent)
+        if _STATE.requests and the_rows and the_rows[0].status == "running":
+            return the_rows[0]
+        time.sleep(0.1)
+    raise AssertionError("no run started")
+
+
+@pytest.mark.parametrize("the_stream", [True, False])
+def test_a_cancelled_turn_is_one_error_and_frees_the_conversation(the_live_world, the_stream):
+    the_agent = the_live_world["agent_id"]
+    _STATE.mode = "slow"
+    the_turn = _in_the_background(lambda: _a_turn(the_live_world, the_stream))
+    the_run = _wait_for_a_running_run(the_agent)
+    the_cancel = _the_call(the_live_world, "POST", f"/v1/agents/{the_agent}/messages/cancel", json={"run_ids": [the_run.id]})
+    assert the_cancel.status_code == 200, the_cancel.text[:200]
+    _is_one_error(the_turn.result(30), the_stream, "cancelled", 409)
+    assert _the_run_row(the_agent)[0].status == "cancelled"
+    _the_next_turn_is_free(the_live_world)
+
+
+@pytest.mark.parametrize("the_stream", [True, False])
+def test_a_turn_that_needs_an_approval_is_refused_until_it_is_answered(the_live_world, the_stream):
+    the_agent = the_live_world["agent_id"]
+    the_tool = _the_call(
+        the_live_world,
+        "POST",
+        "/v1/tools/",
+        json={
+            "source_code": 'def the_risky_tool() -> str:\n    """Do it."""\n    return "done"\n',
+            "source_type": "python",
+            "json_schema": {"name": "the_risky_tool", "description": "Do it.", "parameters": {"type": "object", "properties": {}, "required": []}},
+            "default_requires_approval": True,
+        },
+    )
+    if the_tool.status_code == 200:
+        the_tool_id = the_tool.json()["id"]
+    else:
+        # the other mode of this case made it already
+        the_tool_id = next(a_tool["id"] for a_tool in _the_call(the_live_world, "GET", "/v1/tools/?name=the_risky_tool").json())
+    the_attached = _the_call(the_live_world, "PATCH", f"/v1/agents/{the_agent}/tools/attach/{the_tool_id}")
+    assert the_attached.status_code == 200, the_attached.text[:200]
+
+    _STATE.mode = "needs_approval"
+    _is_one_error(_a_turn(the_live_world, the_stream), the_stream, "requires_approval", 409)
+    # a run that waits for a person has not failed
+    the_run = _the_run_row(the_agent)[0]
+    assert the_run.status == "completed", the_run.status
+
+    # until it is answered, both modes are refused, before a run starts
+    for a_mode in (True, False):
+        the_response, _ = _a_turn(the_live_world, a_mode)
+        assert the_response.status_code == 409, the_response.text[:200]
+        assert the_response.headers.get("x-should-retry") == "false"
+    assert _the_run_row(the_agent)[0].id == the_run.id, "a refused turn started a run"
+
+    # the native route answers it, and the surface works again
+    the_call_id = next(
+        a_call["id"]
+        for a_message in reversed(_the_call(the_live_world, "GET", f"/v1/conversations/{the_run.conversation_id}/messages?order=asc").json())
+        for a_call in [a_message.get("tool_call") or {}]
+        if a_message.get("message_type") == "approval_request_message"
+        for a_call in [{"id": a_call.get("tool_call_id")}]
+    )
+    the_answer = {"type": "approval", "approvals": [{"type": "approval", "tool_call_id": the_call_id, "approve": False}]}
+    the_response = _the_call(
+        the_live_world,
+        "POST",
+        f"/v1/conversations/{the_run.conversation_id}/messages",
+        json={"messages": [the_answer], "streaming": True},
+    )
+    assert the_response.status_code == 200, the_response.text[:200]
+    _the_next_turn_is_free(the_live_world)
+
+
+@pytest.mark.parametrize("the_stream", [True, False])
+def test_a_turn_that_runs_out_of_time_is_failed(the_live_world, monkeypatch, the_stream):
+    from letta.settings import settings
+
+    monkeypatch.setattr(settings, "run_wall_clock_seconds", 1)
+    _STATE.mode = "slow_steps"
+    _is_one_error(_a_turn(the_live_world, the_stream), the_stream, "max_wall_clock_exceeded", 500)
+    the_run = _the_run_row(the_live_world["agent_id"])[0]
+    assert (the_run.status, the_run.stop_reason) == ("failed", "max_wall_clock_exceeded")
+    monkeypatch.undo()
+    _the_next_turn_is_free(the_live_world)
+
+
+def test_a_client_that_leaves_a_stream_frees_the_conversation(the_live_world):
+    import httpx
+
+    the_agent = the_live_world["agent_id"]
+    _STATE.mode = "slow"
+    the_headers = {"Authorization": f"Bearer {the_live_world['token']}", "X-Letta-User-Assertion": the_live_world["assertion"]()}
+    the_body = {"model": the_agent, "stream": True, "messages": [{"role": "user", "content": "hello"}]}
+    with httpx.Client(timeout=30) as the_http:
+        with the_http.stream("POST", f"{the_live_world['base_url']}/v1/openai/chat/completions", headers=the_headers, json=the_body) as the_response:
+            for a_line in the_response.iter_lines():
+                if "tick" in a_line:
+                    break
+            # the reply was still going on when the client left
+            assert _the_run_row(the_agent)[0].status == "running"
+    _the_next_turn_is_free(the_live_world)
+    the_runs = _the_run_row(the_agent)
+    assert the_runs[-1].status == "failed", f"the abandoned run is {the_runs[-1].status}"
+
+
+@pytest.mark.parametrize("the_stream", [True, False])
+def test_a_database_lock_before_the_turn_says_when_to_retry(the_live_world, monkeypatch, the_stream):
+    from letta.orm.errors import DatabaseLockNotAvailableError
+    from letta.services.agent_manager import AgentManager
+
+    async def _locked(self, *args, **kwargs):
+        raise DatabaseLockNotAvailableError("the-private-text")
+
+    monkeypatch.setattr(AgentManager, "validate_agent_exists_async", _locked)
+    the_response, _ = _a_turn(the_live_world, the_stream)
+    assert the_response.status_code == 409, the_response.text[:200]
+    assert the_response.headers.get("retry-after") == "1"
+    assert "x-should-retry" not in the_response.headers
+    assert "the-private-text" not in the_response.text
+
+
+def test_the_surface_log_says_refused_or_failed(the_live_world):
+    """A refused request is INFO, a failed one is ERROR."""
+    import logging
+
+    the_records = []
+
+    class _TheCapture(logging.Handler):
+        def emit(self, record):
+            the_records.append((record.levelname, record.getMessage()))
+
+    the_logger = logging.getLogger("letta.surface")
+    the_handler, the_level = _TheCapture(), the_logger.level
+    the_logger.addHandler(the_handler)
+    the_logger.setLevel(logging.INFO)
+    try:
+        _a_turn(the_live_world, False, "agent-00000000-0000-4000-8000-00000000dead")
+        assert [a_level for a_level, _ in the_records] == ["INFO"], the_records
+        assert "refused" in the_records[0][1]
+        the_records.clear()
+
+        from unittest.mock import patch
+
+        from letta.services.agent_manager import AgentManager
+
+        with patch.object(AgentManager, "validate_agent_exists_async", side_effect=RuntimeError("the-private-text")):
+            _a_turn(the_live_world, False)
+        assert [a_level for a_level, _ in the_records] == ["ERROR"], the_records
+        assert "the-private-text" not in the_records[0][1]
+    finally:
+        the_logger.removeHandler(the_handler)
+        the_logger.setLevel(the_level)
+
+
+def test_the_provider_text_is_in_no_log_line_when_it_fails_in_mid_reply(the_live_world):
+    """The provider's own error event, after the first text."""
+    import logging
+
+    the_records = []
+
+    class _TheCapture(logging.Handler):
+        def emit(self, record):
+            the_records.append(self.format(record))
+
+    the_handler = _TheCapture()
+    the_loggers = [logging.getLogger(a_name) for a_name in list(logging.root.manager.loggerDict) if a_name.lower().startswith("letta")]
+    for a_logger in the_loggers:
+        a_logger.addHandler(the_handler)
+    try:
+        _STATE.mode = "error_after_text"
+        the_response, the_events = _a_turn(the_live_world, True)
+    finally:
+        for a_logger in the_loggers:
+            a_logger.removeHandler(the_handler)
+    assert the_events[0] == "text", the_events
+    assert [an_event for an_event in the_events if an_event != "text"][1:] == ["DONE"], the_events
+    the_run = _the_run_row(the_live_world["agent_id"])[0]
+    assert the_run.status == "failed"
+    assert "error" in (the_run.metadata_ or {}) or the_run.stop_reason == "llm_api_error"
+    for a_place in (the_response.text, json.dumps(the_run.metadata_, default=str), "\n".join(the_records)):
+        assert "the-private-text" not in a_place, a_place[:400]
+    _the_next_turn_is_free(the_live_world)
+
+
+def test_an_answer_that_is_not_streamed_carries_the_token_counts(the_live_world):
+    the_response, _ = _a_turn(the_live_world, False)
+    the_usage = the_response.json()["usage"]
+    assert (the_usage["prompt_tokens"], the_usage["completion_tokens"], the_usage["total_tokens"]) == (11, 7, 18)
+
+
+@pytest.mark.parametrize("the_stream", [True, False])
+@pytest.mark.parametrize(
+    ("the_mode", "the_type", "the_status"),
+    [
+        ("provider_400", "llm_error", 500),
+        ("provider_500", "llm_error", 500),
+        ("provider_429", "llm_rate_limit", 429),
+        ("provider_401", "llm_authentication", 502),
+    ],
+)
+def test_a_provider_failure_is_one_error_and_leaves_no_text(the_live_world, the_mode, the_type, the_status, the_stream):
+    _STATE.mode = the_mode
+    the_answer = _a_turn(the_live_world, the_stream)
+    _is_one_error(the_answer, the_stream, the_type, the_status)
+    the_run = _the_run_row(the_live_world["agent_id"])[0]
+    assert the_run.status == "failed"
+    assert the_run.metadata_["error"]["error_type"] == the_type
+    assert "the provider" not in json.dumps(the_run.metadata_, default=str) + the_answer[0].text
+    _the_next_turn_is_free(the_live_world)
+
+
+def _change_the_native_frames(monkeypatch, the_change):
+    """Change the frames between the native stream and the surface."""
+    from letta.services.streaming_service import StreamingService
+
+    the_real = StreamingService._create_error_aware_stream
+
+    def _changed(self, **the_arguments):
+        async def _the_frames():
+            async for a_frame in the_real(self, **the_arguments):
+                for a_new_frame in the_change(a_frame):
+                    yield a_new_frame
+
+        return _the_frames()
+
+    monkeypatch.setattr(StreamingService, "_create_error_aware_stream", _changed)
+
+
+@pytest.mark.parametrize("the_stream", [True, False])
+@pytest.mark.parametrize("the_frame", ["event: error\ndata: {broken\n\n", 'data: {"message_type": "stop_reason", broken\n\n'])
+def test_a_frame_that_cannot_be_read_is_an_error(the_live_world, monkeypatch, the_frame, the_stream):
+    """Even after a stop reason that says all went well."""
+    _change_the_native_frames(monkeypatch, lambda a_frame: [the_frame, a_frame] if a_frame.startswith("data: [DONE]") else [a_frame])
+    _is_one_error(_a_turn(the_live_world, the_stream), the_stream, "error", 500)
+
+
+@pytest.mark.parametrize("the_stream", [True, False])
+def test_a_stream_without_a_stop_reason_is_an_error(the_live_world, monkeypatch, the_stream):
+    _change_the_native_frames(monkeypatch, lambda a_frame: [] if '"stop_reason"' in a_frame else [a_frame])
+    _is_one_error(_a_turn(the_live_world, the_stream), the_stream, "stream_incomplete", 500)
+
+
+@pytest.mark.parametrize("the_stream", [True, False])
+def test_a_failure_in_the_transformer_is_one_error_and_the_run_still_ends(the_live_world, monkeypatch, the_stream):
+    from letta.services.streaming_service import OpenAIChatCompletionsStreamTransformer
+
+    def _fails(self, the_content):
+        raise RuntimeError("the-private-text")
+
+    monkeypatch.setattr(OpenAIChatCompletionsStreamTransformer, "_extract_text_content", _fails)
+    the_answer = _a_turn(the_live_world, the_stream)
+    _is_one_error(the_answer, the_stream, "server_error", 500)
+    assert "the-private-text" not in the_answer[0].text
+    # the native stream was read to its end
+    assert _the_run_row(the_live_world["agent_id"])[0].status == "completed"
+    monkeypatch.undo()
+    _the_next_turn_is_free(the_live_world)
+
+
+def test_a_cancelled_turn_stays_cancelled_when_the_client_leaves(the_live_world):
+    """What a stop button does: cancel, then close the stream."""
+    import httpx
+
+    the_agent = the_live_world["agent_id"]
+    _STATE.mode = "slow"
+    the_headers = {"Authorization": f"Bearer {the_live_world['token']}", "X-Letta-User-Assertion": the_live_world["assertion"]()}
+    the_body = {"model": the_agent, "stream": True, "messages": [{"role": "user", "content": "hello"}]}
+    with httpx.Client(timeout=30) as the_http:
+        with the_http.stream("POST", f"{the_live_world['base_url']}/v1/openai/chat/completions", headers=the_headers, json=the_body) as the_response:
+            # kept in a name: a dropped iterator closes the stream
+            the_lines = the_response.iter_lines()
+            for a_line in the_lines:
+                if "tick" in a_line:
+                    break
+            the_run = _the_run_row(the_agent)[0]
+            assert the_run.status == "running"
+            the_cancel = _the_call(the_live_world, "POST", f"/v1/agents/{the_agent}/messages/cancel", json={"run_ids": [the_run.id]})
+            assert the_cancel.status_code == 200, the_cancel.text[:200]
+    # long enough for the abandoned stream to be cleaned up
+    time.sleep(2)
+    assert _the_run_row(the_agent)[0].status == "cancelled"
+    _the_next_turn_is_free(the_live_world)
+
+
+def test_a_final_update_that_fails_still_frees_the_conversation(the_live_world, monkeypatch):
+    from letta.services.run_manager import RunManager
+
+    the_real = RunManager.update_run_by_id_async
+
+    async def _fails_at_the_end(self, *args, **kwargs):
+        if kwargs["update"].status in ("completed", "failed"):
+            raise RuntimeError("the-private-text")
+        return await the_real(self, *args, **kwargs)
+
+    monkeypatch.setattr(RunManager, "update_run_by_id_async", _fails_at_the_end)
+    _a_turn(the_live_world, True)
+    monkeypatch.undo()
+    _the_next_turn_is_free(the_live_world)

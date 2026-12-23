@@ -3201,7 +3201,10 @@ def test_the_non_streaming_error_comes_in_the_surface_shape(world, suite_app, th
     )
     the_parsed = the_response.json()
     assert "error" in the_parsed, f"the failure is not the surface's shape: {the_parsed}"
-    assert the_parsed["error"].get("type") == "internal_error", (
+    # The error's OWN type: the provider's failure is `llm_error`, and
+    # the generic `internal_error` of a 500 says nothing about what
+    # went wrong.
+    assert the_parsed["error"].get("type") == "llm_error", (
         f"the error's type is wrong: {the_parsed}"
     )
     assert the_parsed["error"].get("message"), f"the error carries no message: {the_parsed}"
