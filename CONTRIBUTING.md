@@ -67,7 +67,7 @@ First, install uv using [the official instructions here](https://docs.astral.sh/
 
 Once uv is installed, navigate to the theta directory and install the Theta project with uv:
 ```shell
-cd letta
+cd theta
 eval $(uv env activate)
 uv sync --all-extras
 ```
@@ -109,7 +109,7 @@ Now, the world is your oyster! Go ahead and craft your fabulous changes. 🎨
 
 
 #### Handling Database Migrations
-If you are running Theta for the first time, your database will be automatically be setup. If you are updating Letta, you may need to run migrations. To run migrations, use the following command:
+If you are running Theta for the first time, your database will be automatically be setup. If you are updating Theta, you may need to run migrations. To run migrations, use the following command:
 ```shell
 uv run alembic upgrade head
 ```
