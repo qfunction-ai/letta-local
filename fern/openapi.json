@@ -1,7 +1,7 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "Letta API",
+    "title": "Theta API",
     "version": "1.0.0"
   },
   "servers": [

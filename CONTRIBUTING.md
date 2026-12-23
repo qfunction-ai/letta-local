@@ -1,4 +1,4 @@
-# How to Contribute to Letta
+# How to Contribute to Theta
 
 Thank you for investing time in contributing to our project! Here's a guide to get you started.
 
@@ -12,7 +12,7 @@ In short: AI tools are welcome, but you must disclose their use, and a human mus
 
 ### 🍴 Fork the Repository
 
-First things first, let's get you a personal copy of Letta to play with. Think of it as your very own playground. 🎪
+First things first, let's get you a personal copy of Theta to play with. Think of it as your very own playground. 🎪
 
 1. Head over to the Theta repository (qfunction-ai/theta) on GitHub.
 2. In the upper-right corner, hit the 'Fork' button.
@@ -65,7 +65,7 @@ export LETTA_PG_URI="postgresql://${POSTGRES_USER:-letta}:${POSTGRES_PASSWORD:-l
 
 First, install uv using [the official instructions here](https://docs.astral.sh/uv/getting-started/installation/).
 
-Once uv is installed, navigate to the letta directory and install the Letta project with uv:
+Once uv is installed, navigate to the theta directory and install the Theta project with uv:
 ```shell
 cd letta
 eval $(uv env activate)
@@ -109,7 +109,7 @@ Now, the world is your oyster! Go ahead and craft your fabulous changes. 🎨
 
 
 #### Handling Database Migrations
-If you are running Letta for the first time, your database will be automatically be setup. If you are updating Letta, you may need to run migrations. To run migrations, use the following command:
+If you are running Theta for the first time, your database will be automatically be setup. If you are updating Letta, you may need to run migrations. To run migrations, use the following command:
 ```shell
 uv run alembic upgrade head
 ```
@@ -142,7 +142,7 @@ pytest -s tests
 If you added a major feature change, please add new tests in the `tests/` directory.
 
 ## 4. 🧩 Adding new dependencies
-If you need to add a new dependency to Letta, please add the package via `uv add <PACKAGE_NAME>`. This will update the `pyproject.toml` and `uv.lock` files. If the dependency does not need to be installed by all users, make sure to mark the dependency as optional in the `pyproject.toml` file and if needed, create a new extra under `[project.optional-dependencies]`.
+If you need to add a new dependency to Theta, please add the package via `uv add <PACKAGE_NAME>`. This will update the `pyproject.toml` and `uv.lock` files. If the dependency does not need to be installed by all users, make sure to mark the dependency as optional in the `pyproject.toml` file and if needed, create a new extra under `[project.optional-dependencies]`.
 
 ## 5. 🚀 Submitting Changes
 
@@ -179,7 +179,7 @@ Reach out by filing an issue on this GitHub repository (qfunction-ai/theta). For
 Thanks for making Theta even more fantastic!
 
 ## WIP - 🐋 Docker Development
-If you prefer to keep your resources isolated by developing purely in containers, you can start Letta in development with:
+If you prefer to keep your resources isolated by developing purely in containers, you can start Theta in development with:
 ```shell
 docker compose -f compose.yaml -f development.compose.yml up
 ```

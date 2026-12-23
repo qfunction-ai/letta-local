@@ -67,6 +67,8 @@ If the key is lost, only the stored secrets are lost: agents, memory, messages, 
 docker exec <container> theta deployment key-reset --discard-secrets --yes
 ```
 
+In images before 0.16.45 the command is `letta deployment key-reset`.
+
 which discards every stored secret (a dry run without `--yes` prints counts per table/column), writes a fresh key check, and then the secrets are re-entered through the API. Anything still running re-encrypts new writes with the current key.
 
 ## Maintenance mode

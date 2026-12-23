@@ -240,7 +240,7 @@ async def create_oauth_provider(
     logger.warning("create_oauth_provider is deprecated. Use ServerSideOAuth from letta.services.mcp.server_side_oauth instead.")
 
     client_metadata_dict = {
-        "client_name": "Letta",
+        "client_name": "Theta",
         "redirect_uris": [redirect_uri],
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],

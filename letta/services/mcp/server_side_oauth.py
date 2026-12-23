@@ -99,7 +99,7 @@ class ServerSideOAuth(OAuth):
         super().__init__(
             mcp_url=mcp_url,
             scopes=scopes,
-            client_name="Letta",
+            client_name="Theta",
             issuer=issuer,
         )
 

@@ -315,7 +315,7 @@ PSQLALTER
                         else
                             echo "  ERROR: postgres restart after hba convergence failed."
                             echo "  The running server still honors the OLD (trust) pg_hba. Refusing to start"
-                            echo "  the Letta server on trust auth. Fix pg_hba.conf manually and re-run."
+                            echo "  the Theta server on trust auth. Fix pg_hba.conf manually and re-run."
                             exit 1
                         fi
                     fi
@@ -477,6 +477,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "Starting Letta Server at http://$HOST:$PORT..."
+echo "Starting Theta Server at http://$HOST:$PORT..."
 echo "Executing: $CMD"
 exec $CMD

@@ -2089,7 +2089,7 @@ fi
 #
 # UA: Wikimedia policy expects a descriptive UA with contact info and can
 # 403 generic ones — this check passes a compliant rig UA via the
-# user_agent parameter (production default stays Letta/{version}).
+# user_agent parameter (production default stays Theta/{version}).
 echo "== check 23b: SSRF refusals end-to-end (fetch_webpage) =="
 # The maintainer: fetch_webpage must REFUSE link-local and loopback
 # targets end to end, with a positive control that a public fetch works.

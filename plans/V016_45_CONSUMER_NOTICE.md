@@ -11,20 +11,40 @@ version 0.16.44.
 - **The new name:** Theta.
 - **The new image address:** `ghcr.io/qfunction-ai/theta`. The old
   address, `ghcr.io/qfunction-ai/letta-local`, gets **no new
-  versions**; the versions already published there stay where they
-  are.
+  versions** (its `latest` tag stays at the last old release, so it
+  gets no security fixes); the versions already published there stay
+  where they are.
 - **The new command:** `theta`, next to `letta`. Both start the same
   program, and `letta` keeps working, so nothing that calls `letta`
-  has to change.
+  has to change. After an update of a source install, run
+  `pip install -e '.[postgres,server]'` again to get the new command.
+- **Checking the signature of an older image:** images up to 0.16.44
+  are at the old address and were signed under the old repository name.
+  For those, use `letta-local` in place of `theta` in both the
+  certificate identity and the image address.
+- **The server names itself `Theta` to other servers.** The
+  `User-Agent` of its web requests changes from `Letta/…` to
+  `Theta/…`, and from `LettaBot/1.0` to `ThetaBot/1.0`. If a server
+  of yours lets the old value through by name, add the new one.
 
-**An installation needs one change: the address of the image.** Pull
-`ghcr.io/qfunction-ai/theta:0.16.45` instead of
-`ghcr.io/qfunction-ai/letta-local:0.16.45`.
+**For the new name, an installation needs one change: the address of
+the image.** Use `ghcr.io/qfunction-ai/theta:0.16.45` in place of
+`ghcr.io/qfunction-ai/letta-local:0.16.44`. This release has other
+changes that need action, so read the sections below first.
 
-Everything else keeps its name, so nothing else has to change:
+**With Docker Compose, copy the agents' files out before you update**
+(see "The compose stack keeps the agents' files" below). Update in the
+folder you already have: Compose names containers and volumes after the
+folder, and the database is in its `.persist/pgdata`. A new clone in
+another folder starts empty.
+
+**With `docker run`,** stop and remove the old container first, and
+mount the volumes you already have, under their own names.
+
+These names stay:
 
 - every `LETTA_…` setting, and the volume `/data/letta`;
-- the database, its user and its volumes, and the container names in
+- the database, its user and its volumes, and the service names in
   `compose.yaml`;
 - the Python package `letta` and every import of it;
 - the `letta` command;

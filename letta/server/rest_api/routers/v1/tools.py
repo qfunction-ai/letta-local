@@ -652,7 +652,7 @@ async def add_mcp_server_to_config(
     if isinstance(request, StdioServerConfig) and tool_settings.mcp_disable_stdio:
         raise HTTPException(
             status_code=400,
-            detail="stdio is not supported in the current environment, please use a self-hosted Letta server in order to add a stdio MCP server",
+            detail="stdio is not supported in the current environment, please use a self-hosted Theta server in order to add a stdio MCP server",
         )
 
     if tool_settings.mcp_read_from_config:

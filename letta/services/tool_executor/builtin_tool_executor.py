@@ -674,7 +674,7 @@ class LettaBuiltinToolExecutor(ToolExecutor):
                     resp = session.get(
                         current,
                         timeout=30,
-                        headers={"User-Agent": "Mozilla/5.0 (compatible; LettaBot/1.0)"},
+                        headers={"User-Agent": "Mozilla/5.0 (compatible; ThetaBot/1.0)"},
                         allow_redirects=False,
                         stream=True,
                         verify=True,

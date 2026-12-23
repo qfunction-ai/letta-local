@@ -66,6 +66,7 @@ Without `LETTA_PG_URI` the server uses SQLite. Don't: a new SQLite database can'
 ### 1. Install
 
 ```bash
+git clone https://github.com/qfunction-ai/theta.git
 cd theta
 pip install -e '.[postgres,server]'
 ```
@@ -170,6 +171,10 @@ To start again later: `docker start letta-postgres`, load `.env` (step 2), set `
 ## Run the published image
 
 The image holds the server and a Postgres 17. It needs two volumes: one for the database, and one for the encryption key, the passwords and the agents' files. **Without them you lose all of it when the container is replaced.**
+
+**Upgrading?** Keep your `letta.env`, stop and remove the old
+container, and use the names of your own volumes in place of
+`letta-db` and `letta-data`. New names start empty.
 
 ```bash
 # outside the repository; never commit letta.env
@@ -463,7 +468,7 @@ The strongest parts:
 - **Policies and approvals before a tool runs,** by tool name and by argument. If the policy can't be loaded, every tool is denied.
 - **Data stays data.** Tool results and files are marked as data for the model, and memory text can't pose as a part of the prompt.
 - **An identity for every app,** with a credential of its own that you can revoke, and signed statements that name the user.
-- **Hard limits for every run** on tokens, time and steps.
+- **Limits for every run** on tokens, time and steps, checked between the steps.
 - **A release you can verify:** locked packages, a scanned and signed image, and an SBOM.
 
 We grade strictly: a verdict is never better than its weakest part, so "partly covered" means that real protection is there and something is left to plan for. The tables name both. This is our own assessment, not a certification. [docs/owasp.md](docs/owasp.md) has the details.
@@ -472,14 +477,14 @@ We grade strictly: a verdict is never better than its weakest part, so "partly c
 
 | Risk | Verdict | What Theta does | What to plan for |
 |---|---|---|---|
-| LLM01 Prompt Injection | Partly covered | Marks tool results and files as data, and warns about known injection phrases | A model can still be fooled: give agents few tools, and approve what matters |
+| LLM01 Prompt Injection | Partly covered | Marks tool results and files as data and, for the default agent type, warns about known injection phrases | A model can still be fooled: give agents few tools, and approve what matters |
 | LLM02 Sensitive Information Disclosure | Partly covered | Encrypts stored keys and tokens, and keeps the server's own secrets out of tools | Messages, memory and files aren't encrypted: encrypt disks and backups |
 | LLM03 Excessive Agency | Partly covered | Policies and approvals for each agent, and no network for sandboxed tools by default | Attached tools are allowed until you write a rule |
 | LLM04 Supply Chain | Partly covered | Locked packages, a scanned and signed image, an SBOM | Model files aren't checked: use sources you trust |
 | LLM05 Data and Model Poisoning | Not covered | Removes hidden characters from files and memory | Decide who may upload files and write to memory |
 | LLM06 Unbounded Consumption | Partly covered | Limits on tokens, time and steps for each run | There is no limit per user or app: put a proxy with rate limits in front |
 | LLM07 Misinformation | For your app to handle | Asks the model to name its sources | Show the sources, and have a person check what matters |
-| LLM08 Hidden Context Exposure | Partly covered | A marker in the hidden context raises an alarm when it leaks | It finds copies only: keep secrets out of prompts and memory |
+| LLM08 Hidden Context Exposure | Partly covered | Puts a marker in the hidden context: a tool call that holds it is blocked, and an answer that holds it is cleaned and recorded | It finds copies only: keep secrets out of prompts and memory |
 | LLM09 Vector and Embedding Weaknesses | Partly covered | Keeps each organization's memory and searches apart | Users of one agent share its memory: use separate agents where data must not mix |
 | LLM10 Improper Output Handling | Partly covered | Treats model output as data when the server itself uses it | The answer reaches your app unchecked: escape it before you use it |
 
@@ -558,6 +563,8 @@ cosign verify \
 ```
 
 Replace `v0.16.45` with the release tag you pulled (the image tag drops the leading `v`). A signature whose certificate identity does not match this workflow at that tag reference refuses to verify.
+
+**Checking the signature of an older image:** images up to 0.16.44 are at the old address and were signed under the old repository name. For those, use `letta-local` in place of `theta` in both the certificate identity and the image address.
 
 ## Run the tests
 

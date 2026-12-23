@@ -138,7 +138,7 @@ async def _fetch_image_from_url(
     # Connect timeout is half of total timeout, capped at 3 seconds
     connect_timeout = min(timeout_seconds / 2, 3.0)
     timeout = httpx.Timeout(timeout_seconds, connect=connect_timeout)
-    base_headers = {"User-Agent": user_agent or f"Letta/{__version__}"}
+    base_headers = {"User-Agent": user_agent or f"Theta/{__version__}"}
 
     # SSRF guard: validate the destination in the SAME lookup that
     # yields the pin — one DNS resolution per URL, ever. Pin the connection

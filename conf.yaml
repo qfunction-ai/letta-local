@@ -1,4 +1,4 @@
-# Letta Configuration File
+# Theta Configuration File
 # Place at ~/.letta/conf.yaml, ./conf.yaml, or set LETTA_CONFIG_PATH
 # Environment variables take precedence over config file values
 #

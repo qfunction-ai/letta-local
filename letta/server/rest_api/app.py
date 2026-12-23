@@ -141,7 +141,7 @@ def generate_openapi_schema(app: FastAPI):
 
     letta_docs = app.openapi_schema.copy()
     letta_docs["paths"] = {k: v for k, v in letta_docs["paths"].items() if not k.startswith("/openai")}
-    letta_docs["info"]["title"] = "Letta API"
+    letta_docs["info"]["title"] = "Theta API"
     letta_docs["components"]["schemas"]["LettaMessageUnion"] = create_letta_message_union_schema()
     letta_docs["components"]["schemas"]["LettaMessageContentUnion"] = create_letta_message_content_union_schema()
     letta_docs["components"]["schemas"]["LettaAssistantMessageContentUnion"] = create_letta_assistant_message_content_union_schema()
@@ -605,7 +605,7 @@ def create_application() -> "FastAPI":
     """the application start routine"""
     # global server
     # server = SyncServer(default_interface_factory=lambda: interface())
-    print(f"\n[[ Letta server // v{letta_version} ]]")
+    print(f"\n[[ Theta server // v{letta_version} ]]")
 
     if SENTRY_ENABLED:
         sentry_sdk.init(
@@ -736,7 +736,7 @@ def create_application() -> "FastAPI":
         },
         swagger_ui_parameters={"docExpansion": "none"},
         # openapi_tags=TAGS_METADATA,
-        title="Letta",
+        title="Theta",
         summary="Create LLM agents with long-term memory and custom tools 📚🦙",
         version=letta_version,
         debug=debug_mode,  # if True, the stack trace will be printed in the response

@@ -300,7 +300,7 @@ def test_the_release_tags_are_created_from_the_index_digest_and_the_sha_referenc
 
 def test_the_workflow_derives_the_image_name_from_the_repository():
     text = WORKFLOW.read_text()
-    assert "qfunction-ai/theta" not in text, "the image name must come from github.repository, not a hardcoded repo string"
+    assert not re.search(r"qfunction-ai/(theta|letta-local)", text), "the image name must come from github.repository, not a hardcoded repo string"
     workflow = _workflow()
     assert workflow["env"]["IMAGE_NAME"] == "${{ github.repository }}", "IMAGE_NAME must derive from github.repository"
 
