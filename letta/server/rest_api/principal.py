@@ -12,6 +12,10 @@ from typing import Literal, Optional
 
 from fastapi import HTTPException, Request
 
+from letta.log import get_logger
+
+logger = get_logger(__name__)
+
 
 class Principal:
     """Who the request is for. kind is exactly one of:
@@ -102,6 +106,25 @@ async def _write_admin_scope_denied_event(principal, path: str) -> None:
         pass
 
 
+async def write_admin_refused_event(reason: str, path: str) -> None:
+    """Record that the admin credential was refused on an app's route. It
+    has no app, so it has its own rate limit."""
+    try:
+        from letta.server.rest_api import dependencies as _deps
+
+        await _deps._write_auth_denial_event(
+            "admin",
+            reason,
+            path,
+            None,
+            _deps._denial_windows,
+            principal_scope="deployment",
+        )
+    except Exception as e:
+        # the refusal must never be masked by an audit failure
+        logger.error(f"The refusal of the admin credential was not recorded: {type(e).__name__}")
+
+
 async def enforce_principal(request: Request) -> Principal:
     """App-level guard (a global dependency): the route must not run
     without a principal, and the matched route's scope decides who may
@@ -162,7 +185,7 @@ async def enforce_principal(request: Request) -> Principal:
     # is already unauthenticated by design, so the refusal would break
     # the local development mode without adding anything.
     if principal.kind == "admin" and is_openai_surface_route(path) and not getattr(principal, "insecure", False):
-        await _write_admin_scope_denied_event(principal, path)
+        await write_admin_refused_event("admin_credential_refused_on_openai_surface", path)
         raise HTTPException(
             status_code=403,
             detail="the admin credential is not accepted on the OpenAI-compatible surface; use an app credential with a delegated assertion",

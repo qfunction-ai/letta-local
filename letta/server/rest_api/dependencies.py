@@ -56,45 +56,57 @@ def _is_openai_surface_route(path_template: Optional[str]) -> bool:
     return is_openai_surface_route(path_template)
 
 
-async def _write_auth_denial_event(app_id: str, reason: str, route: Optional[str], config, windows: dict) -> None:
-    """Write the auth-denial audit event for one app request:
-    principal_id is the app, idp_issuer is the app's CONFIGURED issuer,
+async def _write_auth_denial_event(
+    app_id: str,
+    reason: str,
+    route: Optional[str],
+    config,
+    windows: dict,
+    principal_scope: str = "app",
+    window_key: Optional[str] = None,
+) -> None:
+    """Write the auth-denial audit event for one app request (or, with
+    app_id "admin" and principal_scope "deployment", for the admin
+    credential): principal_id is the app, idp_issuer is the app's CONFIGURED issuer,
     idp_subject is NEVER recorded (the claim is unverified by definition
     here). Rate-limited per app — the first N per window individually,
-    then one overflow summary when the cap is first crossed. ERROR-classed
+    then one overflow summary when the cap is first crossed. A reason
+    that is ordinary noise gets a window of its own (window_key), so it
+    does not use up the one the serious refusals share. ERROR-classed
     on write failure; the denial itself still returns 401."""
     import time as _time
 
     from letta.security.audit import Attribution, AuditLogger, audit_log
 
-    window = windows.get(app_id)
+    window_key = window_key or app_id
+    window = windows.get(window_key)
     now = _time.monotonic()
     if window is None or now - window[0] >= _DENIAL_WINDOW_SECONDS:
         window = (now, 0, 0)
-        windows[app_id] = window
+        windows[window_key] = window
     count = window[1] + 1
     overflow = window[2]
     issuer = _configured_issuer_for(app_id, config)
     if count > _DENIAL_MAX_PER_WINDOW:
         overflow += 1
-        windows[app_id] = (window[0], count, overflow)
+        windows[window_key] = (window[0], count, overflow)
         if count == _DENIAL_MAX_PER_WINDOW + 1:
             # one summary event when the cap is first crossed
             await audit_log(
                 AuditLogger(),
                 event_type="auth_request_denied_overflow",
-                event_data={"route": route},
+                event_data={"route": route, "reason": reason},
                 scope="deployment",
-                attribution=Attribution(principal_id=app_id, idp_issuer=issuer, idp_subject=None, principal_scope="app"),
+                attribution=Attribution(principal_id=app_id, idp_issuer=issuer, idp_subject=None, principal_scope=principal_scope),
             )
         return
-    windows[app_id] = (window[0], count, overflow)
+    windows[window_key] = (window[0], count, overflow)
     await audit_log(
         AuditLogger(),
         event_type="auth_request_denied",
         event_data={"reason": reason, "route": route},
         scope="deployment",
-        attribution=Attribution(principal_id=app_id, idp_issuer=issuer, idp_subject=None, principal_scope="app"),
+        attribution=Attribution(principal_id=app_id, idp_issuer=issuer, idp_subject=None, principal_scope=principal_scope),
     )
 
 if TYPE_CHECKING:
@@ -252,26 +264,7 @@ async def get_headers(
         # then a count — a flood of bad assertions cannot fill the
         # events table. The windows live at MODULE level (a per-request
         # dict would reset on every request and never limit).
-        async def _admin_denial_event(route: Optional[str]) -> None:
-            """The ADMIN-scope denial write: the principal is the
-            deployment, not an app, so the app-scoped writer (which
-            needs an app id) cannot be used. The event records the route
-            and the reason and NO subject."""
-            try:
-                from letta.security.audit import AuditLogger, SecurityEventType
-
-                await AuditLogger().log(
-                    event_type=SecurityEventType.AUTH_REQUEST_DENIED.value,
-                    event_data={"route": route, "reason": "admin_credential_refused_on_openai_surface"},
-                    scope="deployment",
-                    principal_id="admin",
-                    principal_scope="deployment",
-                )
-            except Exception:
-                # the event write must not break the refusal
-                pass
-
-        async def _auth_denial_event(reason: str, config=None) -> None:
+        async def _auth_denial_event(reason: str, config=None, window_key: Optional[str] = None) -> None:
             """The get_headers denial write: module-level helper (so the
             denial path is testable directly), rate-limited per app."""
             await _write_auth_denial_event(
@@ -280,6 +273,7 @@ async def get_headers(
                 route=path_template,
                 config=config,
                 windows=_denial_windows,
+                window_key=window_key,
             )
 
         if principal is not None and principal.kind == "admin":
@@ -302,12 +296,17 @@ async def get_headers(
                 # the refusal would break the local development mode
                 # without adding anything.
                 if _is_openai_surface_route(path_template):
-                    await _admin_denial_event(path_template)
+                    from letta.server.rest_api.principal import write_admin_refused_event
+
+                    await write_admin_refused_event("admin_credential_refused_on_openai_surface", path_template)
                     raise HTTPException(
                         status_code=403,
                         detail="the admin credential is not accepted on the OpenAI-compatible surface; use an app credential with a delegated assertion",
                     )
                 if on_data_plane and settings.admin_data_plane != "allow":
+                    from letta.server.rest_api.principal import write_admin_refused_event
+
+                    await write_admin_refused_event("admin_credential_refused_on_data_route", path_template)
                     raise HTTPException(
                         status_code=403,
                         detail="the admin credential is not accepted on data routes; use an app credential, or set LETTA_ADMIN_DATA_PLANE=allow",
@@ -340,6 +339,8 @@ async def get_headers(
 
             actor = await UserManager().get_actor_or_default_async(actor_id=actor_id)
         elif principal is not None and principal.kind == "app":
+            # an app that forgets its assertions makes many of these
+            no_assertion = f"{principal.app_id}:no_assertion"
             # The OpenAI-compatible surface REQUIRES the delegated
             # assertion. Without it the actor would be resolved
             # WITHOUT the app's assertion - either the synthetic
@@ -355,7 +356,7 @@ async def get_headers(
                 request.headers.get("X-Letta-User-Assertion") is None
                 and _is_openai_surface_route(path_template)
             ):
-                await _auth_denial_event("assertion_required_on_openai_surface")
+                await _auth_denial_event("assertion_required_on_openai_surface", window_key=no_assertion)
                 raise HTTPException(status_code=401, detail="Unauthorized")
             # : the trusted client `user_id` header is ENDED for
             # apps. A header on an app request is 401 — whether or not
@@ -421,6 +422,7 @@ async def get_headers(
                     except Exception:
                         # fail closed: a config load error refuses
                         # verification generically
+                        await _auth_denial_event("identity_config_unavailable")
                         raise HTTPException(status_code=401, detail="Unauthorized")
                     if not identity_config_raw and _is_openai_surface_route(path_template):
                         # ON THE SURFACE the assertion must be
@@ -429,7 +431,7 @@ async def get_headers(
                         # the synthetic app-context actor is not an
                         # acceptable fallback here, and a junk assertion
                         # header must not pass for a verified one.
-                        await _auth_denial_event("assertion_required_on_openai_surface")
+                        await _auth_denial_event("assertion_required_on_openai_surface", window_key=no_assertion)
                         raise HTTPException(status_code=401, detail="Unauthorized")
                 if assertion is not None and identity_config_raw:
                     from letta.schemas.app_identity import AppIdentityConfig
@@ -445,12 +447,18 @@ async def get_headers(
                         raise HTTPException(status_code=401, detail="Unauthorized")
 
                     try:
+                        the_keys = await _resolve_oidc_keys(principal.app_id, identity_config)
+                    except HTTPException:
+                        await _auth_denial_event("assertion_keys_unavailable", identity_config)
+                        raise
+
+                    try:
                         verified = verify_user_assertion(
                             assertion,
                             identity_config,
                             principal.app_id,
                             await get_deployment_id_async(),
-                            jwks_keys=await _resolve_oidc_keys(principal.app_id, identity_config),
+                            jwks_keys=the_keys,
                         )
                     except AppIdentityError as e:
                         # an unknown kid with a jwks_uri configured may
@@ -479,6 +487,9 @@ async def get_headers(
 
                     attachments = await _attached_orgs(principal)
                     org_ids = [attachment.organization_id for attachment in attachments]
+                    if not org_ids:
+                        await _auth_denial_event("app_without_organization", identity_config)
+                        raise HTTPException(status_code=401, detail="Unauthorized")
                     if len(org_ids) > 1 and not identity_config.organization_claim:
                         # more than one organization and no claim to
                         # disambiguate: refuse rather than guess
@@ -487,10 +498,14 @@ async def get_headers(
                     if identity_config.organization_claim:
                         candidates = [org for org in org_ids if verified.organization == org]
                         if len(candidates) == 0:
+                            # signed and valid, but for an organization
+                            # that is not one of the app's, or for none
+                            await _auth_denial_event("organization_not_allowed", identity_config)
                             raise HTTPException(status_code=401, detail="Unauthorized")
                         if len(candidates) > 1:
                             # the claim matched two of the app's
                             # organizations: ambiguous, refused
+                            await _auth_denial_event("organization_ambiguous", identity_config)
                             raise HTTPException(status_code=401, detail="Unauthorized")
                         target_org = candidates[0]
                     else:
@@ -520,6 +535,7 @@ async def get_headers(
                         principal_id=principal.app_id, idp_issuer=None, idp_subject=None, principal_scope="app"
                     )
                 else:
+                    await _auth_denial_event("assertion_required", window_key=no_assertion)
                     raise HTTPException(status_code=401, detail="Unauthorized")
 
         # the request attribution, built ONCE here and carried explicitly

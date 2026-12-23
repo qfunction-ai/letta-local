@@ -118,9 +118,9 @@ def _record_denial_reasons(monkeypatch, sink: list):
         return
 
 
-    async def _recording(app_id, reason, route=None, config=None, windows=None):
+    async def _recording(app_id, reason, route=None, config=None, windows=None, principal_scope="app", window_key=None):
         sink.append(str(reason))
-        return await _real(app_id, reason, route, config, windows or {})
+        return await _real(app_id, reason, route, config, windows or {}, principal_scope, window_key)
 
     monkeypatch.setattr(_deps, "_write_auth_denial_event", _recording, raising=False)
 
