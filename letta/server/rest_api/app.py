@@ -16,10 +16,9 @@ import uvicorn
 # Enable Python fault handler to get stack traces on segfaults
 faulthandler.enable()
 
-import orjson
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, ORJSONResponse
+from fastapi.responses import JSONResponse
 from marshmallow import ValidationError
 from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
 from starlette.middleware.cors import CORSMiddleware
@@ -61,7 +60,6 @@ from letta.errors import (
     NoActiveRunsToCancelError,
     PendingApprovalError,
 )
-from letta.helpers.json_helpers import sanitize_unicode_surrogates
 from letta.helpers.pinecone_utils import get_pinecone_indices, should_use_pinecone, upsert_pinecone_indices
 from letta.jobs.scheduler import start_scheduler_with_leader_election
 from letta.log import apply_the_exception_rule_everywhere, get_logger
@@ -82,35 +80,11 @@ from letta.schemas.letta_message_content import (
     create_letta_user_message_content_union_schema,
 )
 from letta.server.constants import REST_DEFAULT_PORT
-
-
-class SafeORJSONResponse(ORJSONResponse):
-    """ORJSONResponse that handles Python strings containing UTF-8 surrogates.
-
-    LLM responses or user input can occasionally contain surrogate characters
-    (U+D800–U+DFFF) which are valid in Python str but illegal in UTF-8.
-    Standard orjson serialisation rejects them with:
-        TypeError: str is not valid UTF-8: surrogates not allowed
-    This subclass catches that error, strips the surrogates, and retries.
-    """
-
-    def render(self, content) -> bytes:
-        try:
-            return super().render(content)
-        except TypeError as exc:
-            if "surrogates" not in str(exc):
-                raise
-            sanitized = sanitize_unicode_surrogates(content)
-            return orjson.dumps(
-                sanitized,
-                option=orjson.OPT_NON_STR_KEYS | orjson.OPT_SERIALIZE_NUMPY,
-            )
-
-
 from letta.server.global_exception_handler import setup_global_exception_handlers
 
 # NOTE(charles): these are extra routes that are not part of v1 but we still need to mount to pass tests
 from letta.server.rest_api.interface import StreamingServerInterface
+from letta.server.rest_api.json_response import SafeJSONResponse
 from letta.server.rest_api.middleware import AuthMiddleware, LoggingMiddleware, RequestIdMiddleware
 from letta.server.rest_api.principal import enforce_principal
 from letta.server.rest_api.route_scopes import is_openai_surface_route, request_route_template
@@ -741,7 +715,7 @@ def create_application() -> "FastAPI":
         version=letta_version,
         debug=debug_mode,  # if True, the stack trace will be printed in the response
         lifespan=lifespan,
-        default_response_class=SafeORJSONResponse,  # Use orjson for 10x faster JSON serialization, with surrogate safety
+        default_response_class=SafeJSONResponse,
         # v0.16.44: app-level, middleware-independent guard — a
         # request that reaches a route without request.state.principal is
         # 401, so a middleware-order change fails closed

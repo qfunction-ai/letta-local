@@ -3,11 +3,10 @@ import json
 from datetime import datetime
 from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
-import orjson
 from fastapi import APIRouter, Body, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from starlette.responses import Response, StreamingResponse
+from starlette.responses import StreamingResponse
 
 from letta.agents.agent_loop import AgentLoop
 from letta.agents.base_agent_v2 import BaseAgentV2
@@ -63,6 +62,7 @@ from letta.schemas.user import User
 from letta.security.block_writer import PrincipalWriter
 from letta.serialize_schemas.pydantic_agent_schema import AgentSchema
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
+from letta.server.rest_api.json_response import IndentedJSONResponse
 from letta.server.rest_api.principal import principal_storage_id
 from letta.server.server import SyncServer
 from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
@@ -292,14 +292,7 @@ async def count_agents(
     )
 
 
-class IndentedORJSONResponse(Response):
-    media_type = "application/json"
-
-    def render(self, content: Any) -> bytes:
-        return orjson.dumps(content, option=orjson.OPT_INDENT_2)
-
-
-@router.get("/{agent_id}/export", response_class=IndentedORJSONResponse, operation_id="export_agent")
+@router.get("/{agent_id}/export", response_class=IndentedJSONResponse, operation_id="export_agent")
 async def export_agent(
     agent_id: str = AgentId,
     max_steps: int = Query(100, deprecated=True),
@@ -355,7 +348,7 @@ class ExportAgentRequest(BaseModel):
     )
 
 
-@router.post("/{agent_id}/export", response_class=IndentedORJSONResponse, operation_id="export_agent_with_skills")
+@router.post("/{agent_id}/export", response_class=IndentedJSONResponse, operation_id="export_agent_with_skills")
 async def export_agent_with_skills(
     agent_id: str = AgentId,
     request: Optional[ExportAgentRequest] = Body(default=None),

@@ -273,6 +273,10 @@ The integrations that can sample the model's prompt and completion — the **Ope
 
 The image no longer contains `pypdf`, `striprtf`, `llama-parse`, `llama-cloud` or any `llama-index` package except its core and its workflows. Nothing in the server used them, and the `pypdf` version they required has a known vulnerability. PDF files are read as before. If a tool of yours imports one of these libraries from the server's own environment, build an image of your own that contains it: the local sandbox does not install the requirements of a tool.
 
+**`orjson` is gone too, and this is a reason to update.** It wrote the JSON of nearly every answer. Four vulnerabilities in it became known in December 2026 (among them CVE-2026-120506 and CVE-2026-111186): certain nested lists can make it write past its memory, and there is no fixed version. An answer can hold lists that an app sent, for example in an agent's metadata. The server now uses Python's own JSON encoder, and the answers look the same. A tool of yours that imports `orjson` from the server's environment needs another library. **0.16.44 and older versions contain `orjson`.**
+
+**An uploaded Word file can't make the server open links any more.** A Word file can link an image instead of holding it. The library that reads these files (`mammoth`, CVE-2025-11849) opened such a link: an address in the server's network, or a file on the server. What it read did not reach the text, but the request was sent. The image now has a version that doesn't do this. **0.16.44 and older versions are affected** if an app or a user can upload files.
+
 ### The server downloads nothing when it starts
 
 The server no longer tries to download sentence-splitting data at startup. The data ships with the library that uses it, so splitting files works without internet access, as before.
