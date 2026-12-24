@@ -1806,6 +1806,18 @@ class LettaAgentV2(BaseAgentV2):
             )
         return tool_execution_result
 
+    async def _keep_the_finished_steps(self, in_context_messages: list[Message], new_letta_messages: list[Message], store: bool) -> list[Message]:
+        """A stopped turn's finished steps stay in the context, unless another turn has changed it since."""
+        the_messages = in_context_messages + new_letta_messages
+        if store and new_letta_messages:
+            the_agent = await self.agent_manager.get_agent_by_id_async(agent_id=self.agent_state.id, actor=self.actor, include_relationships=[])
+            if the_agent.message_ids == self.agent_state.message_ids:
+                self.agent_state.message_ids = [m.id for m in the_messages]
+                await self.agent_manager.update_message_ids_async(
+                    agent_id=self.agent_state.id, message_ids=self.agent_state.message_ids, actor=self.actor
+                )
+        return the_messages
+
     @trace_method
     async def summarize_conversation_history(
         self,
@@ -1816,6 +1828,9 @@ class LettaAgentV2(BaseAgentV2):
         run_id: str | None = None,
         step_id: str | None = None,
     ) -> list[Message]:
+        # a stopped turn makes no summary, and its old list must not take the place of a newer turn
+        if run_id and await self._check_run_cancellation(run_id):
+            return await self._keep_the_finished_steps(in_context_messages, new_letta_messages, store=not force)
         self.logger.warning("Running deprecated v2 summarizer. This should be removed in the future.")
         # always skip summarization if last message is an approval request message
         skip_summarization = False
@@ -1856,6 +1871,10 @@ class LettaAgentV2(BaseAgentV2):
                 new_in_context_messages = in_context_messages + new_letta_messages
         else:
             new_in_context_messages = in_context_messages + new_letta_messages
+
+        # stopped while the summary was written: the same
+        if run_id and await self._check_run_cancellation(run_id):
+            return await self._keep_the_finished_steps(in_context_messages, new_letta_messages, store=not force)
 
         message_ids = [m.id for m in new_in_context_messages]
         await self.agent_manager.update_message_ids_async(

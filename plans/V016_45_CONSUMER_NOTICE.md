@@ -233,9 +233,9 @@ The same rule the spans follow applies to the server's own log lines, where a li
 
 ### Stopping a run, revoking an app, and arguments from tool rules
 
-- **A stop also stops the tool.** If you cancel or abort a run while the model writes its answer, that answer is thrown away: its tool doesn't run. A tool that is already at work finishes, and no other one starts. Nothing of the stopped step is stored in the conversation, not even your question if it was the first step. The security events still name each tool that ran. No summary is made, and no background memory agent starts. One that is already at work has a run of its own: stop that one too.
-- **A revoked app's runs stop at the next step.** The run says `cancelled`. Its background memory agents and batches don't start or go on either, on every route; a run that is refused at its start says `failed`. The event `background_work_principal_refused` names the app. It holds the app's id now, without `app:` in front, so a search by the app finds it.
-- **The policy and the person see the arguments that will run.** A tool rule can fill in arguments (`args`). They are now part of the call before the policy checks it, before a person approves it, and in the stream. An approved call runs exactly as it was approved. A call whose own arguments can't be read is refused. Before, the rule's arguments were added after the checks. A policy can therefore refuse a call that it let through until now.
+- **A stop also stops the tool.** If you cancel or abort a run while the model writes its answer, that answer is thrown away: its tool doesn't run. A tool that is already at work finishes, and no other one starts. Nothing of the stopped step is stored in the conversation, not even your question if it was the first step. There are two exceptions: a call that a person approved, and a tool of an older agent type (any but the default one) that was already at work. Their step is stored. Wait for that tool to finish before you send the next message, or one of the two can be missing from the agent's context. The security events still name each tool that ran. No summary is kept, and no background memory agent starts. One that is already at work has a run of its own: stop that one too.
+- **A revoked app's runs stop at the next step.** The run says `cancelled` (on `/v1/conversations/…` without a stream it stays `created`). Its background memory agents and batches don't start or go on either, on every route; a run that is refused at its start says `failed`. The event `background_work_principal_refused` names the app. It holds the app's id now, without `app:` in front, so a search by the app finds it.
+- **The policy and the person see the arguments that will run.** A tool rule can fill in arguments (`args`). They are now part of the call before the policy checks it, before a person approves it, and in the stream. An approved call runs exactly as it was approved. If a rule fills in arguments and the model's own can't be read, the call is refused and the turn ends with an error (`invalid_tool_call`). Before, the rule's arguments were added after the checks. A policy can therefore refuse a call that it let through until now.
 - **A policy change names who made it.** The events `policy_updated` and `validation_opt_out_revoked` name the app and its user. Before, they always said `admin`.
 - **The tags of archival memory are escaped in the system prompt,** like the text of memory blocks, and hidden characters are removed. The memory tools take a tag back as the model sees it.
 - **`/v1/git/` only forwards the path of an agent's repository.** Any other path is a 404.
@@ -452,8 +452,9 @@ a vLLM server and native tool calls it is an error: a 500 of the type
 `max_tokens_exceeded`, or the text and then the error in a stream. With
 other servers, and in prompt mode, the text is cut and the answer looks
 complete (`stop`). The limit is the agent's `max_tokens`, and not a
-parameter of the request: 4096 with vLLM and 16384 with other servers,
-unless you set it. Give the agent a higher one if its answers are long.
+parameter of the request. Unless you set it, it is 16384 with Ollama and
+LM Studio, and 4096 with vLLM, SGLang and most other local servers. Give
+the agent a higher one if its answers are long.
 
 **`stream_options.include_usage`**: set it to `true` and the stream
 carries one usage chunk - with the native stream's token counts -
@@ -549,7 +550,8 @@ on it.
   carries the text.
 - **Cancelling a turn frees the conversation at once.** The old model
   call finishes on its own, so a new turn can run beside it. What it
-  answers is thrown away: no tool starts, and nothing is stored. A tool
+  answers is thrown away: no tool starts, and nothing is stored (for the
+  two exceptions see "A stop also stops the tool"). A tool
   that is already at work finishes. Aborting a run
   (`POST /v1/runs/{run_id}/abort`) frees the conversation when the turn
   stops, which is when the model sends its next piece.

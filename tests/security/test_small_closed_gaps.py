@@ -57,6 +57,9 @@ async def test_the_memory_tools_take_a_tag_as_the_prompt_shows_it():
     await LettaCoreToolExecutor.archival_memory_insert(the_tools, the_agent, None, content="x", tags=["R&amp;D"])
     assert the_agents.search_agent_archival_memory_async.await_args.kwargs["tags"] == ["R&D"]
     assert the_passages.insert_passage.await_args.kwargs["tags"] == ["R&D"]
+    # one string is not a list of its letters: the next layer refuses it
+    await LettaCoreToolExecutor.archival_memory_insert(the_tools, the_agent, None, content="x", tags="work")
+    assert the_passages.insert_passage.await_args.kwargs["tags"] == "work"
 
 
 def test_background_work_keeps_its_app():

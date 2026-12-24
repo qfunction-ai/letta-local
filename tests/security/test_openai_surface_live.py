@@ -250,6 +250,9 @@ class _TheStubHandler(BaseHTTPRequestHandler):
         the_wants_stream = _STATE.requests[-1].get("stream") if _STATE.requests[-1] else False
 
         if the_status >= 400 or not the_wants_stream:
+            if the_body.get("object") == "chat.completion.chunk":
+                the_choice = the_body["choices"][0]
+                the_body["object"], the_choice["message"] = "chat.completion", the_choice.pop("delta")
             the_payload = json.dumps(the_body).encode("utf-8")
             self.send_response(the_status)
             self.send_header("Content-Type", "application/json")
@@ -2492,13 +2495,15 @@ def test_a_read_only_block_is_refused_with_a_400(the_live_world):
     assert _the_call(the_live_world, "POST", "/v1/blocks/", json={"label": "evidence_rules", "value": "x"}).status_code == 400
 
 
+@pytest.mark.parametrize("is_parallel", [True, False])
 @pytest.mark.parametrize("the_ids", [("call_1", "call_2"), ("call_1", "call_1")])
-def test_the_arguments_of_a_blocked_call_stay_here_whatever_its_id(the_live_world, the_ids):
-    """The pieces of a call wait for the decision, and carry the id the model gave them."""
+def test_the_arguments_of_a_blocked_call_stay_here_whatever_its_id(the_live_world, the_ids, is_parallel):
+    """The pieces of a call wait for the decision, and carry the id the model gave them.
+    Without parallel calls the second one is dropped before the check, and its pieces with it."""
     from letta.orm.block import Block
     from letta.orm.blocks_agents import BlocksAgents
 
-    the_body = {"name": "two searches", "model": "openai/the-stub", "embedding": "openai/the-stub-embed", "parallel_tool_calls": True}
+    the_body = {"name": "two searches", "model": "openai/the-stub", "embedding": "openai/the-stub-embed", "parallel_tool_calls": is_parallel}
     the_agent = _the_call(the_live_world, "POST", "/v1/agents/", json=the_body | {"tools": ["conversation_search"]}).json()["id"]
     the_body = {"messages": [{"role": "user", "content": "hello"}], "stream_tokens": True}
     # the first turn makes the canary
@@ -2529,6 +2534,19 @@ def _the_blocks_of(the_agent):
 
     the_links = _the_rows(BlocksAgents, BlocksAgents.agent_id == the_agent, the_order=BlocksAgents.block_id)
     return {a_block.label: a_block.value for a_block in _the_rows(Block, Block.id.in_([a_link.block_id for a_link in the_links]))}
+
+
+def _the_context_of(the_agent):
+    from letta.orm.agent import Agent
+
+    (the_row,) = _the_rows(Agent, Agent.id == the_agent, the_order=Agent.id)
+    return set(the_row.message_ids)
+
+
+def _the_messages_of(the_agent):
+    from letta.orm.message import Message
+
+    return _the_rows(Message, Message.agent_id == the_agent)
 
 
 def _the_app_is(the_app, the_status):
@@ -2704,6 +2722,15 @@ def test_a_call_that_cannot_be_read_is_not_filled_in(the_live_world, monkeypatch
     assert "tool_executed" not in the_types, the_types
 
 
+def test_half_an_emoji_in_a_filled_in_call_does_not_end_the_turn(the_live_world):
+    """The tool ran, and then the stream could not be sent."""
+    the_agent = _with_filled_in_arguments(the_live_world, None)
+    _STATE.mode, _STATE.tool = "one_tool", ("core_memory_append", {"label": "human", "content": "half \ud83d"})
+    the_messages = _a_native_turn(the_live_world, the_agent)
+    assert "tool_return_message" in {a_message["message_type"] for a_message in the_messages}
+    assert _the_run_row(the_agent)[0].status == "completed"
+
+
 @pytest.mark.parametrize("the_asker", ["tool rule", "policy", "nobody"])
 def test_the_stream_shows_the_arguments_that_will_run(the_live_world, the_asker):
     """A person can read the request in the stream, in either of its two fields."""
@@ -2809,8 +2836,71 @@ def test_an_older_agent_type_stops_too(the_live_world, monkeypatch, the_stop):
         assert _the_blocks_of(the_agent)["human"] == "before"
         the_types = [an_event.event_type for an_event in _the_rows(SecurityEvent, SecurityEvent.run_id == the_run.id)]
         assert the_types.count("background_work_principal_refused") == (the_stop != "abort"), the_types
+        # the context named the question of the stopped turn, which is stored nowhere
+        assert _the_context_of(the_agent) <= {a_row.id for a_row in _the_messages_of(the_agent)}
     finally:
         _the_app_is(the_live_world["app_id"], "active")
+
+
+def test_an_older_agent_type_keeps_the_steps_it_finished_before_a_stop(the_live_world, monkeypatch):
+    """The turn's first step ran a tool, and the stop comes while the model writes the second."""
+    the_agent = _an_agent_with_a_block(the_live_world, agent_type="memgpt_v2_agent")
+    the_real_call, is_at_the_second = _TheStubHandler._the_tool_call, threading.Event()
+
+    def _and_wait(self):
+        # an agent of this type starts with a tool's result in its context
+        if "written" in json.dumps(_STATE.requests[-1].get("messages")):
+            is_at_the_second.set()
+            time.sleep(3)
+        return the_real_call(self)
+
+    monkeypatch.setattr(_TheStubHandler, "_the_tool_call", _and_wait)
+    _STATE.mode, _STATE.tool = "one_tool", ("core_memory_append", {"label": "human", "content": "written", "request_heartbeat": True})
+    the_turn = _in_the_background(lambda: _a_native_turn(the_live_world, the_agent))
+    the_run = _wait_for_a_running_run(the_agent)
+    assert is_at_the_second.wait(20), "there was no second step"
+    assert _the_call(the_live_world, "POST", f"/v1/runs/{the_run.id}/abort").status_code == 200
+    the_turn.result(30)
+    time.sleep(1)
+    the_stored = {a_row.id for a_row in _the_messages_of(the_agent) if a_row.run_id == the_run.id and a_row.role == "tool"}
+    assert the_stored and the_stored <= _the_context_of(the_agent), the_stored
+
+
+def test_a_stop_while_a_summary_is_written_leaves_the_context_alone(the_live_world, monkeypatch):
+    """The conversation is free by then, and the old list took the place of a newer turn's."""
+    from letta.agents import letta_agent_v3
+    from letta.schemas.enums import RunStatus
+    from letta.schemas.letta_stop_reason import StopReasonType
+    from letta.schemas.run import RunUpdate
+
+    the_seen = {}
+    the_real_way = letta_agent_v3.LettaAgentV3.compact
+
+    async def _and_stop(self, *args, **kwargs):
+        the_result = await the_real_way(self, *args, **kwargs)
+        if the_seen.get("is_stopped") is True:
+            the_seen["before"] = set((await self.agent_manager.get_agent_by_id_async(self.agent_state.id, self.actor)).message_ids)
+            the_update = RunUpdate(status=RunStatus.cancelled, stop_reason=StopReasonType.cancelled)
+            await self.run_manager.update_run_by_id_async(run_id=kwargs["run_id"], update=the_update, actor=self.actor)
+        the_seen["count"] = the_seen.get("count", 0) + 1
+        return the_result
+
+    monkeypatch.setattr(letta_agent_v3.LettaAgentV3, "compact", _and_stop)
+    monkeypatch.setattr(letta_agent_v3, "get_compaction_trigger_threshold", lambda *args, **kwargs: 5)
+    for is_stopped in (True, False):
+        the_seen.update(is_stopped=is_stopped, count=0)
+        the_agent = _an_agent_with_a_block(the_live_world)
+        _STATE.mode = "normal"
+        _a_native_turn(the_live_world, the_agent)
+        assert the_seen["count"], "no summary was asked for"
+        the_kinds = {a_row.role for a_row in _the_messages_of(the_agent)}
+        if is_stopped:
+            assert _the_context_of(the_agent) == the_seen["before"] and "summary" not in the_kinds, the_kinds
+            assert _the_run_row(the_agent)[0].status == "cancelled"
+        else:
+            # without a stop the summary is there, so the case can fail
+            the_context = _the_context_of(the_agent)
+            assert len(the_context) == 2, the_context
 
 
 def test_a_revoked_app_stops_when_the_event_cannot_be_written(the_live_world, monkeypatch):
@@ -2860,18 +2950,25 @@ def test_a_stopped_turn_starts_no_background_agent(the_live_world, monkeypatch, 
     assert the_starts == ([] if is_stopped else [the_agent])
 
 
-def test_a_cancel_frees_the_agent_that_is_asked_directly(the_live_world, monkeypatch):
+@pytest.mark.parametrize("the_stream", [True, False])
+def test_a_cancel_frees_the_agent_that_is_asked_directly(the_live_world, monkeypatch, the_stream):
     """In this mode the lock is the agent's, and the cancel looked for the conversation's."""
     the_agent = _an_agent_with_a_block(the_live_world)
     _and_the_model_takes_its_time(monkeypatch, 6)
     _STATE.mode, _STATE.tool = "one_tool", ("core_memory_append", {"label": "human", "content": "written"})
-    the_body = {"agent_id": the_agent, "messages": [{"role": "user", "content": "hello"}], "streaming": True}
+    the_body = {"agent_id": the_agent, "messages": [{"role": "user", "content": "hello"}], "streaming": the_stream}
     the_turn = _in_the_background(lambda: _the_call(the_live_world, "POST", "/v1/conversations/default/messages", json=the_body))
-    the_run = _wait_for_a_running_run(the_agent)
+    # without a stream the run stays `created` while it works
+    for _ in range(100):
+        if _STATE.requests and _the_run_row(the_agent):
+            break
+        time.sleep(0.1)
+    (the_run,) = _the_run_row(the_agent)
     assert _the_call(the_live_world, "POST", "/v1/conversations/default/messages", json=the_body).status_code == 409
     assert _the_call(the_live_world, "POST", f"/v1/agents/{the_agent}/messages/cancel", json={"run_ids": [the_run.id]}).status_code == 200
     _STATE.mode = "normal"
-    assert _the_call(the_live_world, "POST", "/v1/conversations/default/messages", json=the_body).status_code == 200
+    the_next = _the_call(the_live_world, "POST", "/v1/conversations/default/messages", json=the_body)
+    assert the_next.status_code == 200, the_next.text[:300]
     the_turn.result(30)
 
 

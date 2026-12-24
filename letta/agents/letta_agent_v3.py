@@ -263,6 +263,11 @@ class LettaAgentV3(LettaAgentV2):
         """
         blocked = getattr(self, "_security_blocked_tool_call_ids", set())
         blocked = blocked | {getattr(self, "_the_streamed_ids", {}).get(an_id, an_id) for an_id in blocked}
+        # a call that was dropped (the second one without parallel calls, or one without a name) met no check
+        checked = getattr(self, "_the_streamed_ids", None)
+        an_id = getattr(getattr(chunk, "tool_call", None), "tool_call_id", None)
+        if checked is not None and an_id is not None and an_id not in checked.values():
+            return None
         # A tool rule filled in arguments: the first piece carries those that will
         # run, and the later pieces of the model's own text carry none.
         filled = getattr(self, "_filled_in_arguments", {})
@@ -1629,6 +1634,11 @@ class LettaAgentV3(LettaAgentV2):
                                     messages_count_before=_msgs_before_cb,
                                     billing_context=billing_context,
                                 )
+                                # stopped while the summary was written: a new turn may have begun, so nothing is stored
+                                if run_id and await self._check_run_cancellation(run_id):
+                                    self.should_continue = False
+                                    self.stop_reason = LettaStopReason(stop_reason=StopReasonType.cancelled.value)
+                                    return
                                 # OTel: compaction completed (circuit breaker path)
                                 _sri.record_compaction_completed(self, trigger="circuit_breaker_llm_error", messages_before=_msgs_before_cb, messages_after=len(messages), tokens_before=self.context_token_estimate, tokens_after=self.context_token_estimate)
                             except Exception:
@@ -1676,6 +1686,11 @@ class LettaAgentV3(LettaAgentV2):
                                     messages_count_before=messages_count_before,
                                     billing_context=billing_context,
                                 )
+                                # stopped while the summary was written: a new turn may have begun, so nothing is stored
+                                if run_id and await self._check_run_cancellation(run_id):
+                                    self.should_continue = False
+                                    self.stop_reason = LettaStopReason(stop_reason=StopReasonType.cancelled.value)
+                                    return
                                 # OTel: compaction completed (context window exceeded path)
                                 _sri.record_compaction_completed(self, trigger="context_window_exceeded", messages_before=messages_count_before, messages_after=len(messages), tokens_before=context_tokens_before, tokens_after=self.context_token_estimate)
 
@@ -1826,6 +1841,14 @@ class LettaAgentV3(LettaAgentV2):
                 step_progression = StepProgression.FINISHED
                 return
 
+            # A dropped call can have the id of a checked one: then the first piece
+            # carries the checked call's arguments, and the later pieces none.
+            for _an_id in {tc.id for tc in tool_calls} - set(self._filled_in_arguments):
+                _checked_texts = [tc.function.arguments or "" for tc in tool_calls if tc.id == _an_id]
+                _pieces = [getattr(c, "tool_call", None) for c in _tool_call_chunks_buffer]
+                if "".join(_checked_texts) != "".join(p.arguments or "" for p in _pieces if getattr(p, "tool_call_id", None) == _an_id):
+                    self._filled_in_arguments[_an_id] = _checked_texts[0]
+
             # v0.16.37: release the buffered native-mode
             # tool_call chunks. The policy/canary check has now run inside
             # _handle_ai_response — blocked call ids are known. Blocked calls'
@@ -1965,6 +1988,11 @@ class LettaAgentV3(LettaAgentV2):
                         messages_count_before=messages_count_before,
                         billing_context=billing_context,
                     )
+                    # stopped while the summary was written: a new turn may have begun, so nothing is stored
+                    if run_id and await self._check_run_cancellation(run_id):
+                        self.should_continue = False
+                        self.stop_reason = LettaStopReason(stop_reason=StopReasonType.cancelled.value)
+                        return
                     # OTel: compaction completed (post-step context check path)
                     _sri.record_compaction_completed(self, trigger="post_step_context_check", messages_before=messages_count_before, messages_after=len(messages), tokens_before=context_tokens_before, tokens_after=self.context_token_estimate)
 
@@ -2363,7 +2391,9 @@ class LettaAgentV3(LettaAgentV2):
                         raise ValueError("the call's own arguments can't be read. Send the call again with valid JSON.")
                     canonical_args[tc.id] = merge_and_validate_prefilled_args(tool=_t, llm_args=_model_args, prefilled_args=_prefill)
                     tc.function.arguments = json.dumps(canonical_args[tc.id], ensure_ascii=False)
-                    self._filled_in_arguments[self._the_streamed_ids.get(tc.id, tc.id)] = tc.function.arguments
+                    if any(0xD800 <= ord(c) <= 0xDFFF for c in tc.function.arguments):
+                        tc.function.arguments = json.dumps(canonical_args[tc.id])  # half an emoji can't be sent as it is
+                    self._filled_in_arguments[tc.id] = tc.function.arguments
                 except ValueError as ve:
                     _prefill_errors[tc.id] = str(ve)  # refused below
             # waive_approval applies ONLY to the

@@ -401,6 +401,7 @@ async def _send_agent_direct_message(
                     background=False,
                     metadata={
                         "run_type": "send_message",
+                        "conversation_lock_token": lock_token,  # a cancel frees the lock with it
                     },
                     request_config=LettaRequestConfig.from_letta_request(request),
                     # the run carries the request's principal, so

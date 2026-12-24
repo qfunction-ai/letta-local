@@ -639,7 +639,8 @@ class TestToolExecutionCancellation:
         # (may be after tool completes, at next step boundary)
         assert result.stop_reason.stop_reason == "cancelled"
 
-        # If tool completed, verify its messages are persisted
+        # The tool finished, and its step is not stored: a newer turn can have
+        # the conversation by then, and this one would take its place.
         if tool_execution_completed[0]:
             db_messages = await server.message_manager.list_messages(
                 agent_id=test_agent_with_tool.id,
@@ -648,8 +649,7 @@ class TestToolExecutionCancellation:
             run_messages = [m for m in db_messages if m.run_id == test_run.id]
             tool_returns = [m for m in run_messages if m.role == "tool"]
 
-            # If tool executed, should have a tool return message
-            assert len(tool_returns) > 0, "Should have persisted tool return message"
+            assert not tool_returns, "a stopped step was stored"
 
 
 class TestResourceCleanupAfterCancellation:
