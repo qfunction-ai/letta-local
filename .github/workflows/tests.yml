@@ -5,7 +5,7 @@ on:
     branches: [ main ]
   push:
     # P0-6: release branches get the same checks before their PR is opened.
-    branches: [ main, 'letta/**' ]
+    branches: [ main, 'letta/**', 'theta/**' ]
 
 permissions:
   contents: read

@@ -53,8 +53,10 @@ def test_ci_runs_the_pre_push_test_set_on_release_branches():
         "the hook resolves tests/security first, then tests/reviewer"
     )
     ci = _workflow("tests.yml")
-    assert re.search(r"branches: \[ main, 'letta/\*\*' \]", ci), "CI does not run on release-branch pushes"
-    jobs = yaml.safe_load(ci)["jobs"]
+    workflow = yaml.safe_load(ci)
+    on = workflow.get("on") or workflow.get(True)
+    assert on["push"]["branches"] == ["main", "letta/**", "theta/**"], "CI does not run on release-branch pushes"
+    jobs = workflow["jobs"]
     for job in ("host-suite", "host-suite-py311"):
         runs = [str(step.get("run", "")) for step in jobs[job]["steps"] if "pytest" in str(step.get("run", ""))]
         assert len(runs) == 1, f"{job}: expected one pytest step, found {len(runs)}"
@@ -76,7 +78,7 @@ def test_ci_runs_the_pre_push_test_set_on_python_3_11():
 def test_the_repository_scan_runs_before_merge_with_the_main_push_settings():
     scan = yaml.safe_load(_workflow("repo-scan.yml"))
     on = scan.get("on") or scan.get(True)
-    assert on["push"]["branches"] == ["letta/**", "stage/**"], on
+    assert on["push"]["branches"] == ["letta/**", "theta/**", "stage/**"], on
     publish = yaml.safe_load(_workflow("container-publish.yml"))
 
     def trivy(steps):
@@ -89,6 +91,16 @@ def test_the_repository_scan_runs_before_merge_with_the_main_push_settings():
     assert pre["uses"] == main["uses"], "the same pinned Trivy action as the main-push scan"
     assert pre["with"] == main["with"], "the same scan settings as the main-push scan"
     assert pre["with"]["scan-type"] == "fs" and pre["with"]["exit-code"] == "1", pre["with"]
+
+
+def test_the_other_release_branch_checks_run_on_both_branch_names():
+    """The release branches were called letta/... and are called theta/...
+    now: a check that knows only the old name silently stops running."""
+    for name in ("dependency-scan.yml", "migration-test.yml"):
+        workflow = yaml.safe_load(_workflow(name))
+        on = workflow.get("on") or workflow.get(True)
+        branches = on["push"]["branches"]
+        assert "letta/**" in branches and "theta/**" in branches, f"{name}: {branches}"
 
 
 def test_ci_runs_the_self_tests():

@@ -11,6 +11,7 @@ on:
       - main
       - "letta/**" # I: the hardening branches run the scan too (the hashed
       # install has never run on letta/v01643-hardening)
+      - "theta/**"
     paths:
       - "uv.lock"
       - "pyproject.toml"
@@ -60,7 +61,7 @@ jobs:
         # fell back to the sdist and died on missing libxml2 headers, so the
         # audit never produced output. The container runs Debian bookworm's
         # Python 3.11; the audit must run under the interpreter we ship.
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5 (C7: pinned 2026-12-01)
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.11"
 

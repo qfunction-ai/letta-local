@@ -5,7 +5,7 @@ name: Repository scan
 # commits, so a finding shows up before the release pull request.
 on:
   push:
-    branches: [ 'letta/**', 'stage/**' ]
+    branches: [ 'letta/**', 'theta/**', 'stage/**' ]
     paths-ignore:
       - '**.md'
       - 'docs/**'
