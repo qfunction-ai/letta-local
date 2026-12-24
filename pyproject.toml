@@ -71,7 +71,7 @@ dependencies = [
     "mistralai>=3.12.0,<4",
     "structlog>=25.4.0",
     "certifi>=2025.6.15",
-    "markitdown[docx,pdf,pptx]>=0.1.2",
+    "markitdown[docx,pdf,pptx]>=0.1.10",
     # pulled by markitdown. Older ones open the image links of an uploaded Word
     # file: addresses in the network, and files of the server (CVE-2025-11849).
     "mammoth>=1.11.0",
