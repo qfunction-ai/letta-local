@@ -256,10 +256,10 @@ async def create_oauth_provider(
 
     async def redirect_handler(authorization_url: str) -> None:
         """Handle OAuth redirect by storing the authorization URL."""
-        logger.info(f"OAuth redirect handler called with URL: {authorization_url}")
+        logger.info(f"OAuth redirect handler called for session {session_id}")
         session_update = MCPOAuthSessionUpdate(authorization_url=authorization_url)
         await mcp_manager.update_oauth_session(session_id, session_update, actor)
-        logger.info(f"OAuth authorization URL stored: {authorization_url}")
+        logger.info(f"OAuth authorization URL stored for session {session_id}")
 
         # Call the callback if provided (e.g., to yield URL to SSE stream)
         if url_callback:

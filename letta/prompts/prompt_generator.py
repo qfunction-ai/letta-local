@@ -82,7 +82,12 @@ class PromptGenerator:
 
         # Include archive tags if available
         if archive_tags:
-            metadata_lines.append(f"- Available archival memory tags: {', '.join(archive_tags)}")
+            from letta.security.block_text import escape_block_text
+            from letta.security.hidden_unicode import normalize_untrusted_text
+
+            # tags are written by the model and by apps: one line, escaped, nothing hidden
+            safe_tags = [escape_block_text(" ".join(normalize_untrusted_text(str(t))[0].split())) for t in archive_tags]
+            metadata_lines.append(f"- Available archival memory tags: {', '.join(safe_tags)}")
 
         metadata_lines.append("</memory_metadata>")
         memory_metadata_block = "\n".join(metadata_lines)

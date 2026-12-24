@@ -64,7 +64,7 @@ body:
     id: version
     attributes:
       label: Theta Version
-      description: Run `letta version` or check your Docker image tag.
+      description: Look at your Docker image tag, or at the `version` in the answer of `/v1/health/`.
       placeholder: e.g. 0.16.7
 
   - type: input

@@ -165,7 +165,8 @@ class ServerSideOAuth(OAuth):
         Args:
             authorization_url: The OAuth authorization URL to redirect the user to
         """
-        logger.info(f"OAuth redirect handler called with URL: {authorization_url}")
+        # the address holds the state, and the state is all that the callback asks for: never log it
+        logger.info(f"OAuth redirect handler called for session {self.session_id}")
 
         # Strip the resource parameter if exclude_resource_param is True
         # Some OAuth servers (like Supabase) reject the RFC 8707 resource parameter
@@ -191,7 +192,6 @@ class ServerSideOAuth(OAuth):
                         parsed_url.fragment,
                     )
                 )
-                logger.info(f"Authorization URL after stripping resource: {authorization_url}")
 
         # Extract the state parameter from the authorization URL
         parsed_url = urlparse(authorization_url)
@@ -202,7 +202,7 @@ class ServerSideOAuth(OAuth):
         session_update = MCPOAuthSessionUpdate(authorization_url=authorization_url, state=oauth_state)
         await self.mcp_manager.update_oauth_session(self.session_id, session_update, self.actor)
 
-        logger.info(f"OAuth authorization URL stored for session {self.session_id} with state {oauth_state}")
+        logger.info(f"OAuth authorization URL stored for session {self.session_id}")
 
         # Call the callback if provided (e.g., to yield URL to SSE stream)
         if self._url_callback:

@@ -22,6 +22,7 @@ Covers:
 import asyncio
 from unittest.mock import MagicMock
 
+import pytest
 from fastapi import HTTPException
 
 import letta.security.agent_security as _sec_module
@@ -1022,9 +1023,22 @@ def test_git_proxy_drops_client_auth_and_spoofed_org_headers(monkeypatch):
     assert lowered.get("content-type") == "application/x-git-upload-pack-request", f"content-type must be forwarded: {lowered}"
 
 
-def test_git_proxy_sets_org_from_actor_on_non_repo_path(monkeypatch):
-    """The actor is resolved on non-repo paths too, and the org header is
-    the actor's org."""
+@pytest.mark.parametrize(
+    "path",
+    [
+        "some/other/path",
+        "agent-b",
+        "agent-b//state.git/info/refs",
+        "x/%2e%2e/agent-b/state.git/info/refs",
+        "%2e/agent-b/state.git/info/refs",
+        "agent-a/state.git/%2e%2e/%2e%2e/agent-b/state.git/info/refs",
+        "agent-a/state.git/%252e%252e/%252e%252e/agent-b/state.git/info/refs",
+        "agent-a/state.git/x%5C..%5Cy",
+    ],
+)
+def test_git_proxy_forwards_only_the_repository_it_checked(monkeypatch, path):
+    """The memory service gets the path as it is, so a path that can mean
+    another agent's repository there is refused here."""
     from fastapi.testclient import TestClient
 
     app = _build_git_app(actor_org="org-nonrepo-3333")
@@ -1033,12 +1047,11 @@ def test_git_proxy_sets_org_from_actor_on_non_repo_path(monkeypatch):
     _patch_memfs(monkeypatch, seen)
 
     response = client.get(
-        "/v1/git/some/other/path",
+        f"/v1/git/{path}",
         headers={"x-organization-id": "org-spoofed-8888"},
     )
-    assert response.status_code == 200, f"the proxy must succeed on a non-repo path: {response.status_code}"
-    sent = {k.lower(): v for k, v in seen["request"]["headers"].items()}
-    assert sent.get("x-organization-id") == "org-nonrepo-3333", f"the org header must be the actor's org: {sent}"
+    assert response.status_code == 404
+    assert "request" not in seen, f"it was forwarded: {seen}"
 
 
 def test_git_proxy_sets_org_from_actor_on_agent_repo_path(monkeypatch):

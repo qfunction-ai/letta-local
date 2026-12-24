@@ -263,6 +263,14 @@ class LettaAgentV3(LettaAgentV2):
         """
         blocked = getattr(self, "_security_blocked_tool_call_ids", set())
         blocked = blocked | {getattr(self, "_the_streamed_ids", {}).get(an_id, an_id) for an_id in blocked}
+        # A tool rule filled in arguments: the first piece carries those that will
+        # run, and the later pieces of the model's own text carry none.
+        filled = getattr(self, "_filled_in_arguments", {})
+        pieces = [p for p in (getattr(chunk, "tool_call", None), getattr(chunk, "tool_calls", None)) if getattr(p, "tool_call_id", None) in filled]
+        if pieces:
+            the_arguments, filled[pieces[0].tool_call_id] = filled[pieces[0].tool_call_id], None
+            for p in pieces:
+                p.arguments = the_arguments
         if not blocked:
             return chunk
 
@@ -1225,6 +1233,14 @@ class LettaAgentV3(LettaAgentV2):
                     msg.otid = Message.generate_otid_from_id(summary_message.id, i)
             return messages
 
+    async def _end_a_stopped_step(self, step_id, step_metrics, agent_step_span, logged_step) -> None:
+        """The model's call was made and counts: the step keeps its tokens and its time, and says `cancelled`."""
+        self.should_continue = False
+        self.stop_reason = LettaStopReason(stop_reason=StopReasonType.cancelled.value)
+        await self._step_checkpoint_finish(step_metrics, agent_step_span, logged_step)
+        if logged_step:
+            await self.step_manager.update_step_cancelled_async(self.actor, step_id, self.stop_reason)
+
     @trace_method
     async def _step(
         self,
@@ -1541,7 +1557,7 @@ class LettaAgentV3(LettaAgentV2):
                                     # deltas still stream live.
                                     if (
                                         isinstance(chunk, LettaMessage)
-                                        and chunk.message_type == MessageType.tool_call_message
+                                        and chunk.message_type in (MessageType.tool_call_message, MessageType.approval_request_message)
                                     ):
                                         _tool_call_chunks_buffer.append(chunk)
                                     else:
@@ -1622,6 +1638,11 @@ class LettaAgentV3(LettaAgentV2):
                         raise e
                     except Exception as e:
                         if isinstance(e, ContextWindowExceededError) and llm_request_attempt < summarizer_settings.max_summarizer_retries:
+                            # stopped meanwhile: no summary and no second try
+                            if run_id and await self._check_run_cancellation(run_id):
+                                self.should_continue = False
+                                self.stop_reason = LettaStopReason(stop_reason=StopReasonType.cancelled.value)
+                                return
                             # Retry case
                             self.logger.info(
                                 f"Context window exceeded (error {describe_error(e)}), trying to compact messages attempt {llm_request_attempt + 1} of {summarizer_settings.max_summarizer_retries + 1}"
@@ -1758,6 +1779,12 @@ class LettaAgentV3(LettaAgentV2):
                     )
                     tool_calls = [tool_calls[0]]
 
+                # stopped while the model was writing: run no tool, store nothing
+                if run_id and await self._check_run_cancellation(run_id):
+                    await self._end_a_stopped_step(step_id, step_metrics, agent_step_span, logged_step)
+                    step_progression = StepProgression.FINISHED
+                    return
+
             # get the new generated `Message` objects from handling the LLM response
             # the ids the approval response actually APPROVED. Only
             # these get the tool-rule exemption in _handle_ai_response;
@@ -1790,6 +1817,14 @@ class LettaAgentV3(LettaAgentV2):
                 approved_tool_call_ids=_approved_ids,
             )
             enforce_budget_override(self)
+
+            # Stopped while a tool ran: the conversation is free since then, and what
+            # this turn stores would take the place of a newer turn's messages. An
+            # answer to an approval is stored: the conversation waits for it.
+            if run_id and tool_calls and approval_response is None and await self._check_run_cancellation(run_id):
+                await self._end_a_stopped_step(step_id, step_metrics, agent_step_span, logged_step)
+                step_progression = StepProgression.FINISHED
+                return
 
             # v0.16.37: release the buffered native-mode
             # tool_call chunks. The policy/canary check has now run inside
@@ -1890,7 +1925,11 @@ class LettaAgentV3(LettaAgentV2):
                         yield message
 
             # check compaction
-            if self.context_token_estimate is not None and self.context_token_estimate > compaction_trigger_threshold:
+            if (
+                self.context_token_estimate is not None
+                and self.context_token_estimate > compaction_trigger_threshold
+                and not (run_id and await self._check_run_cancellation(run_id))
+            ):
                 self.logger.info(
                     "Compaction threshold exceeded "
                     f"(current: {self.context_token_estimate}, threshold: {compaction_trigger_threshold}, "
@@ -2104,6 +2143,8 @@ class LettaAgentV3(LettaAgentV2):
         # approval candidates); consumed by the streaming chunk holdback and
         # the storage-time args redaction below.
         self._security_blocked_tool_call_ids = set()
+        # the calls whose arguments a tool rule filled in, for the pieces that wait
+        self._filled_in_arguments: Dict[str, Optional[str]] = {}
         the_streamed_ids = [tc.id for tc in tool_calls]
         tool_calls = _one_call_for_each_id(tool_calls, is_approval_response)
         # the pieces that wait for the verdict still have the model's own id
@@ -2295,6 +2336,7 @@ class LettaAgentV3(LettaAgentV2):
         # the loop checks every call below; the approval gate and _run_one
         # consult the blocked set and never double-log.
         _canary_audited_ids: set = set()
+        _prefill_errors: Dict[str, str] = {}
         for tc in tool_calls:
             _raw_args = _safe_load_tool_call_str(tc.function.arguments, llm_config=active_llm_config)
             _tool_schema = None
@@ -2305,6 +2347,25 @@ class LettaAgentV3(LettaAgentV2):
             except Exception:
                 _tool_schema = None
             canonical_args[tc.id] = canonicalize_tool_args(_raw_args, _tool_schema)
+            # The arguments as the model wrote them: the canary check below
+            # needs them, because a tool rule can replace the value that holds it.
+            _model_args, _model_text = canonical_args[tc.id], tc.function.arguments
+            # A tool rule can fill in arguments. They belong to the call from
+            # here on, so that the policy checks, the person approves and the
+            # conversation shows what will run. An approved call runs as it was
+            # approved: the rules of this request don't know the call's turn.
+            # A tool that the client brings itself is not the rule's tool.
+            _is_the_clients = any(ct.name == tc.function.name for ct in self.client_tools or [])
+            _prefill = None if is_approval_response or _is_the_clients else tool_rules_solver.last_prefilled_args_by_tool.get(tc.function.name)
+            if _prefill and _t is not None:
+                try:
+                    if not (_raw_args or not _model_text or _tcr._is_an_object(_model_text)):
+                        raise ValueError("the call's own arguments can't be read. Send the call again with valid JSON.")
+                    canonical_args[tc.id] = merge_and_validate_prefilled_args(tool=_t, llm_args=_model_args, prefilled_args=_prefill)
+                    tc.function.arguments = json.dumps(canonical_args[tc.id], ensure_ascii=False)
+                    self._filled_in_arguments[self._the_streamed_ids.get(tc.id, tc.id)] = tc.function.arguments
+                except ValueError as ve:
+                    _prefill_errors[tc.id] = str(ve)  # refused below
             # waive_approval applies ONLY to the
             # approved call ids. A pending parallel passenger never gets its
             # approval rule waived — nobody approved it. (Previously the
@@ -2322,7 +2383,7 @@ class LettaAgentV3(LettaAgentV2):
             # parsed form to scan). A hit registers the id as blocked and
             # audits once; every downstream rejection path returns the block
             # message and storage writes the marker.
-            _canary_hit = self.canary_checker.check(canonical_args.get(tc.id, {})) or self.canary_checker.check_text(tc.function.arguments)
+            _canary_hit = self.canary_checker.check(_model_args) or self.canary_checker.check_text(_model_text)
             if _canary_hit:
                 self._security_blocked_tool_call_ids.add(tc.id)
                 _canary_audited_ids.add(tc.id)
@@ -2371,11 +2432,13 @@ class LettaAgentV3(LettaAgentV2):
                     )
                 )
                 and not _canary_bearing(t)
+                and t.id not in _prefill_errors
             ]
             allowed_tool_calls = [
                 t
                 for t in tool_calls
-                if not (
+                if t.id in _prefill_errors
+                or not (
                     tool_rules_solver.is_requires_approval_tool(t.function.name)
                     or t.function.name in client_tool_names
                     or (
@@ -2607,35 +2670,21 @@ class LettaAgentV3(LettaAgentV2):
             else:
                 tool_rule_violated = name not in valid_tool_names
 
-            # Handle prefilled args if present
-            if not tool_rule_violated:
-                prefill_args = tool_rules_solver.last_prefilled_args_by_tool.get(name)
-                if prefill_args:
-                    target_tool = next((t for t in self.agent_state.tools if t.name == name), None)
-                    provenance = tool_rules_solver.last_prefilled_args_provenance.get(name)
-                    try:
-                        args = merge_and_validate_prefilled_args(
-                            tool=target_tool,
-                            llm_args=args,
-                            prefilled_args=prefill_args,
-                        )
-                    except ValueError as ve:
-                        # Invalid prefilled args - create error result
-                        error_prefix = "Invalid prefilled tool arguments from tool rules"
-                        prov_suffix = f" (source={provenance})" if provenance else ""
-                        err_msg = f"{error_prefix}{prov_suffix}: {str(ve)}"
-
-                        exec_specs.append(
-                            {
-                                "id": call_id,
-                                "name": name,
-                                "args": args,
-                                "raw_arguments": raw_args_str,
-                                "violated": False,
-                                "error": err_msg,
-                            }
-                        )
-                        continue
+            # the rule's arguments were merged before the checks: only the refusal is left
+            if not tool_rule_violated and tc.id in _prefill_errors:
+                provenance = tool_rules_solver.last_prefilled_args_provenance.get(name)
+                prov_suffix = f" (source={provenance})" if provenance else ""
+                exec_specs.append(
+                    {
+                        "id": call_id,
+                        "name": name,
+                        "args": args,
+                        "raw_arguments": raw_args_str,
+                        "violated": False,
+                        "error": f"Invalid prefilled tool arguments from tool rules{prov_suffix}: {_prefill_errors[tc.id]}",
+                    }
+                )
+                continue
 
             exec_specs.append(
                 {
@@ -2719,6 +2768,9 @@ class LettaAgentV3(LettaAgentV2):
                     status="error",
                     func_return=f"Tool '{spec['name']}' is denied by the security policy. {policy_decision.reason}",
                 ), 0
+            # stopped since the answer was read: a call that hasn't started doesn't start
+            if run_id and (is_approval_response or len(exec_specs) > 1) and await self._check_run_cancellation(run_id):
+                return ToolExecutionResult(status="error", func_return="Not run: the run was stopped."), 0
             t0 = get_utc_timestamp_ns()
             target_tool = next((x for x in self.agent_state.tools if x.name == spec["name"]), None)
             res = await self._execute_tool(

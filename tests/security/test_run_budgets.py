@@ -401,7 +401,7 @@ def test_a_patch_without_loop_detection_never_touches_the_provenance_row(monkeyp
     async def _fake_touch(agent_id, actor, policy):
         calls.append((agent_id, policy))
 
-    async def _fake_save(agent_id, actor, policy, method):
+    async def _fake_save(agent_id, actor, policy, method, attribution):
         return None
 
     async def _fake_load(agent_id, actor):

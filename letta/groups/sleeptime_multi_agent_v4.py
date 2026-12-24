@@ -80,7 +80,8 @@ class SleeptimeMultiAgentV4(LettaAgentV3):
             billing_context=billing_context,
         )
 
-        run_ids = await self.run_sleeptime_agents(billing_context=billing_context)
+        # a turn that was stopped starts no background work
+        run_ids = [] if await self._run_is_cancelled(run_id) else await self.run_sleeptime_agents(billing_context=billing_context)
         response.usage.run_ids = run_ids
         return response
 
@@ -129,7 +130,9 @@ class SleeptimeMultiAgentV4(LettaAgentV3):
         finally:
             # For some reason, stream is throwing a GeneratorExit even though it appears the that client
             # is getting the whole stream. This pattern should work to ensure sleeptime agents run despite this.
-            await self.run_sleeptime_agents(billing_context=billing_context)
+            # A turn that was stopped starts no background work.
+            if not await self._run_is_cancelled(run_id):
+                await self.run_sleeptime_agents(billing_context=billing_context)
 
     @trace_method
     async def run_sleeptime_agents(self, billing_context: BillingContext | None = None) -> list[str]:
@@ -287,7 +290,7 @@ class SleeptimeMultiAgentV4(LettaAgentV3):
 
             # Update run status
             run_update = RunUpdate(
-                status=RunStatus.completed,
+                status=RunStatus.cancelled if result.stop_reason and result.stop_reason.stop_reason == StopReasonType.cancelled else RunStatus.completed,
                 completed_at=datetime.now(timezone.utc).replace(tzinfo=None),
                 stop_reason=result.stop_reason.stop_reason if result.stop_reason else StopReasonType.end_turn,
                 metadata={

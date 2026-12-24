@@ -24,7 +24,7 @@ def server(
     secure: Annotated[bool, typer.Option(help="Adds simple security access")] = False,
     localhttps: Annotated[bool, typer.Option(help="Setup local https")] = False,
 ):
-    """Launch a Letta server process"""
+    """Launch a Theta server process"""
     if type == ServerChoice.rest_api:
         pass
 

@@ -320,7 +320,7 @@ class LettaCoreToolExecutor(ToolExecutor):
                 agent_id=agent_state.id,
                 actor=actor,
                 query=query,
-                tags=tags,
+                tags=[decode_block_text(t) for t in tags] if tags else tags,  # the prompt shows them escaped
                 tag_match_mode=tag_match_mode,
                 top_k=top_k,
                 start_datetime=start_datetime,
@@ -339,7 +339,7 @@ class LettaCoreToolExecutor(ToolExecutor):
             agent_state=agent_state,
             text=content,
             actor=actor,
-            tags=tags,
+            tags=[decode_block_text(t) for t in tags] if tags else tags,  # the prompt shows them escaped
             attribution=self.attribution,
         )
         await self.agent_manager.rebuild_system_prompt_async(agent_id=agent_state.id, actor=actor, force=True)

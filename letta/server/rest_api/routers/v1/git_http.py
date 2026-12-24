@@ -20,11 +20,12 @@ successful `git-receive-pack`.
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from typing import Dict, Iterable, Optional
 
 import httpx
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
@@ -250,18 +251,27 @@ async def _sync_after_push(actor, agent_id: str) -> None:
     )
 
 
+# what a segment of a repository's path is made of; "." and ".." are refused apart
+_A_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
+
+
 def _parse_agent_id_from_repo_path(path: str) -> Optional[str]:
     """Extract agent_id from a git HTTP path.
 
     Expected path form:
       - {agent_id}/state.git/...
+
+    Anything else is None, also an empty segment, "." or "..", and a
+    character that a second decoding could turn into one of them: the path
+    goes to the memory service as it is, so the agent that is checked here
+    must be the one that the service sees.
     """
 
-    parts = path.strip("/").split("/")
-    if len(parts) < 2:
+    parts = path.split("/")
+    if len(parts) < 2 or parts[1] != "state.git":
         return None
 
-    if parts[1] != "state.git":
+    if any(part in (".", "..") or not _A_PATH_SEGMENT.fullmatch(part) for part in parts):
         return None
 
     return parts[0]
@@ -323,13 +333,15 @@ async def proxy_git_http(
     Requires LETTA_MEMFS_SERVICE_URL to be configured.
     """
 
-    # Authorization first: a repo path that names an agent must name one in
-    # the caller's organization, before anything else is answered.
+    # Authorization first: the path must name an agent's repository, and the
+    # agent must be in the caller's organization, before anything else is
+    # answered. No other path is forwarded.
     actor = headers.actor
     agent_id = _parse_agent_id_from_repo_path(path)
     sync_after_push_context = None
-    if agent_id is not None:
-        await server.agent_manager.validate_agent_exists_async(agent_id, actor)
+    if agent_id is None:
+        raise HTTPException(status_code=404, detail="Not Found")
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
 
     memfs_url = _get_memfs_service_url()
 

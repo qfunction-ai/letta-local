@@ -284,7 +284,7 @@ def test_a_revoked_apps_queued_work_is_refused_and_audited(attribution_world):
 
     events = asyncio.run(_read())
     assert len(events) == 1
-    assert events[0].principal_id == f"app:{app_id}"
+    assert events[0].principal_id == app_id
     assert events[0].principal_scope == "app"
     assert events[0].organization_id == APP_ID_HOLDER["org_id"]
 
@@ -401,7 +401,7 @@ def test_the_resume_route_refuses_a_revoked_apps_paused_run(attribution_world):
 
     events = asyncio.run(_read())
     assert len(events) == 1, f"the refused resume wrote {len(events)} events"
-    assert events[0].principal_id == f"app:{app_id}"
+    assert events[0].principal_id == app_id
     assert events[0].principal_scope == "app"
     assert events[0].organization_id == org_id
 

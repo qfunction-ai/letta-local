@@ -178,7 +178,7 @@ container, and use the names of your own volumes in place of
 
 ```bash
 # outside the repository; never commit letta.env
-(umask 077; echo "LETTA_SERVER_PASSWORD=$(openssl rand -base64 24 | tr '+/' '-_')" > letta.env)
+[ -s letta.env ] || (umask 077; echo "LETTA_SERVER_PASSWORD=$(openssl rand -base64 24 | tr '+/' '-_')" > letta.env)
 
 docker run -d --name theta -p 127.0.0.1:8283:8283 \
   -v letta-db:/var/lib/postgresql/data -v letta-data:/data/letta \
@@ -325,7 +325,7 @@ print(answer.choices[0].message.content)
 - **Keep the credential and the private key on your app's own server,** never in a browser or a phone app, and use HTTPS for anything but `localhost`.
 - **The user has to exist** (`user-42` here), unless the app's identity settings create users on their first request (`"provisioning": "jit"`).
 - **The server keeps the conversation**, one per agent and user. Send only the new message: earlier messages in the request are ignored.
-- **Streaming** works with `stream=True`.
+- **Streaming** works with `stream=True`. With a vLLM server the answer arrives in one piece at the end of each step: the server doesn't pass on its words one by one yet.
 - **A tool that needs a person's approval can't run here**, because the endpoint has no way to answer it.
 - **With aisuite**, put `base_url`, `api_key`, `max_retries` and `timeout` in the `openai` provider's configuration, name the model `openai:<agent id>`, and pass the same `extra_headers` with each call.
 
@@ -448,7 +448,7 @@ The secrets in the database (agent variables, provider keys, MCP tokens) are enc
 
 - **Where the key comes from:** `LETTA_ENCRYPTION_KEY`, or the file named by `LETTA_ENCRYPTION_KEY_FILE`. If both are set they must hold the same key. The published image makes its own key on the first start, in `/data/letta/keys/encryption_key`, and never replaces it.
 - **The key can't be changed** in this release. With a different key a source install doesn't start, and the image answers every request with a 503 and the reason `key_mismatch`. This check needs the value that `theta deployment preflight` writes; the image does that by itself.
-- **If you lose it,** you lose the stored secrets and nothing else. `docker exec <container> theta deployment key-reset --discard-secrets --yes` removes them, and you enter them again.
+- **If you lose it,** you lose the stored secrets and nothing else. `docker exec <container> theta deployment key-reset --discard-secrets --yes` removes them. Then restart the container, and enter them again.
 - **Without a key:** `LETTA_ALLOW_PLAINTEXT_SECRETS`, set to `true`, stores secrets as plain text. It is refused on a database that is encrypted already.
 
 ### Turning on encryption on an existing install
@@ -508,6 +508,7 @@ We grade strictly: a verdict is never better than its weakest part, so "partly c
 - **vLLM on macOS (Metal)** runs out of memory under load. `--gpu-memory-utilization 0.7` helps.
 - **Some models are not steady.** They make native tool calls in one turn and write text in the next. Set `tool_calling_mode` to `prompt` for them.
 - **Prompt mode can stop after a tool result.** With some models, seen with Gemma 4 on Ollama, the turn then ends without an answer, although the tool call itself has run. A task that needs several calls isn't finished. Use native tool calls for every model that makes them reliably. A fix is planned for the next release.
+- **Prompt mode needs the thinking apart.** A model that writes `<think>…</think>` into its answer can't call a tool in prompt mode. Start the model server with a reasoning parser. With vLLM you can also set `reasoning` to `false` for the agent.
 - **vLLM without `--enable-auto-tool-choice` and a `--tool-call-parser`** makes no native tool calls, and the server uses the prompt way.
 - **Known advisories in packages.** The dependency scan accepts a list of known advisories in `security/dependency-baseline.txt`. A new advisory that has a fix fails the build; one without a fix gives a warning.
 

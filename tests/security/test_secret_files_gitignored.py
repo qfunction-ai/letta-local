@@ -39,7 +39,7 @@ def test_the_redis_block_still_writes_the_config_0600(tmp_path):
     assert r.returncode == 0, r.stderr
     conf = tmp_path / "d/redis.conf"
     assert oct(os.stat(conf).st_mode & 0o777) == "0o600"
-    assert conf.read_text() == "bind 127.0.0.1\nrequirepass pw-x\n"
+    assert conf.read_text() == "bind 127.0.0.1\nrequirepass pw-x\nsave \"\"\n"
 
 
 def test_letta_dir_is_gitignored():

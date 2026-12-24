@@ -21,10 +21,11 @@ logger = get_logger(__name__)
 APP_PREFIX = "app:"
 
 
-async def principal_allowed(principal_id: Optional[str]) -> bool:
+async def principal_allowed(principal_id: Optional[str], organization_id: Optional[str] = None) -> bool:
     """True when the work may resume: NULL or 'admin' always passes; an
     'app:<id>' principal passes only while the app row exists, is still
-    active, and has at least one organization attached."""
+    active, and has at least one organization attached: this one, when
+    the caller names it."""
     if not principal_id or principal_id == "admin":
         return True
     if not principal_id.startswith(APP_PREFIX):
@@ -37,6 +38,8 @@ async def principal_allowed(principal_id: Optional[str]) -> bool:
     if app is None or app.status != "active":
         return False
     organizations = await AppOrganizationManager().list_for_app(app_id)
+    if organization_id is not None:
+        return any(an_organization.organization_id == organization_id for an_organization in organizations)
     return bool(organizations)
 
 
@@ -57,17 +60,20 @@ async def fail_run_for_refused_principal(run_manager, run_id: str, principal_id:
 
 async def record_refused_principal(principal_id: str, organization_id: Optional[str], run_id: Optional[str] = None) -> None:
     """Write the organization-scoped security event for refused background
-    work. The event names the app (principal_id) and carries no detail."""
-    from letta.security.audit import AuditLogger
+    work. The event names the app by its
+    id, as every other event does, and carries no detail."""
+    from letta.security.audit import Attribution, AuditLogger, audit_log
 
-    await AuditLogger().log(
+    scope = "app" if principal_id and principal_id.startswith(APP_PREFIX) else ("deployment" if principal_id == "admin" else None)
+    # audit_log never raises: a lost event must not turn the refusal into a pass
+    await audit_log(
+        AuditLogger(),
         organization_id=organization_id,
         event_type="background_work_principal_refused",
         event_data={"reason": "app_revoked_or_detached"},
         run_id=run_id,
         scope="organization",
-        principal_id=principal_id,
-        principal_scope="app" if principal_id and principal_id.startswith(APP_PREFIX) else ("deployment" if principal_id == "admin" else None),
+        attribution=Attribution(principal_id=principal_id.removeprefix(APP_PREFIX) if principal_id else None, idp_issuer=None, idp_subject=None, principal_scope=scope),
     )
 
 

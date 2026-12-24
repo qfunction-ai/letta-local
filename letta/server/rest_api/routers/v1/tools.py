@@ -1051,7 +1051,8 @@ async def mcp_oauth_callback(
         return {"status": "success", "message": "Authorization successful", "server_url": success.server_url}
 
     except Exception as e:
-        logger.error(f"OAuth callback error: {e}")
+        # the text of a database error holds the statement's values, and the state is one of them
+        logger.error(f"OAuth callback error: {type(e).__name__}")
         return {"status": "error", "message": f"OAuth callback failed: {str(e)}"}
 
 

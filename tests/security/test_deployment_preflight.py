@@ -2667,6 +2667,7 @@ def test_the_policy_patch_omitted_field_is_no_change_on_postgres(fresh_pg):
         from letta.orm.provider_model import ProviderModel as ProviderModelOrm
         from letta.schemas.agent import CreateAgent
         from letta.schemas.llm_config import LLMConfig
+        from letta.security.audit import Attribution
         from letta.security.policy import ToolCallPolicy
         from letta.server.db import db_registry
         from letta.server.rest_api.routers.v1.agent_policies import _load_policy, _save_policy
@@ -2726,6 +2727,7 @@ def test_the_policy_patch_omitted_field_is_no_change_on_postgres(fresh_pg):
             actor,
             ToolCallPolicy(denied_tools=["tool_a"], approval_required_tools=["tool_b"]),
             method="put",
+            attribution=Attribution.NO_API_PRINCIPAL,
         )
         before = await _load_policy(agent_id, actor)
         assert before.denied_tools == ["tool_a"] and before.approval_required_tools == ["tool_b"]
@@ -2739,7 +2741,7 @@ def test_the_policy_patch_omitted_field_is_no_change_on_postgres(fresh_pg):
             merged.denied_tools = empty.denied_tools
         if empty.approval_required_tools is not None:
             merged.approval_required_tools = empty.approval_required_tools
-        await _save_policy(agent_id, actor, merged, method="patch")
+        await _save_policy(agent_id, actor, merged, method="patch", attribution=Attribution.NO_API_PRINCIPAL)
         after = await _load_policy(agent_id, actor)
         assert after.denied_tools == ["tool_a"], "an omitted denied_tools must be a no-op"
         assert after.approval_required_tools == ["tool_b"], "an omitted approval list must be a no-op"
@@ -2749,7 +2751,7 @@ def test_the_policy_patch_omitted_field_is_no_change_on_postgres(fresh_pg):
         merged = await _load_policy(agent_id, actor)
         if one.denied_tools is not None:
             merged.denied_tools = one.denied_tools
-        await _save_policy(agent_id, actor, merged, method="patch")
+        await _save_policy(agent_id, actor, merged, method="patch", attribution=Attribution.NO_API_PRINCIPAL)
         after2 = await _load_policy(agent_id, actor)
         assert after2.denied_tools == ["tool_c"]
         assert after2.approval_required_tools == ["tool_b"], "the untouched field must survive a partial patch"

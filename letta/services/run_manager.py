@@ -684,7 +684,8 @@ class RunManager:
             run_id=run_id,
             update=RunUpdate(status=RunStatus.cancelled, stop_reason=StopReasonType.cancelled),
             actor=actor,
-            conversation_id=run.conversation_id,
+            # in agent-direct mode the lock is the agent's; the run's own token is checked
+            conversation_id=run.conversation_id or run.agent_id,
         )
 
         # cleanup the agent's state

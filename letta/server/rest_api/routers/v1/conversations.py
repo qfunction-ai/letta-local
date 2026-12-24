@@ -443,7 +443,7 @@ async def _send_agent_direct_message(
                     namespace="raw",
                 )
 
-        agent_loop = AgentLoop.load(agent_state=agent, actor=actor, attribution=attribution)
+        agent_loop = AgentLoop.load(agent_state=agent, actor=actor, principal_id=principal_id, attribution=attribution)
         return await agent_loop.step(
             request.messages,
             max_steps=request.max_steps,
@@ -616,6 +616,7 @@ async def send_conversation_message(
                     "run_type": "send_conversation_message",
                 },
                 request_config=LettaRequestConfig.from_letta_request(request),
+                principal_id=principal_storage_id(request_obj),
             ),
             actor=actor,
         )
@@ -624,7 +625,7 @@ async def send_conversation_message(
     redis_client = await get_redis_client()
     await redis_client.set(f"{REDIS_RUN_ID_PREFIX}:{conversation.agent_id}", run.id if run else None)
 
-    agent_loop = AgentLoop.load(agent_state=agent, actor=actor, attribution=getattr(headers, "attribution", None))
+    agent_loop = AgentLoop.load(agent_state=agent, actor=actor, principal_id=principal_storage_id(request_obj), attribution=getattr(headers, "attribution", None))
     return await agent_loop.step(
         request.messages,
         max_steps=request.max_steps,

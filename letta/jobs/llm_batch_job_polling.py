@@ -287,6 +287,8 @@ async def poll_running_llm_batches(server: "SyncServer") -> List[LettaBatchRespo
                     sandbox_config_manager=server.sandbox_config_manager,
                     job_manager=server.job_manager,
                     actor=actor,
+                    # the next batch row is made by this runner: it belongs to the same app
+                    principal_id=batch_row.principal_id,
                     attribution=await _resume_attribution(batch_row, actor),
                 )
                 return await runner.resume_step_after_request(

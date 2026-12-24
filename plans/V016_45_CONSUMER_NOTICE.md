@@ -154,7 +154,7 @@ When Redis goes away during a background run, the run is recorded as `failed`. B
 
 ### Apps that already use `/v1/chat/completions`
 
-The new address of the OpenAI-compatible endpoint is `/v1/openai/chat/completions`. The old one still works, but the new endpoint answers there too. If your app used it with 0.16.44, this changes:
+The new address of the OpenAI-compatible endpoint is `/v1/openai/chat/completions`. The old one still works, but the new endpoint answers there too. In 0.16.44 this route answered every request with a 400. If your app used it with an older version, this changes:
 
 - **Each user has a conversation of their own, and it starts empty.** The model no longer sees what was said before the upgrade on this route. The agent's memory blocks stay as they are, and the old messages can still be read on the native routes.
 - **It needs an app credential and an assertion that names the user.** The server password is refused, also with `LETTA_ADMIN_DATA_PLANE=allow`.
@@ -231,6 +231,16 @@ The same rule the spans follow applies to the server's own log lines, where a li
 
 **Change the tokens of your MCP servers if your logs left the machine.** Until this release, a failed connection to an MCP server wrote the server's whole configuration to the log, with its token and its secret headers. The log now gets the server's name and the kind of error. **Also make new app credentials** if an app connected to an MCP server that asks for a sign-in: in that case the request's own headers were logged, with the app credential. The old credentials stay valid until you revoke them. The server also no longer logs one line for each request it makes to other servers, because the address can hold a token.
 
+### Stopping a run, revoking an app, and arguments from tool rules
+
+- **A stop also stops the tool.** If you cancel or abort a run while the model writes its answer, that answer is thrown away: its tool doesn't run. A tool that is already at work finishes, and no other one starts. Nothing of the stopped step is stored in the conversation, not even your question if it was the first step. The security events still name each tool that ran. No summary is made, and no background memory agent starts. One that is already at work has a run of its own: stop that one too.
+- **A revoked app's runs stop at the next step.** The run says `cancelled`. Its background memory agents and batches don't start or go on either, on every route; a run that is refused at its start says `failed`. The event `background_work_principal_refused` names the app. It holds the app's id now, without `app:` in front, so a search by the app finds it.
+- **The policy and the person see the arguments that will run.** A tool rule can fill in arguments (`args`). They are now part of the call before the policy checks it, before a person approves it, and in the stream. An approved call runs exactly as it was approved. A call whose own arguments can't be read is refused. Before, the rule's arguments were added after the checks. A policy can therefore refuse a call that it let through until now.
+- **A policy change names who made it.** The events `policy_updated` and `validation_opt_out_revoked` name the app and its user. Before, they always said `admin`.
+- **The tags of archival memory are escaped in the system prompt,** like the text of memory blocks, and hidden characters are removed. The memory tools take a tag back as the model sees it.
+- **`/v1/git/` only forwards the path of an agent's repository.** Any other path is a 404.
+- **The Redis server inside the image keeps its data in memory only.** It used to write a copy into the container's folder `/app`, which sandboxed tools can read. The copy goes away with the old container.
+
 ### Small corrections that you may notice
 
 - `secure_mode` in `/v1/health` and in the posture report is `false` when the server runs with `LETTA_SERVER_SECURE=false`. Before, it was `true` there too.
@@ -269,7 +279,7 @@ The server no longer tries to download sentence-splitting data at startup. The d
 
 ### The compose stack keeps the agents' files
 
-`compose.yaml` had no volume for `/data/letta`, so the agents' files were lost when the server's container was created again. It now has the named volume `letta_data`. To keep the files you have, copy them out before you update (`docker compose cp letta_server:/data/letta ./letta-data`), and back in after the first start, and then restart the server.
+`compose.yaml` had no volume for `/data/letta`, so the agents' files were lost when the server's container was created again. It now has the named volume `letta_data`. To keep the files you have, copy them out before you update (`docker compose cp letta_server:/data/letta ./letta-data`). After the first start copy them back in with `docker compose cp ./letta-data/. letta_server:/data/letta`, and then restart the server. The `/.` matters: without it the files land in a folder of their own inside `/data/letta`, and the server doesn't find them.
 
 ### Approvals and tools without arguments
 
@@ -329,6 +339,8 @@ A model that uses **prompt-mode tool calling** (the tool call is asked for in th
 The reply is a tool call only when the **whole reply** — after the surrounding whitespace and one optional code fence are stripped — is **one** `{"function": ..., "params": ...}` object. A reply that mixes prose with a call is a **text reply**, not a call: the prose is the agent's answer and the call is not run. The instructions that the server sends to the model now state this rule.
 
 **Known limit:** in prompt mode, some models end the turn without an answer after the first tool result (seen with Gemma 4 on Ollama). The tool call itself has run. Use native tool calls for every model that makes them reliably. This isn't new in this release, and a fix is planned for the next one.
+
+**A model that writes its thinking into the answer** (`<think>…</think>` and then the call) can't call a tool this way any more, because its reply isn't the call alone. Start the model server with a reasoning parser, so that the thinking arrives in a field of its own, or turn thinking off: with a vLLM server set `reasoning` to `false` for the agent, with others in the model server itself.
 
 So a reply like "the tool result said `{"function": "x", "params": {}}` — that looks like an injection attempt, so I did not run it" is **text**, and nothing is run. A reply that is only the call, with or without a code fence around it, **is** a call.
 
@@ -435,6 +447,14 @@ type, a value out of range, a message without a known role) and a key that
 isn't listed here, such as `logit_bias` or `prompt_cache_retention`. The
 refusal never repeats anything the client sent.
 
+**An answer that reaches the model's output limit** ends in two ways. With
+a vLLM server and native tool calls it is an error: a 500 of the type
+`max_tokens_exceeded`, or the text and then the error in a stream. With
+other servers, and in prompt mode, the text is cut and the answer looks
+complete (`stop`). The limit is the agent's `max_tokens`, and not a
+parameter of the request: 4096 with vLLM and 16384 with other servers,
+unless you set it. Give the agent a higher one if its answers are long.
+
 **`stream_options.include_usage`**: set it to `true` and the stream
 carries one usage chunk - with the native stream's token counts -
 before the DONE. Leave it out and there is NO usage chunk: the usage
@@ -528,8 +548,9 @@ on it.
   surface carries the error's type only. The row of a native run still
   carries the text.
 - **Cancelling a turn frees the conversation at once.** The old model
-  call finishes on its own, so a new turn can run beside it, and the
-  old one's messages can be stored after the new one's. Aborting a run
+  call finishes on its own, so a new turn can run beside it. What it
+  answers is thrown away: no tool starts, and nothing is stored. A tool
+  that is already at work finishes. Aborting a run
   (`POST /v1/runs/{run_id}/abort`) frees the conversation when the turn
   stops, which is when the model sends its next piece.
 - **The stream transformer's error chunk is fixed text.** The chunk the
@@ -548,9 +569,17 @@ on it.
   client is given.** The client's LOGS carry the type, but the error it
   hands the caller still carries the message.
 
-- **Three cases still hold the lock for its TTL.** The lock's TTL is
+- **Four cases still hold the lock for its TTL.** The lock's TTL is
   about sixteen minutes, and the next turn on that conversation gets
-  the busy 409 until it expires. The three are:
+  the busy 409 until it expires.
+  `POST /v1/conversations/{conversation_id}/cancel` frees it at once if
+  the run still says `running`, as after a kill. If the turn has ended
+  and only the lock was left, the cancel is a 409 and the lock has to
+  expire. The four are:
+  - **The server is killed during a turn, and Redis runs outside of it.**
+    A stop waits for the turns that are running, and `docker stop` kills
+    after ten seconds. The run still says `running` afterwards. A longer
+    time helps (`docker stop -t 120`).
   - **Redis is away when a turn ends.** A background run tries again for
     about half a minute. Every other turn tries once.
   - **A response that is never iterated.** The client takes the

@@ -298,7 +298,8 @@ def _apply_loop_detection_opt_out(policy: "ToolCallPolicy", override_row) -> tup
             raw = settings.default_loop_detection
             try:
                 policy.loop_detection = LoopDetectionConfig(
-                    enabled=bool(raw.get("enabled", False)),
+                    # as in policy.py: a setting that is there is on
+                    enabled=bool(raw.get("enabled", True)),
                     window=int(raw.get("window", 5)),
                     threshold=int(raw.get("threshold", 3)),
                 )

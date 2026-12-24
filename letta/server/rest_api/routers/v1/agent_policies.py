@@ -334,6 +334,8 @@ async def record_validation_opt_out(metadata, agent_id: str, actor=None, princip
         )
     else:
         set_by = principal_storage or "unknown"
+        # the event names the app by its id, as every other event does
+        by_app = set_by.startswith("app:")
         await manager.revoke(agent_id=agent_id, kind="content_validation_off")
         await AuditLogger().log(
             agent_id=agent_id,
@@ -341,8 +343,8 @@ async def record_validation_opt_out(metadata, agent_id: str, actor=None, princip
             event_type="validation_opt_out_revoked",
             event_data={"set_by": set_by},
             actor_id=getattr(actor, "id", None),
-            principal_id="admin",
-            principal_scope="deployment",
+            principal_id=set_by.removeprefix("app:") if by_app or set_by == "admin" else None,
+            principal_scope="app" if by_app else ("deployment" if set_by == "admin" else None),
         )
 
 
@@ -426,7 +428,7 @@ async def _load_policy(agent_id: str, actor) -> ToolCallPolicy:
     return ToolCallPolicy()  # default: allow all
 
 
-async def _save_policy(agent_id: str, actor, policy: ToolCallPolicy, method: str) -> None:
+async def _save_policy(agent_id: str, actor, policy: ToolCallPolicy, method: str, attribution) -> None:
     """Save a policy to the DB. Creates or updates.
 
     v0.16.37: every mutation is audited — a policy change is a
@@ -480,7 +482,7 @@ async def _save_policy(agent_id: str, actor, policy: ToolCallPolicy, method: str
         await _create_or_update()
 
     # Audit the mutation (fail-open; see docstring for ordering rationale)
-    from letta.security.audit import Attribution, AuditLogger
+    from letta.security.audit import AuditLogger
     from letta.security.audit_helpers import log_policy_updated
 
     await log_policy_updated(
@@ -489,7 +491,7 @@ async def _save_policy(agent_id: str, actor, policy: ToolCallPolicy, method: str
         actor,
         policy.model_dump(),
         method,
-        attribution=Attribution(principal_id="admin", idp_issuer=None, idp_subject=None, principal_scope="deployment"),
+        attribution=attribution,
     )
 
 
@@ -628,7 +630,7 @@ async def update_tool_call_policy(
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     await _verify_agent_access(agent_id, server, actor)
     policy = _to_policy(request)
-    await _save_policy(agent_id, actor, policy, method="put")
+    await _save_policy(agent_id, actor, policy, method="put", attribution=headers.attribution)
     # a PUT always defines loop_detection: keep the provenance row in step
     await _record_loop_detection_opt_out(agent_id, actor, policy)
     return _to_response(agent_id, policy)
@@ -673,7 +675,7 @@ async def patch_tool_call_policy(
     if request.loop_detection is not None:
         existing.loop_detection = _to_loop_detection(request.loop_detection)
 
-    await _save_policy(agent_id, actor, existing, method="patch")
+    await _save_policy(agent_id, actor, existing, method="patch", attribution=headers.attribution)
     # touch the provenance row only when THIS request set loop_detection:
     # a PATCH of other fields must never re-run the admin-disable write
     # (an insert there would 500 or forge an admin audit event on an app
@@ -767,7 +769,7 @@ async def delete_tool_call_policy(
             await session.flush()
 
     # Audit the reset (fail-open, after commit — same rationale as _save_policy)
-    from letta.security.audit import Attribution, AuditLogger
+    from letta.security.audit import AuditLogger
     from letta.security.audit_helpers import log_policy_updated
 
     await log_policy_updated(
@@ -776,7 +778,7 @@ async def delete_tool_call_policy(
         actor,
         deleted_policy.model_dump(),
         method="delete",
-        attribution=Attribution(principal_id="admin", idp_issuer=None, idp_subject=None, principal_scope="deployment"),
+        attribution=headers.attribution,
     )
 
     # Return the default policy with all 5 fields

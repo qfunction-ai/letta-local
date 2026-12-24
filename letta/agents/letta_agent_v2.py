@@ -607,6 +607,7 @@ class LettaAgentV2(BaseAgentV2):
             else:
                 # Check for job cancellation at the start of each step
                 if run_id and await self._check_run_cancellation(run_id):
+                    self.should_continue = False
                     self.stop_reason = LettaStopReason(stop_reason=StopReasonType.cancelled.value)
                     self.logger.info(f"Agent execution cancelled for run {run_id}")
                     return
@@ -708,6 +709,12 @@ class LettaAgentV2(BaseAgentV2):
 
                 # OTel: LLM response processed (after usage stats updated for per-step tokens)
                 _sri.record_llm_response(self, reasoning_content=reasoning_content or llm_adapter.reasoning_content, model_name=self.agent_state.llm_config.model)
+
+                # stopped while the model was writing: run no tool, store nothing
+                if run_id and await self._check_run_cancellation(run_id):
+                    self.should_continue = False
+                    self.stop_reason = LettaStopReason(stop_reason=StopReasonType.cancelled.value)
+                    return
 
             # Handle the AI response with the extracted data
             if tool_call is None and llm_adapter.tool_call is None:
@@ -900,12 +907,32 @@ class LettaAgentV2(BaseAgentV2):
 
     @trace_method
     async def _check_run_cancellation(self, run_id) -> bool:
+        if getattr(self, "_stopped_run_id", None) == run_id:
+            return True  # once is enough: one event for one run
         try:
             run = await self.run_manager.get_run_by_id(run_id=run_id, actor=self.actor)
-            return run.status == RunStatus.cancelled
+            if run.status != RunStatus.cancelled:
+                from letta.security.principal_resume import principal_allowed, record_refused_principal
+
+                # the app was revoked or detached while its run was going
+                if await principal_allowed(run.principal_id, self.actor.organization_id):
+                    return False
+                await record_refused_principal(principal_id=run.principal_id, organization_id=self.actor.organization_id, run_id=run_id)
+            self._stopped_run_id = run_id
+            return True
+        except NoResultFound:
+            # the run was deleted while it was going
+            self._stopped_run_id = run_id
+            return True
         except Exception as e:
             # Log the error but don't fail the execution
             self.logger.warning(f"Failed to check job cancellation status for job {run_id}: {describe_error(e)}")
+            return False
+
+    async def _run_is_cancelled(self, run_id) -> bool:
+        try:
+            return bool(run_id) and (await self.run_manager.get_run_by_id(run_id=run_id, actor=self.actor)).status == RunStatus.cancelled
+        except Exception:
             return False
 
     @trace_method

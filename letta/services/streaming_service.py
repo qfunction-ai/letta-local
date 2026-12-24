@@ -880,7 +880,7 @@ class StreamingService:
                     )
 
             # use agent loop for streaming
-            agent_loop = AgentLoop.load(agent_state=agent, actor=actor, attribution=attribution)
+            agent_loop = AgentLoop.load(agent_state=agent, actor=actor, principal_id=principal_id, attribution=attribution)
 
             # create the base stream with error handling
             raw_stream = self._create_error_aware_stream(

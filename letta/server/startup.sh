@@ -152,9 +152,12 @@ else
     REDIS_CONF="${LETTA_DIR:-/data/letta}/redis.conf"
     mkdir -p "$(dirname "$REDIS_CONF")"
     # v0.16.42: created 0600 from the start (umask), not chmod'ed after the write.
+    # save "": Redis would write its data to dump.rdb in the folder it starts in,
+    # and that is /app, which a sandboxed tool may read. Nothing needs the file.
     ( umask 077; cat > "$REDIS_CONF" <<REDISCONF
 bind 127.0.0.1
 requirepass ${REDIS_PASSWORD}
+save ""
 REDISCONF
     )
     chmod 600 "$REDIS_CONF"

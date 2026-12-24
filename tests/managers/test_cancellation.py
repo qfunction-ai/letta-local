@@ -85,7 +85,8 @@ class TestMessageStateDesyncIssues:
 
         async def mock_check_cancellation(run_id):
             call_count[0] += 1
-            if call_count[0] > 1:
+            # a step asks at its start, after the model's answer and after its tool
+            if call_count[0] > 3:
                 await server.run_manager.cancel_run(
                     actor=default_user,
                     run_id=run_id,
@@ -543,7 +544,8 @@ class TestStreamingCancellation:
 
         async def mock_check_cancellation(run_id):
             call_count[0] += 1
-            if call_count[0] > 1:
+            # a step asks at its start, after the model's answer and after its tool
+            if call_count[0] > 3:
                 await server.run_manager.cancel_run(
                     actor=default_user,
                     run_id=run_id,
@@ -721,7 +723,8 @@ class TestResourceCleanupAfterCancellation:
 
         async def mock_check_cancellation(run_id):
             call_count[0] += 1
-            if call_count[0] > 1:
+            # a step asks at its start, after the model's answer and after its tool
+            if call_count[0] > 3:
                 await server.run_manager.cancel_run(
                     actor=default_user,
                     run_id=run_id,
@@ -1373,7 +1376,8 @@ class TestEdgeCases:
 
         async def mock_check_cancellation(run_id):
             call_count[0] += 1
-            if call_count[0] >= 2:
+            # a step asks at its start, after the model's answer and after its tool
+            if call_count[0] >= 4:
                 await server.run_manager.cancel_run(
                     actor=default_user,
                     run_id=run_id,

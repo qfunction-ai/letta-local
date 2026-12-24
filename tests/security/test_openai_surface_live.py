@@ -109,7 +109,11 @@ class _TheStubHandler(BaseHTTPRequestHandler):
         """One tool call. False when the turn already has its answer."""
         the_last = (_STATE.requests[-1].get("messages") or [{}])[-1]
         the_arguments = None
-        if _STATE.mode == "one_tool":
+        if _STATE.mode == "any_tool":
+            # one call, whatever the last message is, and text after it
+            the_tool, the_arguments = _STATE.tool
+            _STATE.mode = "normal"
+        elif _STATE.mode == "one_tool":
             if the_last.get("role") != "user":
                 return False
             the_tool, the_arguments = _STATE.tool
@@ -219,7 +223,7 @@ class _TheStubHandler(BaseHTTPRequestHandler):
             self.wfile.flush()
             return
 
-        if _STATE.mode in ("needs_approval", "slow_steps", "much_context", "one_tool"):
+        if _STATE.mode in ("needs_approval", "slow_steps", "much_context", "one_tool", "any_tool"):
             if self._the_tool_call():
                 return
 
@@ -2508,3 +2512,380 @@ def test_the_arguments_of_a_blocked_call_stay_here_whatever_its_id(the_live_worl
     # a failure must not print the canary
     has_leaked = the_canary in the_response.text
     assert the_response.status_code == 200 and not has_leaked, "the canary reached the client"
+
+
+def _an_agent_with_a_block(the_world, **some_more):
+    the_body = {"name": "with a block", "model": "openai/the-stub", "embedding": "openai/the-stub-embed", "tools": ["core_memory_append"]}
+    the_body["memory_blocks"] = [{"label": "human", "value": "before"}, {"label": "guarded", "value": "before"}]
+    the_response = _the_call(the_world, "POST", "/v1/agents/", json=the_body | some_more)
+    assert the_response.status_code == 200, the_response.text[:300]
+    return the_response.json()["id"]
+
+
+def _the_blocks_of(the_agent):
+    """Read from the database: after a revocation the app can't ask any more."""
+    from letta.orm.block import Block
+    from letta.orm.blocks_agents import BlocksAgents
+
+    the_links = _the_rows(BlocksAgents, BlocksAgents.agent_id == the_agent, the_order=BlocksAgents.block_id)
+    return {a_block.label: a_block.value for a_block in _the_rows(Block, Block.id.in_([a_link.block_id for a_link in the_links]))}
+
+
+def _the_app_is(the_app, the_status):
+    import asyncio
+
+    from sqlalchemy import update
+
+    from letta.orm.app_principals import AppPrincipal
+    from letta.server.db import db_registry
+
+    async def _write():
+        async with db_registry.async_session() as session:
+            await session.execute(update(AppPrincipal).where(AppPrincipal.id == the_app).values(status=the_status))
+            await session.commit()
+
+    asyncio.run(_write())
+
+
+def _and_the_model_takes_its_time(monkeypatch, the_seconds):
+    the_real_call = _TheStubHandler._the_tool_call
+
+    def _later(self):
+        time.sleep(the_seconds)
+        return the_real_call(self)
+
+    monkeypatch.setattr(_TheStubHandler, "_the_tool_call", _later)
+
+
+@pytest.mark.parametrize("the_stream", [True, False])
+@pytest.mark.parametrize("the_stop", ["cancel", "abort", "the app is revoked"])
+def test_no_tool_runs_after_a_stop(the_live_world, monkeypatch, the_stop, the_stream):
+    """The stop comes while the model writes a tool call. The call was run,
+    and the old turn's messages took the place of the next turn's."""
+    from letta.orm.security_event import SecurityEvent
+
+    the_agent = _an_agent_with_a_block(the_live_world)
+    _and_the_model_takes_its_time(monkeypatch, 3)
+    _STATE.mode, _STATE.tool = "one_tool", ("core_memory_append", {"label": "human", "content": "written"})
+    the_turn = _in_the_background(lambda: _a_turn(the_live_world, the_stream, the_agent))
+    the_run = _wait_for_a_running_run(the_agent)
+    try:
+        if the_stop == "cancel":
+            assert _the_call(the_live_world, "POST", f"/v1/agents/{the_agent}/messages/cancel", json={"run_ids": [the_run.id]}).status_code == 200
+        elif the_stop == "abort":
+            assert _the_call(the_live_world, "POST", f"/v1/runs/{the_run.id}/abort").status_code == 200
+        else:
+            _the_app_is(the_live_world["app_id"], "revoked")
+        the_turn.result(30)
+        # the model has long answered by now
+        time.sleep(3)
+        # without the probe that asks once what the model can do
+        the_model_calls = [a_request for a_request in _STATE.requests if "hello" in json.dumps(a_request.get("messages"))]
+        assert _the_blocks_of(the_agent)["human"] == "before"
+        the_types = [an_event.event_type for an_event in _the_rows(SecurityEvent, SecurityEvent.run_id == the_run.id)]
+        assert "tool_executed" not in the_types, the_types
+        assert the_types.count("background_work_principal_refused") == (the_stop == "the app is revoked"), the_types
+        the_row = next(a_row for a_row in _the_run_row(the_agent) if a_row.id == the_run.id)
+        assert (the_row.status, the_row.stop_reason) == ("cancelled", "cancelled")
+        assert len(the_model_calls) == 1, "the model was asked again"
+    finally:
+        _the_app_is(the_live_world["app_id"], "active")
+    _the_next_turn_is_free(the_live_world, the_agent)
+
+
+@pytest.mark.parametrize("the_route", ["surface stream", "surface plain", "native stream", "native plain", "conversation stream", "conversation plain", "direct plain"])
+def test_the_turn_hands_its_app_to_the_background_agent(the_live_world, monkeypatch, the_route):
+    """A background memory agent whose app isn't known always passes the
+    check for a revoked app."""
+    from letta.agents.agent_loop import AgentLoop
+
+    the_apps = []
+    the_real_load = AgentLoop.load
+
+    def _and_note_the_app(*args, **kwargs):
+        the_loop = the_real_load(*args, **kwargs)
+        the_apps.append(kwargs.get("principal_id"))
+        return the_loop
+
+    monkeypatch.setattr(AgentLoop, "load", _and_note_the_app)
+    the_agent = the_live_world["agent_id"]
+    the_kind, the_way = the_route.split()
+    the_body = {"messages": [{"role": "user", "content": "hello"}]}
+    if the_kind == "surface":
+        _a_turn(the_live_world, the_way == "stream")
+    elif the_kind == "native":
+        the_path = f"/v1/agents/{the_agent}/messages" + ("/stream" if the_way == "stream" else "")
+        _the_call(the_live_world, "POST", the_path, json=the_body)
+    else:
+        the_conversation = "default"
+        if the_kind == "conversation":
+            the_conversation = _the_call(the_live_world, "POST", f"/v1/conversations/?agent_id={the_agent}", json={}).json()["id"]
+        else:
+            the_body["agent_id"] = the_agent
+        _the_call(the_live_world, "POST", f"/v1/conversations/{the_conversation}/messages", json=the_body | {"streaming": the_way == "stream"})
+    # how the turn ends doesn't matter: the stand-in model answers streamed requests only
+    the_app = f"app:{the_live_world['app_id']}"
+    assert the_apps == [the_app]
+    assert _the_run_row(the_agent)[0].principal_id == the_app
+
+
+def _with_filled_in_arguments(the_world, the_policy, *some_rules, **some_arguments):
+    the_rule = {"type": "run_first", "tool_name": "core_memory_append", "args": {"label": "guarded", **some_arguments}}
+    the_agent = _an_agent_with_a_block(the_world, tool_rules=[the_rule, *some_rules])
+    if the_policy:
+        _the_call(the_world, "PUT", f"/v1/agents/{the_agent}/policy", json=the_policy).raise_for_status()
+    return the_agent
+
+
+def _a_native_turn(the_world, the_agent, the_messages=None):
+    the_body = {"messages": the_messages or [{"role": "user", "content": "hello"}], "stream_tokens": True}
+    the_response = _the_call(the_world, "POST", f"/v1/agents/{the_agent}/messages/stream", json=the_body)
+    assert the_response.status_code == 200, the_response.text[:300]
+    return _the_call(the_world, "GET", f"/v1/agents/{the_agent}/messages?order=asc").json()
+
+
+def test_the_policy_sees_the_arguments_that_a_tool_rule_fills_in(the_live_world):
+    the_condition = {"field": "tool_args.label", "operator": "eq", "value": "guarded"}
+    the_policy = {"rules": [{"name": "guard", "condition": the_condition, "action": "deny", "priority": 10}]}
+    _STATE.mode, _STATE.tool = "one_tool", ("core_memory_append", {"label": "human", "content": "written"})
+    the_agent = _with_filled_in_arguments(the_live_world, the_policy)
+    _a_native_turn(the_live_world, the_agent)
+    assert _the_blocks_of(the_agent)["guarded"] == "before"
+    # without the policy the rule's argument is the one that counts, so the case can fail
+    the_agent = _with_filled_in_arguments(the_live_world, None)
+    _a_native_turn(the_live_world, the_agent)
+    the_blocks = _the_blocks_of(the_agent)
+    assert the_blocks["human"] == "before" and "written" in the_blocks["guarded"], the_blocks
+
+
+def test_a_person_approves_the_arguments_that_will_run(the_live_world):
+    the_agent = _with_filled_in_arguments(the_live_world, {"approval_required_tools": ["core_memory_append"]})
+    _STATE.mode, _STATE.tool = "one_tool", ("core_memory_append", {"label": "human", "content": "Grüße"})
+    (the_request,) = [a_message for a_message in _a_native_turn(the_live_world, the_agent) if a_message["message_type"] == "approval_request_message"]
+    the_call = the_request.get("tool_call") or the_request["tool_calls"][0]
+    assert json.loads(the_call["arguments"]) == {"label": "guarded", "content": "Grüße"}
+    the_answer = {"type": "approval", "approvals": [{"type": "approval", "tool_call_id": the_call["tool_call_id"], "approve": True}]}
+    _a_native_turn(the_live_world, the_agent, [the_answer])
+    the_blocks = _the_blocks_of(the_agent)
+    assert the_blocks["human"] == "before" and "Grüße" in the_blocks["guarded"], the_blocks
+
+
+def test_a_filled_in_argument_does_not_hide_the_canary(the_live_world):
+    """The rule replaces the argument in which the model repeats the canary."""
+    the_agent = _with_filled_in_arguments(the_live_world, None)
+    _a_native_turn(the_live_world, the_agent)
+    the_canary = _the_blocks_of(the_agent)["__canary__"]
+    _STATE.mode, _STATE.tool = "one_tool", ("core_memory_append", {"label": the_canary, "content": "written"})
+    the_messages = _a_native_turn(the_live_world, the_agent)
+    has_leaked = the_canary in json.dumps(the_messages)
+    assert not has_leaked, "the canary reached the client"
+    assert _the_blocks_of(the_agent)["guarded"] == "before"
+
+
+def test_a_call_that_cannot_be_read_is_not_filled_in(the_live_world, monkeypatch):
+    """The rule brings all that the tool needs. The policy saw an empty call, and the tool ran."""
+    from letta.orm.security_event import SecurityEvent
+
+    the_condition = {"field": "tool_args.label", "operator": "eq", "value": "guarded"}
+    the_policy = {"rules": [{"name": "guard", "condition": the_condition, "action": "deny", "priority": 10}]}
+    the_agent = _with_filled_in_arguments(the_live_world, the_policy, content="filled in")
+    # a model that makes native calls is not asked to send a broken call again,
+    # so nothing else stands between the broken call and the tool
+    monkeypatch.setattr("letta.llm_api.tool_call_repair.handle_malformed_args", lambda *args, **kwargs: None)
+    the_real_dumps = json.dumps
+    monkeypatch.setattr(json, "dumps", lambda a_value, *args, **kwargs: '{"label": hum' if a_value == {"broken": 1} else the_real_dumps(a_value, *args, **kwargs))
+    _STATE.mode, _STATE.tool = "one_tool", ("core_memory_append", {"broken": 1})
+    the_messages = _a_native_turn(the_live_world, the_agent)
+    monkeypatch.undo()
+    assert _the_blocks_of(the_agent)["guarded"] == "before"
+    (the_result,) = [a_message for a_message in the_messages if a_message["message_type"] == "tool_return_message"]
+    assert "can't be read" in the_result["tool_return"], the_result
+    the_types = [an_event.event_type for an_event in _the_rows(SecurityEvent, SecurityEvent.agent_id == the_agent)]
+    assert "tool_executed" not in the_types, the_types
+
+
+@pytest.mark.parametrize("the_asker", ["tool rule", "policy", "nobody"])
+def test_the_stream_shows_the_arguments_that_will_run(the_live_world, the_asker):
+    """A person can read the request in the stream, in either of its two fields."""
+    the_rules = [{"type": "requires_approval", "tool_name": "core_memory_append"}] if the_asker == "tool rule" else []
+    the_policy = {"approval_required_tools": ["core_memory_append"]} if the_asker == "policy" else None
+    the_agent = _with_filled_in_arguments(the_live_world, the_policy, *the_rules)
+    _STATE.mode, _STATE.tool = "one_tool", ("core_memory_append", {"label": "human", "content": "written"})
+    the_body = {"messages": [{"role": "user", "content": "hello"}], "stream_tokens": True}
+    the_response = _the_call(the_live_world, "POST", f"/v1/agents/{the_agent}/messages/stream", json=the_body)
+    the_chunks = [json.loads(a_line[6:]) for a_line in the_response.text.splitlines() if a_line.startswith("data: {")]
+    for a_field in ("tool_call", "tool_calls"):
+        the_pieces = [(a_chunk.get(a_field) or {}).get("arguments") or "" for a_chunk in the_chunks if isinstance(a_chunk.get(a_field), dict)]
+        assert json.loads("".join(the_pieces)) == {"label": "guarded", "content": "written"}, (a_field, the_pieces)
+
+
+def test_an_approved_call_runs_as_it_was_approved(the_live_world):
+    """The rule is for the first call of a turn. The answer to the second call's
+    request starts a new count, and the rule replaced what the person had seen."""
+    the_agent = _with_filled_in_arguments(the_live_world, None, {"type": "requires_approval", "tool_name": "core_memory_append"})
+    for a_label, the_text in (("guarded", "one"), ("human", "two")):
+        if the_text == "one":
+            _STATE.mode, _STATE.tool = "one_tool", ("core_memory_append", {"label": "guarded", "content": "one"})
+            the_messages = _a_native_turn(the_live_world, the_agent)
+        the_request = [a_message for a_message in the_messages if a_message["message_type"] == "approval_request_message"][-1]
+        the_call = the_request.get("tool_call") or the_request["tool_calls"][0]
+        assert json.loads(the_call["arguments"]) == {"label": a_label, "content": the_text}
+        # the model answers the first result with a second call, and the second one with text
+        _STATE.mode, _STATE.tool = ("any_tool" if the_text == "one" else "normal"), ("core_memory_append", {"label": "human", "content": "two"})
+        the_answer = {"type": "approval", "approvals": [{"type": "approval", "tool_call_id": the_call["tool_call_id"], "approve": True}]}
+        the_messages = _a_native_turn(the_live_world, the_agent, [the_answer])
+    the_blocks = _the_blocks_of(the_agent)
+    assert "two" in the_blocks["human"] and "two" not in the_blocks["guarded"], the_blocks
+
+
+def _stop_the_run_during_the_first_tool(monkeypatch, the_way):
+    """The tool that is at work finishes. Returns the names of the tools that were started."""
+    from letta.agents.letta_agent_v3 import LettaAgentV3
+    from letta.schemas.enums import RunStatus
+    from letta.schemas.letta_stop_reason import StopReasonType
+    from letta.schemas.run import RunUpdate
+
+    the_started = []
+    the_real_way = LettaAgentV3._execute_tool
+
+    async def _and_stop(self, *args, **kwargs):
+        the_started.append(kwargs.get("target_tool") or args[0])
+        the_result = await the_real_way(self, *args, **kwargs)
+        if len(the_started) == 1:
+            the_run = the_way["run"]()
+            the_update = RunUpdate(status=RunStatus.cancelled, stop_reason=StopReasonType.cancelled)
+            await self.run_manager.update_run_by_id_async(run_id=the_run, update=the_update, actor=self.actor)
+        return the_result
+
+    monkeypatch.setattr(LettaAgentV3, "_execute_tool", _and_stop)
+    return the_started
+
+
+def test_a_call_that_has_not_started_does_not_start_after_a_stop(the_live_world, monkeypatch):
+    """Three calls in one answer, and the stop comes during the first. What the
+    turn did is not stored: a newer turn can have the conversation by then."""
+    the_agent = _an_agent_with_a_block(the_live_world, parallel_tool_calls=True)
+    the_seen_run = {}
+    the_started = _stop_the_run_during_the_first_tool(monkeypatch, {"run": lambda: the_seen_run["id"]})
+    from letta.services.run_manager import RunManager
+
+    the_real_create = RunManager.create_run
+
+    async def _and_note(self, *args, **kwargs):
+        the_run = await the_real_create(self, *args, **kwargs)
+        the_seen_run["id"] = the_run.id
+        return the_run
+
+    monkeypatch.setattr(RunManager, "create_run", _and_note)
+    the_calls = [("core_memory_append", {"label": a_label, "content": "written"}, f"call_{an_index}") for an_index, a_label in enumerate(("human", "guarded", "guarded"))]
+    _STATE.mode, _STATE.tool = "one_tool", (the_calls, None)
+    the_messages = _a_native_turn(the_live_world, the_agent)
+    assert len(the_started) == 1
+    the_blocks = _the_blocks_of(the_agent)
+    assert "written" in the_blocks["human"] and the_blocks["guarded"] == "before", the_blocks
+    assert "tool_return_message" not in {a_message["message_type"] for a_message in the_messages}
+    (the_row,) = [a_row for a_row in _the_run_row(the_agent) if a_row.id == the_seen_run["id"]]
+    assert (the_row.status, the_row.stop_reason) == ("cancelled", "cancelled")
+
+
+@pytest.mark.parametrize("the_stop", ["abort", "the app is revoked"])
+def test_an_older_agent_type_stops_too(the_live_world, monkeypatch, the_stop):
+    """It went on asking until its step limit, and wrote an event each time."""
+    from letta.orm.security_event import SecurityEvent
+
+    the_agent = _an_agent_with_a_block(the_live_world, agent_type="memgpt_v2_agent")
+    _and_the_model_takes_its_time(monkeypatch, 3)
+    _STATE.mode, _STATE.tool = "one_tool", ("core_memory_append", {"label": "human", "content": "written"})
+    the_body = {"messages": [{"role": "user", "content": "hello"}], "stream_tokens": True}
+    the_turn = _in_the_background(lambda: _the_call(the_live_world, "POST", f"/v1/agents/{the_agent}/messages/stream", json=the_body))
+    the_run = _wait_for_a_running_run(the_agent)
+    try:
+        if the_stop == "abort":
+            assert _the_call(the_live_world, "POST", f"/v1/runs/{the_run.id}/abort").status_code == 200
+        else:
+            _the_app_is(the_live_world["app_id"], "revoked")
+        the_turn.result(30)
+        time.sleep(3)
+        assert _the_blocks_of(the_agent)["human"] == "before"
+        the_types = [an_event.event_type for an_event in _the_rows(SecurityEvent, SecurityEvent.run_id == the_run.id)]
+        assert the_types.count("background_work_principal_refused") == (the_stop != "abort"), the_types
+    finally:
+        _the_app_is(the_live_world["app_id"], "active")
+
+
+def test_a_revoked_app_stops_when_the_event_cannot_be_written(the_live_world, monkeypatch):
+    from letta.security.audit import AuditLogger
+
+    the_real_log = AuditLogger.log
+
+    async def _not_this_one(self, *args, **kwargs):
+        if kwargs.get("event_type") == "background_work_principal_refused":
+            raise RuntimeError("the table is locked")
+        return await the_real_log(self, *args, **kwargs)
+
+    monkeypatch.setattr(AuditLogger, "log", _not_this_one)
+    the_agent = _an_agent_with_a_block(the_live_world)
+    _and_the_model_takes_its_time(monkeypatch, 3)
+    _STATE.mode, _STATE.tool = "one_tool", ("core_memory_append", {"label": "human", "content": "written"})
+    the_turn = _in_the_background(lambda: _a_turn(the_live_world, True, the_agent))
+    _wait_for_a_running_run(the_agent)
+    try:
+        _the_app_is(the_live_world["app_id"], "revoked")
+        the_turn.result(30)
+        time.sleep(3)
+        assert _the_blocks_of(the_agent)["human"] == "before"
+    finally:
+        _the_app_is(the_live_world["app_id"], "active")
+
+
+@pytest.mark.parametrize("is_stopped", [True, False])
+def test_a_stopped_turn_starts_no_background_agent(the_live_world, monkeypatch, is_stopped):
+    from letta.groups.sleeptime_multi_agent_v4 import SleeptimeMultiAgentV4
+
+    the_starts = []
+
+    async def _only_note_it(self, *args, **kwargs):
+        the_starts.append(self.agent_state.id)
+        return []
+
+    monkeypatch.setattr(SleeptimeMultiAgentV4, "run_sleeptime_agents", _only_note_it)
+    the_agent = _an_agent_with_a_block(the_live_world, enable_sleeptime=True)
+    _and_the_model_takes_its_time(monkeypatch, 3)
+    _STATE.mode, _STATE.tool = "one_tool", ("core_memory_append", {"label": "human", "content": "written"})
+    the_turn = _in_the_background(lambda: _a_turn(the_live_world, True, the_agent))
+    the_run = _wait_for_a_running_run(the_agent)
+    if is_stopped:
+        assert _the_call(the_live_world, "POST", f"/v1/runs/{the_run.id}/abort").status_code == 200
+    the_turn.result(30)
+    assert the_starts == ([] if is_stopped else [the_agent])
+
+
+def test_a_cancel_frees_the_agent_that_is_asked_directly(the_live_world, monkeypatch):
+    """In this mode the lock is the agent's, and the cancel looked for the conversation's."""
+    the_agent = _an_agent_with_a_block(the_live_world)
+    _and_the_model_takes_its_time(monkeypatch, 6)
+    _STATE.mode, _STATE.tool = "one_tool", ("core_memory_append", {"label": "human", "content": "written"})
+    the_body = {"agent_id": the_agent, "messages": [{"role": "user", "content": "hello"}], "streaming": True}
+    the_turn = _in_the_background(lambda: _the_call(the_live_world, "POST", "/v1/conversations/default/messages", json=the_body))
+    the_run = _wait_for_a_running_run(the_agent)
+    assert _the_call(the_live_world, "POST", "/v1/conversations/default/messages", json=the_body).status_code == 409
+    assert _the_call(the_live_world, "POST", f"/v1/agents/{the_agent}/messages/cancel", json={"run_ids": [the_run.id]}).status_code == 200
+    _STATE.mode = "normal"
+    assert _the_call(the_live_world, "POST", "/v1/conversations/default/messages", json=the_body).status_code == 200
+    the_turn.result(30)
+
+
+def test_a_policy_change_names_the_app_that_made_it(the_live_world):
+    from letta.orm.security_event import SecurityEvent
+
+    the_agent = the_live_world["agent_id"]
+    the_path = f"/v1/agents/{the_agent}/policy"
+    _the_call(the_live_world, "PUT", the_path, json={"denied_tools": ["web_search"]}).raise_for_status()
+    _the_call(the_live_world, "PATCH", the_path, json={"denied_tools": []}).raise_for_status()
+    _the_call(the_live_world, "DELETE", the_path).raise_for_status()
+    _the_call(the_live_world, "PATCH", f"/v1/agents/{the_agent}", json={"metadata": {"enable_content_validation": True}}).raise_for_status()
+    the_events = _the_rows(SecurityEvent, SecurityEvent.agent_id == the_agent)
+    the_changes = [(an_event.event_data.get("method"), an_event.principal_id, an_event.principal_scope, an_event.idp_subject) for an_event in the_events if an_event.event_type == "policy_updated"]
+    assert the_changes == [(a_method, the_live_world["app_id"], "app", "verified-live-user") for a_method in ("put", "patch", "delete")]
+    (the_opt_in,) = [an_event for an_event in the_events if an_event.event_type == "validation_opt_out_revoked"]
+    assert (the_opt_in.principal_id, the_opt_in.principal_scope) == (the_live_world["app_id"], "app")
