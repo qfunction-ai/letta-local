@@ -1,7 +1,7 @@
 # v0.16.45 consumer notice
 
 **From:** the Theta maintainers
-**Date:** 2026-12-15
+**Date:** 2026-12-24
 
 ## The product is now called Theta
 
@@ -301,6 +301,8 @@ Three things may surprise an app that uses the default text:
 **Agents that exist already keep their text.** An agent that is created with its own `system` text is not affected. If your app relies on the old default, pass `system` when you create an agent: the old text is in the 0.16.44 release, in `letta/prompts/system_prompts/letta_v1.py`.
 
 A memory block can no longer be labelled `base_instructions`, `instructions_and_data`, `evidence_rules`, `action_rules` or `sensitive_data_rules`, because the prompt uses these names for its own sections (`memory` was refused before). The same names in capital letters, or with a slash in them, are refused too, and so is a label that only becomes a reserved name when its slashes are removed. A block that has such a label already keeps working and its value can still be changed, but its label can't be saved again, and an agent file that contains it can't be imported. Rename it.
+
+**What the prompt can't do.** We ran 17 cases with two small models, `gemma4:latest` and `gemma4:26b`. Both often repeat a secret or a link that they read in a tool result, with the old prompt and with the new one. `gemma4:26b` also used another tool after a denied call in about 3 of 10 runs. A prompt is no protection. Keep secrets out of what an agent may read, check answers before you show them, and deny every tool that can do what you want to prevent.
 
 ### Model output is not validated
 

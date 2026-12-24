@@ -21,7 +21,7 @@ services:
       timeout: 5s
       retries: 5
   letta_server:
-    image: ghcr.io/qfunction-ai/theta:0.16.44
+    image: ghcr.io/qfunction-ai/theta:0.16.45
     hostname: letta-server
     depends_on:
       letta_db:

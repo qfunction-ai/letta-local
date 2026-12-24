@@ -526,7 +526,7 @@ These are open in this release:
 - **Error texts can contain content.** Some log lines, the record of failed steps, and Sentry if you use it, can hold text from a model or a tool.
 - **Older agent types have fewer checks.** Their tool results are not searched for injected instructions, blocked calls can be visible in a stream, and answers to approvals are not recorded. Use the default type.
 - **Answers are not checked.** Treat the text of a model as untrusted before you show or run it. Small models can also repeat a password or a link that they read in a file, although the system prompt tells them not to. Keep secrets out of what an agent may read.
-- **A model can be fooled.** Text in a document or a tool result can change what an agent does. The warnings, the canary and the system prompt make this harder; they don't prevent it. What protects you is what the agent's tools can do.
+- **A model can be fooled.** Text in a document or a tool result can change what an agent does. The warnings, the canary and the system prompt make this harder; they don't prevent it. What protects you is what the agent's tools can do. Some models also try another tool when a call is denied, so deny every tool that can do the same thing.
 - **The sandbox's filter for system calls** blocks a list of known calls and allows all others.
 - **A granted tool reaches internal addresses** on the allowed ports.
 - **An approval belongs to one tool call,** and is not tied to a run.
