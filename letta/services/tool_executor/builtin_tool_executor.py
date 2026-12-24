@@ -9,12 +9,12 @@ from letta.schemas.sandbox_config import SandboxConfig
 from letta.schemas.tool import Tool
 from letta.schemas.tool_execution_result import ToolExecutionResult
 from letta.schemas.user import User
-from letta.services.tool_executor.tool_executor_base import ToolExecutor
 from letta.services.agent_manager import AgentManager
 from letta.services.block_manager import BlockManager
 from letta.services.message_manager import MessageManager
 from letta.services.passage_manager import PassageManager
 from letta.services.run_manager import RunManager
+from letta.services.tool_executor.tool_executor_base import ToolExecutor
 from letta.settings import tool_settings
 
 logger = get_logger(__name__)
@@ -79,23 +79,23 @@ def _resolve_pinned(target_url: str) -> str:
 
 
 def _make_pinned_adapter(pinned_ip, orig_host, scheme, http_adapter_cls):
-    """I66-3/I67-2: module-level factory for the per-request pinning adapter.
+    """module-level factory for the per-request pinning adapter.
 
     The HTTPS pool dials pinned_ip (via _dns_host) but keeps orig_host for
     SNI + certificate hostname checking (server_hostname). The HTTP pool
     dials pinned_ip too. Per-request — no global state."""
-    from urllib3.connection import HTTPSConnection, HTTPConnection
+    from urllib3.connection import HTTPConnection, HTTPSConnection
 
     class _HTTPSConn(HTTPSConnection):
         _pinned_ip_addr = pinned_ip
         _orig_hostname = orig_host
 
         def _new_conn(self2):
-            # I72-1 fix: server_hostname must be set ON THE CONNECTION
+            # fix: server_hostname must be set ON THE CONNECTION
             # before _new_conn runs — urllib3's connect() reads it for
             # SNI and certificate verification. The broken form set it
             # on the returned socket, where no such attribute exists, so
-            # the IP was used for SNI/cert (the reviewer's reproduction).
+            # the IP was used for SNI/cert.
             self2._dns_host = self2._pinned_ip_addr
             self2.server_hostname = self2._orig_hostname
             return HTTPSConnection._new_conn(self2)
@@ -110,14 +110,14 @@ def _make_pinned_adapter(pinned_ip, orig_host, scheme, http_adapter_cls):
     cls = _HTTPSConn if scheme == "https" else _HTTPConn
 
     class _PinnedAdapter(http_adapter_cls):
-        # I58-2: the REAL signatures — requests 2.32 calls
+        # the REAL signatures — requests 2.32 calls
         # get_connection_with_tls_context(request, verify, proxies, cert).
         def get_connection_with_tls_context(self, request, verify, proxies=None, cert=None):
             pool = super().get_connection_with_tls_context(request, verify, proxies=proxies, cert=cert)
             pool.ConnectionCls = cls
             return pool
 
-        # I59-1: HTTPAdapter.get_connection takes only (url, proxies).
+        # HTTPAdapter.get_connection takes only (url, proxies).
         def get_connection(self, url, proxies=None):
             pool = super().get_connection(url, proxies=proxies)
             pool.ConnectionCls = cls
@@ -183,6 +183,49 @@ class LettaBuiltinToolExecutor(ToolExecutor):
             agent_state=agent_state,
         )
 
+    @staticmethod
+    def _build_tool_wrappers(agent_state: "AgentState") -> str:
+        """The sandbox wrapper set for the agent's tools.
+
+        Agent-to-agent messaging is disabled: the multi-agent tools get NO
+        wrapper, so the sandbox cannot call them at all (not even through
+        the per-agent run endpoint). An ordinary tool's wrapper is
+        unchanged.
+
+        A helper so the wrapper set is testable without the E2B sandbox.
+        """
+        from letta.schemas.enums import ToolType
+        from letta.security.agent_to_agent_gate import is_multi_agent_tool
+
+        source = ""
+        if not (agent_state and agent_state.tools):
+            return source
+
+        for tool in agent_state.tools:
+            if is_multi_agent_tool(tool.name, tool.tool_type):
+                continue
+            if tool.tool_type == ToolType.CUSTOM and tool.source_code:
+                # simply append the source code of the tool
+                # TODO: can get rid of this option
+                source += tool.source_code + "\n\n"
+            else:
+                # invoke the tool through the client
+                # raises an error if LETTA_API_KEY or other envs not set
+                tool_lines = [
+                    f"def {tool.name}(**kwargs):",
+                    "    if not os.getenv('LETTA_API_KEY'):",
+                    "        raise ValueError('LETTA_API_KEY is not set')",
+                    "    if not os.getenv('LETTA_AGENT_ID'):",
+                    "        raise ValueError('LETTA_AGENT_ID is not set')",
+                    f"    result = client.agents.tools.run(agent_id=os.getenv('LETTA_AGENT_ID'), tool_name='{tool.name}', args=kwargs)",
+                    "    if result.status == 'success':",
+                    "        return result.func_return",
+                    "    else:",
+                    "        raise ValueError(result.stderr)",
+                ]
+                source += "\n".join(tool_lines) + "\n\n"
+        return source
+
     async def run_code_with_tools(self, agent_state: "AgentState", code: str) -> ToolExecutionResult:
         # The gate runs FIRST — before anything touches the E2B dependency —
         # so a restrictive-policy agent gets the named refusal and its
@@ -204,7 +247,11 @@ class LettaBuiltinToolExecutor(ToolExecutor):
             checker = PolicyChecker()
             checker.deny_all = True
 
-        if policy_is_restrictive(checker, getattr(agent_state, "tool_rules", None)):
+        if policy_is_restrictive(
+            checker,
+            getattr(agent_state, "tool_rules", None),
+            arg_validation_mode=getattr(agent_state, "arg_validation_mode", None),
+        ):
             await _audit_sandbox_tool_denied(agent_state, getattr(self, "actor", None), "run_code_with_tools", RESTRICTIVE_MESSAGE, attribution=self.attribution)
             refusal = ToolExecutionResult(
                 status="error",
@@ -233,6 +280,16 @@ class LettaBuiltinToolExecutor(ToolExecutor):
 
         env = {"LETTA_AGENT_ID": agent_state.id}
         env.update(agent_state.get_agent_env_vars_as_dict())
+        # The same credential hygiene as the sandboxed executors: server-
+        # credential variable names are stripped from every layer here —
+        # agent env vars could carry rows written before the write-time
+        # refusal existed.
+        from letta.security.interpreter_env import credential_env_dropped_keys
+        from letta.security.server_credentials import strip_credential_env_names
+
+        env = strip_credential_env_names(env)
+        for _k in credential_env_dropped_keys(env):
+            env.pop(_k, None)
 
         # Create the sandbox, using template if configured (similar to tool_execution_sandbox.py)
         if tool_settings.e2b_sandbox_template_id:
@@ -269,30 +326,7 @@ class LettaBuiltinToolExecutor(ToolExecutor):
         # Inject source code from agent's tools to enable programmatic tool calling
         # This allows Claude to compose tools in a single code execution, e.g.:
         #   run_code("result = add(multiply(4, 5), 6)")
-        from letta.schemas.enums import ToolType
-
-        if agent_state and agent_state.tools:
-            for tool in agent_state.tools:
-                if tool.tool_type == ToolType.CUSTOM and tool.source_code:
-                    # simply append the source code of the tool
-                    # TODO: can get rid of this option
-                    tool_source_code += tool.source_code + "\n\n"
-                else:
-                    # invoke the tool through the client
-                    # raises an error if LETTA_API_KEY or other envs not set
-                    tool_lines = [
-                        f"def {tool.name}(**kwargs):",
-                        "    if not os.getenv('LETTA_API_KEY'):",
-                        "        raise ValueError('LETTA_API_KEY is not set')",
-                        "    if not os.getenv('LETTA_AGENT_ID'):",
-                        "        raise ValueError('LETTA_AGENT_ID is not set')",
-                        f"    result = client.agents.tools.run(agent_id=os.getenv('LETTA_AGENT_ID'), tool_name='{tool.name}', args=kwargs)",
-                        "    if result.status == 'success':",
-                        "        return result.func_return",
-                        "    else:",
-                        "        raise ValueError(result.stderr)",
-                    ]
-                    tool_source_code += "\n".join(tool_lines) + "\n\n"
+        tool_source_code += self._build_tool_wrappers(agent_state)
 
         params = {"code": tool_source_code + code}
 
@@ -319,6 +353,33 @@ class LettaBuiltinToolExecutor(ToolExecutor):
             ensure_ascii=False,
         )
 
+    @staticmethod
+    def _inject_tool_source(code: str, agent_state: "AgentState") -> str:
+        """Prepend the agent's tools' source to the sandbox code.
+
+        Agent-to-agent messaging is disabled: the multi-agent tools'
+        source is NOT injected, so the sandbox code cannot call them at
+        all (not even by name). An ordinary tool's source is injected
+        unchanged.
+
+        A helper so the injected source is testable without the E2B
+        sandbox.
+        """
+        if not (agent_state and agent_state.tools):
+            return code
+
+        from letta.security.agent_to_agent_gate import is_multi_agent_tool
+
+        tool_source_code = ""
+        for tool in agent_state.tools:
+            if is_multi_agent_tool(tool.name, tool.tool_type):
+                continue
+            if tool.source_code:
+                tool_source_code += tool.source_code + "\n\n"
+        if tool_source_code:
+            return tool_source_code + code
+        return code
+
     async def run_code(self, agent_state: "AgentState", code: str, language: Literal["python", "js", "ts", "r", "java"]) -> str:
         # The no-injection decision runs FIRST — before anything touches the
         # E2B dependency — so the downgrade and its audit are decided on
@@ -338,7 +399,11 @@ class LettaBuiltinToolExecutor(ToolExecutor):
 
             checker = PolicyChecker()
             checker.deny_all = True
-        if policy_is_restrictive(checker, getattr(agent_state, "tool_rules", None)):
+        if policy_is_restrictive(
+            checker,
+            getattr(agent_state, "tool_rules", None),
+            arg_validation_mode=getattr(agent_state, "arg_validation_mode", None),
+        ):
             inject_tools = False
             # The deployment-default loop detection alone is a posture,
             # not a refusal: downgrading run_code for it records no
@@ -346,7 +411,10 @@ class LettaBuiltinToolExecutor(ToolExecutor):
             # promises not to make). Every other restrictive reason is a
             # real refusal and still audits.
             _real_refusal = policy_is_restrictive(
-                checker, getattr(agent_state, "tool_rules", None), ignore_default_loop_detection=True
+                checker,
+                getattr(agent_state, "tool_rules", None),
+                ignore_default_loop_detection=True,
+                arg_validation_mode=getattr(agent_state, "arg_validation_mode", None),
             )
             if _real_refusal:
                 await _audit_sandbox_tool_denied(agent_state, getattr(self, "actor", None), "run_code", SANDBOX_NO_INJECTION_MESSAGE, attribution=self.attribution)
@@ -387,13 +455,8 @@ class LettaBuiltinToolExecutor(ToolExecutor):
         #   run_code_with_tools("result = add(multiply(4, 5), 6)")
         # Skipped when the agent's tool policy restricts tool calls: no
         # tool source enters the sandbox on that path.
-        if inject_tools and language == "python" and agent_state and agent_state.tools:
-            tool_source_code = ""
-            for tool in agent_state.tools:
-                if tool.source_code:
-                    tool_source_code += tool.source_code + "\n\n"
-            if tool_source_code:
-                code = tool_source_code + code
+        if inject_tools and language == "python":
+            code = self._inject_tool_source(code, agent_state)
 
         params = {"code": code}
         if language != "python":
@@ -540,7 +603,7 @@ class LettaBuiltinToolExecutor(ToolExecutor):
         """
         Fetch a webpage and convert it to markdown/text format using Exa API (if available) or trafilatura/readability.
 
-        S-4 (I54-1/I54-2 rewrite): the SSRF guard applies to LOCAL fetches
+         rewrite): the SSRF guard applies to LOCAL fetches
         only — Exa fetches from Exa's servers, not ours. Local fetches are
         pinned PER SESSION (a per-call adapter whose HTTPSConnection dials
         the pinned IP; SNI + cert checking keep the hostname — no global
@@ -565,7 +628,7 @@ class LettaBuiltinToolExecutor(ToolExecutor):
             )
 
         # ---- Exa first (fetches from Exa's servers; no SSRF guard) ----
-        # I55-2 item 2: the ORIGINAL call shape restored —
+        # the ORIGINAL call shape restored —
         # get_contents([url], text=True) and the json.dumps return with
         # title/url/text that agents received before .41.
         try:
@@ -601,8 +664,8 @@ class LettaBuiltinToolExecutor(ToolExecutor):
                     pinned_ip = _resolve_pinned(current)
                     current_parsed = urlparse(current)
 
-                    # I66-3: the adapter comes from the module-level factory
-                    # (testable — reverting I59-1's signature fails the test)
+                    # the adapter comes from the module-level factory
+                    # (testable — reverting 's signature fails the test)
                     from requests.adapters import HTTPAdapter
 
                     session.mount("https://", _make_pinned_adapter(pinned_ip, current_parsed.hostname, "https", HTTPAdapter))
@@ -611,7 +674,7 @@ class LettaBuiltinToolExecutor(ToolExecutor):
                     resp = session.get(
                         current,
                         timeout=30,
-                        headers={"User-Agent": "Mozilla/5.0 (compatible; LettaBot/1.0)"},
+                        headers={"User-Agent": "Mozilla/5.0 (compatible; ThetaBot/1.0)"},
                         allow_redirects=False,
                         stream=True,
                         verify=True,
@@ -629,10 +692,10 @@ class LettaBuiltinToolExecutor(ToolExecutor):
                     for chunk in resp.iter_content(chunk_size=64 * 1024):
                         total += len(chunk)
                         if total > _MAX_BODY:
-                            raise ValueError(f"Response body exceeds the {_MAX_BODY} byte cap (S-4)")
+                            raise ValueError(f"Response body exceeds the {_MAX_BODY} byte cap")
                         chunks.append(chunk)
                     return resp, b"".join(chunks)
-                raise ValueError("Too many redirects (S-4 cap: 5)")
+                raise ValueError("Too many redirects cap: 5)")
 
             return await asyncio.to_thread(_blocking)
 
@@ -640,7 +703,7 @@ class LettaBuiltinToolExecutor(ToolExecutor):
         response.raise_for_status()
         html_content = body_bytes.decode(response.encoding or "utf-8", errors="replace")
 
-        # I55-2 item 1: trafilatura FIRST (on the guarded body — never
+        # trafilatura FIRST (on the guarded body — never
         # trafilatura's own fetch_url, which bypasses the guard), then
         # readability fallback.
         md = extract(html_content, output_format="markdown")

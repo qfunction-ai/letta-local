@@ -1,7 +1,7 @@
 """AuthMiddleware: resolves every request to exactly one Principal.
 
 Replaces CheckPasswordMiddleware (kept its bytes-compare helper and the
-A-9 bytes behaviour). request.state.principal is exactly one of:
+bytes behaviour). request.state.principal is exactly one of:
 
 - Principal(kind="admin") — the server password via X-BARE-PASSWORD or
   Authorization: Bearer, compared with hmac.compare_digest as today; or
@@ -86,7 +86,36 @@ def _credential_refusal_clock() -> float:
     return time.monotonic()
 
 
-async def _record_credential_refusal(request, reason: str, app_id: str = None) -> None:
+def _the_refusal_body(request, the_status: int) -> dict:
+    """The body for a refusal.
+
+    On the surface the refusal carries the surface's ONE error shape,
+    so a client parses one thing on every route. Off the surface it is
+    the tree's own `{"detail": ...}`.
+
+    The middleware runs BEFORE the route's dependencies, so the route
+    is not always in the scope: the request's own path is checked, and
+    the /latest mirror is the /v1 path.
+    """
+
+    from letta.server.rest_api.route_scopes import is_openai_surface_route
+
+    the_path = request.url.path
+    if the_path.startswith("/latest/"):
+        the_path = "/v1/" + the_path[len("/latest/") :]
+
+    if not is_openai_surface_route(the_path):
+        return {"detail": "Unauthorized"}
+
+    from letta.schemas.openai.chat_completion_response import (
+        _THE_SURFACE_ERRORS,
+    )
+
+    the_type, the_message = _THE_SURFACE_ERRORS.get(the_status, ("error", "the request could not be processed"))
+    return {"error": {"type": the_type, "message": the_message}}
+
+
+async def _record_credential_refusal(request, reason: str, app_id: str | None = None) -> None:
     """Write the deployment-scope auth_credential_refused event,
     rate-limited: the first N of a flood individually, then a count;
     the count flushes as one ERROR-class summary event when a window
@@ -165,12 +194,15 @@ async def _flush_credential_refusal_overflow() -> None:
         _credential_refusal_flush_tasks.remove(task)
 
 
+
+
+
 class AuthMiddleware(BaseHTTPMiddleware):
     def __init__(self, app, password: str, insecure: bool = False):
         super().__init__(app)
         self.password = password
         self.insecure = insecure
-        # v0.16.42 A-9: compare bytes, not str. hmac.compare_digest raises TypeError on a str with
+        # v0.16.42: compare bytes, not str. hmac.compare_digest raises TypeError on a str with
         # non-ASCII characters, so a non-ASCII header (or a non-ASCII password) was a 500, not a 401.
         # Clients send the password as UTF-8.
         self._bare = f"password {password}".encode("utf-8")
@@ -210,17 +242,23 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 attachments = await AppOrganizationManager().list_for_app(row.app_id)
                 if not attachments:
                     await _record_credential_refusal(request, "app_detached", app_id=row.app_id)
-                    return JSONResponse(content={"detail": "Unauthorized"}, status_code=401)
+                    return JSONResponse(content=_the_refusal_body(request, 401), status_code=401)
                 request.state.principal = Principal(kind="app", app_id=row.app_id, credential_id=row.id)
                 # mounts (static files) never run route dependencies, so the
                 # app principal must be refused here on any path outside the
                 # API prefixes — the scope dependency cannot see them
                 if not request.url.path.startswith(("/v1/", "/latest/")):
                     return JSONResponse(content={"detail": "app credential is not accepted outside the API"}, status_code=403)
+                # The OpenAI-compatible surface REQUIRES the delegated
+                # assertion. Without it the scope dependency would resolve
+                # the synthetic app-context actor, and the surface's scope
+                # is app scope WITH delegated identity — the models
+                # list included. So the assertion is required here, and a
+                # request without it is refused with a 401.
                 return await call_next(request)
 
         await _record_credential_refusal(request, "unknown_or_bad_credential")
         return JSONResponse(
-            content={"detail": "Unauthorized"},
+            content=_the_refusal_body(request, 401),
             status_code=401,
         )

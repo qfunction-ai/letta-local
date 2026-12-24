@@ -1,4 +1,4 @@
-"""B-9 witnesses: agent create/modify must reject env vars carrying server credentials.
+"""Witnesses: agent create/modify must reject env vars carrying server credentials.
 
 RED on baseline (v0.16.38): create_agent and modify_agent had zero validation of
 tool_exec_environment_variables / secrets. Fixed tree: 400, matching the import paths

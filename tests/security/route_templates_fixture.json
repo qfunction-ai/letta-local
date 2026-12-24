@@ -1,0 +1,3374 @@
+{
+ "recorded_at_head": "b84e7e48f12f1c064e88f1122cb9c82649eaac88",
+ "route_count": 556,
+ "routes": [
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/"
+  },
+  {
+   "methods": [
+    "GET",
+    "HEAD"
+   ],
+   "template": "/docs"
+  },
+  {
+   "methods": [
+    "GET",
+    "HEAD"
+   ],
+   "template": "/docs/oauth2-redirect"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/_internal_agents/count"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/_internal_agents/{agent_id}/core-memory/blocks/{block_label}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/_internal_blocks/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/_internal_blocks/"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/latest/_internal_blocks/{block_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/_internal_blocks/{block_id}/agents"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/_internal_runs/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/_internal_search/cache-warm"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/_internal_templates/agents"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/_internal_templates/blocks"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/_internal_templates/blocks/batch"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/latest/_internal_templates/deployment/{deployment_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/_internal_templates/deployment/{deployment_id}"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/_internal_templates/groups"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/agents/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/agents/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/agents/count"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/agents/import"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/agents/messages/search"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/latest/agents/{agent_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/agents/{agent_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/agents/{agent_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/agents/{agent_id}/archival-memory"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/agents/{agent_id}/archival-memory"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/agents/{agent_id}/archival-memory/search"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/latest/agents/{agent_id}/archival-memory/{memory_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/agents/{agent_id}/archives/attach/{archive_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/agents/{agent_id}/archives/detach/{archive_id}"
+  },
+  {
+   "methods": [
+    "PUT"
+   ],
+   "template": "/latest/agents/{agent_id}/content_validation_opt_out"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/agents/{agent_id}/context"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/agents/{agent_id}/core-memory"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/agents/{agent_id}/core-memory/blocks"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/agents/{agent_id}/core-memory/blocks/attach/{block_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/agents/{agent_id}/core-memory/blocks/detach/{block_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/agents/{agent_id}/core-memory/blocks/{block_label}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/agents/{agent_id}/core-memory/blocks/{block_label}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/agents/{agent_id}/export"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/agents/{agent_id}/export"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/agents/{agent_id}/files"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/agents/{agent_id}/files/close-all"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/agents/{agent_id}/files/{file_id}/close"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/agents/{agent_id}/files/{file_id}/open"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/agents/{agent_id}/files/{path:path}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/agents/{agent_id}/folders"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/agents/{agent_id}/folders/attach/{folder_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/agents/{agent_id}/folders/detach/{folder_id}"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/agents/{agent_id}/generate"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/agents/{agent_id}/groups"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/agents/{agent_id}/identities/attach/{identity_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/agents/{agent_id}/identities/detach/{identity_id}"
+  },
+  {
+   "methods": [
+    "PUT"
+   ],
+   "template": "/latest/agents/{agent_id}/loop_detection_opt_out"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/agents/{agent_id}/messages"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/agents/{agent_id}/messages"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/agents/{agent_id}/messages/async"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/agents/{agent_id}/messages/cancel"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/agents/{agent_id}/messages/capture"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/agents/{agent_id}/messages/preview-raw-payload"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/agents/{agent_id}/messages/stream"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/agents/{agent_id}/messages/{message_id}"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/latest/agents/{agent_id}/policy"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/agents/{agent_id}/policy"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/agents/{agent_id}/policy"
+  },
+  {
+   "methods": [
+    "PUT"
+   ],
+   "template": "/latest/agents/{agent_id}/policy"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/agents/{agent_id}/policy/evaluate"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/agents/{agent_id}/recompile"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/agents/{agent_id}/reset-messages"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/latest/agents/{agent_id}/run_budget_increase"
+  },
+  {
+   "methods": [
+    "PUT"
+   ],
+   "template": "/latest/agents/{agent_id}/run_budget_increase"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/agents/{agent_id}/sources"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/agents/{agent_id}/sources/attach/{source_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/agents/{agent_id}/sources/detach/{source_id}"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/agents/{agent_id}/summarize"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/agents/{agent_id}/system-prompt/recompile"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/agents/{agent_id}/tools"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/agents/{agent_id}/tools/approval/{tool_name}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/agents/{agent_id}/tools/attach/{tool_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/agents/{agent_id}/tools/detach/{tool_id}"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/agents/{agent_id}/tools/{tool_name}/run"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/anthropic/v1/messages"
+  },
+  {
+   "methods": [
+    "DELETE",
+    "GET",
+    "PATCH",
+    "POST",
+    "PUT"
+   ],
+   "template": "/latest/anthropic/v1/{endpoint:path}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/archives/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/archives/"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/latest/archives/{archive_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/archives/{archive_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/archives/{archive_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/archives/{archive_id}/agents"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/archives/{archive_id}/passages"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/archives/{archive_id}/passages/batch"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/latest/archives/{archive_id}/passages/{passage_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/blocks/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/blocks/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/blocks/count"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/latest/blocks/{block_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/blocks/{block_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/blocks/{block_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/blocks/{block_id}/agents"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/blocks/{block_id}/identities/attach/{identity_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/blocks/{block_id}/identities/detach/{identity_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/blocks/{block_id}/owner"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/chat/completions"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/conversations/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/conversations/"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/latest/conversations/{conversation_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/conversations/{conversation_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/conversations/{conversation_id}"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/conversations/{conversation_id}/cancel"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/conversations/{conversation_id}/compact"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/conversations/{conversation_id}/fork"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/conversations/{conversation_id}/messages"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/conversations/{conversation_id}/messages"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/conversations/{conversation_id}/messages/preview-raw-payload"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/conversations/{conversation_id}/recompile"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/conversations/{conversation_id}/stream"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/embeddings/total_storage_size"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/folders/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/folders/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/folders/count"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/folders/metadata"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/folders/name/{folder_name}"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/latest/folders/{folder_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/folders/{folder_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/folders/{folder_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/folders/{folder_id}/agents"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/folders/{folder_id}/files"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/folders/{folder_id}/files/{file_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/folders/{folder_id}/passages"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/folders/{folder_id}/upload"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/latest/folders/{folder_id}/{file_id}"
+  },
+  {
+   "methods": [
+    "DELETE",
+    "GET",
+    "HEAD",
+    "OPTIONS",
+    "PATCH",
+    "POST",
+    "PUT"
+   ],
+   "template": "/latest/git/{path:path}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/groups/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/groups/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/groups/count"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/latest/groups/{group_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/groups/{group_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/groups/{group_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/groups/{group_id}/blocks/attach/{block_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/groups/{group_id}/blocks/detach/{block_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/groups/{group_id}/messages"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/groups/{group_id}/messages/{message_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/groups/{group_id}/reset-messages"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/health/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/identities/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/identities/"
+  },
+  {
+   "methods": [
+    "PUT"
+   ],
+   "template": "/latest/identities/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/identities/count"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/latest/identities/{identity_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/identities/{identity_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/identities/{identity_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/identities/{identity_id}/agents"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/identities/{identity_id}/blocks"
+  },
+  {
+   "methods": [
+    "PUT"
+   ],
+   "template": "/latest/identities/{identity_id}/properties"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/jobs/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/jobs/active"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/latest/jobs/{job_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/jobs/{job_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/jobs/{job_id}/cancel"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/mcp-servers/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/mcp-servers/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/mcp-servers/connect/{mcp_server_id}"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/latest/mcp-servers/{mcp_server_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/mcp-servers/{mcp_server_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/mcp-servers/{mcp_server_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/mcp-servers/{mcp_server_id}/refresh"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/mcp-servers/{mcp_server_id}/tools"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/mcp-servers/{mcp_server_id}/tools/{tool_id}"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/mcp-servers/{mcp_server_id}/tools/{tool_id}/run"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/messages/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/messages/batches"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/messages/batches"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/messages/batches/{batch_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/messages/batches/{batch_id}/cancel"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/messages/batches/{batch_id}/messages"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/messages/search"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/messages/{message_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/models/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/models/embedding"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/observability/overview"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/observability/tool-calls"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/openai/chat/completions"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/openai/models"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/openai/models/{agent_id}"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/passages/search"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/providers/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/providers/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/providers/check"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/latest/providers/{provider_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/providers/{provider_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/providers/{provider_id}"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/providers/{provider_id}/check"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/providers/{provider_id}/refresh"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/ready/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/runs/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/runs/active"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/latest/runs/{run_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/runs/{run_id}"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/runs/{run_id}/abort"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/runs/{run_id}/messages"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/runs/{run_id}/metrics"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/runs/{run_id}/steps"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/runs/{run_id}/stream"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/runs/{run_id}/trace"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/runs/{run_id}/usage"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/sandbox-config/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/sandbox-config/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/sandbox-config/e2b/default"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/latest/sandbox-config/environment-variable/{env_var_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/sandbox-config/environment-variable/{env_var_id}"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/sandbox-config/local"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/sandbox-config/local/default"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/sandbox-config/local/recreate-venv"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/latest/sandbox-config/{sandbox_config_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/sandbox-config/{sandbox_config_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/sandbox-config/{sandbox_config_id}/environment-variable"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/sandbox-config/{sandbox_config_id}/environment-variable"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/security/events"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/security/events/{event_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/sources/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/sources/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/sources/count"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/sources/metadata"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/sources/name/{source_name}"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/latest/sources/{source_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/sources/{source_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/sources/{source_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/sources/{source_id}/agents"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/sources/{source_id}/files"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/sources/{source_id}/files/{file_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/sources/{source_id}/passages"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/sources/{source_id}/upload"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/latest/sources/{source_id}/{file_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/steps/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/steps/{step_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/steps/{step_id}/feedback"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/steps/{step_id}/messages"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/steps/{step_id}/metrics"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/steps/{step_id}/trace"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/steps/{step_id}/transaction/{transaction_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/tags/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/tools/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/tools/"
+  },
+  {
+   "methods": [
+    "PUT"
+   ],
+   "template": "/latest/tools/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/tools/add-base-tools"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/tools/count"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/tools/generate-schema"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/tools/generate-tool"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/tools/mcp/oauth/callback"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/tools/mcp/servers"
+  },
+  {
+   "methods": [
+    "PUT"
+   ],
+   "template": "/latest/tools/mcp/servers"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/tools/mcp/servers/connect"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/tools/mcp/servers/test"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/latest/tools/mcp/servers/{mcp_server_name}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/tools/mcp/servers/{mcp_server_name}"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/tools/mcp/servers/{mcp_server_name}/resync"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/tools/mcp/servers/{mcp_server_name}/tools"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/tools/mcp/servers/{mcp_server_name}/tools/{tool_name}/execute"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/tools/mcp/servers/{mcp_server_name}/{mcp_tool_name}"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/tools/run"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/tools/search"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/latest/tools/{tool_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/latest/tools/{tool_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/latest/tools/{tool_id}"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/voice-beta/{agent_id}/chat/completions"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/latest/zai/v1/messages"
+  },
+  {
+   "methods": [
+    "DELETE",
+    "GET",
+    "PATCH",
+    "POST",
+    "PUT"
+   ],
+   "template": "/latest/zai/v1/{endpoint:path}"
+  },
+  {
+   "methods": [
+    "GET",
+    "HEAD"
+   ],
+   "template": "/openapi.json"
+  },
+  {
+   "methods": [
+    "GET",
+    "HEAD"
+   ],
+   "template": "/redoc"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/_internal_agents/count"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/_internal_agents/{agent_id}/core-memory/blocks/{block_label}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/_internal_blocks/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/_internal_blocks/"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/v1/_internal_blocks/{block_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/_internal_blocks/{block_id}/agents"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/_internal_runs/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/_internal_search/cache-warm"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/_internal_templates/agents"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/_internal_templates/blocks"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/_internal_templates/blocks/batch"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/v1/_internal_templates/deployment/{deployment_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/_internal_templates/deployment/{deployment_id}"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/_internal_templates/groups"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/admin/apps"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/admin/apps"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/admin/apps/{app_id}"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/admin/apps/{app_id}/credentials"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/admin/apps/{app_id}/credentials/{credential_id}/revoke"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/v1/admin/apps/{app_id}/identity"
+  },
+  {
+   "methods": [
+    "PUT"
+   ],
+   "template": "/v1/admin/apps/{app_id}/identity"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/admin/apps/{app_id}/organizations"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/v1/admin/apps/{app_id}/organizations/{organization_id}"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/admin/apps/{app_id}/revoke"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/admin/apps/{app_id}/users"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/admin/apps/{app_id}/users/{user_id}"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/v1/admin/orgs/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/admin/orgs/"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/admin/orgs/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/admin/orgs/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/admin/posture"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/v1/admin/tools/{tool_id}/network-grant"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/admin/tools/{tool_id}/network-grant"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/v1/admin/users/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/admin/users/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/admin/users/"
+  },
+  {
+   "methods": [
+    "PUT"
+   ],
+   "template": "/v1/admin/users/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/agents/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/agents/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/agents/count"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/agents/import"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/agents/messages/search"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/v1/agents/{agent_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/agents/{agent_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/agents/{agent_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/agents/{agent_id}/archival-memory"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/agents/{agent_id}/archival-memory"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/agents/{agent_id}/archival-memory/search"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/v1/agents/{agent_id}/archival-memory/{memory_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/agents/{agent_id}/archives/attach/{archive_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/agents/{agent_id}/archives/detach/{archive_id}"
+  },
+  {
+   "methods": [
+    "PUT"
+   ],
+   "template": "/v1/agents/{agent_id}/content_validation_opt_out"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/agents/{agent_id}/context"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/agents/{agent_id}/core-memory"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/agents/{agent_id}/core-memory/blocks"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/agents/{agent_id}/core-memory/blocks/attach/{block_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/agents/{agent_id}/core-memory/blocks/detach/{block_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/agents/{agent_id}/core-memory/blocks/{block_label}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/agents/{agent_id}/core-memory/blocks/{block_label}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/agents/{agent_id}/export"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/agents/{agent_id}/export"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/agents/{agent_id}/files"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/agents/{agent_id}/files/close-all"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/agents/{agent_id}/files/{file_id}/close"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/agents/{agent_id}/files/{file_id}/open"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/agents/{agent_id}/files/{path:path}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/agents/{agent_id}/folders"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/agents/{agent_id}/folders/attach/{folder_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/agents/{agent_id}/folders/detach/{folder_id}"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/agents/{agent_id}/generate"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/agents/{agent_id}/groups"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/agents/{agent_id}/identities/attach/{identity_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/agents/{agent_id}/identities/detach/{identity_id}"
+  },
+  {
+   "methods": [
+    "PUT"
+   ],
+   "template": "/v1/agents/{agent_id}/loop_detection_opt_out"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/agents/{agent_id}/messages"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/agents/{agent_id}/messages"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/agents/{agent_id}/messages/async"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/agents/{agent_id}/messages/cancel"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/agents/{agent_id}/messages/capture"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/agents/{agent_id}/messages/preview-raw-payload"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/agents/{agent_id}/messages/stream"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/agents/{agent_id}/messages/{message_id}"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/v1/agents/{agent_id}/policy"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/agents/{agent_id}/policy"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/agents/{agent_id}/policy"
+  },
+  {
+   "methods": [
+    "PUT"
+   ],
+   "template": "/v1/agents/{agent_id}/policy"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/agents/{agent_id}/policy/evaluate"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/agents/{agent_id}/recompile"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/agents/{agent_id}/reset-messages"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/v1/agents/{agent_id}/run_budget_increase"
+  },
+  {
+   "methods": [
+    "PUT"
+   ],
+   "template": "/v1/agents/{agent_id}/run_budget_increase"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/agents/{agent_id}/sources"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/agents/{agent_id}/sources/attach/{source_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/agents/{agent_id}/sources/detach/{source_id}"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/agents/{agent_id}/summarize"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/agents/{agent_id}/system-prompt/recompile"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/agents/{agent_id}/tools"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/agents/{agent_id}/tools/approval/{tool_name}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/agents/{agent_id}/tools/attach/{tool_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/agents/{agent_id}/tools/detach/{tool_id}"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/agents/{agent_id}/tools/{tool_name}/run"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/anthropic/v1/messages"
+  },
+  {
+   "methods": [
+    "DELETE",
+    "GET",
+    "PATCH",
+    "POST",
+    "PUT"
+   ],
+   "template": "/v1/anthropic/v1/{endpoint:path}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/archives/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/archives/"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/v1/archives/{archive_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/archives/{archive_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/archives/{archive_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/archives/{archive_id}/agents"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/archives/{archive_id}/passages"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/archives/{archive_id}/passages/batch"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/v1/archives/{archive_id}/passages/{passage_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/blocks/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/blocks/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/blocks/count"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/v1/blocks/{block_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/blocks/{block_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/blocks/{block_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/blocks/{block_id}/agents"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/blocks/{block_id}/identities/attach/{identity_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/blocks/{block_id}/identities/detach/{identity_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/blocks/{block_id}/owner"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/chat/completions"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/conversations/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/conversations/"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/v1/conversations/{conversation_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/conversations/{conversation_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/conversations/{conversation_id}"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/conversations/{conversation_id}/cancel"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/conversations/{conversation_id}/compact"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/conversations/{conversation_id}/fork"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/conversations/{conversation_id}/messages"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/conversations/{conversation_id}/messages"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/conversations/{conversation_id}/messages/preview-raw-payload"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/conversations/{conversation_id}/recompile"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/conversations/{conversation_id}/stream"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/embeddings/total_storage_size"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/folders/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/folders/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/folders/count"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/folders/metadata"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/folders/name/{folder_name}"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/v1/folders/{folder_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/folders/{folder_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/folders/{folder_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/folders/{folder_id}/agents"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/folders/{folder_id}/files"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/folders/{folder_id}/files/{file_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/folders/{folder_id}/passages"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/folders/{folder_id}/upload"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/v1/folders/{folder_id}/{file_id}"
+  },
+  {
+   "methods": [
+    "DELETE",
+    "GET",
+    "HEAD",
+    "OPTIONS",
+    "PATCH",
+    "POST",
+    "PUT"
+   ],
+   "template": "/v1/git/{path:path}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/groups/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/groups/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/groups/count"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/v1/groups/{group_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/groups/{group_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/groups/{group_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/groups/{group_id}/blocks/attach/{block_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/groups/{group_id}/blocks/detach/{block_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/groups/{group_id}/messages"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/groups/{group_id}/messages/{message_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/groups/{group_id}/reset-messages"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/health/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/identities/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/identities/"
+  },
+  {
+   "methods": [
+    "PUT"
+   ],
+   "template": "/v1/identities/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/identities/count"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/v1/identities/{identity_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/identities/{identity_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/identities/{identity_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/identities/{identity_id}/agents"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/identities/{identity_id}/blocks"
+  },
+  {
+   "methods": [
+    "PUT"
+   ],
+   "template": "/v1/identities/{identity_id}/properties"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/jobs/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/jobs/active"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/v1/jobs/{job_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/jobs/{job_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/jobs/{job_id}/cancel"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/mcp-servers/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/mcp-servers/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/mcp-servers/connect/{mcp_server_id}"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/v1/mcp-servers/{mcp_server_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/mcp-servers/{mcp_server_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/mcp-servers/{mcp_server_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/mcp-servers/{mcp_server_id}/refresh"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/mcp-servers/{mcp_server_id}/tools"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/mcp-servers/{mcp_server_id}/tools/{tool_id}"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/mcp-servers/{mcp_server_id}/tools/{tool_id}/run"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/messages/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/messages/batches"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/messages/batches"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/messages/batches/{batch_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/messages/batches/{batch_id}/cancel"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/messages/batches/{batch_id}/messages"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/messages/search"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/messages/{message_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/models/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/models/embedding"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/observability/overview"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/observability/tool-calls"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/openai/chat/completions"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/openai/models"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/openai/models/{agent_id}"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/passages/search"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/providers/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/providers/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/providers/check"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/v1/providers/{provider_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/providers/{provider_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/providers/{provider_id}"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/providers/{provider_id}/check"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/providers/{provider_id}/refresh"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/ready/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/runs/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/runs/active"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/v1/runs/{run_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/runs/{run_id}"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/runs/{run_id}/abort"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/runs/{run_id}/messages"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/runs/{run_id}/metrics"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/runs/{run_id}/steps"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/runs/{run_id}/stream"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/runs/{run_id}/trace"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/runs/{run_id}/usage"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/sandbox-config/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/sandbox-config/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/sandbox-config/e2b/default"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/v1/sandbox-config/environment-variable/{env_var_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/sandbox-config/environment-variable/{env_var_id}"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/sandbox-config/local"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/sandbox-config/local/default"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/sandbox-config/local/recreate-venv"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/v1/sandbox-config/{sandbox_config_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/sandbox-config/{sandbox_config_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/sandbox-config/{sandbox_config_id}/environment-variable"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/sandbox-config/{sandbox_config_id}/environment-variable"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/security/events"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/security/events/{event_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/sources/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/sources/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/sources/count"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/sources/metadata"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/sources/name/{source_name}"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/v1/sources/{source_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/sources/{source_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/sources/{source_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/sources/{source_id}/agents"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/sources/{source_id}/files"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/sources/{source_id}/files/{file_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/sources/{source_id}/passages"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/sources/{source_id}/upload"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/v1/sources/{source_id}/{file_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/steps/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/steps/{step_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/steps/{step_id}/feedback"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/steps/{step_id}/messages"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/steps/{step_id}/metrics"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/steps/{step_id}/trace"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/steps/{step_id}/transaction/{transaction_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/tags/"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/tools/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/tools/"
+  },
+  {
+   "methods": [
+    "PUT"
+   ],
+   "template": "/v1/tools/"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/tools/add-base-tools"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/tools/count"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/tools/generate-schema"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/tools/generate-tool"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/tools/mcp/oauth/callback"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/tools/mcp/servers"
+  },
+  {
+   "methods": [
+    "PUT"
+   ],
+   "template": "/v1/tools/mcp/servers"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/tools/mcp/servers/connect"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/tools/mcp/servers/test"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/v1/tools/mcp/servers/{mcp_server_name}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/tools/mcp/servers/{mcp_server_name}"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/tools/mcp/servers/{mcp_server_name}/resync"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/tools/mcp/servers/{mcp_server_name}/tools"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/tools/mcp/servers/{mcp_server_name}/tools/{tool_name}/execute"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/tools/mcp/servers/{mcp_server_name}/{mcp_tool_name}"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/tools/run"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/tools/search"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "template": "/v1/tools/{tool_id}"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "template": "/v1/tools/{tool_id}"
+  },
+  {
+   "methods": [
+    "PATCH"
+   ],
+   "template": "/v1/tools/{tool_id}"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/voice-beta/{agent_id}/chat/completions"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "template": "/v1/zai/v1/messages"
+  },
+  {
+   "methods": [
+    "DELETE",
+    "GET",
+    "PATCH",
+    "POST",
+    "PUT"
+   ],
+   "template": "/v1/zai/v1/{endpoint:path}"
+  }
+ ]
+}

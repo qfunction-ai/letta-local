@@ -115,6 +115,55 @@ class ToolExecutionManager:
         self.sandbox_config = sandbox_config
         self.sandbox_env_vars = sandbox_env_vars
 
+    async def _refuse_multi_agent_tool_async(self, function_name: str, tool: Tool):
+        """Refuse a multi-agent tool call, in-process, before the tool
+        runs. Returns the refusal result, or None when the call may
+        proceed.
+
+        The refusal is the SAME for every target — an agent in this
+        organization, an agent in another organization, a nonexistent
+        agent — so the response cannot be used to probe for agent ids.
+        One event per call: the tool name, the reason code, the actor's
+        organization and the sender's agent id. No arguments, no target
+        id, no message content.
+        """
+        from letta.security.agent_to_agent_gate import (
+            REFUSAL_MESSAGE,
+            REFUSAL_REASON_CODE,
+            is_multi_agent_tool,
+        )
+
+        if not is_multi_agent_tool(function_name, getattr(tool, "tool_type", None)):
+            return None
+
+        tool_name = function_name or getattr(tool, "name", None)
+        try:
+            from letta.security.audit import NO_API_PRINCIPAL, AuditLogger
+            from letta.security.audit_helpers import log_tool_denied
+
+            await log_tool_denied(
+                AuditLogger(),
+                agent_id=self.agent_state.id if self.agent_state is not None else None,
+                actor=self.actor,
+                tool_name=tool_name,
+                reason=REFUSAL_REASON_CODE,
+                step_id=None,
+                run_id=None,
+                attribution=getattr(self, "attribution", None) or NO_API_PRINCIPAL,
+            )
+        except Exception:
+            pass
+
+        result = ToolExecutionResult(
+            status="error",
+            func_return=REFUSAL_MESSAGE,
+            agent_state=self.agent_state,
+        )
+        # the caller-facing named reason (the run route turns this into a
+        # 403, the loop surfaces it as the tool error)
+        result._refusal_reason = REFUSAL_MESSAGE
+        return result
+
     @trace_method
     async def execute_tool_async(
         self, function_name: str, function_args: dict, tool: Tool, step_id: str | None = None
@@ -124,6 +173,17 @@ class ToolExecutionManager:
         """
         status = "error"  # set as default for tracking purposes
         try:
+            # Agent-to-agent messaging is disabled: the multi-agent tools
+            # are refused HERE — before approval handling, before the
+            # policy check, and before any sandbox or network call. Every
+            # execution path reaches this method (the v2/v3 step, the
+            # per-agent tool-run route, the batch runner, the server
+            # helper), so the refusal cannot be bypassed by copying a
+            # tool's source: the check is on the tool's NAME and TYPE.
+            refusal = await self._refuse_multi_agent_tool_async(function_name, tool)
+            if refusal is not None:
+                return refusal
+
             executor = ToolExecutorFactory.get_executor(
                 tool.tool_type,
                 message_manager=self.message_manager,

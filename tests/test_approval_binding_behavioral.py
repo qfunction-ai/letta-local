@@ -552,8 +552,8 @@ class TestApprovalMessageGate:
     def test_tool_result_after_pair_breaks_gate(self):
         """The temporal gate: once anything follows the approval pair, it is
         no longer 'pending' — this is the only thing standing between a
-        stale approval pair and a later run (see the run-scoping FINDING in
-        plans/V016_38_L3_L1_PLAN.md)."""
+        stale approval pair and a later run (the run-scoping FINDING of the
+        v0.16.38 L-3 work)."""
         from letta.schemas.message import TextContent
 
         agent_id = f"agent-{uuid.uuid4()}"
@@ -574,7 +574,7 @@ class TestApprovalMessageGate:
 
 
 # --------------------------------------------------------------------------
-# Direct unit tests for the extracted helpers (F2 extraction targets).
+# Direct unit tests for the extracted helpers (extraction targets).
 # The behavioral tests above prove _step still behaves; these pin the
 # helpers' own contracts.
 # --------------------------------------------------------------------------
@@ -628,6 +628,16 @@ class TestV3ExtractApprovalActions:
         assert len(denials) == 1
         assert denials[0].id == "call-x"
         assert denials[0].reason == "not on my watch"
+
+    @pytest.mark.parametrize("the_order", [(True, False), (False, True)])
+    def test_a_call_that_is_approved_and_denied_is_denied(self, the_order):
+        agent_id = f"agent-{uuid.uuid4()}"
+        request = _approval_request(agent_id, [_oai_tool_call("web_search", ARGS_X, call_id="call-x")])
+        # one names the call, the other the request's message: the same call
+        the_ids = ("call-x", "message-abc123")
+        answers = [ApprovalReturn(tool_call_id=an_id, approve=is_yes) for an_id, is_yes in zip(the_ids, the_order)]
+        tool_calls, denials, _ = self._extract(request, _approval_response(agent_id, approvals=answers))
+        assert tool_calls == [] and [d.id for d in denials] == ["call-x"]
 
     def test_backfill_id_legacy_case(self):
         """Legacy responses approve by assistant-message id (message-*) — the

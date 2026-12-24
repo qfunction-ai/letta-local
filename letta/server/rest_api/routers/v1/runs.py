@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import timedelta, timezone
 from typing import Annotated, Any, List, Literal, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
@@ -7,7 +7,7 @@ from pydantic import Field
 from letta.data_sources.redis_client import NoopAsyncRedisClient, get_redis_client
 from letta.errors import LettaExpiredError, LettaInvalidArgumentError
 from letta.helpers.datetime_helpers import get_utc_time
-from letta.orm.errors import NoResultFound  # v0.16.42 P0-7 (F821): the 404 path raised NameError
+from letta.orm.errors import NoResultFound  # the 404 path raised NameError
 from letta.schemas.enums import RunStatus
 from letta.schemas.letta_message import LettaMessageUnion
 from letta.schemas.letta_request import RetrieveStreamRequest
@@ -276,8 +276,8 @@ async def retrieve_trace_for_run(
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     # the run must belong to the caller's organization
-    from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
     from letta.orm.run import Run as RunModel
+    from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
     await assert_id_in_organization_async(RunModel, run_id, actor.organization_id, "run")
     runs_manager = RunManager()
 
@@ -315,7 +315,7 @@ async def delete_run(
 
     await assert_id_in_organization_async(RunModel, run_id, actor.organization_id, "run")
     runs_manager = RunManager()
-    return await runs_manager.delete_run_by_id(run_id=run_id, actor=actor)
+    return await runs_manager.delete_run(run_id=run_id, actor=actor)
 
 
 @router.post(
@@ -365,7 +365,12 @@ async def retrieve_stream_for_run(
     if not run.background:
         raise LettaInvalidArgumentError("Run was not created in background mode, so it cannot be retrieved.")
 
-    if run.created_at < get_utc_time() - timedelta(hours=3):
+    stored_created = run.created_at
+    if stored_created is not None and stored_created.tzinfo is None:
+        # a naive stored value reads as UTC (the column is timestamptz on
+        # Postgres; SQLite may hand back naive)
+        stored_created = stored_created.replace(tzinfo=timezone.utc)
+    if stored_created < get_utc_time() - timedelta(hours=3):
         raise LettaExpiredError("Run was created more than 3 hours ago, and is now expired.")
 
     redis_client = await get_redis_client()
@@ -446,7 +451,7 @@ async def abort_run(
     #    worst case a cosmetically wrong final status.)
     run = await runs_manager.update_run_by_id_async(
         run_id=run_id,
-        update=RunUpdate(status=RunStatus.cancelled),
+        update=RunUpdate(status=RunStatus.cancelled, stop_reason=StopReasonType.cancelled),
         actor=actor,
     )
 
@@ -461,8 +466,8 @@ async def abort_run(
     #    history shows WHY there is no answer; in-context state stays owned
     #    by the aborted loop.
     from letta.schemas.enums import MessageRole
-    from letta.schemas.message import Message
     from letta.schemas.letta_message_content import TextContent
+    from letta.schemas.message import Message
 
     await server.message_manager.create_many_messages_async(
         [

@@ -14,7 +14,7 @@ from typing import Any, AsyncGenerator, Optional
 from letta.adapters.simple_llm_request_adapter import SimpleLLMRequestAdapter
 from letta.helpers.datetime_helpers import get_utc_timestamp_ns
 from letta.llm_api.sglang_native_client import SGLangNativeClient
-from letta.log import get_logger
+from letta.log import describe_code, describe_error, get_logger
 from letta.schemas.enums import ProviderType
 from letta.schemas.letta_message import LettaMessage
 from letta.schemas.letta_message_content import TextContent
@@ -253,7 +253,7 @@ def _parse_tool_calls(text: str, tools: list | None = None, tool_call_parser: st
     except ImportError:
         pass
     except Exception as e:
-        logger.warning(f"SGLang tool call parser ({tool_call_parser}) failed: {e}")
+        logger.warning(f"SGLang tool call parser ({tool_call_parser}) failed: {describe_error(e)}")
 
     # Inline GLM-4.7 fallback (no sglang required)
     return _parse_glm47_tool_calls(text)
@@ -307,9 +307,6 @@ class SGLangNativeAdapter(SimpleLLMRequestAdapter):
         # Tokenize via HF apply_chat_template — correct template, no double tokenization
         openai_msgs = _to_openai_messages(messages)
         logger.info(f"SGLang native input: {len(openai_msgs)} messages, roles={[m['role'] for m in openai_msgs]}")
-        if openai_msgs:
-            first_content = openai_msgs[0].get("content", "")
-            logger.info(f"  first msg content[:200]: {str(first_content)[:200]}")
         input_ids = _messages_to_input_ids(self.llm_config.model, messages, tools)
 
         client = self._get_sglang_client()
@@ -329,15 +326,8 @@ class SGLangNativeAdapter(SimpleLLMRequestAdapter):
         text_response = response.get("text", "")
         finish_reason_raw = response.get("meta_info", {}).get("finish_reason", {})
         output_ids_raw = response.get("output_ids", [])
-        logger.info(f"SGLang raw response[:300]: {repr(text_response[:300])}")
-        logger.info(f"SGLang finish_reason: {finish_reason_raw}")
-        logger.info(f"SGLang output_ids[:15]: {output_ids_raw[:15]}")
-        # Decode output_ids directly to verify what tokens were generated
-        try:
-            tok = _get_tokenizer(_resolve_tokenizer_path(self.llm_config.model))
-            logger.info(f"SGLang output decoded[:200]: {repr(tok.decode(output_ids_raw[:50]))}")
-        except Exception as _e:
-            pass
+        logger.info(f"SGLang native output: {len(text_response)} characters, {len(output_ids_raw)} tokens")
+        logger.info(f"SGLang finish_reason: {describe_code(finish_reason_raw.get('type') if isinstance(finish_reason_raw, dict) else finish_reason_raw)}")
 
         tool_call_parser = "qwen25"
         if self.model_settings is not None and getattr(self.model_settings, "provider_type", None) == ProviderType.sglang:

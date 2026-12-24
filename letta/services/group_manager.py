@@ -118,6 +118,7 @@ class GroupManager:
             # one foreign or missing id refuses the whole create with 404
             # and nothing is written (the new group is not even in the
             # session yet, so a refusal writes nothing)
+            from letta.security.audit import SecurityEventType
             from letta.services.helpers.id_scope_helper import assert_ids_in_organization_async
 
             if group.agent_ids:
@@ -134,6 +135,27 @@ class GroupManager:
                 await self._process_shared_block_relationship_async(session=session, group=new_group, block_ids=group.shared_block_ids)
 
             await new_group.create_async(session, actor=actor)
+
+            # a sleeptime/voice_sleeptime group's existence defines the
+            # companion write-exemption set: its creation is audited
+            if new_group.manager_type in (ManagerType.sleeptime, ManagerType.voice_sleeptime):
+                from letta.security.audit import AuditLogger
+
+                await AuditLogger().log(
+                    agent_id=new_group.manager_agent_id,
+                    organization_id=actor.organization_id,
+                    event_type=SecurityEventType.SLEEPTIME_GROUP_CREATED.value,
+                    scope="organization",
+                    principal_id=actor.id,
+                    principal_scope="user",
+                    event_data={
+                        "group_id": new_group.id,
+                        "manager_type": new_group.manager_type.value if hasattr(new_group.manager_type, "value") else str(new_group.manager_type),
+                        "manager_agent_id": new_group.manager_agent_id,
+                        "member_agent_ids": list(group.agent_ids or []),
+                    },
+                    actor_id=actor.id,
+                )
             return new_group.to_pydantic()
 
     @enforce_types
@@ -204,12 +226,45 @@ class GroupManager:
                 group.manager_agent_id = manager_agent_id
             if group_update.description:
                 group.description = group_update.description
+            _membership_changed = (
+                group_update.agent_ids is not None
+                and sorted(group_update.agent_ids) != sorted(group.agent_ids or [])
+            )
+            _manager_changed = (
+                group_update.manager_config is not None
+                and group_update.manager_config.manager_agent_id is not None
+                and group_update.manager_config.manager_agent_id != group.manager_agent_id
+            )
             if group_update.agent_ids:
+                # a member/manager swap on a sleeptime group changes the
+                # companion write-exemption set: detect it and audit
+                _membership_changed = sorted(group_update.agent_ids) != sorted(group.agent_ids or [])
                 await self._process_agent_relationship_async(
                     session=session, group=group, agent_ids=group_update.agent_ids, allow_partial=False, replace=True
                 )
 
             await group.update_async(session, actor=actor)
+
+            if group.manager_type in (ManagerType.sleeptime, ManagerType.voice_sleeptime) and (
+                _membership_changed or _manager_changed
+            ):
+                from letta.security.audit import AuditLogger, SecurityEventType
+
+                await AuditLogger().log(
+                    agent_id=group.manager_agent_id,
+                    organization_id=actor.organization_id,
+                    event_type=SecurityEventType.SLEEPTIME_GROUP_MODIFIED.value,
+                    scope="organization",
+                    principal_id=actor.id,
+                    principal_scope="user",
+                    event_data={
+                        "group_id": group.id,
+                        "manager_type": group.manager_type.value if hasattr(group.manager_type, "value") else str(group.manager_type),
+                        "manager_agent_id": group.manager_agent_id,
+                        "member_agent_ids": list(group.agent_ids or []),
+                    },
+                    actor_id=actor.id,
+                )
             return group.to_pydantic()
 
     @enforce_types
@@ -415,7 +470,14 @@ class GroupManager:
         group: GroupModel,
         block_ids: List[str],
     ):
-        """Process shared block relationships for a group and its agents."""
+        """Process shared block relationships for a group and its agents.
+
+        The attachment choke point: a block that never had an owner gets
+        the STRUCTURAL owner here (the group's manager for
+        sleeptime/voice_sleeptime groups). An existing owner is never
+        overwritten — only the audited operator operation changes an
+        owner — so creating a group with another agent's block in
+        shared_block_ids cannot take that block over."""
         from letta.orm import Agent, Block, BlocksAgents
 
         # Add blocks to group
@@ -423,6 +485,17 @@ class GroupManager:
         result = await session.execute(query)
         blocks = result.scalars().all()
         group.shared_blocks = blocks
+
+        # the structural owner for ownerless blocks: the group's manager
+        # for sleeptime/voice_sleeptime groups; otherwise the owner stays
+        # NULL (an operator or a later structural attach assigns it)
+        structural_owner = None
+        if group.manager_type in ("sleeptime", "voice_sleeptime") and group.manager_agent_id:
+            structural_owner = group.manager_agent_id
+
+        for block in blocks:
+            if block.owner_agent_id is None and block.owner_cleared_at is None and structural_owner:
+                block.owner_agent_id = structural_owner
 
         # Add blocks to all agents
         if group.agent_ids:

@@ -1,11 +1,8 @@
-import asyncio
 import mimetypes
-import os
-import tempfile
 from pathlib import Path as PathLibPath
 from typing import List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile
 from starlette import status
 from starlette.responses import Response
 
@@ -18,6 +15,8 @@ from letta.helpers.pinecone_utils import (
 )
 from letta.helpers.tpuf_client import should_use_tpuf
 from letta.log import get_logger
+from letta.orm.file import FileMetadata as FileMetadataModel
+from letta.orm.source import Source as SourceModel
 from letta.otel.tracing import trace_method
 from letta.schemas.agent import AgentState
 from letta.schemas.embedding_config import EmbeddingConfig
@@ -28,6 +27,7 @@ from letta.schemas.passage import Passage
 from letta.schemas.source import Source, SourceCreate, SourceUpdate
 from letta.schemas.source_metadata import OrganizationSourcesStats
 from letta.schemas.user import User
+from letta.security.block_writer import PrincipalWriter
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
 from letta.server.rest_api.principal import principal_storage_id
 from letta.server.server import SyncServer
@@ -35,12 +35,10 @@ from letta.services.file_processor.embedder.openai_embedder import OpenAIEmbedde
 from letta.services.file_processor.embedder.pinecone_embedder import PineconeEmbedder
 from letta.services.file_processor.file_processor import FileProcessor
 from letta.services.file_processor.file_types import get_allowed_media_types, get_extension_to_mime_type_map, register_mime_types
+from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
 from letta.settings import settings
 from letta.utils import safe_create_file_processing_task, safe_create_task, sanitize_filename
 from letta.validators import FileId, FolderId
-from letta.orm.file import FileMetadata as FileMetadataModel
-from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
-from letta.orm.source import Source as SourceModel
 
 logger = get_logger(__name__)
 
@@ -169,7 +167,7 @@ async def create_folder(
             actor=actor,
         )
     else:
-        # v0.16.42 K-4: a supplied embedding config is rebuilt from its handle (server endpoint only).
+        # a supplied embedding config is rebuilt from its handle (server endpoint only).
         folder_create.embedding_config = await server.provider_manager.validate_embedding_config_routing(
             folder_create.embedding_config, actor
         )
@@ -196,7 +194,7 @@ async def modify_folder(
     # TODO: allow updating the handle/embedding config
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     existing = await server.source_manager.get_source_by_id(source_id=folder_id, actor=actor)
-    # v0.16.42 K-4/K-5: an embedding config or handle is rebuilt from the server's config; the stored
+    # v0.16.42: an embedding config or handle is rebuilt from the server's config; the stored
     # passages fix the model and dimension (repair only).
     rebuilt = await server.provider_manager.embedding_config_for_update(
         existing.embedding_config, folder.embedding_config, folder.embedding, actor
@@ -239,7 +237,7 @@ async def delete_folder(
         if agent_state.enable_sleeptime:
             block = await server.agent_manager.get_block_with_label_async(agent_id=agent_state.id, block_label=folder.name, actor=actor)
             if block:
-                await server.block_manager.delete_block_async(block.id, actor, teardown=True)
+                await server.block_manager.delete_block_async(block.id, actor, teardown=True, writer=PrincipalWriter(actor_id=actor.id))
     await server.delete_source(source_id=folder_id, actor=actor)
 
 
@@ -597,22 +595,6 @@ async def delete_file_from_folder(
         await delete_file_records_from_pinecone_index(file_id=file_id, actor=actor)
 
     safe_create_task(sleeptime_document_ingest_async(server, folder_id, actor, clear_history=True, principal_id=principal_storage_id(request)), label="document_ingest_after_delete")
-
-
-async def load_file_to_source_async(server: SyncServer, source_id: str, job_id: str, filename: str, bytes: bytes, actor: User):
-    # Create a temporary directory (deleted after the context manager exits)
-    with tempfile.TemporaryDirectory() as tmpdirname:
-        file_path = os.path.join(tmpdirname, filename)
-
-        # Write the file to the sanitized path (wrapped to avoid blocking event loop)
-        def _write_file():
-            with open(file_path, "wb") as buffer:
-                buffer.write(bytes)
-
-        await asyncio.to_thread(_write_file)
-
-        # Pass the file to load_file_to_source
-        await server.load_file_to_source(source_id, file_path, job_id, actor)
 
 
 async def sleeptime_document_ingest_async(

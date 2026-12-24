@@ -1,6 +1,6 @@
 """Source guard: sandboxed tool children must NOT import sqlite_functions.
 
-v0.16.38 rig-caught bug: the env allowlist (L-1) correctly dropped
+v0.16.38 rig-caught bug: the env allowlist correctly dropped
 LETTA_PG_URI from child env, which flipped the child's `import letta` into
 the SQLITE branch of letta/__init__ — pulling in the full ORM (numpy via
 helpers.converters). numpy's OpenBLAS thread pool wedges under the sandbox
@@ -36,7 +36,7 @@ def test_sqlite_functions_import_gated_on_sandbox_env():
                 assert "LETTA_SANDBOXED_TOOL_EXECUTION" in body_src, (
                     "sqlite_functions import is no longer gated on LETTA_SANDBOXED_TOOL_EXECUTION — "
                     "sandboxed children will re-enter the SQLITE branch and wedge on numpy/OpenBLAS "
-                    "under the seccomp clone block (v0.16.38 L-1 regression)"
+                    "under the seccomp clone block (v0.16.38  regression)"
                 )
                 return
 

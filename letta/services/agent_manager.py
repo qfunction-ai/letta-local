@@ -66,7 +66,7 @@ from letta.schemas.group import Group as PydanticGroup, ManagerType
 from letta.schemas.letta_stop_reason import StopReasonType
 from letta.schemas.llm_config import LLMConfig
 from letta.schemas.memory import ContextWindowOverview, Memory
-from letta.schemas.message import Message, Message as PydanticMessage, MessageCreate, MessageUpdate
+from letta.schemas.message import Message, Message as PydanticMessage, MessageCreate, MessageUpdate, stored_system_text
 from letta.schemas.passage import Passage as PydanticPassage
 from letta.schemas.secret import Secret
 from letta.schemas.source import Source as PydanticSource
@@ -92,7 +92,6 @@ from letta.services.helpers.agent_manager_helper import (
     build_passage_query,
     build_source_passage_query,
     calculate_base_tools,
-    calculate_multi_agent_tools,
     check_supports_structured_output,
     compile_system_message,
     derive_system_message,
@@ -107,7 +106,6 @@ from letta.services.passage_manager import PassageManager
 from letta.services.source_manager import SourceManager
 from letta.services.tool_manager import ToolManager
 from letta.settings import DatabaseChoice, settings
-from letta.schemas.message import stored_system_text
 from letta.utils import (
     bounded_gather,
     calculate_file_defaults_based_on_context_window,
@@ -354,13 +352,13 @@ class AgentManager:
         if stripped_metadata is not agent_create.metadata:
             agent_create.metadata = stripped_metadata
 
-        # R2S-1 (F-4/I38-3): create with a full config — the routing fields
+        # create with a full config — the routing fields
         # (model_endpoint/provider) are rebuilt server-side from the handle.
         # NO handle = refuse (fail-closed, same rule as import): a client-
         # specified model_endpoint never receives a server-held key.
         from letta.services.provider_manager import ProviderManager
 
-        # R2S-1 (F-4/I38-3 + Interim-44's resolution option): when no
+        # + 's resolution option): when no
         # handle is given, RESOLVE it from model + provider via the provider
         # manager (the list-registered models), then rebuild. This keeps
         # legitimate local-model clients (ollama/vLLM/LM Studio) working
@@ -375,7 +373,7 @@ class AgentManager:
                 )
             except NoResultFound as exc:
                 raise LettaInvalidArgumentError(
-                    f"llm_config.handle is required (R2S-1/I49-1: {exc})"
+                    f"llm_config.handle is required: {exc}"
                 ) from None
         try:
             agent_create.llm_config = await ProviderManager().validate_llm_config_routing(
@@ -383,10 +381,10 @@ class AgentManager:
             )
         except NoResultFound:
             raise LettaInvalidArgumentError(
-                f"Unknown model handle '{agent_create.llm_config.handle}' (R2S-1: "
+                f"Unknown model handle '{agent_create.llm_config.handle}': "
                 "the server cannot rebuild a trusted endpoint for it)."
             ) from None
-        # v0.16.42 K-4: the embedding config is rebuilt from its handle too.
+        # the embedding config is rebuilt from its handle too.
         if agent_create.embedding_config is not None:
             agent_create.embedding_config = await ProviderManager().validate_embedding_config_routing(
                 agent_create.embedding_config, actor
@@ -442,6 +440,13 @@ class AgentManager:
         # blocks
         block_ids = list(agent_create.block_ids or [])
         if agent_create.memory_blocks:
+            # a reserved structural label is refused here too: the
+            # create path is where a block is born, and a reserved label
+            # would forge the prompt's structure
+            from letta.security.block_text import validate_block_label
+
+            for _block in agent_create.memory_blocks:
+                validate_block_label(_block.label)
             pydantic_blocks = [PydanticBlock(**b.model_dump(to_orm=True)) for b in agent_create.memory_blocks]
 
             # Inject a description for the default blocks if the user didn't specify them
@@ -497,7 +502,11 @@ class AgentManager:
             else:
                 tool_names |= calculate_base_tools(is_v2=False)
         if agent_create.include_multi_agent_tools:
-            tool_names |= calculate_multi_agent_tools()
+            # agent-to-agent messaging is disabled in this release: a
+            # create that asks for the multi-agent tools is refused.
+            raise ValueError(
+                "Agent-to-agent messaging is disabled in this release: the multi-agent tools cannot be requested."
+            )
 
         supplied_ids = set(agent_create.tool_ids or [])
 
@@ -545,43 +554,100 @@ class AgentManager:
                     # an unknown custom name, a typo — re-raises with no
                     # write: a bad request can never rewrite the base
                     # rows or churn their updated-at attribution.
-                    from letta.orm.tool import Tool as ToolModel
-                    from letta.services.tool_manager import ToolManager, base_tool_names
                     from sqlalchemy import select as sa_select
                     from sqlalchemy.exc import IntegrityError
 
+                    from letta.orm.errors import UniqueConstraintViolationError
+                    from letta.orm.tool import Tool as ToolModel
+                    from letta.services.tool_manager import ToolManager, base_tool_names
+
                     tool_manager = ToolManager()
-                    found_names = set(
-                        (
-                            await session.execute(
-                                sa_select(ToolModel.name).where(
-                                    ToolModel.name.in_(tool_names),
-                                    ToolModel.organization_id == actor.organization_id,
+
+                    async def _missing_base_names() -> set:
+                        """The gate: which requested names are missing from
+                        THIS organization right now. Only a name the
+                        repair itself would write may trigger a repair (the
+                        gate reads the same function-set source the upsert
+                        iterates)."""
+                        found = set(
+                            (
+                                await session.execute(
+                                    sa_select(ToolModel.name).where(
+                                        ToolModel.name.in_(tool_names),
+                                        ToolModel.organization_id == actor.organization_id,
+                                    )
                                 )
-                            )
-                        ).scalars()
-                    )
-                    missing_names = set(tool_names) - found_names
-                    if not missing_names or not missing_names <= base_tool_names():
+                            ).scalars()
+                        )
+                        return set(tool_names) - found
+
+                    async def _missing_ids() -> set:
+                        """The ids this organization does not have. A
+                        supplied id that is missing (another
+                        organization's id, a deleted tool) fails at
+                        once with no write — the repair must never run
+                        for a request that names a tool this
+                        organization cannot see."""
+                        if not supplied_ids:
+                            return set()
+                        found = set(
+                            (
+                                await session.execute(
+                                    sa_select(ToolModel.id).where(
+                                        ToolModel.id.in_(supplied_ids),
+                                        ToolModel.organization_id == actor.organization_id,
+                                    )
+                                )
+                            ).scalars()
+                        )
+                        return set(supplied_ids) - found
+
+                    missing_ids = await _missing_ids()
+                    if missing_ids:
+                        # a missing id is never a base-tool gap: re-raise
+                        # with no write (the resolver's own message).
+                        raise ValueError(f"Tools not found by id:   {missing_ids}")
+
+                    missing_names = await _missing_base_names()
+                    if not missing_names:
+                        # A competing create's repair committed the base
+                        # tools between this create's failed resolve and
+                        # this gate — nothing is missing any more, so the
+                        # resolution is simply retried below instead of
+                        # re-raising the stale error. (This is the race
+                        # the Migration Tester hit.)
+                        pass
+                    elif missing_names <= base_tool_names():
+                        # The organization is missing base tools: repair
+                        # them (insert-only) in their own session and
+                        # resolve again below.
+                        try:
+                            # insert-only: the repair fills missing rows
+                            # and never rewrites existing ones — a DO
+                            # UPDATE here locks base-tool rows another
+                            # concurrent create's foreign-key check holds
+                            # KEY SHARE locks on, and the two
+                            # transactions deadlock (a concurrent create
+                            # deadlocked in CI)
+                            await tool_manager.upsert_base_tools_async(actor=actor, insert_only=True)
+                        except (IntegrityError, UniqueConstraintViolationError) as exc:
+                            # The repair lost a unique-constraint race with
+                            # a competing create's repair. The competing
+                            # transaction's rows are committed by the time
+                            # the violation surfaces, so the re-resolve
+                            # below sees them. Only the exception TYPE is
+                            # logged: the 409 handler returns str(exc), and
+                            # the SQL and its parameters must not reach the
+                            # client.
+                            logger.warning("base-tool repair lost a unique-constraint race: %s", type(exc).__name__)
+                    else:
+                        # A missing name that is not a base tool (a typo, an
+                        # unknown custom name) or a missing id: re-raise
+                        # with no write. A bad request can never rewrite
+                        # the base rows or churn their updated-at
+                        # attribution.
                         raise
 
-                    try:
-                        await tool_manager.upsert_base_tools_async(actor=actor)
-                    except IntegrityError:
-                        # The upsert races another create's repair: the
-                        # loser is stopped by one of the tools table's
-                        # OTHER unique constraints (the on-conflict
-                        # arbiter names only (name, organization_id);
-                        # (organization_id, project_id, name) with nulls
-                        # not distinct is the one that fires). A unique
-                        # violation surfaces only once the competing
-                        # transaction has committed the same rows, so the
-                        # single resolution retry below — in this
-                        # session's READ COMMITTED snapshot — sees them.
-                        # The race itself predates this repair: the
-                        # startup seeding and list_tools_async's lazy
-                        # upsert share the same bulk path.
-                        pass
                     name_to_id, id_to_name, requires_approval = await self._resolve_tools_async(
                         session,
                         tool_names,
@@ -591,6 +657,12 @@ class AgentManager:
                     )
 
                 tool_ids = set(name_to_id.values()) | set(id_to_name.keys())
+
+                # agent-to-agent messaging is disabled: a create that
+                # asks for a multi-agent tool (by name or by id) is
+                # refused before any tool row or pivot row is written.
+                for _tname in list(name_to_id.keys()) + list(id_to_name.keys()):
+                    self._assert_tool_attachable(_tname, None)
                 tool_names = set(name_to_id.keys())  # now canonical
                 tool_rules = list(agent_create.tool_rules or [])
 
@@ -709,6 +781,20 @@ class AgentManager:
                     result = await session.execute(select(BlockModel.id, BlockModel.label).where(BlockModel.id.in_(block_ids)))
                     rows = [{"agent_id": aid, "block_id": bid, "block_label": lbl} for bid, lbl in result.all()]
                     await self._bulk_insert_pivot_async(session, BlocksAgents.__table__, rows)
+                    # the attachment choke point: a block that never had an
+                    # owner gets one here (first structural attach wins);
+                    # an existing owner is never overwritten
+                    from sqlalchemy import update as _sa_update
+
+                    await session.execute(
+                        _sa_update(BlockModel)
+                        .where(
+                            BlockModel.id.in_(block_ids),
+                            BlockModel.owner_agent_id.is_(None),
+                            BlockModel.owner_cleared_at.is_(None),
+                        )
+                        .values(owner_agent_id=aid)
+                    )
 
                 await self._bulk_insert_pivot_async(
                     session,
@@ -933,6 +1019,16 @@ class AgentManager:
 
             if agent_update.tool_ids is not None and new_tools:
                 await assert_ids_in_organization_async(session, ToolModel, list(new_tools), actor.organization_id, "tool")
+                # agent-to-agent messaging is disabled: refuse attaching
+                # a multi-agent tool (by name or by type) in an update
+                if new_tools:
+                    _rows = (
+                        await session.execute(
+                            select(ToolModel.name, ToolModel.tool_type).where(ToolModel.id.in_(list(new_tools)))
+                        )
+                    ).fetchall()
+                    for _name, _type in _rows:
+                        self._assert_tool_attachable(_name, _type)
             if (agent_update.folder_ids is not None or agent_update.source_ids is not None) and new_sources:
                 await assert_ids_in_organization_async(session, SourceModel, list(new_sources), actor.organization_id, "source")
             if agent_update.block_ids is not None and new_blocks:
@@ -944,14 +1040,16 @@ class AgentManager:
             agent.last_updated_by_id = actor.id
 
             if agent_update.reasoning is not None:
-                llm_config = agent_update.llm_config or agent.llm_config
+                # a COPY: changed in place, the agent's own config looks
+                # unchanged to the database layer and is never written
+                llm_config = (agent_update.llm_config or agent.llm_config).model_copy()
                 agent_update.llm_config = LLMConfig.apply_reasoning_setting_to_config(
                     llm_config,
                     agent_update.reasoning,
                     agent.agent_type,
                 )
 
-            # R2S-1 (F-4/I38-3): PATCH with a full config — rebuilt
+            # PATCH with a full config — rebuilt
             # server-side from the handle. NO handle on an explicitly
             # provided config = refuse (fail-closed). NoResultFound → named
             # 4xx (LettaInvalidArgumentError), not a 500.
@@ -965,7 +1063,7 @@ class AgentManager:
                         )
                     except NoResultFound as exc:
                         raise LettaInvalidArgumentError(
-                            f"llm_config.handle is required (R2S-1/I49-2: {exc})"
+                            f"llm_config.handle is required: {exc}"
                         ) from None
                 try:
                     agent_update.llm_config = await _PM().validate_llm_config_routing(
@@ -973,10 +1071,10 @@ class AgentManager:
                     )
                 except NoResultFound:
                     raise LettaInvalidArgumentError(
-                        f"Unknown model handle '{agent_update.llm_config.handle}' (R2S-1)."
+                        f"Unknown model handle '{agent_update.llm_config.handle}'."
                     ) from None
 
-            # v0.16.42 K-4: the embedding config is rebuilt from its handle too.
+            # the embedding config is rebuilt from its handle too.
             if agent_update.embedding_config is not None:
                 from letta.services.provider_manager import ProviderManager as _PM
 
@@ -1108,6 +1206,20 @@ class AgentManager:
                     rows = [{"agent_id": aid, "block_id": bid, "block_label": label_map[bid]} for bid in new_blocks]
 
                 await self._replace_pivot_rows_async(session, BlocksAgents.__table__, aid, rows)
+                # the attachment choke point: first structural attach wins,
+                # never overwrites an existing owner
+                if new_blocks:
+                    from sqlalchemy import update as _sa_update
+
+                    await session.execute(
+                        _sa_update(BlockModel)
+                        .where(
+                            BlockModel.id.in_(new_blocks),
+                            BlockModel.owner_agent_id.is_(None),
+                            BlockModel.owner_cleared_at.is_(None),
+                        )
+                        .values(owner_agent_id=aid)
+                    )
                 session.expire(agent, ["core_memory"])
 
             if agent_update.identity_ids is not None:
@@ -1144,12 +1256,12 @@ class AgentManager:
                 await session.execute(delete(AgentEnvironmentVariable).where(AgentEnvironmentVariable.agent_id == aid))
 
                 # Decrypt existing values to check for changes (async to avoid blocking).
-                # v0.16.40 (E-1): a value is "unchanged" ONLY if it decrypted with the
+                # v0.16.40: a value is "unchanged" ONLY if it decrypted with the
                 # configured key (Secret.was_decrypted_with_key). Two legacy failure
                 # modes must both re-encrypt:
                 #   - fallback reads (legacy plaintext stored without a key): the stored
                 #     value equals the incoming value, but the ROW is still plaintext —
-                #     re-encrypting is the entire point of re-sending it (the orchestrator consumer's D-3);
+                #     re-encrypting is the entire point of re-sending it (the orchestrator consumer's decision);
                 #   - ambiguous reads (high-entropy plaintext that passes the base64
                 #     heuristic): get_plaintext_async RAISES on these — the update would
                 #     500 before reaching the reuse logic. Catch, treat as changed,
@@ -1474,12 +1586,12 @@ class AgentManager:
             # Decrypt secrets outside session
             agent_state = (await decrypt_agent_secrets([agent_encrypted]))[0]
 
-            # I39-2 item 1 (reworked per I55-3): re-validate the STORED
+            # (reworked per ): re-validate the STORED
             # llm_config against the provider row on every load — FAIL
             # CLOSED. A stored attacker model_endpoint must never be
             # served, and a config with no handle is resolved (the pre-.41
             # case) or refused.
-            # I57-2/I62-4: management routes (PATCH/DELETE) load the ORM
+            # management routes (PATCH/DELETE) load the ORM
             # row directly and never hit this loader, so an agent whose
             # stored config fails can still be repaired (PATCH to a valid
             # handle) or deleted. This validation runs on the RUN path.
@@ -1495,18 +1607,18 @@ class AgentManager:
                     except NoResultFound as exc:
                         raise LettaInvalidArgumentError(
                             f"Agent {agent_id}: stored llm_config has no handle and "
-                            f"cannot be resolved (R2S-1/I55-3: {exc})"
+                            f"cannot be resolved: {exc}"
                         ) from None
                 try:
                     agent_state.llm_config = await _pm.validate_llm_config_routing(
                         agent_state.llm_config, actor
                     )
                 except Exception as exc:
-                    # I55-3 item 1: FAIL CLOSED — never serve a stored
+                    # FAIL CLOSED — never serve a stored
                     # attacker endpoint
                     raise LettaInvalidArgumentError(
                         f"Agent {agent_id}: stored llm_config failed re-validation "
-                        f"against the provider row (R2S-1/I55-3 fail-closed): {exc}"
+                        f"against the provider row (fail-closed): {exc}"
                     ) from None
 
             return agent_state
@@ -1649,10 +1761,48 @@ class AgentManager:
                 if sleeptime_group_to_delete is not None:
                     await session.delete(sleeptime_group_to_delete)
                     await session.commit()
+                # The security canary's block belongs to the framework, and
+                # no caller may delete it, so it goes with its agent. One
+                # that a surviving agent also uses stays.
+                from letta.security.canary import CanaryChecker
+
+                the_ids = [agent.id for agent in agents_to_delete]
+                the_canaries = (
+                    (
+                        await session.execute(
+                            select(BlockModel).where(
+                                BlockModel.label == CanaryChecker.CANARY_BLOCK_LABEL,
+                                BlockModel.organization_id == actor.organization_id,
+                                BlockModel.agents.any(AgentModel.id.in_(the_ids)),
+                                ~BlockModel.agents.any(AgentModel.id.not_in(the_ids)),
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
                 for agent in agents_to_delete:
+                    # blocks owned by this agent: clear the owner and stamp
+                    # owner_cleared_at (no reassign). The blocks survive;
+                    # tool writes stay refused until an operator assigns a
+                    # new owner; the reconciliation pass never touches them.
+                    from datetime import datetime as _dt
+
+                    owned_blocks = await session.execute(
+                        select(BlockModel).where(BlockModel.owner_agent_id == agent.id)
+                    )
+                    for owned in owned_blocks.scalars().all():
+                        owned.owner_agent_id = None
+                        owned.owner_cleared_at = _dt.now(timezone.utc)
                     await session.delete(agent)
                     # context manager now handles commits
                     # await session.commit()
+                # Flushed first: the cleared owners must reach the database
+                # before the agents go, because the owner's foreign key
+                # refuses the delete of an agent that still owns a block.
+                await session.flush()
+                for the_canary in the_canaries:
+                    await session.delete(the_canary)
                 # Update the manager agent's enable_sleeptime flag if we deleted a sleeptime agent
                 if manager_agent_to_update is not None:
                     manager_agent_to_update.enable_sleeptime = None
@@ -1660,7 +1810,7 @@ class AgentManager:
             except Exception as e:
                 await session.rollback()
                 logger.exception(f"Failed to hard delete Agent with ID {agent_id}")
-                raise ValueError(f"Failed to hard delete Agent with ID {agent_id}: {e}")
+                raise ValueError(f"Failed to hard delete Agent with ID {agent_id}") from e
             else:
                 logger.debug(f"Agent with ID {agent_id} successfully hard deleted")
 
@@ -2033,7 +2183,14 @@ class AgentManager:
     @raise_on_invalid_id(param_name="agent_id", expected_prefix=PrimitiveType.AGENT)
     @trace_method
     async def update_memory_if_changed_async(
-        self, agent_id: str, new_memory: Memory, actor: PydanticUser, attribution=None
+        self,
+        agent_id: str,
+        new_memory: Memory,
+        actor: PydanticUser,
+        attribution=None,
+        trusted_memory: Memory | None = None,
+        *,
+        writer,
     ) -> PydanticAgentState:
         """
         Update internal memory object and system prompt if there have been modifications.
@@ -2041,12 +2198,113 @@ class AgentManager:
         Args:
             actor:
             agent_id:
-            new_memory (Memory): the new memory object to compare to the current memory object
+            new_memory (Memory): the new memory object to compare to the
+                current memory object. Its block IDS are never trusted —
+                only the values are read.
+            trusted_memory (Memory | None): the server-side memory held for
+                this agent BEFORE the untrusted content was produced — for
+                sandbox execution, the same in-memory state (including any
+                conversation-isolated overrides) that was sent into the
+                sandbox. Target block ids are resolved from it by label.
+                When None, the values-only path resolves against the
+                server-fetched agent state's memory, as before.
 
         Returns:
             modified (bool): whether the memory was updated
         """
         agent_state = await self.get_agent_by_id_async(agent_id=agent_id, actor=actor, include_relationships=["memory", "sources"])
+
+        # the label-by-label owner check: a refused label cannot ride
+        # along with a permitted save — each CHANGED label is
+        # owner-checked against the DB-loaded block before any write.
+        from letta.security.block_owner_guard import check_tool_write_allowed
+        from letta.security.block_writer import AgentToolWriter, PrincipalWriter
+
+        if writer is None:
+            raise ValueError(
+                "update_memory_if_changed_async requires a writer: AgentToolWriter(agent_id) for tool-driven saves or PrincipalWriter() for server/API saves."
+            )
+        if not isinstance(writer, (AgentToolWriter, PrincipalWriter)):
+            raise ValueError("writer must be an AgentToolWriter or a PrincipalWriter.")
+        if isinstance(writer, AgentToolWriter) and writer.agent_id != agent_id:
+            raise ValueError(
+                f"writer is keyed to agent '{writer.agent_id}' but this save targets agent '{agent_id}': "
+                "an AgentToolWriter must carry the saving agent's own id."
+            )
+
+        # the label-by-label owner check: a refused label cannot ride
+        # along with a permitted save — each CHANGED label is
+        # owner-checked against the DB-loaded block before any write.
+        _prior_values = {b.label or "": (b.value or "") for b in agent_state.memory.blocks}
+        async with db_registry.async_session() as session:
+            for _block in new_memory.blocks:
+                _label = _block.label or ""
+                if _prior_values.get(_label) == (_block.value or ""):
+                    continue  # unchanged label: not written by this save
+                # THE RULE: the owner check reads the block that is
+                # ACTUALLY WRITTEN.
+                #
+                # The write below targets `trusted_block.id` - and for a
+                # conversation-isolated agent that is the ISOLATED
+                # COPY's id, not the base block's. The check resolved
+                # the block by joining BlocksAgents on the agent, which
+                # finds the BASE block - so the rule was checked
+                # against a different block than the one written. The
+                # base block's owner and the isolated copy's owner can
+                # differ (the isolated copy takes the CONVERSATION's
+                # agent as owner), so the check could refuse a write
+                # the isolated copy's own owner is entitled to make, or
+                # allow one the base owner is not.
+                #
+                # So the check resolves the SAME block the write
+                # targets: the trusted block for that label (the
+                # pre-execution in-memory state, including the
+                # conversation-isolated overrides).
+                _id_source = trusted_memory if trusted_memory is not None else agent_state.memory
+                # the lookup must not raise: the label may be absent
+                # from the trusted state (a label the sandbox invented)
+                _trusted_block = next((b for b in _id_source.blocks if (b.label or "") == _label), None)
+                _row = None
+                if _trusted_block is not None:
+                    _row = (
+                        await session.execute(select(BlockModel).where(BlockModel.id == _trusted_block.id))
+                    ).scalars().first()
+                if _row is None:
+                    # no trusted block for this label: fall back to the
+                    # agent's attached block, which is what the write
+                    # would target when there is no override
+                    _db_block = await session.execute(
+                        select(BlockModel).join(
+                            BlocksAgents, BlocksAgents.block_id == BlockModel.id
+                        ).where(
+                            BlocksAgents.agent_id == agent_id,
+                            BlockModel.label == _label,
+                        )
+                    )
+                    _row = _db_block.scalars().first()
+                if _row is not None:
+                    await check_tool_write_allowed(session, _row, writer, tool_name="memory_save")
+
+        # the tag-collision check only covers labels that are NEW or CHANGED
+        # in this save — an agent whose stored memory already contains a
+        # colliding pair (legacy data) is not locked out of writes; existing
+        # collisions render with the deterministic suffix instead.
+        from letta.security.block_text import sanitise_tag_name
+
+        _prior = {b.label or "": (b.value or "") for b in agent_state.memory.blocks}
+        _new_tags: dict[str, str] = {}
+        for _block in new_memory.blocks:
+            _label = _block.label or ""
+            _prior_value = _prior.get(_label)
+            if _prior_value is not None and _prior_value == (_block.value or ""):
+                continue  # unchanged label: not introduced by this save
+            _tag = sanitise_tag_name(_label)
+            _other = _new_tags.get(_tag)
+            if _other is not None and _other != _label:
+                raise ValueError(
+                    f"Invalid block label '{_label}': it renders as the same tag as existing label '{_other}'."
+                )
+            _new_tags.setdefault(_tag, _label)
         system_message = await self.message_manager.get_message_by_id_async(message_id=agent_state.message_ids[0], actor=actor)
         temp_tool_rules_solver = ToolRulesSolver(agent_state.tool_rules)
         new_memory_str = new_memory.compile(
@@ -2062,12 +2320,27 @@ class AgentManager:
                     # Block exists in both old and new memory - check if value changed
                     updated_value = new_memory.get_block(label).value
                     if updated_value != agent_state.memory.get_block(label).value:
-                        # update the block if it's changed
-                        # Use block ID from new_memory, not agent_state.memory, because new_memory
-                        # may contain conversation-isolated blocks with different IDs
-                        block_id = new_memory.get_block(label).id
+                        # The target block id is resolved from TRUSTED ids
+                        # only — never from the sandbox-returned memory:
+                        # tool code could hand back another block's id
+                        # under this label and that block would be written.
+                        # trusted_memory (the pre-execution in-memory state,
+                        # including conversation-isolated overrides) carries
+                        # the correct id per label; without it, fall back to
+                        # the server-fetched agent state's memory.
+                        id_source = trusted_memory if trusted_memory is not None else agent_state.memory
+                        trusted_block = id_source.get_block(label)
+                        if trusted_block is None:
+                            logger.warning(
+                                f"Memory update skipped: no trusted block with label {label!r} on agent {agent_id}"
+                            )
+                            continue
                         await self.block_manager.update_block_async(
-                            block_id=block_id, block_update=BlockUpdate(value=updated_value), actor=actor, attribution=attribution
+                            block_id=trusted_block.id,
+                            block_update=BlockUpdate(value=updated_value),
+                            actor=actor,
+                            attribution=attribution,
+                            writer=writer,
                         )
 
                 # Note: New blocks are already persisted in the creation methods,
@@ -2391,8 +2664,27 @@ class AgentManager:
         block_update: BlockUpdate,
         actor: PydanticUser,
         attribution=None,
+        *,
+        writer,
     ) -> PydanticBlock:
-        """Modifies a block attached to an agent by its label."""
+        """Modifies a block attached to an agent by its label.
+
+        writer is required (AgentToolWriter for tool-driven writes,
+        PrincipalWriter for API routes): when the injected manager is a
+        custom one (git-enabled), the update routes through it and the
+        owner check must not be skippable."""
+        from letta.security.block_writer import AgentToolWriter, PrincipalWriter
+
+        if writer is None:
+            raise ValueError(
+                "modify_block_by_label_async requires a writer: AgentToolWriter(agent_id) for tool-driven writes or PrincipalWriter() for server/API writes."
+            )
+        if not isinstance(writer, (AgentToolWriter, PrincipalWriter)):
+            raise ValueError("writer must be an AgentToolWriter or a PrincipalWriter.")
+        from letta.security.block_text import validate_block_label
+
+        if block_update.label:
+            validate_block_label(block_update.label)
 
         block_id_for_custom_manager: str | None = None
 
@@ -2406,9 +2698,17 @@ class AgentManager:
             if not matched_block:
                 raise NoResultFound(f"No block with label '{block_label}' found for agent '{agent_id}'")
 
+            if block_update.label and block_update.label != block_label:
+                from letta.security.block_text import assert_no_tag_collision
+
+                assert_no_tag_collision(
+                    block_update.label,
+                    [b.label for b in agent.core_memory if b.label != block_label],
+                )
+
             update_data = block_update.model_dump(to_orm=True, exclude_unset=True, exclude_none=True)
 
-            # v0.16.37 (review P-1): this route writes onto the ORM block via
+            # v0.16.37: this route writes onto the ORM block via
             # raw setattr in its own session — it never calls
             # update_block_async, so it must run the same lowest-common-layer
             # guards itself. This is the agent-scoped core-memory PATCH route
@@ -2468,6 +2768,7 @@ class AgentManager:
             block_update=block_update,
             actor=actor,
             attribution=attribution,
+            writer=writer,
         )
 
     @enforce_types
@@ -2480,7 +2781,7 @@ class AgentManager:
             agent = await AgentModel.read_async(db_session=session, identifier=agent_id, actor=actor)
             block = await BlockModel.read_async(db_session=session, identifier=block_id, actor=actor)
 
-            # v0.16.37 (review P-15): one canary per agent. Attaching a second
+            # v0.16.37: one canary per agent. Attaching a second
             # __canary__ block (client-minted, known value, possibly ahead of
             # the framework's in block order) could become the armed canary —
             # load_canary arms the first __canary__ block it finds.
@@ -2497,6 +2798,12 @@ class AgentManager:
             # Attach block to the main agent (skip if already attached)
             if not any(b.id == block_id for b in agent.core_memory):
                 agent.core_memory.append(block)
+                # the attachment choke point: a block that never had an
+                # owner gets one here (first structural attach wins); an
+                # existing owner is never overwritten — only the audited
+                # operator operation changes an owner.
+                if block.owner_agent_id is None and block.owner_cleared_at is None:
+                    block.owner_agent_id = agent_id
             await agent.update_async(session)
 
             # If agent is part of a sleeptime group, attach block to the sleeptime_agent
@@ -2533,13 +2840,30 @@ class AgentManager:
         agent_id: str,
         block_id: str,
         actor: PydanticUser,
+        *,
+        writer,
     ) -> PydanticAgentState:
         """Detaches a block from an agent."""
+        from letta.security.block_writer import AgentToolWriter, PrincipalWriter
+
+        if writer is None:
+            raise ValueError(
+                "detach_block_async requires a writer: AgentToolWriter(agent_id) for tool-driven detaches or PrincipalWriter() for server-internal detaches."
+            )
+        if not isinstance(writer, (AgentToolWriter, PrincipalWriter)):
+            raise ValueError("writer must be an AgentToolWriter or a PrincipalWriter.")
+
         async with db_registry.async_session() as session:
             agent = await AgentModel.read_async(db_session=session, identifier=agent_id, actor=actor)
             original_length = len(agent.core_memory)
 
-            # v0.16.37 (review P-1): detaching a read-only block silently
+            if isinstance(writer, AgentToolWriter):
+                from letta.security.block_owner_guard import check_tool_write_allowed
+
+                _block = await session.get(BlockModel, block_id)
+                await check_tool_write_allowed(session, _block, writer, tool_name="detach_block_async")
+
+            # v0.16.37: detaching a read-only block silently
             # removes its protection — for the canary, load_canary would
             # mint a fresh one (self-recovering), but for a read-only persona
             # block (e.g. untrusted-content rules) the protection is just
@@ -3090,6 +3414,24 @@ class AgentManager:
     # ======================================================================================================================
     # Tool Management
     # ======================================================================================================================
+    @staticmethod
+    def _assert_tool_attachable(tool_name: Optional[str], tool_type: Optional[str] = None) -> None:
+        """Refuse attaching a multi-agent tool.
+
+        Agent-to-agent messaging is disabled in this release: attaching
+        one of the three multi-agent tools (by name, or by its type — a
+        custom copy imported under another name keeps the type) is
+        refused here, on every attach path, so the refusal does not
+        depend on which path the caller used.
+        """
+        from letta.security.agent_to_agent_gate import is_multi_agent_tool
+
+        if is_multi_agent_tool(tool_name, tool_type):
+            raise ValueError(
+                "Agent-to-agent messaging is disabled in this release: the multi-agent tools "
+                f"cannot be attached (tool: {tool_name})."
+            )
+
     @enforce_types
     @raise_on_invalid_id(param_name="agent_id", expected_prefix=PrimitiveType.AGENT)
     @raise_on_invalid_id(param_name="tool_id", expected_prefix=PrimitiveType.TOOL)
@@ -3115,15 +3457,18 @@ class AgentManager:
 
             # verify tool exists and belongs to organization in a single query with the insert
             # first, check if tool exists with correct organization
-            tool_check_query = select(ToolModel.name, ToolModel.default_requires_approval).where(
+            tool_check_query = select(ToolModel.name, ToolModel.default_requires_approval, ToolModel.tool_type).where(
                 ToolModel.id == tool_id, ToolModel.organization_id == actor.organization_id
             )
             result = await session.execute(tool_check_query)
             tool_rows = result.fetchall()
+            # agent-to-agent messaging is disabled: refuse the attach
+            for _row in tool_rows:
+                self._assert_tool_attachable(_row[0], _row[2])
 
             if len(tool_rows) == 0:
                 raise NoResultFound(f"Tool with id={tool_id} not found in organization={actor.organization_id}")
-            tool_name, default_requires_approval = tool_rows[0]
+            tool_name, default_requires_approval = tool_rows[0][0], tool_rows[0][1]
 
             # use postgresql on conflict or mysql on duplicate key update for atomic operation
             if settings.letta_pg_uri_no_default:
@@ -3183,6 +3528,18 @@ class AgentManager:
         async with db_registry.async_session() as session:
             # Verify the agent exists and user has permission to access it
             await validate_agent_exists_async(session, agent_id, actor)
+
+            # agent-to-agent messaging is disabled: refuse attaching a
+            # multi-agent tool (by name or by type) in a bulk attach
+            _rows = (
+                await session.execute(
+                    select(ToolModel.name, ToolModel.tool_type).where(
+                        ToolModel.id.in_(tool_ids), ToolModel.organization_id == actor.organization_id
+                    )
+                )
+            ).fetchall()
+            for _name, _type in _rows:
+                self._assert_tool_attachable(_name, _type)
 
             # verify all tools exist and belong to organization in a single query
             tool_check_query = select(func.count(ToolModel.id)).where(

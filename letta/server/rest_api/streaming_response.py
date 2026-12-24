@@ -17,7 +17,7 @@ from fastapi.responses import StreamingResponse
 from starlette.types import Send
 
 from letta.errors import LettaUnexpectedStreamCancellationError, PendingApprovalError
-from letta.log import get_logger
+from letta.log import describe_error, get_logger
 from letta.schemas.enums import RunStatus
 from letta.schemas.letta_message import LettaPing
 from letta.schemas.user import User
@@ -46,6 +46,18 @@ class RunCancelledException(Exception):
     def __init__(self, run_id: str, message: str | None = None):
         self.run_id = run_id
         super().__init__(message or f"Run {run_id} was explicitly cancelled")
+
+
+async def close_stream(stream) -> None:
+    """Close a wrapped stream, so its `finally` blocks run now.
+
+    A wrapper that is closed at its own `yield` leaves the generator it
+    wraps suspended: nothing closes that one until the garbage collector
+    finds it, and a turn frees its conversation in its `finally`.
+    """
+    the_close = getattr(stream, "aclose", None)
+    if the_close is not None:
+        await the_close()
 
 
 async def add_keepalive_to_stream(
@@ -86,7 +98,17 @@ async def add_keepalive_to_stream(
         try:
             async for item in stream_generator:
                 await queue.put(("data", item))
-        finally:
+        except asyncio.CancelledError:
+            # nobody reads the queue any more: an "end" would wait for
+            # room in it for ever
+            stream_exhausted = True
+            await close_stream(stream_generator)
+            raise
+        except BaseException:
+            stream_exhausted = True
+            await queue.put(("end", None))
+            raise
+        else:
             stream_exhausted = True
             await queue.put(("end", None))
 
@@ -209,7 +231,7 @@ async def cancellation_aware_stream_wrapper(
                     raise
                 except Exception as e:
                     # Log warning but don't fail the stream if cancellation check fails
-                    logger.warning(f"Failed to check run cancellation for run {run_id}: {e}")
+                    logger.warning(f"Failed to check run cancellation for run {run_id}: {describe_error(e)}")
 
                 last_cancellation_check = current_time
 
@@ -225,8 +247,10 @@ async def cancellation_aware_stream_wrapper(
         logger.info(f"Stream for run {run_id} was cancelled (likely client timeout) and cleaned up")
         raise
     except Exception as e:
-        logger.error(f"Error in cancellation-aware stream wrapper for run {run_id}: {e}")
+        logger.error(f"Error in cancellation-aware stream wrapper for run {run_id}: {describe_error(e)}")
         raise
+    finally:
+        await close_stream(stream_generator)
 
 
 class StreamingResponseWithStatusCode(StreamingResponse):
@@ -252,13 +276,13 @@ class StreamingResponseWithStatusCode(StreamingResponse):
                 self._client_connected = False
             except PendingApprovalError as e:
                 # This is an expected error, don't log as error
-                logger.info(f"Pending approval conflict in stream response: {e}")
+                logger.info(f"Pending approval conflict in stream response: {describe_error(e)}")
                 # Re-raise as HTTPException for proper client handling
                 raise HTTPException(
                     status_code=409, detail={"code": "PENDING_APPROVAL", "message": str(e), "pending_request_id": e.pending_request_id}
                 )
             except Exception as e:
-                logger.error(f"Error in protected stream response: {e}")
+                logger.error(f"Error in protected stream response: {describe_error(e)}")
                 raise
         else:
             await self._protected_stream_response(send)
@@ -267,7 +291,6 @@ class StreamingResponseWithStatusCode(StreamingResponse):
         more_body = True
         try:
             first_chunk = await self.body_iterator.__anext__()
-            logger.debug("stream_response first chunk:", first_chunk)
             if isinstance(first_chunk, tuple):
                 first_chunk_content, self.status_code = first_chunk
             else:
@@ -363,7 +386,7 @@ class StreamingResponseWithStatusCode(StreamingResponse):
             raise LettaUnexpectedStreamCancellationError("Stream was terminated due to unexpected cancellation from server")
 
         except Exception as exc:
-            logger.exception(f"Unhandled Streaming Error: {str(exc)}")
+            logger.exception(f"Unhandled Streaming Error: {describe_error(exc)}")
             more_body = False
             # error_resp = {"error": {"message": str(exc)}}
             error_resp = {"error": str(exc), "code": "INTERNAL_SERVER_ERROR"}

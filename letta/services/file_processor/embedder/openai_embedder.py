@@ -27,7 +27,7 @@ class OpenAIEmbedder(BaseEmbedder):
         # OpenAI embedder uses the native vector db (PostgreSQL)
         # self.vector_db_type already set to VectorDBProvider.NATIVE by parent
 
-        # v0.16.39 (B-2): the "letta" free-embedding upstream preset was
+        # v0.16.39: the "letta" free-embedding upstream preset was
         # removed. Without an OpenAI key the openai preset is still used as
         # the default shape; embedding calls fail at request time with a
         # clear auth error rather than pointing at a removed endpoint.

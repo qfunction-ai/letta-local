@@ -20,11 +20,12 @@ successful `git-receive-pack`.
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from typing import Dict, Iterable, Optional
 
 import httpx
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
@@ -106,6 +107,26 @@ async def _sync_after_push(actor, agent_id: str) -> None:
                 logger.exception("Failed to read repo files after %d retries (agent=%s)", max_retries, agent_id)
 
     expected_labels = set()
+    # the labels the agent ALREADY has: a block that exists is not
+    # re-validated, so a legacy block named after a section added
+    # later does not break every later push
+    existing_labels = set()
+    try:
+        existing_blocks = await _server_instance.agent_manager.list_agent_blocks_async(
+            agent_id=agent_id,
+            actor=actor,
+            before=None,
+            after=None,
+            limit=1000,
+            ascending=True,
+        )
+        existing_labels = {b.label for b in existing_blocks}
+    except Exception:
+        logger.warning("Could not read the agent's existing block labels; every file is validated", exc_info=True)
+
+    # the files that were refused, so the caller can be told
+    refused_labels = []
+
     from letta.services.memory_repo.block_markdown import parse_block_markdown
 
     md_file_paths = sorted([file_path for file_path in files if _is_syncable_block_markdown_path(file_path)])
@@ -127,10 +148,32 @@ async def _sync_after_push(actor, agent_id: str) -> None:
         label = memory_block_label_from_markdown_path(file_path)
         if label is None:
             continue
-        expected_labels.add(label)
 
         # Parse frontmatter to extract metadata alongside value
         parsed = parse_block_markdown(content)
+
+        # A reserved structural label is refused here too: the git sync
+        # is a create path, and a reserved label would forge the
+        # prompt's structure.
+        #
+        # The refusal is PER FILE: one reserved file (or a legacy block
+        # named after a section added later) must not abort the whole
+        # sync - the other files still sync and the detach still runs.
+        # So the file is skipped, the skip is logged, and the skip is
+        # reported to the caller.
+        #
+        # Only a file that is being CREATED is checked: a block that
+        # already exists is not re-validated.
+        from letta.security.block_text import validate_block_label
+
+        if label not in existing_labels:
+            try:
+                validate_block_label(label)
+            except ValueError as exc:
+                refused_labels.append({"label": label, "path": file_path, "reason": str(exc)})
+                logger.warning("Skipping the block file %s: %s", file_path, exc)
+                continue
+        expected_labels.add(label)
 
         try:
             await _server_instance.block_manager._sync_block_to_postgres(
@@ -154,6 +197,15 @@ async def _sync_after_push(actor, agent_id: str) -> None:
                 "/" in label,
             )
 
+    if refused_labels:
+        # the refused files are reported, so the caller knows the sync
+        # was PARTIAL
+        logger.warning(
+            "The post-push sync skipped %d file(s) with a reserved label (agent=%s): %s",
+            len(refused_labels),
+            agent_id,
+            ", ".join(sorted(r["label"] for r in refused_labels)),
+        )
     if synced == 0:
         logger.warning("No *.md files found in repo HEAD during post-push sync (agent=%s)", agent_id)
     else:
@@ -178,10 +230,13 @@ async def _sync_after_push(actor, agent_id: str) -> None:
                 block = existing_by_label.get(label)
                 if not block:
                     continue
+                from letta.security.block_writer import PrincipalWriter
+
                 await _server_instance.agent_manager.detach_block_async(
                     agent_id=agent_id,
                     block_id=block.id,
                     actor=actor,
+                    writer=PrincipalWriter(actor_id=actor.id),
                 )
                 logger.info("Detached block %s from agent (removed from git)", label)
         except Exception:
@@ -196,18 +251,27 @@ async def _sync_after_push(actor, agent_id: str) -> None:
     )
 
 
+# what a segment of a repository's path is made of; "." and ".." are refused apart
+_A_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
+
+
 def _parse_agent_id_from_repo_path(path: str) -> Optional[str]:
     """Extract agent_id from a git HTTP path.
 
     Expected path form:
       - {agent_id}/state.git/...
+
+    Anything else is None, also an empty segment, "." or "..", and a
+    character that a second decoding could turn into one of them: the path
+    goes to the memory service as it is, so the agent that is checked here
+    must be the one that the service sees.
     """
 
-    parts = path.strip("/").split("/")
-    if len(parts) < 2:
+    parts = path.split("/")
+    if len(parts) < 2 or parts[1] != "state.git":
         return None
 
-    if parts[1] != "state.git":
+    if any(part in (".", "..") or not _A_PATH_SEGMENT.fullmatch(part) for part in parts):
         return None
 
     return parts[0]
@@ -269,13 +333,15 @@ async def proxy_git_http(
     Requires LETTA_MEMFS_SERVICE_URL to be configured.
     """
 
-    # Authorization first: a repo path that names an agent must name one in
-    # the caller's organization, before anything else is answered.
+    # Authorization first: the path must name an agent's repository, and the
+    # agent must be in the caller's organization, before anything else is
+    # answered. No other path is forwarded.
     actor = headers.actor
     agent_id = _parse_agent_id_from_repo_path(path)
     sync_after_push_context = None
-    if agent_id is not None:
-        await server.agent_manager.validate_agent_exists_async(agent_id, actor)
+    if agent_id is None:
+        raise HTTPException(status_code=404, detail="Not Found")
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
 
     memfs_url = _get_memfs_service_url()
 

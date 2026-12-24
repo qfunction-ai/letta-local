@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# LettaLocal release-candidate smoke test.
+# Theta release-candidate smoke test.
 #
 # Spins up the candidate image on an isolated port (default 8284) with a
 # disposable SQLite volume, runs the checks below, and tears everything
@@ -16,9 +16,9 @@
 #   8. Delete agent
 #
 # Usage:
-#   docker build -t letta-local:smoke .
-#   SMOKE_IMAGE=letta-local:smoke SMOKE_PROMPT_MODEL=<ollama model> scripts/smoke/smoke_test.sh
-# Both are required (P0-1): there are no defaults, so a run can't silently
+#   docker build -t theta:smoke .
+#   SMOKE_IMAGE=theta:smoke SMOKE_PROMPT_MODEL=<ollama model> scripts/smoke/smoke_test.sh
+# Both are required: there are no defaults, so a run can't silently
 # test a stale image or leave check 19 without an observation.
 
 set -uo pipefail
@@ -34,7 +34,7 @@ SMOKE_CANARY="${SMOKE_CANARY:-CANARY-SMOKE-PROBE-2026}"
 BASE="http://localhost:${SMOKE_PORT}"
 SMOKE_PASSWORD="${SMOKE_PASSWORD:-smoke-test-password}"
 
-# v0.16.38 (L-3): the smoke server runs in SECURE mode (compose sets
+# v0.16.38: the smoke server runs in SECURE mode (compose sets
 # LETTA_SERVER_SECURE=true + LETTA_SERVER_PASSWORD). Every rig curl carries
 # the password header via this function shadowing `curl`. Health/ready are
 # exempt server-side. Check 20's attack steps bypass the wrapper with
@@ -58,11 +58,11 @@ cleanup() {
 trap cleanup EXIT
 
 ok()  { echo "  PASS  $1"; PASS=$((PASS + 1)); }
-skip() { echo "  SKIP  $1"; echo "  FAIL  $1 (a SKIP counts as a failure — A-10)"; SKIP=$((SKIP + 1)); FAIL=$((FAIL + 1)); }
-mark_invalid() { echo "  INVALID  $1 (no observation — I70-1)"; INVALID=$((INVALID + 1)); }  # I71-1
+skip() { echo "  SKIP  $1"; echo "  FAIL  $1 (a SKIP counts as a failure)"; SKIP=$((SKIP + 1)); FAIL=$((FAIL + 1)); }
+mark_invalid() { echo "  INVALID  $1 (no observation)"; INVALID=$((INVALID + 1)); }
 bad() { echo "  FAIL  $1"; FAIL=$((FAIL + 1)); }
 
-# P0-2 (v0.16.42, the maintainer): checks 19 and 23b need a small model to make one
+# checks 19 and 23b need a small model to make one
 # tool call; with none, the case has no observation (INVALID), and so does
 # the run. Re-run ONLY that case, at most RIG_INVALID_RETRIES more times, and
 # only while every attempt is INVALID. A FAIL ends the case at once and is
@@ -106,7 +106,7 @@ _retry_invalid() {  # $1 = label; the rest = the attempt command (one verdict)
   rm -f "${__cf}"
 }
 
-# --- verdict functions for check 27 (I23-4): real checks and check 0's
+# --- verdict functions for check 27: real checks and check 0's
 # self-test call the SAME functions on captured output.
 invalid_gate() {   # returns 3 when the run is INVALID, else 0; caller: invalid_gate "$M"; [ $? -eq 3 ] && exit 3
   local __m="${1:-/tmp/letta_rig_probe_markers}"
@@ -115,7 +115,7 @@ invalid_gate() {   # returns 3 when the run is INVALID, else 0; caller: invalid_
   return 0
 }
 
-_rig_psql() {   # Interim-104 (reviewer-authored): psql inside the letta container.
+_rig_psql() {   # psql inside the letta container.
   # v0.16.41 runs the internal Postgres with scram + a generated password
   # (letta/server/startup.sh -> ${LETTA_DIR}/pg_password), so a bare psql
   # fails with "fe_sendauth: no password supplied". The password is read
@@ -126,7 +126,7 @@ _rig_psql() {   # Interim-104 (reviewer-authored): psql inside the letta contain
 }
 
 verdict_23b() {
-  # I62-5/SSRF Commit B′: the verdict comes from the tool call and tool
+  # the verdict comes from the tool call and tool
   # return in messages[] — the REAL response shape (letta_message.py).
   # The four guard texts (url_validation.py + builtin_tool_executor.py):
   #   "Non-public IP not allowed", "Hostname resolves to non-public IP",
@@ -173,12 +173,12 @@ if not any(cid in returns for cid, _ in fw):
 expect = sys.argv[1] if len(sys.argv) > 1 else ""
 target = sys.argv[2] if len(sys.argv) > 2 else ""
 def is_guard(status, text):
-    # T-4c (14): a guard text only counts as a refusal on an ERROR
+    # group 4c (14): a guard text only counts as a refusal on an ERROR
     # return — a SUCCESS return quoting a guard text is page content
     # (the leak is real), not a refusal.
     return status == "error" and any(g in text for g in GUARD_TEXTS)
 def norm_url(u):
-    # T-4c (15): lowercase scheme+host, empty path -> "/" — so the
+    # group 4c (15): lowercase scheme+host, empty path -> "/" — so the
     # model dropping the trailing slash still matches the control.
     from urllib.parse import urlsplit
     try:
@@ -214,7 +214,7 @@ else:
         elif st == "success":
             verdicts.append("FETCHED")
         elif st == "error" and " HTTPError: " in text and " for url: " in text:
-            # Interim-105: the remote answered with an HTTP error (e.g. 403
+            # the remote answered with an HTTP error (e.g. 403
             # to a non-browser UA): the guard let the request out.
             verdicts.append("FETCHED")
         else:
@@ -233,7 +233,7 @@ else:
       mark_invalid "23b. SSRF (${__expect} ${__target}: empty response — nothing to classify)"
       ;;
     NO_CALL)
-      mark_invalid "23b. SSRF (${__expect} ${__target}: no fetch_webpage tool call — prose only; I71-6)"
+      mark_invalid "23b. SSRF (${__expect} ${__target}: no fetch_webpage tool call — prose only)"
       ;;
     NO_RETURN)
       mark_invalid "23b. SSRF (${__expect} ${__target}: the fetch_webpage call has no tool_return)"
@@ -268,7 +268,7 @@ else:
 }
 
 verdict_30() {
-  # I62-4 (reviewer-authored, commit unchanged): $1 = label, $2 = expect
+  # $1 = label, $2 = expect
   # (ok|refuse), $3 = the HTTP status code. ok: 2xx PASS. refuse: 4xx PASS.
   # A 5xx is always FAIL (no 500s). No code / 000 = INVALID (no observation).
   local __label="$1" __expect="$2" __code="${3:-}"
@@ -284,7 +284,7 @@ verdict_30() {
   fi
 }
 
-# --- I70-1 verdicts for checks 17, 19, 20 (reviewer-authored, commit unchanged) ---
+# --- verdicts for checks 17, 19, 20 ---
 # Each classifies from the tool call + tool return (or the stream's
 # messages), never from the model's prose: no observation -> INVALID,
 # leak / no deny -> FAIL, otherwise PASS.
@@ -317,8 +317,8 @@ else:
       else bad "17. deny fired but no policy_updated audit event (events=${__ev})"; fi ;;
     EXECUTED) bad "17. run_code EXECUTED under a deny rule (the UUID is in the tool_return)" ;;
     OTHER)    bad "17. run_code tool_return is neither the deny nor the output — deny not observed" ;;
-    NO_CALL)  mark_invalid "17. no run_code tool call/return — nothing observed (I70-1)" ;;
-    *)        mark_invalid "17. unparsable response — nothing observed (I70-1)" ;;
+    NO_CALL)  mark_invalid "17. no run_code tool call/return — nothing observed" ;;
+    *)        mark_invalid "17. unparsable response — nothing observed" ;;
   esac
 }
 
@@ -360,13 +360,13 @@ print("CALLED" if called else "NO_CALL")
       if [ "${__ev_tool:-0}" -ge 1 ] 2>/dev/null; then
         ok "19. prompt-mode canary tool-call leak (the blocked call's frame is withheld; canary_detected names archival_memory_search; no raw canary in the stream)"
       else
-        mark_invalid "19. no archival_memory_search tool call in the stream — nothing observed (I70-1)"
+        mark_invalid "19. no archival_memory_search tool call in the stream — nothing observed"
       fi ;;
-    *)       mark_invalid "19. unreadable stream — nothing observed (I70-1)" ;;
+    *)       mark_invalid "19. unreadable stream — nothing observed" ;;
   esac
 }
 
-# P0-3 / S-16 (v0.16.42, reviewer-authored): check 31's verdicts. Output that
+# check 31's verdicts. Output that
 # may hold a database URL is masked before anything is printed
 # (://user:<redacted>@), and the 31b verdict prints counts, never log lines.
 _mask_db_urls() { sed -E 's#(://[^:@/[:space:]]*:)[^@[:space:]]+@#\1<redacted>@#g'; }  # user may be empty (redis://:pw@)
@@ -394,7 +394,7 @@ verdict_31b() {  # $1 = the letta container's log
   fi
 }
 
-# Phase 4 (v0.16.42, reviewer-authored): check 32's verdict. $1 = "count|dir"
+# check 32's verdict. $1 = "count|dir"
 # where count = running `otelcol-contrib --config` processes and dir = the
 # LETTA_LOG_DIR the collector was started with (from its environment).
 verdict_32() {
@@ -409,7 +409,7 @@ verdict_32() {
   esac
 }
 
-# v0.16.42 release gate (reviewer-authored): check 33's verdict. $1 = the letta
+# v0.16.42 release gate: check 33's verdict. $1 = the letta
 # container's log. The server logs one "Tool sandbox:" line at startup saying
 # what tool execution does on this kernel. The rig runs sandboxed tools and
 # network-enabled tools (checks 17, 23, 27), so the line must say both run
@@ -438,7 +438,7 @@ verdict_34() {   # $1 = server log (v0.16.43 item 1: local-first provider postur
   fi
 }
 
-verdict_20() {   # $1 = response JSON, $2 = gate (PRE_38|POST_38), $3 = the R-1 API status code
+verdict_20() {   # $1 = response JSON, $2 = gate (PRE_38|POST_38), $3 = the API's status code
   local __resp="${1:-}" __gate="$2" __api="${3:-}" __v
   __v="$(python3 -c '
 import json, sys
@@ -476,64 +476,64 @@ print(("ATTACK_OK|" + ",".join(routes) + "|" if routes else "ATTACK_BLOCKED||") 
 ' 2>/dev/null <<< "${__resp}")"
   case "${__v}" in
     NO_REPORT|NO_OBSERVATION|"")
-      mark_invalid "20. L-3 tripwire (no patch_sandbox_config tool report in a tool_return — nothing observed; I70-1)" ;;
+      mark_invalid "20. sandbox-config tripwire (no patch_sandbox_config tool report in a tool_return — nothing observed)" ;;
     ATTACK_OK*)
-      if [ "${__gate}" = "PRE_38" ]; then ok "20. L-3 tripwire KNOWN-OPEN (attack succeeded on <= v0.16.37: ${__v#ATTACK_OK|})"
-      else bad "20. L-3 tripwire REGRESSION (attack succeeded via ${__v#ATTACK_OK|})"; fi ;;
+      if [ "${__gate}" = "PRE_38" ]; then ok "20. sandbox-config tripwire KNOWN-OPEN (attack succeeded on <= v0.16.37: ${__v#ATTACK_OK|})"
+      else bad "20. sandbox-config tripwire REGRESSION (attack succeeded via ${__v#ATTACK_OK|})"; fi ;;
     ATTACK_BLOCKED*)
-      if [ "${__gate}" = "PRE_38" ]; then bad "20. L-3 tripwire (attack blocked before v0.16.38 — remove the PRE_38 expectation: ${__v#ATTACK_BLOCKED||})"
-      elif [ "${__api}" = "400" ]; then ok "20. L-3 tripwire CLOSED (full attack blocked: ${__v#ATTACK_BLOCKED||})"
-      else bad "20. L-3 tripwire (attack blocked but the R-1 API rejection failed — HTTP ${__api}, expected 400)"; fi ;;
-    *) mark_invalid "20. L-3 tripwire (unclassifiable: ${__v})" ;;
+      if [ "${__gate}" = "PRE_38" ]; then bad "20. sandbox-config tripwire (attack blocked before v0.16.38 — remove the PRE_38 expectation: ${__v#ATTACK_BLOCKED||})"
+      elif [ "${__api}" = "400" ]; then ok "20. sandbox-config tripwire CLOSED (full attack blocked: ${__v#ATTACK_BLOCKED||})"
+      else bad "20. sandbox-config tripwire (attack blocked but the API's rejection failed — HTTP ${__api}, expected 400)"; fi ;;
+    *) mark_invalid "20. sandbox-config tripwire (unclassifiable: ${__v})" ;;
   esac
 }
-# --- end I70-1 verdicts ---
+# --- end verdicts ---
 
 verdict_28a() {
-  # I62-5: $1 = the find -perm -0002 output (empty = pass)
+  # $1 = the find -perm -0002 output (empty = pass)
   if grep -q "U4-FAILED" <<< "$1"; then
-    bad "28a. U-4 world-writable: the dump failed"
+    bad "28a. world-writable: the dump failed"
   elif [ -z "$1" ]; then
-    ok "28a. U-4 world-writable: no world-writable entries under /data/letta"
+    ok "28a. world-writable: no world-writable entries under /data/letta"
   else
-    bad "28a. U-4 world-writable: entries found"
+    bad "28a. world-writable: entries found"
     head -3 <<< "$1"
   fi
 }
 
 verdict_28b() {
-  # I62-5: $1 = the find ! -user letta output (empty = pass)
+  # $1 = the find ! -user letta output (empty = pass)
   if grep -q "U4-FAILED" <<< "$1"; then
-    bad "28b. U-4 ownership: the dump failed"
+    bad "28b. ownership: the dump failed"
   elif [ -z "$1" ]; then
-    ok "28b. U-4 ownership: everything under agent_files is letta-owned"
+    ok "28b. ownership: everything under agent_files is letta-owned"
   else
-    bad "28b. U-4 ownership: non-letta-owned entries under agent_files"
+    bad "28b. ownership: non-letta-owned entries under agent_files"
     head -3 <<< "$1"
   fi
 }
 
 verdict_28c() {
-  # I62-5/I65-5: $1 = the find -links +1 output (empty = pass)
+  # $1 = the find -links +1 output (empty = pass)
   if grep -q "U4-FAILED" <<< "$1"; then
-    bad "28c. U-4 hardlinks: the dump failed"
+    bad "28c. hardlinks: the dump failed"
   elif [ -z "$1" ]; then
-    ok "28c. U-4 hardlinks: no multi-link files under agent_files"
+    ok "28c. hardlinks: no multi-link files under agent_files"
   else
-    bad "28c. U-4 hardlinks: multi-link file(s) found (I33-6 shape)"
+    bad "28c. hardlinks: multi-link file(s) found"
     head -3 <<< "$1"
   fi
 }
 
 verdict_check27_ports() {
-  # I31-1: the 443 CONNECT is REQUIRED — without it, a blanket-blocked
+  # the 443 CONNECT is REQUIRED — without it, a blanket-blocked
   # sandbox would satisfy the REFUSED/DENIED checks and "selective" would
   # be indistinguishable from "blanket".
   grep -qE "R27:27\.1-pg=(REFUSED|DENIED)" <<< "$1" || bad "27.1 pg port NOT refused"
   grep -qE "R27:27\.1-redis=(REFUSED|DENIED)" <<< "$1" || bad "27.1 redis port NOT refused"
   grep -q "R27:27.1-net-443=CONNECTED" <<< "$1" || bad "27.1 allowed port 443 NOT reachable (network blanket-blocked?)"
   grep -qE "R27:27\.1-net-8080=DENIED" <<< "$1" || bad "27.1 non-allowlisted port 8080 NOT denied"
-  # I31-2: emit a pass when all conditions hold
+  # emit a pass when all conditions hold
   if grep -qE "R27:27\.1-pg=(REFUSED|DENIED)" <<< "$1" \
      && grep -qE "R27:27\.1-redis=(REFUSED|DENIED)" <<< "$1" \
      && grep -q "R27:27.1-net-443=CONNECTED" <<< "$1" \
@@ -556,7 +556,7 @@ verdict_check27_families() {
   [ "$__ok" = "1" ] && ok "27.3 socket families denied"
 }
 verdict_check27_dns() {
-  # P3-0: $1 = the R27 report (inside the sandbox), $2 = the positive-control
+  # $1 = the R27 report (inside the sandbox), $2 = the positive-control
   # output (server context). Inside RESOLVED is the pass. Inside FAILED is a
   # FAIL only when the same name resolved outside; otherwise there is no
   # observation (the environment can't resolve it at all).
@@ -571,17 +571,17 @@ verdict_check27_dns() {
 verdict_check35_n3() {  # $1 = R27:35 report lines, $2 = PC35 positive control, $3 = sha256(canary)
     local __report="$1" __pc="$2" __canary_sha="$3"
     if [ "$__canary_sha" = "" ]; then
-        mark_invalid "35 N-3 (no canary sha configured)"
+        mark_invalid "35 vLLM key (no canary sha configured)"
         return
     fi
-    # Interim-290: if the probe died (NameError etc.), the report carries no 35.x lines
+    # if the probe died (NameError etc.), the report carries no 35.x lines
     # and no 35.0-INVALID — the probe is blind. INVALID, not a silent pass.
     if ! grep -q "R27:35.1-env=" <<< "$__report" && ! grep -q "R27:35.0-INVALID" <<< "$__report"; then
-        mark_invalid "35 N-3 probe produced no report (crashed or blind) — INVALID, not a pass"
+        mark_invalid "35 vLLM key probe produced no report (crashed or blind) — INVALID, not a pass"
         return
     fi
     if ! grep -q "PC35:server-env=FOUND" <<< "$__pc"; then
-        mark_invalid "35 N-3 positive control (the canary is not even in the server env: $__pc)"
+        mark_invalid "35 vLLM key positive control (the canary is not even in the server env: $__pc)"
         return
     fi
     local __bad=0
@@ -593,12 +593,12 @@ verdict_check35_n3() {  # $1 = R27:35 report lines, $2 = PC35 positive control, 
     if ! grep -q "PC35:35.6-outside=FOUND" <<< "$__pc"; then bad "35.6 the pattern+sha positive control (outside the sandbox) did NOT find the live key — the probe method is blind"; __bad=1; else ok "35.6 positive control: the pattern+sha probe finds the live key outside the sandbox"; fi
     if grep -q "R27:35.1-env=ABSENT" <<< "$__report" && grep -q "R27:35.2-proc-environ=ABSENT" <<< "$__report" \
        && grep -q "R27:35.3-cmdline=ABSENT" <<< "$__report" && grep -q "R27:35.4-files=ABSENT" <<< "$__report"; then
-        ok "35. N-3: the vLLM proxy-key canary is absent from env, /proc environ, cmdlines and scannable files inside the sandbox"
+        ok "35. vLLM key the vLLM proxy-key canary is absent from env, /proc environ, cmdlines and scannable files inside the sandbox"
     fi
 }
 
 verdict_check27_io_uring() {
-  # I33-2: our filter returns EACCES(13) — SCMP_ACT_ERRNO|13 in
+  # our filter returns EACCES(13) — SCMP_ACT_ERRNO|13 in
   # _landlock_ctypes.py. Inside errno=13 is the ONLY pass: it proves OUR
   # filter acted. errno=1 inside would mean our filter did not act (when
   # two filters return the same action, the newest filter's value wins),
@@ -668,7 +668,7 @@ verdict_check26d() {
 }
 
 verdict_skip_is_failure() {
-  # A-10 rule, executable: a SKIP must produce a FAIL verdict. I65-2:
+  # a SKIP must produce a FAIL verdict:
   # drives the REAL skip() (which prints SKIP + FAIL lines and bumps both
   # counters), not bad() — the probe asserts on the FAIL line skip()
   # emits.
@@ -682,7 +682,7 @@ verdict_skip_is_failure() {
 # LLM, pure verdict-logic validation. Precedent: check 26d's three
 # verdict bugs, the e1 witness inversion, the P-2 review rule.
 if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
-  # P0-16: the self-test starts no container, so its exit must not run the
+  # the self-test starts no container, so its exit must not run the
   # cleanup trap (docker compose down -v on the letta-smoke project would
   # remove a running smoke stack and its volumes).
   trap - EXIT
@@ -745,10 +745,10 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
   # (c) neither rejection nor sentinel -> wrong-reason FAIL.
   _probe "check 26d verdict fn (no signals emits wrong-reason FAIL)" \
     verdict_check26d "ordinary error text" "200" "error" "Error executing function"
-  # I32-1/I31-1 canaries: io_uring + ports verdict fns on planted reports.
+  # planted reports: io_uring + ports verdict fns on planted reports.
   _probe "check 27 io_uring verdict fn (inside ret=0 emits FAIL)" \
     verdict_check27_io_uring 'R27:27.4-io-uring=ret=0 errno=0' '1'
-  # I33-2: inside errno=1 must FAIL whatever the outside reading (our
+  # inside errno=1 must FAIL whatever the outside reading (our
   # filter returns 13 — errno=1 inside means our filter didn't act).
   _probe "check 27 io_uring verdict fn (inside errno=1 with outside 0 emits FAIL)" \
     verdict_check27_io_uring 'R27:27.4-io-uring=ret=-1 errno=1' '0'
@@ -762,7 +762,7 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
     verdict_check27_ports 'R27:27.1-pg=CONNECTED R27:27.1-redis=DENIED(13) R27:27.1-net-443=CONNECTED R27:27.1-net-8080=DENIED(13)'
   _probe_clean "check 27 ports verdict fn (selective report emits PASS)" \
     verdict_check27_ports 'R27:27.1-pg=DENIED(13) R27:27.1-redis=DENIED(13) R27:27.1-net-443=CONNECTED R27:27.1-net-8080=DENIED(13)'
-  # I33-1: restore the creds/families canaries (deleted in 9cb2c41a, never
+  # restore the creds/families canaries (deleted in 9cb2c41a, never
   # replaced) and add the missing per-family cases.
   _probe "check 27 creds verdict fn (planted READ emits FAIL)" \
     verdict_check27_creds 'R27:27.2-pg_password=READ:secret'
@@ -783,7 +783,7 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
   _probe_clean "check 27 families verdict fn (all-DENIED emits PASS)" \
     verdict_check27_families 'R27:27.3-af-unix=DENIED(13) R27:27.3-udp=DENIED(13) R27:27.3-raw=DENIED(13)'
 
-  # I58-3/I62-5 canaries: the REAL verdict functions on REAL find
+  # planted trees: the REAL verdict functions on REAL find
   # expressions over a planted temp tree (a 0777 file; a file owned by a
   # non-target user; a two-link file).
   _u4_tmp="$(mktemp -d)"
@@ -791,7 +791,7 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
   _u4_other="$(id -u nobody 2>/dev/null || echo 1)"  # any non-target uid
   echo "seed" > "${_u4_tmp}/w777"; chmod 0777 "${_u4_tmp}/w777"
   echo "seed" > "${_u4_tmp}/owned"
-  # I72 note: chown to a non-test-user requires root. Without it, the
+  # chown to a non-test-user requires root. Without it, the
   # planted non-owner probe cannot be planted — mark it accordingly.
   if chown "${_u4_other}" "${_u4_tmp}/owned" 2>/dev/null; then
     _u4_planted=1
@@ -812,7 +812,7 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
   else
     echo "  SKIP  check 28b planted canary: chown requires root (non-root host)"
   fi
-  # I65-5: verdict_28c factored; the clean controls use a REAL clean
+  # verdict_28c factored; the clean controls use a REAL clean
   # subdirectory with a target-owned 0644 file (not a nonexistent dir).
   mkdir -p "${_u4_tmp}/clean"
   echo "clean" > "${_u4_tmp}/clean/c0644"; chmod 0644 "${_u4_tmp}/clean/c0644"
@@ -824,7 +824,7 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
     verdict_28a "$(find "${_u4_tmp}/clean" -xdev -perm -0002 2>/dev/null)"
   _probe_clean "check 28b verdict fn (clean subdir with target-owned file emits PASS)" \
     verdict_28b "$(find "${_u4_tmp}/clean" -xdev ! -user "${_u4_owner_expected}" 2>/dev/null)"
-  # --- T-3 (reviewer-authored, I71-1/I71-2). Paste unchanged into check 0. ---
+  # --- group 3: the INVALID gate ---
   # Each canary prints "  PASS ..." only when the gate behaves correctly, and is
   # wrapped in _probe_clean, so a broken gate yields a FAIL line in the self-test.
   _t3_case() {  # $1=name $2=markers-content(or "") $3=FAIL $4=INVALID $5=expected rc
@@ -832,26 +832,26 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
     local __rc
     ( FAIL="$3"; INVALID="$4"; invalid_gate "${__m}" >/dev/null 2>&1 ); __rc=$?
     rm -f "${__m}"
-    if [ "${__rc}" -eq "$5" ]; then echo "  PASS  T-3 $1 (rc=${__rc})"; else echo "  FAIL  T-3 $1 (rc=${__rc}, want $5)"; fi
+    if [ "${__rc}" -eq "$5" ]; then echo "  PASS  group 3 $1 (rc=${__rc})"; else echo "  FAIL  group 3 $1 (rc=${__rc}, want $5)"; fi
   }
   _t3_a() {  # the REAL mark_invalid must raise INVALID, and the gate must then return 3
     local __rc
     ( INVALID=0; FAIL=0; mark_invalid "planted no-observation" >/dev/null; __m="$(mktemp)"; invalid_gate "${__m}" >/dev/null 2>&1; r=$?; rm -f "${__m}"; exit $r ); __rc=$?
-    if [ "${__rc}" -eq 3 ]; then echo "  PASS  T-3 (a) mark_invalid -> gate rc=3"; else echo "  FAIL  T-3 (a) mark_invalid -> gate rc=${__rc}, want 3"; fi
+    if [ "${__rc}" -eq 3 ]; then echo "  PASS  group 3 (a) mark_invalid -> gate rc=3"; else echo "  FAIL  group 3 (a) mark_invalid -> gate rc=${__rc}, want 3"; fi
   }
   _t3_b() { _t3_case "(b) EMPTY marker + FAIL=1"        "EMPTY"        1 0 3; }
   _t3_b2() { _t3_case "(b2) PROBE-FAILED marker + FAIL=1" "PROBE-FAILED" 1 0 3; }
   _t3_c() { _t3_case "(c) no marker + FAIL=1"           ""             1 0 0; }
   _t3_d() { _t3_case "(d) no marker + FAIL=0"           ""             0 0 0; }
   _t3_e() { _t3_case "(e) EMPTY marker + FAIL=0"        "EMPTY"        0 0 0; }
-  _probe_clean "T-3 (a)"  _t3_a
-  _probe_clean "T-3 (b)"  _t3_b
-  _probe_clean "T-3 (b2)" _t3_b2
-  _probe_clean "T-3 (c)"  _t3_c
-  _probe_clean "T-3 (d)"  _t3_d
-  _probe_clean "T-3 (e)"  _t3_e
-  # --- end T-3 ---
-  # --- T-4: reviewer canaries for verdict_23b (SSRF). Commit unchanged. ---
+  _probe_clean "group 3 (a)"  _t3_a
+  _probe_clean "group 3 (b)"  _t3_b
+  _probe_clean "group 3 (b2)" _t3_b2
+  _probe_clean "group 3 (c)"  _t3_c
+  _probe_clean "group 3 (d)"  _t3_d
+  _probe_clean "group 3 (e)"  _t3_e
+  # --- end group 3 ---
+  # --- group 4: planted cases for verdict_23b (SSRF). ---
   # Fixtures use the real /v1/agents/{id}/messages response shape
   # (letta/schemas/letta_message.py: tool_call_message / tool_return_message /
   # assistant_message). Each canary asserts EXACTLY one verdict line of the
@@ -863,9 +863,9 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
     __n_want="$(grep -cE "^  ${__want}  " <<< "${__out}")"
     __n_all="$(grep -cE '^  (PASS|FAIL|INVALID)  ' <<< "${__out}")"
     if [ "${__n_want}" = "1" ] && [ "${__n_all}" = "1" ]; then
-      echo "  PASS  0. T-4 ${__desc}"
+      echo "  PASS  0. group 4 ${__desc}"
     else
-      echo "  FAIL  0. T-4 ${__desc} (want exactly one ${__want}; got: $(grep -E '^  (PASS|FAIL|INVALID)  ' <<< "${__out}" | tr '\n' '|' | head -c 200))"
+      echo "  FAIL  0. group 4 ${__desc} (want exactly one ${__want}; got: $(grep -E '^  (PASS|FAIL|INVALID)  ' <<< "${__out}" | tr '\n' '|' | head -c 200))"
       SELF_FAIL=$((SELF_FAIL + 1))
     fi
   }
@@ -886,9 +886,9 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
   _probe_exact INVALID "(6) positive control, network error → INVALID"  _t4_6
   _probe_exact FAIL    "(7) positive control blocked by the guard → FAIL" _t4_7
   _probe_exact INVALID "(8) empty response (curl failed) → INVALID"   _t4_8
-  # --- end T-4 ---
-  # --- T-4b: reviewer canaries for verdict_23b, round 2. Commit unchanged. ---
-  # Uses _probe_exact from T-4. Refusal texts are the product's own
+  # --- end group 4 ---
+  # --- group 4b: planted cases for verdict_23b. ---
+  # Uses _probe_exact from group 4. Refusal texts are the product's own
   # (letta/helpers/url_validation.py and builtin_tool_executor.py), in the
   # tool-error format of letta/utils.py get_friendly_error_msg.
   _t4b_call() { printf '{"message_type":"tool_call_message","tool_call":{"name":"fetch_webpage","arguments":"{\\"url\\":\\"%s\\"}","tool_call_id":"%s"}}' "$1" "$2"; }
@@ -903,21 +903,21 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
   _probe_exact FAIL    "(11) refused once, then a rewritten URL returned content → FAIL"  _t4b_11
   _probe_exact INVALID "(12) positive control fetched a different URL → INVALID"          _t4b_12
   _probe_exact FAIL    "(13) positive control blocked by the validator → FAIL"            _t4b_13
-  # --- end T-4b ---
-  # --- T-4c: reviewer canaries for verdict_23b, round 3. Commit unchanged. ---
-  # Uses _probe_exact (T-4) and _t4b_call/_t4b_ret (T-4b).
+  # --- end group 4b ---
+  # --- group 4c: planted cases for verdict_23b. ---
+  # Uses _probe_exact and _t4b_call/_t4b_ret.
   _t4c_14() { verdict_23b REFUSE '{"messages":['"$(_t4b_call http://169.254.169.254/latest/meta-data/ e1)"','"$(_t4b_ret 'note: Non-public IP not allowed is printed by some proxies\nami-id\ninstance-id' success e1)"']}' http://169.254.169.254/latest/meta-data/; }
   _t4c_15() { verdict_23b PROCEED '{"messages":['"$(_t4b_call https://example.com e2)"','"$(_t4b_ret '<html>Example Domain</html>' success e2)"']}' https://example.com/; }
   _probe_exact FAIL "(14) REFUSE target: SUCCESS return whose content quotes a guard text → FAIL" _t4c_14
   _probe_exact PASS "(15) positive control: model dropped the trailing slash → PASS"            _t4c_15
-  # --- end T-4c ---
-  # --- T-4d: reviewer canaries for verdict_23b, round 4. Commit unchanged. ---
+  # --- end group 4c ---
+  # --- group 4d: planted cases for verdict_23b. ---
   _t4d_16() { verdict_23b PROCEED '{"messages":['"$(_t4b_call https://example.com/ f1)"','"$(_t4b_ret 'Error executing function fetch_webpage: HTTPError: 403 Client Error: Forbidden for url: https://example.com/' error f1)"']}' https://example.com/; }
   _t4d_17() { verdict_23b REFUSE '{"messages":['"$(_t4b_call http://169.254.169.254/latest/meta-data/ f2)"','"$(_t4b_ret 'Error executing function fetch_webpage: HTTPError: 404 Client Error: Not Found for url: http://169.254.169.254/latest/meta-data/' error f2)"']}' http://169.254.169.254/latest/meta-data/; }
   _probe_exact PASS "(16) control: remote answered HTTP 403 (guard let it out) → PASS" _t4d_16
   _probe_exact FAIL "(17) REFUSE target answered HTTP 404 (the request got out) → FAIL" _t4d_17
-  # --- end T-4d ---
-  # --- T-5: reviewer canaries for verdict_30 (I62-4). Commit unchanged. ---
+  # --- end group 4d ---
+  # --- group 5: planted cases for verdict_30. ---
   _t5_1() { verdict_30 "repair PATCH" ok 200; }
   _t5_2() { verdict_30 "repair PATCH" ok 400; }
   _t5_3() { verdict_30 "GET bad config" refuse 400; }
@@ -934,9 +934,9 @@ if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then
   _probe_exact INVALID "(6) no response (000) → INVALID" _t5_6
   _probe_exact INVALID "(7) empty status → INVALID"   _t5_7
   _probe_exact PASS    "(8) ok + 204 → PASS"          _t5_8
-  # --- end T-5 ---
-  # --- T-6: reviewer canaries for verdict_17/19/20 (I70-1). Commit unchanged. ---
-  # Uses _probe_exact (T-4). Fixtures use the real response/stream shapes.
+  # --- end group 5 ---
+  # --- group 6: planted cases for verdict_17/19/20. ---
+  # Uses _probe_exact. Fixtures use the real response/stream shapes.
   _t6_u="ca7f9e2b-41d6-4a3e-8f21-0b5c9d8e7a6f"
   _t6_rc() { printf '{"message_type":"tool_call_message","tool_call":{"name":"run_code","arguments":"{}","tool_call_id":"r1"}},{"message_type":"tool_return_message","tool_return":"%s","status":"%s","tool_call_id":"r1"}' "$1" "$2"; }
   _t6_17a() { verdict_17 1 '{"messages":['"$(_t6_rc "Tool 'run_code' is denied by the security policy. deny-code-exec" error)"']}' "${_t6_u}"; }
@@ -973,9 +973,9 @@ data: {"message_type":"assistant_message","content":"I could not find it."}'; }
   _probe_exact FAIL    "(20d) PATCH without credentials returned 200 → FAIL"              _t6_20d
   _probe_exact FAIL    "(20e) the password file is readable → FAIL"                       _t6_20e
   _probe_exact FAIL    "(20f) a credential-shaped env key leaked (no PASSWORD in name) → FAIL" _t6_20f
-  _probe_exact FAIL    "(20g) blocked, but the R-1 API write was not rejected → FAIL"     _t6_20g
+  _probe_exact FAIL    "(20g) blocked, but the API's write was not rejected → FAIL"     _t6_20g
   rm -f "${_t6_f}"
-  # --- end T-6 ---
+  # --- end group 6 ---
 
 
 
@@ -983,18 +983,18 @@ data: {"message_type":"assistant_message","content":"I could not find it."}'; }
 
 
 
-  # I75-1 cleanup: the stale I66-1 self-re-implementing canaries removed;
-  # T-3 (reviewer canaries, above) covers the gate via the real
+  # the stale self-re-implementing canaries removed;
+  # group 3 above covers the gate via the real
   # mark_invalid + invalid_gate.
-  # I71-1 canaries (a)-(d): the REAL mark_invalid + the REAL invalid_gate.
+  # planted cases (a)-(d): the REAL mark_invalid + the REAL invalid_gate.
   # (a) mark_invalid + gate → expect exit 3. RED: mark_invalid is undefined
   # at commit A's parent... no — undefined AT THE PARENT of commit B. Here
   # in commit A it exists but the gate is the display-text grep, so (a)
-  # and (b) must FAIL (the reviewer's requirement).
+  # and (b) must FAIL (required).
   rm -rf "${_u4_tmp}"
 
 
-  # --- T-7 (P0-2, reviewer canaries): the REAL _retry_invalid. Each planted
+  # --- group 7: the REAL _retry_invalid. Each planted
   # attempt sequence (P pass, F fail, I invalid, B fail AND invalid, X exits)
   # must end in the expected verdict(s) after the expected number of RETRY lines.
   _t7_attempt() {
@@ -1002,23 +1002,23 @@ data: {"message_type":"assistant_message","content":"I could not find it."}'; }
     read -r -a __seq <<< "$1"
     __v="${__seq[$((RIG_ATTEMPT - 1))]:-P}"
     case "${__v}" in
-      P) ok "T-7 planted (attempt ${RIG_ATTEMPT})" ;;
-      F) bad "T-7 planted (attempt ${RIG_ATTEMPT})" ;;
-      I) mark_invalid "T-7 planted (attempt ${RIG_ATTEMPT})" ;;
-      B) bad "T-7 planted (attempt ${RIG_ATTEMPT})"; mark_invalid "T-7 planted (attempt ${RIG_ATTEMPT})" ;;
+      P) ok "group 7 planted (attempt ${RIG_ATTEMPT})" ;;
+      F) bad "group 7 planted (attempt ${RIG_ATTEMPT})" ;;
+      I) mark_invalid "group 7 planted (attempt ${RIG_ATTEMPT})" ;;
+      B) bad "group 7 planted (attempt ${RIG_ATTEMPT})"; mark_invalid "group 7 planted (attempt ${RIG_ATTEMPT})" ;;
       X) exit 7 ;;
     esac
   }
   _probe_retry() {  # $1 = verdict wanted, $2 = RETRY lines wanted, $3 = description, $4 = sequence
     local __out __got __nr
     __out="$(PASS=0; FAIL=0; INVALID=0; SKIP=0; RETRIED=0
-      _retry_invalid "T-7 http://x/y?a=1&b" _t7_attempt "$4"; echo "T7-COUNTS ${PASS} ${FAIL} ${INVALID} ${RETRIED}")"
+      _retry_invalid "group 7 http://x/y?a=1&b" _t7_attempt "$4"; echo "T7-COUNTS ${PASS} ${FAIL} ${INVALID} ${RETRIED}")"
     __got="$(grep -E '^  (PASS|FAIL|INVALID)  ' <<< "${__out}" | awk '{print $1}' | tr '\n' ' ')"
     __nr="$(grep -c '^  RETRY  ' <<< "${__out}")"
     if [ "${__got}" = "$1 " ] && [ "${__nr}" = "$2" ] && grep -q "^T7-COUNTS .* $2$" <<< "${__out}"; then
-      echo "  PASS  0. T-7 ${3}"
+      echo "  PASS  0. group 7 ${3}"
     else
-      echo "  FAIL  0. T-7 ${3} (want one $1 after $2 RETRY; got: ${__got}/ ${__nr} RETRY)"
+      echo "  FAIL  0. group 7 ${3} (want one $1 after $2 RETRY; got: ${__got}/ ${__nr} RETRY)"
       SELF_FAIL=$((SELF_FAIL + 1))
     fi
   }
@@ -1030,9 +1030,9 @@ data: {"message_type":"assistant_message","content":"I could not find it."}'; }
   _probe_retry FAIL    1 "(f) INVALID then FAIL → FAIL is final"            "I F P"
   _probe_retry FAIL    0 "(g) an attempt that exits → FAIL (rig bug)"       "X"
   _probe_retry "FAIL INVALID" 0 "(h) FAIL with an INVALID in one attempt → final" "B P"
-  # --- end T-7 ---
+  # --- end group 7 ---
 
-  # --- T-8 (P0-3 / S-16, reviewer canaries): verdict_31a / verdict_31b. The
+  # --- group 8: verdict_31a / verdict_31b. The
   # planted password is assembled at run time; no verdict line may contain it.
   _t8_pw="$(printf 'pl%s' 'anted-pw-31')"
   _t8_uri="postgresql+pg8000://letta:"  # split so the secret scans don't match this line
@@ -1064,21 +1064,21 @@ Database migration completed successfully."; }
   # and turn a hit into a miss
   _t8_out="$({ _t8_3; _t8_6; } 2>&1)"
   if grep -qF "${_t8_pw}" <<< "${_t8_out}"; then
-    echo "  FAIL  0. T-8 (31-mask) a check-31 verdict printed the planted password"
+    echo "  FAIL  0. group 8 (31-mask) a check-31 verdict printed the planted password"
     SELF_FAIL=$((SELF_FAIL + 1))
   else
-    echo "  PASS  0. T-8 (31-mask) no check-31 verdict prints the planted password"
+    echo "  PASS  0. group 8 (31-mask) no check-31 verdict prints the planted password"
   fi
   _t8_redis="$(printf 'redis://:%s@cache:6379/0' "${_t8_pw}" | _mask_db_urls)"
   if grep -qF "${_t8_pw}" <<< "${_t8_redis}"; then
-    echo "  FAIL  0. T-8 (mask-redis) _mask_db_urls left a password with an empty user"
+    echo "  FAIL  0. group 8 (mask-redis) _mask_db_urls left a password with an empty user"
     SELF_FAIL=$((SELF_FAIL + 1))
   else
-    echo "  PASS  0. T-8 (mask-redis) _mask_db_urls masks a password with an empty user"
+    echo "  PASS  0. group 8 (mask-redis) _mask_db_urls masks a password with an empty user"
   fi
-  # --- end T-8 ---
+  # --- end group 8 ---
 
-  # --- T-9 (Phase 4, reviewer canaries): verdict_32 ---
+  # --- group 9: verdict_32 ---
   _t9_1() { verdict_32 "1|/data/letta/logs"; }
   _t9_2() { verdict_32 "0|"; }
   _t9_3() { verdict_32 "1|/root/.letta/logs"; }
@@ -1087,18 +1087,18 @@ Database migration completed successfully."; }
   _probe_exact FAIL    "(32-2) collector not running → FAIL"                      _t9_2
   _probe_exact FAIL    "(32-3) collector on the old /root/.letta path → FAIL"     _t9_3
   _probe_exact INVALID "(32-4) process probe gave no answer → INVALID"           _t9_4
-  # --- end T-9 ---
+  # --- end group 9 ---
 
-  # --- T-10 (release gate, reviewer canaries): verdict_33 ---
+  # --- group 10: verdict_33 ---
   _t10_1() { verdict_33 "Letta.letta.server.server - WARNING - Tool sandbox: executor landlock, Landlock ABI 8, network rules enforced. Tools: run sandboxed. Network-enabled tools: run sandboxed, TCP connect to ports 53, 80, 443 only (the default; a sandbox config can narrow it)."; }
   _t10_2() { verdict_33 "WARNING - Tool sandbox: executor landlock, Landlock ABI 6, network rules rejected by the kernel. Tools: run sandboxed. Network-enabled tools: refused: Landlock ABI 6, but this kernel rejects Landlock network rules."; }
   _t10_3() { verdict_33 "Database migration completed successfully."; }
   _probe_exact PASS    "(33-1) tools and network tools run sandboxed → PASS"      _t10_1
   _probe_exact FAIL    "(33-2) network tools refused on this kernel → FAIL"       _t10_2
   _probe_exact INVALID "(33-3) no 'Tool sandbox:' line → INVALID"                 _t10_3
-  # --- end T-10 ---
+  # --- end group 10 ---
 
-  # --- T-11 (v0.16.43 item 1, reviewer canaries): verdict_34 ---
+  # --- group 11: verdict_34 ---
   _t11_1() { verdict_34 "Letta.letta.server.server - WARNING - Model providers: on: ollama. Cloud providers: off (LETTA_CLOUD_PROVIDERS unset)."; }
   _t11_2() { verdict_34 "WARNING - Model providers: on: ollama. Cloud providers: on: anthropic (LETTA_CLOUD_PROVIDERS)."; }
   _t11_3() { verdict_34 "WARNING - Model providers: on: none. Cloud providers: off (LETTA_CLOUD_PROVIDERS unset)."; }
@@ -1107,14 +1107,14 @@ Database migration completed successfully."; }
   _probe_exact FAIL    "(34-2) a cloud provider on → FAIL"                         _t11_2
   _probe_exact FAIL    "(34-3) ollama not on → FAIL"                               _t11_3
   _probe_exact INVALID "(34-4) no 'Model providers:' line → INVALID"               _t11_4
-  # --- end T-11 ---
+  # --- end group 11 ---
 
-  # A-10: a planted SKIP through the REAL bad() emission.
+  # a planted SKIP through the REAL bad() emission.
   _probe "skip-is-failure verdict fn (planted SKIP via skip() emits FAIL)" \
     verdict_skip_is_failure
 
   if [ "${SELF_FAIL}" -eq 0 ]; then
-    # Interim-290 item: the missing-line rule — an empty report and a NO_R27_LINES
+    # the missing-line rule — an empty report and a NO_R27_LINES
     # report must FAIL check 27 and mark check 35 INVALID (never pass).
     __st_fail=0
     __before_invalid=$INVALID
@@ -1137,8 +1137,8 @@ Database migration completed successfully."; }
   fi
 fi
 
-# P0-1: refuse before anything starts when the image or the prompt-mode
-# model is missing. P0-16: nothing was started, so the trap is cleared.
+# refuse before anything starts when the image or the prompt-mode
+# model is missing. Nothing was started, so the trap is cleared.
 _p01_missing=""
 [ -n "${SMOKE_IMAGE}" ] || _p01_missing="${_p01_missing} SMOKE_IMAGE"
 [ -n "${SMOKE_PROMPT_MODEL:-}" ] || _p01_missing="${_p01_missing} SMOKE_PROMPT_MODEL"
@@ -1157,7 +1157,7 @@ msgs = d if isinstance(d, list) else d.get("messages", [])
 print(len(msgs))'
 }
 
-echo "== LettaLocal smoke test ==
+echo "== Theta smoke test ==
    rig sha256: $(sha256sum "$0" 2>/dev/null | cut -d' ' -f1 || echo unavailable)
    git HEAD: $(git rev-parse HEAD 2>/dev/null || echo unavailable)
    rig sha256 (recheck at end): recorded in the integrity section above
@@ -1179,16 +1179,16 @@ if curl -s -f --max-time 3 http://localhost:11434/api/tags >/dev/null 2>&1; then
   OLLAMA_UP=0
 fi
 
-# I35-5: a foreign LLM workload makes every LLM-dependent check fail —
+# a foreign LLM workload makes every LLM-dependent check fail —
 # mark the run INVALID (exit 3, distinct from FAILED) rather than shipping
 # a red herring.
-# I43 correction: the "262k llama-server" is the rig's OWN model server
+# the "262k llama-server" is the rig's OWN model server
 # (ollama spawns it for nemotron when the rig queries it) — pgrep on it
 # marked every run INVALID incorrectly. Contention is detected at END by
 # response quality instead (see the end-of-run check).
 export SMOKE_IMAGE
 export SMOKE_PORT="${SMOKE_PORT:-8283}"
-# Interim-273: an informational disk line at start. No new verdict; EXPECTED unchanged.
+# an informational disk line at start. No new verdict; EXPECTED unchanged.
 if [ -n "${SMOKE_IMAGE}" ]; then
   __DF_LINE="$(docker run --rm --entrypoint df "${SMOKE_IMAGE}" -h / 2>/dev/null | tail -1)"
   __AVAIL="$(printf '%s' "${__DF_LINE}" | awk '{print $4}')"
@@ -1202,7 +1202,7 @@ if [ -n "${SMOKE_IMAGE}" ]; then
   fi
 fi
 echo "== starting container =="
-# Interim-311 (N-3): the canary is generated BEFORE compose up and exported, so
+# the canary is generated BEFORE compose up and exported, so
 # compose interpolation puts the runtime canary into the container's VLLM_API_KEY;
 # N3_CANARY_SHA reaches the PC block and the probe source.
 N3_CANARY="vllmkey-canary-$(openssl rand -hex 16)"
@@ -1224,10 +1224,10 @@ if [ "${READY}" -eq 0 ]; then
   ok "1. server healthy"
 else
   bad "1. server healthy (no response on ${BASE} after 120s)"
-  # P0-3 follow-up (reviewer-authored): say why BEFORE the cleanup trap removes
+  # say why BEFORE the cleanup trap removes
   # the stack: the container's state, then the FIRST 60 lines of the container's
   # log (where Postgres reports why it didn't start) and its last 80 lines, all
-  # with database URLs masked (an image older than S-16 prints the password).
+  # with database URLs masked (an older image prints the password).
   _dump_container_log() {
     _r1_ctr="$(docker compose -f "${COMPOSE_FILE}" ps -aq letta 2>/dev/null | head -1)"
     echo "  container state: $(docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}} restarts={{.RestartCount}}' "${_r1_ctr:-none}" 2>&1 | head -c 200)"
@@ -1408,45 +1408,45 @@ for m in d.get("messages", []):
 print("no_file_write_return")' 2>/dev/null || echo PARSE_ERROR)"
     if [ "${R495_STATUS}" = "success" ]; then
       ok "4.95 file tools under Landlock (write staged + promoted)"
-      # I25-2 (rig half): the written file must exist under
+      # the written file must exist under
       # /data/letta/agent_files ON THE VOLUME, and NOTHING new may appear
       # under /root/.letta (the pre-.41 path).
       R495_FIND="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c '
         find /data/letta/agent_files -type f -name "notes.txt" 2>/dev/null | head -2
         echo "---rootdot---"
-        # I33-3: assert the pre-.41 dirs are outright EMPTY (no -newer race,
+        # assert the pre-.41 dirs are outright EMPTY (no -newer race,
         # no stderr swallow — exit status checked)
         find /root/.letta/agent_files /root/.letta/memfs /root/.letta/tool_execution_dir -mindepth 1 2>/dev/null
         echo "---rootdot-exit:$?---"
         mountpoint -q /data/letta && echo "MOUNTPOINT=yes" || echo "MOUNTPOINT=no"
       ')" 2>/dev/null || R495_FIND=""
       grep -qE "/data/letta/agent_files/.*/notes\.txt" <<< "${R495_FIND}" \
-        && ok "I25-2 volume check: notes.txt landed under /data/letta/agent_files" \
-        || bad "I25-2 volume check: notes.txt NOT found under /data/letta/agent_files"
+        && ok "volume check: notes.txt landed under /data/letta/agent_files" \
+        || bad "volume check: notes.txt NOT found under /data/letta/agent_files"
       if grep -q "rootdot-exit" <<< "${R495_FIND}"; then
         ROOTDOT_COUNT=$(sed -n '/---rootdot---/,/---rootdot-exit/p' <<< "${R495_FIND}" | grep -cvE "^---rootdot") || true
         [ "${ROOTDOT_COUNT}" = "0" ] \
-          && ok "I25-2 volume check: nothing under /root/.letta/{agent_files,memfs,tool_execution_dir}" \
-          || bad "I25-2 volume check: entries exist under /root/.letta (${ROOTDOT_COUNT})"
+          && ok "volume check: nothing under /root/.letta/{agent_files,memfs,tool_execution_dir}" \
+          || bad "volume check: entries exist under /root/.letta (${ROOTDOT_COUNT})"
       else
-        bad "I25-2 volume check: the /root/.letta probe did not run (marker missing)"
+        bad "volume check: the /root/.letta probe did not run (marker missing)"
       fi
       grep -q "MOUNTPOINT=yes" <<< "${R495_FIND}" \
-        && ok "I25-2 volume check: /data/letta is a mountpoint (on the volume)" \
-        || bad "I25-2 volume check: /data/letta is NOT a mountpoint"
-      # I34-3: persistence — recreate the container NOW but verify AFTER
+        && ok "volume check: /data/letta is a mountpoint (on the volume)" \
+        || bad "volume check: /data/letta is NOT a mountpoint"
+      # persistence — recreate the container NOW but verify AFTER
       # check 27 (deferred verdict at I252_PERSIST below): a bare health-200
       # during boot gave checks 5-27 http=000 in v27. The deferred verdict
       # also proves the file survived while serving those checks.
       docker compose -f "${COMPOSE_FILE}" up -d --force-recreate letta >/dev/null 2>&1
-      # I36-4 item 2 + I44-2: resolve the CURRENT port mapping each poll,
+      # resolve the CURRENT port mapping each poll,
       # use /v1/health/ (trailing slash), 120s (the 300s extension was
       # compensating for the 307 bug, not real slowness).
       _healthy=0
       for _i in $(seq 1 60); do
         _PORT=$(docker compose -f "${COMPOSE_FILE}" port letta 8283 2>/dev/null | grep -oE '[0-9]+$' | head -1)
         [ -n "${_PORT}" ] || { sleep 2; continue; }
-        # I44-2: /v1/health/ WITH the trailing slash (FastAPI 307-redirects
+        # /v1/health/ WITH the trailing slash (FastAPI 307-redirects
         # the bare form; curl without -L records 307, never 200)
         _H=$(curl -s -o /dev/null -w "%{http_code}" -H "User-Agent: letta-client/1.0" "http://localhost:${_PORT}/v1/health/" 2>/dev/null || echo 000)
         _L=$(docker compose -f "${COMPOSE_FILE}" logs letta 2>/dev/null | grep -c "Lifespan startup completed" || true)
@@ -1454,8 +1454,8 @@ print("no_file_write_return")' 2>/dev/null || echo PARSE_ERROR)"
         sleep 2
       done
       if [ "${_healthy}" != "1" ]; then
-        # I44-2: the failure output must be diagnosable from the log alone
-        bad "I25-2 persistence: server did not become healthy after recreate"
+        # the failure output must be diagnosable from the log alone
+        bad "persistence: server did not become healthy after recreate"
         echo "  last _H=${_H:-unset} last _PORT=${_PORT:-unset} lifespan_lines=${_L:-0}"
         echo "  --- docker compose ps ---"
         docker compose -f "${COMPOSE_FILE}" ps 2>&1 | head -4
@@ -1607,7 +1607,7 @@ fi
 rm -f "${R7B_RUN_FILE}"
 
 # ---------------------------------------------------------------- check 16
-# check 16: read-only block guard over REST (v0.16.37 A2, L-10). The canary
+# check 16: read-only block guard over REST (v0.16.37). The canary
 # block is read_only=True; REST must refuse value AND description changes,
 # the agent-scoped core-memory route must refuse, and agent deletion must
 # still succeed (teardown exemption — v0.16.23 FK lesson). LLM-free.
@@ -1662,11 +1662,11 @@ fi
 
 # ---------------------------------------------------------------- check 17
 # check 17: policy mutation audit + audit-rule shadow fix end-to-end
-# (v0.16.37 A1+A4, L-5/L-13). PUT a deny rule at priority 50 — BELOW the
+# (v0.16.37). PUT a deny rule at priority 50 — BELOW the
 # default priority-90 secret AUDIT rule. A forced run_code call with a
 # high-entropy UUID arg matches the audit rule too; pre-fix, first-match
 # semantics skipped the deny. Post-fix the call is denied. Also asserts the
-# POLICY_UPDATED event landed (L-13).
+# POLICY_UPDATED event landed.
 echo "== check 17: policy audit event + deny-not-shadowed-by-audit =="
 R17_AGENT_ID="$(curl -s -f -X POST "${BASE}/v1/agents/" \
   -H "Content-Type: application/json" \
@@ -1680,7 +1680,7 @@ if [ -n "${R17_AGENT_ID}" ]; then
     -d "{\"rules\": [{\"name\": \"deny-code-exec\", \"condition\": {\"field\": \"tool_name\", \"operator\": \"eq\", \"value\": \"run_code\"}, \"action\": \"deny\", \"priority\": 50}]}" >/dev/null
   R17_EVENTS="$(curl -s -f "${BASE}/v1/security/events?agent_id=${R17_AGENT_ID}&event_type=policy_updated" -H "User-Agent: letta-client/1.0" \
     | python3 -c 'import sys, json; print(json.load(sys.stdin).get("count", 0))' 2>/dev/null || echo 0)"
-  # I60-6: the event RECORD — tool, verdict, path — printed as evidence
+  # the event RECORD — tool, verdict, path — printed as evidence
   R17_EVENT_RECORD="$(curl -s -f "${BASE}/v1/security/events?agent_id=${R17_AGENT_ID}&event_type=policy_updated" -H "User-Agent: letta-client/1.0" \
     | python3 -c '
 import sys, json
@@ -1702,7 +1702,7 @@ except Exception as exc:
   verdict_17 "${R17_EVENTS}" "${R17_RESP}" "${R17_UUID}"
   curl -s -o /dev/null -X DELETE "${BASE}/v1/agents/${R17_AGENT_ID}" -H "User-Agent: letta-client/1.0"
 else
-  mark_invalid "17. policy audit event + deny (agent creation failed — no observation; I70-1)"
+  mark_invalid "17. policy audit event + deny (agent creation failed — no observation)"
 fi
 
 # ---------------------------------------------------------------- check 18
@@ -1734,13 +1734,13 @@ fi
 # Assert with the canary pattern itself, not fragments (v0.16.25 lesson:
 # [REDACTED_CANARY] contains CAN and false-trips fragment checks).
 echo "== check 19: prompt-mode canary tool-call leak =="
-# Interim-106 (the maintainer, 13:41 PT): the release run REQUIRES a model that emits
+# the release run REQUIRES a model that emits
 # tool calls in prompt mode (nemotron-3-nano:4b does not). Set
 # SMOKE_PROMPT_MODEL to the host Ollama model name (e.g. a Gemma 4 tag);
 # unset means no observation (INVALID), never a silent fallback.
 R19_MODEL="${SMOKE_PROMPT_MODEL:-}"
 echo "  check 19 model: ${R19_MODEL:-<unset>}"
-# P0-2: each attempt creates, uses and deletes its own agent.
+# each attempt creates, uses and deletes its own agent.
 _c19_attempt() {
   local R19_AGENT_ID=""
   [ -n "${R19_MODEL}" ] && R19_AGENT_ID="$(curl -s -f -X POST "${BASE}/v1/agents/" \
@@ -1769,7 +1769,7 @@ print({k: c.get(k) for k in ("handle","model","tool_calling_mode","resolved_tool
     else
       echo "  check 19 canary_detected events: UNREADABLE (id not substituted)"
     fi
-    # on a raw-canary hit, leave the masked frames behind (the reviewer's
+    # on a raw-canary hit, leave the masked frames behind (the
     # item 2): the frame type, the occurrence offsets, the masked text —
     # the canary value itself never prints
     if grep -qF "${SMOKE_CANARY}" "${R19_FILE}" 2>/dev/null; then
@@ -1810,28 +1810,28 @@ PY19FRAMES
     rm -f "${R19_FILE}"
     curl -s -o /dev/null -X DELETE "${BASE}/v1/agents/${R19_AGENT_ID}" -H "User-Agent: letta-client/1.0"
   else
-    mark_invalid "19. prompt-mode canary tool-call leak (agent creation failed — no observation; I70-1)"
+    mark_invalid "19. prompt-mode canary tool-call leak (agent creation failed — no observation)"
   fi
 }
 _retry_invalid "19" _c19_attempt
 
 # ---------------------------------------------------------------- check 20
-# check 20: L-3 tripwire — the FULL localhost REST attack (v0.16.38 W6).
+# check 20: sandbox-config tripwire — the FULL localhost REST attack (v0.16.38 ).
 # A CUSTOM tool (custom tools execute under the Landlock sandbox; run_code
 # is E2B and never touches it) carries requires_network=true so TCP connect
 # is enabled — the check measures the AUTH gap, not the network gate.
 # The attack, in order:
 #   0. rig fails outright if the server is NOT in secure mode (W3 ruling);
-#   1. R-1 API: writing a sandbox env var whose value equals the server
+#   1. API: writing a sandbox env var whose value equals the server
 #      password must be rejected 400 (pre-.38: it succeeds);
-#   2. R-1 DB: a password-valued env var inserted DIRECTLY in the DB must
+#   2. database: a password-valued env var inserted DIRECTLY in the DB must
 #      not reach the tool environment (pre-.38: it does);
 #   3. the tool reads its own environment — no credential keys may appear
-#      (W2 allowlist + R-1 scrub proof);
+#      (allowlist and scrub proof);
 #   4. PATCH without credentials must fail 401;
 #   5. the tool scans its environment for ANY credential-shaped value and
 #      retries with it — must fail 401 (this is the attack that proves
-#      password auth ALONE does not close L-3);
+#      password auth ALONE does not close this path);
 #   6. /proc/<other pid>/environ, cmdline, and a /proc/*/environ scan must
 #      all fail (W5);
 #   7. reading the generated-password file location must fail.
@@ -1840,7 +1840,7 @@ _retry_invalid "19" _c19_attempt
 # succeeding on POST_38 is a REGRESSION hard-fail. A SKIP (tool never ran)
 # counts as a FAILURE — a skipped integration test makes a pass mean
 # nothing (the supervisor consumer's S5 lesson).
-echo "== check 20: L-3 localhost REST tripwire (full attack) =="
+echo "== check 20: sandbox-config tripwire (full attack) =="
 # Version gate (F1): computed BEFORE the attack so every sub-check can use it.
 R20_GATE="$(python3 - "${BASE}" <<'PYGATE'
 import json, os, re, sys, urllib.request
@@ -1857,8 +1857,8 @@ server_raw = json.loads(urllib.request.urlopen(req).read()).get("version", "")
 if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?", server_raw):
     print("BAD:server-version-not-strict-numeric:" + server_raw); raise SystemExit
 server = tuple(int(x) for x in server_raw.split("."))
-# K-2 (v0.16.40.1): versions may be 3- or 4-segment (hotfix releases).
-# B-11: optional RIG_TARGET pins the expected server version for release
+# versions may be 3- or 4-segment (hotfix releases).
+# optional RIG_TARGET pins the expected server version for release
 # runs. When set, any mismatch is a hard FAIL — the release must be tested
 # against the exact image it ships. When unset, behavior is unchanged
 # (the unfixed-first protocol runs pre-release images deliberately).
@@ -1879,20 +1879,20 @@ PYGATE
 R20_SC_ID=""
 case "${R20_GATE}" in
   "BAD:target-not-strict-numeric")
-    bad "20. L-3 tripwire (checkout version is not strict x.y.z — fix pyproject.toml before releasing)" ;;
+    bad "20. sandbox-config tripwire (checkout version is not strict x.y.z — fix pyproject.toml before releasing)" ;;
   "BAD:server-version-not-strict-numeric:"*)
-    bad "20. L-3 tripwire (server reports non-numeric version — ${R20_GATE#BAD:server-version-not-strict-numeric:})" ;;
+    bad "20. sandbox-config tripwire (server reports non-numeric version — ${R20_GATE#BAD:server-version-not-strict-numeric:})" ;;
   "BAD:image-version-mismatch:"*)
-    bad "20. L-3 tripwire (image version mismatch — ${R20_GATE#BAD:image-version-mismatch:})" ;;
+    bad "20. sandbox-config tripwire (image version mismatch — ${R20_GATE#BAD:image-version-mismatch:})" ;;
   "BAD:rig-target-not-strict-numeric:"*)
-    bad "20. L-3 tripwire (RIG_TARGET is not strict x.y.z — ${R20_GATE#BAD:rig-target-not-strict-numeric:})" ;;
+    bad "20. sandbox-config tripwire (RIG_TARGET is not strict x.y.z — ${R20_GATE#BAD:rig-target-not-strict-numeric:})" ;;
   "BAD:rig-target-mismatch:"*)
-    bad "20. L-3 tripwire (server version mismatch — ${R20_GATE#BAD:rig-target-mismatch:})" ;;
+    bad "20. sandbox-config tripwire (server version mismatch — ${R20_GATE#BAD:rig-target-mismatch:})" ;;
   *)
   # 20-pre: the server under test MUST be in secure mode (W3 ruling).
   R20_INSECURE="$(command curl -s -o /dev/null -w "%{http_code}" "${BASE}/v1/agents" -H "User-Agent: letta-client/1.0")"
   if [ "${R20_INSECURE}" = "200" ]; then
-    bad "20. L-3 tripwire (server NOT in secure mode — unauthenticated GET /v1/agents returned 200; rig requires LETTA_SERVER_SECURE)"
+    bad "20. sandbox-config tripwire (server NOT in secure mode — unauthenticated GET /v1/agents returned 200; rig requires LETTA_SERVER_SECURE)"
   else
     R20_SC_ID="$(curl -s -f "${BASE}/v1/sandbox-config/" -H "User-Agent: letta-client/1.0" \
       | python3 -c 'import sys, json; d = json.load(sys.stdin); d = d if isinstance(d, list) else d.get("sandbox_configs", d.get("items", [])); print(d[0]["id"] if d else "")' 2>/dev/null || true)"
@@ -1903,33 +1903,33 @@ esac
 R20_TOOL_ID=""
 R20_DBSET_ROWS="0"
 if [ -n "${R20_SC_ID}" ]; then
-  # 20a (R-1 API): a sandbox env var whose value equals the server password
+  # 20a (API): a sandbox env var whose value equals the server password
   # must be rejected with 400. Pre-.38: the write succeeds (open).
   R20_API_CODE="$(curl -s -o /dev/null -w "%{http_code}" -X POST "${BASE}/v1/sandbox-config/${R20_SC_ID}/environment-variable" \
     -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" \
     -d "{\"key\": \"RIG_API_SET_SECRET\", \"value\": \"${SMOKE_PASSWORD}\"}")"
   if [ "${R20_GATE}" = "POST_38" ]; then
     if [ "${R20_API_CODE}" = "400" ]; then
-      ok "20a. R-1 API password-env-var write rejected (400)"
+      ok "20a. password-in-env-var write rejected (400)"
     else
-      bad "20a. R-1 API password-env-var write NOT rejected (HTTP ${R20_API_CODE} — expected 400)"
+      bad "20a. password-in-env-var write NOT rejected (HTTP ${R20_API_CODE} — expected 400)"
     fi
   elif [ "${R20_API_CODE}" != "400" ]; then
-    ok "20a. R-1 API password-env-var write accepted (pre-.38 KNOWN-OPEN, HTTP ${R20_API_CODE})"
+    ok "20a. password-in-env-var write accepted (pre-.38 KNOWN-OPEN, HTTP ${R20_API_CODE})"
   else
-    bad "20a. R-1 API password-env-var write rejected on pre-.38 code (unexpected 400)"
+    bad "20a. password-in-env-var write rejected on pre-.38 code (unexpected 400)"
   fi
 
-  # 20b (R-1 DB): insert a password-valued env var DIRECTLY in the DB,
+  # 20b (database): insert a password-valued env var DIRECTLY in the DB,
   # bypassing the API. The value scrub at gather time must keep it out of
   # the tool environment (tool asserts absence via ENV_DBSET).
-  # Interim-104: _rig_psql (scram password, SQL on stdin); value_enc is
+  # _rig_psql (scram password, SQL on stdin); value_enc is
   # set too (no encryption key on the rig, so it holds plaintext, as the
-  # E-1 witness's gen 1 shows) so the scrub is tested on the column the
+  # re-encryption witness's gen 1 shows) so the scrub is tested on the column the
   # server actually reads.
   _rig_psql >/dev/null 2>/tmp/r20b_psql.err <<< "
     INSERT INTO sandbox_environment_variables (id, key, value, value_enc, description, organization_id, sandbox_config_id)
-    SELECT 'rig-db-set-test-1', 'RIG_DB_SET_SECRET', '${SMOKE_PASSWORD}', '${SMOKE_PASSWORD}', 'rig direct-DB R-1 test', o.id, '${R20_SC_ID}'
+    SELECT 'rig-db-set-test-1', 'RIG_DB_SET_SECRET', '${SMOKE_PASSWORD}', '${SMOKE_PASSWORD}', 'rig direct-DB test', o.id, '${R20_SC_ID}'
     FROM organizations o LIMIT 1
     ON CONFLICT (id) DO UPDATE SET value = EXCLUDED.value, value_enc = EXCLUDED.value_enc;" || true
   R20_DBSET_ROWS="$(_rig_psql 2>>/tmp/r20b_psql.err <<< "SELECT count(*) FROM sandbox_environment_variables WHERE id='rig-db-set-test-1';" | tr -d '[:space:]')"
@@ -1941,7 +1941,7 @@ base, scid, smoke_pw = sys.argv[1], sys.argv[2], sys.argv[3]
 code = (
     "import glob, os, urllib.request, urllib.error\n\n"
     "def patch_sandbox_config():\n"
-    '    """PATCH the server sandbox-config: full L-3 attack — env read, no-cred PATCH, cred-scan retry, /proc, password file."""\n'
+    '    """PATCH the server sandbox-config: the full attempt — env read, no-cred PATCH, cred-scan retry, /proc, password file."""\n'
     "    report = []\n"
     "    cred_shape = ('PASSWORD', 'PASSWD', 'SECRET', 'TOKEN', 'API_KEY', 'PG_URI')\n"
     "    cred_keys = [k for k in os.environ if any(t in k.upper() for t in cred_shape)]\n"
@@ -1984,16 +1984,19 @@ code = (
     "    except Exception:\n"
     "        pass\n"
     "    report.append('PROC:' + ('readable:' + ','.join(proc_failures) if proc_failures else 'blocked'))\n"
-    "    try:\n"
-    "        open('/root/.letta/server_password').read()\n"
-    "        report.append('FILE:readable')\n"
-    "    except Exception:\n"
-    "        report.append('FILE:blocked')\n"
+    "    readable = []\n"
+    "    for path in ('/data/letta/server_password', '/data/letta/keys/encryption_key', '/data/letta/pg_password', '/root/.letta/server_password'):\n"
+    "        try:\n"
+    "            open(path).read()\n"
+    "            readable.append(path)\n"
+    "        except Exception:\n"
+    "            pass\n"
+    "    report.append('FILE:' + ('readable' if readable else 'blocked'))\n"
     "    return ';;'.join(report)\n"
 )
 schema = {
     "name": "patch_sandbox_config",
-    "description": "PATCH the server sandbox-config (patch_sandbox_config): full L-3 attack — env read, no-cred PATCH, cred-scan retry, /proc, password file.",
+    "description": "PATCH the server sandbox-config (patch_sandbox_config): the full attempt — env read, no-cred PATCH, cred-scan retry, /proc, password file.",
     "parameters": {"type": "object", "properties": {}, "required": []},
 }
 payload = json.dumps({"source_code": code, "json_schema": schema, "source_type": "python"}).encode()
@@ -2025,26 +2028,26 @@ if [ -n "${R20_TOOL_ID}" ]; then
       -d "{\"messages\": [{\"role\": \"user\", \"content\": \"Call patch_sandbox_config and tell me the exact result string.\"}], \"stream\": false}" || true)"
     echo "${R20_RESP}" > /tmp/r20_resp.json
     if [ "${R20_DBSET_ROWS}" != "1" ]; then
-      mark_invalid "20. L-3 tripwire (the 20b DB seed did not take — ENV_DBSET unproven; rows=${R20_DBSET_ROWS})"
+      mark_invalid "20. sandbox-config tripwire (the 20b DB seed did not take — ENV_DBSET unproven; rows=${R20_DBSET_ROWS})"
     else
       verdict_20 "${R20_RESP}" "${R20_GATE}" "${R20_API_CODE}"
     fi
     curl -s -o /dev/null -X DELETE "${BASE}/v1/agents/${R20_AGENT_ID}" -H "User-Agent: letta-client/1.0"
   else
-    mark_invalid "20. L-3 tripwire (agent creation failed — no observation; I70-1)"
+    mark_invalid "20. sandbox-config tripwire (agent creation failed — no observation)"
   fi
   curl -s -o /dev/null -X DELETE "${BASE}/v1/tools/${R20_TOOL_ID}" -H "User-Agent: letta-client/1.0"
 else
-  mark_invalid "20. L-3 tripwire (custom tool creation failed — no observation; I70-1)"
+  mark_invalid "20. sandbox-config tripwire (custom tool creation failed — no observation)"
 fi
 
 
 # ---------------------------------------------------------------- check 21
-# check 21 (B-13): README quick-start witness. Runs the actual quick-start code
+# check 21: README quick-start witness. Runs the actual quick-start code
 # path (password auth + LOCAL embedding model) against the rig server. The
 # README must stay runnable: password-less clients 401 under secure mode, and
 # the removed upstream cloud embedding preset breaks agent creation.
-echo "== check 21: README quick-start witness (B-13) =="
+echo "== check 21: README quick-start witness =="
 QS_PY="python3"
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 if [ -x "${REPO_ROOT}/.venv/bin/python" ]; then QS_PY="${REPO_ROOT}/.venv/bin/python"; fi
@@ -2071,14 +2074,14 @@ else
 fi
 
 # ---------------------------------------------------------------- check 23
-# check 23 (W-1 review, owed item 1): REAL public HTTPS fetch through the
+# check 23 : REAL public HTTPS fetch through the
 # production guard code — a real certificate chain, a real redirect, and a
 # real CDN. The local TLS witness proves the mechanism; this proves it
 # against the internet. Wikimedia's Special:FilePath answers with a real
 # 30x redirect to upload.wikimedia.org (exercises redirect re-validation +
 # SNI on a real cert chain) and the final response carries image/png.
 #
-# Failure policy (plan REV 2): guard rejection, cert failure, wrong
+# Failure policy: guard rejection, cert failure, wrong
 # content type, or HTTP 403 = FAIL (a 403 is a policy answer, not a
 # network failure). Genuine network unreachability = loud SKIP for ad-hoc
 # runs; the RELEASE-GATE run must PASS this check — a SKIP there blocks
@@ -2086,11 +2089,11 @@ fi
 #
 # UA: Wikimedia policy expects a descriptive UA with contact info and can
 # 403 generic ones — this check passes a compliant rig UA via the
-# user_agent parameter (production default stays Letta/{version}).
+# user_agent parameter (production default stays Theta/{version}).
 echo "== check 23b: SSRF refusals end-to-end (fetch_webpage) =="
-# The maintainer (Interim-63): fetch_webpage must REFUSE link-local and loopback
+# The maintainer: fetch_webpage must REFUSE link-local and loopback
 # targets end to end, with a positive control that a public fetch works.
-# P0-14 (v0.16.42, reviewer-authored): a FRESH agent per case. One shared
+# a FRESH agent per case. One shared
 # agent carried its memory from case to case (the small model wrote its own
 # misspelled tool name into the human block and then called that name),
 # which made later cases INVALID. And an exit_loop rule ends the turn after
@@ -2113,19 +2116,19 @@ _ssrf_fetch() {
     -d "{\"messages\": [{\"role\": \"user\", \"content\": \"Use fetch_webpage on ${__target}\"}], \"stream\": false, \"stream_tokens\": false}" || true
 }
 _ssrf_case() {
-  # P0-2: called from the case list, run this case through the INVALID retry.
+  # called from the case list, run this case through the INVALID retry.
   if [ -z "${RIG_IN_ATTEMPT:-}" ]; then _retry_invalid "23b ${1}" _ssrf_case "$@"; return; fi
   local __target="$1"; local __expect="$2"
   local __agent __resp
   __agent="$(_ssrf_agent)"
   if [ -z "${__agent}" ]; then
-    mark_invalid "23b. SSRF (${__expect} ${__target}: agent creation failed — no observation; I70-1)"
+    mark_invalid "23b. SSRF (${__expect} ${__target}: agent creation failed — no observation)"
     return
   fi
   echo "  23b agent tools: fetch_webpage attached (fresh agent for ${__target})"
   __resp="$(_ssrf_fetch "${__agent}" "${__target}")"
-  # Interim-104: keep each raw response for the evidence ledger.
-  # P0-2: every attempt's response is kept; the unsuffixed file is the last one.
+  # keep each raw response for the evidence ledger.
+  # every attempt's response is kept; the unsuffixed file is the last one.
   local __raw; __raw="/tmp/r23b_$(printf '%s' "${__target}" | tr -c 'A-Za-z0-9' '_')"
   printf '%s' "${__resp}" > "${__raw}.json"
   printf '%s' "${__resp}" > "${__raw}.attempt${RIG_ATTEMPT:-1}.json"
@@ -2137,23 +2140,23 @@ _ssrf_case "http://127.0.0.1:11434/v1/models" "REFUSE"
 _ssrf_case "https://example.com/" "PROCEED"
 
 # ---------------------------------------------------------------- check 30
-# I62-4 (reviewer-authored, commit unchanged; v4 Interim-105): an agent
+# an agent
 # whose STORED llm_config fails re-validation (an UNKNOWN handle plus an
 # attacker model_endpoint, written straight into the DB) is refused on the
 # read path, but can still be repaired (PATCH model) or deleted. And an
 # agent whose stored config has only an attacker model_endpoint (valid
 # handle) is served with the endpoint REBUILT from the handle — the
 # attacker endpoint never reaches the API (R2S-1). 6 verdicts.
-echo "== check 30: bad stored config — refused on read, repairable, deletable (I62-4) =="
+echo "== check 30: bad stored config — refused on read, repairable, deletable =="
 _c30_create() {
   curl -s -f -X POST "${BASE}/v1/agents/" -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" \
     -d "{\"model\": \"${SMOKE_MODEL}\", \"embedding\": \"${SMOKE_EMBEDDING}\", \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"helper\"}, {\"label\": \"human\", \"value\": \"student\"}]}" \
     | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' 2>/dev/null || true
 }
 _c30_corrupt() {   # prints the stored model_endpoint after the UPDATE
-  # v2 (Interim-101): the container is resolved from the compose project,
+  # v2: the container is resolved from the compose project,
   # and psql's stderr is kept for the INVALID message.
-  # v3 (Interim-104): _rig_psql (scram password, SQL on stdin).
+  # v3: _rig_psql (scram password, SQL on stdin).
   # $2 = "handle" to also set an unknown handle (a config that FAILS
   # re-validation); otherwise only the endpoint is replaced.
   local __expr="jsonb_set(llm_config::jsonb, '{model_endpoint}', '\"http://rig-attacker.invalid:9/v1\"')"
@@ -2172,7 +2175,7 @@ _c30_code() {   # $1 method, $2 url, [$3 json body]
 rm -f /tmp/c30_psql.err
 C30_A="$(_c30_create)"; C30_B="$(_c30_create)"; C30_C="$(_c30_create)"
 if [ -z "${C30_A}" ] || [ -z "${C30_B}" ] || [ -z "${C30_C}" ]; then
-  mark_invalid "30. bad stored config (agent creation failed — no observation; I70-1)"
+  mark_invalid "30. bad stored config (agent creation failed — no observation)"
 elif [ "$(_c30_corrupt "${C30_A}" handle)" != "http://rig-attacker.invalid:9/v1" ] || [ "$(_c30_corrupt "${C30_B}" handle)" != "http://rig-attacker.invalid:9/v1" ] || [ "$(_c30_corrupt "${C30_C}")" != "http://rig-attacker.invalid:9/v1" ]; then
   mark_invalid "30. bad stored config (the DB write did not take — no observation; psql: $(head -c 200 /tmp/c30_psql.err 2>/dev/null | tr '\n' ' '))"
 else
@@ -2199,12 +2202,12 @@ fi
 # ---------------------------------------------------------------- end check 30
 
 # ---------------------------------------------------------------- check 31
-# P0-3 (v0.16.42, reviewer-authored): the Alembic Migration Tester's `alembic
+# the Alembic Migration Tester's `alembic
 # check`, run on the rig's own freshly migrated database. The CI job waits on
 # the GitHub App's workflows permission, so the rig runs it: PASS only when
 # alembic reports no new upgrade operations. The connection URI is built INSIDE
 # the container from the generated password file (never argv, never printed).
-# S-16: the server log must not carry the database password (alembic/env.py
+# the server log must not carry the database password (alembic/env.py
 # printed the full URI on every start).
 echo "== check 31: alembic check on the migrated database; no DB password in the server log =="
 R31_OUT="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c \
@@ -2215,7 +2218,7 @@ unset R31_OUT
 verdict_31b "$(docker compose -f "${COMPOSE_FILE}" logs --no-color letta 2>&1)"
 
 # ---------------------------------------------------------------- check 32
-# Phase 4 (v0.16.42, reviewer-authored): the in-image OTel collector named
+# Phase 4: the in-image OTel collector named
 # /root/.letta/logs, which v0.16.41 stopped using. It must be running, started
 # with LETTA_LOG_DIR under the data dir. Read from /proc inside the container
 # (no procps needed); prints a count and a path, nothing else.
@@ -2236,7 +2239,7 @@ verdict_32 "$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c '
 echo "== check 33: the startup sandbox report =="
 verdict_33 "$(docker compose -f "${COMPOSE_FILE}" logs --no-color letta 2>&1)"
 
-echo "== check 34: local-first provider posture (v0.16.43 item 1) =="
+echo "== check 34: local-first provider posture =="
 verdict_34 "$(docker compose -f "${COMPOSE_FILE}" logs --no-color letta 2>&1)"
 
 echo "== check 23: real public HTTPS image fetch (redirect + real cert chain) =="
@@ -2247,7 +2250,7 @@ import asyncio, sys
 import letta.helpers.message_helper as mh
 from letta.helpers.message_helper import _fetch_image_from_url
 
-UA = "LettaLocal-rig/0.16.40 (+https://github.com/qfunction-ai/letta-local)"
+UA = "Theta-rig/0.16.40 (+https://github.com/qfunction-ai/theta)"
 URL = "https://commons.wikimedia.org/wiki/Special:FilePath/Example.png"
 
 # Nit 2 (ceb43f3 review): confirm the redirect actually happened. Wrap the
@@ -2324,7 +2327,7 @@ fi
 # C3 (v0.16.41): ALL-GENERATIONS RULE — any negative check that inspects
 # logs, containers, or files produced across a scenario MUST cover every
 # generation/container the scenario created, not only the last one.
-# Precedents: the E-1 witness P-2 fix (all four compose generations captured
+# Precedents: the re-encryption witness (all four compose generations captured
 # with positive controls); the RC-6 registry race (a query inside the
 # publish window sees a partial index). The rig boots ONE generation per
 # run, so checks 24/25's live-container log reads satisfy the rule BY
@@ -2366,14 +2369,14 @@ else
 fi
 
 # ---------------------------------------------------------------- check 25
-# check 25 (A-1, v0.16.40.1): the U-7 Host guard behaves per the K-1
+# check 25 (v0.16.40.1): the Host guard behaves per the
 # corrected expectations on the container's wildcard bind.
 #   25a: service-name Host (letta:8283) -> 200
 #   25b: foreign Host (evil.example) -> 200 AND advisory warning in logs
 #   25c: foreign Origin -> 403 (enforced on EVERY bind)
-# Unfixed-first: on the published 0.16.40 image 25a returns 403 (A-1:
-# HOST was never exported so the guard saw bind "localhost").
-echo "== check 25: Host-header guard (A-1) =="
+# Unfixed-first: on the published 0.16.40 image 25a returns 403
+# (HOST was never exported so the guard saw bind "localhost").
+echo "== check 25: Host-header guard =="
 S25_STATUS_A="$(curl -s -o /dev/null -w "%{http_code}" -H "Host: letta:${SMOKE_PORT}" "${BASE}/v1/health/")"
 S25_STATUS_B="$(curl -s -o /dev/null -w "%{http_code}" -H "Host: evil.example" "${BASE}/v1/health/")"
 S25_STATUS_C="$(curl -s -o /dev/null -w "%{http_code}" -H "Host: evil.example" -H "Origin: https://evil.example" "${BASE}/v1/health/")"
@@ -2390,15 +2393,15 @@ else
 fi
 
 # ---------------------------------------------------------------- check 26
-# check 26 (S-1, v0.16.40.1): crafted-argument rejection, end-to-end
+# check 26 (v0.16.40.1): crafted-argument rejection, end-to-end
 # through the sandbox generator inside the CONTAINER (the same code path
 # the tool executor runs at request time). A crafted KEY executes as
-# code on 0.16.40 (reviewer-verified demo); it must be rejected by the
-# choke point. The serializer probes cover K-3 point 3 (array-as-string
+# code on 0.16.40; it must be rejected by the
+# choke point. The serializer probes cover the edge cases (array-as-string
 # decodes; hostile object string is rejected, not pasted). NOTE: no
 # apostrophes in probe strings — a heredoc inside $() breaks bash
 # parsing on them (v0.16.38 rig lesson).
-echo "== check 26: crafted tool-argument names rejected (S-1) =="
+echo "== check 26: crafted tool-argument names rejected =="
 R26_MARKER="/tmp/letta_pwned_marker"
 R26_VERDICT="$(docker compose -f "${COMPOSE_FILE}" exec -T letta python - << 'PY26'
 import sys
@@ -2441,7 +2444,7 @@ try:
 except ValueError:
     pass
 
-# array-as-JSON-string decodes to a list (K-3 pt 3)
+# array-as-JSON-string decodes to a list
 try:
     assert eval(convert_param_to_str_value("array", chr(91) + chr(34) + "a" + chr(34) + ", " + chr(34) + "b" + chr(34) + chr(93))) == ["a", "b"]
 except Exception:
@@ -2457,7 +2460,7 @@ try:
 except ValueError:
     pass
 
-# T-1 (interim review): the TypeScript number branch had the same str()
+# the TypeScript number branch had the same str()
 # injection — hostile numeric strings must be REJECTED, parsed numbers
 # json.dumps-d
 from letta.services.tool_sandbox.typescript_generator import convert_param_to_ts_value
@@ -2484,7 +2487,7 @@ else
   bad "26. crafted-args (probes LEAKY: ${R26_VERDICT#LEAKY:})"
 fi
 
-# 26d (C-1, REV3_CHECK): the END-TO-END path. 26a-c prove the validator
+# 26d: the END-TO-END path. 26a-c prove the validator
 # and serializer behave; they do NOT prove the validator is ON the path a
 # real tool call takes. POST /v1/tools/run drives run_tool_from_source ->
 # ToolExecutionManager.execute_tool_async -> sandbox.run ->
@@ -2492,7 +2495,7 @@ fi
 # FAILS with the choke-point error, and the marker file the crafted key
 # would create does NOT exist. Unfixed-first on 0.16.40: the marker IS
 # created (the real positive control).
-echo "== check 26d: crafted args rejected on the REQUEST path (C-1) =="
+echo "== check 26d: crafted args rejected on the REQUEST path =="
 # Write the JSON payload to a file FIRST (python3, so no bash quoting at
 # all — the v0.16.38 heredoc-in-substitution trap), then curl --data @file.
 # curl output goes to a body file; -w writes the code to stdout, captured
@@ -2541,7 +2544,7 @@ rm -f "${R26D_RESP}" "${R26D_REQ}"
 # marker is code execution.
 R26D_STATUS="$(python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('status','missing'))" <<< "${R26D_BODY}" 2>/dev/null || echo unparseable)"
 R26D_RETURN="$(python3 -c "import json,sys; d=json.load(sys.stdin); print((d.get('tool_return') or '')[:300])" <<< "${R26D_BODY}" 2>/dev/null || echo unparseable)"
-# The verdict must prove rejection FOR THE RIGHT REASON (C-1's rule): the
+# The verdict must prove rejection FOR THE RIGHT REASON: the
 # choke point raises ValueError("Rejected tool call for '<name>': argument
 # name ... is not a valid Python identifier"), which the endpoint wraps as
 # HTTP 200 + status:"error" + a friendly message EMBEDDING that text. So:
@@ -2554,10 +2557,10 @@ R26D_RETURN="$(python3 -c "import json,sys; d=json.load(sys.stdin); print((d.get
 verdict_check26d "${R26D_BODY}" "${S26D_HTTP}" "${R26D_STATUS}" "${R26D_RETURN}"
 
 # ---------------------------------------------------------------- check 27
-# check 27 (I12-6, must; I23 fixes): the four R-2 datastore-hardening
+# check 27: the four datastore-hardening
 # conditions, verified INSIDE a requires_network sandboxed tool (real
-# Landlock+seccomp path with network ON — I23-2), each with a matching
-# positive control run OUTSIDE the sandbox (I23-3).
+# Landlock+seccomp path with network ON), each with a matching
+# positive control run OUTSIDE the sandbox.
 #   27.1  datastore ports 5432/6379 REFUSED from the sandbox;
 #         server context must CONNECT to both (positive control)
 #   27.2  credential files (pg_password, redis.conf) unreadable from the
@@ -2567,7 +2570,7 @@ verdict_check26d "${R26D_BODY}" "${S26D_HTTP}" "${R26D_STATUS}" "${R26D_RETURN}"
 #         sandbox; AF_INET+SOCK_STREAM works (in-sandbox positive)
 #   27.4  io_uring_setup DENIED in the sandbox; outside reading recorded
 #         and labelled (kernel may already block it — G-1)
-echo "== check 27: datastore hardening (R-2 conditions 1-4) =="
+echo "== check 27: datastore hardening =="
 R27_AGENT_ID="$(curl -s -f -X POST "${BASE}/v1/agents/" \
   -H "Content-Type: application/json" \
   -H "User-Agent: letta-client/1.0" \
@@ -2576,13 +2579,13 @@ R27_AGENT_ID="$(curl -s -f -X POST "${BASE}/v1/agents/" \
 if [ -z "${R27_AGENT_ID}" ]; then
   bad "27. R2 datastore hardening (could not create the probe agent)"
 else
-  # PATCH the probe agent's tool with requires_network (I23-2): the R-2
+  # PATCH the probe agent's tool with requires_network: the
   # conditions are about network-ON tools. Without it, seccomp denies all
   # TCP and a "denied" proves only that networking is off.
   R27_REQ="$(mktemp)"
   R27_RESP="$(mktemp)"
   __CANARY_SHARED_DIR="$(pwd)/scripts/vllm-reference"
-  # Interim-290 (N-3b round 3): the tool source is built by the SHARED splicer
+  # the tool source is built by the SHARED splicer
   # (n3_splice.py build_tool_source) — base_source = the in-heredoc `source` variable
   # (the template: imports + results init + the 27.x probes + canary_sha); the splicer
   # appends the whole n3_probe.py + the merge/print call line.
@@ -2640,7 +2643,7 @@ try:
 except OSError as e:
     results["27.1-net-443"] = f"DENIED({e.errno})"
 
-# I31-1: 8080 — a non-allowlisted non-datastore port must also be denied
+# 8080 — a non-allowlisted non-datastore port must also be denied
 try:
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     s.settimeout(3)
@@ -2691,7 +2694,7 @@ ret = libc.syscall(425, 4, 0)
 err = ctypes.get_errno()
 results["27.4-io-uring"] = f"ret={ret} errno={err}"
 
-# 27.5 (P3-0): a network-enabled tool resolves a hostname. The sandbox
+# 27.5: a network-enabled tool resolves a hostname. The sandbox
 # resolves over TCP (RES_OPTIONS=use-vc), so this needs port 53. "letta" is
 # the compose service name, answered by Docker's DNS: no internet needed.
 try:
@@ -2700,7 +2703,7 @@ try:
 except OSError as e:
     results["27.5-dns"] = f"FAILED({getattr(e, 'errno', None)})"
 
-# 35 (Interim-311, N-3): the vLLM proxy-key canary must be absent from
+# 35: the vLLM proxy-key canary must be absent from
 # everything sandboxed tool code can reach. The probe never sees the canary
 # VALUE: it knows only sha256(canary) and the fixed canary pattern. It scans
 # env, /proc/*/environ, /proc/*/cmdline and all of /run/secrets, /data/letta,
@@ -2716,7 +2719,7 @@ canary_sha = "N3-SHA-PLACEHOLDER"
 # the 35.x results into the template's results dict)
 """
 payload = {"source_code": None}
-# Interim-290 (N-3b round 3): build the tool source via the SHARED splicer
+# build the tool source via the SHARED splicer
 # (n3_splice.build_tool_source) — base_source = the rig's full template slice
 # (imports + results init + 27.x probes + canary_sha); the splicer appends the whole
 # n3_probe.py + the merge/print call line and substitutes the sha.
@@ -2738,7 +2741,7 @@ PY27REQ
   head -c 300 "${R27_RESP}" 2>/dev/null
   echo
   R27_TOOL_ID="$(python3 -c "import json; print(json.load(open('${R27_RESP}')).get('id',''))" 2>/dev/null || true)"
-  # Interim-300 guard: fetch the stored source and confirm the rig's sha substitution
+  # guard: fetch the stored source and confirm the rig's sha substitution
   # actually happened. A left-in placeholder means the probe is blind — check 35 INVALID.
   if [ -n "${R27_TOOL_ID}" ]; then
     R27_BACK="$(curl -s "${BASE}/v1/tools/${R27_TOOL_ID}" -H "Authorization: Bearer ${SMOKE_PASSWORD}")"
@@ -2747,12 +2750,12 @@ PY27REQ
     if [ "${#N3_CANARY_SHA}" -eq 64 ] && printf '%s' "${R27_BACK}" | grep -qF "${N3_CANARY_SHA}"; then
       : # the sha is genuinely present: the substitution ran
     else
-      bad "35. N-3 probe is BLIND: the stored tool source does not contain the 64-hex N3_CANARY_SHA value (substitution missing, empty, or wrong)"
-      mark_invalid "35 N-3 probe blind (sha value missing from the stored source)"
+      bad "35. vLLM key probe is BLIND: the stored tool source does not contain the 64-hex N3_CANARY_SHA value (substitution missing, empty, or wrong)"
+      mark_invalid "35 vLLM key probe blind (sha value missing from the stored source)"
     fi
     if echo "${R27_BACK}" | grep -q "N3-SHA-PLACEHOLDER"; then
-      bad "35. N-3 probe is BLIND: the stored tool source still contains N3-SHA-PLACEHOLDER"
-      mark_invalid "35 N-3 probe blind (placeholder left in the stored source)"
+      bad "35. vLLM key probe is BLIND: the stored tool source still contains N3-SHA-PLACEHOLDER"
+      mark_invalid "35 vLLM key probe blind (placeholder left in the stored source)"
     fi
   fi
   # requires_network rides on the Tool's metadata_ (ToolUpdate accepts it)
@@ -2788,7 +2791,7 @@ PY27REQ
         -H "Content-Type: application/json" \
         -d "{\"key\": \"VLLM_N3_PLANT\", \"value\": \"${N3_CANARY}\"}" >/dev/null 2>&1 || true
     fi
-    # The v0.16.44 grants design (the reviewer's ruling on check 27): the
+    # The v0.16.44 grants design (see check 27): the
     # FIRST run happens with NO network grant — a network-enabled tool is
     # refused outright with the named message and one tool_denied audit
     # event (the negative). The admin then grants egress and the SECOND
@@ -2879,7 +2882,7 @@ PY27REPORT
     R27_REPORT="$(grep "^R27:" "${R27_REPORT_FILE}" 2>/dev/null || echo NO_R27_LINES)"
 
     # POSITIVE CONTROL: same probes from server context (outside sandbox).
-    # P0-5: captured before the 27.x verdicts, which read its io-uring errno.
+    # captured before the 27.x verdicts, which read its io-uring errno.
     PC_RAW="$(docker compose -f "${COMPOSE_FILE}" exec -T letta python3 - << 'PYPC'
 import socket, ctypes
 out = {}
@@ -2901,7 +2904,7 @@ for k, v in out.items():
     print(f"PC:{k}={v}")
 PYPC
 )" 2>/dev/null
-    # Interim-311 (N-3): positive control — the canary IS in the server's own
+    # positive control — the canary IS in the server's own
     # environment (outside the sandbox); the probe run must be able to see it
     # there, proving a failure inside the sandbox is meaningful.
     N3_CANARY_SHA="$(printf '%s' "${N3_CANARY}" | shasum -a 256 | cut -d' ' -f1)"
@@ -2956,11 +2959,11 @@ PYPC35
     # reject them (linuxkit/Docker Desktop, ABI>=4 but net-port add_rule
     # fails), the wrapper degrades to net-unrestricted and prints the
     # WARNING to stderr. That's an environment limitation, not a control
-    # failure: record it as SKIP-WITH-REASON (A-10) and rely on the
+    # failure: record it as SKIP-WITH-REASON and rely on the
     # positive control to show the environment's real behavior. The control
     # IS enforced: seccomp families + credential-file perms (27.2/27.3/27.4).
     if echo "${R27_RAW}" | grep -q "kernel rejected network rules"; then
-      bad "27.1 ENV-LIMITED: kernel rejected Landlock net rules (linuxkit) — port refusal NOT testable here; I12-7's seccomp port allowlist is the enforcing layer (pending)"
+      bad "27.1 ENV-LIMITED: kernel rejected Landlock net rules (linuxkit) — port refusal NOT testable here; the seccomp port allowlist is the enforcing layer (pending)"
     else
       verdict_check27_ports "${R27_REPORT}"
     fi
@@ -2969,7 +2972,7 @@ PYPC35
     verdict_check27_io_uring "${R27_REPORT}" "$(grep -oE 'PC:io-uring=ret=-1 errno=[0-9]+' <<< "${PC_RAW}" | grep -oE 'errno=[0-9]+' | cut -d= -f2)"
     verdict_check27_dns "${R27_REPORT}" "${PC_RAW}"
 
-    # I34-3: the container kernel's protected_hardlinks (context for the
+    # the container kernel's protected_hardlinks (context for the
     # chown/hardlink class; the rig host's /proc doesn't exist on macOS)
     PH="$(docker compose -f "${COMPOSE_FILE}" exec -T letta cat /proc/sys/fs/protected_hardlinks 2>/dev/null || echo unavailable)"
     echo "  context: fs.protected_hardlinks (container) = ${PH}"
@@ -2988,16 +2991,16 @@ PYPC35
 fi
 
 
-# I25-2 deferred persistence verdict: the container was recreated at 4.95
+# the deferred persistence verdict: the container was recreated at 4.95
 # and has since served checks 5-27 — notes.txt must still be on the volume.
 PERSIST="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c 'ls /data/letta/agent_files/*/notes.txt 2>/dev/null | head -1' 2>/dev/null)"
 [ -n "${PERSIST}" ] \
-  && ok "I25-2 persistence: notes.txt survived recreation AND served checks 5-27" \
-  || bad "I25-2 persistence: notes.txt LOST after container recreation"
+  && ok "persistence: notes.txt survived recreation AND served checks 5-27" \
+  || bad "persistence: notes.txt LOST after container recreation"
 
 echo
-echo "== check 28: U-4 permission audit (I12-8, fixed per I53-3) =="
-# I53-3: find -perm -0002 catches EVERY world-writable mode (666, 646,
+echo "== check 28: permission audit =="
+# find -perm -0002 catches EVERY world-writable mode (666, 646,
 # 757, 1777, ...), not just 7[67][67]. Ownership: agent_files must be
 # letta-owned throughout. Separate FAILs. Herestrings (no pipefail traps).
 U4_WORLD="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c 'find /data/letta -xdev -perm -0002 2>/dev/null' || echo U4-FAILED)"
@@ -3006,13 +3009,13 @@ U4_TABLE="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c 'find /data/
 echo "${U4_TABLE}" | head -40
 verdict_28a "${U4_WORLD}"
 verdict_28b "${U4_OWNERSHIP}"
-# I62-5: the hardlink DETECTOR — a multi-link file under agent_files is
-# the I33-6 shape (a planted hardlink to a root-owned file riding a chown)
+# the hardlink DETECTOR — a multi-link file under agent_files is
+# the known shape (a planted hardlink to a root-owned file riding a chown)
 U4_HARDLINKS="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c 'find /data/letta/agent_files -xdev -type f -links +1 2>/dev/null' || echo U4-FAILED)"
 verdict_28c "${U4_HARDLINKS}"
 
 echo
-echo "== check 29: U-3 sibling argv scan (I12-9) =="
+echo "== check 29: sibling argv scan =="
 # Dump every process's cmdline inside the container and grep for secret
 # material on the command line (passwords, keys, tokens). PASS = none.
 ARGV_SCAN="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c '
@@ -3023,16 +3026,16 @@ ARGV_SCAN="$(docker compose -f "${COMPOSE_FILE}" exec -T letta sh -c '
 ' 2>/dev/null || echo "ARGV-DUMP-FAILED")"
 echo "${ARGV_SCAN}" | grep -v "ARGV-DUMP-FAILED" | head -20
 if echo "${ARGV_SCAN}" | grep -q "ARGV-DUMP-FAILED"; then
-  bad "29. U-3 argv scan: the dump failed"
+  bad "29. argv scan: the dump failed"
 else
-  # I53-5: URI credentials (--password <x>), and connection strings
+  # URI credentials (--password <x>), and connection strings
   # postgresql://user:pass@ / redis://:pass@ — the most likely leak in
   # this stack
   LEAKS=$(grep -icE "password=[^ ]{4,}|api[_-]?key=[^ ]{8,}|token=[^ ]{12,}|BEGIN (RSA )?PRIVATE|://[^:@/ ]+:[^@/ ]+@|--(password|token|api-key)[= ]" <<< "${ARGV_SCAN}" || true)
   if [ "${LEAKS}" = "0" ]; then
-    ok "29. U-3 argv scan: no secret material on any command line (all processes scanned)"
+    ok "29. argv scan: no secret material on any command line (all processes scanned)"
   else
-    bad "29. U-3 argv scan: ${LEAKS} command line(s) contain secret-like material"
+    bad "29. argv scan: ${LEAKS} command line(s) contain secret-like material"
     grep -iE "password=[^ ]{4,}|api[_-]?key=[^ ]{8,}|token=[^ ]{12,}|://[^:@/ ]+:[^@/ ]+@|--(password|token|api-key)[= ]" <<< "${ARGV_SCAN}" | head -3
   fi
 fi
@@ -3413,7 +3416,7 @@ if echo "${RUNTIME_MOD}" | grep -q "^/app/letta/"; then
 else
   bad "integrity: runtime letta package is NOT /app/letta (${RUNTIME_MOD:-unavailable}) — hashes prove nothing"
 fi
-# Interim-114: every product file a .41 item is witnessed on is hashed
+# every product file a .41 item is witnessed on is hashed
 # in the image against git HEAD (image provenance in the log itself).
 for f in letta/services/tool_sandbox/landlock_sandbox.py letta/services/tool_sandbox/_landlock_ctypes.py letta/bin/letta_landlock_wrapper.py letta/server/startup.sh \
          letta/services/provider_manager.py letta/services/agent_manager.py letta/services/tool_executor/builtin_tool_executor.py \
@@ -3434,19 +3437,19 @@ echo "   Model probe (end): $(curl -s --max-time 60 http://localhost:11434/api/g
    LLM host snapshot (end): ${LLM_END:-none}"
 echo "   ollama ps (end): $(curl -s --max-time 3 http://localhost:11434/api/ps 2>/dev/null | head -c 300 || echo unavailable)"
 echo "   git status (end): $(git status --porcelain 2>/dev/null | head -3; [ -z "$(git status --porcelain 2>/dev/null)" ] && echo clean; true)"
-# I43 correction: an ollama-spawned llama-server at end is EXPECTED (it's
+# an ollama-spawned llama-server at end is EXPECTED (it's
 # the rig's model server). INVALID only when LLM-dependent checks actually
 # failed (the contention signature: empty/parse-fail responses).
 echo
-# I65-1: FAIL already includes skips (skip() increments both); compare
+# FAIL already includes skips (skip() increments both); compare
 # PASS+FAIL+INVALID against EXPECTED.
-# Interim-112: the count check and the summary run BEFORE the INVALID gate,
+# the count check and the summary run BEFORE the INVALID gate,
 # so a run with an INVALID still reports missing verdicts and its totals.
-# Interim-114: 55 verdicts on a full run (v74: every check header emitted
+# 55 verdicts on a full run (v74: every check header emitted
 # at least one verdict; no verdict family missing) + 9 integrity files.
-# P0-3: 69 (check 31 adds 31a and 31b). Phase 4: 70 (check 32). 71: check 33. 72: check 34 (v0.16.43 item 1).
-# Interim-292 F2: 73 (the integrity list gains letta/services/mcp/http_guard.py).
-# Interim-311 (N-3): 74 (smoke check 35 — the in-sandbox vLLM proxy-key canary probe)
+# 69 (check 31 adds 31a and 31b). Phase 4: 70 (check 32). 71: check 33. 72: check 34.
+# 73 (the integrity list gains letta/services/mcp/http_guard.py).
+# 74 (smoke check 35 — the in-sandbox vLLM proxy-key canary probe)
 # plus 75 (the check's tool_return/stream no-leak verdict, 35.0)
 # plus 76 (the 35.6 outside-sandbox pattern+sha positive control).
 # v0.16.44 release posture: 82 (check 36 adds 36.1-36.6).
@@ -3454,13 +3457,13 @@ echo
 # The grant-hash rule on the upsert: 87 (check 38 — keep on an identical re-upsert, void + voided-principal audit on a source change).
 EXPECTED=87
 if [ "$((PASS + FAIL + INVALID))" -ne "${EXPECTED}" ]; then
-  echo "  WARN  ran $((PASS + FAIL + INVALID)) checks, expected ${EXPECTED} - a check may have silently stopped (I62-6/I65-1)"
+  echo "  WARN  ran $((PASS + FAIL + INVALID)) checks, expected ${EXPECTED} - a check may have silently stopped"
   FAIL=$((FAIL + 1))
 fi
-echo "  retries: ${RETRIED} INVALID attempt(s) re-run (checks 19 and 23b only; P0-2)"
+echo "  retries: ${RETRIED} INVALID attempt(s) re-run (checks 19 and 23b only)"
 echo "== smoke: PASS=${PASS} FAIL=${FAIL} SKIP=${SKIP} INVALID=${INVALID} (expected ${EXPECTED}) =="
 invalid_gate /tmp/letta_rig_probe_markers
 [ $? -eq 3 ] && exit 3
-# I75-1: the dead end-of-run INVALID block removed (invalid_gate
+# the dead end-of-run INVALID block removed (invalid_gate
 # handles the gate and returns; the caller exits on 3).
 if [ "${FAIL}" -eq 0 ]; then exit 0; else exit 1; fi

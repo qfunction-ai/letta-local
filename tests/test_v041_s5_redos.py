@@ -1,4 +1,4 @@
-"""S-5: grep_files matching must STOP on a pathological pattern (the
+"""grep_files matching must STOP on a pathological pattern (the
 regex module's timeout actually aborts; re's own cannot)."""
 
 import time

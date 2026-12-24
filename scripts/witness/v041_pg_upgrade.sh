@@ -9,18 +9,18 @@
 # pipefail can SIGPIPE the writer and invert a match — AA-1).
 #
 # Usage:
-#   docker build -t letta-local:v041-dev .
+#   docker build -t theta:v041-dev .
 #   bash scripts/witness/v041_pg_upgrade.sh               # happy path
 #   MODE=restart bash scripts/witness/v041_pg_upgrade.sh  # X-3 restart branch
 #   MODE=exit bash scripts/witness/v041_pg_upgrade.sh     # X-3 exit branch
 set -uo pipefail
 MODE="${MODE:-happy}"
 CANARY="${CANARY:-}"
-IMG="${WITNESS_IMAGE:-letta-local:v041-dev}"
+IMG="${WITNESS_IMAGE:-theta:v041-dev}"
 NET=w041net
 FAIL=0
 
-# I12-2 canaries: prove the asserts can fail.
+# prove the asserts can fail.
 #   CANARY=restart: the restart-mode checks run against an UNMODIFIED image
 #   (the reload is NOT broken) — the restart-branch-line assert must FAIL.
 #   CANARY=exit: the container exits early for an UNRELATED reason (entry
@@ -31,14 +31,14 @@ if [ "$CANARY" = "restart" ]; then
   # no derived image: run the unmodified dev image with restart-mode checks
   IMG=w041-canary-restart
   docker build -t $IMG -f - . <<'DOCKERFILE'
-FROM letta-local:v041-dev
+FROM theta:v041-dev
 DOCKERFILE
 elif [ "$CANARY" = "exit" ]; then
   MODE=exit
   # exit early with a message that has NO named ERROR line (unrelated crash)
   IMG=w041-canary-exit
   docker build -t $IMG -f - . <<'DOCKERFILE'
-FROM letta-local:v041-dev
+FROM theta:v041-dev
 ENTRYPOINT ["sh", "-c", "echo 'unrelated early exit (canary)' && exit 7"]
 DOCKERFILE
 fi
@@ -78,7 +78,7 @@ if [ "$MODE" = "restart" ] && [ "$CANARY" != "restart" ]; then
   echo "=== MODE=restart: swapping the reload query for SELECT 1/0 (broken reload) ==="
   IMG=w041-brokenreload
   docker build -t $IMG -f - . <<'DOCKERFILE'
-FROM letta-local:v041-dev
+FROM theta:v041-dev
 RUN sed -i "s/SELECT pg_reload_conf();/SELECT 1\/0;/" /app/letta/server/startup.sh
 DOCKERFILE
   docker run --rm $IMG sh -c 'grep -q "SELECT 1/0" /app/letta/server/startup.sh' \
@@ -88,7 +88,7 @@ elif [ "$MODE" = "exit" ] && [ "$CANARY" != "exit" ]; then
   echo "=== MODE=exit: broken reload AND broken restart (the composition is REQUIRED) ==="
   IMG=w041-brokenrestart
   docker build -t $IMG -f - . <<'DOCKERFILE'
-FROM letta-local:v041-dev
+FROM theta:v041-dev
 RUN sed -i "s/SELECT pg_reload_conf();/SELECT 1\/0;/" /app/letta/server/startup.sh && \
     sed -i 's|pg_ctl -D "$PGDATA_DIR" restart|pg_ctl -D /var/lib/postgresql/data_WRONG restart|' /app/letta/server/startup.sh
 DOCKERFILE
@@ -172,7 +172,7 @@ fi
 
 # NOTE (AA-2 nit): PGPASSWORD on the docker exec command line is acceptable
 # ONLY for this throwaway witness volume — never copy this pattern into the
-# rig or product code (U-3: /proc/<pid>/cmdline is world-readable).
+# rig or product code (/proc/<pid>/cmdline is world-readable).
 GENPW=$(docker exec w-new cat /data/letta/pg_password 2>/dev/null || echo "")
 if [ -z "$GENPW" ]; then
   w_fail "generated password file missing"

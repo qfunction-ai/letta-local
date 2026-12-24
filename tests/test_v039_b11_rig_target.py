@@ -1,4 +1,4 @@
-"""B-11 witness: the smoke rig supports an optional RIG_TARGET pin.
+"""Witness: the smoke rig supports an optional RIG_TARGET pin.
 
 When RIG_TARGET is set, check 20 hard-fails on any server-version
 mismatch; when unset, the unfixed-first protocol (running pre-release

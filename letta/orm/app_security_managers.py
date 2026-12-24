@@ -24,7 +24,9 @@ class AppPrincipalManager:
     """Creates and reads app principals."""
 
     async def create(self, name: str, identity_config: Optional[dict] = None, session=None) -> AppPrincipal:
-        from letta.server.db import db_registry
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
 
         if session is not None:
             principal = AppPrincipal(id=f"app-{uuid.uuid4()}", name=name, identity_config=identity_config)
@@ -39,7 +41,9 @@ class AppPrincipalManager:
             return principal
 
     async def get(self, principal_id: str) -> Optional[AppPrincipal]:
-        from letta.server.db import db_registry
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
 
         async with db_registry.async_session() as session:
             return await session.get(AppPrincipal, principal_id)
@@ -48,7 +52,9 @@ class AppPrincipalManager:
         """Write (or clear) the app's identity configuration. The config
         is validated by the caller (AppIdentityConfig) — the route's
         audit records the mechanism, never the key material."""
-        from letta.server.db import db_registry
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
 
         async with db_registry.async_session() as session:
             principal = await session.get(AppPrincipal, principal_id)
@@ -63,7 +69,9 @@ class AppPrincipalManager:
     async def list(self) -> List[AppPrincipal]:
         from sqlalchemy import select
 
-        from letta.server.db import db_registry
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
 
         async with db_registry.async_session() as session:
             result = await session.execute(select(AppPrincipal).order_by(AppPrincipal.created_at))
@@ -74,7 +82,9 @@ class AppOrganizationManager:
     """Attaches organizations to app principals (at most one app per organization)."""
 
     async def attach(self, principal_id: str, organization_id: str, acknowledged_shared_default: bool = False, session=None) -> AppOrganization:
-        from letta.server.db import db_registry
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
 
         if session is not None:
             row = AppOrganization(
@@ -93,7 +103,9 @@ class AppOrganizationManager:
             return row
 
     async def get(self, principal_id: str, organization_id: str) -> Optional[AppOrganization]:
-        from letta.server.db import db_registry
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
 
         async with db_registry.async_session() as session:
             return await session.get(AppOrganization, (principal_id, organization_id))
@@ -101,12 +113,18 @@ class AppOrganizationManager:
     async def list_for_app(self, principal_id: str) -> List[AppOrganization]:
         from sqlalchemy import select
 
-        from letta.server.db import db_registry
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
 
         async with db_registry.async_session() as session:
             stmt = select(AppOrganization).where(AppOrganization.app_id == principal_id).order_by(AppOrganization.created_at)
             result = await session.execute(stmt)
             return list(result.scalars().all())
+
+
+# the last_used_at throttle window (seconds): see the verify() write
+LAST_USED_WRITE_WINDOW_SECONDS = 60
 
 
 class AppCredentialManager:
@@ -133,7 +151,9 @@ class AppCredentialManager:
         the token is returned once for the caller to hand out; it is not
         persisted. With a caller session, the row joins that transaction
         (flushed, not committed)."""
-        from letta.server.db import db_registry
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
 
         if session is not None:
             row = AppCredential(
@@ -164,7 +184,9 @@ class AppCredentialManager:
         otherwise."""
         from sqlalchemy import select
 
-        from letta.server.db import db_registry
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
 
         token_hash = self.hash_token(token)
         async with db_registry.async_session() as session:
@@ -179,12 +201,27 @@ class AppCredentialManager:
             app = await session.get(AppPrincipal, row.app_id)
             if app is None or app.status != "active":
                 return None
-            row.last_used_at = datetime.now(timezone.utc)
-            await session.flush()
+            # the last_used_at write is throttled to one write per
+            # credential per LAST_USED_WRITE_WINDOW seconds: the column is
+            # display metadata (the admin's credential listing), never a
+            # decision input, so a one-minute floor on its freshness is
+            # invisible to any consumer while a hot credential stops
+            # writing on every request
+            _now = datetime.now(timezone.utc)
+            stored = row.last_used_at
+            if stored is not None and stored.tzinfo is None:
+                # a naive stored value reads as UTC (the column is
+                # timestamptz on Postgres; SQLite may hand back naive)
+                stored = stored.replace(tzinfo=timezone.utc)
+            if stored is None or (_now - stored).total_seconds() >= LAST_USED_WRITE_WINDOW_SECONDS:
+                row.last_used_at = _now
+                await session.flush()
             return row
 
     async def revoke(self, credential_id: str, session=None) -> None:
-        from letta.server.db import db_registry
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
 
         if session is not None:
             row = await session.get(AppCredential, credential_id)
@@ -200,7 +237,9 @@ class AppCredentialManager:
                 await own.flush()
 
     async def get(self, credential_id: str) -> Optional[AppCredential]:
-        from letta.server.db import db_registry
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
 
         async with db_registry.async_session() as session:
             return await session.get(AppCredential, credential_id)
@@ -208,7 +247,9 @@ class AppCredentialManager:
     async def list_for_app(self, principal_id: str) -> List[AppCredential]:
         from sqlalchemy import select
 
-        from letta.server.db import db_registry
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
 
         async with db_registry.async_session() as session:
             stmt = select(AppCredential).where(AppCredential.app_id == principal_id).order_by(AppCredential.created_at)
@@ -222,7 +263,9 @@ class AgentSecurityOverrideManager:
     async def upsert(self, agent_id: str, kind: str, value: Optional[dict], set_by: str) -> AgentSecurityOverride:
         """Insert or replace the (agent_id, kind) row. A repeated write
         is a normal update, never an IntegrityError."""
-        from letta.server.db import db_registry
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
 
         async with db_registry.async_session() as session:
             row = AgentSecurityOverride(agent_id=agent_id, kind=kind, value=value, set_by=set_by)
@@ -236,7 +279,9 @@ class AgentSecurityOverrideManager:
         return await self.upsert(agent_id, kind, value, set_by)
 
     async def get(self, agent_id: str, kind: str) -> Optional[AgentSecurityOverride]:
-        from letta.server.db import db_registry
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
 
         async with db_registry.async_session() as session:
             return await session.get(AgentSecurityOverride, (agent_id, kind))
@@ -245,7 +290,9 @@ class AgentSecurityOverrideManager:
         """Remove the (agent_id, kind) row if it exists."""
         from sqlalchemy import delete
 
-        from letta.server.db import db_registry
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
 
         async with db_registry.async_session() as session:
             await session.execute(delete(AgentSecurityOverride).where(AgentSecurityOverride.agent_id == agent_id, AgentSecurityOverride.kind == kind))
@@ -254,7 +301,9 @@ class AgentSecurityOverrideManager:
     async def list_for_agent(self, agent_id: str) -> List[AgentSecurityOverride]:
         from sqlalchemy import select
 
-        from letta.server.db import db_registry
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
 
         async with db_registry.async_session() as session:
             stmt = select(AgentSecurityOverride).where(AgentSecurityOverride.agent_id == agent_id).order_by(AgentSecurityOverride.kind)
@@ -335,7 +384,9 @@ class ToolNetworkGrantManager:
         hash, the granter and the timestamp — never a primary-key 500."""
         from datetime import datetime, timezone
 
-        from letta.server.db import db_registry
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
 
         async with db_registry.async_session() as session:
             row = await session.get(ToolNetworkGrant, tool_id)
@@ -350,7 +401,9 @@ class ToolNetworkGrantManager:
             return row
 
     async def get(self, tool_id: str) -> Optional[ToolNetworkGrant]:
-        from letta.server.db import db_registry
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
 
         async with db_registry.async_session() as session:
             return await session.get(ToolNetworkGrant, tool_id)
@@ -358,14 +411,18 @@ class ToolNetworkGrantManager:
     async def list(self) -> List[ToolNetworkGrant]:
         from sqlalchemy import select
 
-        from letta.server.db import db_registry
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
 
         async with db_registry.async_session() as session:
             result = await session.execute(select(ToolNetworkGrant).order_by(ToolNetworkGrant.created_at))
             return list(result.scalars().all())
 
     async def revoke(self, tool_id: str) -> None:
-        from letta.server.db import db_registry
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
 
         async with db_registry.async_session() as session:
             row = await session.get(ToolNetworkGrant, tool_id)

@@ -41,7 +41,13 @@ class SecurityEventType(str, Enum):
     # Tool execution events
     TOOL_EXECUTED = "tool_executed"
     TOOL_DENIED = "tool_denied"
+    # the provider-trace retention job's event — counts only
+    # (the rows deleted, the cutoff, the window). No ids, no content.
+    PROVIDER_TRACE_RETENTION = "provider_trace_retention"
     TOOL_APPROVAL_REQUESTED = "tool_approval_requested"
+    # the answer: the event carries who gave it, and not the reason they wrote
+    TOOL_APPROVAL_GRANTED = "tool_approval_granted"
+    TOOL_APPROVAL_DENIED = "tool_approval_denied"
 
     # Canary events
     CANARY_DETECTED = "canary_detected"          # tool-call interception
@@ -52,12 +58,16 @@ class SecurityEventType(str, Enum):
     ARG_VALIDATION_FLAGGED = "arg_validation_flagged"  # tool-arg validator flagged a call in audit mode (log-and-continue, v0.16.44)
     HIDDEN_UNICODE_REMOVED = "hidden_unicode_removed"  # invisible/spoofable characters removed at a context or persistence seam
     POLICY_AUDIT_MATCHED = "policy_audit_matched"  # custom AUDIT rule matched (log-and-continue, v0.16.37)
-    POLICY_UPDATED = "policy_updated"           # policy mutated via REST PUT/PATCH (v0.16.37, L-13)
+    POLICY_UPDATED = "policy_updated"           # policy mutated via REST PUT/PATCH (v0.16.37)
+    SLEEPTIME_GROUP_CREATED = "sleeptime_group_created"  # a sleeptime/voice_sleeptime group was created (defines the companion exemption set)
+    SLEEPTIME_GROUP_MODIFIED = "sleeptime_group_modified"  # a sleeptime group's members or manager changed
+    BLOCK_OWNER_SET = "block_owner_set"          # an operator assigned a block owner (the audited set-owner operation)
+    BLOCK_OWNER_BACKFILLED_MULTI = "block_owner_backfilled_multi"  # migration backfill: a block ended with multiple non-companion agents attached
 
     # Agent output events
     MESSAGE_SENT = "message_sent"
 
-    # Written only by migration c41f9e2a7b3d (v0.16.42 K-9), once per agent whose stored model
+    # Written only by migration c41f9e2a7b3d (v0.16.42), once per agent whose stored model
     # handle the migration re-pointed; nothing in the agent loop emits it.
     MODEL_ROUTE_MIGRATED = "model_route_migrated"
 
@@ -158,7 +168,9 @@ class AuditLogger:
         if not event_type:
             raise ValueError("audit log: event_type is required")
         from letta.orm.security_event import SecurityEvent
-        from letta.server.db import db_registry
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
 
         event = SecurityEvent(
             id=f"sevt-{uuid4()}",
@@ -188,7 +200,7 @@ class AuditLogger:
 
 
 # ---------------------------------------------------------------------------
-# Audit write-failure counter (v0.16.37, review L-6/A6.1). audit_log is
+# Audit write-failure counter (v0.16.37, review ). audit_log is
 # fail-open by design (never raises, log at warning). The counter makes the
 # failures VISIBLE without changing the fail-open semantics: deployers see
 # a non-zero audit_write_failures in /health and know events are being lost.
@@ -232,6 +244,8 @@ Attribution.NO_API_PRINCIPAL = NO_API_PRINCIPAL
 # never a warning-level loss
 ERROR_ALWAYS_EVENT_TYPES = frozenset(
     {
+        "tool_approval_granted",
+        "tool_approval_denied",
         "auth_request_denied",
         "auth_request_denied_overflow",
         "auth_credential_refused",

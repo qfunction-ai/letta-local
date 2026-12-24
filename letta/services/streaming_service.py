@@ -3,12 +3,15 @@ import hashlib
 import json
 import time
 from datetime import datetime, timezone
-from typing import AsyncIterator, Optional, Union
+from typing import Any, AsyncIterator, Dict, List, Optional, Union
 from uuid import uuid4
 
 from fastapi.responses import StreamingResponse
-from openai.types.chat import ChatCompletionChunk
+from openai.types.chat import ChatCompletion, ChatCompletionChunk
+from openai.types.chat.chat_completion import Choice as CompletionChoice
 from openai.types.chat.chat_completion_chunk import Choice, ChoiceDelta
+from openai.types.chat.chat_completion_message import ChatCompletionMessage
+from openai.types.completion_usage import CompletionUsage
 
 from letta.agents.agent_loop import AgentLoop
 from letta.agents.base_agent_v2 import BaseAgentV2
@@ -50,6 +53,7 @@ from letta.server.rest_api.streaming_response import (
     StreamingResponseWithStatusCode,
     add_keepalive_to_stream,
     cancellation_aware_stream_wrapper,
+    close_stream,
     get_cancellation_event_for_run,
 )
 from letta.server.rest_api.utils import capture_sentry_exception
@@ -75,6 +79,18 @@ def _merge_security_flags(update: RunUpdate, agent_loop) -> RunUpdate:
     return update
 
 
+def _the_otid_hash_of(lock_holder_value: str) -> str:
+    """The otid hash in a lock's value.
+
+    The lock's value is the random token and (when the caller passed
+    one) the otid hash, separated by a "|". The DEDUPLICATION compares
+    the otid hash; the RELEASE compares the random token.
+    """
+    if not lock_holder_value:
+        return ""
+    return lock_holder_value.split("|", 1)[1] if "|" in lock_holder_value else ""
+
+
 def derive_request_token(otids: list[str]) -> str:
     """
     Derive a request token from all message otids for deduplication.
@@ -94,11 +110,302 @@ def derive_request_token(otids: list[str]) -> str:
     return hashlib.sha256(combined.encode()).hexdigest()[:16]
 
 
+async def _the_run_belongs_to_the_caller(
+    run_id: str,
+    organization_id: Optional[str] = None,
+    principal_id: Optional[str] = None,
+) -> bool:
+    """Whether the run belongs to the caller's organization and
+    principal.
+
+    The mapping is scoped, so the lookup cannot find another tenant's
+    run - but the run is checked too, because a mapping can outlive
+    the scope it was written under (a stale key, a run that was
+    reassigned).
+
+    A run that cannot be read is not the caller's.
+    """
+    try:
+        from sqlalchemy import select
+
+        from letta.orm.run import Run as RunModel
+        from letta.server.db import db_registry
+
+        async with db_registry.async_session() as session:
+            row = (
+                await session.execute(select(RunModel).where(RunModel.id == run_id))
+            ).scalar_one_or_none()
+            if row is None:
+                return False
+            if organization_id and row.organization_id and row.organization_id != organization_id:
+                return False
+            if principal_id and getattr(row, "principal_id", None) and row.principal_id != principal_id:
+                return False
+            return True
+    except Exception:
+        # the run cannot be checked, so it is not the caller's
+        return False
+
+
+def _the_background_still_writes_its_update(run, run_status) -> bool:
+    """Whether a BACKGROUND turn's setup still writes its run update.
+
+    The background processor owns the lock from the moment it starts,
+    so the setup's finally must not write a TERMINAL update: a
+    terminal one would release the lock while the turn is still
+    running.
+
+    The NON-TERMINAL 'running' update IS written: a run that stayed
+    'created' would not show as running, and a non-terminal update
+    never releases the lock.
+    """
+    if run is None:
+        return False
+    return run_status == RunStatus.running
+
+
+async def _the_approval_pre_check(agent_id: str, conversation_id: Optional[str], actor, is_surface: bool = False) -> None:
+    """Refuse a turn while the conversation is waiting for an approval.
+
+    The check reads the CONVERSATION's pending approval - not the
+    agent's - and it runs BEFORE the run is created, so the refusal
+    names nothing that does not exist yet and the lock is released by
+    the caller's finally.
+
+    A caller that is refused gets a 409 that says the run is waiting
+    for an approval, and a header that says not to retry.
+
+    It runs ONLY for the surface. The native conversation route shares
+    this code, and it must be able to ANSWER an approval and to
+    deliver a client-side tool result - so a check that refuses every
+    turn on a paused conversation would make it unresumable.
+    """
+    from letta.errors import PendingApprovalError
+
+    if not is_surface:
+        # the native route: it answers approvals and delivers tool
+        # results, so the check does not run there at all
+        return
+
+    if conversation_id is None:
+        # the agent-direct path: the agent's own pending approval is
+        # the agent's business, and the native route clears it
+        return
+
+    # the conversation's LAST message, read through the loop's own
+    # reader: the conversation's messages, and the role on them
+    from letta.services.conversation_manager import ConversationManager
+
+    the_messages = await ConversationManager().get_messages_for_conversation(
+        conversation_id=conversation_id,
+        actor=actor,
+    )
+    if not the_messages:
+        return
+
+    # The LAST message is an approval REQUEST and no answer yet: the
+    # conversation is waiting for a human.
+    #
+    # The helper `_maybe_get_approval_messages` looks for a request
+    # AND an answer together, so it returns (None, None) exactly in
+    # the case the check is for. The last message's own role is the
+    # test.
+    the_last = the_messages[-1]
+    if the_last.is_approval_request():
+        raise PendingApprovalError(pending_request_id=the_last.id)
+
+
+async def _recover_the_duplicate_request(
+    redis_client,
+    request,
+    request_token: str,
+    lock_key: str,
+    actor,
+    principal_id: Optional[str],
+    conversation_id: Optional[str],
+    scope: str,
+):
+    """Recover a same-otid retry, under the scope the caller derived.
+
+    The recovery reads under the scope the mapping was written under,
+    and the scope is the caller's own - so the two cannot drift apart.
+    The call is a FUNCTION, so a case can drive it and check the scope
+    it is called with.
+    """
+    return await try_recover_duplicate_request(
+        redis_client=redis_client,
+        request_token=request_token,
+        lock_key=lock_key,
+        include_pings=request.include_pings,
+        organization_id=actor.organization_id,
+        principal_id=principal_id,
+        conversation_id=conversation_id,
+        scope=scope,
+    )
+
+
+# The release tasks that are still running. A strong reference keeps
+# them from being garbage collected while they finish.
+_the_pending_releases = set()
+
+
+def _a_release_ended(the_task) -> None:
+    """Log a failure here: a cancelled `shield` drops the exception, so
+    the caller may never see it.
+
+    The TYPE only, and NOT the traceback: the traceback carries the
+    exception's text, and the text is the provider's.
+    """
+    _the_pending_releases.discard(the_task)
+    if not the_task.cancelled() and the_task.exception() is not None:
+        the_name = type(the_task.exception()).__name__
+        logger.error(f"the end of a turn was not recorded, or its lock not released ({the_name})")
+
+
+async def _shielded(the_coro):
+    """Await the coroutine, even if this scope is cancelled.
+
+    A client that disconnects cancels the generator, and a cancelled
+    await never completes - so a release awaited plainly would be
+    abandoned and the lock would sit for its whole TTL. The shielded
+    scope lets the release finish.
+    """
+    the_task = asyncio.ensure_future(the_coro)
+    _the_pending_releases.add(the_task)
+    the_task.add_done_callback(_a_release_ended)
+    try:
+        await asyncio.shield(the_task)
+    except asyncio.CancelledError:
+        # the scope was cancelled: the release keeps running, and the
+        # cancellation is passed on. The task is NOT awaited again -
+        # under Starlette's anyio task group the cancellation is
+        # delivered again, and a second plain await would cancel the
+        # release itself.
+        raise
+    except Exception:
+        # the release is best-effort: a failure here must not fail
+        # the turn, and the lock's TTL is the backstop. The task's own
+        # callback logs it.
+        pass
+
+
+class _ClosingStreamingResponse(StreamingResponse):
+    """Ends the turn when the client leaves while a chunk is being sent.
+
+    That cancellation lands in `send`, outside the generators: they stay
+    suspended at their `yield`, and the turn would keep its conversation
+    locked and its model connection open.
+    """
+
+    def __init__(self, *args, the_turn, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._the_turn = the_turn
+
+    async def stream_response(self, send) -> None:
+        try:
+            await super().stream_response(send)
+        finally:
+            await _shielded(self._the_close())
+
+    async def _the_close(self) -> None:
+        try:
+            await close_stream(self.body_iterator)
+        finally:
+            await close_stream(self._the_turn)
+
+
+async def wait_for_the_pending_releases(the_seconds: float = 10) -> None:
+    """At shutdown: let the turns whose clients left write their end, or
+    their conversations stay locked after the restart."""
+    if _the_pending_releases:
+        await asyncio.wait(set(_the_pending_releases), timeout=the_seconds)
+
+
+async def _the_end_of_the_turn(redis_client, lock_key: Optional[str], lock_token: Optional[str], the_update) -> None:
+    """The run's final update. If it fails, the lock is still released.
+
+    The update releases the lock itself, so a failed one would leave the
+    conversation locked for the lock's whole TTL.
+    """
+    try:
+        await the_update
+    except Exception:
+        if lock_key and lock_token:
+            await _release_the_conversation_lock(redis_client, lock_key, lock_token)
+        raise
+
+
+async def _release_the_conversation_lock(redis_client, lock_key: str, lock_token: str) -> None:
+    """Release the conversation lock, if this caller still holds it.
+
+    The lock is released on the paths where no run update will do it:
+    the runs are not tracked, the run was never created, or it has no
+    status yet. The release is token-checked, so a holder that already
+    gave the lock up does not delete the next holder's.
+    """
+    try:
+        await redis_client.release_conversation_lock(lock_key, token=lock_token)
+    except asyncio.CancelledError:
+        # the caller was cancelled: the release did not happen, and
+        # the lock sits for its TTL. The shield around the call is
+        # what stops this.
+        raise
+    except Exception as the_error:
+        # the release is best-effort: a failure here must not fail
+        # the turn, and the lock's TTL is the backstop.
+        #
+        # The TYPE only, and NOT the traceback: the traceback carries
+        # the exception's text, and the text is the provider's.
+        logger.error(f"the conversation lock could not be released ({type(the_error).__name__})")
+
+
+def _the_scope_of_this_request(agent_id: str, conversation_id: Optional[str] = None) -> str:
+    """The scope a request's mapping is written and read under.
+
+    ONE rule, used by every writer and every reader: on the
+    agent-direct path the scope is the AGENT's id, whatever the
+    conversation was; on the conversation path it is the conversation's
+    id.
+
+    The lock key is NOT the scope: the agent-direct routes do not lock,
+    so their lock key is None - and a scope derived from it was the
+    placeholder "-", while the readers used the agent's id. So the
+    mapping was written under "-" and read under the agent id, and the
+    recovery never found the run.
+
+    This is a function, not an expression inside the service, so that
+    the writers, the readers and the tests all use THE SAME one.
+    """
+    if conversation_id is not None:
+        return str(conversation_id)
+    return str(agent_id or "-")
+
+
+def _the_agent_direct_scope(agent_id: str, conversation_id: Optional[str] = None) -> str:
+    """The scope of an AGENT-DIRECT run's mapping.
+
+    ONE rule, used by every writer and every reader: on the
+    agent-direct path the scope is the AGENT's id, whatever the
+    conversation was. The writers used the conversation (which is None
+    on that path, and was stored as "-") and the readers fell back to
+    the lock key (the agent id), so a write and its read were in
+    DIFFERENT scopes and the recovery never found the run.
+
+    The conversation path is not affected: there the scope is the
+    conversation's id, and this helper is not used.
+    """
+    return str(agent_id or conversation_id or "-")
+
+
 async def try_recover_duplicate_request(
     redis_client: "AsyncRedisClient",
     request_token: str,
     lock_key: str,
     include_pings: bool = False,
+    organization_id: Optional[str] = None,
+    principal_id: Optional[str] = None,
+    conversation_id: Optional[str] = None,
+    scope: Optional[str] = None,
 ) -> Optional[StreamingResponse]:
     """
     Check if an existing run already exists for this request token (same otid retry).
@@ -114,8 +421,37 @@ async def try_recover_duplicate_request(
     Returns:
         StreamingResponse if recovery succeeded, None otherwise
     """
-    existing_run_id = await redis_client.get_run_id_by_otid(request_token)
+    # The scope the mapping was written under. The caller knows it -
+    # it is the ONE rule's: the conversation's id on the conversation
+    # path, and the AGENT's id on the agent-direct path. The lock key
+    # is NOT the scope: the agent-direct routes do not lock, so their
+    # lock key is None, and a scope derived from it was the fallback
+    # "-", while the writers used the agent id. So the mapping was
+    # written under "-" and read under the agent id.
+    the_scope = scope if scope is not None else _the_scope_of_this_request(lock_key, conversation_id)
+    existing_run_id = await redis_client.get_run_id_by_otid(
+        request_token,
+        organization_id=organization_id,
+        conversation_id=the_scope,
+        principal_id=principal_id,
+        namespace="request",
+    )
     if not existing_run_id:
+        return None
+
+    # The mapping is scoped, and the run itself is checked: the run
+    # must belong to the caller's organization and to the caller's
+    # principal. Without this a client that reused (or knew) another
+    # user's otids would be handed that user's stream.
+    if not await _the_run_belongs_to_the_caller(
+        existing_run_id,
+        organization_id=organization_id,
+        principal_id=principal_id,
+    ):
+        logger.warning(
+            "The duplicate-request recovery found a run that does not belong to the caller; the run is not streamed (run_id=%s)",
+            existing_run_id,
+        )
         return None
 
     logger.info(
@@ -134,6 +470,9 @@ async def try_recover_duplicate_request(
 async def enrich_conversation_busy_error(
     redis_client: "AsyncRedisClient",
     error: ConversationBusyError,
+    organization_id: Optional[str] = None,
+    principal_id: Optional[str] = None,
+    conversation_id: Optional[str] = None,
 ) -> ConversationBusyError:
     """
     Enrich a ConversationBusyError with the run_id of the lock holder if available.
@@ -141,13 +480,27 @@ async def enrich_conversation_busy_error(
     Args:
         redis_client: The Redis client
         error: The original ConversationBusyError
+        organization_id: the caller's organization (the mapping is scoped)
+        principal_id: the caller's principal
+        conversation_id: the conversation the request is on
 
     Returns:
         A new ConversationBusyError with run_id populated if found
     """
     existing_run_id = None
     if error.lock_holder_token:
-        existing_run_id = await redis_client.get_run_id_by_otid(error.lock_holder_token)
+        # the lock's value is the RANDOM token and the otid hash, and
+        # the mapping is keyed by the HASH - so the hash part is what
+        # is looked up
+        otid_hash = _the_otid_hash_of(error.lock_holder_token)
+        if otid_hash:
+            existing_run_id = await redis_client.get_run_id_by_otid(
+                otid_hash,
+                organization_id=organization_id,
+                conversation_id=conversation_id,
+                principal_id=principal_id,
+                namespace="request",
+            )
     return ConversationBusyError(
         conversation_id=error.conversation_id,
         lock_holder_token=error.lock_holder_token,
@@ -166,19 +519,21 @@ async def prepend_initial_run_ping(
     before it can attach the run. Prepending a ping lets clients bind earlier
     without changing the streaming schema surface.
     """
-    yield (
-        "data: "
-        + LettaPing(
-            id=f"ping-{uuid4()}",
-            date=datetime.now(timezone.utc),
-            run_id=run_id,
-        ).model_dump_json()
-        + "\n\n"
-    )
-
     try:
+        yield (
+            "data: "
+            + LettaPing(
+                id=f"ping-{uuid4()}",
+                date=datetime.now(timezone.utc),
+                run_id=run_id,
+            ).model_dump_json()
+            + "\n\n"
+        )
         async for chunk in stream_generator:
             yield chunk
+    except GeneratorExit:
+        await close_stream(stream_generator)
+        raise
     except RunCancelledException as e:
         # Forward cancellation to the inner generator so its handler fires
         # (sets saw_done, run_status=None, emits [DONE]) before the finally block.
@@ -188,6 +543,9 @@ async def prepend_initial_run_ping(
             await stream_generator.athrow(e)
         except (StopAsyncIteration, RunCancelledException):
             pass
+        # It is suspended at its [DONE] now. Closing it runs its finally,
+        # and the finally releases the conversation's lock.
+        await stream_generator.aclose()
         raise
 
 
@@ -218,6 +576,8 @@ class StreamingService:
         billing_context: "BillingContext | None" = None,
         openai_responses_websocket: bool = False,
         attribution=None,
+        principal_id: Optional[str] = None,
+        discarded_turn_counts: Optional[Dict[str, int]] = None,
     ) -> tuple[Optional[PydanticRun], Union[StreamingResponse, LettaResponse]]:
         """
         Create a streaming response for an agent.
@@ -229,6 +589,15 @@ class StreamingService:
             run_type: Type of run for tracking
             conversation_id: Optional conversation ID for conversation-scoped messaging
             should_lock: If True and conversation_id is None, use agent_id as lock key
+
+        Args:
+            principal_id: the storage form of the request's principal
+                ('admin', 'app:<app_id>', or None). The native
+                non-streaming path records it on the run, so the
+                resumed work can be checked against a revoked or
+                detached app. Without it the resume builds
+                NO_API_PRINCIPAL and the revoked-app checks are
+                skipped.
 
         Returns:
             Tuple of (run object or None, streaming response)
@@ -282,7 +651,21 @@ class StreamingService:
         route_class = "background" if request.background else "foreground"
 
         # Determine lock key: use conversation_id if provided, else agent_id if should_lock
+        #
+        # The agent-direct routes do NOT lock (they are not conversation
+        # routes), so `lock_key` was None there - and the scope that
+        # every writer and every reader derives from it was then the
+        # fallback "-", while the readers used the AGENT's id. So the
+        # mapping was written under "-" and read under the agent id, and
+        # the recovery never found it.
+        #
+        # The lock key and the SCOPE are different things: the lock is
+        # only taken when the route asks for one, but the scope is
+        # always the agent's id on the agent-direct path. So the scope
+        # is derived from the agent id directly, and the lock key
+        # keeps its own rule.
         lock_key = conversation_id if conversation_id else (agent_id if should_lock else None)
+        the_scope_of_this_request = _the_scope_of_this_request(agent_id, conversation_id)
 
         # Collect all otids from messages for request deduplication
         # Each message has an otid (auto-generated if not provided)
@@ -292,19 +675,58 @@ class StreamingService:
         # This ensures requests with different message combinations get different tokens
         request_token = derive_request_token(message_otids)
 
+        # The lock's token is SERVER-RANDOM: it proves the caller
+        # holds the lock, so it must be unique per acquisition. The
+        # request token (the hash of the client's otids) is for
+        # DEDUPLICATION and is not unique - two acquisitions with the
+        # same otids share it, and one holder's release could then
+        # delete the other's lock.
+        #
+        # It is assigned HERE, before the acquire: the acquire is
+        # conditional (no redis, no lock key), and the token is still
+        # needed on the paths that release the lock.
+        lock_token = str(uuid4())
+
+        # The same-otid recovery runs on BOTH paths: the agent-direct
+        # routes do not lock, but a same-otid retry there still has to
+        # find its own run. The scope is the ONE rule's, and it is the
+        # agent's id on the agent-direct path.
+        if not isinstance(redis_client, NoopAsyncRedisClient) and request.background and request_token:
+            recovery_response = await try_recover_duplicate_request(
+                redis_client=redis_client,
+                request_token=request_token,
+                lock_key=lock_key,
+                include_pings=request.include_pings,
+                organization_id=actor.organization_id,
+                principal_id=principal_id,
+                conversation_id=conversation_id,
+                scope=the_scope_of_this_request,
+            )
+            if recovery_response:
+                return None, recovery_response
+
         # Attempt to acquire lock if lock_key is set
         # This prevents concurrent message processing for the same conversation/agent
-        # Skip locking if Redis is not available (graceful degradation)
-        if lock_key and not isinstance(redis_client, NoopAsyncRedisClient):
+        #
+        # The lock is taken for EVERY client, including the no-Redis
+        # one: that client holds the IN-PROCESS lock, which is
+        # non-blocking and token-checked. Skipping the lock there -
+        # as the tree did - meant a second turn started on a busy
+        # conversation.
+        if lock_key:
             # Check for existing run BEFORE acquiring the lock.
             # Same-otid retries should never acquire the lock — just read from Redis.
             # Only possible when background=True (Redis-backed streaming).
             if request.background:
-                recovery_response = await try_recover_duplicate_request(
+                recovery_response = await _recover_the_duplicate_request(
                     redis_client=redis_client,
+                    request=request,
                     request_token=request_token,
                     lock_key=lock_key,
-                    include_pings=request.include_pings,
+                    actor=actor,
+                    principal_id=principal_id,
+                    conversation_id=conversation_id,
+                    scope=the_scope_of_this_request,
                 )
                 if recovery_response:
                     return None, recovery_response
@@ -313,25 +735,41 @@ class StreamingService:
             try:
                 await redis_client.acquire_conversation_lock(
                     conversation_id=lock_key,
-                    token=request_token,
+                    token=lock_token,
+                    # the otid hash travels WITH the lock, so a
+                    # same-otid retry can recognise the holder as its
+                    # own. The RELEASE is checked against the random
+                    # token, not against this one.
+                    otid_hash=request_token,
                 )
 
             except ConversationBusyError as e:
                 # Second-chance recovery for same-OTID retries that lost the race:
                 # The pre-lock check ran before the mapping was stored. The lock holder
                 # may still be creating the run (DB insert), so poll briefly for the mapping.
-                if request.background and request_token and e.lock_holder_token and e.lock_holder_token == request_token:
+                if request.background and request_token and e.lock_holder_token and _the_otid_hash_of(e.lock_holder_token) == request_token:
                     for _attempt in range(3):
                         recovery_response = await try_recover_duplicate_request(
                             redis_client=redis_client,
                             request_token=request_token,
                             lock_key=lock_key,
                             include_pings=request.include_pings,
+                            organization_id=actor.organization_id,
+                            principal_id=principal_id,
+                            conversation_id=conversation_id,
+                            scope=the_scope_of_this_request,
                         )
                         if recovery_response:
                             return None, recovery_response
                         await asyncio.sleep(0.25 * (2**_attempt))  # 250ms, 500ms, 1s
-                raise await enrich_conversation_busy_error(redis_client, e)
+                raise await enrich_conversation_busy_error(
+                    redis_client,
+                    e,
+                    organization_id=actor.organization_id,
+                    principal_id=principal_id,
+                    # the same scope the writers use
+                    conversation_id=the_scope_of_this_request,
+                )
             finally:
                 # v0.16.33 path-first enumeration: this finally is METRIC-ONLY
                 # (admission-wait histogram) — NOT a run-finalization site;
@@ -349,30 +787,104 @@ class StreamingService:
         # create run if tracking is enabled
         run = None
         run_update_metadata = None
+        # the exception the turn failed with, so the final update can
+        # reduce the metadata to the error's TYPE
+        the_failed_with: Optional[BaseException] = None
+        # whether the turn failed before the generator was returned
+        the_turn_failed = False
+        # the run's status, initialised: a cancellation during the
+        # setup raises before any branch sets it, and the finally
+        # reads it
+        run_status = None
+        # whether the BACKGROUND processor owns the lock from here on.
+        # Once it is started, the turn is running on its own, and the
+        # setup's finally must neither release the lock nor write a
+        # terminal update: the processor does both, at the end of the
+        # turn.
+        the_background_owns_the_lock = False
         # initialized so the finally-path's security-flag merge cannot hit
         # an unbound name when the loop load itself fails
         agent_loop = None
 
         try:
+            # The APPROVAL pre-check, on the surface's own path: the
+            # lock is taken and the run is NOT yet created, so a pending
+            # approval is refused here - with the run's own error, and
+            # the lock released by the finally below.
+            #
+            # The loop's own check reads the conversation's last
+            # message AFTER the response has started, and its error is
+            # dropped, so the client gets a 200 "stop". Here the
+            # refusal happens before anything is streamed.
+            # The check runs ONLY for the surface: the run type is
+            # the discriminator, because the native conversation route
+            # shares this code and must be able to ANSWER an approval.
+            await _the_approval_pre_check(
+                agent_id,
+                conversation_id,
+                actor,
+                is_surface=(run_type == "openai_chat_completions"),
+            )
+
             if settings.track_agent_run:
-                run = await self._create_run(agent_id, request, run_type, actor, conversation_id=conversation_id)
+                run = await self._create_run(
+                    agent_id,
+                    request,
+                    run_type,
+                    actor,
+                    conversation_id=conversation_id,
+                    principal_id=principal_id,
+                    lock_token=lock_token,
+                    discarded_turn_counts=discarded_turn_counts,
+                )
                 await redis_client.set(f"{REDIS_RUN_ID_PREFIX}:{agent_id}", run.id if run else None)
+
+                # the lock token rides in the run's metadata, so every
+                # terminal path (the generator's final update, the
+                # status update, the cancel) can read it back and
+                # release the lock with it
+                if run is not None and lock_token:
+                    await self.runs_manager.update_run_by_id_async(
+                        run_id=run.id,
+                        update=RunUpdate(metadata={"conversation_lock_token": lock_token}),
+                        actor=actor,
+                    )
 
                 # Store request_token -> run_id mapping for duplicate request recovery
                 # This allows detecting exact retry vs different request
+                # the scope is the ONE rule's: the conversation's id on
+                # the conversation path, and the agent's id on the
+                # agent-direct path (where the conversation is None).
+                # The readers use the same rule.
+                the_scope = the_scope_of_this_request
                 if request_token:
-                    await redis_client.set_otid_run_mapping(request_token, run.id)
+                    await redis_client.set_otid_run_mapping(
+                        request_token,
+                        run.id,
+                        organization_id=actor.organization_id,
+                        conversation_id=the_scope,
+                        principal_id=principal_id,
+                        namespace="request",
+                    )
 
                 # Store each individual otid -> run_id mapping for client convenience
                 # Client can use ANY otid from their request to recover the stream
                 for otid in message_otids:
-                    await redis_client.set_otid_run_mapping(otid, run.id)
+                    await redis_client.set_otid_run_mapping(
+                        otid,
+                        run.id,
+                        organization_id=actor.organization_id,
+                        conversation_id=the_scope,
+                        principal_id=principal_id,
+                        namespace="raw",
+                    )
 
             # use agent loop for streaming
-            agent_loop = AgentLoop.load(agent_state=agent, actor=actor, attribution=attribution)
+            agent_loop = AgentLoop.load(agent_state=agent, actor=actor, principal_id=principal_id, attribution=attribution)
 
             # create the base stream with error handling
             raw_stream = self._create_error_aware_stream(
+                run_type=run_type,
                 agent_loop=agent_loop,
                 messages=request.messages,
                 max_steps=request.max_steps,
@@ -385,6 +897,8 @@ class StreamingService:
                 provider_name=agent.llm_config.model_endpoint_type,
                 conversation_id=conversation_id,
                 lock_key=lock_key,  # For lock release (may differ from conversation_id)
+                lock_token=lock_token,
+                redis_client=redis_client,
                 client_tools=request.client_tools,
                 client_skills=request.client_skills,
                 override_system=request.override_system,
@@ -427,10 +941,19 @@ class StreamingService:
                         run_manager=self.server.run_manager,
                         actor=actor,
                         conversation_id=lock_key,  # Use lock_key for lock release
+                        # the lock's token: the processor releases the
+                        # lock ONLY if this run still holds it
+                        lock_token=lock_token,
                     ),
                     label=f"background_stream_processor_{run.id}",
                 )
 
+                # the background processor owns the lock from here on:
+                # the turn is running on its own, and it releases the
+                # lock when it ends. The flag is set AFTER the task is
+                # created: if the creation raises, the finally must
+                # still update the run and release the lock.
+                the_background_owns_the_lock = True
                 raw_stream = redis_sse_stream_generator(
                     redis_client=redis_client,
                     run_id=run.id,
@@ -444,12 +967,19 @@ class StreamingService:
                     run_manager=self.runs_manager,
                     run_id=run.id,
                     actor=actor,
-                    cancellation_event=get_cancellation_event_for_run(run.id),
+                    # the run may be None: the runs are not tracked, or
+                    # the run's creation failed. There is no run to
+                    # cancel then.
+                    cancellation_event=get_cancellation_event_for_run(run.id) if run is not None else None,
                 )
 
             # conditionally wrap with keepalive based on request parameter
             if request.include_pings and settings.enable_keepalive:
-                stream = add_keepalive_to_stream(stream, keepalive_interval=settings.keepalive_interval, run_id=run.id)
+                stream = add_keepalive_to_stream(
+                    stream,
+                    keepalive_interval=settings.keepalive_interval,
+                    run_id=run.id if run is not None else None,
+                )
 
             # Track SSE lifecycle metrics on the final stream returned to clients.
             stream = self._create_sse_lifecycle_stream(stream, route_class=route_class)
@@ -472,30 +1002,97 @@ class StreamingService:
             return run, result
 
         except PendingApprovalError as e:
+            the_turn_failed = True
             if settings.track_agent_run:
                 run_update_metadata = {"error": str(e)}
+                run_status = RunStatus.failed
+            raise
+        except asyncio.CancelledError:
+            # the client went away during the setup: the lock is
+            # released, because no run update will release it
+            the_turn_failed = True
+            if settings.track_agent_run:
+                run_update_metadata = {"error": "the turn was cancelled"}
                 run_status = RunStatus.failed
             raise
         except Exception as e:
+            the_turn_failed = True
+            the_failed_with = e
             if settings.track_agent_run:
-                run_update_metadata = {"error": str(e)}
+                run_update_metadata = {"error": _the_error_for_the_run(run_type, e)}
                 run_status = RunStatus.failed
             raise
         finally:
-            if settings.track_agent_run and run and run_status:
-                await self.server.run_manager.update_run_by_id_async(
-                    run_id=run.id,
-                    conversation_id=lock_key,  # Use lock_key for lock release
-                    update=_merge_security_flags(RunUpdate(status=run_status, metadata=run_update_metadata), agent_loop),
-                    actor=actor,
+            if the_background_owns_the_lock:
+                # The BACKGROUND processor owns the lock from here on,
+                # and it is still running: the setup's finally must
+                # not release the lock and must not write a TERMINAL
+                # update - the processor does both, when the turn
+                # ends.
+                #
+                # The NON-TERMINAL update is still written: a run that
+                # stays 'created' would not show as running, and a
+                # non-terminal update never releases the lock.
+                if _the_background_still_writes_its_update(run, run_status):
+                    await self.server.run_manager.update_run_by_id_async(
+                        run_id=run.id,
+                        conversation_id=lock_key,  # Use lock_key for lock release
+                        # the agent loop: the security-flag merge takes
+                        # it, and without it every background turn
+                        # raises a TypeError in this finally
+                        update=_merge_security_flags(
+                            RunUpdate(
+                                status=run_status,
+                                metadata=_the_metadata_for_the_surface(run_type, run_update_metadata, the_failed_with),
+                            ),
+                            agent_loop,
+                        ),
+                        actor=actor,
+                        lock_token=lock_token,
+                    )
+            elif settings.track_agent_run and run and run_status:
+                # a failed update releases the lock: the turn never starts
+                await _the_end_of_the_turn(
+                    redis_client,
+                    lock_key,
+                    lock_token,
+                    self.server.run_manager.update_run_by_id_async(
+                        run_id=run.id,
+                        conversation_id=lock_key,  # Use lock_key for lock release
+                        update=_merge_security_flags(
+                            RunUpdate(
+                                status=run_status,
+                                metadata=_the_metadata_for_the_surface(run_type, run_update_metadata, the_failed_with),
+                            ),
+                            agent_loop,
+                        ),
+                        actor=actor,
+                        lock_token=lock_token,
+                    ),
                 )
+            elif lock_key and lock_token and the_turn_failed:
+                # The turn FAILED before the generator was returned, so
+                # nothing else will release the lock.
+                #
+                # The release is NOT here for the ordinary path: the
+                # turn itself is the lazy generator, and it runs later
+                # while the response streams. Releasing the lock here
+                # would release it BEFORE the turn runs, and a second
+                # turn arriving during the streaming would be admitted.
+                # The generator releases it instead, in its own finally.
+                await _release_the_conversation_lock(redis_client, lock_key, lock_token)
 
     async def create_agent_stream_openai_chat_completions(
         self,
         agent_id: str,
         actor: User,
         request: LettaStreamingRequest,
+        include_usage: bool = False,
         billing_context: "BillingContext | None" = None,
+        attribution=None,
+        principal_id: Optional[str] = None,
+        conversation_id: Optional[str] = None,
+        discarded_turn_counts: Optional[Dict[str, int]] = None,
     ) -> StreamingResponse:
         """
         Create OpenAI-compatible chat completions streaming response.
@@ -512,16 +1109,26 @@ class StreamingService:
         Returns:
             StreamingResponse with OpenAI-formatted SSE chunks
         """
-        # load agent to get model info for the completion chunks
-        agent = await self.server.agent_manager.get_agent_by_id_async(agent_id, actor)
+        # load the agent: it checks that it exists (a 404 if it does
+        # not) and that this caller may have it
+        await self.server.agent_manager.get_agent_by_id_async(agent_id, actor)
 
         # create standard Letta stream (returns SSE-formatted stream)
+        #
+        # The conversation goes with it: the surface's turns are on a
+        # conversation, and the conversation is the lock's key - so a
+        # second turn on the same conversation is refused with the busy
+        # 409 rather than running beside the first.
         run, letta_stream_response = await self.create_agent_stream(
             agent_id=agent_id,
             actor=actor,
             request=request,
             run_type="openai_chat_completions",
             billing_context=billing_context,
+            attribution=attribution,
+            principal_id=principal_id,
+            conversation_id=conversation_id,
+            discarded_turn_counts=discarded_turn_counts,
         )
 
         # extract the stream iterator from the response
@@ -534,20 +1141,188 @@ class StreamingService:
             )
 
         # create transformer with agent's model info
-        model_name = agent.llm_config.model if agent.llm_config else "unknown"
         completion_id = f"chatcmpl-{run.id if run else str(uuid4())}"
 
         transformer = OpenAIChatCompletionsStreamTransformer(
-            model=model_name,
+            # the chunk's model field is the REQUESTED AGENT ID, not
+            # the LLM's name: the client asked for an agent, and the
+            # agent is what it gets back
+            model=agent_id,
             completion_id=completion_id,
+            # the USAGE goes out only if the client asked for it: an
+            # unasked chunk with empty choices breaks clients that
+            # read choices[0]
+            include_usage=include_usage,
         )
 
         # transform Letta SSE stream to OpenAI format (parser handles SSE strings)
         openai_stream = transformer.transform_stream(letta_stream)
 
-        return StreamingResponse(
+        return _ClosingStreamingResponse(
             openai_stream,
             media_type="text/event-stream",
+            the_turn=letta_stream,
+        )
+
+    async def create_agent_openai_chat_completion(
+        self,
+        agent_id: str,
+        actor: User,
+        request: LettaStreamingRequest,
+        billing_context: "BillingContext | None" = None,
+        conversation_id: Optional[str] = None,
+        discarded_turn_counts: Optional[Dict[str, int]] = None,
+        attribution=None,
+        principal_id: Optional[str] = None,
+    ) -> ChatCompletion:
+        """The NON-STREAMING chat completion: one message, not a stream.
+
+        It is the SAME turn as the streaming path: the same lock, the
+        same caps, the same approval pre-check and the same run. The
+        difference is only the answer's shape - one `choices[0].message`
+        instead of a series of chunks.
+
+        The stream is CONSUMED here, in full, and the assistant's text
+        and the finish reason are read out of it. The generator is not
+        closed early: its finally writes the run's terminal update and
+        releases the lock, so the whole stream has to run.
+        """
+        await self.server.agent_manager.get_agent_by_id_async(agent_id, actor)
+
+        run, letta_stream_response = await self.create_agent_stream(
+            agent_id=agent_id,
+            actor=actor,
+            request=request,
+            run_type="openai_chat_completions",
+            billing_context=billing_context,
+            attribution=attribution,
+            principal_id=principal_id,
+            conversation_id=conversation_id,
+            discarded_turn_counts=discarded_turn_counts,
+        )
+
+        if isinstance(letta_stream_response, StreamingResponseWithStatusCode):
+            letta_stream = letta_stream_response.body_iterator
+        else:
+            raise LettaInvalidArgumentError(
+                "Agent is not compatible with streaming mode",
+                argument_name="model",
+            )
+
+        completion_id = f"chatcmpl-{run.id if run else str(uuid4())}"
+
+        transformer = OpenAIChatCompletionsStreamTransformer(
+            # the chunk's model field is the REQUESTED AGENT ID, not
+            # the LLM's name: the client asked for an agent, and the
+            # agent is what it gets back
+            model=agent_id,
+            completion_id=completion_id,
+            # this answer always carries the usage, in its own field
+            include_usage=True,
+        )
+
+        # the assistant's text, the finish reason, the usage and the
+        # error, read out of the transformed stream
+        the_parts: List[str] = []
+        the_finish_reason: Optional[str] = None
+        the_error: Optional[Dict[str, str]] = None
+        the_usage: Optional[Dict[str, int]] = None
+
+        # The stream is read to its END, even after an error. The
+        # native generator's finally writes the run's terminal update
+        # and releases the lock, so stopping early strands both: the
+        # run stays `running` and every later turn on that conversation
+        # gets the busy 409.
+        async for a_chunk in transformer.transform_stream(letta_stream):
+            if not isinstance(a_chunk, str):
+                continue
+            the_payload = a_chunk[len("data: ") :].strip() if a_chunk.startswith("data: ") else a_chunk.strip()
+            if the_payload == "[DONE]":
+                continue
+            try:
+                the_parsed = json.loads(the_payload)
+            except Exception:
+                continue
+
+            # the FIRST error is the one that is kept: the stream may
+            # carry a generic one and then a specific one, and the
+            # specific one is the answer.
+            if the_parsed.get("error") and the_error is None:
+                the_error = the_parsed["error"]
+
+            # the usage, from the native stream's usage message: the
+            # transformer carries it in the chunk's own field
+            if the_parsed.get("usage"):
+                the_usage = the_parsed["usage"]
+
+            for a_choice in the_parsed.get("choices") or []:
+                the_delta = a_choice.get("delta") or {}
+                the_content = the_delta.get("content")
+                if the_content:
+                    the_parts.append(the_content)
+                if a_choice.get("finish_reason"):
+                    the_finish_reason = a_choice["finish_reason"]
+
+        if the_error:
+            # The turn failed: the answer is the ERROR, in the
+            # surface's ONE error shape, and never a 200 with empty
+            # content.
+            #
+            # The error's own message is the PROVIDER's, and it never
+            # reaches the client: the shape's message is fixed.
+            #
+            # The status comes from the error's TYPE, through the same
+            # table the stream uses, and every error after the turn
+            # has started carries x-should-retry: false - a retry
+            # would run the whole turn again, tool side effects
+            # included.
+            from letta.schemas.openai.chat_completion_response import the_surface_error_response
+
+            # the error frame's field is `error_type` - and the
+            # provider's own error carries a `type`: both are read, so
+            # the type is the frame's own and not a default
+            the_error_type = the_error.get("error_type") or the_error.get("type") or ""
+            the_response = the_surface_error_response(
+                _the_exception_for(the_error_type),
+                the_status=_the_status_for(the_error_type),
+                the_error_type=the_error_type,
+            )
+            the_response.headers["x-should-retry"] = "false"
+            return the_response
+
+        if the_finish_reason is None:
+            # the stream ended without a final chunk: that is a
+            # failure, and it fails CLOSED - never a 200 with an empty
+            # message that reads as a completed completion.
+            from letta.schemas.openai.chat_completion_response import the_surface_error_response
+
+            the_response = the_surface_error_response(
+                LLMError("the stream ended without a final chunk"),
+                the_status=500,
+            )
+            the_response.headers["x-should-retry"] = "false"
+            return the_response
+
+        return ChatCompletion(
+            id=completion_id,
+            choices=[
+                CompletionChoice(
+                    index=0,
+                    message=ChatCompletionMessage(
+                        role="assistant",
+                        content="".join(the_parts),
+                    ),
+                    finish_reason=the_finish_reason,
+                )
+            ],
+            created=int(datetime.now(timezone.utc).timestamp()),
+            model=agent_id,
+            object="chat.completion",
+            usage=CompletionUsage(
+                prompt_tokens=(the_usage or {}).get("prompt_tokens", 0),
+                completion_tokens=(the_usage or {}).get("completion_tokens", 0),
+                total_tokens=(the_usage or {}).get("total_tokens", 0),
+            ),
         )
 
     def _create_error_aware_stream(
@@ -564,6 +1339,10 @@ class StreamingService:
         provider_name: str,
         conversation_id: Optional[str] = None,
         lock_key: Optional[str] = None,
+        # the holder's lock token: the terminal update releases the
+        # lock with it
+        lock_token: Optional[str] = None,
+        redis_client=None,
         client_tools: Optional[list[ClientToolSchema]] = None,
         client_skills=None,
         override_system: str | None = None,
@@ -572,6 +1351,7 @@ class StreamingService:
         route_class: str = "foreground",
         is_background: bool = False,
         openai_responses_websocket: bool = False,
+        run_type: str = "",
     ) -> AsyncIterator:
         """
         Create a stream with unified error handling.
@@ -579,6 +1359,11 @@ class StreamingService:
         Returns:
             Async iterator that yields chunks with proper error handling
         """
+
+        # the lock token and the client, captured for the generator's
+        # terminal update and its release
+        lock_release_token = lock_token
+        lock_release_client = redis_client
 
         async def error_aware_stream():
             """Stream that handles early LLM errors gracefully in streaming format."""
@@ -651,9 +1436,17 @@ class StreamingService:
                     run_status = RunStatus.failed
 
                 else:
-                    # set run status after successful completion
+                    # The run's status follows what the stream said:
+                    # a turn that ended with an ERROR FAILED, even
+                    # though it ended - and a run recorded as
+                    # `completed` reads as a turn that finished.
                     if agent_loop.stop_reason and agent_loop.stop_reason.stop_reason.value == "cancelled":
                         run_status = RunStatus.cancelled
+                    elif saw_error or (
+                        agent_loop.stop_reason
+                        and agent_loop.stop_reason.stop_reason.run_status == RunStatus.failed
+                    ):
+                        run_status = RunStatus.failed
                     else:
                         run_status = RunStatus.completed
                     stop_reason = agent_loop.stop_reason if agent_loop.stop_reason else LettaStopReason(stop_reason=StopReasonType.end_turn)
@@ -670,7 +1463,9 @@ class StreamingService:
                     detail=str(e),
                 )
                 error_data = {"error": error_message.model_dump()}
-                logger.error(f"Run {run_id} stopped with LLM timeout error: {e}, error_data: {error_message.model_dump()}")
+                # The log carries the error TYPE, not the message: the
+                # provider's message can carry the model's output.
+                logger.error(f"Run {run_id} stopped with an LLM timeout error ({type(e).__name__})")
                 yield f"data: {stop_reason.model_dump_json()}\n\n"
                 yield f"event: error\ndata: {error_message.model_dump_json()}\n\n"
                 # Send [DONE] marker to properly close the stream
@@ -685,7 +1480,7 @@ class StreamingService:
                     detail=str(e),
                 )
                 error_data = {"error": error_message.model_dump()}
-                logger.warning(f"Run {run_id} stopped with LLM rate limit error: {e}, error_data: {error_message.model_dump()}")
+                logger.warning(f"Run {run_id} stopped with an LLM rate limit error ({type(e).__name__})")
                 yield f"data: {stop_reason.model_dump_json()}\n\n"
                 yield f"event: error\ndata: {error_message.model_dump_json()}\n\n"
                 # Send [DONE] marker to properly close the stream
@@ -700,7 +1495,7 @@ class StreamingService:
                     detail=str(e),
                 )
                 error_data = {"error": error_message.model_dump()}
-                logger.warning(f"Run {run_id} stopped with LLM authentication error: {e}, error_data: {error_message.model_dump()}")
+                logger.warning(f"Run {run_id} stopped with an LLM authentication error ({type(e).__name__})")
                 yield f"data: {stop_reason.model_dump_json()}\n\n"
                 yield f"event: error\ndata: {error_message.model_dump_json()}\n\n"
                 # Send [DONE] marker to properly close the stream
@@ -715,7 +1510,7 @@ class StreamingService:
                     detail=str(e),
                 )
                 error_data = {"error": error_message.model_dump()}
-                logger.warning(f"Run {run_id} stopped with LLM empty response: {e}, error_data: {error_message.model_dump()}")
+                logger.warning(f"Run {run_id} stopped with an LLM empty response ({type(e).__name__})")
                 yield f"data: {stop_reason.model_dump_json()}\n\n"
                 yield f"event: error\ndata: {error_message.model_dump_json()}\n\n"
                 # Send [DONE] marker to properly close the stream
@@ -730,7 +1525,7 @@ class StreamingService:
                     detail=str(e),
                 )
                 error_data = {"error": error_message.model_dump()}
-                logger.error(f"Run {run_id} stopped with LLM error: {e}, error_data: {error_message.model_dump()}")
+                logger.error(f"Run {run_id} stopped with an LLM error ({type(e).__name__})")
                 yield f"data: {stop_reason.model_dump_json()}\n\n"
                 yield f"event: error\ndata: {error_message.model_dump_json()}\n\n"
                 # Send [DONE] marker to properly close the stream
@@ -749,9 +1544,9 @@ class StreamingService:
                     detail=error_detail,
                 )
                 error_data = {"error": error_message.model_dump()}
-                logger.warning(
-                    f"Run {run_id} stopped with system prompt overflow: {error_detail}, error_data: {error_message.model_dump()}"
-                )
+                # the log carries the error TYPE, not the detail: the
+                # detail can carry the model's output
+                logger.warning(f"Run {run_id} stopped with a system prompt overflow ({type(e).__name__})")
                 yield f"data: {stop_reason.model_dump_json()}\n\n"
                 yield f"event: error\ndata: {error_message.model_dump_json()}\n\n"
                 # Send [DONE] marker to properly close the stream
@@ -789,13 +1584,16 @@ class StreamingService:
                     detail=error_detail,
                 )
                 error_data = {"error": error_message.model_dump()}
-                logger.error(f"Run {run_id} stopped with unknown error: {error_detail}, error_data: {error_message.model_dump()}")
+                logger.error(f"Run {run_id} stopped with an unknown error ({type(e).__name__})")
                 yield f"data: {stop_reason.model_dump_json()}\n\n"
                 yield f"event: error\ndata: {error_message.model_dump_json()}\n\n"
                 # Send [DONE] marker to properly close the stream
                 yield "data: [DONE]\n\n"
                 # Capture for Sentry but don't re-raise to allow stream to complete gracefully
-                capture_sentry_exception(e)
+                # the sentry capture leaves the MESSAGE out: it can
+                # carry the model's output, and a reporting sink is a
+                # place content reaches
+                capture_sentry_exception(e, include_message=False)
             finally:
                 # If run_status was never set and the stream ended without [DONE],
                 # mark as failed so the run doesn't stay "running" forever.
@@ -820,6 +1618,14 @@ class StreamingService:
                             }
                         }
 
+                # The counters come FIRST: they are not awaits, so
+                # they run even when the scope below is cancelled.
+                in_flight_counter.add(-1, attributes=in_flight_attrs)
+                if is_background:
+                    _load_gate.on_bg_end()
+                else:
+                    _load_gate.on_fg_end()
+
                 # always update run status, whether success or failure
                 # NOTE (v0.16.33): this finally runs AFTER GeneratorExit (client
                 # disconnect may have fired) — the flags list is COMPLETE at this
@@ -828,20 +1634,67 @@ class StreamingService:
                 if run_id and self.runs_manager and run_status:
                     # Extract stop_reason enum value from LettaStopReason object
                     stop_reason_value = stop_reason.stop_reason if stop_reason else StopReasonType.error.value
-                    await self.runs_manager.update_run_by_id_async(
-                        run_id=run_id,
-                        conversation_id=lock_key,  # Use lock_key for lock release
-                        update=_merge_security_flags(
-                            RunUpdate(status=run_status, stop_reason=stop_reason_value, metadata=error_data), agent_loop
-                        ),
-                        actor=actor,
+                    # shielded: a client that leaves cancels this scope, and
+                    # the run would stay `running` with the conversation locked
+                    await _shielded(
+                        _the_end_of_the_turn(
+                            lock_release_client,
+                            lock_key,
+                            lock_release_token,
+                            self.runs_manager.update_run_by_id_async(
+                                run_id=run_id,
+                                conversation_id=lock_key,  # Use lock_key for lock release
+                                update=_merge_security_flags(
+                                    RunUpdate(
+                                        status=run_status,
+                                        stop_reason=stop_reason_value,
+                                        metadata=_the_metadata_for_the_surface(run_type, error_data, None),
+                                    ),
+                                    agent_loop,
+                                ),
+                                actor=actor,
+                                # the holder's token: without it the release
+                                # would be skipped, and the lock would sit
+                                # until it expired
+                                lock_token=lock_release_token,
+                            ),
+                        )
                     )
+                if not (run_id and run_status):
+                    # No run update will release the lock: either the
+                    # runs are not tracked, or the run was never
+                    # created, or it has no status.
+                    #
+                    # The lock is released HERE - in the generator's own
+                    # finally - because the turn is the lazy
+                    # generator: it runs while the response streams,
+                    # and a release before that would let a second turn
+                    # in beside the first.
+                    #
+                    # The condition is not (run_id and run_status):
+                    # a run that EXISTS but has no status DOES take
+                    # this path. That is safe at the END of the turn:
+                    # the turn is over, so no terminal update is
+                    # coming, and the lock must not be left for its
+                    # TTL. A run with a status is released by its own
+                    # terminal update instead.
+                    #
+                    # The release is SHIELDED: a client that
+                    # disconnects cancels this scope, and a cancelled
+                    # await of the release would leave the lock for
+                    # its whole TTL - about sixteen minutes of busy
+                    # 409s for the caller's own conversation.
+                    await _shielded(_the_end_without_a_status())
 
-                in_flight_counter.add(-1, attributes=in_flight_attrs)
-                if is_background:
-                    _load_gate.on_bg_end()
-                else:
-                    _load_gate.on_fg_end()
+        async def _the_end_without_a_status() -> None:
+            """The lock's release, and the security flags a cancelled turn
+            collected: its status is already recorded, its flags are not."""
+            if lock_key and lock_release_token:
+                await _release_the_conversation_lock(lock_release_client, lock_key, lock_release_token)
+            if run_id and self.runs_manager and getattr(agent_loop, "_security_flags", None):
+                await self.runs_manager.update_run_by_id_async(
+                    run_id=run_id, update=_merge_security_flags(RunUpdate(), agent_loop), actor=actor
+                )
 
         return error_aware_stream()
 
@@ -936,6 +1789,7 @@ class StreamingService:
                 disconnect_reason = "timeout"
                 raise
             finally:
+                await close_stream(stream_generator)
                 MetricRegistry().sse_active_sessions_counter.add(-1, attributes=attrs)
 
                 duration_ms = (get_utc_timestamp_ns() - start_ns) / 1_000_000
@@ -955,9 +1809,28 @@ class StreamingService:
         return instrumented_stream()
 
     async def _create_run(
-        self, agent_id: str, request: LettaStreamingRequest, run_type: str, actor: User, conversation_id: Optional[str] = None
+        self,
+        agent_id: str,
+        request: LettaStreamingRequest,
+        run_type: str,
+        actor: User,
+        conversation_id: Optional[str] = None,
+        principal_id: Optional[str] = None,
+        lock_token: Optional[str] = None,
+        discarded_turn_counts: Optional[Dict[str, int]] = None,
     ) -> PydanticRun:
-        """Create a run for tracking execution."""
+        """Create a run for tracking execution.
+
+        The run carries the request's principal, exactly as the native
+        non-streaming path does: without it, resumed work builds
+        NO_API_PRINCIPAL and the revoked-app checks are skipped on
+        resume.
+
+        The run also carries the DISCARDED turn counts - how many
+        turns of each role the client sent and the server dropped.
+        Counts only: a discarded turn's content is never recorded.
+        """
+        the_counts = dict(discarded_turn_counts or {})
         run = await self.runs_manager.create_run(
             pydantic_run=PydanticRun(
                 agent_id=agent_id,
@@ -965,8 +1838,18 @@ class StreamingService:
                 background=request.background or False,
                 metadata={
                     "run_type": run_type,
+                    # the conversation lock's token: the terminal
+                    # update releases the lock ONLY if this run still
+                    # holds it (a lock that expired under a long run, or
+                    # that another run took over, must not be deleted by
+                    # this run on its way out)
+                    **({"lock_token": lock_token} if lock_token else {}),
+                    # the discarded turns, as COUNTS: a discarded
+                    # turn's content is never recorded
+                    **({"discarded_turn_counts": the_counts} if the_counts else {}),
                 },
                 request_config=LettaRequestConfig.from_letta_request(request),
+                principal_id=principal_id,
             ),
             actor=actor,
         )
@@ -1000,13 +1883,217 @@ class StreamingService:
         )
 
 
+# The OpenAI shape's finish_reason values the surface emits: "stop"
+# and "length", and only those. "tool_calls" and "content_filter" are
+# never emitted - the surface's agent calls its own tools, and there is
+# no content filter here.
+_THE_FINISH_REASONS = ("stop", "length")
+
+
+# The stop-reason table: EVERY member of StopReasonType, and what the
+# surface does for it. There is no default: a member that is not in
+# this table fails closed, to an error event, and never to "stop".
+#
+# The keys are checked against the enum by a test, so a new member
+# fails until it is mapped.
+#
+# The values are:
+#   ("stop", None)     - a 200, with this finish_reason
+#   ("length", None)   - a 200, with this finish_reason
+#   ("error", message) - an error event, with this fixed message
+_THE_STOP_REASON_TABLE: dict[StopReasonType, tuple[Optional[str], Optional[str]]] = {
+    # the turn ended normally
+    StopReasonType.end_turn: ("stop", None),
+    StopReasonType.tool_rule: ("stop", None),
+    # the turn ran out of steps
+    StopReasonType.max_steps: ("length", None),
+    # the turn needs a human to answer an approval
+    StopReasonType.requires_approval: ("error", "the run is waiting for an approval"),
+    # the turn could not pay for itself
+    StopReasonType.insufficient_credits: ("error", "the run ran out of credits"),
+    # the turn was cancelled
+    StopReasonType.cancelled: ("error", "the run was cancelled"),
+    # every failed stop is an error, and never a 200 with empty content
+    StopReasonType.error: ("error", "the run ended in an error"),
+    StopReasonType.llm_api_error: ("error", "the run ended in an error"),
+    StopReasonType.invalid_llm_response: ("error", "the run ended in an error"),
+    StopReasonType.invalid_tool_call: ("error", "the run ended in an error"),
+    StopReasonType.no_tool_call: ("error", "the run ended in an error"),
+    StopReasonType.max_tokens_exceeded: ("error", "the run ended in an error"),
+    StopReasonType.max_wall_clock_exceeded: ("error", "the run ended in an error"),
+    StopReasonType.context_window_overflow_in_system_prompt: ("error", "the run ended in an error"),
+}
+
+
+# The FIXED message for each error type the native stream emits. The
+# native frame carries the provider's own message and detail; these
+# are what the client gets instead.
+_THE_FIXED_ERROR_MESSAGES = {
+    "llm_timeout": "The LLM request timed out. Please try again.",
+    "llm_rate_limit": "Rate limit exceeded for LLM model provider. Please wait before making another request.",
+    "llm_authentication": "Authentication failed with the LLM model provider.",
+    "llm_empty_response": "LLM returned an empty response.",
+    "llm_error": "An error occurred with the LLM request.",
+    "stream_incomplete": "The stream ended unexpectedly.",
+}
+
+
+# The status each error TYPE gets, on the surface. The tree's own
+# handlers are the truth: a rate limit is a 429, a timeout is a 504, a
+# bad request is a 400, and so on.
+_THE_ERROR_TYPE_STATUSES = {
+    "llm_rate_limit": 429,
+    "llm_timeout": 504,
+    # the provider refused the SERVER's key: that is an upstream
+    # failure, and a 401 would tell the caller that its OWN key is
+    # wrong
+    "llm_authentication": 502,
+    "llm_bad_request": 400,
+    "llm_empty_response": 500,
+    "llm_error": 500,
+    "stream_incomplete": 500,
+    # the stop reasons that are errors
+    "error": 500,
+    "llm_api_error": 500,
+    "invalid_llm_response": 500,
+    "invalid_tool_call": 500,
+    "no_tool_call": 500,
+    "max_tokens_exceeded": 500,
+    "max_wall_clock_exceeded": 500,
+    "context_window_overflow_in_system_prompt": 400,
+    "cancelled": 409,
+    "insufficient_credits": 402,
+    "requires_approval": 409,
+}
+
+
+def _the_status_for(error_type: str) -> int:
+    """The status for an error TYPE the surface built itself.
+
+    An error type that is not in the table is a 500: the service
+    failed in a way nobody planned for, and a client that retries it
+    must be told so.
+    """
+    return _THE_ERROR_TYPE_STATUSES.get(error_type, 500)
+
+
+def _the_exception_for(error_type: str) -> Exception:
+    """The exception that carries an error TYPE's status.
+
+    The status is the point; the exception is only how the shape is
+    built. Its own text never reaches the client.
+    """
+    from letta.errors import (
+        LLMAuthenticationError,
+        LLMBadRequestError,
+        LLMInsufficientCreditsError,
+        LLMRateLimitError,
+        LLMTimeoutError,
+    )
+
+    the_status = _the_status_for(error_type)
+    if the_status == 429:
+        return LLMRateLimitError("the model provider's rate limit")
+    if the_status == 504:
+        return LLMTimeoutError("the model provider did not answer in time")
+    if the_status == 502:
+        return LLMAuthenticationError("the model provider refused the credential")
+    if the_status == 400:
+        return LLMBadRequestError("the model provider refused the request")
+    if the_status == 402:
+        return LLMInsufficientCreditsError("the run ran out of credits")
+    return LLMError("the run ended in an error")
+
+
+def _the_error_for_the_run(run_type: str, the_error: Exception) -> str:
+    """What the run's metadata says about a failed turn.
+
+    The exception's own text is the PROVIDER's or the CLIENT's, and on
+    a surface run it never lands in the row: the metadata carries the
+    exception's TYPE, and not its message. The native routes keep the
+    message, because their operators read the run's row.
+    """
+    if run_type == "openai_chat_completions":
+        return type(the_error).__name__
+    return str(the_error)
+
+
+def _the_metadata_for_the_surface(
+    run_type: str,
+    the_metadata: Optional[Dict[str, Any]],
+    the_error: Optional[BaseException],
+) -> Optional[Dict[str, Any]]:
+    """The run's metadata, reduced for a surface run.
+
+    The generator's own branches write the exception's TEXT into the
+    metadata, and the text is the provider's or the client's. So just
+    before the run's final update the metadata is reduced: the run's
+    id, and the error's TYPE - and never the text.
+
+    The native routes keep the text, because their operators read the
+    run's row.
+    """
+    if run_type != "openai_chat_completions":
+        return the_metadata
+    if the_metadata is None:
+        return None
+
+    the_reduced = {}
+    for a_key, a_value in the_metadata.items():
+        if a_key == "error":
+            # the error's TYPE, and not its text
+            if isinstance(a_value, dict):
+                # the generator's own error frame: the run's id and the
+                # error's type, and never the message or the detail
+                the_reduced[a_key] = {k: a_value.get(k) for k in ("run_id", "error_type")}
+            else:
+                the_reduced[a_key] = type(the_error).__name__ if the_error is not None else "error"
+            continue
+        the_reduced[a_key] = a_value
+    return the_reduced
+
+
+def _the_stop_reason_value(stop_reason_type) -> str:
+    """The stop reason's VALUE, and not the class name.
+
+    `str(StopReasonType.llm_api_error)` is "StopReasonType.llm_api_error"
+    - an internal class name, and the client parses the error's type.
+    """
+    the_value = getattr(stop_reason_type, "value", None)
+    if isinstance(the_value, str):
+        return the_value
+    return str(stop_reason_type)
+
+
+def _the_fixed_error_message(error_type: str) -> str:
+    """The FIXED message for an error type.
+
+    An error type that is not in the table gets a FIXED generic
+    message: the provider's own text never reaches the client.
+    """
+    return _THE_FIXED_ERROR_MESSAGES.get(error_type, "An error occurred with the LLM request.")
+
+
+def _the_finish_reason(stop_reason_type: StopReasonType) -> tuple[Optional[str], Optional[str]]:
+    """The surface's answer for a stop reason: the finish_reason and
+    the error message.
+
+    An unmapped member FAILS CLOSED: it is an error with a fixed
+    message, and never "stop".
+    """
+    the_mapped = _THE_STOP_REASON_TABLE.get(stop_reason_type)
+    if the_mapped is None:
+        return ("error", "the run ended in an error")
+    return the_mapped
+
+
 class OpenAIChatCompletionsStreamTransformer:
     """
     Transforms Letta streaming messages into OpenAI ChatCompletionChunk format.
     Filters out internal tool execution and only streams assistant text responses.
     """
 
-    def __init__(self, model: str, completion_id: str):
+    def __init__(self, model: str, completion_id: str, include_usage: bool = False):
         """
         Initialize the transformer.
 
@@ -1018,6 +2105,172 @@ class OpenAIChatCompletionsStreamTransformer:
         self.completion_id = completion_id
         self.first_chunk = True
         self.created = int(time.time())
+        # the finish_reason the final chunk carries: it comes from the
+        # stop reason, through the table. "stop" is the default ONLY
+        # for a stream that ended without one - a mapped stop reason
+        # always replaces it.
+        # the finish reason starts at NONE: a stream that ends without
+        # a stop reason has not finished, and "stop" would read as a
+        # completed completion
+        self._the_finish_reason: Optional[str] = None
+        # whether an error frame came: then no final chunk follows
+        self._the_saw_an_error = False
+        # the generic error frame, held until a stop reason says
+        # whether a more specific error follows it
+        self._the_pending_error = None
+        # the failed stop reason: its value and the fixed message
+        self._the_failed_stop: Optional[tuple] = None
+        # the stream carried a stop reason at all
+        self._the_saw_a_stop_reason = False
+        # the transformer itself failed
+        self._the_transformer_failed = False
+        # the client asked for the usage
+        self._the_include_usage = include_usage
+        # the native stream's token counts, when it reported them
+        self._the_usage: Optional[Dict[str, int]] = None
+
+    def _the_usage_chunk(self) -> "ChatCompletionChunk | None":
+        """The chunk that carries the usage, when there is one.
+
+        The usage is the native stream's token counts. A client that
+        reads them reads them from the chunk's own field, and not
+        from a chunk of its own.
+        """
+        if not self._the_usage:
+            return None
+        return ChatCompletionChunk(
+            id=self.completion_id,
+            object="chat.completion.chunk",
+            created=self.created,
+            model=self.model,
+            choices=[],
+            usage=CompletionUsage(
+                prompt_tokens=self._the_usage["prompt_tokens"],
+                completion_tokens=self._the_usage["completion_tokens"],
+                total_tokens=self._the_usage["total_tokens"],
+            ),
+        )
+
+    def _the_ending(self) -> List[str]:
+        """The ENDING of the stream: exactly one ending, and the DONE.
+
+        The ending is chosen in this order:
+        1. the transformer itself failed: `server_error`;
+        2. the error frame's type is one the fixed messages name:
+           that type - only the frame knows a rate limit, a timeout
+           or a bad key, and the stop reason says only that the turn
+           failed;
+        3. a failed stop reason: its value;
+        4. any other error frame: `error`;
+        5. no stop reason at all: `stream_incomplete`;
+        6. otherwise the final chunk, and then the usage chunk - and
+           the usage chunk ONLY if the client asked for it.
+
+        The ending goes out AFTER the native stream ends, because the
+        native generator's finally - which writes the run's terminal
+        update and releases the lock - runs then. A client that sees
+        the ending first closes the connection, and the generator's
+        finally never gets to run.
+        """
+        if self._the_transformer_failed:
+            return [self._the_error_chunk_text("server_error", "the stream could not be transformed")]
+
+        if self._the_pending_error is not None:
+            the_type = getattr(self._the_pending_error, "error_type", "") or ""
+            if the_type in _THE_FIXED_ERROR_MESSAGES:
+                # the frame knows a rate limit, a timeout or a bad
+                # key, and the stop reason does not: it says only
+                # that the turn failed
+                return [self._the_error_chunk_text(the_type, _the_fixed_error_message(the_type))]
+
+        if self._the_failed_stop is not None:
+            the_stop_reason, the_message = self._the_failed_stop
+            return [self._the_error_chunk_text(_the_stop_reason_value(the_stop_reason), the_message)]
+
+        if self._the_pending_error is not None:
+            return [self._the_error_chunk_text("error", _the_fixed_error_message("llm_error"))]
+
+        if not self._the_saw_a_stop_reason:
+            # no stop reason at all: the stream ended without saying
+            # how, and that is a failure - never a silent success
+            return [self._the_error_chunk_text("stream_incomplete", _the_fixed_error_message("stream_incomplete"))]
+
+        the_ending = [
+            ChatCompletionChunk(
+                id=self.completion_id,
+                object="chat.completion.chunk",
+                created=self.created,
+                model=self.model,
+                choices=[
+                    Choice(
+                        index=0,
+                        delta=ChoiceDelta(),
+                        finish_reason=self._the_finish_reason,
+                    )
+                ],
+            ).model_dump_json()
+        ]
+
+        # the USAGE goes out with the final chunk, in the chunk's own
+        # field - and ONLY if the client asked for it: an unasked
+        # chunk with empty choices breaks clients that read
+        # choices[0].
+        if self._the_include_usage and self._the_usage:
+            the_ending.append(self._the_usage_chunk().model_dump_json())
+
+        return the_ending
+
+    def _the_error_chunk_text(self, the_type: str, the_message: str) -> str:
+        """The error event, as the JSON the client reads."""
+        return json.dumps(
+            {
+                "id": self.completion_id,
+                "object": "chat.completion.chunk",
+                "created": self.created,
+                "model": self.model,
+                "choices": [],
+                "error": {"message": the_message, "type": the_type},
+            }
+        )
+
+    def _the_error_chunk(self, the_error: LettaErrorMessage) -> ChatCompletionChunk:
+        """The OpenAI error chunk for a native error frame.
+
+        The message is FIXED by the error's type: the native frame's
+        own message and detail are the provider's, and they never
+        reach the client.
+
+        It carries NO finish reason: an error is not a finished
+        completion, so a client that reads the finish reason does not
+        see a "stop".
+        """
+        return ChatCompletionChunk(
+            id=self.completion_id,
+            object="chat.completion.chunk",
+            created=self.created,
+            model=self.model,
+            choices=[],
+            error={"message": _the_fixed_error_message(the_error.error_type), "type": the_error.error_type},
+        )
+
+    def _the_error_event(self, stop_reason_type, the_message: str) -> ChatCompletionChunk:
+        """The OpenAI error chunk for a failed stop.
+
+        The message is FIXED by the table, and it carries NO finish
+        reason: a failed stop is not a finished completion.
+        """
+        return ChatCompletionChunk(
+            id=self.completion_id,
+            object="chat.completion.chunk",
+            created=self.created,
+            model=self.model,
+            choices=[],
+            # the type is the stop reason's VALUE ("llm_api_error"),
+            # and not the class name ("StopReasonType.llm_api_error"):
+            # the client parses it, and the class name means nothing
+            # outside this tree.
+            error={"message": the_message, "type": _the_stop_reason_value(stop_reason_type)},
+        )
 
     # TODO: This is lowkey really ugly and poor code design, but this works fine for now
     def _parse_sse_chunk(self, sse_string: str):
@@ -1031,6 +2284,23 @@ class OpenAIChatCompletionsStreamTransformer:
             Parsed message object or None if can't parse
         """
         try:
+            # the ERROR frame: the native stream's error, which the
+            # surface turns into an OpenAI error event. The native
+            # message and detail are the PROVIDER's, and they never
+            # reach the client.
+            if sse_string.startswith("event: error"):
+                the_payload = sse_string[len("event: error") :].strip()
+                if the_payload.startswith("data: "):
+                    the_payload = the_payload[len("data: ") :].strip()
+                if the_payload:
+                    the_data = json.loads(the_payload)
+                    the_error = the_data.get("error", the_data)
+                    # the run id is not always in the frame, and the
+                    # error chunk does not need it
+                    the_error.setdefault("run_id", "")
+                    return LettaErrorMessage(**the_error)
+                raise ValueError("an error frame with no data")
+
             # strip SSE formatting
             if sse_string.startswith("data: "):
                 json_str = sse_string[6:].strip()
@@ -1050,15 +2320,19 @@ class OpenAIChatCompletionsStreamTransformer:
                 elif message_type == "usage_statistics":
                     return LettaUsageStatistics(**data)
                 elif message_type == "stop_reason":
-                    # skip stop_reason, we use [DONE] instead
-                    return None
+                    # the stop reason is KEPT: the final chunk's
+                    # finish_reason comes from it, and the table
+                    # decides what the surface does for it
+                    return LettaStopReason(**data)
                 else:
                     # other message types we skip
                     return None
             return None
         except Exception as e:
-            logger.warning(f"Failed to parse SSE chunk: {e}")
-            return None
+            logger.warning(f"Failed to parse an SSE chunk ({type(e).__name__})")
+            # A frame that cannot be read is an error, and never a good
+            # ending: it may have been the error, or part of the answer.
+            return LettaErrorMessage(run_id="", error_type="error", message="", detail=None)
 
     async def transform_stream(self, letta_stream: AsyncIterator) -> AsyncIterator[str]:
         """
@@ -1082,33 +2356,104 @@ class OpenAIChatCompletionsStreamTransformer:
 
                 # only process assistant messages
                 if isinstance(chunk, AssistantMessage):
-                    async for sse_chunk in self._process_assistant_message(chunk):
-                        print(f"CHUNK: {sse_chunk}")
-                        yield sse_chunk
+                    if self._the_transformer_failed:
+                        continue
+                    try:
+                        the_texts = [a_text async for a_text in self._process_assistant_message(chunk)]
+                    except Exception as e:
+                        # keep READING: the native generator must run to its end
+                        logger.error(f"Error in the OpenAI stream transformation ({type(e).__name__})")
+                        self._the_transformer_failed = True
+                        continue
+                    for a_text in the_texts:
+                        yield a_text
+
+                # the ERROR frame: an OpenAI error event with a FIXED
+                # message for the error's type. The native message and
+                # detail are the provider's, and they never reach the
+                # client. No stop chunk follows.
+                elif isinstance(chunk, LettaUsageStatistics):
+                    # the USAGE: the native stream's token counts.
+                    # The OpenAI chunk carries them in its own field,
+                    # and a client reads them from there.
+                    self._the_usage = {
+                        "prompt_tokens": chunk.prompt_tokens,
+                        "completion_tokens": chunk.completion_tokens,
+                        "total_tokens": chunk.total_tokens,
+                    }
+
+                elif isinstance(chunk, LettaErrorMessage):
+                    # the native stream carries BOTH an error frame
+                    # and a stop reason, and the client must get ONE
+                    # error event - the specific one, which carries
+                    # the stop reason's value as its type.
+                    #
+                    # So the generic error frame is HELD: it is sent
+                    # when the stream ends, unless a stop reason has
+                    # already sent the specific one.
+                    if self._the_pending_error is None:
+                        self._the_pending_error = chunk
+                    self._the_saw_an_error = True
+
+                # the STOP REASON: it decides the final chunk's
+                # finish_reason, through the table
+                elif isinstance(chunk, LettaStopReason):
+                    self._the_saw_a_stop_reason = True
+                    the_finish_reason, the_error_message = _the_finish_reason(chunk.stop_reason)
+                    if the_error_message is not None:
+                        # a failed stop is an ERROR event, never a 200
+                        # with empty content.
+                        #
+                        # It is the SPECIFIC error, and it is RECORDED
+                        # here and SENT at the END of the stream: the
+                        # client closes the connection as soon as it
+                        # sees an event, and the native generator's
+                        # finally - which writes the run's terminal
+                        # update and releases the lock - has not run
+                        # yet when the event goes out.
+                        self._the_failed_stop = (chunk.stop_reason, the_error_message)
+                        self._the_pending_error = None
+                        self._the_saw_an_error = True
+                    else:
+                        self._the_finish_reason = the_finish_reason
 
                 # handle completion status
+                # handle completion status: the native stream is
+                # DONE, but the ENDING goes out AFTER the loop - so
+                # the native generator's finally has run, and the
+                # run's terminal update is written and the lock is
+                # released before the client sees the end.
                 elif chunk == MessageStreamStatus.done:
-                    # emit final chunk with finish_reason
-                    final_chunk = ChatCompletionChunk(
-                        id=self.completion_id,
-                        object="chat.completion.chunk",
-                        created=self.created,
-                        model=self.model,
-                        choices=[
-                            Choice(
-                                index=0,
-                                delta=ChoiceDelta(),
-                                finish_reason="stop",
-                            )
-                        ],
-                    )
-                    yield f"data: {final_chunk.model_dump_json()}\n\n"
-                    yield "data: [DONE]\n\n"
+                    continue
+
+            # The ENDING. It goes out after the loop, and it is
+            # exactly ONE ending, chosen in this order:
+            #   1. the transformer itself failed: server_error;
+            #   2. the error frame's type is one the fixed messages
+            #      name: that type (only the frame knows a rate
+            #      limit, a timeout or a bad key);
+            #   3. a failed stop reason: its value;
+            #   4. any other error frame: error;
+            #   5. no stop reason at all: stream_incomplete;
+            #   6. otherwise the final chunk, and then the usage
+            #      chunk - and the usage chunk ONLY if the client
+            #      asked for it, because an unasked chunk with empty
+            #      choices breaks clients that read choices[0].
+            the_ending = self._the_ending()
+            for a_chunk in the_ending:
+                yield f"data: {a_chunk}\n\n"
+
+            yield "data: [DONE]\n\n"
 
         except Exception as e:
-            logger.error(f"Error in OpenAI stream transformation: {e}", exc_info=True)
-            error_chunk = {"error": {"message": str(e), "type": "server_error"}}
+            # the log carries the error TYPE, not the message; and the
+            # chunk the client gets carries a FIXED message, not the
+            # exception's own text
+            logger.error(f"Error in the OpenAI stream transformation ({type(e).__name__})")
+            self._the_transformer_failed = True
+            error_chunk = {"error": {"message": "the stream could not be transformed", "type": "server_error"}}
             yield f"data: {json.dumps(error_chunk)}\n\n"
+            yield "data: [DONE]\n\n"
 
     async def _process_assistant_message(self, message: AssistantMessage) -> AsyncIterator[str]:
         """

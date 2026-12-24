@@ -25,7 +25,7 @@ import httpx
 import requests
 
 from letta.llm_api.key_binding import PLACEHOLDER_KEY, KeyBindingRefused, resolve_api_key
-from letta.log import get_logger
+from letta.log import describe_error, get_logger
 from letta.schemas.enums import ProviderCategory
 from letta.schemas.llm_config import LLMConfig
 
@@ -280,7 +280,7 @@ class ToolCapabilityCache:
 
         except requests.RequestException as e:
             logger.warning(
-                f"Ollama capability probe error for {llm_config.model}: {e}"
+                f"Ollama capability probe error for {llm_config.model}: {describe_error(e)}"
             )
             return False
 
@@ -353,7 +353,7 @@ class ToolCapabilityCache:
                 error_msg = resp.text.lower()
                 if "does not support tools" in error_msg or "tool" in error_msg:
                     logger.info(
-                        f"Provider {endpoint} rejected tools for {llm_config.model}: "
+                        f"Provider {_display_url_or(endpoint)} rejected tools for {llm_config.model}: "
                         f"falling back to prompt-based tool calling"
                     )
                     return False
@@ -400,7 +400,7 @@ class ToolCapabilityCache:
 
         except requests.RequestException as e:
             logger.warning(
-                f"Generic capability probe error for {llm_config.model}: {e}"
+                f"Generic capability probe error for {llm_config.model}: {describe_error(e)}"
             )
             return False
 
@@ -497,7 +497,7 @@ class ToolCapabilityCache:
 
         except (httpx.HTTPError, Exception) as e:
             logger.warning(
-                f"Ollama capability probe error for {llm_config.model}: {e}"
+                f"Ollama capability probe error for {llm_config.model}: {describe_error(e)}"
             )
             return False
 
@@ -558,7 +558,7 @@ class ToolCapabilityCache:
                 error_msg = resp.text.lower()
                 if "does not support tools" in error_msg or "tool" in error_msg:
                     logger.info(
-                        f"Provider {endpoint} rejected tools for {llm_config.model}: "
+                        f"Provider {_display_url_or(endpoint)} rejected tools for {llm_config.model}: "
                         f"falling back to prompt-based tool calling"
                     )
                     return False
@@ -605,7 +605,7 @@ class ToolCapabilityCache:
 
         except (httpx.HTTPError, Exception) as e:
             logger.warning(
-                f"Generic capability probe error for {llm_config.model}: {e}"
+                f"Generic capability probe error for {llm_config.model}: {describe_error(e)}"
             )
             return False
 

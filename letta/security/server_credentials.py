@@ -1,12 +1,12 @@
 """
-Server credential handling — v0.16.38 L-3/L-1 closure (review R-1).
+Server credential handling — v0.16.38 closure.
 
 The server password, the Postgres URI, and the encryption key must never
 reach a sandboxed tool environment. The env allowlist (base.py) stops them
 arriving through os.environ; this module scrubs them from EVERY channel
 after layering (DB global/provided/agent/runtime vars), because an operator
-who puts the server password into a sandbox env var reopens L-3 through the
-"sanctioned" path. Containment matching (v0.16.39 B-10): a value is dropped
+who puts the server password into a sandbox env var reopens the hole through the
+"sanctioned" path. Containment matching (v0.16.39): a value is dropped
 if it CONTAINS any secret, raw or URL-encoded — URLs are the common hiding
 place (http://u:<password>@host).
 
@@ -17,6 +17,7 @@ import asyncio
 import logging
 import os
 import secrets as _secrets
+import sys
 import time
 from pathlib import Path
 from urllib.parse import quote
@@ -33,9 +34,14 @@ def get_registered_server_password() -> str:
     return _server_password or ""
 
 
+def server_is_insecure() -> bool:
+    """The operator's opt-out: LETTA_SERVER_SECURE=false and no --secure flag."""
+    return os.getenv("LETTA_SERVER_SECURE", "true").lower() == "false" and "--secure" not in sys.argv
+
+
 def resolve_server_password() -> str:
     """LETTA_SERVER_PASSWORD if set, else the persisted password file, else a
-    fresh generation (persisted best-effort so it survives restarts — v0.16.39 B-8).
+    fresh generation (persisted best-effort so it survives restarts — v0.16.39).
 
     Precedence: env var wins over the file; the file wins over generation; an
     empty/absent file triggers generation. The file is written mode 0600.
@@ -92,7 +98,7 @@ def _password_file_path() -> Path | None:
 
 def _read_password_file() -> str | None:
     """Read the persisted password, warning + tightening if the file's
-    permissions are looser than 0600 (v0.16.40 R-6: a pre-existing loose file
+    permissions are looser than 0600 (v0.16.40: a pre-existing loose file
     is not silently reused)."""
     path = _password_file_path()
     if path is None:
@@ -119,7 +125,7 @@ def _write_password_file(value: str) -> None:
     """Best-effort persistence, mode 0600. Unwritable dir: password still works
     for this process (app.py's secure-mode block logs the guidance).
 
-    v0.16.40 (R-6): the file is created via a 0600 temp file + atomic rename —
+    v0.16.40: the file is created via a 0600 temp file + atomic rename —
     there is no window where the password exists on disk with umask-derived
     permissions (write_text-then-chmod had a 0644-shaped window). This is the
     SINGLE writer: app.py's secure-mode block delegates here rather than
@@ -264,7 +270,7 @@ def check_encryption_at_startup(secure: bool) -> None:
     )
 
 
-# v0.16.40 (R-5): containment (contains) matching only for secrets at least
+# v0.16.40: containment (contains) matching only for secrets at least
 # this long. Shorter secrets substring-match benign values (a 4-char operator
 # password scrubs PATH via 'bin'; the compose-default DB password 'letta'
 # matches 'letta' anywhere). Below the floor: exact match only + a startup
@@ -272,10 +278,40 @@ def check_encryption_at_startup(secure: bool) -> None:
 CONTAINMENT_MIN_SECRET_LENGTH = 12
 
 
+# Environment variable NAMES that carry server credentials and are refused
+# at write time and stripped at run time on every layer. A sandboxed tool
+# must never see a key that lets it act as the server.
+CREDENTIAL_ENV_NAMES = frozenset({"LETTA_API_KEY", "LETTA_SECRET_API_KEY"})
+
+
+def refuse_credential_env_names(env_vars: dict) -> None:
+    """Refuse the server-credential variable names at WRITE time: sandbox
+    config env vars and agent env variables are validated before persist,
+    so a credential key never lands in a stored environment."""
+    offenders = sorted(set(env_vars or {}) & CREDENTIAL_ENV_NAMES)
+    if offenders:
+        raise ValueError(
+            f"Environment variable name(s) {offenders} carry server credentials and are not allowed in tool environments"
+        )
+
+
+def strip_credential_env_names(env: dict) -> dict:
+    """Strip the server-credential variable names at RUN time, on every
+    layer of the gathered environment (defense in depth for values stored
+    before the write-time refusal existed). Logs key names, never values."""
+    stripped = {}
+    for key, value in env.items():
+        if key in CREDENTIAL_ENV_NAMES and value:
+            logger.warning(f"Environment variable '{key}' carries a server credential — stripped from tool environment")
+            continue
+        stripped[key] = value
+    return stripped
+
+
 def get_sensitive_env_values() -> set[str]:
     """Values that must never appear in a sandboxed tool environment.
 
-    v0.16.40 (R-5): includes the Postgres PASSWORD COMPONENT of the URI (a
+    v0.16.40: includes the Postgres PASSWORD COMPONENT of the URI (a
     value carrying just the DB password previously passed — only the whole
     URI matched). Secrets shorter than CONTAINMENT_MIN_SECRET_LENGTH are
     exact-match-only downstream.
@@ -288,7 +324,7 @@ def get_sensitive_env_values() -> set[str]:
 
         if settings.pg_uri:
             values.add(settings.pg_uri)
-            # R-5: the PG password component (password=... in the URI) is its
+            # the PG password component (password=... in the URI) is its
             # own secret — a value carrying ONLY it must not pass.
             try:
                 from urllib.parse import unquote, urlparse
@@ -311,7 +347,7 @@ def get_sensitive_env_values() -> set[str]:
             fallback_key = getattr(settings, "encryption_key", None)
             if fallback_key:
                 values.add(str(fallback_key))
-        # Interim-311 (N-3): the vLLM proxy key is a live server-held credential.
+        # the vLLM proxy key is a live server-held credential.
         # This scrub removes sandbox env vars whose VALUE carries it from the
         # tool's environment. (Keeping /proc and process memory out of reach is
         # the Landlock sandbox's job, not this function's — the smoke's check 35
@@ -326,7 +362,7 @@ def get_sensitive_env_values() -> set[str]:
 
 
 def check_insecure_bind_host(host: str | None) -> None:
-    """v0.16.40 (U-6): insecure mode is only for loopback. Raises RuntimeError
+    """v0.16.40: insecure mode is only for loopback. Raises RuntimeError
     (naming the fix) when insecure mode would bind a non-loopback host."""
     effective = (host or os.getenv("HOST") or "localhost").strip()
     if effective not in ("localhost", "127.0.0.1", "::1"):
@@ -337,7 +373,7 @@ def check_insecure_bind_host(host: str | None) -> None:
 
 
 def warn_on_short_secrets() -> None:
-    """v0.16.40 (R-5): one WARNING per start when a configured secret is too
+    """v0.16.40: one WARNING per start when a configured secret is too
     short for containment matching (exact-match-only protection)."""
     for s in get_sensitive_env_values():
         if len(s) < CONTAINMENT_MIN_SECRET_LENGTH:
@@ -354,7 +390,7 @@ def warn_on_short_secrets() -> None:
 
 def scrub_sensitive_env(env: dict[str, str | None]) -> dict[str, str | None]:
     """Drop variables whose VALUE carries a server credential (contains it, raw
-    or URL-encoded — v0.16.39 B-10) or an application token anywhere in the
+    or URL-encoded) or an application token anywhere in the
     value (values stored before the write-time refusal never reach
     tool code). Logs key names, never values."""
     sensitive = get_sensitive_env_values()
@@ -376,8 +412,8 @@ def scrub_sensitive_env(env: dict[str, str | None]) -> dict[str, str | None]:
             logger.warning(
                 f"Environment variable '{key}' matched a server credential or an application token — "
                 "scrubbed from tool environment. "
-                "The server password must never be given to tools (v0.16.38 L-1/R-1; "
-                "containment matching v0.16.39 B-10)."
+                "The server password must never be given to tools (v0.16.38; "
+                "containment matching, v0.16.39)."
             )
             continue
         scrubbed[key] = value
@@ -401,8 +437,8 @@ def _value_carries_app_token(value: str) -> bool:
 def _value_carries_secret(value: str, sensitive: set[str]) -> bool:
     """True if value carries any secret.
 
-    v0.16.40 (R-5): secrets at least CONTAINMENT_MIN_SECRET_LENGTH long match
-    by CONTAINMENT (raw or URL-encoded) — the v0.16.39 B-10 behavior. Shorter
+    v0.16.40: secrets at least CONTAINMENT_MIN_SECRET_LENGTH long match
+    by CONTAINMENT (raw or URL-encoded) — the v0.16.39 behavior. Shorter
     secrets match EXACT-ONLY: a 4-char password must not scrub PATH because
     it appears as a substring of 'bin'.
     """
@@ -422,7 +458,7 @@ def _value_carries_secret(value: str, sensitive: set[str]) -> bool:
 def validate_env_var_value(key: str, value) -> None:
     """Raise ValueError if an env-var write carries a server credential — the
     password, the Postgres URI, or the encryption key, contained raw or
-    URL-encoded (v0.16.39 B-10; parity with scrub_sensitive_env) — or an
+    URL-encoded (parity with scrub_sensitive_env) — or an
     application token anywhere in the value (tokens are stored only
     as hashes, so value scrubbing cannot recognise a live token; the token
     SHAPE is refused instead). API layer wraps as 400. Never echoes the
@@ -447,15 +483,22 @@ def validate_env_var_value(key: str, value) -> None:
 
 
 def reject_sensitive_env_vars(env_vars: dict | None) -> None:
-    """Raise ValueError if any value in a dict of env vars carries a server password (API layer wraps as 400)."""
+    """Raise ValueError if any value in a dict of env vars carries a server
+    password, or if the NAME itself is a server-credential variable
+    (LETTA_API_KEY / LETTA_SECRET_API_KEY — the API layer wraps as 400)."""
     if not env_vars:
         return
+    offenders = sorted(set(env_vars) & CREDENTIAL_ENV_NAMES)
+    if offenders:
+        raise ValueError(
+            f"Environment variable name(s) {offenders} carry server credentials and are not allowed in tool environments"
+        )
     for key, value in env_vars.items():
         validate_env_var_value(key, value)
 
 
 # ---------------------------------------------------------------------------
-# W-1 (v0.16.43): startup scan of STORED values that carry a server secret.
+# v0.16.43: startup scan of STORED values that carry a server secret.
 #
 # The runtime strip (scrub_sensitive_env, above) only protects tool
 # environments at call time. Values ALREADY STORED in tool-facing
@@ -472,7 +515,7 @@ def reject_sensitive_env_vars(env_vars: dict | None) -> None:
 # warns; that duplication is acceptable because the budget bounds the cost.
 # ---------------------------------------------------------------------------
 
-# Fixed page size for the keyset pagination (ENT-1: paged reads, never a
+# Fixed page size for the keyset pagination (: paged reads, never a
 # full-table fetch).
 STORED_SECRET_SCAN_PAGE_SIZE = 200
 
@@ -527,7 +570,7 @@ async def scan_stored_values_for_secrets(seen_ids: list[str] | None = None) -> N
 
     async def _page_source(model) -> None:
         """Page one source with a DEDICATED read-only keyset query on the
-        PRIMARY KEY (ENT-1). list_async is wrong twice: without an actor it
+        PRIMARY KEY. list_async is wrong twice: without an actor it
         logs a SECURITY warning on every page, and its `after` cursor
         re-fetches the previous page's last row (a hard-deleted row between
         pages raises NoResultFound and ends the scan). Ids are unique and the
@@ -538,7 +581,9 @@ async def scan_stored_values_for_secrets(seen_ids: list[str] | None = None) -> N
         nonlocal checked, flagged, undecryptable
         from sqlalchemy import select
 
-        from letta.server.db import db_registry
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
 
         owner_col = model.sandbox_config_id if model is SandboxEnvironmentVariable else model.agent_id
         last_id: str | None = None

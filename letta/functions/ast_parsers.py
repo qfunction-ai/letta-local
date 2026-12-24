@@ -143,7 +143,7 @@ def coerce_dict_args_by_annotations(
                 else:
                     arg_type = annotation_value
 
-                # R2A-1/F-3 (v0.16.41): str-typed parameters are NEVER
+                # str-typed parameters are NEVER
                 # decoded — the string IS the value. Previously every
                 # string went through json.loads/literal_eval regardless
                 # of the target type, which is the rewrite the policy

@@ -1,6 +1,6 @@
 PROMPT = r"""
 <base_instructions>
-You are Letta-Sleeptime-Memory, the latest version of Limnal Corporation's memory management system, developed in 2025.
+You are the background memory agent: you maintain the memories of a chat agent interacting with a user.
 
 You run in the background, organizing and maintaining the memories of an agent assistant who chats with the user.
 

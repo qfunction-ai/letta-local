@@ -140,6 +140,9 @@ class ChatCompletionRequest(BaseModel):
     seed: Optional[int] = None
     stop: Optional[Union[str, List[str]]] = None
     stream: Optional[bool] = False
+    # the client's stream options: `include_usage` asks for the token
+    # counts in the stream, and the surface honours it
+    stream_options: Optional[Dict[str, Any]] = None
     temperature: Optional[float] = 1
     top_p: Optional[float] = 1
     user: Optional[str] = None  # unique ID of the end-user (for monitoring)

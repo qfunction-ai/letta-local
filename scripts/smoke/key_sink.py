@@ -1,4 +1,4 @@
-"""Key sink for scripts/smoke/endpoint_key_witness.sh (reviewer-authored, v0.16.42 K-8).
+"""Key sink for scripts/smoke/endpoint_key_witness.sh.
 
 Listens on two ports and records every request it receives. In the witness, the first port is the
 server's configured OpenAI base (OPENAI_BASE_URL) and the second stands in for an endpoint the server
@@ -40,7 +40,7 @@ class Sink(BaseHTTPRequestHandler):
             line["body"] = "<chunked>"
         elif body:
             # bounded body: content left for an endpoint must be observable
-            # even when the request carries no Authorization header (adv L-2)
+            # even when the request carries no Authorization header
             line["body"] = body[:BODY_MAX].decode("utf-8", errors="replace")
         with LOCK, open(LOG, "a") as f:
             f.write(json.dumps(line) + "\n")

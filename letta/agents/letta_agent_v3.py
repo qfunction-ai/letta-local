@@ -40,6 +40,7 @@ from letta.helpers.tool_execution_helper import enable_strict_mode
 from letta.llm_api import tool_call_repair as _tcr
 from letta.llm_api.llm_client import LLMClient
 from letta.local_llm.constants import INNER_THOUGHTS_KWARG
+from letta.log import describe_error
 from letta.observability import step_recorder_integration as _sri
 from letta.orm.errors import NoResultFound
 from letta.otel.tracing import trace_method
@@ -69,6 +70,7 @@ from letta.schemas.step_metrics import StepMetrics
 from letta.schemas.tool_execution_result import ToolExecutionResult
 from letta.schemas.user import User
 from letta.security import agent_security as _sec, audit_helpers as _ah_audit, output_filter as _outf
+from letta.security.agent_security import stop_reason_for_trip
 from letta.security.arg_canonicalizer import canonicalize_tool_args
 from letta.server.rest_api.utils import (
     create_approval_request_message_from_llm_response,
@@ -98,12 +100,45 @@ EMPTY_RESPONSE_NOTICE = (
 )
 
 
+def _the_answers(approval_request: Message, approval_response: Message) -> tuple[set[str], dict[str, ApprovalReturn]]:
+    """The approved call ids, and the denials by call id.
+
+    An answer may name the request's MESSAGE id, which stands for its first
+    call (the older form). A call that is both approved and denied is denied.
+    """
+    the_answers = [a for a in approval_response.approvals or [] if isinstance(a, ApprovalReturn)]
+
+    def _the_call_id(an_answer) -> str:
+        return approval_request.tool_calls[0].id if an_answer.tool_call_id.startswith("message-") else an_answer.tool_call_id
+
+    denies = {_the_call_id(a): a for a in the_answers if not a.approve}
+    return {_the_call_id(a) for a in the_answers if a.approve} - set(denies), denies
+
+
+def _one_call_for_each_id(tool_calls: list[ToolCall], is_approval_response: bool | None) -> list[ToolCall]:
+    """Every decision about a call is kept under the call's id, and a model can send one id twice, or none.
+
+    A new call gets an id of its own. A stored request can't change any more:
+    there only the first call with an id counts.
+    """
+    the_ids: set[str] = set()
+    the_calls = []
+    for tc in tool_calls:
+        if tc.id in the_ids and is_approval_response:
+            continue
+        if not tc.id or tc.id in the_ids:
+            tc = tc.model_copy(update={"id": f"call_{uuid.uuid4().hex[:24]}"})
+        the_ids.add(tc.id)
+        the_calls.append(tc)
+    return the_calls
+
+
 def _extract_approval_actions(
     approval_request: Message,
     approval_response: Message,
     messages: list[Message],
 ) -> tuple[list[ChatCompletionMessageFunctionToolCall], list[ToolCallDenial], list[ToolReturn]]:
-    """v0.16.38 (F2): extract the actions named by an approval response.
+    """v0.16.38: extract the actions named by an approval response.
 
     Extracted verbatim from _step's approval branch so it can be unit-tested
     directly. Pure function of its inputs — no self state. The
@@ -111,7 +146,7 @@ def _extract_approval_actions(
     malformed-response validation (touches self.stop_reason) remain in
     _step.
 
-    Binding semantics (v0.16.37 review P-3, condition 1):
+    Binding semantics (v0.16.37):
       - only calls whose id appears in the response's approvals are released,
         with the REQUEST's arguments (the response cannot invent args);
       - unknown ids release nothing (validated by the caller as malformed);
@@ -120,25 +155,13 @@ def _extract_approval_actions(
       - ToolReturn entries are client-side executions, passed through as-is.
     """
     # Get tool calls that are pending
-    backfill_tool_call_id = approval_request.tool_calls[0].id  # legacy case
-    if approval_response.approvals:
-        approved_tool_call_ids = {
-            backfill_tool_call_id if a.tool_call_id.startswith("message-") else a.tool_call_id
-            for a in approval_response.approvals
-            if isinstance(a, ApprovalReturn) and a.approve
-        }
-    else:
-        approved_tool_call_ids = {}
+    approved_tool_call_ids, denies = _the_answers(approval_request, approval_response)
     tool_calls = [tool_call for tool_call in approval_request.tool_calls if tool_call.id in approved_tool_call_ids]
     pending_tool_call_message = _maybe_get_pending_tool_call_message(messages)
     if pending_tool_call_message:
         tool_calls.extend(pending_tool_call_message.tool_calls)
 
     # Get tool calls that were denied
-    if approval_response.approvals:
-        denies = {d.tool_call_id: d for d in approval_response.approvals if isinstance(d, ApprovalReturn) and not d.approve}
-    else:
-        denies = {}
     tool_call_denials = [
         ToolCallDenial(**t.model_dump(), reason=denies.get(t.id).reason) for t in approval_request.tool_calls if t.id in denies
     ]
@@ -172,6 +195,11 @@ def extract_compaction_stats_from_message(message: Message) -> CompactionStats |
 
 
 class LettaAgentV3(LettaAgentV2):
+    # v3 has compaction, so a default-floor context_window
+    # ratio trip defers to the post-step compaction (see
+    # _update_global_usage_stats and the post-step check below).
+    compaction_defers_ratio_stop = True
+
     """
     Similar to V2, but stripped down / simplified, while also generalized:
     * Supports non-tool returns
@@ -215,14 +243,14 @@ class LettaAgentV3(LettaAgentV2):
         # Multi-turn token tracking for RL training (accumulated across all LLM calls)
         self.turns: list[TurnTokenData] = []
         self.return_token_ids: bool = False
-        # v0.16.37 (A8, review L-11/P-14): tool call ids blocked by the
+        # v0.16.37: tool call ids blocked by the
         # security layer (canary or policy deny) in the CURRENT step. Set by
         # _handle_ai_response; consumed by the streaming tool-call chunk
         # holdback (redact before yield) and the storage-time arg redaction.
         self._security_blocked_tool_call_ids: set = set()
 
     def _redact_tool_call_chunk(self, chunk):
-        """v0.16.37 (A8, review L-11): redact a buffered tool_call chunk before release.
+        """ v0.16.37: redact a buffered tool_call chunk before release.
 
         The chunk was held back during generation; the security verdict is now
         known (self._security_blocked_tool_call_ids). Returns the chunk to
@@ -234,6 +262,20 @@ class LettaAgentV3(LettaAgentV2):
           - clean calls -> untouched, ordering preserved
         """
         blocked = getattr(self, "_security_blocked_tool_call_ids", set())
+        blocked = blocked | {getattr(self, "_the_streamed_ids", {}).get(an_id, an_id) for an_id in blocked}
+        # a call that was dropped (the second one without parallel calls, or one without a name) met no check
+        checked = getattr(self, "_the_streamed_ids", None)
+        an_id = getattr(getattr(chunk, "tool_call", None), "tool_call_id", None)
+        if checked is not None and an_id is not None and an_id not in checked.values():
+            return None
+        # A tool rule filled in arguments: the first piece carries those that will
+        # run, and the later pieces of the model's own text carry none.
+        filled = getattr(self, "_filled_in_arguments", {})
+        pieces = [p for p in (getattr(chunk, "tool_call", None), getattr(chunk, "tool_calls", None)) if getattr(p, "tool_call_id", None) in filled]
+        if pieces:
+            the_arguments, filled[pieces[0].tool_call_id] = filled[pieces[0].tool_call_id], None
+            for p in pieces:
+                p.arguments = the_arguments
         if not blocked:
             return chunk
 
@@ -451,12 +493,15 @@ class LettaAgentV3(LettaAgentV2):
 
         credit_task = None
         max_steps = clamp_max_steps(max_steps)
-        self.run_limits = await _sec.load_run_limits(self)
+        self.run_limits = await _sec.load_run_limits(
+            self, compaction_trigger=get_compaction_trigger_threshold(self.agent_state.llm_config)
+        )
         self.token_budget = self.run_limits.budget
+        self._pending_ratio_trip = None
         for i in range(max_steps):
             _trip = _sec.check_run_limits(getattr(self, "run_limits", None))
             if _trip is not None:
-                self.stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded)
+                self.stop_reason = LettaStopReason(stop_reason=stop_reason_for_trip(_trip))
                 self.should_continue = False
                 self.logger.warning(f"Run limit exceeded: {_trip}")
                 await _sec.audit_run_limit_trip(self, _trip)
@@ -753,12 +798,15 @@ class LettaAgentV3(LettaAgentV2):
                 _canary_filter = StreamingCanaryFilter(_canary_value)
 
             max_steps = clamp_max_steps(max_steps)
-            self.run_limits = await _sec.load_run_limits(self)
+            self.run_limits = await _sec.load_run_limits(
+                self, compaction_trigger=get_compaction_trigger_threshold(self.agent_state.llm_config)
+            )
             self.token_budget = self.run_limits.budget
+            self._pending_ratio_trip = None
             for i in range(max_steps):
                 _trip = _sec.check_run_limits(getattr(self, "run_limits", None))
                 if _trip is not None:
-                    self.stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded)
+                    self.stop_reason = LettaStopReason(stop_reason=stop_reason_for_trip(_trip))
                     self.should_continue = False
                     self.logger.warning(f"Run limit exceeded: {_trip}")
                     await _sec.audit_run_limit_trip(self, _trip)
@@ -857,7 +905,7 @@ class LettaAgentV3(LettaAgentV2):
             # response is handled separately by apply_output_filters below.
             if _canary_filter is not None:
                 flush_tail = _canary_filter.flush()
-                # v0.16.37 Part B (B3): skeleton-tier audit-only detection ran
+                # v0.16.37 Part B: skeleton-tier audit-only detection ran
                 # inside flush() on the accumulated full text. AUDIT event
                 # only — output is untouched, so streams stay byte-identical.
                 if _canary_filter.skeleton_match is not None:
@@ -930,7 +978,9 @@ class LettaAgentV3(LettaAgentV2):
         except Exception as e:
             # Use repr() if str() is empty (happens with Exception() with no args)
             error_detail = str(e) or repr(e)
-            self.logger.warning(f"Error during agent stream: {error_detail}", exc_info=True)
+            # the log carries the error TYPE, not the message: the
+            # message can carry the model's output
+            self.logger.warning(f"Error during the agent stream ({type(e).__name__})")
 
             # Set stop_reason if not already set
             if self.stop_reason is None:
@@ -1014,7 +1064,7 @@ class LettaAgentV3(LettaAgentV2):
                 yield f"data: {finish_chunk}\n\n"
         except Exception as cleanup_error:
             # Error during cleanup/finalization - ensure we still send a terminal event
-            self.logger.error(f"Error during stream cleanup: {cleanup_error}", exc_info=True)
+            self.logger.error(f"Error during stream cleanup: {describe_error(cleanup_error)}", exc_info=True)
 
             # Set stop_reason if not already set
             if self.stop_reason is None:
@@ -1188,6 +1238,14 @@ class LettaAgentV3(LettaAgentV2):
                     msg.otid = Message.generate_otid_from_id(summary_message.id, i)
             return messages
 
+    async def _end_a_stopped_step(self, step_id, step_metrics, agent_step_span, logged_step) -> None:
+        """The model's call was made and counts: the step keeps its tokens and its time, and says `cancelled`."""
+        self.should_continue = False
+        self.stop_reason = LettaStopReason(stop_reason=StopReasonType.cancelled.value)
+        await self._step_checkpoint_finish(step_metrics, agent_step_span, logged_step)
+        if logged_step:
+            await self.step_manager.update_step_cancelled_async(self.actor, step_id, self.stop_reason)
+
     @trace_method
     async def _step(
         self,
@@ -1263,7 +1321,7 @@ class LettaAgentV3(LettaAgentV2):
                     self.logger.info("switching to unconstrained mode (allowing non-tool responses)")
             self._require_tool_call = require_tool_call
 
-            # v0.16.37 (A8, review L-11): buffer for native-mode tool_call
+            # v0.16.37: buffer for native-mode tool_call
             # chunks. They are held back during generation (see the invocation
             # loop) and released after _handle_ai_response, when the
             # policy/canary verdict is known. Defined unconditionally here so
@@ -1277,7 +1335,7 @@ class LettaAgentV3(LettaAgentV2):
             try:
                 messages = await self._refresh_messages(messages)
             except Exception as e:
-                self.logger.warning(f"Failed to refresh messages at step start: {e}")
+                self.logger.warning(f"Failed to refresh messages at step start: {describe_error(e)}")
 
             approval_request, approval_response = _maybe_get_approval_messages(messages)
             tool_call_denials, tool_returns = [], []
@@ -1285,7 +1343,7 @@ class LettaAgentV3(LettaAgentV2):
                 # case of handling approval responses
                 content = approval_request.content
 
-                # v0.16.38 (F2): the pure extraction (approved calls, denials,
+                # v0.16.38: the pure extraction (approved calls, denials,
                 # client-side returns) lives in _extract_approval_actions so it
                 # can be unit-tested directly; everything below that touches
                 # self state (malformed-response validation, step_id
@@ -1298,7 +1356,7 @@ class LettaAgentV3(LettaAgentV2):
                 # If all three lists are empty, this is a malformed approval response
                 if not tool_calls and not tool_call_denials and not tool_returns:
                     self.logger.error(
-                        f"Invalid approval response: approval_response.approvals is {approval_response.approvals} "
+                        f"Invalid approval response: message {approval_response.id} has approvals "
                         f"but no tool calls, denials, or returns were extracted. "
                         f"This likely indicates a corrupted or malformed approval payload."
                     )
@@ -1316,12 +1374,12 @@ class LettaAgentV3(LettaAgentV2):
                     )
                 else:
                     step_metrics = await self.step_manager.get_step_metrics_async(step_id=step_id, actor=self.actor)
-                # v0.16.38 (F2 rig catch): the approval-response path makes no
+                # v0.16.38 rig catch): the approval-response path makes no
                 # LLM call, so the auto-mode resolution in the else branch never
                 # runs — but _handle_ai_response reads active_llm_config
                 # unconditionally. Without this assignment every V3 approval
                 # step died with UnboundLocalError before executing anything
-                # (shipped broken in v0.16.37: the A3 wiring was only ever
+                # (shipped broken in v0.16.37: the approval wiring was only ever
                 # covered by source-shape guards, never driven end-to-end).
                 active_llm_config = self.agent_state.llm_config
             else:
@@ -1489,7 +1547,7 @@ class LettaAgentV3(LettaAgentV2):
                         async for chunk in invocation:
                             if llm_adapter.supports_token_streaming():
                                 if include_return_message_types is None or chunk.message_type in include_return_message_types:
-                                    # v0.16.37 (A8, review L-11): native-mode
+                                    # v0.16.37: native-mode
                                     # tool_call chunks are BUFFERED, not yielded.
                                     # The policy/canary check runs at execution
                                     # time (after generation) — yielding raw
@@ -1504,7 +1562,7 @@ class LettaAgentV3(LettaAgentV2):
                                     # deltas still stream live.
                                     if (
                                         isinstance(chunk, LettaMessage)
-                                        and chunk.message_type == MessageType.tool_call_message
+                                        and chunk.message_type in (MessageType.tool_call_message, MessageType.approval_request_message)
                                     ):
                                         _tool_call_chunks_buffer.append(chunk)
                                     else:
@@ -1570,12 +1628,17 @@ class LettaAgentV3(LettaAgentV2):
                                     agent_step_span=agent_step_span,
                                     step_id=step_id,
                                     run_id=run_id,
-                                    use_summary_role=include_compaction_messages,  # v0.16.42 P0-7 (F821): was an undefined name
+                                    use_summary_role=include_compaction_messages,  # was an undefined name
                                     trigger="circuit_breaker_llm_error",
                                     context_tokens_before=self.context_token_estimate,
                                     messages_count_before=_msgs_before_cb,
                                     billing_context=billing_context,
                                 )
+                                # stopped while the summary was written: a new turn may have begun, so nothing is stored
+                                if run_id and await self._check_run_cancellation(run_id):
+                                    self.should_continue = False
+                                    self.stop_reason = LettaStopReason(stop_reason=StopReasonType.cancelled.value)
+                                    return
                                 # OTel: compaction completed (circuit breaker path)
                                 _sri.record_compaction_completed(self, trigger="circuit_breaker_llm_error", messages_before=_msgs_before_cb, messages_after=len(messages), tokens_before=self.context_token_estimate, tokens_after=self.context_token_estimate)
                             except Exception:
@@ -1585,9 +1648,14 @@ class LettaAgentV3(LettaAgentV2):
                         raise e
                     except Exception as e:
                         if isinstance(e, ContextWindowExceededError) and llm_request_attempt < summarizer_settings.max_summarizer_retries:
+                            # stopped meanwhile: no summary and no second try
+                            if run_id and await self._check_run_cancellation(run_id):
+                                self.should_continue = False
+                                self.stop_reason = LettaStopReason(stop_reason=StopReasonType.cancelled.value)
+                                return
                             # Retry case
                             self.logger.info(
-                                f"Context window exceeded (error {e}), trying to compact messages attempt {llm_request_attempt + 1} of {summarizer_settings.max_summarizer_retries + 1}"
+                                f"Context window exceeded (error {describe_error(e)}), trying to compact messages attempt {llm_request_attempt + 1} of {summarizer_settings.max_summarizer_retries + 1}"
                             )
                             try:
                                 # Capture pre-compaction state for metadata
@@ -1618,6 +1686,11 @@ class LettaAgentV3(LettaAgentV2):
                                     messages_count_before=messages_count_before,
                                     billing_context=billing_context,
                                 )
+                                # stopped while the summary was written: a new turn may have begun, so nothing is stored
+                                if run_id and await self._check_run_cancellation(run_id):
+                                    self.should_continue = False
+                                    self.stop_reason = LettaStopReason(stop_reason=StopReasonType.cancelled.value)
+                                    return
                                 # OTel: compaction completed (context window exceeded path)
                                 _sri.record_compaction_completed(self, trigger="context_window_exceeded", messages_before=messages_count_before, messages_after=len(messages), tokens_before=context_tokens_before, tokens_after=self.context_token_estimate)
 
@@ -1661,12 +1734,12 @@ class LettaAgentV3(LettaAgentV2):
                                 raise
                             except Exception as e:
                                 self.stop_reason = LettaStopReason(stop_reason=StopReasonType.error.value)
-                                self.logger.error(f"Unknown error occured for summarization run {run_id}: {e}")
+                                self.logger.error(f"Unknown error during the summarization run {run_id} ({type(e).__name__})")
                                 raise e
 
                         else:
                             self.stop_reason = LettaStopReason(stop_reason=StopReasonType.error.value)
-                            self.logger.error(f"Unknown error occured for run {run_id}: {e}")
+                            self.logger.error(f"Unknown error during the run {run_id} ({type(e).__name__})")
                             raise e
 
                 step_progression, step_metrics = self._step_checkpoint_llm_request_finish(
@@ -1717,24 +1790,23 @@ class LettaAgentV3(LettaAgentV2):
                 if len(tool_calls) > 1 and not active_llm_config.parallel_tool_calls:
                     self.logger.warning(
                         f"LLM returned {len(tool_calls)} tool calls but parallel_tool_calls=false. "
-                        f"Truncating to first tool call: {tool_calls[0].function.name}"
+                        f"Truncating to first tool call: {tool_calls[0].function.name!r}"
                     )
                     tool_calls = [tool_calls[0]]
 
+                # stopped while the model was writing: run no tool, store nothing
+                if run_id and await self._check_run_cancellation(run_id):
+                    await self._end_a_stopped_step(step_id, step_metrics, agent_step_span, logged_step)
+                    step_progression = StepProgression.FINISHED
+                    return
+
             # get the new generated `Message` objects from handling the LLM response
-            # F-6: the ids the approval response actually APPROVED. Only
+            # the ids the approval response actually APPROVED. Only
             # these get the tool-rule exemption in _handle_ai_response;
             # pending parallel passengers stay subject to the rules.
             _approved_ids: set[str] = set()
             if approval_response is not None and approval_response.approvals:
-                from letta.schemas.letta_message import ApprovalReturn
-
-                _req_first_id = approval_request.tool_calls[0].id if approval_request and approval_request.tool_calls else None
-                _approved_ids = {
-                    (_req_first_id if a.tool_call_id.startswith("message-") else a.tool_call_id)
-                    for a in approval_response.approvals
-                    if isinstance(a, ApprovalReturn) and a.approve
-                }
+                _approved_ids, _ = _the_answers(approval_request, approval_response)
             new_messages, self.should_continue, self.stop_reason = await self._handle_ai_response(
                 tool_calls=tool_calls,
                 valid_tool_names=[tool["name"] for tool in valid_tools],
@@ -1761,7 +1833,23 @@ class LettaAgentV3(LettaAgentV2):
             )
             enforce_budget_override(self)
 
-            # v0.16.37 (A8, review L-11): release the buffered native-mode
+            # Stopped while a tool ran: the conversation is free since then, and what
+            # this turn stores would take the place of a newer turn's messages. An
+            # answer to an approval is stored: the conversation waits for it.
+            if run_id and tool_calls and approval_response is None and await self._check_run_cancellation(run_id):
+                await self._end_a_stopped_step(step_id, step_metrics, agent_step_span, logged_step)
+                step_progression = StepProgression.FINISHED
+                return
+
+            # A dropped call can have the id of a checked one: then the first piece
+            # carries the checked call's arguments, and the later pieces none.
+            for _an_id in {tc.id for tc in tool_calls} - set(self._filled_in_arguments):
+                _checked_texts = [tc.function.arguments or "" for tc in tool_calls if tc.id == _an_id]
+                _pieces = [getattr(c, "tool_call", None) for c in _tool_call_chunks_buffer]
+                if "".join(_checked_texts) != "".join(p.arguments or "" for p in _pieces if getattr(p, "tool_call_id", None) == _an_id):
+                    self._filled_in_arguments[_an_id] = _checked_texts[0]
+
+            # v0.16.37: release the buffered native-mode
             # tool_call chunks. The policy/canary check has now run inside
             # _handle_ai_response — blocked call ids are known. Blocked calls'
             # args are replaced with the redaction marker (complete ToolCall)
@@ -1860,7 +1948,11 @@ class LettaAgentV3(LettaAgentV2):
                         yield message
 
             # check compaction
-            if self.context_token_estimate is not None and self.context_token_estimate > compaction_trigger_threshold:
+            if (
+                self.context_token_estimate is not None
+                and self.context_token_estimate > compaction_trigger_threshold
+                and not (run_id and await self._check_run_cancellation(run_id))
+            ):
                 self.logger.info(
                     "Compaction threshold exceeded "
                     f"(current: {self.context_token_estimate}, threshold: {compaction_trigger_threshold}, "
@@ -1896,8 +1988,17 @@ class LettaAgentV3(LettaAgentV2):
                         messages_count_before=messages_count_before,
                         billing_context=billing_context,
                     )
+                    # stopped while the summary was written: a new turn may have begun, so nothing is stored
+                    if run_id and await self._check_run_cancellation(run_id):
+                        self.should_continue = False
+                        self.stop_reason = LettaStopReason(stop_reason=StopReasonType.cancelled.value)
+                        return
                     # OTel: compaction completed (post-step context check path)
                     _sri.record_compaction_completed(self, trigger="post_step_context_check", messages_before=messages_count_before, messages_after=len(messages), tokens_before=context_tokens_before, tokens_after=self.context_token_estimate)
+
+                    # the ratio stop fires only if the context is
+                    # still above the limit AFTER the compaction attempt.
+                    await self._maybe_stop_after_compaction()
 
                     # Recompile the persisted system prompt after compaction so subsequent
                     # turns load the repaired system+memory state from message_ids[0].
@@ -1939,15 +2040,22 @@ class LettaAgentV3(LettaAgentV2):
             # NOTE: message persistence does not happen in the case of an exception (rollback to previous state)
             # Use repr() if str() is empty (happens with Exception() with no args)
             error_detail = str(e) or repr(e)
-            self.logger.warning(f"Error during step processing: {error_detail}")
+            # the log carries the error TYPE, not the message. The
+            # run's METADATA still carries the detail - that is a known
+            # limit, and the notice says so.
+            self.logger.warning(f"Error during step processing ({type(e).__name__})")
             self.job_update_metadata = {"error": error_detail}
 
             # Stop the agent loop on any exception to prevent wasteful retry loops
             # (e.g., if post-step compaction fails, we don't want to keep retrying)
             self.should_continue = False
+            # the log carries the exception's TYPE and the step it
+            # stopped at - and NOT the exception's text, which is the
+            # provider's or the client's own text. The text stays in
+            # the steps table, where the operator can read it.
             self.logger.warning(
                 f"Agent loop stopped due to exception (step_progression={step_progression.name}, "
-                f"exception_type={type(e).__name__}): {error_detail}"
+                f"exception_type={type(e).__name__})"
             )
 
             # This indicates we failed after we decided to stop stepping, which indicates a bug with our flow.
@@ -2022,7 +2130,7 @@ class LettaAgentV3(LettaAgentV2):
                     f"Skipping post-completion step tracking: step/run rows absent (abandoned run?) run_id={run_id}"
                 )
             except Exception as e:
-                self.logger.warning(f"Error during post-completion step tracking: {e}")
+                self.logger.warning(f"Error during post-completion step tracking: {describe_error(e)}")
 
     @trace_method
     async def _handle_ai_response(
@@ -2053,16 +2161,22 @@ class LettaAgentV3(LettaAgentV2):
         Unified approach: treats single and multi-tool calls uniformly to reduce code duplication.
         """
 
-        # interim-3: normalize — None means the EMPTY set, never
+        # normalize — None means the EMPTY set, never
         # "exempt everything". A caller that forgets the argument gets the
         # fail-closed behavior (no call is approved).
         approved_tool_call_ids = approved_tool_call_ids or set()
 
-        # v0.16.37 (A8): per-step blocked-call tracker. Populated by _run_one
+        # v0.16.37: per-step blocked-call tracker. Populated by _run_one
         # (canary / policy deny) and the step-2 approval gate (canary-bearing
         # approval candidates); consumed by the streaming chunk holdback and
         # the storage-time args redaction below.
         self._security_blocked_tool_call_ids = set()
+        # the calls whose arguments a tool rule filled in, for the pieces that wait
+        self._filled_in_arguments: Dict[str, Optional[str]] = {}
+        the_streamed_ids = [tc.id for tc in tool_calls]
+        tool_calls = _one_call_for_each_id(tool_calls, is_approval_response)
+        # the pieces that wait for the verdict still have the model's own id
+        self._the_streamed_ids = {} if is_approval_response else {tc.id: an_id for tc, an_id in zip(tool_calls, the_streamed_ids)}
 
         # 1. Handle no-tool cases (content-only or no-op)
         if not tool_calls and not tool_call_denials and not tool_returns:
@@ -2225,9 +2339,9 @@ class LettaAgentV3(LettaAgentV2):
                 messages_to_persist = (initial_messages or []) + assistant_message
             return messages_to_persist, continue_stepping, stop_reason
 
-        # v0.16.37 (A3, review P-3/P-13): policy check runs ONCE per tool call,
+        # v0.16.37: policy check runs ONCE per tool call,
         # BEFORE the approval gate, for three reasons:
-        #   (a) P-13 ordering — a canary-bearing call is excluded from the
+        #   (a) ordering — a canary-bearing call is excluded from the
         #       approval request (its args are never shown to a human) and
         #       blocked in _run_one instead;
         #   (b) policy require_approval joins the SAME approval request as
@@ -2239,7 +2353,7 @@ class LettaAgentV3(LettaAgentV2):
         # Decisions are stashed on the exec specs so _run_one does not
         # re-check (double audit events) — one check per call, ever.
         policy_decisions: Dict[str, Any] = {}
-        # R2A-1 (v0.16.41): canonicalize the arguments ONCE, BEFORE every
+        # v0.16.41: canonicalize the arguments ONCE, BEFORE every
         # consumer — policy, canary, approval, execution. The executor used
         # to rewrite args after the checks (coerce_dict_args_by_annotations
         # JSON-decodes every string), so stringified/escaped values bypassed
@@ -2250,6 +2364,7 @@ class LettaAgentV3(LettaAgentV2):
         # the loop checks every call below; the approval gate and _run_one
         # consult the blocked set and never double-log.
         _canary_audited_ids: set = set()
+        _prefill_errors: Dict[str, str] = {}
         for tc in tool_calls:
             _raw_args = _safe_load_tool_call_str(tc.function.arguments, llm_config=active_llm_config)
             _tool_schema = None
@@ -2260,7 +2375,28 @@ class LettaAgentV3(LettaAgentV2):
             except Exception:
                 _tool_schema = None
             canonical_args[tc.id] = canonicalize_tool_args(_raw_args, _tool_schema)
-            # interim-3 (F-6 layer 2): waive_approval applies ONLY to the
+            # The arguments as the model wrote them: the canary check below
+            # needs them, because a tool rule can replace the value that holds it.
+            _model_args, _model_text = canonical_args[tc.id], tc.function.arguments
+            # A tool rule can fill in arguments. They belong to the call from
+            # here on, so that the policy checks, the person approves and the
+            # conversation shows what will run. An approved call runs as it was
+            # approved: the rules of this request don't know the call's turn.
+            # A tool that the client brings itself is not the rule's tool.
+            _is_the_clients = any(ct.name == tc.function.name for ct in self.client_tools or [])
+            _prefill = None if is_approval_response or _is_the_clients else tool_rules_solver.last_prefilled_args_by_tool.get(tc.function.name)
+            if _prefill and _t is not None:
+                try:
+                    if not (_raw_args or not _model_text or _tcr._is_an_object(_model_text)):
+                        raise ValueError("the call's own arguments can't be read. Send the call again with valid JSON.")
+                    canonical_args[tc.id] = merge_and_validate_prefilled_args(tool=_t, llm_args=_model_args, prefilled_args=_prefill)
+                    tc.function.arguments = json.dumps(canonical_args[tc.id], ensure_ascii=False)
+                    if any(0xD800 <= ord(c) <= 0xDFFF for c in tc.function.arguments):
+                        tc.function.arguments = json.dumps(canonical_args[tc.id])  # half an emoji can't be sent as it is
+                    self._filled_in_arguments[tc.id] = tc.function.arguments
+                except ValueError as ve:
+                    _prefill_errors[tc.id] = str(ve)  # refused below
+            # waive_approval applies ONLY to the
             # approved call ids. A pending parallel passenger never gets its
             # approval rule waived — nobody approved it. (Previously the
             # step-wide waiver exempted every call in an approval-response
@@ -2277,7 +2413,7 @@ class LettaAgentV3(LettaAgentV2):
             # parsed form to scan). A hit registers the id as blocked and
             # audits once; every downstream rejection path returns the block
             # message and storage writes the marker.
-            _canary_hit = self.canary_checker.check(canonical_args.get(tc.id, {})) or self.canary_checker.check_text(tc.function.arguments)
+            _canary_hit = self.canary_checker.check(_model_args) or self.canary_checker.check_text(_model_text)
             if _canary_hit:
                 self._security_blocked_tool_call_ids.add(tc.id)
                 _canary_audited_ids.add(tc.id)
@@ -2286,14 +2422,25 @@ class LettaAgentV3(LettaAgentV2):
                     attribution=self.attribution
                 )
 
+        # who approved or denied which call: the caller of THIS request
+        if is_approval_response:
+            for a_call, is_granted in [
+                *((tc, True) for tc in tool_calls if tc.id in approved_tool_call_ids),
+                *((a_denial, False) for a_denial in tool_call_denials),
+            ]:
+                await _ah_audit.log_tool_approval_answered(
+                    self.audit_logger, self.agent_id, self.actor, a_call.function.name, a_call.id, is_granted, step_id, run_id,
+                    attribution=self.attribution
+                )
+
         # 2. Check whether tool call requires approval (includes client-side tools)
         if not is_approval_response:
             # Get names of client-side tools (these are executed by client, not server)
             client_tool_names = {ct.name for ct in self.client_tools} if self.client_tools else set()
 
-            # Canary-bearing calls are NEVER approval candidates (P-13) — they
+            # Canary-bearing calls are NEVER approval candidates — they
             # flow to _run_one where the canary branch blocks them.
-            # R2A-1: the canary check consumes the CANONICAL args (a canary
+            # the canary check consumes the CANONICAL args (a canary
             # smuggled as a stringified value would otherwise be invisible
             # to the check while still decoded at execution).
             def _canary_bearing(tc) -> bool:
@@ -2315,11 +2462,13 @@ class LettaAgentV3(LettaAgentV2):
                     )
                 )
                 and not _canary_bearing(t)
+                and t.id not in _prefill_errors
             ]
             allowed_tool_calls = [
                 t
                 for t in tool_calls
-                if not (
+                if t.id in _prefill_errors
+                or not (
                     tool_rules_solver.is_requires_approval_tool(t.function.name)
                     or t.function.name in client_tool_names
                     or (
@@ -2328,7 +2477,7 @@ class LettaAgentV3(LettaAgentV2):
                     )
                 )
             ]
-            # P-13 mixed case: canary-bearing approval candidates are excluded
+            # mixed case: canary-bearing approval candidates are excluded
             # from the approval request above. In the mixed-parallel case
             # (another call DOES need approval) the step returns here, so the
             # canary-bearing call would silently vanish — never blocked, never
@@ -2390,6 +2539,16 @@ class LettaAgentV3(LettaAgentV2):
                     step_id=step_id,
                     run_id=run_id,
                 )
+                for _t in requested_tool_calls:
+                    _decision = policy_decisions.get(_t.id)
+                    _by_policy = _decision is not None and _decision.action == "require_approval"
+                    if not _by_policy and not tool_rules_solver.is_requires_approval_tool(_t.function.name):
+                        continue  # a tool that the client runs: nobody is asked
+                    await _ah_audit.log_tool_approval_requested(
+                        self.audit_logger, self.agent_id, self.actor, _t.function.name,
+                        (_decision.matched_rule or "policy default") if _by_policy else "the tool requires approval",
+                        step_id, run_id, tool_call_id=_t.id, attribution=self.attribution
+                    )
                 messages_to_persist = (initial_messages or []) + approval_messages
                 if _canary_blocked_approval_candidates:
                     messages_to_persist += create_tool_returns_for_denials(
@@ -2437,7 +2596,7 @@ class LettaAgentV3(LettaAgentV2):
                         self.logger.warning(f"Truncated client-side tool return (non-JSON) from {original_len} to {cap} chars")
                 except Exception as e:
                     # Unexpected error; log and skip truncation for this return
-                    self.logger.warning(f"Failed to truncate client-side tool return: {e}")
+                    self.logger.warning(f"Failed to truncate client-side tool return: {describe_error(e)}")
 
             continue_stepping = True
             stop_reason = None
@@ -2467,11 +2626,11 @@ class LettaAgentV3(LettaAgentV2):
             call_id = tc.id or f"call_{uuid.uuid4().hex[:8]}"
             name = tc.function.name
             raw_args_str = tc.function.arguments or ""
-            # R2A-1 (interim-2 R-1): execution consumes the CANONICAL dict
+            # execution consumes the CANONICAL dict
             # — the exact form the policy checked. A missing entry is a BUG
             # (a path reached execution without canonicalization): reject
             # the call with a named error rather than re-parsing the raw
-            # arguments — a raw re-parse is the R2A-1 bypass kept alive as
+            # arguments — a raw re-parse is the bypass kept alive as
             # a fallback. Both entry paths (normal LLM step and
             # approval-resume) run through _handle_ai_response's
             # canonicalization loop above, so a miss cannot legitimately
@@ -2486,12 +2645,12 @@ class LettaAgentV3(LettaAgentV2):
                         "violated": False,
                         "error": (
                             f"Internal security error: tool call {name} reached execution without "
-                            "argument canonicalization (R2A-1 invariant violation). The call is rejected."
+                            "argument canonicalization (argument-canonicalization invariant violation). The call is rejected."
                         ),
                     }
                 )
                 self.logger.error(
-                    f"R2A-1 invariant violation: tool call {name} ({tc.id}) reached the exec-spec "
+                    f"argument-canonicalization invariant violation: tool call {name!r} ({tc.id}) reached the exec-spec "
                     "builder without a canonical_args entry — rejected."
                 )
                 continue
@@ -2508,7 +2667,7 @@ class LettaAgentV3(LettaAgentV2):
                 exec_specs.append(retry_spec)
                 continue
 
-            # interim-3 (F-6, all layers): on an approval-response step,
+            # on an approval-response step,
             # ONLY the approved call ids execute. Pending parallel calls
             # (_maybe_get_pending_tool_call_message) ride along unapproved —
             # previously they inherited the step-wide approval exemptions
@@ -2529,7 +2688,7 @@ class LettaAgentV3(LettaAgentV2):
                     }
                 )
                 self.logger.warning(
-                    f"F-6: rejecting unapproved passenger tool call {name} ({call_id}) "
+                    f"Rejecting unapproved passenger tool call {name!r} ({call_id}) "
                     "on an approval-response step"
                 )
                 continue
@@ -2541,35 +2700,21 @@ class LettaAgentV3(LettaAgentV2):
             else:
                 tool_rule_violated = name not in valid_tool_names
 
-            # Handle prefilled args if present
-            if not tool_rule_violated:
-                prefill_args = tool_rules_solver.last_prefilled_args_by_tool.get(name)
-                if prefill_args:
-                    target_tool = next((t for t in self.agent_state.tools if t.name == name), None)
-                    provenance = tool_rules_solver.last_prefilled_args_provenance.get(name)
-                    try:
-                        args = merge_and_validate_prefilled_args(
-                            tool=target_tool,
-                            llm_args=args,
-                            prefilled_args=prefill_args,
-                        )
-                    except ValueError as ve:
-                        # Invalid prefilled args - create error result
-                        error_prefix = "Invalid prefilled tool arguments from tool rules"
-                        prov_suffix = f" (source={provenance})" if provenance else ""
-                        err_msg = f"{error_prefix}{prov_suffix}: {str(ve)}"
-
-                        exec_specs.append(
-                            {
-                                "id": call_id,
-                                "name": name,
-                                "args": args,
-                                "raw_arguments": raw_args_str,
-                                "violated": False,
-                                "error": err_msg,
-                            }
-                        )
-                        continue
+            # the rule's arguments were merged before the checks: only the refusal is left
+            if not tool_rule_violated and tc.id in _prefill_errors:
+                provenance = tool_rules_solver.last_prefilled_args_provenance.get(name)
+                prov_suffix = f" (source={provenance})" if provenance else ""
+                exec_specs.append(
+                    {
+                        "id": call_id,
+                        "name": name,
+                        "args": args,
+                        "raw_arguments": raw_args_str,
+                        "violated": False,
+                        "error": f"Invalid prefilled tool arguments from tool rules{prov_suffix}: {_prefill_errors[tc.id]}",
+                    }
+                )
+                continue
 
             exec_specs.append(
                 {
@@ -2579,7 +2724,7 @@ class LettaAgentV3(LettaAgentV2):
                     "raw_arguments": raw_args_str,
                     "violated": tool_rule_violated,
                     "error": None,
-                    # v0.16.37 (A3): policy decision stashed from the pre-approval
+                    # v0.16.37: policy decision stashed from the pre-approval
                     # gate check — one check per call, ever (no double audit).
                     "policy_decision": policy_decisions.get(tc.id),
                 }
@@ -2616,12 +2761,12 @@ class LettaAgentV3(LettaAgentV2):
                 await _ah_audit.log_tool_denied(self.audit_logger, self.agent_id, self.actor, spec["name"], "tool_rule_violation", step_id, run_id, attribution=self.attribution)
                 return result, 0
             # Security: policy decision comes stashed from the pre-approval gate
-            # (v0.16.37 A3) — the check already ran once per call.
+            # (v0.16.37) — the check already ran once per call.
             policy_decision = spec.get("policy_decision")
             if policy_decision is None:
                 # Defensive fallback for specs built outside the normal loop
                 # (e.g. retry specs): check now.
-                # interim-3 (F-6 layer 2): same scoping as the main loop —
+                # same scoping as the main loop —
                 # waive only if this SPEC's call id is approved.
                 policy_decision = await _sec.check_policy(
                     self, spec["name"], spec.get("args"), step_id, run_id,
@@ -2629,11 +2774,11 @@ class LettaAgentV3(LettaAgentV2):
                 )
 
             # Security: canary check on tool arguments — FIRST, before any
-            # approval or denial handling (P-13: a canary-bearing call must
+            # approval or denial handling (: a canary-bearing call must
             # never reach a human approval request; the step-2 gate already
             # excluded such calls, this is the enforcement point).
             if spec.get("id") in self._security_blocked_tool_call_ids or self.canary_checker.check(spec["args"]):
-                # v0.16.37 (A8): the defensive fallback for specs built outside the normal loop
+                # v0.16.37: the defensive fallback for specs built outside the normal loop
                 # (the block above returns first for every audited call); kept so a
                 # spec assembled outside the loop still blocks, logs and redacts.
                 if spec.get("id") not in _canary_audited_ids:
@@ -2653,6 +2798,9 @@ class LettaAgentV3(LettaAgentV2):
                     status="error",
                     func_return=f"Tool '{spec['name']}' is denied by the security policy. {policy_decision.reason}",
                 ), 0
+            # stopped since the answer was read: a call that hasn't started doesn't start
+            if run_id and (is_approval_response or len(exec_specs) > 1) and await self._check_run_cancellation(run_id):
+                return ToolExecutionResult(status="error", func_return="Not run: the run was stopped."), 0
             t0 = get_utc_timestamp_ns()
             target_tool = next((x for x in self.agent_state.tools if x.name == spec["name"]), None)
             res = await self._execute_tool(
@@ -2726,7 +2874,7 @@ class LettaAgentV3(LettaAgentV2):
                     retrieval_results=_retrieval_results,
                 )
             except Exception as _rec_err:
-                self.logger.warning(f"Failed to record tool call: {_rec_err}")
+                self.logger.warning(f"Failed to record tool call: {describe_error(_rec_err)}")
             return res, dt
 
         if len(exec_specs) == 1:
@@ -2816,7 +2964,7 @@ class LettaAgentV3(LettaAgentV2):
             persisted_stop_reasons.append(sr)
 
         # 5f. Create messages using parallel message creation (works for both single and multi)
-        # v0.16.37 (A8, review P-14): storage-time redaction. Blocked calls'
+        # v0.16.37: storage-time redaction. Blocked calls'
         # args are redacted HERE — the single persist point — so every read
         # path (message list API, the orchestrator consumer's chat-history reload, future context)
         # sees the marker, never the canary. Raw args are not recoverable
@@ -2973,10 +3121,14 @@ class LettaAgentV3(LettaAgentV2):
         client_tool_names = {ct.name for ct in self.client_tools} if self.client_tools else set()
 
         # Build allowed tools from server tools, excluding those overridden by client tools
+        # agent-to-agent messaging is disabled: the multi-agent tools
+        # are never offered to the model
+        from letta.security.agent_to_agent_gate import is_multi_agent_tool_name
+
         allowed_tools = [
             enable_strict_mode(t.json_schema, strict=self.agent_state.llm_config.strict)
             for t in tools
-            if t.name in set(valid_tool_names) and t.name not in client_tool_names
+            if t.name in set(valid_tool_names) and t.name not in client_tool_names and not is_multi_agent_tool_name(t.name)
         ]
 
         # Merge client-side tools (use flat format matching enable_strict_mode output)
@@ -3012,7 +3164,7 @@ class LettaAgentV3(LettaAgentV2):
                     allowed_tools = essential + non_essential[:remaining]
                 else:
                     allowed_tools = essential
-                self.logger.info(  # v0.16.42 P0-7 (F821): module has no `logger`
+                self.logger.info(  # module has no `logger`
                     f"max_tools={constraints.max_tools}: kept {len(allowed_tools)} of "
                     f"{len(essential) + len(non_essential)} tools"
                 )
@@ -3027,6 +3179,29 @@ class LettaAgentV3(LettaAgentV2):
         return allowed_tools
 
     @trace_method
+    async def _maybe_stop_after_compaction(self) -> None:
+        """Decide the deferred context-ratio stop after a
+        compaction attempt. If the context is STILL above the effective
+        limit, stop the run (the audit detail names the compaction
+        attempt); otherwise clear the pending trip and let the run
+        continue."""
+        if not getattr(self, "_pending_ratio_trip", None):
+            return
+        _floor = (
+            self.token_budget.context_window_effective_limit()
+            if getattr(self, "token_budget", None)
+            else None
+        )
+        if _floor is None or (
+            self.context_token_estimate is not None and self.context_token_estimate > _floor
+        ):
+            self.should_continue = False
+            self.stop_reason = LettaStopReason(stop_reason=stop_reason_for_trip(self._pending_ratio_trip))
+            await _sec.audit_run_limit_trip(
+                self, f"{self._pending_ratio_trip} compaction attempted; context still above the limit"
+            )
+        self._pending_ratio_trip = None
+
     async def compact(
         self,
         messages,

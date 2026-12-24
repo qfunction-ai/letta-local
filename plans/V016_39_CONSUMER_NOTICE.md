@@ -16,7 +16,7 @@
 
 ## Not in this release (design went to review)
 
-- **B-5 scoped tool credentials** — agent-aware/multi-agent tools still 401 under secure mode. Design doc: `plans/V016_39_SCOPED_TOOL_CREDENTIALS.md` (also covers RC-7 approval run-scoping and sandboxed installs). No code until the design round passes.
+- **B-5 scoped tool credentials** — agent-aware/multi-agent tools still 401 under secure mode. A design round (also covering RC-7 approval run-scoping and sandboxed installs) is open. No code until the design round passes.
 
 ## Operational notes
 

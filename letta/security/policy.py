@@ -37,10 +37,10 @@ try:
     import regex as re
 except ImportError:
     import re  # fallback — Layer 2 validation still rejects pathological patterns
-from enum import Enum
-from typing import Any, Dict, List, Optional
 import hashlib
 import json
+from enum import Enum
+from typing import Any, Dict, List, Optional
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
@@ -244,7 +244,8 @@ class ToolCallPolicy(BaseModel):
             raw = settings.default_loop_detection
             try:
                 policy.loop_detection = LoopDetectionConfig(
-                    enabled=bool(raw.get("enabled", False)),
+                    # as the posture report reads it: a setting that is there is on
+                    enabled=bool(raw.get("enabled", True)),
                     window=int(raw.get("window", 5)),
                     threshold=int(raw.get("threshold", 3)),
                 )
@@ -278,7 +279,7 @@ class PolicyDecision(BaseModel):
             "AUDIT is log-and-continue: it never terminates evaluation and never "
             "changes the outcome, so these entries ride along on whatever decision "
             "the terminal rules (or defaults) produced. The consumer logs one event "
-            "per entry regardless of the terminal outcome (v0.16.37, review L-5)."
+            "per entry regardless of the terminal outcome (v0.16.37)."
         ),
     )
     audit_warning: Optional[str] = Field(default=None, description="Warning text for AUDIT action — appended to tool result")
@@ -332,7 +333,7 @@ def _coerce_type(value: Any, target: Any) -> Any:
     return value
 
 
-# R2A-1/F-3 (v0.16.41): TYPE MISMATCH sentinel. A type mismatch NEVER
+# TYPE MISMATCH sentinel. A type mismatch NEVER
 # lets an ALLOW-rule match, and ALWAYS makes a deny/approval rule match.
 # Rationale: an argument the canonicalizer couldn't normalize (a string
 # where the schema says number, a mis-shaped object) is exactly the
@@ -353,7 +354,7 @@ def _evaluate_condition(condition: PolicyCondition, context: Dict[str, Any], rul
     TYPE_MISMATCH when the field's type makes the comparison meaningless
     (the caller interprets that per rule action — fail closed).
 
-    v0.16.41 (R2A-1/F-3): numeric comparisons against non-numbers and
+    v0.16.41: numeric comparisons against non-numbers and
     string operations against non-strings return TYPE_MISMATCH instead
     of quietly returning False. The canonical-form rule means values
     arrive typed; a mismatch is suspicious, not absent.
@@ -419,7 +420,7 @@ def _evaluate_condition(condition: PolicyCondition, context: Dict[str, Any], rul
                 return False
         if isinstance(field_value, str):
             return bool(pattern.search(field_value))
-        # R2A-1/F-3: matching against a non-string (e.g. a dict where a
+        # matching against a non-string (e.g. a dict where a
         # string was expected) is a mismatch, not a quiet non-match.
         return TYPE_MISMATCH
     elif op == PolicyOperator.CONTAINS:
@@ -427,7 +428,7 @@ def _evaluate_condition(condition: PolicyCondition, context: Dict[str, Any], rul
             return compare_value in field_value
         if isinstance(field_value, (list, tuple)):
             return compare_value in field_value
-        # R2A-1/F-3: contains against a type that can't contain is a
+        # contains against a type that can't contain is a
         # mismatch (fail closed), not a quiet non-match.
         return TYPE_MISMATCH
     elif op == PolicyOperator.CONTAINS_SECRET:
@@ -458,7 +459,11 @@ def _evaluate_condition(condition: PolicyCondition, context: Dict[str, Any], rul
         # Check all tool_args values for prompt injection patterns
         # Recursively walk nested dicts/lists to find injection at any depth
         from letta.security.content_validator import ContentValidator
-        tool_args = context.get("tool_args", {})
+        tool_name = context.get("tool_name", "")
+        from letta.security.block_text import decode_memory_tool_args
+        # memory-tool arguments are escaped in the prompt: decode BEFORE the
+        # injection patterns run, so "&lt;&lt;SYS&gt;&gt;" is caught as "<<SYS>>"
+        tool_args = decode_memory_tool_args(tool_name, context.get("tool_args", {}))
 
         def _collect_injection_strings(obj):
             if isinstance(obj, str):
@@ -530,7 +535,7 @@ class PolicyChecker:
             eval_context: Optional evaluation context with tool_args,
                 tool_call_count, actor_id, agent_id, etc. If not
                 provided, only the legacy two-list check is used.
-            waive_approval: (v0.16.37, review P-3) when True, REQUIRE_APPROVAL
+            waive_approval: (v0.16.37) when True, REQUIRE_APPROVAL
                 matches are skipped and evaluation continues, so deny rules
                 BELOW the approval rule in priority still evaluate. An
                 approval waives ONLY the approval rule — never deny rules,
@@ -559,7 +564,9 @@ class PolicyChecker:
                 audit_entry={"tool_name": tool_name, "matched_rule": "denied_tools", "action": "deny", "reason": "denied_tools list"},
             )
 
-        if tool_name in self.policy.approval_required_tools:
+        # an approved call is released from this list, and still meets every
+        # deny rule and limit below
+        if tool_name in self.policy.approval_required_tools and not waive_approval:
             return PolicyDecision(
                 allowed=False,  # not auto-allowed — needs approval
                 action="require_approval",
@@ -586,7 +593,7 @@ class PolicyChecker:
                 return loop_decision
 
         # --- Rule evaluation (Agent OS-compatible) ---
-        # v0.16.37 (review L-5): AUDIT is log-and-continue. Only ALLOW, DENY and
+        # v0.16.37: AUDIT is log-and-continue. Only ALLOW, DENY and
         # REQUIRE_APPROVAL terminate evaluation. Previously the first matching
         # rule won outright, so a priority-90 AUDIT rule (the default secret
         # rule) shadowed every deny/approval rule below it — a deny rule was
@@ -606,10 +613,12 @@ class PolicyChecker:
             for rule in sorted_rules:
                 _cond_result = _evaluate_condition(rule.condition, eval_context, rule)
                 if _cond_result == TYPE_MISMATCH:
-                    # R2A-1/F-3 fail-closed: a type mismatch makes DENY and
+                    # a type mismatch makes DENY and
                     # REQUIRE_APPROVAL rules MATCH (the call is rejected or
                     # gated), and ALLOW rules NOT match (a mismatch can
                     # never produce an allow).
+                    if rule.action == PolicyAction.REQUIRE_APPROVAL and waive_approval:
+                        continue
                     if rule.action in (PolicyAction.DENY, PolicyAction.REQUIRE_APPROVAL):
                         entry = {
                             "tool_name": tool_name,
@@ -662,7 +671,7 @@ class PolicyChecker:
                         continue
 
                     if action == PolicyAction.REQUIRE_APPROVAL and waive_approval:
-                        # P-3: approval waives ONLY the approval rule. Skip it
+                        # approval waives ONLY the approval rule. Skip it
                         # and keep evaluating so lower-priority deny rules
                         # still run on the approved call.
                         entry["reason"] = (entry.get("reason") or "") + " (waived: approved)"
@@ -685,6 +694,8 @@ class PolicyChecker:
         defaults = self.policy.defaults
         if defaults is not None:
             default_action = defaults.action
+            if default_action == PolicyAction.REQUIRE_APPROVAL and waive_approval:
+                default_action = PolicyAction.ALLOW
             allowed = default_action in (PolicyAction.ALLOW, PolicyAction.AUDIT)
             return PolicyDecision(
                 allowed=allowed,

@@ -55,7 +55,7 @@ def test_witness_script_matches_readme_defaults():
 
 
 # ---------------------------------------------------------------------------
-# D-2 (final check): the "upstream is unmaintained" claim was removed by U-1
+# The "upstream is unmaintained" claim was removed by U-1
 # and then reappeared in two new places in the same batch. Guard it: upstream
 # Letta retired the V1 SERVER (archived August 2026) but is actively
 # developing Letta Code. Saying "upstream is unmaintained" is false.

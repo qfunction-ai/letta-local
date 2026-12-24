@@ -1,4 +1,4 @@
-"""B-2 witnesses: upstream domain sweep.
+"""Witnesses: upstream domain sweep.
 
 RED on 05a7d0af5: 14 letta.com hits across 9 files (see plan §1.2), CORS
 append of https://app.letta.com with allow_credentials=True, and silent

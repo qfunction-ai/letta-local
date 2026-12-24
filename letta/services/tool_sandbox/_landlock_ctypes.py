@@ -14,6 +14,7 @@ LandlockSandboxConfig docstring for the full list per ABI version.
 
 import ctypes
 import ctypes.util
+import errno
 import os
 import struct
 
@@ -88,6 +89,24 @@ ABI_V1_FS_RIGHTS = (
 _libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
 
 
+class WrongKernelError(RuntimeError):
+    """landlock_create_ruleset failed with an errno that is not
+    ENOSYS/EOPNOTSUPP — the syscall number itself is wrong for this
+    architecture, or the kernel rejected the call in a way the
+    not-available fallback must not swallow."""
+
+
+# x86_64 and aarch64 share the Landlock syscall numbers: 444
+# (landlock_create_ruleset), 445 (landlock_add_rule), 446
+# (landlock_restrict_self). 447 on x86_64 is memfd_secret, not a
+# Landlock call.
+_LANDLOCK_SYSCALLS = {
+    "x86_64": (444, 445, 446),
+    "aarch64": (444, 445, 446),
+    "arm64": (444, 445, 446),
+}
+
+
 def _get_syscall_numbers():
     """Detect architecture and return correct Landlock syscall numbers.
 
@@ -97,13 +116,55 @@ def _get_syscall_numbers():
     Raises:
         RuntimeError: If the architecture is not supported.
     """
-    machine = os.uname().machine
-    if machine == "x86_64":
-        return 445, 446, 447
-    elif machine in ("aarch64", "arm64"):
-        return 444, 445, 446
-    else:
+    machine = os_uname_machine()
+    if machine not in _LANDLOCK_SYSCALLS:
         raise RuntimeError(f"Unsupported architecture for Landlock: {machine}")
+    return _LANDLOCK_SYSCALLS[machine]
+
+
+def os_uname_machine():
+    import os as _os
+
+    return _os.uname().machine
+
+
+def detect_landlock_abi() -> int:
+    """Detect the Landlock ABI version available on this kernel.
+
+    Returns:
+        0 if Landlock is not available (ENOSYS or EOPNOTSUPP, or not Linux)
+        1-7+ for the supported ABI version
+
+    Raises:
+        WrongKernelError: if the raw call fails with any errno other than
+            ENOSYS or EOPNOTSUPP — a wrong syscall number or an unexpected
+            rejection that the not-available fallback must not swallow.
+
+    The return value from landlock_create_ruleset with
+    LANDLOCK_CREATE_RULESET_VERSION IS the ABI version number.
+    """
+    try:
+        SYS_create, _, _ = _get_syscall_numbers()
+        result = _libc.syscall(SYS_create, None, 0, LANDLOCK_CREATE_RULESET_VERSION)
+        if result >= 0:
+            return result  # The return value IS the ABI version
+        err = ctypes.get_errno()
+        if err in (errno.ENOSYS, errno.EOPNOTSUPP):
+            return 0  # Landlock genuinely not available on this kernel
+        raise WrongKernelError(
+            f"landlock_create_ruleset returned errno {err} ({errno.errorcode.get(err, '?')}) "
+            "with syscall number "
+            f"{SYS_create}: the Landlock syscall numbers are wrong for this "
+            "architecture, or the kernel rejected the call unexpectedly. "
+            "Refusing to silently treat this as 'Landlock not available'."
+        )
+    except WrongKernelError:
+        raise
+    except Exception as exc:
+        # A non-errno failure (unsupported arch raised by
+        # _get_syscall_numbers, etc.) propagates as-is when it is already
+        # a WrongKernelError-like condition; the arch refusal stays.
+        raise WrongKernelError(f"Landlock detection failed: {exc}") from exc
 
 
 def prctl_set_no_new_privs():
@@ -115,26 +176,6 @@ def prctl_set_no_new_privs():
     ret = _libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
     if ret != 0:
         raise OSError(ctypes.get_errno(), "prctl(PR_SET_NO_NEW_PRIVS) failed")
-
-
-def detect_landlock_abi() -> int:
-    """Detect the Landlock ABI version available on this kernel.
-
-    Returns:
-        0 if Landlock is not available (ENOSYS or not Linux)
-        1-6+ for the supported ABI version
-
-    The return value from landlock_create_ruleset with
-    LANDLOCK_CREATE_RULESET_VERSION IS the ABI version number.
-    """
-    try:
-        SYS_create, _, _ = _get_syscall_numbers()
-        result = _libc.syscall(SYS_create, None, 0, LANDLOCK_CREATE_RULESET_VERSION)
-        if result >= 0:
-            return result  # The return value IS the ABI version
-        return 0
-    except Exception:
-        return 0
 
 
 def landlock_create_ruleset(handled_access_fs, handled_access_net=0, scope=0):
@@ -205,12 +246,12 @@ def landlock_add_net_rule(ruleset_fd, allowed_access, port=0):
         OSError: If the rule cannot be added.
     """
     _, SYS_add, _ = _get_syscall_numbers()
-    # struct landlock_net_port_attr (I29-1/I28-1): the kernel layout is
+    # struct landlock_net_port_attr: the kernel layout is
     #   __u64 allowed_access;  <- FIRST
     #   __u64 port;            <- SECOND
     # (include/uapi/linux/landlock.h). The previous pack was reversed, so
     # every net rule was rejected (EINVAL) and the wrapper degraded to
-    # net-unrestricted; I28-2's fail-closed then refused ALL network tools
+    # net-unrestricted; 's fail-closed then refused ALL network tools
     # on every host.
     # Note on port: port 0 is a real port number, NOT a wildcard. Callers
     # probing rule support should pass a concrete port.
@@ -232,7 +273,17 @@ def landlock_restrict_self(ruleset_fd):
         raise OSError(ctypes.get_errno(), "landlock_restrict_self failed")
 
 
-def apply_seccomp_filter(blocked_syscalls, block_fork=True, allow_network=False):
+# enum scmp_compare from seccomp.h: NE=1, LT=2, LE=3, EQ=4, GE=5, GT=6,
+# MASKED_EQ=7. Pinned by tests/security/test_seccomp_hardening.py so a
+# wrong value fails everywhere, not only on Linux.
+_SCMP_CMP_EQ = 4        # equal comparator
+_SCMP_CMP_GE = 5        # greater-or-equal comparator
+_SCMP_CMP_GT = 6        # greater-than comparator
+_SCMP_CMP_LT = 2        # less-than comparator
+_SCMP_CMP_MASKED_EQ = 7  # (arg & datum_a) == datum_b — for masked type fields
+
+
+def apply_seccomp_filter(blocked_syscalls, block_fork=True, allow_network=False, tool_pid=None):
     """Install a seccomp filter via libseccomp.so.2.
 
     Uses libseccomp's high-level API instead of raw BPF construction.
@@ -258,7 +309,7 @@ def apply_seccomp_filter(blocked_syscalls, block_fork=True, allow_network=False)
     except OSError:
         libseccomp = ctypes.CDLL(ctypes.util.find_library("seccomp"), use_errno=True)
 
-    # v0.16.41 (R-2 condition 2): scmp_arg_cmp struct for argument rules.
+    # v0.16.41: scmp_arg_cmp struct for argument rules.
     class _ScmpArgCmp(ctypes.Structure):
         _fields_ = [
             ("arg", ctypes.c_uint),
@@ -267,9 +318,6 @@ def apply_seccomp_filter(blocked_syscalls, block_fork=True, allow_network=False)
             ("datum_b", ctypes.c_uint64),
         ]
 
-    _SCMP_CMP_EQ = 4        # equal comparator (seccomp.h enum scmp_compare)
-    _SCMP_CMP_MASKED_EQ = 7  # (arg & datum_a) == datum_b — for masked type fields
-
     # Set argtypes/restype — REQUIRED on aarch64 where default conversion
     # mangles arguments. Without these, seccomp_rule_add silently fails
     # and the filter does nothing.
@@ -277,7 +325,7 @@ def apply_seccomp_filter(blocked_syscalls, block_fork=True, allow_network=False)
     libseccomp.seccomp_init.argtypes = [ctypes.c_uint32]
     libseccomp.seccomp_rule_add.restype = ctypes.c_int
     libseccomp.seccomp_rule_add.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_uint]
-    # v0.16.41 (R-2 condition 2): argument-compare rules.
+    # v0.16.41: argument-compare rules.
     libseccomp.seccomp_rule_add_array.restype = ctypes.c_int
     libseccomp.seccomp_rule_add_array.argtypes = [
         ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_uint,
@@ -317,6 +365,90 @@ def apply_seccomp_filter(blocked_syscalls, block_fork=True, allow_network=False)
         if block_fork:
             for name in ("fork", "clone", "clone3", "vfork"):
                 _block_syscall(ctx, name)
+        else:
+            # block_fork explicitly false: process creation stays allowed,
+            # but namespace creation is still denied (CLONE_NEW* flags),
+            # and clone3 returns ENOSYS — its flags sit in a struct
+            # seccomp cannot read, so glibc falls back to clone.
+            _clone_nr = libseccomp.seccomp_syscall_resolve_name(b"clone")
+            if _clone_nr >= 0:
+                _CLONE_FLAGS = {
+                    "CLONE_NEWNS": 0x00020000,
+                    "CLONE_NEWCGROUP": 0x02000000,
+                    "CLONE_NEWUTS": 0x04000000,
+                    "CLONE_NEWIPC": 0x08000000,
+                    "CLONE_NEWUSER": 0x10000000,
+                    "CLONE_NEWPID": 0x20000000,
+                    "CLONE_NEWNET": 0x40000000,
+                }
+                for _label, _flag in _CLONE_FLAGS.items():
+                    _rule = (_ScmpArgCmp * 1)(
+                        _ScmpArgCmp(arg=0, op=_SCMP_CMP_MASKED_EQ, datum_a=_flag, datum_b=_flag)
+                    )
+                    ret = libseccomp.seccomp_rule_add_array(
+                        ctx, SCMP_ACT_ERRNO | 13, _clone_nr, 1, _rule
+                    )
+                    if ret != 0:
+                        raise OSError(ctypes.get_errno(), f"seccomp clone {_label} rule failed")
+            _clone3_nr = libseccomp.seccomp_syscall_resolve_name(b"clone3")
+            if _clone3_nr >= 0:
+                ret = libseccomp.seccomp_rule_add(ctx, SCMP_ACT_ERRNO | 38, _clone3_nr, 0)
+                if ret != 0:
+                    raise OSError(ctypes.get_errno(), "seccomp clone3 ENOSYS rule failed")
+
+        # The mandatory set (every mode): namespace switching, the kernel
+        # keyring, SysV IPC, POSIX message queues, and the kernel-programming
+        # surfaces an unprivileged tool has no business calling.
+        for name in (
+            "unshare", "setns",
+            "add_key", "keyctl", "request_key",
+            "shmget", "shmat", "shmctl", "shmdt",
+            "msgget", "msgsnd", "msgrcv", "msgctl",
+            "semget", "semop", "semtimedop", "semctl",
+            "mq_open", "mq_unlink", "mq_timedsend", "mq_timedreceive",
+            "mq_notify", "mq_getsetattr",
+            "bpf", "perf_event_open", "userfaultfd",
+        ):
+            _block_syscall(ctx, name)
+
+        # Signal scope to OTHER processes (ABI 4-5 kernels have no
+        # Landlock signal scope, so seccomp is the only bound): the tool
+        # may signal itself, not siblings or other uids' processes.
+        # kill/tgkill take the target first (pid/tgid), and
+        # rt_sigqueueinfo/rt_tgsigqueueinfo take it first too (tgid);
+        # the target is always in the FIRST argument. One comparator per
+        # rule.
+        if tool_pid is not None:
+            _pid = int(tool_pid)
+
+            def _refuse_when_arg0_not_own_pid(name, arg_index=0):
+                nr = libseccomp.seccomp_syscall_resolve_name(name.encode("ascii"))
+                if nr < 0:
+                    return  # syscall doesn't exist on this arch
+                for op in (_SCMP_CMP_GT, _SCMP_CMP_LT):
+                    _rule = (_ScmpArgCmp * 1)(
+                        _ScmpArgCmp(arg=arg_index, op=op, datum_a=_pid, datum_b=0)
+                    )
+                    ret = libseccomp.seccomp_rule_add_array(
+                        ctx, SCMP_ACT_ERRNO | 13, nr, 1, _rule
+                    )
+                    if ret != 0:
+                        raise OSError(ctypes.get_errno(), f"seccomp {name} scope rule failed")
+
+            _refuse_when_arg0_not_own_pid("kill")
+            _refuse_when_arg0_not_own_pid("tgkill")
+            # rt_sigqueueinfo(tgid, sig, info) and
+            # rt_tgsigqueueinfo(tgid, sig, uinfo) name the TARGET
+            # process in the FIRST argument. The rule was checked on
+            # arg 1, which is the SIGNAL NUMBER, so on the ABI 4-5
+            # entry points a tool could signal another process whenever
+            # its own pid happened to fit the signal-number range.
+            _refuse_when_arg0_not_own_pid("rt_sigqueueinfo", arg_index=0)
+            _refuse_when_arg0_not_own_pid("rt_tgsigqueueinfo", arg_index=0)
+            # these two name their target first and have no self-signal
+            # use: refused outright
+            _block_syscall(ctx, "tkill")
+            _block_syscall(ctx, "pidfd_send_signal")
 
         # Block additional syscalls
         for name in blocked_syscalls:
@@ -328,33 +460,59 @@ def apply_seccomp_filter(blocked_syscalls, block_fork=True, allow_network=False)
                          "accept", "sendto", "recvfrom"):
                 _block_syscall(ctx, name)
         else:
-            # v0.16.41 (R-2 condition 2, revised): network-enabled tools get
-            # a SOCKET-FAMILY filter, not a free pass. Landlock's TCP rules
-            # cover only TCP connect/bind — a network-enabled tool could
-            # otherwise open AF_UNIX (Postgres socket!), SOCK_DGRAM (UDP to
-            # anywhere — the README's "Landlock blocks UDP" was FALSE for
-            # exactly these tools), or SOCK_RAW (root + CAP_NET_RAW).
-            # Deny by explicit family/type match (each rule ORed):
+            # Network-enabled tools may open ONLY plain TCP sockets: the
+            # filter is an ALLOW-LIST over the socket() arguments —
+            # family in {AF_INET, AF_INET6}, masked type == SOCK_STREAM,
+            # protocol in {0, IPPROTO_TCP}. Everything else gets EACCES:
+            # MPTCP (protocol 262) bypassed Landlock's TCP port rules
+            # (a reserved port refused over TCP connected over MPTCP),
+            # AF_VSOCK was allowed, and UDP/raw sockets were reachable.
+            # Each allow-rule is a conjunction (AND) of comparisons; the
+            # rules are ORed by seccomp, so one match = allowed.
             _socket_nr = libseccomp.seccomp_syscall_resolve_name(b"socket")
             if _socket_nr >= 0:
-                _families = {
-                    "AF_UNIX": 1, "AF_PACKET": 17, "AF_NETLINK": 16,
-                }
-                for _label, _fam in _families.items():
-                    _rule = (_ScmpArgCmp * 1)(_ScmpArgCmp(arg=0, op=_SCMP_CMP_EQ, datum_a=_fam, datum_b=0))
+                # Allow-list: a socket() call is refused unless it is
+                # plain TCP - family AF_INET or AF_INET6, masked type
+                # SOCK_STREAM, protocol 0 or IPPROTO_TCP. Everything else
+                # gets EACCES: MPTCP (262) bypassed Landlock's TCP port
+                # rules, AF_VSOCK was open, and UDP/raw were reachable.
+                # libseccomp allows at most ONE comparator per argument
+                # within a rule, so the complement is spelled as single-
+                # comparator deny rules that seccomp ORs (a socket call is
+                # refused if any rule matches):
+                #   family: EQ 0..9 except 2/10, plus GE 11 (catches every
+                #   higher family; negative values compare as large
+                #   unsigned, so they fall into GE too);
+                #   masked type: EQ t for every t in 0..15 except
+                #   SOCK_STREAM (1);
+                #   protocol: EQ 1..5, plus GT 6 (0 and TCP stay allowed;
+                #   negative protocols compare as large unsigned, caught
+                #   by GT).
+                _SOCK_TYPE_MASK = 0xF
+                _SOCK_STREAM = 1
+                _IPPROTO_TCP = 6
+
+                # families: everything except AF_INET (2) / AF_INET6 (10)
+                for _fam in (0, 1, 3, 4, 5, 6, 7, 8, 9):
+                    _rule = (_ScmpArgCmp * 1)(
+                        _ScmpArgCmp(arg=0, op=_SCMP_CMP_EQ, datum_a=_fam, datum_b=0)
+                    )
                     ret = libseccomp.seccomp_rule_add_array(
                         ctx, SCMP_ACT_ERRNO | 13, _socket_nr, 1, _rule
                     )
                     if ret != 0:
-                        raise OSError(ctypes.get_errno(), f"seccomp socket-family rule failed ({_label})")
-                # SOCK_DGRAM / SOCK_RAW: deny by MASKED compare on the type
-                # field (arg & SOCK_TYPE_MASK) — the kernel type argument
-                # carries OR-flag bits (SOCK_CLOEXEC=0x80000 etc.), so a
-                # plain EQ compare misses real DGRAM/Raw sockets (verified
-                # live: socket(AF_INET, SOCK_DGRAM) was ALLOWED under the
-                # EQ form because Python passes SOCK_DGRAM|SOCK_CLOEXEC).
-                _SOCK_TYPE_MASK = 0xF
-                for _label, _ty in {"SOCK_DGRAM": 2, "SOCK_RAW": 3}.items():
+                        raise OSError(ctypes.get_errno(), f"seccomp family rule failed ({_fam})")
+                _rule = (_ScmpArgCmp * 1)(
+                    _ScmpArgCmp(arg=0, op=_SCMP_CMP_GE, datum_a=11, datum_b=0)
+                )
+                ret = libseccomp.seccomp_rule_add_array(
+                    ctx, SCMP_ACT_ERRNO | 13, _socket_nr, 1, _rule
+                )
+                if ret != 0:
+                    raise OSError(ctypes.get_errno(), "seccomp high-family rule failed")
+
+                # masked types: everything except SOCK_STREAM (1)
+                for _ty in (0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15):
                     _rule = (_ScmpArgCmp * 1)(
                         _ScmpArgCmp(arg=1, op=_SCMP_CMP_MASKED_EQ, datum_a=_SOCK_TYPE_MASK, datum_b=_ty)
                     )
@@ -362,7 +520,26 @@ def apply_seccomp_filter(blocked_syscalls, block_fork=True, allow_network=False)
                         ctx, SCMP_ACT_ERRNO | 13, _socket_nr, 1, _rule
                     )
                     if ret != 0:
-                        raise OSError(ctypes.get_errno(), f"seccomp {_label} rule failed")
+                        raise OSError(ctypes.get_errno(), f"seccomp non-STREAM type rule failed ({_ty})")
+
+                # protocols: everything except 0 and IPPROTO_TCP (6)
+                for _proto in (1, 2, 3, 4, 5):
+                    _rule = (_ScmpArgCmp * 1)(
+                        _ScmpArgCmp(arg=2, op=_SCMP_CMP_EQ, datum_a=_proto, datum_b=0)
+                    )
+                    ret = libseccomp.seccomp_rule_add_array(
+                        ctx, SCMP_ACT_ERRNO | 13, _socket_nr, 1, _rule
+                    )
+                    if ret != 0:
+                        raise OSError(ctypes.get_errno(), f"seccomp protocol rule failed ({_proto})")
+                _rule = (_ScmpArgCmp * 1)(
+                    _ScmpArgCmp(arg=2, op=_SCMP_CMP_GT, datum_a=_IPPROTO_TCP, datum_b=0)
+                )
+                ret = libseccomp.seccomp_rule_add_array(
+                    ctx, SCMP_ACT_ERRNO | 13, _socket_nr, 1, _rule
+                )
+                if ret != 0:
+                    raise OSError(ctypes.get_errno(), "seccomp high-protocol rule failed")
 
         # Load the filter
         ret = libseccomp.seccomp_load(ctx)

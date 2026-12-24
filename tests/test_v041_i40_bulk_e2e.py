@@ -1,8 +1,8 @@
-"""I40-1: end-to-end test of _bulk_upsert_postgresql with a session stub
+"""end-to-end test of _bulk_upsert_postgresql with a session stub
 that records execute(). Asserts:
 - ON CONFLICT DO UPDATE when override is on
 - ON CONFLICT DO NOTHING when override is off
-- the statement executes on the OUTER session (I38-5 session shadowing)
+- the statement executes on the OUTER session (no session shadowing)
 This test would have caught the upsert_stmt deletion, the
 pydantic_tools NameError, and the session-shadowing bug."""
 
@@ -50,7 +50,7 @@ class RecordingSession:
 
 
 class _FakeRegistry:
-    """I41-2: hands out a SEPARATE recording session for the guard's
+    """hands out a SEPARATE recording session for the guard's
     db_registry.open, so session shadowing is DETECTABLE (if the upsert
     ran on the guard's session, outer.executed would miss the INSERT)."""
 
@@ -105,9 +105,9 @@ class TestBulkUpsertEndToEnd:
         assert "ON CONFLICT" in str(ups[0].compile())
 
     def test_executes_on_outer_session(self, monkeypatch=None):
-        """I38-5 regression: the upsert must run on the session the method
+        """regression: the upsert must run on the session the method
         received, not a guard-opened session that's already closed.
-        I46-2: the hijack-check SELECT moved to the import path, so the
+        : the hijack-check SELECT moved to the import path, so the
         bulk method now only executes the upsert on the outer session."""
         outer, registry = self._run_with_registry(override=True)
         assert len(outer.executed) >= 1, "execute() must hit the OUTER session"

@@ -17,7 +17,7 @@ chmod 600 "${ENVF}"
 docker run -d --name "${CN}" -p "127.0.0.1:8422:8283" \
   -v "${CN}_data:/data/letta" \
   --env-file "${ENVF}" \
-  letta-local:head2d8b >/dev/null
+  theta:head2d8b >/dev/null
 until curl -sf "http://localhost:8422/v1/health" >/dev/null 2>&1; do sleep 3; done
 docker exec -i "${CN}" sh -c 'PGPASSWORD=$(cat /data/letta/pg_password) psql -h localhost -U letta -d letta -v ON_ERROR_STOP=1' <<'SQL'
 INSERT INTO providers (id, name, provider_type, provider_category, base_url, organization_id) VALUES ('provider-11111111-1111-4111-8111-111111111111', 'ollama', 'ollama', 'base', 'http://host.docker.internal:11434/v1', 'org-00000000-0000-4000-8000-000000000000') ON CONFLICT (id) DO NOTHING;

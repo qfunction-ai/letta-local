@@ -8,6 +8,7 @@ from opentelemetry.trace import Span
 from letta.adapters.letta_llm_adapter import LettaLLMAdapter
 from letta.adapters.letta_llm_request_adapter import LettaLLMRequestAdapter
 from letta.adapters.letta_llm_stream_adapter import LettaLLMStreamAdapter
+from letta.agents import agent_hardening as _hard
 from letta.agents.base_agent_v2 import BaseAgentV2
 from letta.agents.helpers import (
     _build_rule_violation_result,
@@ -18,7 +19,7 @@ from letta.agents.helpers import (
     _safe_load_tool_call_str,
     generate_step_id,
 )
-from letta.security.arg_canonicalizer import canonicalize_tool_args
+from letta.agents.token_budget import enforce_budget_override
 from letta.constants import DEFAULT_MAX_STEPS, NON_USER_MSG_PREFIX, REQUEST_HEARTBEAT_PARAM
 from letta.errors import ContextWindowExceededError, InsufficientCreditsError, LLMError
 from letta.helpers import ToolRulesSolver
@@ -28,16 +29,10 @@ from letta.helpers.step_ceiling import clamp_max_steps
 from letta.helpers.tool_execution_helper import enable_strict_mode
 from letta.llm_api.llm_client import LLMClient
 from letta.local_llm.constants import INNER_THOUGHTS_KWARG
-from letta.log import get_logger
-from letta.agents import agent_hardening as _hard
-from letta.agents.token_budget import enforce_budget_override
-from letta.security import agent_security as _sec
-from letta.security.audit import Attribution
-from letta.security import audit_helpers as _ah
-from letta.security import output_filter as _outf
+from letta.log import describe_error, get_logger
 from letta.observability import step_recorder_integration as _sri
 from letta.orm.errors import NoResultFound
-from letta.otel.tracing import log_event, trace_method, tracer
+from letta.otel.tracing import _payload_capture_enabled, log_event, trace_method, tracer
 from letta.prompts.prompt_generator import PromptGenerator
 from letta.schemas.agent import AgentState, UpdateAgent
 from letta.schemas.enums import AgentType, LLMCallType, MessageStreamStatus, RunStatus, StepStatus
@@ -61,6 +56,10 @@ from letta.schemas.tool import Tool
 from letta.schemas.tool_execution_result import ToolExecutionResult
 from letta.schemas.usage import LettaUsageStatistics
 from letta.schemas.user import User
+from letta.security import agent_security as _sec, audit_helpers as _ah, output_filter as _outf
+from letta.security.agent_security import stop_reason_for_trip
+from letta.security.arg_canonicalizer import canonicalize_tool_args
+from letta.security.audit import Attribution
 from letta.server.rest_api.utils import (
     create_approval_request_message_from_llm_response,
     create_letta_messages_from_llm_response,
@@ -85,7 +84,7 @@ from letta.utils import log_telemetry, safe_create_task, safe_create_task_with_r
 
 
 def _approval_response_matches_request(approval_request: Message, approval_response: Message) -> bool:
-    """v0.16.38 (F2): exact-call binding check for the single-call (legacy)
+    """v0.16.38: exact-call binding check for the single-call (legacy)
     approval flow.
 
     Extracted verbatim from _step's binding block so it can be unit-tested
@@ -265,7 +264,7 @@ class LettaAgentV2(BaseAgentV2):
         for i in range(max_steps):
             _trip = _sec.check_run_limits(getattr(self, "run_limits", None))
             if _trip is not None:
-                self.stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded)
+                self.stop_reason = LettaStopReason(stop_reason=stop_reason_for_trip(_trip))
                 self.should_continue = False
                 self.logger.warning(f"Run limit exceeded: {_trip}")
                 await _sec.audit_run_limit_trip(self, _trip)
@@ -433,7 +432,7 @@ class LettaAgentV2(BaseAgentV2):
             for i in range(max_steps):
                 _trip = _sec.check_run_limits(getattr(self, "run_limits", None))
                 if _trip is not None:
-                    self.stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded)
+                    self.stop_reason = LettaStopReason(stop_reason=stop_reason_for_trip(_trip))
                     self.should_continue = False
                     self.logger.warning(f"Run limit exceeded: {_trip}")
                     await _sec.audit_run_limit_trip(self, _trip)
@@ -585,12 +584,12 @@ class LettaAgentV2(BaseAgentV2):
             self.agent_state.llm_config.valid_tool_names = {t["name"] for t in valid_tools}
             approval_request, approval_response = _maybe_get_approval_messages(messages)
             if approval_request and approval_response:
-                # v0.16.37 (review P-3, condition 1): exact-call binding. The
+                # v0.16.37: exact-call binding. The
                 # approval releases ONLY the tool call it was issued for —
                 # a response whose tool_call_id doesn't match the request is
                 # not an approval at all (treated as no approval; the call
                 # is checked from scratch).
-                # v0.16.38 (F2): the pure ID check lives in
+                # v0.16.38: the pure ID check lives in
                 # _approval_response_matches_request so it can be unit-tested
                 # directly; the logging (self state) stays here.
                 if not _approval_response_matches_request(approval_request, approval_response):
@@ -608,6 +607,7 @@ class LettaAgentV2(BaseAgentV2):
             else:
                 # Check for job cancellation at the start of each step
                 if run_id and await self._check_run_cancellation(run_id):
+                    self.should_continue = False
                     self.stop_reason = LettaStopReason(stop_reason=StopReasonType.cancelled.value)
                     self.logger.info(f"Agent execution cancelled for run {run_id}")
                     return
@@ -710,6 +710,12 @@ class LettaAgentV2(BaseAgentV2):
                 # OTel: LLM response processed (after usage stats updated for per-step tokens)
                 _sri.record_llm_response(self, reasoning_content=reasoning_content or llm_adapter.reasoning_content, model_name=self.agent_state.llm_config.model)
 
+                # stopped while the model was writing: run no tool, store nothing
+                if run_id and await self._check_run_cancellation(run_id):
+                    self.should_continue = False
+                    self.stop_reason = LettaStopReason(stop_reason=StopReasonType.cancelled.value)
+                    return
+
             # Handle the AI response with the extracted data
             if tool_call is None and llm_adapter.tool_call is None:
                 self.stop_reason = LettaStopReason(stop_reason=StopReasonType.no_tool_call.value)
@@ -780,7 +786,7 @@ class LettaAgentV2(BaseAgentV2):
             step_progression, step_metrics = await self._step_checkpoint_finish(step_metrics, agent_step_span, logged_step)
         except Exception as e:
             caught_exception = e
-            self.logger.warning(f"Error during step processing: {e}")
+            self.logger.warning(f"Error during step processing: {describe_error(e)}")
             self.job_update_metadata = {"error": str(e)}
 
             # This indicates we failed after we decided to stop stepping, which indicates a bug with our flow.
@@ -863,7 +869,7 @@ class LettaAgentV2(BaseAgentV2):
             except Exception as e:
                 # Normalized from ERROR to WARNING: an expected-condition handler
                 # logging at error level is part of the noise problem.
-                self.logger.warning(f"Error during post-completion step tracking: {e}")
+                self.logger.warning(f"Error during post-completion step tracking: {describe_error(e)}")
 
     def _initialize_state(self):
         self._initialize_security()
@@ -901,12 +907,32 @@ class LettaAgentV2(BaseAgentV2):
 
     @trace_method
     async def _check_run_cancellation(self, run_id) -> bool:
+        if getattr(self, "_stopped_run_id", None) == run_id:
+            return True  # once is enough: one event for one run
         try:
             run = await self.run_manager.get_run_by_id(run_id=run_id, actor=self.actor)
-            return run.status == RunStatus.cancelled
+            if run.status != RunStatus.cancelled:
+                from letta.security.principal_resume import principal_allowed, record_refused_principal
+
+                # the app was revoked or detached while its run was going
+                if await principal_allowed(run.principal_id, self.actor.organization_id):
+                    return False
+                await record_refused_principal(principal_id=run.principal_id, organization_id=self.actor.organization_id, run_id=run_id)
+            self._stopped_run_id = run_id
+            return True
+        except NoResultFound:
+            # the run was deleted while it was going
+            self._stopped_run_id = run_id
+            return True
         except Exception as e:
             # Log the error but don't fail the execution
-            self.logger.warning(f"Failed to check job cancellation status for job {run_id}: {e}")
+            self.logger.warning(f"Failed to check job cancellation status for job {run_id}: {describe_error(e)}")
+            return False
+
+    async def _run_is_cancelled(self, run_id) -> bool:
+        try:
+            return bool(run_id) and (await self.run_manager.get_run_by_id(run_id=run_id, actor=self.actor)).status == RunStatus.cancelled
+        except Exception:
             return False
 
     @trace_method
@@ -1034,7 +1060,7 @@ class LettaAgentV2(BaseAgentV2):
 
         diff = united_diff(curr_system_message_text, new_system_message_str)
         if len(diff) > 0:
-            self.logger.debug(f"Rebuilding system with new memory...\nDiff:\n{diff}")
+            self.logger.debug("Rebuilding the system message with new memory")
 
             # [DB Call] Update Messages
             new_system_message = await self.message_manager.update_message_by_id_async(
@@ -1055,8 +1081,14 @@ class LettaAgentV2(BaseAgentV2):
             last_function_response=self.last_function_response,
             error_on_empty=False,  # Return empty list instead of raising error
         ) or list(set(t.name for t in tools))
+        # agent-to-agent messaging is disabled: the multi-agent tools
+        # are never offered to the model
+        from letta.security.agent_to_agent_gate import is_multi_agent_tool_name
+
         allowed_tools = [
-            enable_strict_mode(t.json_schema, strict=self.agent_state.llm_config.strict) for t in tools if t.name in set(valid_tool_names)
+            enable_strict_mode(t.json_schema, strict=self.agent_state.llm_config.strict)
+            for t in tools
+            if t.name in set(valid_tool_names) and not is_multi_agent_tool_name(t.name)
         ]
 
         # Apply small-model constraints: simplify schemas and limit tool count
@@ -1238,6 +1270,22 @@ class LettaAgentV2(BaseAgentV2):
             current_context_tokens=step_usage_stats.prompt_tokens,
         )
         if budget_decision.exceeded:
+            # a loop that has compaction (v3) defers a
+            # context_window ratio trip to its own post-step compaction —
+            # the stop fires only if the context is still above the limit
+            # after the attempt. v2 has no compaction and stops here as
+            # before. An EXPLICIT ratio is never deferred: the app set its
+            # own limit, and the run stops there.
+            if (
+                budget_decision.budget_type == "context_window"
+                and getattr(self, "compaction_defers_ratio_stop", False)
+                and not self.token_budget.context_ratio_is_explicit
+            ):
+                self._pending_ratio_trip = budget_decision.reason
+                self.logger.warning(
+                    f"Context above the ratio floor; deferring the stop to compaction: {budget_decision.reason}"
+                )
+                return
             from letta.schemas.letta_stop_reason import LettaStopReason, StopReasonType
             self.stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded.value)
             self.should_continue = False
@@ -1319,7 +1367,7 @@ class LettaAgentV2(BaseAgentV2):
         tool_call_name: str = tool_call.function.name
 
         tool_args = _safe_load_tool_call_str(tool_call.function.arguments)
-        # R2A-1 (v0.16.41): canonicalize BEFORE the canary check, the
+        # v0.16.41: canonicalize BEFORE the canary check, the
         # policy check, the approval request and execution — the executor's
         # rewrite used to decode values the checks never saw.
         _v2_tool_schema = None
@@ -1343,7 +1391,7 @@ class LettaAgentV2(BaseAgentV2):
         )
 
         # Security: check tool call policy FIRST.
-        # v0.16.37 (review P-3/P-13): order is load-bearing —
+        # v0.16.37: order is load-bearing —
         #   1. canary check (a canary-bearing call is blocked outright; it
         #      must NEVER be shown to a human as an approval request)
         #   2. require_approval (the call shown to the human is the exact
@@ -1353,7 +1401,7 @@ class LettaAgentV2(BaseAgentV2):
         #   4. tool-rule approval (RequiresApprovalToolRule)
         #   5. execute
         # Previously require_approval was unreachable dead code: the engine
-        # returned allowed=False for it, so the deny branch consumed it (L-12).
+        # returned allowed=False for it, so the deny branch consumed it.
         policy_decision = await _sec.check_policy(
             self, tool_call_name, tool_args, step_id, run_id,
             waive_approval=bool(is_approval),
@@ -1549,7 +1597,7 @@ class LettaAgentV2(BaseAgentV2):
                         success=tool_execution_result.success_flag,
                     )
                 except Exception as _rec_err:
-                    self.logger.warning(f"Failed to record tool call: {_rec_err}")
+                    self.logger.warning(f"Failed to record tool call: {describe_error(_rec_err)}")
 
                 # OTel: tool executed (skip for denials and client returns — they don't reach here)
                 _sri.record_tool_executed(self, tool_name=tool_call_name, tool_args=tool_args, tool_result=str(tool_execution_result.func_return) if tool_execution_result.func_return else None, duration_ns=tool_end_time - tool_start_time, success=tool_execution_result.success_flag)
@@ -1718,7 +1766,13 @@ class LettaAgentV2(BaseAgentV2):
             attribution=self.attribution,
         )
         # TODO: Integrate sandbox result
-        log_event(name=f"start_{tool_name}_execution", attributes=tool_args)
+        # the tool arguments are a payload: they are recorded only when
+        # provider trace capture is on. With it off, the event carries
+        # the tool's NAME only.
+        if _payload_capture_enabled():
+            log_event(name=f"start_{tool_name}_execution", attributes=tool_args)
+        else:
+            log_event(name=f"start_{tool_name}_execution", attributes={"tool_name": tool_name})
         tool_execution_result = await tool_execution_manager.execute_tool_async(
             function_name=tool_name,
             function_args=tool_args,
@@ -1737,8 +1791,32 @@ class LettaAgentV2(BaseAgentV2):
                     "tool_id": target_tool.id,
                 },
             )
-        log_event(name=f"finish_{tool_name}_execution", attributes=tool_execution_result.model_dump())
+        # the tool RESULT is a payload (it can carry whatever the tool
+        # returned): recorded only when provider trace capture is on.
+        if _payload_capture_enabled():
+            log_event(name=f"finish_{tool_name}_execution", attributes=tool_execution_result.model_dump())
+        else:
+            log_event(
+                name=f"finish_{tool_name}_execution",
+                attributes={
+                    "tool_name": tool_name,
+                    "success": tool_execution_result.success_flag,
+                    "status": tool_execution_result.status,
+                },
+            )
         return tool_execution_result
+
+    async def _keep_the_finished_steps(self, in_context_messages: list[Message], new_letta_messages: list[Message], store: bool) -> list[Message]:
+        """A stopped turn's finished steps stay in the context, unless another turn has changed it since."""
+        the_messages = in_context_messages + new_letta_messages
+        if store and new_letta_messages:
+            the_agent = await self.agent_manager.get_agent_by_id_async(agent_id=self.agent_state.id, actor=self.actor, include_relationships=[])
+            if the_agent.message_ids == self.agent_state.message_ids:
+                self.agent_state.message_ids = [m.id for m in the_messages]
+                await self.agent_manager.update_message_ids_async(
+                    agent_id=self.agent_state.id, message_ids=self.agent_state.message_ids, actor=self.actor
+                )
+        return the_messages
 
     @trace_method
     async def summarize_conversation_history(
@@ -1750,6 +1828,9 @@ class LettaAgentV2(BaseAgentV2):
         run_id: str | None = None,
         step_id: str | None = None,
     ) -> list[Message]:
+        # a stopped turn makes no summary, and its old list must not take the place of a newer turn
+        if run_id and await self._check_run_cancellation(run_id):
+            return await self._keep_the_finished_steps(in_context_messages, new_letta_messages, store=not force)
         self.logger.warning("Running deprecated v2 summarizer. This should be removed in the future.")
         # always skip summarization if last message is an approval request message
         skip_summarization = False
@@ -1786,10 +1867,14 @@ class LettaAgentV2(BaseAgentV2):
                         step_id=step_id,
                     )
             except Exception as e:
-                self.logger.error(f"Failed to summarize conversation history: {e}")
+                self.logger.error(f"Failed to summarize conversation history: {describe_error(e)}")
                 new_in_context_messages = in_context_messages + new_letta_messages
         else:
             new_in_context_messages = in_context_messages + new_letta_messages
+
+        # stopped while the summary was written: the same
+        if run_id and await self._check_run_cancellation(run_id):
+            return await self._keep_the_finished_steps(in_context_messages, new_letta_messages, store=not force)
 
         message_ids = [m.id for m in new_in_context_messages]
         await self.agent_manager.update_message_ids_async(
@@ -1863,7 +1948,7 @@ class LettaAgentV2(BaseAgentV2):
                 actor=self.actor,
             )
         except Exception as e:
-            self.logger.error(f"Failed to update agent's last run metrics: {e}")
+            self.logger.error(f"Failed to update agent's last run metrics: {describe_error(e)}")
 
     def get_finish_chunks_for_stream(
         self,

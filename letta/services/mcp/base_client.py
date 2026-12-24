@@ -1,3 +1,4 @@
+import re
 from contextlib import AsyncExitStack
 from typing import Optional, Tuple
 
@@ -10,6 +11,17 @@ from letta.functions.mcp_client.types import BaseServerConfig
 from letta.log import get_logger
 
 logger = get_logger(__name__)
+
+
+def _the_place(an_address: "re.Match") -> str:
+    a_host, a_slash, a_path = re.split(r"[?#]", an_address[0][3:], maxsplit=1)[0].partition("/")
+    return "://" + a_host.rpartition("@")[2] + a_slash + a_path
+
+
+def without_queries(a_text: str) -> str:
+    """The text with no password, query or fragment in its addresses: some servers take their token there."""
+    return re.sub(r"://[^\s'\"]*", _the_place, a_text)
+
 
 EXPECTED_MCP_TOOL_ERRORS = (
     "McpError",
@@ -32,9 +44,9 @@ EXPECTED_MCP_TOOL_ERRORS = (
 def _log_mcp_tool_error(log: "get_logger", tool_name: str, exc: Exception) -> None:
     exc_name = type(exc).__name__
     if exc_name in EXPECTED_MCP_TOOL_ERRORS:
-        log.info(f"MCP tool '{tool_name}' execution failed ({exc_name}): {exc}")
+        log.info(f"MCP tool '{tool_name}' execution failed ({exc_name})")
     else:
-        log.warning(f"MCP tool '{tool_name}' execution failed with unexpected error ({exc_name}): {exc}", exc_info=True)
+        log.warning(f"MCP tool '{tool_name}' execution failed with unexpected error ({exc_name})", exc_info=True)
 
 
 # TODO: Get rid of Async prefix on this class name once we deprecate old sync code
@@ -60,14 +72,13 @@ class AsyncBaseMCPClient:
         except LettaMCPConnectionError:
             raise
         except ConnectionError as e:
-            logger.debug(f"MCP connection failed: {str(e)}")
-            raise LettaMCPConnectionError(message=str(e), server_name=getattr(self.server_config, "server_name", None)) from e
+            logger.debug(f"MCP connection failed: {type(e).__name__}")
+            raise LettaMCPConnectionError(message=without_queries(str(e)), server_name=getattr(self.server_config, "server_name", None)) from e
         except Exception as e:
-            logger.warning(
-                f"Connecting to MCP server failed. Please review your server config: {self.server_config.model_dump_json(indent=4)}. Error: {str(e)}"
-            )
+            # not the configuration: it holds the token and the headers
+            logger.warning(f"Connecting to the MCP server {self.server_config.server_name!r} failed: {type(e).__name__}")
             if hasattr(self.server_config, "server_url") and self.server_config.server_url:
-                server_info = f"server URL '{self.server_config.server_url}'"
+                server_info = f"server URL '{without_queries(self.server_config.server_url)}'"
             elif hasattr(self.server_config, "command") and self.server_config.command:
                 server_info = f"command '{self.server_config.command}'"
             else:
@@ -110,7 +121,7 @@ class AsyncBaseMCPClient:
             if hasattr(e, "exceptions") and e.exceptions and len(e.exceptions) == 1:
                 exception_to_check = e.exceptions[0]
             _log_mcp_tool_error(logger, tool_name, exception_to_check)
-            return str(exception_to_check), False
+            return without_queries(str(exception_to_check)), False
 
         parsed_content = []
         for content_piece in result.content:
@@ -147,7 +158,7 @@ class AsyncBaseMCPClient:
             # Log each sub-exception at debug level since cleanup errors are expected in some cases
             # (e.g., connection already closed, server unavailable)
             for exc in eg.exceptions:
-                logger.debug(f"MCP client cleanup error (suppressed): {type(exc).__name__}: {exc}")
+                logger.debug(f"MCP client cleanup error (suppressed): {type(exc).__name__}")
 
     def to_sync_client(self):
         raise NotImplementedError("Subclasses must implement to_sync_client")

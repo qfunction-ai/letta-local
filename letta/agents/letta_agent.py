@@ -30,10 +30,10 @@ from letta.interfaces.openai_streaming_interface import OpenAIStreamingInterface
 from letta.llm_api.llm_client import LLMClient
 from letta.llm_api.llm_client_base import LLMClientBase
 from letta.local_llm.constants import INNER_THOUGHTS_KWARG
-from letta.log import get_logger
+from letta.log import describe_error, get_logger
 from letta.otel.context import get_ctx_attributes
 from letta.otel.metric_registry import MetricRegistry
-from letta.otel.tracing import log_event, trace_method, tracer
+from letta.otel.tracing import _payload_capture_enabled, log_event, trace_method, tracer
 from letta.schemas.agent import AgentState, UpdateAgent
 from letta.schemas.enums import JobStatus, LLMCallType, ProviderType, StepStatus, ToolType
 from letta.schemas.letta_message import MessageType
@@ -55,6 +55,9 @@ from letta.schemas.step_metrics import StepMetrics
 from letta.schemas.tool_execution_result import ToolExecutionResult
 from letta.schemas.usage import LettaUsageStatistics
 from letta.schemas.user import User
+from letta.security import agent_security as _sec, audit_helpers as _ah
+from letta.security.agent_security import stop_reason_for_trip
+from letta.security.audit import Attribution
 from letta.server.rest_api.utils import (
     create_approval_request_message_from_llm_response,
     create_letta_messages_from_llm_response,
@@ -74,9 +77,6 @@ from letta.settings import model_settings, settings, summarizer_settings
 from letta.system import package_function_response
 from letta.types import JsonDict
 from letta.utils import log_telemetry, validate_function_response
-from letta.security import agent_security as _sec
-from letta.security import audit_helpers as _ah
-from letta.security.audit import Attribution
 
 logger = get_logger(__name__)
 
@@ -179,7 +179,7 @@ class LettaAgent(BaseAgent):
             return job.status == JobStatus.cancelled
         except Exception as e:
             # Log the error but don't fail the execution
-            logger.warning(f"Failed to check job cancellation status for job {self.current_run_id}: {e}")
+            logger.warning(f"Failed to check job cancellation status for job {self.current_run_id}: {describe_error(e)}")
             return False
 
     @trace_method
@@ -280,7 +280,7 @@ class LettaAgent(BaseAgent):
         for i in range(max_steps):
             _trip = _sec.check_run_limits(getattr(self, "run_limits", None))
             if _trip is not None:
-                self.stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded.value)
+                self.stop_reason = LettaStopReason(stop_reason=stop_reason_for_trip(_trip).value)
                 self.logger.warning(f"Run limit exceeded: {_trip}")
                 await _sec.audit_run_limit_trip(self, _trip)
                 break
@@ -504,7 +504,7 @@ class LettaAgent(BaseAgent):
                 except Exception as e:
                     caught_exception = e
                     # Handle any unexpected errors during step processing
-                    self.logger.error(f"Error during step processing: {e}")
+                    self.logger.error(f"Error during step processing: {describe_error(e)}")
                     job_update_metadata = {"error": str(e)}
 
                     # This indicates we failed after we decided to stop stepping, which indicates a bug with our flow.
@@ -593,7 +593,7 @@ class LettaAgent(BaseAgent):
                             )
 
                     except Exception as e:
-                        self.logger.error("Failed to update step: %s", e)
+                        self.logger.error("Failed to update step: %s", describe_error(e))
 
                 if not should_continue:
                     break
@@ -664,7 +664,7 @@ class LettaAgent(BaseAgent):
         for i in range(max_steps):
             _trip = _sec.check_run_limits(getattr(self, "run_limits", None))
             if _trip is not None:
-                stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded.value)
+                stop_reason = LettaStopReason(stop_reason=stop_reason_for_trip(_trip).value)
                 self.logger.warning(f"Run limit exceeded: {_trip}")
                 await _sec.audit_run_limit_trip(self, _trip)
                 break
@@ -875,7 +875,7 @@ class LettaAgent(BaseAgent):
                 except Exception as e:
                     caught_exception = e
                     # Handle any unexpected errors during step processing
-                    self.logger.error(f"Error during step processing: {e}")
+                    self.logger.error(f"Error during step processing: {describe_error(e)}")
                     job_update_metadata = {"error": str(e)}
 
                     # This indicates we failed after we decided to stop stepping, which indicates a bug with our flow.
@@ -958,7 +958,7 @@ class LettaAgent(BaseAgent):
                             )
 
                     except Exception as e:
-                        self.logger.error("Failed to update step: %s", e)
+                        self.logger.error("Failed to update step: %s", describe_error(e))
 
             if not should_continue:
                 break
@@ -988,7 +988,7 @@ class LettaAgent(BaseAgent):
                 actor=self.actor,
             )
         except Exception as e:
-            self.logger.error(f"Failed to update agent's last run metrics: {e}")
+            self.logger.error(f"Failed to update agent's last run metrics: {describe_error(e)}")
 
     @trace_method
     async def step_stream(
@@ -1043,7 +1043,7 @@ class LettaAgent(BaseAgent):
         for i in range(max_steps):
             _trip = _sec.check_run_limits(getattr(self, "run_limits", None))
             if _trip is not None:
-                stop_reason = LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded.value)
+                stop_reason = LettaStopReason(stop_reason=stop_reason_for_trip(_trip).value)
                 self.logger.warning(f"Run limit exceeded: {_trip}")
                 await _sec.audit_run_limit_trip(self, _trip)
                 break
@@ -1358,12 +1358,12 @@ class LettaAgent(BaseAgent):
                                 job_id=self.current_run_id,
                             )
                         except Exception as metrics_error:
-                            self.logger.warning(f"Failed to record step metrics: {metrics_error}")
+                            self.logger.warning(f"Failed to record step metrics: {describe_error(metrics_error)}")
 
                 except Exception as e:
                     caught_exception = e
                     # Handle any unexpected errors during step processing
-                    self.logger.error(f"Error during step processing: {e}")
+                    self.logger.error(f"Error during step processing: {describe_error(e)}")
                     job_update_metadata = {"error": str(e)}
 
                     # This indicates we failed after we decided to stop stepping, which indicates a bug with our flow.
@@ -1455,10 +1455,10 @@ class LettaAgent(BaseAgent):
                                     job_id=locals().get("run_id", self.current_run_id),
                                 )
                             except Exception as metrics_error:
-                                self.logger.warning(f"Failed to record step metrics: {metrics_error}")
+                                self.logger.warning(f"Failed to record step metrics: {describe_error(metrics_error)}")
 
                     except Exception as e:
-                        self.logger.error("Failed to update step: %s", e)
+                        self.logger.error("Failed to update step: %s", describe_error(e))
 
                 if not should_continue:
                     break
@@ -1526,7 +1526,7 @@ class LettaAgent(BaseAgent):
                 base_template_id=attrs.get("base_template.id"),
             )
         except Exception as metrics_error:
-            self.logger.warning(f"Failed to record step metrics: {metrics_error}")
+            self.logger.warning(f"Failed to record step metrics: {describe_error(metrics_error)}")
 
     # noinspection PyInconsistentReturns
     async def _build_and_request_from_llm(
@@ -1856,8 +1856,14 @@ class LettaAgent(BaseAgent):
         if len(valid_tool_names) == 1:
             force_tool_call = valid_tool_names[0]
 
+        # agent-to-agent messaging is disabled: the multi-agent tools
+        # are never offered to the model
+        from letta.security.agent_to_agent_gate import is_multi_agent_tool_name
+
         allowed_tools = [
-            enable_strict_mode(t.json_schema, strict=agent_state.llm_config.strict) for t in tools if t.name in set(valid_tool_names)
+            enable_strict_mode(t.json_schema, strict=agent_state.llm_config.strict)
+            for t in tools
+            if t.name in set(valid_tool_names) and not is_multi_agent_tool_name(t.name)
         ]
 
         # Apply small-model constraints: simplify schemas and limit tool count
@@ -1990,7 +1996,7 @@ class LettaAgent(BaseAgent):
         # canary — their stored function_arguments are the marker.
         if not hasattr(self, "_security_blocked_tool_call_ids"):
             self._security_blocked_tool_call_ids = set()
-        # v0.16.42 R2A-7: check_policy is async; without the await this was a coroutine, and every
+        # v0.16.42: check_policy is async; without the await this was a coroutine, and every
         # V1 tool call (group and sleeptime agents) failed on `.allowed`.
         policy_decision = await _sec.check_policy(self, tool_call_name, tool_args, step_id, _audit_run_id)
         # (v0.16.44): the canary check comes FIRST — before the policy
@@ -2110,7 +2116,7 @@ class LettaAgent(BaseAgent):
                         request_id=tool_call_id,
                     )
                 except Exception as e:
-                    self.logger.warning(f"Failed to persist tool call record: {e}")
+                    self.logger.warning(f"Failed to persist tool call record: {describe_error(e)}")
 
                 # Security audit: log tool execution
                 await _ah.log_tool_executed(self.audit_logger, self.agent_id, self.actor,
@@ -2273,7 +2279,13 @@ class LettaAgent(BaseAgent):
             attribution=self.attribution,
         )
         # TODO: Integrate sandbox result
-        log_event(name=f"start_{tool_name}_execution", attributes=tool_args)
+        # the tool arguments are a payload: they are recorded only when
+        # provider trace capture is on. With it off, the event carries
+        # the tool's NAME only.
+        if _payload_capture_enabled():
+            log_event(name=f"start_{tool_name}_execution", attributes=tool_args)
+        else:
+            log_event(name=f"start_{tool_name}_execution", attributes={"tool_name": tool_name})
         tool_execution_result = await tool_execution_manager.execute_tool_async(
             function_name=tool_name,
             function_args=tool_args,
@@ -2292,5 +2304,17 @@ class LettaAgent(BaseAgent):
                     "tool_id": target_tool.id,
                 },
             )
-        log_event(name=f"finish_{tool_name}_execution", attributes=tool_execution_result.model_dump())
+        # the tool RESULT is a payload (it can carry whatever the tool
+        # returned): recorded only when provider trace capture is on.
+        if _payload_capture_enabled():
+            log_event(name=f"finish_{tool_name}_execution", attributes=tool_execution_result.model_dump())
+        else:
+            log_event(
+                name=f"finish_{tool_name}_execution",
+                attributes={
+                    "tool_name": tool_name,
+                    "success": tool_execution_result.success_flag,
+                    "status": tool_execution_result.status,
+                },
+            )
         return tool_execution_result

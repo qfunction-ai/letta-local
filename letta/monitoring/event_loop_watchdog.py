@@ -46,7 +46,7 @@ class EventLoopWatchdog:
         self._heartbeat_lock = threading.Lock()
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._monitoring = False
-        # v0.16.41 (I16-1 sibling): None = never dumped — 0.0 suppressed the
+        # v0.16.41 sibling): None = never dumped — 0.0 suppressed the
         # first dump on hosts booted <60s ago (monotonic is boot-relative)
         self._last_dump_time = None  # Cooldown between task dumps
         self._saturation_start: Optional[float] = None  # Track when saturation began

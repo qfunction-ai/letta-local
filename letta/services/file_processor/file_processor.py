@@ -2,7 +2,7 @@ import asyncio
 import time
 from typing import List
 
-from mistralai import OCRPageObject, OCRResponse, OCRUsageInfo
+from mistralai.client.models import OCRPageObject, OCRResponse, OCRUsageInfo
 
 from letta.log import get_logger
 from letta.otel.context import get_ctx_attributes

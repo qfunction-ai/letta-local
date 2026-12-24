@@ -115,6 +115,12 @@ class ToolRulesSolver(BaseModel):
             2. else we take the intersection of the Parent/Child/Conditional/MaxSteps as the options
             3. Continue/Terminal/RequiredBeforeExit rules are applied in the agent loop flow, not to restrict tools
         """
+        # agent-to-agent messaging is disabled: the multi-agent tools
+        # are removed from the allowed set, so an existing agent whose
+        # tool rules name one does not stall on a tool it can no longer
+        # call.
+        from letta.security.agent_to_agent_gate import is_multi_agent_tool_name
+
         # Compute allowed tools first
         if not self.tool_call_history and self.init_tool_rules:
             allowed = [rule.tool_name for rule in self.init_tool_rules]
@@ -132,6 +138,8 @@ class ToolRulesSolver(BaseModel):
                 raise ValueError("No valid tools found based on tool rules.")
 
             allowed = list(final_allowed_tools)
+
+        allowed = [name for name in allowed if not is_multi_agent_tool_name(name)]
 
         # Build prefilled args cache for current allowed set
         args_by_tool: dict[str, dict] = {}

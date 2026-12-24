@@ -1,15 +1,15 @@
-# Disposable smoke-test environment for LettaLocal release candidates.
+# Disposable smoke-test environment for Theta release candidates.
 # Spin up, run scripts/smoke/smoke_test.sh, tear down. Nothing persists.
 #
 # Usage:
-#   docker build -t letta-local:smoke .
-#   SMOKE_IMAGE=letta-local:smoke scripts/smoke/smoke_test.sh
+#   docker build -t theta:smoke .
+#   SMOKE_IMAGE=theta:smoke scripts/smoke/smoke_test.sh
 
 name: letta-smoke
 
 services:
   letta:
-    image: ${SMOKE_IMAGE:-letta-local:smoke}
+    image: ${SMOKE_IMAGE:-theta:smoke}
     ports:
       - "${SMOKE_PORT:-8284}:8283"
     environment:
@@ -21,19 +21,31 @@ services:
       # settings.py) — the variable is OLLAMA_BASE_URL, not LETTA_OLLAMA_BASE_URL.
       # /v1 suffix mirrors the teaching-app consumer's compose (OpenAI-compat surface).
       - OLLAMA_BASE_URL=http://host.docker.internal:11434/v1
-      # v0.16.38 (L-3): the rig runs the server in secure mode with a known
+      # v0.16.38: the rig runs the server in secure mode with a known
       # password. The rig FAILS if the server under test is insecure.
       - LETTA_SERVER_SECURE=true
       - LETTA_SERVER_PASSWORD=smoke-test-password
       # The rig calls data routes with the server password; allow keeps
       # that evidence working until the rig moves to app credentials.
       - LETTA_ADMIN_DATA_PLANE=allow
-      # v0.16.40 (E-1 witness): optional encryption key — set only by the
+      # v0.16.40 (re-encryption witness): optional encryption key — set only by the
       # e1_secrets_witness.sh second generation; unset means no key (gen 1).
-      - LETTA_ENCRYPTION_KEY=${LETTA_ENCRYPTION_KEY:-}
-      # Interim-311 (N-3): a live-looking vLLM credential the server holds.
+      # The encryption key is a VARIABLE (the e1 override reads it):
+      # a fixed value here would give every generation of the
+      # witness the same key, so the generation that runs with
+      # NO key would find a key that does not match what the
+      # database was encrypted with, and the preflight would
+      # refuse to start.
+      # a live-looking vLLM credential the server holds.
       # VLLM_API_BASE is unreachable on purpose so nothing is ever called.
       # The in-sandbox probe (check 35) must prove tool code can't read the key.
+      #
+      # The key passes through from the ENVIRONMENT: the witnesses
+      # that set LETTA_ENCRYPTION_KEY before `compose up`
+      # (backup_witness.sh's env-key mode and gen 3's K2,
+      # upg_witness.sh) need their key to REACH the container. A fixed
+      # value here would silently give them a different key.
+      - LETTA_ENCRYPTION_KEY=${LETTA_ENCRYPTION_KEY:-}
       - VLLM_API_BASE=http://vllm-unreachable.invalid:9/v1
       - VLLM_API_KEY=${N3_CANARY:?N3_CANARY must be set by the rig (runtime-generated canary)}
     extra_hosts:

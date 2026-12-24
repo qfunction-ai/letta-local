@@ -1,5 +1,5 @@
 """
-v0.16.40 (U-7): Origin/Host header guard.
+v0.16.40: Origin/Host header guard.
 
 Audit finding: CORSMiddleware only controls what BROWSERS can read (ACAO
 headers). A request with a foreign Origin and a valid password still EXECUTES
@@ -20,12 +20,11 @@ publishing rewrites Host to the published port).
 """
 
 import os
+import time
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
-
-import time
 
 from letta.log import get_logger
 
@@ -45,7 +44,7 @@ def _host_only(host_header: str) -> str:
 
 
 class OriginHostGuardMiddleware(BaseHTTPMiddleware):
-    """Server-enforced Origin + Host validation (v0.16.40 U-7).
+    """Server-enforced Origin + Host validation (v0.16.40).
 
     Host enforcement applies when the server binds a NAMED host (loopback —
     the local-dev default). A wildcard bind (0.0.0.0, the container default)
@@ -59,15 +58,15 @@ class OriginHostGuardMiddleware(BaseHTTPMiddleware):
         self.allowed_hosts = set(_DEFAULT_LOCAL_HOSTS) | {bind_host.lower()}
         if extra_hosts:
             self.allowed_hosts |= {h.strip().lower() for h in extra_hosts.split(",") if h.strip()}
-        # wildcard bind: Host checking is advisory (log only)
+        # wildcard bind: Host checking is isory (log only)
         self.host_enforced = bind_host.strip().lower() not in ("0.0.0.0", "*", "::")
-        # v0.16.41 (interim-16 I16-1): init to None — 0.0 made the FIRST
-        # advisory log silently drop whenever monotonic() (boot-relative on
+        # v0.16.41: init to None — 0.0 made the FIRST
+        # advisory log silently drops whenever monotonic() (boot-relative on
         # Linux) was under 60s at request time: a freshly booted host or VM
         # suppressed the operator-facing signal entirely. None means "never
         # logged" and always logs the first time.
-        self._last_foreign_host_log = None  # rate limit (None = never logged; see I16-1)
-        # v0.16.40.1 (T-2): the middleware is constructed at app import
+        self._last_foreign_host_log = None  # rate limit (None = never logged; see the note above)
+        # v0.16.40.1: the middleware is constructed at app import
         # time; `letta server --host` (recorded by start_server into the
         # environment) may arrive AFTER construction. Re-read HOST once on
         # first dispatch and cache — a non-loopback or wildcard env HOST
@@ -81,7 +80,7 @@ class OriginHostGuardMiddleware(BaseHTTPMiddleware):
         origin = request.headers.get("origin")
         if origin is not None and origin not in self.allowed_origins:
             logger.warning(
-                "Rejected request with disallowed Origin header (U-7 Origin/Host guard). "
+                "Rejected request with disallowed Origin header (Origin/Host guard). "
                 "Extend ACCEPTABLE_ORIGINS if this client is yours."
             )
             return JSONResponse({"detail": "Origin not allowed"}, status_code=403)
@@ -90,12 +89,12 @@ class OriginHostGuardMiddleware(BaseHTTPMiddleware):
             host_name = _host_only(host.strip().lower())
             if host_name not in self.allowed_hosts and host.strip().lower() not in self.allowed_hosts:
                 logger.warning(
-                    "Rejected request with unexpected Host header (U-7 Origin/Host guard, "
+                    "Rejected request with unexpected Host header (Origin/Host guard, "
                     "DNS-rebinding signature). Extend LETTA_ALLOWED_HOSTS if this name is yours."
                 )
                 return JSONResponse({"detail": "Host not allowed"}, status_code=403)
         elif host is not None and not self.host_enforced:
-            # v0.16.40.1 (review K-1): wildcard binds allow foreign Hosts by
+            # v0.16.40.1: wildcard binds allow foreign Hosts by
             # design, but the class docstring says "logged but allowed" — make
             # that true. Rate-limited so a hostile client can't flood the log.
             host_name = _host_only(host.strip().lower())
@@ -105,12 +104,12 @@ class OriginHostGuardMiddleware(BaseHTTPMiddleware):
                     self._last_foreign_host_log = now
                     logger.warning(
                         "Advisory (allowed, wildcard bind): request with foreign Host header "
-                        f"{host!r} (U-7 Origin/Host guard). Extend LETTA_ALLOWED_HOSTS to silence."
+                        f"{host!r} (Origin/Host guard). Extend LETTA_ALLOWED_HOSTS to silence."
                     )
         return await call_next(request)
 
     def _resolve_bind_host(self) -> None:
-        """Resolve the effective bind host once, at first request (T-2)."""
+        """Resolve the effective bind host once, at first request."""
         if self._bind_host_resolved:
             return
         self._bind_host_resolved = True

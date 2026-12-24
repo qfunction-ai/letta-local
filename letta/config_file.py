@@ -46,6 +46,7 @@ Config file locations (in order of precedence):
 """
 
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +54,7 @@ import yaml
 
 # Config file locations
 from letta.constants import LETTA_DIR as _LETTA_DIR
+
 DEFAULT_USER_CONFIG = Path(_LETTA_DIR) / "conf.yaml"
 DEFAULT_PROJECT_CONFIG = Path.cwd() / "conf.yaml"
 
@@ -70,7 +72,7 @@ def load_config_file(config_path: str | Path | None = None) -> dict[str, Any]:
     paths_to_check = []
 
     # Check in order of precedence (lowest to highest)
-    # v0.16.41 (I25-3/sandbox crash): stat() on /root/.letta/conf.yaml
+    # v0.16.41 (sandbox crash): stat() on /root/.letta/conf.yaml
     # raises EACCES when the process runs as the sandbox uid (via setpriv)
     # and /root is mode 700 — Path.exists() propagates that OSError on some
     # paths. Sandbox tool processes import letta.settings →
@@ -108,8 +110,12 @@ def load_config_file(config_path: str | Path | None = None) -> dict[str, Any]:
                 file_config = yaml.safe_load(f)
                 if file_config:
                     config = _deep_merge(config, file_config)
-        except Exception:
+        except OSError:
+            # a tool's process may not read it
             pass
+        except Exception as e:
+            # the log isn't set up yet
+            print(f"WARNING: the settings in {path} are NOT used, because the file can't be read: {type(e).__name__}", file=sys.stderr)
 
     return config
 

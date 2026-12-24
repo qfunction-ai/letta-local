@@ -287,6 +287,10 @@ class MCPOAuthSession(BaseMCPOAuth):
     client_secret: Optional[str] = Field(None, description="OAuth client secret")
     redirect_uri: Optional[str] = Field(None, description="OAuth redirect URI")
 
+    # Authorization-server binding: the issuer the registration came from.
+    # None on pre-3.x rows — such sessions must be re-authorised before use.
+    issuer: Optional[str] = Field(None, description="OAuth authorization server issuer")
+
     # Encrypted client secret (for internal use)
     client_secret_enc: Secret | None = Field(None, description="Encrypted OAuth client secret as Secret object")
 
@@ -318,6 +322,7 @@ class MCPOAuthSessionUpdate(BaseMCPOAuth):
     refresh_token: Optional[str] = Field(None, description="OAuth refresh token")
     token_type: Optional[str] = Field(None, description="Token type")
     expires_at: Optional[datetime] = Field(None, description="Token expiry time")
+    issuer: Optional[str] = Field(None, description="OAuth authorization server issuer (bound at registration)")
     scope: Optional[str] = Field(None, description="OAuth scope")
     client_id: Optional[str] = Field(None, description="OAuth client ID")
     client_secret: Optional[str] = Field(None, description="OAuth client secret")

@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
-import httpx
+import httpx2
 from anthropic import AsyncAnthropic
 
 import letta.constants as constants
@@ -14,7 +14,6 @@ import letta.server.utils as server_utils
 from letta.config import LettaConfig
 from letta.constants import LETTA_TOOL_EXECUTION_DIR
 from letta.data_sources.connectors import DataConnector, load_data
-from letta.llm_api.provider_posture import ProviderDisabled, check_config, provider_allowed
 from letta.errors import (
     HandleNotFoundError,
     LettaInvalidArgumentError,
@@ -28,6 +27,7 @@ from letta.helpers.datetime_helpers import get_utc_time
 from letta.interface import (
     CLIInterface,  # for printing to terminal
 )
+from letta.llm_api.provider_posture import ProviderDisabled, check_config, provider_allowed
 from letta.log import get_logger
 from letta.orm.errors import NoResultFound
 from letta.otel.tracing import log_event, trace_method
@@ -37,9 +37,8 @@ from letta.schemas.block import Block, BlockUpdate, CreateBlock
 from letta.schemas.embedding_config import EmbeddingConfig
 
 # openai schemas
-from letta.schemas.enums import AgentType, JobStatus, ProviderCategory, ProviderType, ToolSourceType
+from letta.schemas.enums import AgentType, ProviderCategory, ProviderType, ToolSourceType
 from letta.schemas.group import GroupCreate, SleeptimeManager, VoiceSleeptimeManager
-from letta.schemas.job import Job, JobUpdate
 from letta.schemas.letta_message import LettaMessage, MessageType, ToolReturnMessage
 from letta.schemas.llm_config import LLMConfig
 from letta.schemas.memory import Memory
@@ -111,7 +110,7 @@ logger = get_logger(__name__)
 
 
 def build_server_vllm_provider(settings=None) -> "VLLMProvider | None":
-    """The server's vLLM provider, built from settings (Interim-297 N-1). None when
+    """The server's vLLM provider, built from settings None when
     vllm_api_base is unset. The vllm_api_key SecretStr is unwrapped into api_key so
     list_llm_models_async sends it as Authorization: Bearer (vllm.py)."""
     from letta.schemas.providers.vllm import VLLMProvider
@@ -213,17 +212,20 @@ class SyncServer(object):
 
         if settings.enable_batch_job_polling:
             # A resusable httpx client
-            timeout = httpx.Timeout(connect=10.0, read=20.0, write=10.0, pool=10.0)
-            limits = httpx.Limits(max_connections=100, max_keepalive_connections=80, keepalive_expiry=300)
+            timeout = httpx2.Timeout(connect=10.0, read=20.0, write=10.0, pool=10.0)
+            limits = httpx2.Limits(max_connections=100, max_keepalive_connections=80, keepalive_expiry=300)
             # NO redirects on provider/model traffic: a 3xx must not carry an
             # app-configured endpoint to another host (the provider URL policy)
-            self.httpx_client = httpx.AsyncClient(timeout=timeout, follow_redirects=False, limits=limits)
+            from letta.llm_api.http_clients import provider_async_anthropic_client
 
-            # TODO: Replace this with the Anthropic client we have in house
-            # Reuse the shared httpx client to prevent duplicate SSL contexts and connection pools
-            self.anthropic_async_client = AsyncAnthropic(http_client=self.httpx_client)
+            # The guarded provider transport (redirects off), with this
+            # caller's timeouts and connection limits preserved through the
+            # factory's optional arguments. httpx2 stays only for the
+            # Timeout/Limits values.
+            self.anthropic_async_client = AsyncAnthropic(
+                http_client=provider_async_anthropic_client(timeout=timeout, limits=limits)
+            )
         else:
-            self.httpx_client = None
             self.anthropic_async_client = None
 
         # For MCP
@@ -232,7 +234,7 @@ class SyncServer(object):
         self.mcp_clients: Dict[str, AsyncBaseMCPClient] = {}
 
         # collect providers (registry-driven; the fork registers no default
-        # upstream provider — the removed upstream inference endpoints (v0.16.39 B-2)
+        # upstream provider — the removed upstream inference endpoints (v0.16.39)
         self._enabled_providers: List[Provider] = []
         if model_settings.openai_api_key:
             self._enabled_providers.append(
@@ -381,7 +383,7 @@ class SyncServer(object):
                 )
             )
 
-        # v0.16.43 item 1: local first. Cloud providers configured in the environment stay off unless the
+        # v0.16.43: local first. Cloud providers configured in the environment stay off unless the
         # operator lists them in LETTA_CLOUD_PROVIDERS; init_async logs what is on.
         from letta.llm_api.provider_posture import filter_providers
 
@@ -433,7 +435,7 @@ class SyncServer(object):
                 logger.debug(f"Successfully created default local sandbox config:\n{sandbox_config.get_local_config().model_dump()}")
 
                 if use_venv:
-                    # RR-4: tool venvs are refused in .41 — no venv is created
+                    # tool venvs are refused in .41 — no venv is created
                     # or filled at startup; tool calls refuse with a named error.
                     from letta.services.helpers.tool_execution_helper import TOOL_VENV_DISABLED_MESSAGE
 
@@ -448,7 +450,7 @@ class SyncServer(object):
 
         logger.warning(provider_posture_line(self._enabled_providers, self._providers_off))
 
-        # B-2 (v0.16.39): report agents whose stored configs still point at
+        # (v0.16.39): report agents whose stored configs still point at
         # removed upstream endpoints. Report-only — never rewrites configs.
         await self._report_stored_upstream_endpoints_async()
 
@@ -458,10 +460,12 @@ class SyncServer(object):
             from sqlalchemy import select
 
             from letta.orm.agent import Agent as AgentModel
-            from letta.server.db import db_registry
+            from letta.server import db as _db_module
+
+            db_registry = _db_module.db_registry
 
             # This literal mention of the removed upstream domain is the ONE
-            # allowlisted exception in the B-2 domain-sweep guard
+            # allowlisted exception in the domain-sweep guard
             # (tests/test_v039_b02_domain_sweep.py) — the exception lives
             # where the rule lives, not hidden in string assembly.
             domain = "letta.com"
@@ -493,7 +497,7 @@ class SyncServer(object):
                         archive_flagged.append(f"{row.name} ({row.id})")
             if flagged:
                 logger.warning(
-                    "v0.16.39 B-2 stored-agent check: %d agent(s) have stored configs pointing at removed upstream "
+                    "v0.16.39 stored-agent check: %d agent(s) have stored configs pointing at removed upstream "
                     "endpoints and will fail on next use: %s. Recreate these agents with local provider configs. "
                     "(This check reports only; it never rewrites stored configs.)",
                     len(flagged),
@@ -501,7 +505,7 @@ class SyncServer(object):
                 )
             if archive_flagged:
                 logger.warning(
-                    "v0.16.39 B-2 stored-archive check: %d archive(s) have embedding configs pointing at removed "
+                    "v0.16.39 stored-archive check: %d archive(s) have embedding configs pointing at removed "
                     "upstream endpoints and will fail on next use: %s. Recreate these archives with local provider "
                     "configs. (This check reports only; it never rewrites stored configs.)",
                     len(archive_flagged),
@@ -591,7 +595,7 @@ class SyncServer(object):
 
     async def init_mcp_clients(self):
         # TODO: remove this
-        mcp_server_configs = await self.get_mcp_servers()  # v0.16.42 R2S-8: get_mcp_servers is async
+        mcp_server_configs = await self.get_mcp_servers()  # get_mcp_servers is async
 
         for server_name, server_config in mcp_server_configs.items():
             if server_config.type == MCPServerType.STDIO and tool_settings.mcp_disable_stdio:
@@ -699,6 +703,11 @@ class SyncServer(object):
                 check_config(request.embedding_config)
             except ProviderDisabled as e:
                 raise LettaInvalidArgumentError(str(e), argument_name="embedding")
+
+        # Checked BEFORE anything is created: a refusal after the agent's
+        # row exists would leave a half-made agent behind.
+        if request.enable_sleeptime and request.embedding_config is None:
+            raise LettaInvalidArgumentError(self.SLEEPTIME_NEEDS_AN_EMBEDDING_MODEL, argument_name="embedding")
 
         # If git-backed memory is requested on create, we enable it *after* agent creation.
         # We strip the tag during creation so `enable_git_memory_for_agent` can be the
@@ -827,6 +836,16 @@ class SyncServer(object):
             request.embedding_config = await self.get_embedding_config_from_handle_async(handle=request.embedding, actor=actor)
         # v0.16.44: the same posture gate at update — a handle
         # resolving to a disabled cloud provider is refused.
+        #
+        # The RESOLVED config is gated here: the request carries the
+        # HANDLE, and the handle resolves to the config that names the
+        # provider.
+        #
+        # This is the CREATE path. The UPDATE path stores a config
+        # rebuilt from its handle in the validator
+        # (validate_embedding_config_routing), and THAT is where the
+        # gate is - it is the one function every write of an embedding
+        # config goes through.
         if request.embedding_config is not None:
             from letta.llm_api.provider_posture import ProviderDisabled, check_config
 
@@ -837,6 +856,9 @@ class SyncServer(object):
 
         if request.enable_sleeptime:
             agent = await self.agent_manager.get_agent_by_id_async(agent_id=agent_id, actor=actor)
+            if request.embedding_config is not None:
+                # the same request sets the embedding model
+                agent = agent.model_copy(update={"embedding_config": request.embedding_config})
             if agent.multi_agent_group is None:
                 if agent.agent_type == AgentType.voice_convo_agent:
                     await self.create_voice_sleeptime_agent_async(main_agent=agent, actor=actor)
@@ -863,10 +885,13 @@ class SyncServer(object):
 
         return updated_agent
 
-    async def create_sleeptime_agent_async(self, main_agent: AgentState, actor: User) -> Optional[AgentState]:
+    SLEEPTIME_NEEDS_AN_EMBEDDING_MODEL = (
+        "enable_sleeptime needs an embedding model: set `embedding` on the agent, or leave enable_sleeptime off"
+    )
+
+    async def create_sleeptime_agent_async(self, main_agent: AgentState, actor: User) -> AgentState:
         if main_agent.embedding_config is None:
-            logger.warning(f"Skipping sleeptime agent creation for agent {main_agent.id}: no embedding config provided")
-            return None
+            raise LettaInvalidArgumentError(self.SLEEPTIME_NEEDS_AN_EMBEDDING_MODEL, argument_name="embedding")
         request = CreateAgent(
             name=main_agent.name + "-sleeptime",
             agent_type=AgentType.sleeptime_agent,
@@ -898,10 +923,9 @@ class SyncServer(object):
         )
         return await self.agent_manager.get_agent_by_id_async(agent_id=main_agent.id, actor=actor)
 
-    async def create_voice_sleeptime_agent_async(self, main_agent: AgentState, actor: User) -> Optional[AgentState]:
+    async def create_voice_sleeptime_agent_async(self, main_agent: AgentState, actor: User) -> AgentState:
         if main_agent.embedding_config is None:
-            logger.warning(f"Skipping voice sleeptime agent creation for agent {main_agent.id}: no embedding config provided")
-            return None
+            raise LettaInvalidArgumentError(self.SLEEPTIME_NEEDS_AN_EMBEDDING_MODEL, argument_name="embedding")
         # TODO: Inject system
         request = CreateAgent(
             name=main_agent.name + "-sleeptime",
@@ -1187,42 +1211,6 @@ class SyncServer(object):
 
         # TODO: delete data from agent passage stores (?)
 
-    async def load_file_to_source(self, source_id: str, file_path: str, job_id: str, actor: User) -> Job:
-        # update job
-        job = await self.job_manager.get_job_by_id_async(job_id, actor=actor)
-        job.status = JobStatus.running
-        await self.job_manager.update_job_by_id_async(job_id=job_id, job_update=JobUpdate(**job.model_dump()), actor=actor)
-
-        # try:
-        from letta.data_sources.connectors import DirectoryConnector
-
-        # TODO: move this into a thread
-        source = await self.source_manager.get_source_by_id(source_id=source_id, actor=actor)
-        connector = DirectoryConnector(input_files=[file_path])
-        num_passages, num_documents = await self.load_data(user_id=source.created_by_id, source_name=source.name, connector=connector)
-
-        # update all agents who have this source attached
-        agent_states = await self.source_manager.list_attached_agents(source_id=source_id, actor=actor)
-        for agent_state in agent_states:
-            agent_id = agent_state.id
-
-            # Attach source to agent
-            curr_passage_size = await self.agent_manager.passage_size_async(actor=actor, agent_id=agent_id)
-            agent_state = await self.agent_manager.attach_source_async(agent_id=agent_state.id, source_id=source_id, actor=actor)
-            new_passage_size = await self.agent_manager.passage_size_async(actor=actor, agent_id=agent_id)
-            assert new_passage_size >= curr_passage_size  # in case empty files are added
-
-        # update job status
-        job.status = JobStatus.completed
-        job.metadata["num_passages"] = num_passages
-        job.metadata["num_documents"] = num_documents
-        await self.job_manager.update_job_by_id_async(job_id=job_id, job_update=JobUpdate(**job.model_dump()), actor=actor)
-
-        return job
-
-    async def load_file_to_source_via_mistral(self):
-        pass
-
     async def sleeptime_document_ingest_async(
         self, main_agent: AgentState, source: Source, actor: User, clear_history: bool = False, principal_id: str | None = None
     ) -> None:
@@ -1291,11 +1279,19 @@ class SyncServer(object):
         try:
             block = await self.agent_manager.get_block_with_label_async(agent_id=main_agent.id, block_label=source.name, actor=actor)
         except Exception:
-            block = await self.block_manager.create_or_update_block_async(Block(label=source.name, value=""), actor=actor)
+            from letta.security.block_writer import PrincipalWriter
+
+            block = await self.block_manager.create_or_update_block_async(
+                Block(label=source.name, value=""), actor=actor, writer=PrincipalWriter(actor_id=actor.id)
+            )
             await self.agent_manager.attach_block_async(agent_id=main_agent.id, block_id=block.id, actor=actor)
 
         if clear_history and block.value != "":
-            block = await self.block_manager.update_block_async(block_id=block.id, block_update=BlockUpdate(value=""), actor=actor)
+            from letta.security.block_writer import PrincipalWriter
+
+            block = await self.block_manager.update_block_async(
+                block_id=block.id, block_update=BlockUpdate(value=""), actor=actor, writer=PrincipalWriter(actor_id=actor.id)
+            )
 
         request = CreateAgent(
             name=main_agent.name + "-doc-sleeptime",
@@ -1448,7 +1444,7 @@ class SyncServer(object):
 
             for provider in byok_providers:
                 if not provider_allowed(provider.provider_type, provider.base_url):
-                    continue  # v0.16.43 item 1: a cloud provider the operator hasn't turned on
+                    continue  # v0.16.43: a cloud provider the operator hasn't turned on
                 try:
                     # Get typed provider to access schema defaults (e.g., base_url)
                     typed_provider = provider.cast_to_subtype()
@@ -1505,7 +1501,7 @@ class SyncServer(object):
                 except Exception as e:
                     logger.warning(f"Failed to fetch models from BYOK provider {provider.name}: {e}")
 
-        # v0.16.43 item 1: leave out models of cloud providers the operator hasn't turned on (rows from earlier)
+        # v0.16.43: leave out models of cloud providers the operator hasn't turned on (rows from earlier)
         llm_models = [m for m in llm_models if provider_allowed(m.model_endpoint_type, m.model_endpoint)]
 
         # Sort by provider order (matching old _enabled_providers order), then by model name
@@ -1554,7 +1550,7 @@ class SyncServer(object):
 
         for provider in byok_providers:
             if not provider_allowed(provider.provider_type, provider.base_url):
-                continue  # v0.16.43 item 1: a cloud provider the operator hasn't turned on
+                continue  # v0.16.43: a cloud provider the operator hasn't turned on
             try:
                 # Get typed provider to access schema defaults (e.g., base_url)
                 typed_provider = provider.cast_to_subtype()
@@ -1591,7 +1587,7 @@ class SyncServer(object):
             except Exception as e:
                 logger.warning(f"Failed to fetch embedding models from BYOK provider {provider.name}: {e}")
 
-        # v0.16.43 item 1: leave out models of cloud providers the operator hasn't turned on (rows from earlier)
+        # v0.16.43: leave out models of cloud providers the operator hasn't turned on (rows from earlier)
         embedding_models = [m for m in embedding_models if provider_allowed(m.embedding_endpoint_type, m.embedding_endpoint)]
 
         # Sort by provider order (matching old _enabled_providers order), then by model name
@@ -1644,7 +1640,7 @@ class SyncServer(object):
                 raise HandleNotFoundError(handle, [])
             raise
         try:
-            check_config(llm_config)  # v0.16.43 item 1
+            check_config(llm_config)  # v0.16.43
         except ProviderDisabled as e:
             raise LettaInvalidArgumentError(str(e), argument_name="model")
 
@@ -1692,7 +1688,7 @@ class SyncServer(object):
                 raise LettaInvalidArgumentError(f"Embedding model {handle} not found", argument_name="handle")
             raise
         try:
-            check_config(embedding_config)  # v0.16.43 item 1
+            check_config(embedding_config)  # v0.16.43
         except ProviderDisabled as e:
             raise LettaInvalidArgumentError(str(e), argument_name="handle")
 
@@ -1843,66 +1839,12 @@ class SyncServer(object):
     # MCP wrappers
     # TODO support both command + SSE servers (via config)
     async def get_mcp_servers(self) -> dict[str, Union[SSEServerConfig, StdioServerConfig]]:
-        """List the MCP servers in the config (doesn't test that they are actually working)"""
-
-        # TODO implement non-flatfile mechanism
-        if not tool_settings.mcp_read_from_config:
-            return {}
-            # raise RuntimeError("MCP config file disabled. Enable it in settings.")
-
-        mcp_server_list = {}
-
-        # Attempt to read from ~/.letta/mcp_config.json
-        mcp_config_path = os.path.join(constants.LETTA_DIR, constants.MCP_CONFIG_NAME)
-        if os.path.exists(mcp_config_path):
-
-            def _read_config():
-                with open(mcp_config_path, "r") as f:
-                    return json.load(f)
-
-            try:
-                mcp_config = await asyncio.to_thread(_read_config)
-            except Exception as e:
-                logger.error(f"Failed to parse MCP config file ({mcp_config_path}) as json: {e}")
-                return mcp_server_list
-
-                # Proper formatting is "mcpServers" key at the top level,
-                # then a dict with the MCP server name as the key,
-                # with the value being the schema from StdioServerParameters
-                if MCP_CONFIG_TOPLEVEL_KEY in mcp_config:
-                    for server_name, server_params_raw in mcp_config[MCP_CONFIG_TOPLEVEL_KEY].items():
-                        # No support for duplicate server names
-                        if server_name in mcp_server_list:
-                            logger.error(f"Duplicate MCP server name found (skipping): {server_name}")
-                            continue
-
-                        if "url" in server_params_raw:
-                            # Attempt to parse the server params as an SSE server
-                            try:
-                                server_params = SSEServerConfig(
-                                    server_name=server_name,
-                                    server_url=server_params_raw["url"],
-                                )
-                                mcp_server_list[server_name] = server_params
-                            except Exception as e:
-                                logger.error(f"Failed to parse server params for MCP server {server_name} (skipping): {e}")
-                                continue
-                        else:
-                            # Attempt to parse the server params as a StdioServerParameters
-                            try:
-                                server_params = StdioServerConfig(
-                                    server_name=server_name,
-                                    command=server_params_raw["command"],
-                                    args=server_params_raw.get("args", []),
-                                    env=server_params_raw.get("env", {}),
-                                )
-                                mcp_server_list[server_name] = server_params
-                            except Exception as e:
-                                logger.error(f"Failed to parse server params for MCP server {server_name} (skipping): {e}")
-                                continue
-
-        # If the file doesn't exist, return empty dictionary
-        return mcp_server_list
+        """Always return an empty dict. The DB store is the live MCP
+        server import path, and this reader's parse loop has been dead
+        for years (it sat inside the except after the return), so the
+        file read — whose result was discarded — is removed entirely:
+        no read, no parse-error log, nothing to report."""
+        return {}
 
     async def get_tools_from_mcp_server(self, mcp_server_name: str) -> List[MCPTool]:
         """List the tools in an MCP server. Requires a client to be created."""
@@ -1926,7 +1868,7 @@ class SyncServer(object):
         # TODO implement non-flatfile mechanism
         if not tool_settings.mcp_read_from_config:
             raise RuntimeError("MCP config file disabled. Enable it in settings.")
-        # v0.16.42 R2S-8: the stdio check applies to the config file too (the route checks first as well).
+        # the stdio check applies to the config file too (the route checks first as well).
         if server_config.type == MCPServerType.STDIO and tool_settings.mcp_disable_stdio:
             raise LettaInvalidArgumentError(
                 "MCP stdio servers are disabled. Set MCP_DISABLE_STDIO=false to enable them.", argument_name="server_config"
@@ -1940,7 +1882,7 @@ class SyncServer(object):
 
         # If the file does exist, attempt to parse it get calling get_mcp_servers
         try:
-            current_mcp_servers = await self.get_mcp_servers()  # v0.16.42 R2S-8: get_mcp_servers is async
+            current_mcp_servers = await self.get_mcp_servers()  # get_mcp_servers is async
         except Exception as e:
             # Raise an error telling the user to fix the config file
             logger.error(f"Failed to parse MCP config file at {mcp_config_path}: {e}")

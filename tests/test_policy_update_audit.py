@@ -12,12 +12,11 @@ event_data carries the policy being deleted).
 
 from unittest.mock import AsyncMock, patch
 
-
 from letta.schemas.user import User
 from letta.security.audit import Attribution, SecurityEventType
 from letta.security.audit_helpers import log_policy_updated
-from letta.server.rest_api.routers.v1.agent_policies import _save_policy
 from letta.security.policy import ToolCallPolicy
+from letta.server.rest_api.routers.v1.agent_policies import _save_policy
 
 
 def _actor() -> User:
@@ -77,13 +76,15 @@ class TestSavePolicyAudits:
         ), patch(
             "letta.security.audit_helpers.audit_log", new=AsyncMock()
         ) as mock_log:
-            await _save_policy("agent-1", _actor(), policy, method="put")
+            await _save_policy("agent-1", _actor(), policy, method="put", attribution=Attribution("app-1", None, None, "app"))
 
         mock_log.assert_awaited_once()
         args = mock_log.await_args.args
         assert args[3] == SecurityEventType.POLICY_UPDATED
         assert args[4]["method"] == "put"
         assert args[4]["policy"]["denied_tools"] == ["web_search"]
+        # the event names who made the change, not a fixed "admin"
+        assert mock_log.await_args.kwargs["attribution"].principal_id == "app-1"
 
 
 class TestAllMutationEndpointsAudited:
@@ -95,6 +96,6 @@ class TestAllMutationEndpointsAudited:
         src = Path(
             __import__("letta.server.rest_api.routers.v1.agent_policies", fromlist=["x"]).__file__
         ).read_text()
-        assert '_save_policy(agent_id, actor, policy, method="put")' in src
-        assert '_save_policy(agent_id, actor, existing, method="patch")' in src
+        assert '_save_policy(agent_id, actor, policy, method="put", attribution=headers.attribution)' in src
+        assert '_save_policy(agent_id, actor, existing, method="patch", attribution=headers.attribution)' in src
         assert 'method="delete"' in src, "DELETE (reset to allow-all) must be audited — most dangerous mutation"

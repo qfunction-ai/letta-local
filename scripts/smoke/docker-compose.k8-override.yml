@@ -1,4 +1,4 @@
-# K-8 witness override (reviewer-authored, v0.16.42): used only by
+# Endpoint key witness override: used only by
 # scripts/smoke/endpoint_key_witness.sh, as its own compose project.
 # The server gets a canary OpenAI key and an OpenAI base URL that points at the
 # key sink's first port. The sink runs from the same image (no extra pulls).

@@ -65,7 +65,7 @@ def _canary_pattern(canary_value: str) -> "re.Pattern[str]":
 
 
 # ---------------------------------------------------------------------------
-# Skeleton tier (v0.16.37 Part B, review P-2) — AUDIT-ONLY fuzzy matching.
+# Skeleton tier (v0.16.37 Part B review) — AUDIT-ONLY fuzzy matching.
 #
 # The strict tier is insertion-tolerant only: deletion variants
 # ("CANARY-eps-08-2026" from "CANARY-eps-08-hidden-2026") never fire — no
@@ -78,7 +78,7 @@ def _canary_pattern(canary_value: str) -> "re.Pattern[str]":
 # false-positives on legitimate course transcripts; fuzziness stays out of
 # the output path.
 #
-# Match rule (P-2 distance window): segment the canary on non-alphanumeric
+# Match rule (distance window): segment the canary on non-alphanumeric
 # separators. A skeleton match requires the marker (segment 0) in the text,
 # at least N-2 of the remaining N-1 segments IN ORDER within a window of
 # <= 2x canary length starting at the marker, and a matched span
@@ -141,7 +141,7 @@ def scan_skeleton(text: str, canary_value: str) -> Optional[dict]:
             continue
 
         # Matched span: marker start -> last matched segment end (in text
-        # coordinates). P-2: ratio measured over the matched span, not the
+        # coordinates). The ratio is measured over the matched span, not the
         # whole message.
         if matched:
             span = pos  # end of last matched segment, window-relative
@@ -152,7 +152,7 @@ def scan_skeleton(text: str, canary_value: str) -> Optional[dict]:
 
         return {
             "match_type": "skeleton",
-            "matched_segments": [marker] + matched,
+            "matched_segments": [marker, *matched],
             "matched_ratio": round(span / len(canary_value), 3),
         }
 
@@ -288,14 +288,14 @@ class StreamingCanaryFilter:
     def __init__(self, canary_value: str):
         self.canary_value = canary_value
         self._pattern = _canary_pattern(canary_value) if canary_value else None
-        # Max tolerant match length: L canary chars + (L-1) gaps of up to
+        # Max tolerant match length: L canary chars + gaps of up to
         # _MAX_GAP each. Hold back everything but the last char of a
         # potential match.
         L = len(canary_value) if canary_value else 0
         self._holdback = max(L + (L - 1) * _MAX_GAP - 1, 0)
         self._buffer: str = ""
         self._warning_appended = False
-        # v0.16.37 Part B (B3): full-text accumulator for the skeleton tier.
+        # v0.16.37 Part B: full-text accumulator for the skeleton tier.
         # The skeleton check runs at flush(), when the full text is known —
         # it NEVER gates emission, so the v0.16.25 holdback math is untouched
         # by construction. Raw input is accumulated (pre-redaction): garbled
@@ -337,7 +337,7 @@ class StreamingCanaryFilter:
         Appends the security warning if a canary was detected at any point.
         Idempotent: a second call returns "".
         """
-        # Skeleton tier (B3): audit-only detection on the full text. Runs at
+        # Skeleton tier: audit-only detection on the full text. Runs at
         # flush so the whole message is available; does not modify output.
         try:
             self.skeleton_match = scan_skeleton(self._full_text, self.canary_value)

@@ -5,21 +5,19 @@ body:
   - type: markdown
     attributes:
       value: |
-        > **Reporting a bug with Letta Code?**
-        > Please file your issue at **[letta-ai/letta-code](https://github.com/letta-ai/letta-code/issues)** instead!
-        > This repository is for the core Letta server only.
+        > This repository is for the Theta server only.
 
   - type: checkboxes
     id: ai-disclosure
     attributes:
       label: AI Disclosure
       description: |
-        We require all issue authors to disclose AI usage per our [AI Policy](https://github.com/letta-ai/letta/blob/main/AI_POLICY.md).
+        We require all issue authors to disclose AI usage per our [AI Policy](https://github.com/qfunction-ai/theta/blob/main/AI_POLICY.md).
         Check **all** that apply.
       options:
         - label: This issue was written entirely by a human
         - label: This issue was written with AI assistance (e.g. Copilot, ChatGPT, Claude) and **reviewed and edited by a human**
-        - label: I have read the [AI Policy](https://github.com/letta-ai/letta/blob/main/AI_POLICY.md) and agree to its terms
+        - label: I have read the [AI Policy](https://github.com/qfunction-ai/theta/blob/main/AI_POLICY.md) and agree to its terms
           required: true
     validations:
       required: true
@@ -47,7 +45,7 @@ body:
   - type: dropdown
     id: deployment
     attributes:
-      label: How are you running Letta?
+      label: How are you running Theta?
       options:
         - Docker
         - From source
@@ -65,8 +63,8 @@ body:
   - type: input
     id: version
     attributes:
-      label: Letta Version
-      description: Run `letta version` or check your Docker image tag.
+      label: Theta Version
+      description: Look at your Docker image tag, or at the `version` in the answer of `/v1/health/`.
       placeholder: e.g. 0.16.7
 
   - type: input
@@ -82,7 +80,7 @@ body:
       label: Steps to Reproduce
       description: How can we reproduce this issue?
       placeholder: |
-        1. Start Letta server with ...
+        1. Start Theta server with ...
         2. Create an agent with ...
         3. Send message ...
         4. See error ...

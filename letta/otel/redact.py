@@ -1,11 +1,11 @@
-"""Redaction for span attributes and events (v0.16.42 R2S-4).
+"""Redaction for span attributes and events (v0.16.42).
 
 trace_method records every parameter of a traced function, and the request middleware records the JSON
 body. A provider's api_key, a Secret (which holds plaintext when no encryption key is set), environment
 variable values and tokens ended up in the trace store. Values are now redacted by parameter or key name,
 and inside dicts, lists and pydantic models, before they become span attributes.
 
-F4 (independent review): names alone missed values whose name says nothing. Also redacted now:
+names alone missed values whose name says nothing. Also redacted now:
 - a `value` next to a `key` (environment variables: models by their declared fields, dicts by their keys);
 - `args` next to `command` (a stdio MCP server's command line), and any `env`;
 - camelCase names (`accessToken`, `clientSecret`) and OAuth codes (`code_verifier`, `authorization_code`).

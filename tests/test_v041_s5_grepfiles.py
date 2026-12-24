@@ -1,4 +1,4 @@
-"""S-5 (I53-2 item 1): the test exercises grep_files ITSELF — the
+""": the test exercises grep_files ITSELF — the
 pathological pattern over a real temp file must return the named timeout
 message within budget, not hang."""
 
@@ -25,13 +25,13 @@ class TestS5GrepFiles:
         result = asyncio.run(grep_files(FakeAgentState(), "(a|aa)+b"))
         elapsed = time.monotonic() - start
 
-        assert "timeout" in result.lower() or "S-5" in result, (
+        assert "timeout" in result.lower(), (
             f"expected the named timeout message, got: {result[:200]}"
         )
         assert elapsed < 30, f"must abort within budget (took {elapsed:.1f}s)"
 
     def test_grep_files_include_timeout(self, tmp_path, monkeypatch):
-        """I53-2 item 3: the include filter's timeout is also enforced."""
+        """the include filter's timeout is also enforced."""
         import asyncio
 
         from letta.functions.function_sets.files import grep_files

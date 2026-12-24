@@ -95,7 +95,7 @@ def _release_advisory_lock(conn) -> None:
     try:
         conn.execute(text("SELECT pg_advisory_unlock(CAST(:key AS bigint))"), {"key": PREFLIGHT_LOCK_KEY})
         conn.commit()
-    except Exception as e:  # noqa: BLE001 — releasing must never mask the run's outcome
+    except Exception as e:
         logger.warning(f"deployment preflight: releasing the advisory lock failed ({type(e).__name__})")
 
 
@@ -164,7 +164,7 @@ async def _preflight_async() -> int:
 
         key, _key_source = settings.resolved_encryption_key()
 
-        from letta.cli.secrets_cli import _RowClass, _apply, _dry_run
+        from letta.cli.secrets_cli import _apply, _dry_run, _RowClass
         from letta.orm.deployment_state import DeploymentStateManager
 
         # The plaintext opt-out cannot be used on a database that is already
@@ -291,8 +291,9 @@ async def _legacy_plaintext_left(session) -> int:
     """How many legacy plaintext values remain in the secret tables' legacy
     columns — the next preflight re-encrypts those with the new key and
     clears the columns. A count only; values are never read here."""
-    from letta.cli.secrets_cli import LEGACY_COLUMNS, legacy_present_sql
     from sqlalchemy import text
+
+    from letta.cli.secrets_cli import LEGACY_COLUMNS, legacy_present_sql
 
     total = 0
     for table, legacy, _enc, kind in LEGACY_COLUMNS:

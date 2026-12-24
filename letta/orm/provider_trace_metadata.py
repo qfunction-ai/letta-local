@@ -20,9 +20,11 @@ class ProviderTraceMetadata(SqlalchemyBase, OrganizationMixin):
     __pydantic_model__ = PydanticProviderTraceMetadata
     __table_args__ = (
         Index("ix_provider_trace_metadata_step_id", "step_id"),
-        # v0.16.42 P0-3: a unique INDEX, as migration a1b2c3d4e5f8 created it (not a
+        # v0.16.42: a unique INDEX, as migration a1b2c3d4e5f8 created it (not a
         # constraint), so `alembic check` reports no drift. Same uniqueness.
         Index("ix_provider_trace_metadata_id", "id", unique=True),
+        # the retention filters on created_at
+        Index("ix_provider_trace_metadata_created_at", "created_at"),
     )
 
     created_at: Mapped[datetime] = mapped_column(

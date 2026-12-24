@@ -1334,7 +1334,9 @@ def safe_create_file_processing_task(coro, file_metadata, server, actor, logger:
 
 async def get_latest_alembic_revision() -> str:
     """Get the current alembic revision ID from the alembic_version table."""
-    from letta.server.db import db_registry
+    from letta.server import db as _db_module
+
+    db_registry = _db_module.db_registry
 
     try:
         async with db_registry.async_session() as session:

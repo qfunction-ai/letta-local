@@ -100,13 +100,16 @@ class AsyncToolSandboxModal(AsyncToolSandboxBase):
             logger.info(f"Waiting for Modal function deployment for app {self.tool.id}")
             func = await self._wait_for_modal_function_deployment()
             logger.info(f"Modal function found successfully for app {self.tool.id}, function {str(func)}")
-            logger.info(f"Calling with arguments {self.args}")
+            # the arguments may carry content, so they are NOT
+            # logged: only the names of the arguments are
+            logger.info(f"Calling with arguments: {sorted(self.args.keys()) if isinstance(self.args, dict) else 'n/a'}")
 
-            # TODO: use another mechanism to pass through the key
-            if additional_env_vars is None:
-                letta_api_key = None
-            else:
-                letta_api_key = additional_env_vars.get("LETTA_SECRET_API_KEY", None)
+            # No server credential pass-through: the sandbox never receives
+            # a key from deployment env vars. A sandbox-internal client, if
+            # a tool needs one, must come from a scoped per-tool credential
+            # (not shipped); the multi-agent and self-call tools work
+            # server-side without any key.
+            letta_api_key = None
 
             # Construct dynamic env vars with proper layering:
             # 1. Global sandbox env vars from DB (always included)
@@ -158,9 +161,16 @@ class AsyncToolSandboxModal(AsyncToolSandboxBase):
             # scrub the other sandboxes apply at env-build time — server
             # credentials and application tokens must never reach tool code,
             # so the final dict passes through the same scrub
-            from letta.security.server_credentials import scrub_sensitive_env
+            from letta.security.server_credentials import scrub_sensitive_env, strip_credential_env_names
 
             env_vars = scrub_sensitive_env(env_vars)
+
+            # the credential NAMES are stripped too: scrub_sensitive_env
+            # checks the VALUES, so a variable named after a server
+            # credential would survive if its value did not match.
+            # The write-time refusal stops a new one; this stops a row
+            # stored before that rule existed.
+            env_vars = strip_credential_env_names(env_vars)
 
             # the final code-loading strip applies over every layer,
             # INCLUDING the admin's sandbox-config rows: a stored row can
@@ -176,7 +186,9 @@ class AsyncToolSandboxModal(AsyncToolSandboxBase):
             # Convert agent_state to dict to avoid cloudpickle serialization issues
             agent_state_dict = agent_state.model_dump() if agent_state else None
 
-            logger.info(f"Calling function {func} with arguments {self.args}")
+            # the arguments may carry content, so they are NOT
+            # logged: only the names of the arguments are
+            logger.info(f"Calling function {func} with arguments: {sorted(self.args.keys()) if isinstance(self.args, dict) else 'n/a'}")
             result = await func.remote.aio(
                 tool_name=self.tool_name,
                 agent_state=agent_state_dict,
@@ -185,7 +197,8 @@ class AsyncToolSandboxModal(AsyncToolSandboxBase):
                 letta_api_key=letta_api_key,
                 **self.args,
             )
-            logger.info(f"Modal function result: {result}")
+            # the result may carry content, so it is NOT logged
+            logger.info("Modal function returned")
 
             # Reconstruct agent_state if it was returned (use original as fallback)
             result_agent_state = agent_state

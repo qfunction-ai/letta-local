@@ -3,7 +3,7 @@
 build_posture() assembles the `GET /v1/admin/posture` response: the
 sandbox/audit detail that moved off the public health schema, plus the
 enforcement facts. **It must never include secret or key material** —
-tests/reviewer/test_admin_posture.py scans its output against every
+tests/security/test_admin_posture.py scans its output against every
 configured secret class (server password, encryption key, provider API
 key, app credential, sandbox env var, database password) in raw form,
 base64, and any 16-character window. Only labels and booleans: the
@@ -66,7 +66,8 @@ async def build_posture() -> dict:
     from letta.orm.app_security_managers import ToolNetworkGrantManager
     from letta.security.app_identity import get_deployment_id_async
     from letta.security.audit import get_audit_write_failures
-    from letta.security.server_credentials import db_password_is_legacy_default, get_registered_server_password
+    from letta.security.server_credentials import db_password_is_legacy_default, get_registered_server_password, server_is_insecure
+    from letta.services.tool_sandbox._landlock_ctypes import WrongKernelError
     from letta.services.tool_sandbox._landlock_detect import detect_sandbox_health
     from letta.services.tool_sandbox.landlock_sandbox import reduced_isolation_opt_in_active
     from letta.settings import settings, tool_settings
@@ -74,8 +75,16 @@ async def build_posture() -> dict:
     sandbox = detect_sandbox_health()
     allow_unsandboxed = os.environ.get("LETTA_ALLOW_UNSANDBOXED", "").lower() in ("1", "true", "yes")
     reduced = reduced_isolation_opt_in_active()
-    executor = tool_settings.sandbox_type.value
+    detection_error = None
+    try:
+        executor = tool_settings.sandbox_type.value
+    except WrongKernelError as exc:
+        # The posture report shows the detection error instead of 500-ing;
+        # the sandbox is NOT enforced when the executor is unknown.
+        executor = None
+        detection_error = str(exc)
     _, key_source = settings.resolved_encryption_key()
+    provider_trace_capture = bool(settings.track_provider_trace)
 
     grants = 0
     try:
@@ -89,13 +98,14 @@ async def build_posture() -> dict:
         "version": __version__,
         "status": "ok",
         "sandbox_executor": executor,
+        "sandbox_detection_error": detection_error,
         "allow_unsandboxed": allow_unsandboxed,
         "landlock_abi": sandbox["landlock_abi"],
         "landlock_net_rules_enforced": sandbox["landlock_net_rules_enforced"],
         "audit_write_failures": get_audit_write_failures(),
         "sandbox_reduced_isolation": reduced,
         "sandbox_enforced": derive_sandbox_enforced(executor, allow_unsandboxed, reduced),
-        "secure_mode": get_registered_server_password() != "",
+        "secure_mode": not server_is_insecure() and get_registered_server_password() != "",
         "encryption": key_source != "none",
         "key_source": key_source,
         "arg_validation_mode": settings.arg_validation_mode,
@@ -103,7 +113,18 @@ async def build_posture() -> dict:
         "max_steps_ceiling": settings.max_steps_ceiling,
         "loop_stop_enabled": bool(loop_cfg.get("enabled", True)),
         "tool_network_grants": grants,
+        # whether the raw provider request and response is
+        # recorded for each step (OFF by default)
+        "provider_trace_capture": provider_trace_capture,
         "db_password_is_default": db_password_is_legacy_default(),
         "server_uid_matches_sandbox": bool(sandbox["server_uid_matches_sandbox"]) if "server_uid_matches_sandbox" in sandbox else None,
         "deployment_id": await get_deployment_id_async(),
+        # the tool-output cap and the per-tool resource limits (each an
+        # operator setting; RLIMIT_AS is unset unless opted in)
+        "tool_output_max_stream_bytes": tool_settings.tool_output_max_stream_bytes,
+        "tool_rlimit_core": tool_settings.tool_rlimit_core,
+        "tool_rlimit_nofile": tool_settings.tool_rlimit_nofile,
+        "tool_rlimit_fsize": tool_settings.tool_rlimit_fsize,
+        "tool_rlimit_cpu_grace_seconds": tool_settings.tool_rlimit_cpu_grace_seconds,
+        "tool_rlimit_as_bytes": tool_settings.tool_rlimit_as_bytes,
     }

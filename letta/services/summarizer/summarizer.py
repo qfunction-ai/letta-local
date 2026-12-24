@@ -15,7 +15,7 @@ from letta.constants import (
 from letta.errors import ContextWindowExceededError, LLMProviderOverloaded, LLMRateLimitError
 from letta.helpers.message_helper import convert_message_creates_to_messages
 from letta.llm_api.llm_client import LLMClient
-from letta.log import get_logger
+from letta.log import describe_error, get_logger
 from letta.otel.tracing import trace_method
 from letta.schemas.enums import AgentType, LLMCallType, MessageRole, ProviderCategory, ProviderType
 from letta.schemas.letta_message_content import ImageContent, TextContent
@@ -534,7 +534,7 @@ async def simple_summary(
     # Build the initial transcript without clamping to preserve fidelity
     # TODO proactively clip here?
     summary_transcript = simple_formatter(messages)
-    logger.info(f"Summarizing {len(messages)} messages with prompt: {system_prompt[:100]}...")
+    logger.info(f"Summarizing {len(messages)} messages")
 
     if include_ack:
         logger.info(f"Summarizing with ACK for model {llm_config.model}")
@@ -566,14 +566,13 @@ async def simple_summary(
         try:
             raise llm_client.handle_llm_error(e, llm_config=llm_config)
         except ContextWindowExceededError as context_error:
-            logger.warning(f"Context window exceeded during summarization. Applying clamping fallbacks. Original error: {context_error}")
+            logger.warning(f"Context window exceeded during summarization. Applying clamping fallbacks. Original error: {describe_error(context_error)}")
 
             # Fallback A: rebuild transcript with clamped tool returns to shrink payload
             summary_transcript = simple_formatter(
                 messages,
                 tool_return_truncation_chars=TOOL_RETURN_TRUNCATION_CHARS,
             )
-            logger.info(f"Full summarization payload: {request_data}")
 
             if include_ack:
                 logger.info(f"Fallback summarization with ACK for model {llm_config.model}")
@@ -602,8 +601,7 @@ async def simple_summary(
             except Exception as fallback_error_a:
                 # Fallback B: hard-truncate the user transcript to fit a conservative byte budget.
                 # We use bytes (not chars) to be more applicable across languages.
-                logger.warning(f"Clamped tool returns still overflowed ({fallback_error_a}). Falling back to transcript truncation.")
-                logger.info(f"Full fallback summarization payload: {request_data}")
+                logger.warning(f"Clamped tool returns still overflowed ({describe_error(fallback_error_a)}). Falling back to transcript truncation.")
 
                 # Compute a conservative byte budget for the transcript based on context window
                 try:
@@ -642,11 +640,10 @@ async def simple_summary(
                         request_data, input_messages_obj, summarizer_llm_config, llm_client, actor=actor
                     )
                 except Exception as fallback_error_b:
-                    logger.error(f"Transcript truncation fallback also failed: {fallback_error_b}. Propagating error.")
-                    logger.info(f"Full fallback summarization payload: {request_data}")
+                    logger.error(f"Transcript truncation fallback also failed: {describe_error(fallback_error_b)}. Propagating error.")
                     raise llm_client.handle_llm_error(fallback_error_b, llm_config=llm_config)
 
-    logger.info(f"Summarized {len(messages)}: {summary}")
+    logger.info(f"Summarized {len(messages)} messages into {len(summary)} characters")
 
     return summary
 
@@ -783,7 +780,7 @@ async def _run_summarizer_request(
 
             logger.warning(
                 f"{llm_config.model_endpoint_type} overloaded during summarization, "
-                f"falling back to {fallback_config.model_endpoint_type}/{fallback_config.model}: {original_error}"
+                f"falling back to {fallback_config.model_endpoint_type}/{fallback_config.model}: {describe_error(original_error)}"
             )
 
             fallback_client = LLMClient.create(
@@ -812,7 +809,7 @@ async def _run_summarizer_request(
                 fallback_req, req_messages_obj, fallback_llm_config, fallback_client, actor=actor, is_fallback=True
             )
         except Exception as fallback_error:
-            logger.warning(f"Summarization fallback failed: {fallback_error}, re-raising original error")
+            logger.warning(f"Summarization fallback failed: {describe_error(fallback_error)}, re-raising original error")
             raise original_error from fallback_error
 
 

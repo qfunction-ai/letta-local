@@ -80,12 +80,13 @@ def handle_db_timeout(func):
                 return func(*args, **kwargs)
             except TimeoutError as e:
                 _record_db_checkout_timeout_metric()
-                logger.error(f"Timeout while executing {func.__name__} with args {args} and kwargs {kwargs}: {e}")
+                # the function's NAME and the error's TYPE: its args
+                # and kwargs carry the values, and the error's message
+                # carries the statement
+                logger.error(f"Timeout while executing {func.__name__}: {type(e).__name__}")
                 raise DatabaseTimeoutError(message=f"Timeout occurred in {func.__name__}.", original_exception=e)
             except QueryCanceledError as e:
-                logger.error(
-                    f"Query canceled (statement timeout) while executing {func.__name__} with args {args} and kwargs {kwargs}: {e}"
-                )
+                logger.error(f"Query canceled (statement timeout) while executing {func.__name__}: {type(e).__name__}")
                 raise DatabaseTimeoutError(message=f"Query canceled due to statement timeout in {func.__name__}.", original_exception=e)
 
         return wrapper
@@ -97,12 +98,13 @@ def handle_db_timeout(func):
                 return await func(*args, **kwargs)
             except TimeoutError as e:
                 _record_db_checkout_timeout_metric()
-                logger.error(f"Timeout while executing {func.__name__} with args {args} and kwargs {kwargs}: {e}")
+                # the function's NAME and the error's TYPE: its args
+                # and kwargs carry the values, and the error's message
+                # carries the statement
+                logger.error(f"Timeout while executing {func.__name__}: {type(e).__name__}")
                 raise DatabaseTimeoutError(message=f"Timeout occurred in {func.__name__}.", original_exception=e)
             except QueryCanceledError as e:
-                logger.error(
-                    f"Query canceled (statement timeout) while executing {func.__name__} with args {args} and kwargs {kwargs}: {e}"
-                )
+                logger.error(f"Query canceled (statement timeout) while executing {func.__name__}: {type(e).__name__}")
                 raise DatabaseTimeoutError(message=f"Query canceled due to statement timeout in {func.__name__}.", original_exception=e)
 
         return async_wrapper
@@ -706,7 +708,7 @@ class SqlalchemyBase(CommonSqlalchemyMetaMixins, Base):
                     continue
                 await db_session.rollback()
                 logger.exception(f"Failed to hard delete {obj_class} with ID {obj_id}")
-                raise ValueError(f"Failed to hard delete {obj_class} with ID {obj_id}: {e}")
+                raise ValueError(f"Failed to hard delete {obj_class} with ID {obj_id}") from e
 
     @classmethod
     @handle_db_timeout
@@ -745,7 +747,7 @@ class SqlalchemyBase(CommonSqlalchemyMetaMixins, Base):
                     continue
                 await db_session.rollback()
                 logger.exception(f"Failed to hard delete {cls.__name__} with identifiers {identifiers}")
-                raise ValueError(f"Failed to hard delete {cls.__name__} with identifiers {identifiers}: {e}")
+                raise ValueError(f"Failed to hard delete {cls.__name__}") from e
 
     @handle_db_timeout
     async def update_async(
@@ -909,23 +911,26 @@ class SqlalchemyBase(CommonSqlalchemyMetaMixins, Base):
         """Handle database errors and raise appropriate custom exceptions."""
         orig = e.orig  # Extract the original error from the DBAPIError
         error_code = None
+        # The message is NOT logged: it carries the SQL statement and
+        # its parameters. It is still USED - the checks below read it -
+        # it is just not written.
         error_message = str(orig) if orig else str(e)
-        logger.info(f"Handling DBAPIError: {error_message}")
+        logger.info(f"Handling DBAPIError: {type(orig).__name__ if orig else type(e).__name__}")
 
         # Handle asyncpg QueryCanceledError (wrapped in DBAPIError)
         # This occurs when PostgreSQL's statement_timeout kills a long-running query
         if isinstance(orig, QueryCanceledError):
-            logger.error(f"Query canceled (statement timeout) for {cls.__name__}: {e}")
+            logger.error(f"Query canceled (statement timeout) for {cls.__name__}: {type(orig).__name__}")
             raise DatabaseTimeoutError(message=f"Query canceled due to statement timeout for {cls.__name__}.", original_exception=e) from e
 
         if isinstance(orig, DeadlockDetectedError):
-            logger.error(f"Deadlock detected for {cls.__name__}: {e}")
+            logger.error(f"Deadlock detected for {cls.__name__}: {type(orig).__name__}")
             raise DatabaseDeadlockError(message=f"A database deadlock was detected for {cls.__name__}.", original_exception=e) from e
 
         # Handle asyncpg LockNotAvailableError (wrapped in DBAPIError)
         # This occurs when a SELECT ... FOR UPDATE NOWAIT or similar fails to acquire a lock
         if isinstance(orig, AsyncpgLockNotAvailableError):
-            logger.warning(f"Lock not available for {cls.__name__}: {e}")
+            logger.warning(f"Lock not available for {cls.__name__}: {type(orig).__name__}")
             raise DatabaseLockNotAvailableError(
                 message=f"Could not acquire lock for {cls.__name__}. Another operation is in progress.", original_exception=e
             ) from e
@@ -933,12 +938,12 @@ class SqlalchemyBase(CommonSqlalchemyMetaMixins, Base):
         # Handle SQLite-specific errors
         if "UNIQUE constraint failed" in error_message:
             raise UniqueConstraintViolationError(
-                f"A unique constraint was violated for {cls.__name__}. Check your input for duplicates: {e}"
+                f"A unique constraint was violated for {cls.__name__}. Check your input for duplicates."
             ) from e
 
         if "FOREIGN KEY constraint failed" in error_message:
             raise ForeignKeyConstraintViolationError(
-                f"A foreign key constraint was violated for {cls.__name__}. Check your input for missing or invalid references: {e}"
+                f"A foreign key constraint was violated for {cls.__name__}. Check your input for missing or invalid references."
             ) from e
 
         # For psycopg2
@@ -955,23 +960,23 @@ class SqlalchemyBase(CommonSqlalchemyMetaMixins, Base):
         # Handle unique constraint violations
         if error_code == "23505":
             raise UniqueConstraintViolationError(
-                f"A unique constraint was violated for {cls.__name__}. Check your input for duplicates: {e}"
+                f"A unique constraint was violated for {cls.__name__}. Check your input for duplicates."
             ) from e
 
         # Handle foreign key violations
         if error_code == "23503":
             raise ForeignKeyConstraintViolationError(
-                f"A foreign key constraint was violated for {cls.__name__}. Check your input for missing or invalid references: {e}"
+                f"A foreign key constraint was violated for {cls.__name__}. Check your input for missing or invalid references."
             ) from e
 
         # Handle deadlock detected
         if error_code == "40P01":
-            logger.error(f"Deadlock detected for {cls.__name__}: {e}")
+            logger.error(f"Deadlock detected for {cls.__name__}: {type(orig).__name__}")
             raise DatabaseDeadlockError(message=f"A database deadlock was detected for {cls.__name__}.", original_exception=e) from e
 
         # Handle lock not available (e.g. NOWAIT or lock_timeout exceeded)
         if error_code == "55P03":
-            logger.warning(f"Lock not available for {cls.__name__}: {e}")
+            logger.warning(f"Lock not available for {cls.__name__}: {type(orig).__name__}")
             raise DatabaseLockNotAvailableError(
                 message=f"Could not acquire lock for {cls.__name__}. Another operation is in progress.", original_exception=e
             ) from e

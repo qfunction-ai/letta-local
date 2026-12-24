@@ -284,7 +284,9 @@ def modal_tool_wrapper(tool: PydanticTool, actor: PydanticUser, sandbox_env_vars
             # "_letta_client": letta_client,  # Make letta_client available
             "os": os,  # Include os module for env vars access
             "agent_id": agent_id,
-            "_LETTA_API_KEY": letta_api_key,
+            # server credentials are never handed to tool code; the key is
+            # None unless a (now removed) pass-through set it
+            **({"_LETTA_API_KEY": letta_api_key} if letta_api_key else {}),
             # Add any other modules/variables the tool might need
         }
 
@@ -322,9 +324,9 @@ def modal_tool_wrapper(tool: PydanticTool, actor: PydanticUser, sandbox_env_vars
                     from letta.functions.ast_parsers import coerce_dict_args_by_annotations
 
                     annotations = getattr(tool_func, "__annotations__", {})
-                    # v0.16.41 (R2A-1 sibling scan): allow_unsafe_eval removed —
+                    # v0.16.41 sibling scan): allow_unsafe_eval removed —
                     # eval-ing tool-annotation STRINGS with function globals was
-                    # the S-1 vector-3 class, alive in the Modal wrapper. The
+                    # the vector-3 class, alive in the Modal wrapper. The
                     # wrapper has no current consumer; if Modal returns, it
                     # follows the same no-unsafe-eval rule as every other path.
                     kwargs = coerce_dict_args_by_annotations(
@@ -363,7 +365,7 @@ def modal_tool_wrapper(tool: PydanticTool, actor: PydanticUser, sandbox_env_vars
 
 
 def check_import_tool_overwrites(pydantic_tools, existing_rows_by_name) -> None:
-    """I46-2: the import-overwrite POLICY (called from
+    """the import-overwrite POLICY (called from
     agent_serialization_manager before bulk_upsert_tools_async).
 
     In an .af file, tool_type is FILE-CONTROLLED — "same type allowed"
@@ -388,7 +390,7 @@ def check_import_tool_overwrites(pydantic_tools, existing_rows_by_name) -> None:
         if incoming_type not in (ToolType.CUSTOM.value, ToolType.EXTERNAL_MCP.value):
             raise ValueError(
                 f"Import refused: '{t.name}' declares tool_type '{incoming_type}' — "
-                "imported tools must be CUSTOM or EXTERNAL_MCP (R2S-3/I46-2: "
+                "imported tools must be CUSTOM or EXTERNAL_MCP: "
                 "file-controlled types can never overwrite server-defined tools)."
             )
         row = existing_rows_by_name.get(t.name)
@@ -400,13 +402,13 @@ def check_import_tool_overwrites(pydantic_tools, existing_rows_by_name) -> None:
                 continue  # allowed: custom override (override flag on)
             raise ValueError(
                 f"Import refused: '{t.name}' (CUSTOM) would overwrite existing "
-                f"{existing_type} tool (R2S-3/I46-2)."
+                f"{existing_type} tool"
             )
         # incoming EXTERNAL_MCP
         if existing_type != ToolType.EXTERNAL_MCP.value:
             raise ValueError(
                 f"Import refused: MCP tool '{t.name}' would overwrite existing "
-                f"{existing_type} tool (R2S-3/I46-2)."
+                f"{existing_type} tool"
             )
         incoming_sid = (t.metadata_ or {}).get("mcp", {}).get("server_id")
         existing_sid = (row.metadata_ or {}).get("mcp", {}).get("server_id")
@@ -414,7 +416,7 @@ def check_import_tool_overwrites(pydantic_tools, existing_rows_by_name) -> None:
             raise ValueError(
                 f"Import refused: MCP tool '{t.name}' belongs to a different MCP server "
                 f"(existing server_id={existing_sid or 'none'}, incoming={incoming_sid or 'none'}) "
-                "— R2S-3/I46-2."
+                "."
             )
         # same server: legitimate refresh — allowed
 
@@ -446,7 +448,7 @@ class ToolManager:
             else:
                 raise ValueError("Failed to generate schema for tool", pydantic_tool.source_code)
 
-        # R2S-3 (HIGH, .41): an MCP tool sync must never HIJACK an existing
+        # (HIGH, .41): an MCP tool sync must never HIJACK an existing
         # tool. The upsert conflicts on (name, organization_id) and updates
         # every column — a changed/malicious MCP server could overwrite a
         # custom or built-in tool, or steal another server's tool, and every
@@ -468,17 +470,17 @@ class ToolManager:
                     if row.tool_type != ToolType.EXTERNAL_MCP:
                         raise ValueError(
                             f"MCP tool sync refused: '{pydantic_tool.name}' already exists as a "
-                            f"{row.tool_type.value} tool (R2S-3: MCP sync never overwrites a "
+                            f"{row.tool_type.value} tool: MCP sync never overwrites a "
                             "non-MCP tool). Rename the MCP tool or remove the conflicting tool."
                         )
-                    # I37-2: missing/unequal server_id is a mismatch (an
+                    # missing/unequal server_id is a mismatch (an
                     # existing MCP tool with no server_id predates the
                     # metadata and can be taken over by any server otherwise).
                     if incoming_server_id != existing_server_id:
                         raise ValueError(
                             f"MCP tool sync refused: '{pydantic_tool.name}' belongs to a different "
                             f"MCP server (existing server_id={existing_server_id or 'none'}, incoming="
-                            f"{incoming_server_id or 'none'}) — R2S-3: MCP sync never hijacks another "
+                            f"{incoming_server_id or 'none'}) — : MCP sync never hijacks another "
                             "server's tool."
                         )
 
@@ -570,8 +572,9 @@ class ToolManager:
         This prevents race conditions when multiple concurrent requests try to
         create/update the same tool by name.
         """
-        from letta.orm.app_security_managers import ToolNetworkGrantManager
         from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+        from letta.orm.app_security_managers import ToolNetworkGrantManager
 
         # Auto-generate description if not provided
         if pydantic_tool.description is None and pydantic_tool.json_schema:
@@ -966,7 +969,12 @@ class ToolManager:
             # If any base tools are missing, upsert all base tools
             if missing_base_tools:
                 logger.info(f"Missing base tools detected: {missing_base_tools}. Upserting all base tools.")
-                await self.upsert_base_tools_async(actor=actor)
+                # insert-only: the same repair rule as the agent-create
+                # path — fill missing rows, never rewrite existing ones
+                # (a read request's DO UPDATE would lock base-tool rows
+                # a concurrent create's foreign-key check holds KEY
+                # SHARE locks on)
+                await self.upsert_base_tools_async(actor=actor, insert_only=True)
                 # Re-fetch the tools list after upserting base tools
                 tools = await self._list_tools_async(
                     actor=actor,
@@ -1485,10 +1493,18 @@ class ToolManager:
         self,
         actor: PydanticUser,
         allowed_types: Optional[Set[ToolType]] = None,
+        insert_only: bool = False,
     ) -> List[PydanticTool]:
         """Add default tools defined in the various function_sets modules, optionally filtered by ToolType.
 
         Optimized bulk implementation using single database session and batch operations.
+
+        insert_only=True (the repair paths) never rewrites a base-tool row
+        that already exists: an UNTARGETED ON CONFLICT DO NOTHING in
+        Postgres (it arbitrates on every unique index, so a concurrent
+        create's identical row can no longer raise a spurious violation),
+        a fetch-existing skip in the sqlite fallback. The DO UPDATE
+        refresh stays for startup seeding and the explicit admin route.
         """
 
         tool_types = _base_tool_types()
@@ -1519,18 +1535,36 @@ class ToolManager:
         if not tool_data_list:
             return []
 
+        # insert_only also skips the grant-hash pre-pass: a repair never
+        # voids grants, it only fills missing rows
+        override = not insert_only
         if settings.letta_pg_uri_no_default:
             async with db_registry.async_session() as session:
                 # boot seeding is not a caller-attributed request: it
                 # creates fresh rows and runs no grant pass
-                upserted, _pre = await self._bulk_upsert_postgresql(session, tool_data_list, actor, attribution=None)
+                upserted, _pre = await self._bulk_upsert_postgresql(
+                    session,
+                    tool_data_list,
+                    actor,
+                    override_existing_tools=override,
+                    attribution=None,
+                    untargeted_do_nothing=insert_only,
+                )
                 return upserted
         else:
-            return await self._upsert_tools_individually(tool_data_list, actor)
+            return await self._upsert_tools_individually(
+                tool_data_list, actor, override_existing_tools=override, attribution=None
+            )
 
     @trace_method
     async def _bulk_upsert_postgresql(
-        self, session, tool_data_list: List[PydanticTool], actor: PydanticUser, override_existing_tools: bool = True, attribution=None
+        self,
+        session,
+        tool_data_list: List[PydanticTool],
+        actor: PydanticUser,
+        override_existing_tools: bool = True,
+        attribution=None,
+        untargeted_do_nothing: bool = False,
     ) -> List[PydanticTool]:
         """hyper-optimized postgresql bulk upsert using on_conflict_do_update or on_conflict_do_nothing."""
         from sqlalchemy import func, select
@@ -1578,7 +1612,7 @@ class ToolManager:
         # use postgresql's native bulk upsert
         stmt = insert(table).values(insert_data)
 
-        # I46-2: the import-overwrite POLICY moved to
+        # the import-overwrite POLICY moved to
         # check_import_tool_overwrites() (called from
         # agent_serialization_manager before the bulk call) — boot seeding
         # (this method) must re-upsert built-ins and has no file-controlled
@@ -1593,6 +1627,16 @@ class ToolManager:
                     else:
                         update_dict[col.name] = excluded[col.name]
             upsert_stmt = stmt.on_conflict_do_update(index_elements=["name", "organization_id"], set_=update_dict)
+        elif untargeted_do_nothing:
+            # The base-tool repair only (untargeted_do_nothing=True): an
+            # untargeted DO NOTHING arbitrates on EVERY unique index, so
+            # the tools table's second constraint
+            # (organization_id, project_id, name) can no longer raise a
+            # spurious unique violation against a concurrent create's
+            # identical row. The import path keeps the targeted clause
+            # below: an untargeted DO NOTHING there would silently skip
+            # a primary-key conflict too.
+            upsert_stmt = stmt.on_conflict_do_nothing()
         else:
             upsert_stmt = stmt.on_conflict_do_nothing(index_elements=["name", "organization_id"])
 

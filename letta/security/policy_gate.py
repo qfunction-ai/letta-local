@@ -23,6 +23,7 @@ def policy_is_restrictive(
     policy_or_checker: Optional[Any],
     tool_rules: Optional[list] = None,
     ignore_default_loop_detection: bool = False,
+    arg_validation_mode: Optional[str] = None,
 ) -> bool:
     """True when the policy would deny, gate, or rate-limit any tool call.
 
@@ -66,6 +67,16 @@ def policy_is_restrictive(
     if policy.denied_tools:
         return True
     if policy.approval_required_tools:
+        return True
+    # Argument validation in deny mode refuses tool calls: the inline
+    # custom-tool source would bypass the per-call validator, so a
+    # deny-mode agent cannot run the sandbox at all. The same effective
+    # mode resolution as the validator itself: the agent's own mode wins
+    # over the deployment default.
+    from letta.settings import settings as _settings
+
+    effective_arg_mode = arg_validation_mode or getattr(_settings, "arg_validation_mode", None)
+    if effective_arg_mode == "deny":
         return True
     if policy.max_calls_per_tool:
         return True

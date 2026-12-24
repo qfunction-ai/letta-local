@@ -259,7 +259,7 @@ async def resolve_provider_url_and_check(url: str) -> None:
 
 
 def check_resolved_addresses(hostname: str, ips: list) -> None:
-    """Every resolved address must be public (RFC 8707-safe pinning, M-2).
+    """Every resolved address must be public (RFC 8707-safe pinning).
 
     Same rules as validate_mcp_server_url's resolve step, factored out so the
     MCP pinned transport can validate every address of its ONE lookup without

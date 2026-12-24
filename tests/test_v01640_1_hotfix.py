@@ -1,10 +1,10 @@
 """v0.16.40.1 hotfix regression tests.
 
 Every test here is RED on v0.16.40 (verified pre-fix) and must stay green:
-- S-1: model-supplied tool argument names/values were interpolated as raw
+- : model-supplied tool argument names/values were interpolated as raw
   code into the sandbox script (three vectors: the args_json_schema branch,
   the coercion block, and allow_unsafe_eval=True on annotation strings).
-- A-1: HOST was never exported by startup.sh, so app.py's os.getenv("HOST")
+- HOST was never exported by startup.sh, so app.py's os.getenv("HOST")
   fell back to "localhost" and the U-7 guard misclassified a 0.0.0.0 bind.
 """
 
@@ -24,7 +24,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 # ---------------------------------------------------------------------------
-# S-1: the choke point
+# the choke point
 # ---------------------------------------------------------------------------
 
 class _ConcreteSandbox(AsyncToolSandboxBase):
@@ -98,7 +98,7 @@ class TestS1NameValidation:
         assert sbx.args == {"query": "hello", "count": 3}
 
     def test_request_heartbeat_stripped_not_rejected(self):
-        """K-3 point 2: reserved params are stripped defensively at the choke
+        """point 2: reserved params are stripped defensively at the choke
         point — a caller that didn't strip them earlier must not break."""
         sbx = _make_sandbox(
             {"query": "x", "request_heartbeat": True, "thinking": "hmm"},
@@ -121,7 +121,7 @@ class TestS1NameValidation:
 
 class TestS1ValueSerialization:
     def test_array_value_string_is_decoded_then_repr(self):
-        """K-3 point 3: a JSON-string array must arrive at the tool as a list.
+        """point 3: a JSON-string array must arrive at the tool as a list.
         On .40 the array branch was `pass` and the fallback did str(raw_value),
         pasting the model's string into the script as code."""
         out = convert_param_to_str_value("array", '["a", "b"]')
@@ -148,7 +148,7 @@ class TestS1ValueSerialization:
         assert eval(out) == [1, 2]
 
     def test_object_hostile_string_rejected_not_pasted(self):
-        """S-1 vector 2: on .40 the object branch fell through to
+        """vector 2: on .40 the object branch fell through to
         `return str(raw_value)` — a model-supplied string was pasted into the
         generated script as raw code. Now a string-typed object value must be
         valid JSON or the call is rejected outright."""
@@ -194,12 +194,12 @@ class TestS1SourceGuards:
     def test_allow_unsafe_eval_removed(self):
         src = open(os.path.join(REPO_ROOT, "letta/services/tool_sandbox/base.py")).read()
         assert "allow_unsafe_eval=True" not in src, "allow_unsafe_eval=True must not exist anywhere"
-        # v0.16.41 (R2A-1/F-3): the ENTIRE in-sandbox coercion block was
+        # v0.16.41: the ENTIRE in-sandbox coercion block was
         # removed (canonicalization happens server-side before the checks).
         # The only remaining allow_unsafe_eval=True site is tool_manager's
         # in-process builtin-tool path, which feeds no policy checks.
         assert "coerce_dict_args_by_annotations(" not in src, (
-            "the in-sandbox coercion block must stay removed (F-3): a retained "
+            "the in-sandbox coercion block must stay removed: a retained "
             "in-sandbox rewriter re-decodes values the policy already approved"
         )
         tm_src = open(os.path.join(REPO_ROOT, "letta/services/tool_manager.py")).read()
@@ -216,21 +216,21 @@ class TestS1SourceGuards:
 
 
 # ---------------------------------------------------------------------------
-# A-1: HOST export + U-7 guard honesty
+# HOST export +  guard honesty
 # ---------------------------------------------------------------------------
 
 class TestA1HostExport:
     def test_startup_sh_exports_host(self):
         src = open(os.path.join(REPO_ROOT, "letta/server/startup.sh")).read()
-        assert "export HOST" in src, "startup.sh must export HOST (A-1)"
+        assert "export HOST" in src, "startup.sh must export HOST"
 
     def test_dockerfile_env_host(self):
         src = open(os.path.join(REPO_ROOT, "Dockerfile")).read()
-        assert "HOST=0.0.0.0" in src, "Dockerfile must set ENV HOST=0.0.0.0 (A-1)"
+        assert "HOST=0.0.0.0" in src, "Dockerfile must set ENV HOST=0.0.0.0"
 
 
 class TestK1GuardAdvisoryLog:
-    """K-1: on a wildcard bind the docstring says foreign hosts are 'logged
+    """on a wildcard bind the docstring says foreign hosts are 'logged
     but allowed' — the log line must exist (it didn't on .40), and the
     loopback rejection must stay."""
 
@@ -303,7 +303,7 @@ class TestK1GuardAdvisoryLog:
 
     @pytest.mark.asyncio
     async def test_first_advisory_fires_under_low_monotonic(self, caplog):
-        """I16-1 canary: monotonic() is boot-relative on Linux. On a host or
+        """canary: monotonic() is boot-relative on Linux. On a host or
         VM booted <60s before the request, monotonic() returns <60, so the
         old `now - 0.0 > 60.0` gate silently dropped the FIRST advisory log —
         the operator-facing signal. With the fix (None = never logged), the
@@ -332,7 +332,7 @@ class TestK1GuardAdvisoryLog:
 
     @pytest.mark.asyncio
     async def test_rate_limit_engages_after_first_log(self, caplog):
-        """I16-1: after the first advisory (fires regardless of clock), the
+        """after the first advisory (fires regardless of clock), the
         60s rate limit engages — a second immediate request adds no new
         advisory, even under a low monotonic clock."""
         import logging
@@ -364,14 +364,14 @@ def _ok_response():
 
 
 # ---------------------------------------------------------------------------
-# T-1 / T-2 (interim review 2026-11-26 10:30): sibling gaps
+# Sibling gaps
 # ---------------------------------------------------------------------------
 
 from letta.services.tool_sandbox.typescript_generator import convert_param_to_ts_value
 
 
 class TestT1TypescriptNumberInjection:
-    """T-1: convert_param_to_ts_value(number/integer, str) used str(),
+    """convert_param_to_ts_value(number/integer, str) used str(),
     emitting model-supplied strings verbatim into TypeScript code."""
 
     def test_numeric_string_hostile_payload_rejected(self):

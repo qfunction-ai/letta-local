@@ -16,7 +16,6 @@ from letta.schemas.letta_message import LettaMessageUpdateUnion
 from letta.schemas.letta_message_content import ImageSourceType, LettaImage, MessageContentType
 from letta.schemas.message import Message as PydanticMessage, MessageSearchResult, MessageUpdate
 from letta.schemas.user import User as PydanticUser
-from letta.server.db import db_registry
 from letta.services.file_manager import FileManager
 from letta.services.helpers.agent_manager_helper import validate_agent_exists_async
 from letta.settings import DatabaseChoice, settings
@@ -117,6 +116,32 @@ def backfill_missing_tool_call_ids(messages: list, agent_id: Optional[str] = Non
         updated_messages.reverse()
 
     return updated_messages
+
+
+
+from letta.server.db import db_registry  # noqa: F401  (the module's own name, for the tests that patch it)
+
+
+def _the_registry():
+    """The tree's current database registry.
+
+    It is read at CALL time, and from THIS module's own name - so the
+    tests that patch `letta.services.message_manager.db_registry` reach it.
+    The module's name is bound at import, so it holds whatever
+    `letta.server.db.db_registry` held then; the fixture patches the
+    module names for the tests that need a different one.
+    """
+    import sys
+
+    the_module = sys.modules[__name__]
+    the_registry = getattr(the_module, "db_registry", None)
+    if the_registry is not None:
+        return the_registry
+
+    from letta.server import db as _db_module
+
+    return _db_module.db_registry
+
 
 
 class MessageManager:
@@ -350,7 +375,7 @@ class MessageManager:
     @trace_method
     async def get_message_by_id_async(self, message_id: str, actor: PydanticUser) -> Optional[PydanticMessage]:
         """Fetch a message by ID."""
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             try:
                 message = await MessageModel.read_async(
                     db_session=session,
@@ -366,7 +391,7 @@ class MessageManager:
     @trace_method
     async def get_messages_by_ids_async(self, message_ids: List[str], actor: PydanticUser) -> List[PydanticMessage]:
         """Fetch messages by ID and return them in the requested order. Async version of above function."""
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             results = await MessageModel.read_multiple_async(
                 db_session=session,
                 identifiers=message_ids,
@@ -390,7 +415,7 @@ class MessageManager:
 
         # backfill missing tool_call_ids from historical bug (oct 1-6, 2025)
         # Note: we don't have agent_id or actor here, but that's OK for logging
-        # TODO: This can cause bugs technically, if we adversarially craft a series of message_ids that are not contiguous
+        # TODO: This can cause bugs technically, if we ersarially craft a series of message_ids that are not contiguous
         # TODO: But usually, this is being used by the agent loop code to get the in context messages, which are contiguous
         # TODO: We should remove this as soon as possible, need to inspect for the above log message, if it hasn't happened in a while
         return backfill_missing_tool_call_ids(messages)
@@ -422,7 +447,7 @@ class MessageManager:
 
         from letta.orm.run import Run as RunModel
 
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             query = select(RunModel.id).where(RunModel.id == run_id, RunModel.organization_id == actor.organization_id)
             result = await session.execute(query)
             return result.scalar_one_or_none() is not None
@@ -442,7 +467,7 @@ class MessageManager:
         if not message_ids:
             return set()
 
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             query = select(MessageModel.id).where(MessageModel.id.in_(message_ids), MessageModel.organization_id == actor.organization_id)
             result = await session.execute(query)
             return set(result.scalars().all())
@@ -511,7 +536,7 @@ class MessageManager:
 
             if not messages_to_create:
                 # all messages already exist, fetch and return them
-                async with db_registry.async_session() as session:
+                async with _the_registry().async_session() as session:
                     existing_ids = [msg.id for msg in existing_messages if msg.id]
                     query = select(MessageModel).where(
                         MessageModel.id.in_(existing_ids), MessageModel.organization_id == actor.organization_id
@@ -551,7 +576,7 @@ class MessageManager:
         if unique_run_ids:
             from letta.orm.run import Run as RunModel
 
-            async with db_registry.async_session() as session:
+            async with _the_registry().async_session() as session:
                 # Check which run_ids actually exist
                 query = select(RunModel.id).where(RunModel.id.in_(unique_run_ids), RunModel.organization_id == actor.organization_id)
                 result = await session.execute(query)
@@ -569,7 +594,7 @@ class MessageManager:
                         msg.run_id = None
 
         orm_messages = self._create_many_preprocess(messages_to_create, actor)
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             created_messages = await MessageModel.batch_create_async(orm_messages, session, actor=actor, no_commit=True, no_refresh=True)
             result = [msg.to_pydantic() for msg in created_messages]
             # context manager now handles commits
@@ -593,7 +618,7 @@ class MessageManager:
                         )
 
         if allow_partial and existing_messages:
-            async with db_registry.async_session() as session:
+            async with _the_registry().async_session() as session:
                 existing_ids = [msg.id for msg in existing_messages if msg.id]
                 query = select(MessageModel).where(MessageModel.id.in_(existing_ids), MessageModel.organization_id == actor.organization_id)
                 existing_result = await session.execute(query)
@@ -723,7 +748,7 @@ class MessageManager:
             project_id: Optional project ID for the message (for Turbopuffer indexing)
             template_id: Optional template ID for the message (for Turbopuffer indexing)
         """
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             # Fetch existing message from database
             message = await MessageModel.read_async(
                 db_session=session,
@@ -823,7 +848,7 @@ class MessageManager:
         """Delete a message (async version with turbopuffer support)."""
         # capture agent_id before deletion
         agent_id = None
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             try:
                 msg = await MessageModel.read_async(
                     db_session=session,
@@ -862,7 +887,7 @@ class MessageManager:
             actor: The user requesting the count
             role: The role of the message
         """
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             return await MessageModel.size_async(db_session=session, actor=actor, role=role, agent_id=agent_id)
 
     @enforce_types
@@ -936,7 +961,7 @@ class MessageManager:
             NoResultFound: If the provided after/before message IDs do not exist.
         """
 
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             # Permission check: raise if the agent doesn't exist or actor is not allowed.
 
             # Build a query that directly filters the Message table by agent_id.
@@ -1055,7 +1080,7 @@ class MessageManager:
         Optionally excludes specific message IDs from deletion.
         """
         rowcount = 0
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             # 1) verify the agent exists and the actor has access
             await validate_agent_exists_async(session, agent_id, actor)
 
@@ -1108,7 +1133,7 @@ class MessageManager:
 
         from letta.helpers.tpuf_client import TurbopufferClient, should_use_tpuf_for_messages
 
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             if should_use_tpuf_for_messages():
                 agent_query = (
                     select(MessageModel.agent_id)

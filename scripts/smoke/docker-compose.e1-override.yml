@@ -1,4 +1,4 @@
-# E-1 witness override: persist PG's anonymous volume across the gen-2
+# Re-encryption witness override: persist PG's anonymous volume across the gen-2
 # restart. The base compose's named volume covers /root/.letta only; the
 # pgvector image declares /var/lib/postgresql/data as a VOLUME, which compose
 # recreates empty on container recreation — the seeded gen-1 row vanished.
@@ -8,6 +8,14 @@ services:
     volumes:
       - smoke-data:/root/.letta
       - e1-pgdata:/var/lib/postgresql/data
+    environment:
+      # The encryption key is a VARIABLE here, not a fixed value: the
+      # witness's generations need it to be present (gen 0 and gen 2)
+      # and absent (gen 1). The base compose's fixed value would give
+      # every generation the same key - so gen 1's server would read a
+      # key that does not match what the database was encrypted with,
+      # and the preflight would refuse to start.
+      - LETTA_ENCRYPTION_KEY=${E1_ENCRYPTION_KEY:-}
 
 volumes:
   e1-pgdata:

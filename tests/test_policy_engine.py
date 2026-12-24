@@ -491,7 +491,7 @@ class TestAuditLogAndContinue:
         ]
 
     def test_audit_does_not_shadow_deny(self):
-        """L-5 bypass: UUID/high-entropy arg + deny rule → deny still wins."""
+        """bypass: UUID/high-entropy arg + deny rule → deny still wins."""
         checker = PolicyChecker(ToolCallPolicy(rules=self._secret_and_deny_rules()))
         decision = checker.check("web_search", eval_context={
             "tool_name": "web_search",
@@ -1072,6 +1072,21 @@ class TestApprovalWaiver:
         )
         assert decision.allowed is True
         assert decision.action == "allow"
+
+    def test_an_approval_releases_a_tool_of_the_short_list(self):
+        checker = PolicyChecker(ToolCallPolicy(approval_required_tools=["web_search"], rules=self._approval_and_deny_rules()))
+        context = {"tool_name": "web_search", "tool_args": {}}
+        assert checker.check("web_search", eval_context=context).matched_rule == "approval_required_tools"
+        # a deny rule still counts after the approval
+        assert checker.check("web_search", eval_context=context, waive_approval=True).matched_rule == "deny-web"
+        checker = PolicyChecker(ToolCallPolicy(approval_required_tools=["web_search"]))
+        assert checker.check("web_search", eval_context=context, waive_approval=True).allowed is True
+
+    def test_an_approval_releases_a_call_that_only_the_default_holds_back(self):
+        checker = PolicyChecker(ToolCallPolicy(defaults=PolicyDefaults(action=PolicyAction.REQUIRE_APPROVAL)))
+        context = {"tool_name": "web_search", "tool_args": {}}
+        assert checker.check("web_search", eval_context=context).allowed is False
+        assert checker.check("web_search", eval_context=context, waive_approval=True).allowed is True
 
     def test_waived_approval_recorded_in_audit_entries(self):
         checker = PolicyChecker(ToolCallPolicy(rules=self._approval_and_deny_rules()))

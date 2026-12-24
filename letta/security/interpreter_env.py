@@ -70,10 +70,21 @@ CODE_LOADING_ENV_PATTERNS = (
 INTERPRETER_ENV_PATTERNS = CODE_LOADING_ENV_PATTERNS + EGRESS_ENV_PATTERNS
 
 
+from letta.security.server_credentials import CREDENTIAL_ENV_NAMES
+
+
 def _matches(key, patterns) -> bool:
     if not isinstance(key, str):
         return False
     return any(fnmatch.fnmatch(key.upper(), pat) for pat in patterns)
+
+
+def credential_env_dropped_keys(env: dict) -> list:
+    """The server-credential variable names (LETTA_API_KEY,
+    LETTA_SECRET_API_KEY): refused at write time and stripped at run time
+    on every layer — a sandboxed tool must never see a key that lets it
+    act as the server."""
+    return sorted(k for k in env if k.upper() in CREDENTIAL_ENV_NAMES)
 
 
 def is_code_loading_env_key(key) -> bool:

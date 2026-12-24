@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# C-1 / C-2 witness v2 (reviewer-authored, Protocol v1.1; commit unchanged as
-# scripts/smoke/pg_password_witness.sh). v2: boot() pins the environment
+# Postgres password witness. boot() pins the environment
 # (v1 inherited the image's PGDATA and failed inside the image).
 #
 # Runs letta/server/startup.sh (or $STARTUP) against a simulated Postgres
@@ -16,12 +15,12 @@
 #                                              with LEGACY_PG_PASSWORD -> start
 #   D  fresh .41 with both volumes, recreated                     -> start
 #   E  pre-.41 db (trust/'letta') with /data/letta from the start -> start
-#   F  converged .41 install from before C-1 (marker + LETTA_DIR copy only),
+#   F  converged .41 install from before the password lived with the database (marker + LETTA_DIR copy only),
 #      then /data/letta lost                                      -> start
 #   G  converged db, no copy anywhere: no LEGACY -> named ERROR; LEGACY -> start
 # Verdicts: PASS / FAIL. Exit 0 only when every verdict PASSes.
-# Usage (Linux userland; run it inside the image as in the kickoff):
-#   docker run --rm -v "$PWD":/w -w /w --entrypoint bash letta-local:v041-dev scripts/smoke/pg_password_witness.sh
+# Usage (Linux userland; run it inside the image):
+#   docker run --rm -v "$PWD":/w -w /w --entrypoint bash theta:v041-dev scripts/smoke/pg_password_witness.sh
 #   STARTUP=/path/to/other/startup.sh ...   (e.g. the pre-fix file for the red run)
 set -uo pipefail
 SRC="${STARTUP:-letta/server/startup.sh}"
@@ -113,7 +112,7 @@ boot; expect_start "E1 pre-.41 db with /data/letta from the start"
 boot; expect_start "E2 recreated"
 
 new_world F; legacy_db existingpw scram; touch "$T/pgdata/.letta_v041_scram"; mkdir -p "$T/data_letta"; printf existingpw > "$T/data_letta/pg_password"
-boot; expect_start "F1 converged install from before C-1"
+boot; expect_start "F1 converged install from before the password lived with the database"
 rm -rf "$T/data_letta"; boot; expect_start "F2 then /data/letta lost"
 
 new_world G; legacy_db lostpw scram; touch "$T/pgdata/.letta_v041_scram"

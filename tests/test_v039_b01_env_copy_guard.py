@@ -1,6 +1,6 @@
-"""B-1 guard: no raw environment copies or mutations in tool/sandbox/security services.
+"""Guard: no raw environment copies or mutations in tool/sandbox/security services.
 
-The v0.16.38 L-1 allowlist replaced os.environ.copy() in the sandbox spawn
+The v0.16.38 allowlist replaced os.environ.copy() in the sandbox spawn
 path. v0.16.39 B-1 deletes the last legacy copy (tool_execution_sandbox.py)
 and this guard keeps it deleted: any os.environ.copy(), dict(os.environ), or
 os.environ[...] = mutation under the guarded directories fails the suite,
@@ -8,7 +8,7 @@ unless the line carries a `sandbox-env-exempt:` annotation (with a reason).
 
 RED on 05a7d0af5: tool_execution_sandbox.py:116,132 contained os.environ.copy().
 
-v0.16.40 (R-8) widening: letta/services/helpers/ joins the guarded
+v0.16.40 widening: letta/services/helpers/ joins the guarded
 directories (R-1's raw-env pip call lived there); patterns add
 {**os.environ}, os.environ.update/setdefault/pop, and subprocess /
 asyncio.create_subprocess spawns with NO env= argument
@@ -104,7 +104,7 @@ def test_legacy_tool_execution_sandbox_deleted():
     assert not (LETTA_ROOT / "server" / "rest_api" / "routers" / "openai").exists()
 
 
-# ---- v0.16.40 (R-8) widening ------------------------------------------------
+# ---- v0.16.40 widening ------------------------------------------------
 
 
 def test_no_env_dict_unpack_or_method_mutations():

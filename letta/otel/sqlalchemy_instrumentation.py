@@ -209,7 +209,10 @@ def _instrument_loader_strategies() -> None:
                     return result
                 except Exception as e:
                     if span:
-                        span.set_status(Status(StatusCode.ERROR, str(e)))
+                        # the TYPE, not the message: the message
+                        # carries the bound SQL parameters, and those
+                        # are the values the query was about
+                        span.set_status(Status(StatusCode.ERROR, type(e).__name__))
                     raise
                 finally:
                     if span:
@@ -290,7 +293,10 @@ def _instrument_loading_functions() -> None:
                     return result
                 except Exception as e:
                     if span:
-                        span.set_status(Status(StatusCode.ERROR, str(e)))
+                        # the TYPE, not the message: the message
+                        # carries the bound SQL parameters, and those
+                        # are the values the query was about
+                        span.set_status(Status(StatusCode.ERROR, type(e).__name__))
                     raise
                 finally:
                     if span:
@@ -410,7 +416,9 @@ def setup_sqlalchemy_sync_instrumentation(
             engines = []
             # Try to find engines from the database registry
             try:
-                from letta.server.db import db_registry
+                from letta.server import db as _db_module
+
+                db_registry = _db_module.db_registry
 
                 if hasattr(db_registry, "_async_engines"):
                     engines.extend(db_registry._async_engines.values())

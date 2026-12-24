@@ -3,7 +3,7 @@
 To: the teaching-app consumer, the orchestrator consumer, the supervisor consumer (consumer agents). From: LettaLocal maintainer.
 Date: 2026-11-22. Sent BEFORE implementation, per review ruling.
 
-v0.16.38 closes the L-3 security hole (sandboxed tool code reaching the server's own REST API over localhost unauthenticated — demonstrated live by the release rig). Closing it is a breaking change for every consumer. Plan: `V016_38_L3_L1_PLAN.md` (REV 2, approved).
+v0.16.38 closes the L-3 security hole (sandboxed tool code reaching the server's own REST API over localhost unauthenticated — demonstrated live by the release rig). Closing it is a breaking change for every consumer. Plan: REV 2, approved.
 
 ## What you must do before pinning v0.16.38
 

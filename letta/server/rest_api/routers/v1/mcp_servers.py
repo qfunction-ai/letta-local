@@ -30,6 +30,7 @@ from letta.services.helpers.id_scope_helper import assert_id_in_organization_asy
 from letta.services.mcp.oauth_utils import drill_down_exception, oauth_stream_event
 from letta.services.mcp.stdio_client import AsyncStdioMCPClient
 from letta.services.mcp.types import OauthStreamEvent
+from letta.services.mcp_server_manager import MCPStdioConnectError
 
 router = APIRouter(prefix="/mcp-servers", tags=["mcp-servers"])
 
@@ -68,7 +69,16 @@ async def create_mcp_server(
 
     # TODO: add the tools to the MCP server table we made.
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
-    new_server = await server.mcp_server_manager.create_mcp_server_from_request(request, actor=actor)
+    try:
+        new_server = await server.mcp_server_manager.create_mcp_server_from_request(request, actor=actor)
+    except MCPStdioConnectError as e:
+        # exactly and only the stdio connect failure is a client-facing
+        # 400; the fixed message names the command and nothing else
+        raise HTTPException(
+            status_code=400,
+            detail=f"Failed to create the MCP server: could not connect to the configured command '{e.command}'. "
+            "Check that the command exists in this image.",
+        )
     return await convert_generic_to_union(new_server)
 
 
@@ -216,6 +226,11 @@ async def retrieve_mcp_tool(
     # and so must the tool
     await assert_id_in_organization_async(ToolModel, tool_id, actor.organization_id, "tool")
     tool = await server.mcp_server_manager.get_tool_by_mcp_server(mcp_server_id, tool_id, actor=actor)
+    if tool is None:
+        # the tool exists in the org but is not mapped to this server
+        # (or no longer exists): a 404, not a None response that crashes
+        # the response-model validation with a 500
+        raise HTTPException(status_code=404, detail="tool not found for this MCP server")
     return tool
 
 
@@ -359,7 +374,7 @@ async def connect_mcp_server(
                     yield oauth_stream_event(OauthStreamEvent.ERROR, message="OAuth not supported for stdio")
                     return
                 # Continue to OAuth flow
-                logger.info(f"Attempting OAuth flow for {mcp_config}...")
+                logger.info(f"Attempting OAuth flow for {mcp_config.server_name!r}...")
             except Exception as e:
                 yield oauth_stream_event(OauthStreamEvent.ERROR, message=f"Connection failed: {str(e)}")
                 return

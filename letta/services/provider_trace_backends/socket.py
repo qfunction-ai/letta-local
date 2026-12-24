@@ -20,7 +20,11 @@ logger = get_logger(__name__)
 # Must match ProtocolVersion in apps/crouton/main.go.
 # v2: Added user_id, compaction_settings (summarization), llm_config (non-summarization)
 # v3: Increased buffer to 128MB, native sidecar for deterministic startup
-PROTOCOL_VERSION = 3
+# v4: the metadata-only record. The request, the response, the
+# reasoning, the tool payloads and the free-text error are NO LONGER
+# sent — the record keeps the ids, the tags, the source, the error type
+# and the timing. The consumer must not expect the payload fields.
+PROTOCOL_VERSION = 4
 
 
 class SocketProviderTraceBackend(ProviderTraceBackendClient):
@@ -68,22 +72,30 @@ class SocketProviderTraceBackend(ProviderTraceBackendClient):
         logger.warning("Socket backend does not support reads")
         return None
 
-    def _send_to_crouton(self, provider_trace: ProviderTrace) -> None:
-        """Build telemetry record and send to Crouton sidecar (fire-and-forget)."""
+    @staticmethod
+    def _build_record(provider_trace: ProviderTrace) -> dict[str, Any]:
+        """The telemetry record: METADATA ONLY.
+
+        The provider request, the response, the reasoning, the tool
+        arguments and returns and the free-text error are NOT sent. The
+        record says a call happened and how it ended — not what was
+        said. The name-based redaction cannot do this job: free text (a
+        prompt, a completion, a token pasted into a message, a canary)
+        has no field name to match on, so the payload is DROPPED rather
+        than redacted.
+
+        Fails closed: if the record cannot be built, the caller sends
+        nothing — a reduction error must never fall back to the raw
+        payload.
+        """
         response = provider_trace.response_json or {}
-        request = provider_trace.request_json or {}
 
-        # Extract error if present - handles both {"error": "msg"} and {"error": {"message": "msg"}}
-        raw_error = response.get("error")
-        if isinstance(raw_error, dict):
-            error = raw_error.get("message")
-        elif isinstance(raw_error, str):
-            error = raw_error
-        else:
-            error = None
+        # the error TYPE only — the error's text can carry the prompt
         error_type = response.get("error_type")
+        if error_type is not None:
+            error_type = str(error_type)[:200]
 
-        record = {
+        return {
             "protocol_version": PROTOCOL_VERSION,
             "provider_trace_id": provider_trace.id,
             "agent_id": provider_trace.agent_id,
@@ -92,19 +104,39 @@ class SocketProviderTraceBackend(ProviderTraceBackendClient):
             "tags": provider_trace.agent_tags or [],
             "type": provider_trace.call_type or "agent_step",
             "source": provider_trace.source,
-            "request": request,
-            "response": response if not error else None,
-            "error": error,
             "error_type": error_type,
             "timestamp": datetime.now(timezone.utc).isoformat(),
             # v2 protocol fields
             "org_id": provider_trace.org_id,
             "user_id": provider_trace.user_id,
-            "compaction_settings": provider_trace.compaction_settings,
-            "llm_config": provider_trace.llm_config,
         }
 
-        # Fire-and-forget in background thread
+    def _send_to_crouton(self, provider_trace: ProviderTrace) -> None:
+        """Build the telemetry record and send it to the Crouton sidecar.
+
+        The record build is a PURE function (testable without a socket),
+        and the send goes through an INJECTABLE sender that runs OFF the
+        event loop (the socket write has a 60-second timeout and its
+        retries sleep — neither may block the event loop).
+        """
+        try:
+            record = self._build_record(provider_trace)
+        except Exception as e:
+            # fail closed: a record that cannot be reduced is NOT sent
+            logger.warning(f"Failed to build the telemetry record, nothing sent: {e}")
+            return
+
+        # the sender is injectable: the test replaces it and asserts the
+        # exact record, with no thread and no socket
+        sender = self._sender or self._send_in_background
+        sender(record)
+
+    # the injectable sender: None means the production path (a
+    # background thread, off the event loop)
+    _sender = None
+
+    def _send_in_background(self, record: dict[str, Any]) -> None:
+        """Fire-and-forget in a background thread (off the event loop)."""
         thread = threading.Thread(target=self._send_async, args=(record,), daemon=True)
         thread.start()
 

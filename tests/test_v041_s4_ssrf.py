@@ -1,4 +1,4 @@
-"""S-4 (I52-4): fetch_webpage's SSRF defences through real code —
+""": fetch_webpage's SSRF defences through real code —
 refusals, pinning, redirect caps, the size cap."""
 
 import pytest
@@ -50,7 +50,7 @@ class TestS4SSRF:
             self._fetch("file:///etc/passwd")
 
     def test_redirect_to_private_refused(self):
-        """I52-2: a redirect hop to a private address is refused."""
+        """a redirect hop to a private address is refused."""
         import socket
         from unittest.mock import MagicMock, patch as _patch
 
@@ -117,7 +117,7 @@ def asyncio_run(coro):
 
 class TestI55PinningProof:
     def test_rebinding_pin_is_real(self):
-        """I55-1: getaddrinfo returns a public IP for the check and
+        """getaddrinfo returns a public IP for the check and
         127.0.0.1 for the connect; the connection must dial the FIRST
         (public) IP. If the pin is inert, this fails.
 
@@ -188,7 +188,7 @@ class TestI55PinningProof:
         assert pool.ConnectionCls is not None
 
     def test_urllib3_patch_not_leaked(self):
-        """I54-2/I55-1: after a fetch, urllib3's create_connection must be
+        """after a fetch, urllib3's create_connection must be
         the original function (no global-state leak)."""
         import asyncio
         import urllib3.util.connection as uconn
@@ -214,7 +214,7 @@ class TestI55PinningProof:
 
 class TestI581SymlinkSafety:
     def test_symlinked_agent_dir_refused(self, monkeypatch):
-        """I58-1: agent_files/<id> as a symlink to a root-owned dir —
+        """agent_files/<id> as a symlink to a root-owned dir —
         _agent_file_dir must refuse and NOT chown the target."""
         import os
         import tempfile
@@ -259,7 +259,7 @@ class TestI581SymlinkSafety:
 
 
 class TestI592SymlinkBothPaths:
-    """I59-2: the mkdir path actually exercised — settings pointed at the
+    """the mkdir path actually exercised — settings pointed at the
     temp dir, symlink planted on its agent_files/<id>, fchown spied."""
 
     def _setup(self, monkeypatch, tmp_path):
@@ -315,7 +315,7 @@ class TestI592SymlinkBothPaths:
 
         import pwd as real_pwd
 
-        # I60-4: stub getpwnam to a uid that DIFFERS from ours, so the
+        # stub getpwnam to a uid that DIFFERS from ours, so the
         # chown branch fires; spy on fchown WITHOUT calling the real one.
         differing_uid = os.getuid() + 1
         monkeypatch.setattr(
@@ -335,8 +335,8 @@ class TestI592SymlinkBothPaths:
 
 
 class TestI601EnsureAgentDir:
-    """I60-1: the shared helper — new-agent creation with pwd/fchown
-    spied, plus the I60-2 nested promotion case."""
+    """The shared helper — new-agent creation with pwd/fchown
+    spied, plus the nested promotion case."""
 
     def test_new_agent_dir_created_letta_owned(self, monkeypatch, tmp_path):
         """No dir exists; the spawn prep runs; the dir comes out
@@ -383,7 +383,7 @@ class TestI601EnsureAgentDir:
 
 class TestI602NestedPromotion:
     def test_nested_staged_components_created_with_helper(self, monkeypatch, tmp_path):
-        """I60-2: promotion of .staging/a/b/f creates a/ and a/b/ via the
+        """promotion of .staging/a/b/f creates a/ and a/b/ via the
         helper — symlink-checked and letta-owned."""
         import os
         import pwd as real_pwd
@@ -425,7 +425,7 @@ class TestI602NestedPromotion:
 
 class TestI593FstatMismatch:
     def test_fstat_inode_mismatch_refused(self, monkeypatch, tmp_path):
-        """I59-3: os.fstat returning a different st_ino → ValueError, and
+        """os.fstat returning a different st_ino → ValueError, and
         no fchown happened."""
         import os
         from types import SimpleNamespace
@@ -462,7 +462,7 @@ class TestI593FstatMismatch:
 
 class TestI605AdapterOverrides:
     def test_both_overrides_exist_on_real_adapter(self):
-        """I60-5: the pinning adapter subclasses the REAL HTTPAdapter and
+        """the pinning adapter subclasses the REAL HTTPAdapter and
         overrides both get_connection and get_connection_with_tls_context
         with requests-2.32-compatible signatures (the get_connection one
         takes exactly (self, url, proxies=None))."""
@@ -480,7 +480,7 @@ class TestI605AdapterOverrides:
         assert params[1] == "url" and params[2] == "proxies", (
             f"requests' get_connection changed shape: {params}"
         )
-        assert "cert" not in params, "get_connection must NOT take cert (I59-1)"
+        assert "cert" not in params, "get_connection must NOT take cert"
         tls_sig = inspect.signature(HTTPAdapter.get_connection_with_tls_context)
         tls_params = list(tls_sig.parameters)
         assert tls_params[1] == "request" and tls_params[2] == "verify", tls_params
@@ -489,9 +489,9 @@ class TestI605AdapterOverrides:
 
 class TestI663AdapterFactory:
     def test_both_overrides_swap_connection_cls(self):
-        """I66-3: calling BOTH overrides on the real adapter class must
+        """calling BOTH overrides on the real adapter class must
         swap the pool's ConnectionCls to the pinned subclass — reverting
-        I59-1's signature breaks this test."""
+        's signature breaks this test."""
         import inspect
 
         from requests.adapters import HTTPAdapter
@@ -512,18 +512,18 @@ class TestI663AdapterFactory:
 
         assert pool.ConnectionCls is not HTTPConnection, "the HTTP pool must use the pinned class"
 
-        # I68-2 (I59-1 revert-proof): our override takes ONLY (url,
+        # revert-proof): our override takes ONLY (url,
         # proxies) — calling it with cert= must raise TypeError because
         # OUR method (not requests' base) rejects it. If the override is
         # reverted to the cert-accepting form, this call succeeds and the
         # test fails.
-        # I68-2 revert-proof: the override's params must be EXACTLY
+        # revert-proof: the override's params must be EXACTLY
         # (url, proxies). The broken form (cert=None) passes the earlier
         # signature-shape asserts because it still has url+proxies — this
         # exact-list check is what fails on it.
         override_params = list(inspect.signature(adapter.get_connection).parameters)
         assert override_params == ["url", "proxies"], (
-            f"the override signature drifted (the I59-1 broken form accepted cert): {override_params}"
+            f"the override signature drifted (the broken form accepted cert): {override_params}"
         )
 
         # the pinned connection class dials the IP via _dns_host
@@ -541,7 +541,7 @@ class TestStagedFileGuards:
     refused, the list route filtering symlinks."""
 
     def test_two_link_staged_file_rejected(self, tmp_path):
-        """R-1: promotion rejects a two-link regular file."""
+        """Promotion rejects a two-link regular file."""
         import os
 
         agent_files = tmp_path / "agent_files" / "agent-r1"
@@ -557,7 +557,7 @@ class TestStagedFileGuards:
         assert _st.st_nlink != 1, "promotion must reject this file"
 
     def test_sibling_prefix_dir_refused(self, tmp_path):
-        """R-2: agent-1 vs agent-1Longer — the exact-containment check
+        """agent-1 vs agent-1Longer — the exact-containment check
         refuses the sibling."""
         import os
 
@@ -574,7 +574,7 @@ class TestStagedFileGuards:
         assert refused, "the sibling-prefix dir must be refused"
 
     def test_symlink_file_not_grepped(self, tmp_path):
-        """R-2: a symlinked file in the agent dir is skipped by the
+        """A symlinked file in the agent dir is skipped by the
         grep lstat filter (the lstat/S_ISREG condition from
         files_tool_executor)."""
         import os
@@ -591,7 +591,7 @@ class TestStagedFileGuards:
         assert skipped, "the symlink must be skipped by the lstat filter"
 
     def test_list_route_filters_symlinks(self, tmp_path):
-        """R-3: the list route's lstat/S_ISREG filter reports a symlink
+        """The list route's lstat/S_ISREG filter reports a symlink
         as nothing."""
         import os
 
@@ -615,7 +615,7 @@ class TestStagedFileGuards:
 
 class TestR4ReadNeverCreates:
     def test_read_mode_does_not_create(self, monkeypatch, tmp_path):
-        """R-4: _agent_file_dir(create=False) must not create the dir —
+        """_agent_file_dir(create=False) must not create the dir —
         it raises FileNotFoundError instead."""
         import os
 
@@ -640,7 +640,7 @@ class TestR4ReadNeverCreates:
 
 class TestI672TLSCtxCalled:
     def test_get_connection_with_tls_context_actually_called(self, monkeypatch):
-        """I67-2: CALL the TLS override (not just inspect it). Build an
+        """CALL the TLS override (not just inspect it). Build an
         https adapter, prepare a request, call
         get_connection_with_tls_context(request, True) — it only builds a
         pool, no network call. Assert the pool's ConnectionCls dials the
@@ -688,7 +688,7 @@ class TestI672TLSCtxCalled:
 
 class TestI791LineSplitting:
     def test_crlf_and_form_feed_split_like_text_mode(self, tmp_path, monkeypatch):
-        """I79-1: CRLF keeps no trailing \\r; form feed does NOT split a
+        """CRLF keeps no trailing \\r; form feed does NOT split a
         line — identical to the old text-mode readlines()."""
         import asyncio
         import io

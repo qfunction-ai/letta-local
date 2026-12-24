@@ -8,8 +8,15 @@
 # pushed range but linted and tested the files on disk, so a commit pushed by
 # its sha while the working tree held different (e.g. already fixed) files
 # passed on the strength of the working tree. Every ref on stdin is checked,
-# not only the first. A deletion is skipped; a ref with no remote tip (a new
-# branch) is compared with its merge-base on origin/main.
+# not only the first. A deletion is skipped.
+#
+# The pytest folder is resolved PER WORKTREE: tests/security when the
+# worktree has it, else tests/reviewer; a worktree with neither refuses
+# the push, so the hook works under either folder name through a move.
+# A ref with no remote tip is compared with the newest ancestor of the
+# pushed commit that is already on an origin branch, so a commit on top of
+# a release branch is compared with that branch's tip rather than with
+# main; origin/main is only the fallback.
 set -euo pipefail
 ZERO=0000000000000000000000000000000000000000
 ROOT="$(git rev-parse --show-toplevel)"
@@ -57,6 +64,17 @@ new_worktree() {
   printf -v "$1" '%s' "${_d}"
 }
 
+# resolve_test_folder WT: print the pytest folder for the worktree at $1 —
+# tests/security when it exists, else tests/reviewer. Prints nothing (and
+# the caller refuses) when the worktree has neither.
+resolve_test_folder() {
+  if [ -d "$1/tests/security" ]; then
+    echo "tests/security"
+  elif [ -d "$1/tests/reviewer" ]; then
+    echo "tests/reviewer"
+  fi
+}
+
 # check_commit NEW OLD: run every check on commit NEW, with OLD (the remote's
 # current tip for this ref, possibly empty or all-zero) as the baseline.
 check_commit() {
@@ -64,7 +82,19 @@ check_commit() {
   if [ -n "${_old}" ] && [ "${_old}" != "${ZERO}" ] && git cat-file -e "${_old}^{commit}" 2>/dev/null; then
     _base="${_old}"
   else
-    _base="$(git merge-base "${_new}" origin/main 2>/dev/null || true)"
+    # A ref with no remote tip: the baseline is the newest ancestor of the
+    # pushed commit already on an origin branch (--topo-order keeps
+    # "newest" exact under skewed commit dates); origin/main is only the
+    # fallback.
+    _base=""
+    local _tips
+    _tips="$(git for-each-ref --format='%(objectname)' refs/remotes/origin 2>/dev/null || true)"
+    if [ -n "${_tips}" ]; then
+      _base="$(git rev-list --topo-order "${_new}" 2>/dev/null | grep -Fx -f <(printf '%s\n' "${_tips}") | head -n 1 || true)"
+    fi
+    if [ -z "${_base}" ]; then
+      _base="$(git merge-base "${_new}" origin/main 2>/dev/null || true)"
+    fi
   fi
 
   if ! new_worktree WT "${_new}"; then
@@ -72,6 +102,16 @@ check_commit() {
     exit 1
   fi
   echo "pre-push: checking ${_new:0:9} in ${WT} (the commit being pushed, not the working tree)"
+
+  # The pytest folder is resolved per worktree, so the hook works under
+  # either folder name through a move; neither refuses the push.
+  local TF
+  TF="$(resolve_test_folder "${WT}")"
+  if [ -z "${TF}" ]; then
+    echo "pre-push: ${_new:0:9} has neither tests/security nor tests/reviewer — refusing to push unchecked (the test folder is resolved per worktree)" >&2
+    exit 1
+  fi
+  echo "pre-push: test folder: ${TF}"
 
   if [ -n "${_base}" ]; then
     changed="$(git diff --name-only --diff-filter=AMR "${_base}" "${_new}" -- '*.py' 2>/dev/null | grep '\.py$' || true)"
@@ -123,7 +163,7 @@ check_commit() {
   local _pt_out _pytest_rc _now _bl _new_fail
   _pt_out="$(mktemp)"
   set +e  # P0-10: the pytest exit code and empty greps are handled explicitly below
-  ( cd "${WT}" && PYTHONPATH="${WT}" "$PY" -m pytest tests/test_v041_*.py tests/reviewer/*.py -q --no-header -p no:cacheprovider -rfE ) > "${_pt_out}" 2>&1
+  ( cd "${WT}" && PYTHONPATH="${WT}" "$PY" -m pytest tests/test_v041_*.py "${TF}"/*.py -q --no-header -p no:cacheprovider -rfE ) > "${_pt_out}" 2>&1
   _pytest_rc=$?
   set -e
   tail -1 "${_pt_out}"
@@ -143,10 +183,18 @@ check_commit() {
       echo "pytest FAILED on ${_new:0:9} (rc=$_pytest_rc; could not check out the baseline ${_base} for comparison)" >&2
       exit 1
     fi
+    local TF_BL
+    TF_BL="$(resolve_test_folder "${_bwt}")"
+    if [ -z "${TF_BL}" ]; then
+      cat "${_pt_out}" >&2
+      rm -f "${_pt_out}"
+      echo "pytest FAILED on ${_new:0:9} (the baseline ${_base:0:9} has neither tests/security nor tests/reviewer — no baseline comparison possible)" >&2
+      exit 1
+    fi
     set +e
-    ( cd "${_bwt}" && PYTHONPATH="${_bwt}" "$PY" -m pytest tests/test_v041_*.py tests/reviewer/*.py -q --no-header -p no:cacheprovider -rfE ) > "${_bwt}.out" 2>&1
+    ( cd "${_bwt}" && PYTHONPATH="${_bwt}" "$PY" -m pytest tests/test_v041_*.py "${TF_BL}"/*.py -q --no-header -p no:cacheprovider -rfE ) > "${_bwt}.out" 2>&1
     set -e
-    _bl="$(grep -E '^(FAILED|ERROR) ' "${_bwt}.out" | sed -E 's/ - .*//' | sort -u || true)"
+    _bl="$(grep -E '^(FAILED|ERROR) ' "${_bwt}.out" | sed -E "s| - .*||; s|^FAILED ${TF_BL}/|FAILED ${TF}/|; s|^ERROR ${TF_BL}/|ERROR ${TF}/|" | sort -u || true)"
     _new_fail="$(comm -23 <(printf '%s\n' "${_now}") <(printf '%s\n' "${_bl}"))"
     if [ -n "${_new_fail}" ]; then
       printf '%s\n' "${_new_fail}" >&2

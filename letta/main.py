@@ -9,7 +9,7 @@ app = typer.Typer(pretty_exceptions_enable=False)
 # Register server as both the default command and as a subcommand
 app.command(name="server")(server)
 
-# v0.16.40 (E-1): secrets admin commands (re-encrypt legacy plaintext)
+# v0.16.40: secrets admin commands (re-encrypt legacy plaintext)
 app.add_typer(secrets_app, name="secrets")
 
 # v0.16.44: deployment convergence commands (preflight)

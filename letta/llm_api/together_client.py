@@ -11,7 +11,7 @@ from letta.schemas.llm_config import LLMConfig
 
 
 class TogetherClient(OpenAIClient):
-    KEY_PROVIDER = "together"  # v0.16.42 K-1: inherited OpenAIClient paths bind this provider's key
+    KEY_PROVIDER = "together"  # inherited OpenAIClient paths bind this provider's key
 
     def requires_auto_tool_choice(self, llm_config: LLMConfig) -> bool:
         return True

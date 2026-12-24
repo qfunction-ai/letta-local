@@ -4,7 +4,6 @@ from typing import Any, Dict, List, Optional, Set, Union
 
 from letta.constants import (
     CONVERSATION_LOCK_PREFIX,
-    CONVERSATION_LOCK_TTL_SECONDS,
     MEMORY_REPO_LOCK_PREFIX,
     MEMORY_REPO_LOCK_TTL_SECONDS,
     OTID_RUN_PREFIX,
@@ -31,6 +30,99 @@ except ImportError:
 logger = get_logger(__name__)
 
 _client_instance = None
+
+
+# The compare-and-delete, in ONE atomic Redis operation: a GET
+# followed by a DELETE leaves a window in which another run takes the
+# lock, and the DELETE then removes THAT run's lock.
+_RELEASE_LOCK_IF_TOKEN_MATCHES = """
+local current = redis.call('GET', KEYS[1])
+if current == false then
+    return 0
+end
+-- the value holds the RANDOM token and (when the caller passed one)
+-- the otid hash, separated by a "|". The release is checked against
+-- the RANDOM token, which is the part before the separator.
+local holder = string.match(current, '^([^|]*)')
+if holder == ARGV[1] then
+    redis.call('DEL', KEYS[1])
+    return 1
+end
+return 0
+"""
+
+
+def conversation_lock_ttl_seconds() -> int:
+    """The conversation lock's TTL: the run wall clock plus a margin.
+
+    Read from the settings AT THE TIME THE LOCK IS TAKEN, so the lock
+    always outlasts the run that holds it even when the settings were
+    not loaded when the constants module was imported. The default
+    (900 s run wall clock) gives a 960 s TTL.
+    """
+    try:
+        from letta.settings import settings as _settings
+
+        run_wall_clock = int(getattr(_settings, "run_wall_clock_seconds", 900))
+    except Exception:
+        run_wall_clock = 900
+    # A run with NO limit (the wall clock is 0) runs until it is done,
+    # so the lock must not expire with a short TTL: it gets the
+    # DEFAULT run wall clock. Otherwise the lock's 360 s TTL would end
+    # while an unlimited run still holds it, and a second request would
+    # take the same lock.
+    if run_wall_clock <= 0:
+        run_wall_clock = 900
+    # the margin covers the connection setup and the teardown around
+    # the run itself
+    return max(300, run_wall_clock) + 60
+
+
+def the_scope_of(
+    organization_id: Optional[str] = None,
+    conversation_id: Optional[str] = None,
+    principal_id: Optional[str] = None,
+) -> str:
+    """The scope of a mapping, from the REQUEST.
+
+    EVERY writer and EVERY reader builds the scope with this one
+    function, so a write and its read cannot disagree - which is what
+    happens when each side builds its own scope string.
+
+    The principal is the REQUEST's principal ('admin', 'app:<id>' or
+    None), and the conversation is the conversation the request is on.
+    """
+    return "|".join(
+        [
+            str(organization_id or "-"),
+            str(conversation_id or "-"),
+            str(principal_id or "-"),
+        ]
+    )
+
+
+def _the_otid_run_key(
+    otid: str,
+    organization_id: Optional[str] = None,
+    conversation_id: Optional[str] = None,
+    principal_id: Optional[str] = None,
+    namespace: str = "raw",
+) -> str:
+    """The key of the otid-to-run mapping.
+
+    The key is SCOPED: the organization, the conversation and the
+    principal are part of it, so a client that knows another user's
+    otid cannot read that user's run. The namespace is part of it too:
+    a raw client otid and a request token are different things and
+    must not share a namespace.
+
+    The parts are separated by a character that cannot appear in them
+    (a uuid, an id and a hash are hex and dashes), so one tenant's
+    parts cannot be crafted to look like another's.
+    """
+    scope = "|".join([the_scope_of(organization_id, conversation_id, principal_id), str(namespace or "raw")])
+    return f"{OTID_RUN_PREFIX}{scope}|{otid}"
+
 
 
 class AsyncRedisClient:
@@ -195,13 +287,19 @@ class AsyncRedisClient:
         self,
         conversation_id: str,
         token: str,
+        otid_hash: Optional[str] = None,
     ) -> Optional["Lock"]:
         """
         Acquire a distributed lock for a conversation.
 
         Args:
             conversation_id: The ID for the conversation
-            token: Unique identifier for the lock holder (for debugging/tracing)
+            token: Unique identifier for the lock holder (for debugging/tracing).
+                It is the RANDOM token: the release is checked against it, so it
+                must be unique per acquisition.
+            otid_hash: the hash of the request's otids, kept WITH the lock so a
+                same-otid retry can recognise the holder as its own. It is for
+                DEDUPLICATION only - never for the release.
 
         Returns:
             Lock object if acquired, raises ConversationBusyError if in use
@@ -210,16 +308,21 @@ class AsyncRedisClient:
             return None
         client = await self.get_client()
         lock_key = f"{CONVERSATION_LOCK_PREFIX}{conversation_id}"
+        # the value the key holds: the random token (the release is
+        # checked against it) and the otid hash (the deduplication
+        # compares it), separated so neither can be confused with the
+        # other
+        value = token if not otid_hash else f"{token}|{otid_hash}"
         lock = Lock(
             client,
             lock_key,
-            timeout=CONVERSATION_LOCK_TTL_SECONDS,
+            timeout=conversation_lock_ttl_seconds(),
             blocking=False,
             thread_local=False,  # We manage token explicitly
             raise_on_release_error=False,  # We handle release errors ourselves
         )
 
-        if await lock.acquire(token=token):
+        if await lock.acquire(token=value):
             return lock
 
         lock_holder_token = await client.get(lock_key)
@@ -228,64 +331,142 @@ class AsyncRedisClient:
             lock_holder_token=lock_holder_token,
         )
 
-    async def release_conversation_lock(self, conversation_id: str) -> bool:
+    async def release_conversation_lock(self, conversation_id: str, token: Optional[str] = None) -> bool:
         """
         Release a conversation lock by conversation_id.
 
+        The release is TOKEN-CHECKED: the lock is only deleted when the
+        caller still holds it. Without the check, a run whose lock had
+        already expired (or that was taken over by another run) deleted
+        the CURRENT holder's lock on its way out - freeing the
+        conversation for a third run.
+
         Args:
             conversation_id: The conversation ID to release the lock for
+            token: the token the caller acquired the lock with. When it
+                is given and the key holds a DIFFERENT token, the key is
+                left alone and this returns False.
 
         Returns:
-            True if lock was released, False if release failed
+            True if lock was released, False if release failed or the
+            caller no longer held it
         """
         try:
             client = await self.get_client()
             lock_key = f"{CONVERSATION_LOCK_PREFIX}{conversation_id}"
-            await client.delete(lock_key)
-            return True
+            if token is None:
+                # A release with no token NEVER deletes a lock that is
+                # held: without the holder's token there is no way to
+                # tell whether the lock is still ours. Deleting it
+                # would free the conversation for a third run while
+                # the holder is still running. The lock is left to
+                # expire.
+                current = await client.get(lock_key)
+                if current is None:
+                    # the lock is already gone (expired, or released)
+                    return False
+                logger.warning(
+                    "Not releasing the conversation lock for conversation %s: no holder token was given, so the lock is left to expire",
+                    conversation_id,
+                )
+                return False
+            # the compare-and-delete, in ONE atomic operation: between
+            # a GET and a DELETE another run could take the lock, and
+            # the DELETE would then remove THAT run's lock
+            deleted = await client.eval(
+                _RELEASE_LOCK_IF_TOKEN_MATCHES,
+                1,
+                lock_key,
+                token,
+            )
+            if deleted:
+                return True
+            # the lock was gone, or another run holds it now
+            logger.warning(
+                "Not releasing the conversation lock for conversation %s: it is not held by this run",
+                conversation_id,
+            )
+            return False
         except Exception as e:
             logger.warning(f"Failed to release conversation lock for conversation {conversation_id}: {e}")
             return False
 
-    async def set_otid_run_mapping(self, otid: str, run_id: str) -> bool:
+    async def set_otid_run_mapping(
+        self,
+        otid: str,
+        run_id: str,
+        organization_id: Optional[str] = None,
+        conversation_id: Optional[str] = None,
+        principal_id: Optional[str] = None,
+        namespace: str = "raw",
+    ) -> bool:
         """
         Store a mapping from otid to run_id.
 
         This allows recovering the run_id from a duplicate request's otid
         when a 409 Conflict error is raised.
 
+        The key is SCOPED: the organization, the conversation and the
+        principal are part of it. A key that was global let a client
+        that knew (or reused) another user's otids read that user's
+        run - so the scope is what keeps the tenants apart.
+
+        The namespace is part of it too: a raw client otid and a
+        request token are different things, and they must not share a
+        namespace - a client could otherwise overwrite another user's
+        mapping with its own.
+
         Args:
             otid: The offline threading ID (used as lock token)
             run_id: The run ID associated with this request
+            organization_id: the caller's organization
+            conversation_id: the conversation the request is on
+            principal_id: the caller's principal
+            namespace: "raw" for a client otid, "request" for a request token
 
         Returns:
             True if mapping was stored successfully
         """
         try:
             client = await self.get_client()
-            key = f"{OTID_RUN_PREFIX}{otid}"
+            key = _the_otid_run_key(otid, organization_id, conversation_id, principal_id, namespace)
             await client.set(key, run_id, ex=OTID_RUN_TTL_SECONDS)
             return True
         except Exception as e:
-            logger.warning(f"Failed to store otid->run_id mapping for otid {otid}: {e}")
+            logger.warning(f"Failed to store otid->run_id mapping for otid {otid}: {type(e).__name__}")
             return False
 
-    async def get_run_id_by_otid(self, otid: str) -> Optional[str]:
+    async def get_run_id_by_otid(
+        self,
+        otid: str,
+        organization_id: Optional[str] = None,
+        conversation_id: Optional[str] = None,
+        principal_id: Optional[str] = None,
+        namespace: str = "raw",
+    ) -> Optional[str]:
         """
         Look up the run_id associated with an otid.
 
+        The lookup is SCOPED the same way the mapping is written (see
+        set_otid_run_mapping), so a client cannot read another tenant's
+        run by knowing its otid.
+
         Args:
             otid: The offline threading ID to look up
+            organization_id: the caller's organization
+            conversation_id: the conversation the request is on
+            principal_id: the caller's principal
+            namespace: "raw" for a client otid, "request" for a request token
 
         Returns:
             The run_id if found, None otherwise
         """
         try:
             client = await self.get_client()
-            key = f"{OTID_RUN_PREFIX}{otid}"
+            key = _the_otid_run_key(otid, organization_id, conversation_id, principal_id, namespace)
             return await client.get(key)
         except Exception as e:
-            logger.warning(f"Failed to lookup run_id for otid {otid}: {e}")
+            logger.warning(f"Failed to lookup run_id for otid {otid}: {type(e).__name__}")
             return None
 
     async def has_stream_chunks(self, run_id: str) -> bool:
@@ -594,16 +775,60 @@ class NoopAsyncRedisClient(AsyncRedisClient):
         self,
         conversation_id: str,
         token: str,
+        otid_hash: Optional[str] = None,
     ) -> Optional["Lock"]:
+        """The IN-PROCESS lock, when there is no Redis.
+
+        This client is the one the service gets when Redis is not
+        available, and before this the conversation lock was SKIPPED
+        there: the acquire and the release did nothing, so a second
+        turn started on a busy conversation.
+
+        The in-process lock is non-blocking - a busy conversation gets
+        the same busy 409 the Redis lock gives, so a queued SDK retry
+        cannot repeat the side effects - token-checked on release, and
+        TTL-bounded as a backstop. It is per process: it serialises the
+        turns within one worker, and it cannot serialise across
+        workers - which is why a deployment with more than one worker
+        and no Redis refuses the request with 503.
+        """
+        from letta.errors import ConversationBusyError
+        from letta.services import in_process_lock
+
+        try:
+            in_process_lock.acquire(conversation_id, token)
+        except in_process_lock.InProcessLockBusy as busy:
+            raise ConversationBusyError(
+                conversation_id=conversation_id,
+                lock_holder_token=busy.lock_holder_token,
+            )
         return None
 
-    async def release_conversation_lock(self, conversation_id: str) -> bool:
+    async def release_conversation_lock(self, conversation_id: str, token: Optional[str] = None) -> bool:
+        """Release the in-process lock, if this caller still holds it."""
+        from letta.services import in_process_lock
+
+        return in_process_lock.release(conversation_id, token)
+
+    async def set_otid_run_mapping(
+        self,
+        otid: str,
+        run_id: str,
+        organization_id: Optional[str] = None,
+        conversation_id: Optional[str] = None,
+        principal_id: Optional[str] = None,
+        namespace: str = "raw",
+    ) -> bool:
         return False
 
-    async def set_otid_run_mapping(self, otid: str, run_id: str) -> bool:
-        return False
-
-    async def get_run_id_by_otid(self, otid: str) -> Optional[str]:
+    async def get_run_id_by_otid(
+        self,
+        otid: str,
+        organization_id: Optional[str] = None,
+        conversation_id: Optional[str] = None,
+        principal_id: Optional[str] = None,
+        namespace: str = "raw",
+    ) -> Optional[str]:
         return None
 
     async def has_stream_chunks(self, run_id: str) -> bool:

@@ -43,14 +43,14 @@ class AsyncSSEMCPClient(AsyncBaseMCPClient):
                 headers=headers if headers else None,
                 auth=self.oauth_provider,
                 timeout=timeout,
-                httpx_client_factory=guarded_mcp_http_client,  # v0.16.42 R2S-6
+                httpx_client_factory=guarded_mcp_http_client,  # v0.16.42
             )
         else:
             sse_cm = sse_client(
                 url=server_config.server_url,
                 headers=headers if headers else None,
                 timeout=timeout,
-                httpx_client_factory=guarded_mcp_http_client,  # v0.16.42 R2S-6
+                httpx_client_factory=guarded_mcp_http_client,  # v0.16.42
             )
 
         sse_transport = await self.exit_stack.enter_async_context(sse_cm)

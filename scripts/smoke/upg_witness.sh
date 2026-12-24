@@ -18,7 +18,7 @@
 # smoke-data at /root/.letta (a .40-era line) ON TOP of the base /data/letta
 # mount, so gen 2 booted on the old layout and refused tools BY DESIGN
 # by design, tools refused). v2 writes its own per-generation overrides instead.
-# v3 (reviewer-authored, the duplicate-tool-call-policy migration): UPG_FROM=0.16.40.1|0.16.41 picks the
+# v3 (the duplicate-tool-call-policy migration): UPG_FROM=0.16.40.1|0.16.41 picks the
 # shipped version (provenance: OLD_IMAGE's startup.sh must match that tag's).
 # From 0.16.41 there is no layout move (both generations use /data/letta).
 # Both paths plant a duplicate tool-call policy in gen 1 (one saved through
@@ -60,9 +60,12 @@
 # (images, volumes, agent ID) are printed for the evidence file.
 #
 # Usage (from repo root; the images must already exist):
-#   UPG_FROM=0.16.40.1 OLD_IMAGE=letta-local:v0.16.40.1 NEW_IMAGE=letta-local:smoke scripts/smoke/upg_witness.sh
-#   UPG_FROM=0.16.41   OLD_IMAGE=letta-local:v0.16.41   NEW_IMAGE=letta-local:smoke scripts/smoke/upg_witness.sh
-#   UPG_FROM=0.16.42   OLD_IMAGE=letta-local:v0.16.42   NEW_IMAGE=letta-local:smoke scripts/smoke/upg_witness.sh
+#   UPG_FROM=0.16.40.1 OLD_IMAGE=theta:v0.16.40.1 NEW_IMAGE=theta:smoke scripts/smoke/upg_witness.sh
+#   UPG_FROM=0.16.41   OLD_IMAGE=theta:v0.16.41   NEW_IMAGE=theta:smoke scripts/smoke/upg_witness.sh
+#   UPG_FROM=0.16.42   OLD_IMAGE=theta:v0.16.42   NEW_IMAGE=theta:smoke scripts/smoke/upg_witness.sh
+#   UPG_FROM=0.16.44   OLD_IMAGE=theta:v0.16.44   NEW_IMAGE=theta:smoke UPG_MODE=compose|single scripts/smoke/upg_witness.sh
+#                                      (UPG_NEGATIVE=1 deletes the gen-1 agent between generations; the run
+#                                       must then exit nonzero with exactly the agent verdicts failing)
 #   UPG_SELF_TEST=1 scripts/smoke/upg_witness.sh      # verdict canaries only, no Docker
 set -uo pipefail
 
@@ -290,12 +293,14 @@ FAILED: New upgrade operations detected: [x]"
   [ "${SF}" = 0 ] && exit 0 || exit 1
 fi
 
-: "${UPG_FROM:?set UPG_FROM to the shipped version: 0.16.40.1, 0.16.41, 0.16.42 or 0.16.43}"
-case "${UPG_FROM}" in 0.16.40.1|0.16.41|0.16.42|0.16.43) ;; *) echo "UPG_FROM must be 0.16.40.1, 0.16.41, 0.16.42 or 0.16.43 (got ${UPG_FROM})" >&2; exit 2 ;; esac
+: "${UPG_FROM:?set UPG_FROM to the shipped version: 0.16.40.1, 0.16.41, 0.16.42, 0.16.43 or 0.16.44}"
+case "${UPG_FROM}" in 0.16.40.1|0.16.41|0.16.42|0.16.43|0.16.44) ;; *) echo "UPG_FROM must be 0.16.40.1, 0.16.41, 0.16.42, 0.16.43 or 0.16.44 (got ${UPG_FROM})" >&2; exit 2 ;; esac
 # v6 : 0.16.43 has its own witness (the keyless plants and the
 # .44 key introduction). It runs below, after the provenance check, and
 # never reaches the older flows.
-if [ "${UPG_FROM}" = "0.16.43" ]; then
+# v7 : 0.16.44 likewise (the .44 to .45 upgrade witness: the app
+# principals and the persisted database password across generations).
+if [ "${UPG_FROM}" = "0.16.43" ] || [ "${UPG_FROM}" = "0.16.44" ]; then
   : "${UPG_MODE:=compose}"
   case "${UPG_MODE}" in compose|single) ;; *) echo "UPG_MODE must be compose or single (got ${UPG_MODE})" >&2; exit 2 ;; esac
 fi
@@ -330,7 +335,7 @@ sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else sh
 OVR="$(mktemp -d)"
 # 0.16.41 moved LETTA_DIR to /data/letta; 0.16.42 keeps that layout. Only the
 # 0.16.40.1 generation still has its data under /root/.letta.
-if [ "${UPG_FROM}" = "0.16.41" ] || [ "${UPG_FROM}" = "0.16.42" ] || [ "${UPG_FROM}" = "0.16.43" ]; then OLD_DIR=/data/letta; else OLD_DIR=/root/.letta; fi
+if [ "${UPG_FROM}" = "0.16.41" ] || [ "${UPG_FROM}" = "0.16.42" ] || [ "${UPG_FROM}" = "0.16.43" ] || [ "${UPG_FROM}" = "0.16.44" ]; then OLD_DIR=/data/letta; else OLD_DIR=/root/.letta; fi
 cat > "${OVR}/gen1-0.16.41.yml" <<'YML'
 services:
   letta:
@@ -393,6 +398,14 @@ upg_psql() {  # SQL on stdin, inside the letta container. 0.16.41+: the generate
   compose exec -T letta sh -c 'PGPASSWORD=$(cat "${LETTA_DIR:-/data/letta}/pg_password" 2>/dev/null || printf %s "${POSTGRES_PASSWORD:-letta}") exec psql -h localhost -U letta -d letta -tA -v ON_ERROR_STOP=1'
 }
 
+upg44_psql() {  # SQL on stdin, inside the 0.16.44 SINGLE-mode container.
+  # The same form as upg_psql: the password is read INSIDE the container
+  # (from the persisted password file) and never appears in argv, so
+  # nothing that can list the container's processes can see it.
+  # $1 = the container's name.
+  docker exec -i "$1" sh -c 'PGPASSWORD=$(cat "${LETTA_DIR:-/data/letta}/pg_password" 2>/dev/null || printf %s "${POSTGRES_PASSWORD:-letta}") exec psql -h localhost -U letta -d letta -tA -v ON_ERROR_STOP=1'
+}
+
 echo "== ledger =="
 echo "  OLD_IMAGE=${OLD_IMAGE} id=$(docker image inspect --format '{{.Id}}' "${OLD_IMAGE}" 2>/dev/null || echo MISSING)"
 echo "  NEW_IMAGE=${NEW_IMAGE} id=$(docker image inspect --format '{{.Id}}' "${NEW_IMAGE}" 2>/dev/null || echo MISSING)"
@@ -403,6 +416,20 @@ TAG_SS="$(git show "v${UPG_FROM}:letta/server/startup.sh" 2>/dev/null | sha256 |
 echo "  OLD_IMAGE startup.sh sha256=${OLD_SS:-unavailable}; tag v${UPG_FROM} startup.sh sha256=${TAG_SS:-unavailable}"
 if [ -z "${OLD_SS}" ] || [ -z "${TAG_SS}" ] || [ "${OLD_SS}" != "${TAG_SS}" ]; then
   inv "OLD_IMAGE is not proven to be v${UPG_FROM} (startup.sh hash missing or different)"; exit 3
+fi
+# v4: gen 2 must run the code under test — the NEW_IMAGE carries the
+# org.opencontainers.image.revision label of the exact commit it was built
+# from, and that commit must not drift from HEAD in the code under test.
+echo "  OLD_IMAGE revision label=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "${OLD_IMAGE}" 2>/dev/null || echo MISSING)"
+NEW_REV="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "${NEW_IMAGE}" 2>/dev/null || echo MISSING)"
+echo "  NEW_IMAGE revision label=${NEW_REV}"
+if [ -z "${NEW_REV}" ] || [ "${NEW_REV}" = "MISSING" ]; then
+  inv "NEW_IMAGE carries no org.opencontainers.image.revision label (build with --label org.opencontainers.image.revision=<full sha>)"; exit 3
+fi
+if git diff --quiet "${NEW_REV}" HEAD -- Dockerfile init.sql letta/ pyproject.toml uv.lock compose.yaml; then
+  echo "  NEW_IMAGE revision ${NEW_REV}: no code drift against HEAD (Dockerfile init.sql letta/ pyproject.toml uv.lock compose.yaml)"
+else
+  inv "NEW_IMAGE revision ${NEW_REV} differs from HEAD in the code under test"; exit 3
 fi
 reset_volumes
 
@@ -657,6 +684,631 @@ print(f"{m.group(1)}|{m.group(2)}" if m else "")' <<< "${V2_REPORT}")"
   exit 1
 }
 
+# ===========================================================================
+# v7 : the 0.16.44 -> 0.16.45 upgrade witness (run_44_witness). Self-
+# contained like the .43 compose witness: it dispatches before the shared
+# flows and exits through its own gate.
+#
+# Gen 1 is the .44 image (OLD_IMAGE; provenance already checked) under the
+# encryption key the .44 introduced — the state a current .44 operator
+# holds. The witness never touches data routes with the server password:
+# everything is planted through the .44 app principals (the app, its
+# linked user, its credential, its ES256 identity), the path the .44
+# release shipped for data-route access. Two apps are made; the first owns
+# the agent (a marker in its human block, a secret in its tool-execution
+# environment); the second exists only to be refused.
+#
+# UPG_MODE=compose: gen 1 runs the shipped .44 compose.yaml restored from
+# the tag (git show, never a checkout) with the witness .env (the database
+# password, the server password, THE SAME encryption key both generations
+# use); gen 2 swaps the checkout's compose.yaml in and ONLY letta_server's
+# image changes — letta_db stays on its shipped image and bind.
+# UPG_MODE=single: gen 1 is `docker run` of the .44 image on a named
+# /data/letta volume with NO database password given (the image generates
+# one and persists it); gen 2 is the new image on the same volume. The
+# persisted password file's SHA-256 is printed in the ledger (never the
+# value) and must be byte-identical before and after; gen 2's log must
+# show no password generation.
+#
+# Gen 2 (NEW_IMAGE, the .45 image) must: answer /v1/admin/posture (200);
+# keep refusing the server password on a data route (403, the default
+# deny); keep the app credential authenticating on a data route with a
+# fresh assertion (200); keep the app-scoped agent readable by its app
+# (200, the marker intact) and 404 to the second app; still decrypt the
+# gen-1 secret under the same key (the value returns in the agent body);
+# and pass `alembic check` on the upgraded database.
+#
+# UPG_NEGATIVE=1 deletes the gen-1 agent through the API between the
+# generations (with its own app's credential). The run must then exit
+# nonzero with exactly the agent-death verdicts failing — the readable
+# verdict and the decrypt verdict fail, everything else still passes, and
+# the counters line shows FAIL=2. Without a control that can fail, the
+# witness proves nothing.
+# ===========================================================================
+
+run_44_witness() {
+  NEG="${UPG_NEGATIVE:-0}"
+  W44="$(mktemp -d)"
+  PROJ44="${PROJECT}-44"
+  LETTA44="${PROJ44}-letta"
+  W44_PW="upg45pg-$(openssl rand -hex 12)"
+  ORIG_TRAP="$(trap -p EXIT)"
+  # where the USER's config file lives in the container: LETTA_DIR (the
+  # .41+ layout puts it under /data/letta), with the pre-.41 path as
+  # the fallback
+  LETTA44_DIR="/data/letta"
+  cleanup44() {
+    if [ "${UPG_MODE}" = "compose" ]; then
+      docker compose --project-directory "${W44}" --env-file "${W44}/.env" -f "${W44}/compose.gen2.yml" -p "${PROJ44}" down -v >/dev/null 2>&1 || true
+      docker volume rm -f "${PROJ44}-data" >/dev/null 2>&1 || true
+    else
+      docker rm -f "${LETTA44}" >/dev/null 2>&1 || true
+      docker volume rm -f "${PROJ44}-data" >/dev/null 2>&1 || true
+      docker volume rm -f "${PROJ44}-pgdata" >/dev/null 2>&1 || true
+    fi
+    rm -rf "${W44}"
+    eval "${ORIG_TRAP}"
+  }
+  trap cleanup44 EXIT
+
+  up44() {  # $1 image, $2 compose file to use (compose mode only)
+    if [ "${UPG_MODE}" = "compose" ]; then
+      docker compose --project-directory "${W44}" --env-file "${W44}/.env" -f "${W44}/$2" -f "${W44}/ovr-ports.yml" -f "${W44}/ovr-vol.yml" -f "${W44}/ovr-img.yml" -p "${PROJ44}" up -d >/dev/null
+    else
+      docker rm -f "${LETTA44}" >/dev/null 2>&1 || true
+      docker run -d --name "${LETTA44}" -p "127.0.0.1:${PORT}:8283" \
+        --add-host host.docker.internal:host-gateway \
+        -v "${PROJ44}-data:/data/letta" \
+        -v "${PROJ44}-pgdata:/var/lib/postgresql/data" \
+        --env-file "${W44}/single.env" "$1" >/dev/null
+    fi
+  }
+  stop44() {
+    if [ "${UPG_MODE}" = "compose" ]; then
+      docker compose --project-directory "${W44}" --env-file "${W44}/.env" -f "${W44}/compose.cur.yml" -p "${PROJ44}" stop letta_server >/dev/null 2>&1 || true
+    else
+      docker stop "${LETTA44}" >/dev/null 2>&1 || true
+    fi
+  }
+  wait44() {
+    for _ in $(seq 1 120); do
+      curl -sf "${H[@]}" "${BASE}/v1/health" >/dev/null 2>&1 && return 0
+      sleep 2
+    done
+    return 1
+  }
+  exec44() {  # run a command inside the CURRENT generation's server container
+    if [ "${UPG_MODE}" = "compose" ]; then
+      docker compose --project-directory "${W44}" --env-file "${W44}/.env" -f "${W44}/compose.cur.yml" -p "${PROJ44}" exec -T letta_server "$@"
+    else
+      docker exec -i "${LETTA44}" "$@"
+    fi
+  }
+  cp44() {  # $1 host file, $2 container path — into the CURRENT generation's container
+    if [ "${UPG_MODE}" = "compose" ]; then
+      docker compose --project-directory "${W44}" --env-file "${W44}/.env" -f "${W44}/compose.cur.yml" -p "${PROJ44}" cp "$1" "letta_server:$2" >/dev/null
+    else
+      docker cp "$1" "${LETTA44}:$2" >/dev/null
+    fi
+  }
+  cp_mint() {
+    cp44 "${W44}/mint.py" "/tmp/upg45-mint.py"
+    MINT_PY="/tmp/upg45-mint.py"
+  }
+  # the mint helper travels into the server container (the host python is
+  # not assumed to have jwt/cryptography; the image ships both)
+  cat > "${W44}/mint.py" <<'PY44M'
+import json, sys
+import jwt
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ec import generate_private_key, SECP256R1
+
+if sys.argv[1] == "keygen":
+    PEM = sys.argv[2]
+    key = generate_private_key(SECP256R1())
+    pem = key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+    open(PEM, "wb").write(pem)
+    jwk = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(key.public_key()))
+    jwk["kid"] = "upg45-1"
+    jwk["alg"] = "ES256"
+    print(json.dumps({"app_assertion": {"public_keys": [jwk], "algorithms": ["ES256"]}, "provisioning": "preprovisioned"}))
+elif sys.argv[1] == "mint":
+    req = json.load(open(sys.argv[2]))
+    pem = open(req["pem"], "rb").read()
+    now = int(__import__("time").time())
+    print(jwt.encode(
+        {"iss": req["iss"], "aud": req["aud"], "sub": req["sub"], "iat": now, "exp": now + 240},
+        pem, algorithm="ES256", headers={"kid": "upg45-1"}))
+PY44M
+
+  app_setup() {  # $1 app name -> sets APP_ID APP_KEY APP_USER; the identity config rides in the container
+    APP_ID="$(curl -s -X POST "${H[@]}" "${BASE}/v1/admin/apps" -H "Content-Type: application/json" \
+      -d "{\"name\": \"$1\"}" | python3 -c 'import sys, json; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+    [ -n "${APP_ID}" ] || { inv "44 plant: the app was not created ($1)"; exit 3; }
+    APP_USER="$(curl -s -X POST "${H[@]}" "${BASE}/v1/admin/apps/${APP_ID}/users" -H "Content-Type: application/json" \
+      -d "{\"name\": \"$1-user\", \"external_issuer\": \"${APP_ID}\", \"external_subject\": \"upg\"}" \
+      | python3 -c 'import sys, json; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+    [ -n "${APP_USER}" ] || { inv "44 plant: the app user was not created ($1)"; exit 3; }
+    APP_KEY="$(curl -s -X POST "${H[@]}" "${BASE}/v1/admin/apps/${APP_ID}/credentials" -H "Content-Type: application/json" -d '{}' \
+      | python3 -c 'import sys, json; print(json.load(sys.stdin).get("token",""))' 2>/dev/null || true)"
+    [ -n "${APP_KEY}" ] || { inv "44 plant: the app credential was not issued ($1)"; exit 3; }
+    # the keypair and the identity config live inside the server container;
+    # only the public config leaves it (the PUT body), the PEM never does
+    exec44 python3 "${MINT_PY}" keygen "/tmp/upg45-app-${APP_ID}.pem" > "${W44}/put.json" \
+      || { inv "44 plant: the identity keypair was not generated ($1)"; exit 3; }
+    # the PEM lives in this generation's container; the witness keeps a
+    # 0600 copy in the throwaway scratch and re-plants it before every
+    # mint (gen 2 is a fresh container)
+    exec44 cat "/tmp/upg45-app-${APP_ID}.pem" > "${W44}/app-${APP_ID}.pem"
+    chmod 600 "${W44}/app-${APP_ID}.pem"
+    ID_PUT="$(curl -s -o /dev/null -w '%{http_code}' -X PUT "${H[@]}" "${BASE}/v1/admin/apps/${APP_ID}/identity" \
+      -H "Content-Type: application/json" --data @"${W44}/put.json")"
+    case "${ID_PUT}" in
+      200|201) ok "44 plant: the ES256 identity config is set for $1" ;;
+      *)       inv "44 plant: the identity config PUT answered ${ID_PUT:-none} ($1)"; exit 3 ;;
+    esac
+    # app creation auto-attaches a dedicated organization (one transaction:
+    # the app, its organization, the attachment, the audit event) — no
+    # manual attach here, and none is possible (409 by design)
+  }
+  app_assert() {  # $1 app id -> sets ASSERT44 (a fresh assertion, minted in the container with that app's own key)
+    cp44 "${W44}/app-$1.pem" "/tmp/upg45-app-$1.pem"
+    printf '{"iss": "%s", "pem": "/tmp/upg45-app-%s.pem", "aud": "%s", "sub": "upg"}\n' "$1" "$1" "${DEPLOY_ID}" > "${W44}/mint-in.json"
+    cp44 "${W44}/mint-in.json" "/tmp/upg45-in.json"
+    ASSERT44="$(exec44 python3 "${MINT_PY}" mint "/tmp/upg45-in.json" 2>"${W44}/mint-err-$1.txt" | tail -1)"
+    if [ -z "${ASSERT44}" ]; then
+      echo "  diag  the mint's stderr for $1:"
+      tr -s '[:space:]' ' ' < "${W44}/mint-err-$1.txt" | head -c 400
+      echo
+    fi
+    [ -n "${ASSERT44}" ] || { inv "44: the assertion was not minted (app $1)"; exit 3; }
+  }
+
+  # ---------------------------------------------------------------- setup
+  if [ "${UPG_MODE}" = "compose" ]; then
+    git show "v0.16.44:compose.yaml" > "${W44}/compose.gen1.yml"
+    # the compose files bind ./init.sql and ./nginx.conf relative to the
+    # project directory: gen 1 is the .44 stack's own files (the db volume
+    # initializes once, from the .44 generation)
+    git show "v0.16.44:init.sql" > "${W44}/init.sql"
+    git show "v0.16.44:nginx.conf" > "${W44}/nginx.conf"
+    cp compose.yaml "${W44}/compose.gen2.yml"
+    cp "${W44}/compose.gen1.yml" "${W44}/compose.cur.yml"
+    printf '%s=%s\n' LETTA_PG_PASSWORD "${W44_PW}" > "${W44}/.env"
+    printf '%s=%s\n' LETTA_PG_USER letta >> "${W44}/.env"
+    printf '%s=%s\n' LETTA_PG_DB letta >> "${W44}/.env"
+    printf '%s=%s\n' LETTA_DB_HOST letta-db >> "${W44}/.env"
+    printf '%s=%s\n' LETTA_SERVER_SECURE true >> "${W44}/.env"
+    printf '%s=%s\n' LETTA_SERVER_PASSWORD "${PASSWORD}" >> "${W44}/.env"
+    printf '%s=%s\n' LETTA_ENCRYPTION_KEY "${LETTA_ENCRYPTION_KEY}" >> "${W44}/.env"
+    printf '%s=%s\n' OLLAMA_BASE_URL http://host.docker.internal:11434/v1 >> "${W44}/.env"
+    chmod 600 "${W44}/.env"
+    printf 'services:\n  letta_server:\n    ports: !override ["127.0.0.1:%s:8283"]\n  letta_db:\n    ports: !override ["127.0.0.1:55434:5432"]\n  letta_nginx:\n    ports: !override ["127.0.0.1:8182:80"]\n' "${PORT}" > "${W44}/ovr-ports.yml"
+    # the operator's own state directory, on a named volume so it
+    # survives the generation swap (the container is recreated for gen
+    # 2; the shipped compose stack has no /data/letta mount, so a
+    # planted conf.yaml would be lost with the container)
+    printf 'services:\n  letta_server:\n    volumes:\n      - %s-data:/data/letta\nvolumes:\n  %s-data:\n' "${PROJ44}" "${PROJ44}" > "${W44}/ovr-vol.yml"
+    printf 'services:\n  letta_server:\n    image: %s\n' "${OLD_IMAGE}" > "${W44}/ovr-img.yml"
+  else
+    printf '%s=%s\n' LETTA_SERVER_SECURE true > "${W44}/single.env"
+    printf '%s=%s\n' LETTA_SERVER_PASSWORD "${PASSWORD}" >> "${W44}/single.env"
+    # deliberately NO LETTA_ENCRYPTION_KEY here: the documented
+    # single-container default is the key file the image generates under
+    # /data/letta/keys on first boot, and the ledger below proves that
+    # generated file survives the upgrade byte for byte
+    printf '%s=%s\n' OLLAMA_BASE_URL http://host.docker.internal:11434/v1 >> "${W44}/single.env"
+    printf '%s=%s\n' PORT 8283 >> "${W44}/single.env"
+    docker volume rm -f "${PROJ44}-data" >/dev/null 2>&1 || true
+    docker volume rm -f "${PROJ44}-pgdata" >/dev/null 2>&1 || true
+  fi
+
+  echo "== 0.16.44 gen 1: ${OLD_IMAGE} (${UPG_MODE}) =="
+  if [ "${UPG_MODE}" = "compose" ]; then
+    up44 "${OLD_IMAGE}" compose.gen1.yml || { inv "44 gen-1 compose up failed"; exit 3; }
+  else
+    up44 "${OLD_IMAGE}" || { inv "44 gen-1 single up failed"; exit 3; }
+  fi
+  if ! wait44; then
+    echo "  diag  the gen-1 server's last log lines (values filtered):"
+    if [ "${UPG_MODE}" = "compose" ]; then
+      docker compose --project-directory "${W44}" --env-file "${W44}/.env" -f "${W44}/compose.gen1.yml" -p "${PROJ44}" logs --no-log-prefix letta_server 2>/dev/null | grep -viE "PASSWORD|SECRET|KEY=" | tail -12
+    else
+      docker logs "${LETTA44}" 2>&1 | grep -viE "PASSWORD|SECRET|KEY=" | tail -12
+    fi
+    inv "44 gen-1 never became healthy"; exit 3
+  fi
+  ok "44 gen-1: the .44 generation is up under its key (${UPG_MODE})"
+
+  if [ "${UPG_MODE}" = "single" ]; then
+    KEY_SHA_BEFORE="$(exec44 sh -c 'sha256sum "${LETTA_DIR:-/data/letta}/keys/encryption_key" 2>/dev/null' | cut -c1-64)"
+    if [ -n "${KEY_SHA_BEFORE}" ]; then
+      ok "44 gen-1 single: the generated encryption key file exists (sha256 ${KEY_SHA_BEFORE:0:12}... recorded)"
+    else
+      inv "44 gen-1 single: the generated encryption key file is missing"; exit 3
+    fi
+    # the generated database password: only its digest is ever printed
+    PW_SHA_BEFORE="$(exec44 sh -c 'sha256sum "${LETTA_DIR:-/data/letta}/pg_password" 2>/dev/null' | cut -c1-64)"
+    case "${PW_SHA_BEFORE}" in
+      [0-9a-f]*) ok "44 gen-1 single: the persisted database password file exists (sha256 ${PW_SHA_BEFORE:0:12}... recorded)" ;;
+      *) inv "44 gen-1 single: no persisted database password file (sha: ${PW_SHA_BEFORE:-none})"; exit 3 ;;
+    esac
+  fi
+
+  # the mint helper into the gen-1 container; the deployment id for the audience
+  cp_mint
+  DEPLOY_ID="$(curl -s "${H[@]}" "${BASE}/v1/admin/posture" | python3 -c 'import sys, json; print(json.load(sys.stdin).get("deployment_id",""))' 2>/dev/null || true)"
+  [ -n "${DEPLOY_ID}" ] || { inv "44 gen-1: no deployment id in the posture answer"; exit 3; }
+
+  # the plants: two apps; the first owns the agent
+  app_setup "upg45-app-a-${MARK}"
+  APP1_ID="${APP_ID}"; APP1_KEY="${APP_KEY}"
+  app_setup "upg45-app-b-${MARK}"
+  APP2_ID="${APP_ID}"; APP2_KEY="${APP_KEY}"
+  echo "  APP1_ID=${APP1_ID}"
+  echo "  APP2_ID=${APP2_ID}"
+
+  app_assert "${APP1_ID}"
+  SECRET44="upg45-secret-${MARK}"
+  # the decryption probe: a sandboxed custom tool that reads the agent's
+  # own UPG_SECRET out of its environment; it runs through the direct
+  # agent tool route, which needs no LLM
+  TOOL44="$(curl -s -X POST "${BASE}/v1/tools/" \
+    -H "Authorization: Bearer ${APP1_KEY}" -H "X-Letta-User-Assertion: ${ASSERT44}" \
+    -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" \
+    -d '{"json_schema": {"name": "upg45_secret_probe", "description": "returns the agent secret", "parameters": {"type": "object", "properties": {}, "required": []}}, "source_code": "def upg45_secret_probe():\n    import os\n    return os.environ.get(\"UPG_SECRET\", \"\")"}' \
+    | python3 -c 'import sys, json; d = json.load(sys.stdin); print(d.get("id") or "ERR:" + str(d.get("detail"))[:160])' 2>/dev/null || true)"
+  case "${TOOL44}" in
+    tool-*) ok "44 plant: the sandboxed secret probe tool exists (created with the app credential)" ;;
+    *)      inv "44 plant: the probe tool creation failed (${TOOL44:-none})"; exit 3 ;;
+  esac
+  APP_AGENT="$(curl -s -X POST "${BASE}/v1/agents/" \
+    -H "Authorization: Bearer ${APP1_KEY}" -H "X-Letta-User-Assertion: ${ASSERT44}" \
+    -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" \
+    -d "{\"model\": \"ollama/nemotron-3-nano:4b\", \"embedding\": \"ollama/embeddinggemma:latest\", \"model_settings\": {\"provider_type\": \"ollama\", \"temperature\": 0.0}, \"memory_blocks\": [{\"label\": \"human\", \"value\": \"${MARK}\"}], \"secrets\": {\"UPG_SECRET\": \"${SECRET44}\"}, \"tool_ids\": [\"${TOOL44}\"]}" \
+    | python3 -c 'import sys, json; d = json.load(sys.stdin); print(d.get("id") or "ERR:" + str(d.get("detail"))[:200])' 2>/dev/null || true)"
+  case "${APP_AGENT}" in
+    agent-*) ok "44 plant: the app-scoped agent exists (created with the app credential and a verified assertion)" ;;
+    ERR:*)   inv "44 plant: the app-scoped agent creation failed (${APP_AGENT})"; exit 3 ;;
+    *)       inv "44 plant: the app-scoped agent creation gave no answer"; exit 3 ;;
+  esac
+  echo "  APP_AGENT=${APP_AGENT}"
+  G1_RUN="$(curl -s --max-time 120 -X POST "${BASE}/v1/agents/${APP_AGENT}/tools/upg45_secret_probe/run" \
+    -H "Authorization: Bearer ${APP1_KEY}" -H "X-Letta-User-Assertion: ${ASSERT44}" \
+    -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" -d '{"args": {}}' 2>/dev/null || true)"
+  G1_RET="$(python3 -c 'import json, sys
+try: print(str(json.load(sys.stdin).get("func_return") or ""))
+except Exception: print("")' 2>/dev/null <<< "${G1_RUN}" || true)"
+  if [ "${G1_RET}" = "${SECRET44}" ]; then
+    ok "44 plant: the gen-1 secret sits encrypted for the agent (the probe tool returns the value to its app under the gen-1 key)"
+  else
+    inv "44 plant: the planted secret did not take (the probe returned: ${G1_RET:-nothing})"; exit 3
+  fi
+
+  # ---- the .45 telemetry plants (the seeded cases from the plan) ----
+  # (a) old provider-trace rows, written straight into the database, so
+  #     the gen-2 retention job has something to purge. The rows are
+  #     created_at 30 days old: past the 7-day window.
+  if [ "${UPG_MODE}" = "compose" ]; then
+    up44 "${OLD_IMAGE}" compose.gen1.yml || { inv "44 telemetry plant: gen 1 did not come back up"; exit 3; }
+  else
+    up44 "${OLD_IMAGE}" || { inv "44 telemetry plant: gen 1 did not come back up"; exit 3; }
+  fi
+  if ! wait44; then inv "44 telemetry plant: gen 1 did not become healthy"; exit 3; fi
+  # the app's OWN organization (the app creation auto-attaches a
+  # dedicated one): the admin app route carries it
+  TRACE_ORG="$(curl -s "${H[@]}" "${BASE}/v1/admin/apps/${APP1_ID}" | python3 -c 'import sys, json
+try:
+    d = json.load(sys.stdin)
+    orgs = d.get("organizations") or []
+    print(orgs[0].get("organization_id","") if orgs else "")
+except Exception: print("")' 2>/dev/null || true)"
+  if [ -n "${TRACE_ORG}" ]; then
+    if [ "${UPG_MODE}" = "compose" ]; then
+      TRACE_PSQL="docker compose --project-directory ${W44} --env-file ${W44}/.env -f ${W44}/compose.cur.yml -p ${PROJ44} exec -T letta_db psql -U letta -d letta -tA -v ON_ERROR_STOP=1"
+    else
+      TRACE_PSQL="upg44_psql ${LETTA44}"
+    fi
+    for _i in 1 2; do
+      eval "${TRACE_PSQL}" <<< "INSERT INTO provider_traces (id, request_json, response_json, step_id, created_at, organization_id) VALUES ('provider_trace-0000${_i}000-0000-0000-00000000000${_i}', '{\"prompt\": \"old\"}', '{\"completion\": \"old\"}', 'step-old-${_i}', NOW() - INTERVAL '30 days', '${TRACE_ORG}') ON CONFLICT (id) DO NOTHING;" >/dev/null 2>&1 || true
+    done
+    TRACE_PLANTED="$(eval "${TRACE_PSQL}" <<< "SELECT count(*) FROM provider_traces WHERE id LIKE 'provider_trace-0000%';" 2>/dev/null | tr -d '[:space:]' || true)"
+    case "${TRACE_PLANTED}" in
+      2) ok "44 telemetry plant: two old provider-trace rows are in the database (created_at 30 days old, past the 7-day window)" ;;
+      *) inv "44 telemetry plant: the old provider-trace rows did not take (count ${TRACE_PLANTED:-none})" ;;
+    esac
+  else
+    inv "44 telemetry plant: no organization to plant the old provider-trace rows in"; exit 3
+  fi
+
+  # (b) the explicit True, in the SERVER's environment: the operator set
+  #     it on purpose, so the capture must stay ON across the upgrade
+  #     UPG_NEG_NO_TRACE=1 omits it (the negative control: that check
+  #     must then fail).
+  if [ "${UPG_NEG_NO_TRACE:-0}" != "1" ]; then
+    if [ "${UPG_MODE}" = "compose" ]; then
+      printf '%s=%s\n' LETTA_TRACK_PROVIDER_TRACE true >> "${W44}/.env"
+    else
+      printf '%s=%s\n' LETTA_TRACK_PROVIDER_TRACE true >> "${W44}/single.env"
+    fi
+    ok "44 telemetry plant: the explicit LETTA_TRACK_PROVIDER_TRACE=true is set for the upgraded generation"
+  else
+    ok "44 telemetry plant (negative): the explicit LETTA_TRACK_PROVIDER_TRACE=true is NOT set"
+  fi
+
+  # (b2) the retention window: UPG_NEG_LONG_RETENTION=1 makes it 3650
+  #      days, so the old rows are never old enough and the purge check
+  #      must fail.
+  if [ "${UPG_NEG_LONG_RETENTION:-0}" = "1" ]; then
+    if [ "${UPG_MODE}" = "compose" ]; then
+      printf '%s=%s\n' LETTA_TELEMETRY_PROVIDER_TRACE_RETENTION_DAYS 3650 >> "${W44}/.env"
+    else
+      printf '%s=%s\n' LETTA_TELEMETRY_PROVIDER_TRACE_RETENTION_DAYS 3650 >> "${W44}/single.env"
+    fi
+    ok "44 telemetry plant (negative): the retention window is 3650 days, so the old rows are never old enough"
+  fi
+
+  # (c) a user conf.yaml with track_provider_trace: true — the operator's
+  #     OWN file must not be overridden by the shipped /app/conf.yaml.
+  #     UPG_NEG_NO_TRACE=1 omits it too (the negative control: with
+  #     neither the env var nor the operator's file setting the key, the
+  #     capture is off, so the explicit-True check must fail).
+  if [ "${UPG_NEG_NO_TRACE:-0}" != "1" ]; then
+    printf 'letta:\n  track_provider_trace: true\n' > "${W44}/user-conf.yaml"
+  else
+    # the negative control: the operator's file does NOT set the key.
+    # It is still planted, so a file left over from an earlier run on
+    # the shared volume cannot enable the capture behind the control's
+    # back.
+    printf 'letta:\n  track_provider_trace: false\n' > "${W44}/user-conf.yaml"
+  fi
+  if [ "${UPG_MODE}" = "compose" ]; then
+    docker compose --project-directory "${W44}" --env-file "${W44}/.env" -f "${W44}/compose.cur.yml" -p "${PROJ44}" cp "${W44}/user-conf.yaml" "letta_server:${LETTA44_DIR}/conf.yaml" >/dev/null 2>&1 || true
+  else
+    docker cp "${W44}/user-conf.yaml" "${LETTA44}:${LETTA44_DIR}/conf.yaml" >/dev/null 2>&1 || true
+  fi
+  if [ "${UPG_NEG_NO_TRACE:-0}" != "1" ]; then
+    ok "44 telemetry plant: the operator's own conf.yaml (track_provider_trace: true) is planted"
+  else
+    ok "44 telemetry plant (negative): the operator's own conf.yaml does NOT set the key"
+  fi
+
+  stop44
+  if [ "${NEG}" = "1" ]; then
+    # the negative control: the gen-1 agent is deleted through the API
+    # between the generations (with its own app's credential)
+    if [ "${UPG_MODE}" = "compose" ]; then up44 "${OLD_IMAGE}" compose.gen1.yml; else up44 "${OLD_IMAGE}"; fi
+    if ! wait44; then inv "44 negative control: gen 1 did not come back up"; exit 3; fi
+    cp_mint
+    app_assert "${APP1_ID}"
+    NEG_DEL="$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "${BASE}/v1/agents/${APP_AGENT}" \
+      -H "Authorization: Bearer ${APP1_KEY}" -H "X-Letta-User-Assertion: ${ASSERT44}" -H "User-Agent: letta-client/1.0" || true)"
+    case "${NEG_DEL}" in
+      200) ok "44 negative control: the gen-1 agent deleted through the API (HTTP 200)" ;;
+      *)   inv "44 negative control: the agent delete answered ${NEG_DEL:-none}"; exit 3 ;;
+    esac
+    stop44
+  fi
+
+  # ---------------------------------------------------------------- gen 2
+  echo "== 0.16.44 gen 2: ${NEW_IMAGE} (${UPG_MODE}) =="
+  if [ "${UPG_MODE}" = "compose" ]; then
+    printf 'services:\n  letta_server:\n    image: %s\n' "${NEW_IMAGE}" > "${W44}/ovr-img.yml"
+    cp "${W44}/compose.gen2.yml" "${W44}/compose.cur.yml"
+  fi
+  GEN2_LOG="${W44}/gen2.log"
+  if [ "${UPG_MODE}" = "single" ]; then
+    up44 "${NEW_IMAGE}" || { inv "44 gen-2 single up failed"; exit 3; }
+    docker logs "${LETTA44}" > "${GEN2_LOG}" 2>&1
+  else
+    up44 "${NEW_IMAGE}" compose.gen2.yml || { inv "44 gen-2 compose up failed"; exit 3; }
+    docker compose --project-directory "${W44}" --env-file "${W44}/.env" -f "${W44}/compose.gen2.yml" -p "${PROJ44}" logs letta_server > "${GEN2_LOG}" 2>&1
+  fi
+  if ! wait44; then
+    echo "  diag  the gen-2 server's last log lines (values filtered):"
+    grep -viE "PASSWORD|SECRET|KEY=" "${GEN2_LOG}" | tail -12
+    inv "44 gen-2 never became healthy"; exit 3
+  fi
+  ok "44 gen-2: the .45 generation is up on the upgraded state (${UPG_MODE})"
+
+  if [ "${UPG_MODE}" = "single" ]; then
+    KEY_SHA_AFTER="$(exec44 sh -c 'sha256sum "${LETTA_DIR:-/data/letta}/keys/encryption_key" 2>/dev/null' | cut -c1-64)"
+    if [ -n "${KEY_SHA_AFTER}" ] && [ "${KEY_SHA_AFTER}" = "${KEY_SHA_BEFORE}" ]; then
+      ok "44 gen-2 single: the generated encryption key file is byte-identical across the upgrade (sha256 unchanged)"
+    else
+      bad "44 gen-2 single: the generated encryption key file changed or vanished (before ${KEY_SHA_BEFORE:-none}, after ${KEY_SHA_AFTER:-none})"
+    fi
+    PW_SHA_AFTER="$(exec44 sh -c 'sha256sum "${LETTA_DIR:-/data/letta}/pg_password" 2>/dev/null' | cut -c1-64)"
+    echo "  password file sha256 before=${PW_SHA_BEFORE:0:12}... after=${PW_SHA_AFTER:0:12}... (the values are never printed)"
+    if [ -n "${PW_SHA_AFTER}" ] && [ "${PW_SHA_AFTER}" = "${PW_SHA_BEFORE}" ]; then
+      ok "44 gen-2 single: the persisted database password file is byte-identical (sha256 unchanged)"
+    else
+      bad "44 gen-2 single: the persisted database password changed (before ${PW_SHA_BEFORE:-none}, after ${PW_SHA_AFTER:-none})"
+    fi
+    # the internal Redis prints its own "generated password" line, which
+    # says nothing about the persisted database password: redis lines are
+    # excluded and the rest must be about generating or writing one
+    GEN_PWD_LINES="$(grep -iE 'password' "${GEN2_LOG}" | grep -vi 'redis' | grep -icE 'generat|wrote' || true)"
+    case "${GEN_PWD_LINES}" in
+      0) ok "44 gen-2 single: the gen-2 log shows no database password generation (redis excluded)" ;;
+      *) bad "44 gen-2 single: the gen-2 log mentions database password generation (${GEN_PWD_LINES} line(s))" ;;
+    esac
+  fi
+
+  # the mint helper into the gen-2 container; fresh assertions for both apps
+  cp_mint
+  G2_DEPLOY="$(curl -s "${H[@]}" "${BASE}/v1/admin/posture" | python3 -c 'import sys, json; print(json.load(sys.stdin).get("deployment_id",""))' 2>/dev/null || true)"
+  [ "${G2_DEPLOY}" = "${DEPLOY_ID}" ] || echo "  diag  the deployment id changed across the upgrade (${DEPLOY_ID:-none} -> ${G2_DEPLOY:-none}); the fresh assertions use gen 2's"
+  DEPLOY_ID="${G2_DEPLOY:-${DEPLOY_ID}}"
+
+  P_CODE="$(curl -s -o /dev/null -w '%{http_code}' "${H[@]}" "${BASE}/v1/admin/posture" || true)"
+  case "${P_CODE}" in
+    200) ok "44 v1: GET /v1/admin/posture answers 200 on the upgraded generation" ;;
+    *)   bad "44 v1: posture answered ${P_CODE:-none}, not 200" ;;
+  esac
+
+  SP_CODE="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${PASSWORD}" -H "User-Agent: letta-client/1.0" "${BASE}/v1/agents/" || true)"
+  case "${SP_CODE}" in
+    403) ok "44 v2: the server password is still refused on a data route (403, the default deny)" ;;
+    *)   bad "44 v2: the server password on a data route answered ${SP_CODE:-none}, not 403" ;;
+  esac
+
+  app_assert "${APP1_ID}"
+  A1_CODE="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${APP1_KEY}" -H "X-Letta-User-Assertion: ${ASSERT44}" -H "User-Agent: letta-client/1.0" "${BASE}/v1/agents/" || true)"
+  case "${A1_CODE}" in
+    200) ok "44 v3: the gen-1 app credential still authenticates on a data route (200, a fresh assertion)" ;;
+    *)
+      bad "44 v3: the app credential on a data route answered ${A1_CODE:-none}, not 200" ;;
+  esac
+
+  app_assert "${APP1_ID}"
+  G2_CODE="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${APP1_KEY}" -H "X-Letta-User-Assertion: ${ASSERT44}" -H "User-Agent: letta-client/1.0" "${BASE}/v1/agents/${APP_AGENT}" 2>/dev/null || true)"
+  G2_BODY=""
+  if [ "${G2_CODE}" = "200" ]; then
+    G2_BODY="$(curl -s -H "Authorization: Bearer ${APP1_KEY}" -H "X-Letta-User-Assertion: ${ASSERT44}" -H "User-Agent: letta-client/1.0" "${BASE}/v1/agents/${APP_AGENT}" 2>/dev/null || true)"
+  fi
+  V4_FAILED=0; V5_FAILED=0
+  M44_CODE="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${APP1_KEY}" -H "X-Letta-User-Assertion: ${ASSERT44}" -H "User-Agent: letta-client/1.0" "${BASE}/v1/agents/${APP_AGENT}/core-memory/blocks/human" 2>/dev/null || true)"
+  M44_BODY=""
+  if [ "${M44_CODE}" = "200" ]; then
+    M44_BODY="$(curl -s -H "Authorization: Bearer ${APP1_KEY}" -H "X-Letta-User-Assertion: ${ASSERT44}" -H "User-Agent: letta-client/1.0" "${BASE}/v1/agents/${APP_AGENT}/core-memory/blocks/human" 2>/dev/null || true)"
+  fi
+  if [ "${G2_CODE}" = "200" ] && [ "${M44_CODE}" = "200" ] && grep -qF "${MARK}" <<< "${M44_BODY}"; then
+    ok "44 v4 agent: the app-scoped agent is readable by its app (200 on the agent and its memory, the gen-1 marker intact)"
+  else
+    V4_FAILED=1
+    bad "44 v4 agent: the app-scoped agent did not load for its app (agent HTTP ${G2_CODE:-none}, memory HTTP ${M44_CODE:-none}, marker $(grep -cF "${MARK}" <<< "${M44_BODY}" || echo 0))"
+  fi
+  app_assert "${APP1_ID}"
+  G2_RUN="$(curl -s --max-time 120 -X POST "${BASE}/v1/agents/${APP_AGENT}/tools/upg45_secret_probe/run" \
+    -H "Authorization: Bearer ${APP1_KEY}" -H "X-Letta-User-Assertion: ${ASSERT44}" \
+    -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" -d '{"args": {}}' 2>/dev/null || true)"
+  G2_RET="$(python3 -c 'import json, sys
+try: print(str(json.load(sys.stdin).get("func_return") or ""))
+except Exception: print("")' 2>/dev/null <<< "${G2_RUN}" || true)"
+  if [ "${G2_RET}" = "${SECRET44}" ]; then
+    ok "44 v5 agent: the gen-1 secret still decrypts under the same key (the probe tool returns the value on the upgraded generation)"
+  else
+    V5_FAILED=1
+    bad "44 v5 agent: the gen-1 secret did not decrypt on the upgraded generation (the probe returned: ${G2_RET:-nothing})"
+  fi
+
+  app_assert "${APP2_ID}"
+  A2_CODE="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${APP2_KEY}" -H "X-Letta-User-Assertion: ${ASSERT44}" -H "User-Agent: letta-client/1.0" "${BASE}/v1/agents/${APP_AGENT}" 2>/dev/null || true)"
+  case "${A2_CODE}" in
+    404) ok "44 v6 agent: the app-scoped agent returns 404 to the second app" ;;
+    *)   bad "44 v6 agent: the second app's read answered ${A2_CODE:-none}, not 404" ;;
+  esac
+
+  if [ "${UPG_MODE}" = "compose" ]; then
+    # the compose.yaml builds LETTA_PG_URI from LETTA_PG_PASSWORD itself;
+    # the container env already carries it
+    ALEMBIC_OUT="$(exec44 sh -c 'cd /app && exec alembic check' 2>&1)"
+  else
+    ALEMBIC_OUT="$(exec44 sh -c 'cd /app && LETTA_PG_URI="postgresql://letta:$(cat "${LETTA_DIR:-/data/letta}/pg_password")@localhost:5432/letta" exec alembic check' 2>&1)"
+  fi
+  ALEMBIC_RC="$?"
+  verdict_upg_alembic "${ALEMBIC_RC}" "${ALEMBIC_OUT}"
+  unset ALEMBIC_OUT
+
+  # ---- the .45 telemetry verdicts ----
+  # (a) the retention purged the old rows the first run after the
+  #     upgrade: the rows are 30 days old and the window is 7 days
+  if [ -n "${TRACE_ORG}" ]; then
+    if [ "${UPG_MODE}" = "compose" ]; then
+      TRACE_PSQL="docker compose --project-directory ${W44} --env-file ${W44}/.env -f ${W44}/compose.cur.yml -p ${PROJ44} exec -T letta_db psql -U letta -d letta -tA -v ON_ERROR_STOP=1"
+    else
+      TRACE_PSQL="docker exec -i ${LETTA44} sh -c 'P=\$(cat \"${LETTA_DIR:-/data/letta}/pg_password\" 2>/dev/null); E=\$(printf \"%s\" \"\$P\" | sed \"s/[^A-Za-z0-9]/%%25\&/g\"); H=\"postgresql://\"; U=\"letta\"; psql \"\${H}\${U}:\${E}@localhost:5432/letta\" -tA -v ON_ERROR_STOP=1'"
+    fi
+    # the retention runs on its own schedule: give it a moment to fire
+    # (the job's first run is scheduled, not awaited at startup)
+    PURGED="unknown"
+    for _try in 1 2 3 4 5 6 7 8 9 10 11 12; do
+      PURGED="$(eval "${TRACE_PSQL}" <<< "SELECT count(*) FROM provider_traces WHERE id LIKE 'provider_trace-0000%';" 2>/dev/null | tr -d '[:space:]' || true)"
+      [ "${PURGED}" = "0" ] && break
+      sleep 5
+    done
+    case "${PURGED}" in
+      0) ok "44 telemetry: the retention purged the old provider-trace rows (the first run after the upgrade)" ;;
+      *) bad "44 telemetry: the old provider-trace rows survived the retention (${PURGED} left)" ;;
+    esac
+    # the index the retention filters on exists
+    IDX="$(eval "${TRACE_PSQL}" <<< "SELECT count(*) FROM pg_indexes WHERE indexname IN ('ix_provider_traces_created_at','ix_provider_trace_metadata_created_at');" 2>/dev/null | tr -d '[:space:]' || true)"
+    case "${IDX}" in
+      2) ok "44 telemetry: the retention's created_at indexes exist on both trace tables" ;;
+      *) bad "44 telemetry: the created_at indexes are missing (${IDX} of 2)" ;;
+    esac
+  fi
+
+  # (b) the explicit True stays on: the posture reports the capture on
+  P_BODY="$(curl -s "${H[@]}" "${BASE}/v1/admin/posture" 2>/dev/null || true)"
+  P_CAPTURE="$(python3 -c 'import json, sys
+try: print(str(json.load(sys.stdin).get("provider_trace_capture")).lower())
+except Exception: print("")' 2>/dev/null <<< "${P_BODY}" || true)"
+  case "${P_CAPTURE}" in
+    true) ok "44 telemetry: the explicit LETTA_TRACK_PROVIDER_TRACE=true stays on across the upgrade (the posture reports it)" ;;
+    *)    bad "44 telemetry: the explicit capture flag did not survive the upgrade (the posture says ${P_CAPTURE:-nothing})" ;;
+  esac
+
+  # (b2) the NEGATIVE control for the explicit True: without the
+  #      planted flag the capture is off, so the check above must fail
+  if [ "${UPG_NEG_NO_TRACE:-0}" = "1" ]; then
+    case "${P_CAPTURE}" in
+      true) bad "44 telemetry (negative): the capture is ON without the planted flag" ;;
+      *)    ok "44 telemetry (negative): the capture is off without the planted flag (the explicit-True check above failed)" ;;
+    esac
+  fi
+
+  # (c) the operator's own conf.yaml is not overridden by the shipped
+  #     /app/conf.yaml: the shipped file must not set the key at all
+  SHIPPED_KEY="$(exec44 sh -c "grep -cE '^[[:space:]]*track_provider_trace:' /app/conf.yaml 2>/dev/null" | tr -d '[:space:]' || true)"
+  case "${SHIPPED_KEY}" in
+    ""|0) ok "44 telemetry: the shipped /app/conf.yaml does not set track_provider_trace (it cannot override the operator's file)" ;;
+    *)    bad "44 telemetry: the shipped /app/conf.yaml sets track_provider_trace (${SHIPPED_KEY} line(s))" ;;
+  esac
+  if [ "${UPG_NEG_NO_TRACE:-0}" = "1" ]; then
+    # the negative control: there is no operator file with the key, so
+    # that check is not part of this run's contract
+    ok "44 telemetry (negative): the operator's conf.yaml check does not apply here"
+  else
+    USER_KEY="$(exec44 sh -c "grep -cE '^[[:space:]]*track_provider_trace:[[:space:]]*true' ${LETTA44_DIR}/conf.yaml 2>/dev/null" | tr -d '[:space:]' || true)"
+    case "${USER_KEY}" in
+      1) ok "44 telemetry: the operator's own conf.yaml still says track_provider_trace: true" ;;
+      *) bad "44 telemetry: the operator's conf.yaml was changed (${USER_KEY:-none} matching line(s))" ;;
+    esac
+  fi
+
+  case "${NEG}" in
+    1) NEG_TAG=", negative control" ;;
+    *) NEG_TAG="" ;;
+  esac
+  echo "== 0.16.44 witness (${UPG_MODE}${NEG_TAG}): PASS=${PASS} FAIL=${FAIL} INVALID=${INVALID} =="
+  if [ "${NEG}" = "1" ]; then
+    # the control's contract: exactly the agent-death verdicts failed —
+    # the readable verdict and the decrypt verdict — and everything else
+    # still passed. A correct pattern exits 1 (a negative control is
+    # supposed to fail the run); a broken control exits with its own code
+    # so it can never look like a working one.
+    if [ "${FAIL}" -eq 2 ] && [ "${V4_FAILED}" = 1 ] && [ "${V5_FAILED}" = 1 ] && [ "${INVALID}" -eq 0 ]; then
+      echo "  negative control: correct (FAIL=2, exactly the agent verdicts: v4 readable and v5 decrypt; everything else passed)"
+      exit 1
+    fi
+    echo "  negative control: UNEXPECTED (FAIL=${FAIL}, v4 failed ${V4_FAILED}, v5 failed ${V5_FAILED}, INVALID=${INVALID})"
+    exit 4
+  fi
+  [ "${INVALID}" -gt 0 ] && exit 3
+  [ "${FAIL}" -eq 0 ] && exit 0
+  exit 1
+}
+
+if [ "${UPG_FROM}" = "0.16.44" ]; then
+  run_44_witness
+fi
+
 if [ "${UPG_FROM}" = "0.16.43" ]; then
   unset LETTA_ENCRYPTION_KEY   # gen 1 is keyless by design
 
@@ -679,7 +1331,7 @@ if [ "${UPG_FROM}" = "0.16.43" ]; then
       if [ "${UPG_ADMIN_PLANE-allow}" = "allow" ]; then
         printf '%s=%s\n' LETTA_ADMIN_DATA_PLANE allow >> "${OVR}/single.env"
       fi
-      docker run -d --name "${LETTA_C}" -p "${PORT}:8283" \
+      docker run -d --name "${LETTA_C}" -p "127.0.0.1:${PORT}:8283" \
         --add-host host.docker.internal:host-gateway \
         -v "${SINGLE_PG_VOL:-${PROJECT}_pgdata}:/var/lib/postgresql/data" \
         -v "${PROJECT}_smoke-data:/data/letta" \
@@ -698,7 +1350,7 @@ if [ "${UPG_FROM}" = "0.16.43" ]; then
     if [ "${KEYLESS_REFUSED:-0}" != "0" ]; then
       echo "== STOP: 0.16.43 refuses to boot without a key =="
       echo "  The plan assumed .43 boots keyless (encryption-required-by-default arrived in .44)."
-      echo "  Do not invent an opt-out here: report this to the reviewer and stop."
+      echo "  Do not invent an opt-out here: report this and stop."
     fi
     inv "gen-1 server never became healthy (keyless)"
     exit 3
@@ -1443,7 +2095,7 @@ PYW
     printf '%s=%s\n' OLLAMA_BASE_URL http://host.docker.internal:11434/v1 >> "${OVR}/rollback.env"
     printf '%s=%s\n' PORT 8283 >> "${OVR}/rollback.env"
     docker rm -f "${LETTA_C}" >/dev/null 2>&1 || true
-    docker run -d --name "${LETTA_C}" -p "${PORT}:8283" \
+    docker run -d --name "${LETTA_C}" -p "127.0.0.1:${PORT}:8283" \
       -v "${PROJECT}_pgdata:/var/lib/postgresql/data" \
       -v "${PROJECT}_smoke-data:/data/letta" \
       --add-host host.docker.internal:host-gateway \

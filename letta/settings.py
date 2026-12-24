@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Literal, Optional
 from urllib.parse import quote
 
-from pydantic import field_validator, AliasChoices, Field, SecretStr
+from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Load config file and apply to environment before settings are created
@@ -38,6 +38,15 @@ class ToolSettings(BaseSettings):
     # Local Sandbox configurations
     tool_exec_dir: Optional[str] = None
     tool_sandbox_timeout: float = 180
+    tool_output_max_stream_bytes: int = Field(
+        default=1 * 1024 * 1024,
+        description="Maximum bytes captured per tool output stream (stdout/stderr). Past the cap the tool is killed.",
+    )
+    tool_rlimit_core: int = Field(default=0, description="Tool RLIMIT_CORE (bytes); 0 disables core dumps.")
+    tool_rlimit_nofile: int = Field(default=256, description="Tool RLIMIT_NOFILE (open file descriptors).")
+    tool_rlimit_fsize: int = Field(default=64 * 1024 * 1024, description="Tool RLIMIT_FSIZE (max written file size, bytes).")
+    tool_rlimit_cpu_grace_seconds: int = Field(default=5, description="Grace added to the tool timeout for RLIMIT_CPU.")
+    tool_rlimit_as_bytes: int = Field(default=0, description="Tool RLIMIT_AS (address space bytes); 0 = unset (opt-in).")
     tool_exec_venv_name: Optional[str] = None
     tool_exec_autoreload_venv: bool = True
 
@@ -53,7 +62,9 @@ class ToolSettings(BaseSettings):
             "MCP servers using stdio transport will fail. Stdio MCP servers spawn local "
             "processes, which is not suitable for multi-tenant or shared server deployments. "
             "Set to False for local or single-user deployments where stdio-based MCP servers "
-            "are needed (e.g., running local tools via npx or uvx)."
+            "are needed (e.g., running local tools via uvx or an absolute "
+            "command; note the published image ships node but not npm, npx "
+            "or corepack)."
         ),
     )
 
@@ -83,15 +94,41 @@ class ToolSettings(BaseSettings):
         """Check if Landlock LSM is available on this kernel.
 
         Cached after first check. Returns True if Landlock ABI >= 1.
+
+        A detection FAILURE (WrongKernelError: the Landlock syscalls were
+        rejected in a way that is not a plain not-available) is cached as
+        the error itself and RE-RAISED on every use — a tool run must fail
+        with the detection message rather than silently degrade to the
+        LOCAL sandbox. Callers that only need a startup-time answer should
+        catch WrongKernelError and show it; the startup report does exactly
+        that (sandbox_report.startup_report catches and prints the
+        failure), and the health/posture endpoints report it instead of
+        500-ing.
         """
         if self._landlock_available_cache is not None:
-            return self._landlock_available_cache
+            cached = self._landlock_available_cache
+            # the Landlock module is imported lazily (it loads libc
+            # through ctypes, and importing letta.settings must never do
+            # that)
+            from letta.services.tool_sandbox._landlock_ctypes import WrongKernelError
+
+            if isinstance(cached, WrongKernelError):
+                raise cached
+            return cached
+        # the Landlock module is imported LAZILY: it loads libc through
+        # ctypes, and importing letta.settings must never load libc
+        # (the module is imported on every host, including the ones
+        # where the sandbox is not used at all - a Windows host, for
+        # one).
+        from letta.services.tool_sandbox._landlock_ctypes import WrongKernelError
+
         try:
             from letta.services.tool_sandbox._landlock_detect import detect_landlock_abi
             abi = detect_landlock_abi()
             self._landlock_available_cache = abi >= 1
-        except Exception:
-            self._landlock_available_cache = False
+        except WrongKernelError as exc:
+            self._landlock_available_cache = exc
+            raise
         return self._landlock_available_cache
 
     _landlock_available_cache: bool | None = None
@@ -298,7 +335,7 @@ if env_cors_origins:
     cors_origins.extend(env_cors_origins.split(","))
 
 def _constants_letta_dir() -> str:
-    """I26-1: single source of truth — constants.LETTA_DIR honors the env
+    """single source of truth — constants.LETTA_DIR honors the env
     var AND treats an empty value as unset (falling back to ~/.letta),
     unlike os.environ.get with a default. Without this, LETTA_DIR="" gave
     settings a "" path (cwd-relative logs/pg_uri/conf.yaml)."""
@@ -488,7 +525,7 @@ class Settings(BaseSettings):
     @field_validator("letta_dir", mode="before")
     @classmethod
     def _empty_letta_dir_is_unset(cls, v):
-        # I26-1: LETTA_DIR="" via the env alias yields Path("") == "." —
+        # LETTA_DIR="" via the env alias yields Path("") == "." —
         # treat empty as unset and fall back to the constants default.
         if v is None or (isinstance(v, (str, Path)) and not str(v).strip()):
             return Path(_constants_letta_dir())
@@ -523,7 +560,7 @@ class Settings(BaseSettings):
     # zero-injection-surface deployments may opt out — semantics documented
     # in the field description (pre-existing __canary__ blocks stay as
     # inert prompt text; all other security subsystems unconditional).
-    # W-1 (v0.16.43): time budget (seconds) for the startup stored-secret scan.
+    # v0.16.43: time budget (seconds) for the startup stored-secret scan.
     # The scan pages sandbox-config and agent env vars in the background and
     # warns when a stored value carries a server secret. A value <= 0 disables
     # the scan entirely (one info line at startup). The budget bounds real
@@ -532,7 +569,7 @@ class Settings(BaseSettings):
     secret_scan_budget_seconds: float = Field(
         default=5.0,
         description=(
-            "Time budget in seconds for the startup stored-secret scan (W-1). "
+            "Time budget in seconds for the startup stored-secret scan. "
             "The scan is a background task; when the budget expires it logs "
             "'scan incomplete' and stops. Values <= 0 disable the scan."
         ),
@@ -576,7 +613,7 @@ class Settings(BaseSettings):
 
     redis_host: Optional[str] = Field(default=None, description="Host for Redis instance")
     redis_port: Optional[int] = Field(default=6379, description="Port for Redis instance")
-    # v0.16.41 (S-2/U-3): internal Redis runs with a generated password
+    # v0.16.41: internal Redis runs with a generated password
     # (loopback bind). The env var is LETTA_REDIS_PASSWORD.
     redis_password: Optional[str] = Field(default=None, description="Password for Redis instance")
 
@@ -642,12 +679,14 @@ class Settings(BaseSettings):
         default=1, ge=0, le=2, description="Exported metric temporality. {0: UNSPECIFIED, 1: DELTA, 2: CUMULATIVE}"
     )
     disable_tracing: bool = Field(default=False, description="Disable OTEL Tracing")
-    llm_api_logging: bool = Field(default=True, description="Enable LLM API logging at each step")
     track_last_agent_run: bool = Field(default=False, description="Update last agent run metrics")
     track_errored_messages: bool = Field(default=True, description="Enable tracking for errored messages")
     track_stop_reason: bool = Field(default=True, description="Enable tracking stop reason on steps.")
     track_agent_run: bool = Field(default=True, description="Enable tracking agent run with cancellation support")
-    track_provider_trace: bool = Field(default=True, description="Enable tracking raw llm request and response at each step")
+    track_provider_trace: bool = Field(
+        default=False,
+        description="Enable tracking raw llm request and response at each step. OFF by default: the trace carries the raw provider request and response.",
+    )
 
     # LLM trace storage for analytics (direct ClickHouse, bypasses OTEL for large payloads)
     # TTL is configured in the ClickHouse DDL (default 90 days)
@@ -715,7 +754,7 @@ class Settings(BaseSettings):
     # startup.sh writes; see resolved_encryption_key() for the order and the
     # validation rules.
     encryption_key_file: Optional[str] = None
-    # v0.16.39 (B-4): refuse to start when secrets would be stored in plaintext.
+    # v0.16.39: refuse to start when secrets would be stored in plaintext.
     # v0.16.44: the requirement is ON by default — encryption is no longer
     # optional. Setting this to false does NOT disable it (one WARNING says
     # so at startup); the only opt-out is allow_plaintext_secrets below.
@@ -916,6 +955,16 @@ class TelemetrySettings(BaseSettings):
     )
 
     # Provider trace backend selection (comma-separated for multi-backend support)
+    provider_trace_retention_days: int = Field(
+        default=7,
+        ge=1,
+        description="How long provider traces are kept before the retention job deletes them (days).",
+    )
+    provider_trace_retention_interval_minutes: int = Field(
+        default=60,
+        ge=1,
+        description="How often the provider trace retention job runs (minutes).",
+    )
     provider_trace_backend: str = Field(
         default="postgres",
         description="Provider trace storage backends (comma-separated): 'postgres', 'clickhouse', 'socket'. Example: 'postgres,socket' for dual-write.",

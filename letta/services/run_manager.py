@@ -71,7 +71,7 @@ class RunManager:
                 select(AgentModel.project_id, AgentModel.id).where(
                     AgentModel.id == agent_id,
                     AgentModel.organization_id == actor.organization_id,
-                    AgentModel.is_deleted == False,  # noqa: E712 — soft-deleted rows do not resolve
+                    AgentModel.is_deleted == False,
                 )
             )
             agent_row = project_result.first()
@@ -336,6 +336,7 @@ class RunManager:
         actor: PydanticUser,
         refresh_result_messages: bool = True,
         conversation_id: Optional[str] = None,
+        lock_token: Optional[str] = None,
     ) -> PydanticRun:
         """Update a run using a RunUpdate object."""
         async with db_registry.async_session() as session:
@@ -362,9 +363,9 @@ class RunManager:
                     logger.error(
                         f"Run {run_id} is already completed with stop reason {run.stop_reason}, but is being marked as {update.status} with stop reason {update.stop_reason}"
                     )
-            if run.status in {RunStatus.failed, RunStatus.cancelled}:
+            if run.status in {RunStatus.failed, RunStatus.cancelled} and update.status is not None:
                 logger.error(
-                    f"Run {run_id} is already in a terminal state {run.status} with stop reason {run.stop_reason}, but is being updated with data {update.model_dump()}"
+                    f"Run {run_id} is already in a terminal state {run.status} with stop reason {run.stop_reason}, but is being updated with status {update.status} and stop reason {update.stop_reason}"
                 )
 
             # Housekeeping only when the run is actually completing
@@ -377,6 +378,18 @@ class RunManager:
 
             # Update run attributes with only the fields that were explicitly set
             update_data = update.model_dump(to_orm=True, exclude_unset=True, exclude_none=True)
+
+            # A cancelled run stays cancelled. The old turn's own ending
+            # comes later - the client left, or the model call finished -
+            # and it must not say `failed` or `completed`. A turn that is
+            # only starting must not say `running` either. What else the
+            # update knows, such as the security flags, is kept.
+            stays_cancelled = run.status == RunStatus.cancelled and update.status is not None
+            if stays_cancelled:
+                for a_key in ("status", "stop_reason", "completed_at"):
+                    update_data.pop(a_key, None)
+                if isinstance(update_data.get("metadata_"), dict):
+                    update_data["metadata_"].pop("error", None)
 
             # Merge metadata updates instead of overwriting.
             # This is important for streaming/background flows where different components update
@@ -399,17 +412,26 @@ class RunManager:
             # context manager now handles commits
             # await session.commit()
 
-        # Release conversation lock if conversation_id was provided
+        # Release conversation lock if conversation_id was provided.
+        #
+        # The release carries the HOLDER's token. When the caller did
+        # not pass it (the status update, the cancel), the run's own
+        # metadata carries it - the run was created with the token it
+        # acquired the lock with. A release with no token never
+        # deletes a held lock: the lock is left to expire.
         if is_terminal_update and conversation_id:
+            release_token = lock_token
+            if release_token is None:
+                release_token = (run.metadata_ or {}).get("conversation_lock_token") if isinstance(run.metadata_, dict) else None
             try:
                 redis_client = await get_redis_client()
-                await redis_client.release_conversation_lock(conversation_id)
+                await redis_client.release_conversation_lock(conversation_id, token=release_token)
             except Exception as lock_error:
                 logger.warning(f"Failed to release conversation lock for conversation {conversation_id}: {lock_error}")
 
         # Update agent's last_stop_reason when run completes
         # Do this after run update is committed to database
-        if is_terminal_update and update.stop_reason:
+        if is_terminal_update and update.stop_reason and not stays_cancelled:
             try:
                 from letta.schemas.agent import UpdateAgent
 
@@ -662,7 +684,8 @@ class RunManager:
             run_id=run_id,
             update=RunUpdate(status=RunStatus.cancelled, stop_reason=StopReasonType.cancelled),
             actor=actor,
-            conversation_id=run.conversation_id,
+            # in agent-direct mode the lock is the agent's; the run's own token is checked
+            conversation_id=run.conversation_id or run.agent_id,
         )
 
         # cleanup the agent's state
@@ -753,7 +776,9 @@ class RunManager:
                 from letta.agents.agent_loop import AgentLoop
                 from letta.orm.user import User as UserModel
                 from letta.security.principal_resume import attribution_for_resume
-                from letta.server.db import db_registry
+                from letta.server import db as _db_module
+
+                db_registry = _db_module.db_registry
 
                 _run_user_row = None
                 try:

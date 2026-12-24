@@ -23,19 +23,28 @@ async def check_health():
     GET /v1/admin/posture (admin credential)."""
     import os as _os
 
-    from letta.security.server_credentials import get_registered_server_password
+    from letta.security.server_credentials import get_registered_server_password, server_is_insecure
+    from letta.services.tool_sandbox._landlock_ctypes import WrongKernelError
     from letta.services.tool_sandbox.landlock_sandbox import reduced_isolation_opt_in_active
     from letta.settings import settings, tool_settings
 
     allow_unsandboxed = _os.environ.get("LETTA_ALLOW_UNSANDBOXED", "").lower() in ("1", "true", "yes")
     reduced = reduced_isolation_opt_in_active()
-    executor = tool_settings.sandbox_type.value
+    try:
+        executor = tool_settings.sandbox_type.value
+    except WrongKernelError:
+        # A detection failure (wrong syscall numbers, an unexpected errno)
+        # must not fail the LIVENESS probe: in Kubernetes a failing
+        # liveness means a restart loop instead of a refusing server. The
+        # health answer is still ok — but the sandbox is NOT enforced
+        # (tool runs themselves still fail with the detection message).
+        executor = None
     _, key_source = settings.resolved_encryption_key()
 
     return Health(
         version=__version__,
         status="ok",
-        secure_mode=get_registered_server_password() != "",
+        secure_mode=not server_is_insecure() and get_registered_server_password() != "",
         encryption=key_source != "none",
         sandbox_enforced=derive_sandbox_enforced(executor, allow_unsandboxed, reduced),
     )

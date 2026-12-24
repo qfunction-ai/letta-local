@@ -43,8 +43,10 @@ async def modify_block_for_agent(
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
 
+    from letta.security.block_writer import PrincipalWriter
+
     block = await server.agent_manager.modify_block_by_label_async(
-        agent_id=agent_id, block_label=block_label, block_update=block_update, actor=actor
+        agent_id=agent_id, block_label=block_label, block_update=block_update, actor=actor, writer=PrincipalWriter(actor_id=actor.id)
     )
 
     # This should also trigger a system prompt change in the agent

@@ -108,7 +108,9 @@ async def create_block(
 ):
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     block = Block(**create_block.model_dump())
-    return await server.block_manager.create_or_update_block_async(actor=actor, block=block)
+    from letta.security.block_writer import PrincipalWriter
+
+    return await server.block_manager.create_or_update_block_async(actor=actor, block=block, writer=PrincipalWriter(actor_id=actor.id))
 
 
 @router.delete("/{block_id}", operation_id="delete_internal_block")
@@ -117,8 +119,10 @@ async def delete_block(
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
 ):
+    from letta.security.block_writer import PrincipalWriter
+
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
-    await server.block_manager.delete_block_async(block_id=block_id, actor=actor)
+    await server.block_manager.delete_block_async(block_id=block_id, actor=actor, writer=PrincipalWriter(actor_id=actor.id))
 
 
 @router.get("/{block_id}/agents", response_model=List[AgentState], operation_id="list_agents_for_internal_block")

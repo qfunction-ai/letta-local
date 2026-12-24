@@ -6,7 +6,7 @@ set -e  # Exit on any error
 # to /etc/resolv.conf at runtime.
 
 HOST="${HOST:-0.0.0.0}"
-export HOST  # v0.16.40.1 (A-1): without the export, app.py reads os.getenv("HOST") -> None -> "localhost" -> the U-7 guard treats a 0.0.0.0 bind as loopback and 403s every service-name request
+export HOST  # v0.16.40.1: without the export, app.py reads os.getenv("HOST") -> None -> "localhost" -> the Origin/Host guard treats a 0.0.0.0 bind as loopback and 403s every service-name request
 PORT="${PORT:-8283}"
 
 # This script's own directory — assigned ONCE, at the top, before ANY use
@@ -16,16 +16,16 @@ PORT="${PORT:-8283}"
 # under set -e.
 startup_dir="$(cd "$(dirname "$0")" && pwd)"
 
-# v0.16.41 (S-2/F-5): LETTA_DIR lives under /data (volume-backed, mode
+# v0.16.41: LETTA_DIR lives under /data (volume-backed, mode
 # 755 — traversable by the sandbox uid). The old /root/.letta layout made
 # /root (mode 700) a hard traversal wall: uid 1000 could not reach the
-# exec dirs at all (the F-5 spike's root cause). Pre-.41 volumes: a
+# exec dirs at all (the spike's root cause). Pre-.41 volumes: a
 # .40.1 volume mounted at /root/.letta is DETECTED (via its agent_files/
 # layout) and served WITH A LOUD BANNER: the exact migration commands
 # print, data loads on the old path this boot, but TOOL EXECUTION IS
 # DISABLED (the sandbox uid cannot traverse /root). Nothing is refused —
 # an empty or fresh /root/.letta is simply ignored and LETTA_DIR
-# (/data/letta) is used. (I53-4 item 2: the comment now describes the
+# (/data/letta) is used. (the comment now describes the
 # code's actual behaviour.)
 if [ -n "${LETTA_DIR:-}" ]; then
     echo "LETTA_DIR override detected: ${LETTA_DIR}"
@@ -64,13 +64,13 @@ if [ -n "${LETTA_DIR:-}" ]; then
     mkdir -p "${LETTA_DIR}" 2>/dev/null || true
 fi
 
-# v0.16.41 (I25-2/I25-3): the sandbox uid must be able to create its
+# v0.16.41 (sandbox uid writable dirs): the sandbox uid must be able to create its
 # per-execution dirs under ${LETTA_DIR}/tool_execution_dir. The server
 # creates the parent as root; chown it to the letta user so the sandbox's
 # mkdtemp calls succeed. (The per-exec chown at runtime is still enforced
 # in landlock_sandbox.py — this fixes the parent dir the sandbox writes
 # into first.)
-# I29-3: logs/ stays root:root 0755 — sandboxed tools NEVER write the
+# logs/ stays root:root 0755 — sandboxed tools NEVER write the
 # server log (LETTA_SANDBOXED_TOOL_EXECUTION forces console-only logging;
 # a letta-owned logs/ with root appending into it is the symlink-race
 # pattern). agent_files/ IS letta-owned: file tools (running as the
@@ -78,7 +78,7 @@ fi
 if [ -n "${LETTA_DIR:-}" ] && [ -d /data/letta ] && id letta >/dev/null 2>&1; then
     mkdir -p "${LETTA_DIR}/logs" 2>/dev/null || true
     mkdir -p "${LETTA_DIR}/agent_files" 2>/dev/null || true
-    # I33-5: tool_execution_dir stays ROOT-owned 0755 — the ONLY creator of
+    # tool_execution_dir stays ROOT-owned 0755 — the ONLY creator of
     # entries in it is the server's mkdtemp (landlock_sandbox.py, running as
     # root); no letta-uid process creates entries there, so chowning it to
     # letta was pure attack surface (a letta-writable parent + root writing
@@ -88,24 +88,24 @@ if [ -n "${LETTA_DIR:-}" ] && [ -d /data/letta ] && id letta >/dev/null 2>&1; th
     # just created.
     mkdir -p "${LETTA_DIR}/tool_execution_dir" 2>/dev/null || true
     chmod 755 "${LETTA_DIR}/tool_execution_dir" 2>/dev/null || true
-    # I34-2: an earlier .41 build may have left it letta-owned — force root.
+    # an earlier .41 build may have left it letta-owned — force root.
     chown root:root "${LETTA_DIR}/tool_execution_dir" 2>/dev/null || true
-    # I33-6: no-follow, hardlink-aware chown — skip symlinks and multi-link
+    # no-follow, hardlink-aware chown — skip symlinks and multi-link
     # files (a planted hardlink to a root-owned file would be chowned at
     # boot otherwise; protected_hardlinks is not relied on).
-    # I57-1: the \( -type d -o -links 1 \) form RESTORED — it chowns
+    # the \( -type d -o -links 1 \) form RESTORED — it chowns
     # directories and single-link FILES (a single-link file cannot be one
-    # half of a hardlink pair, so chowning it cannot ride the I33-6
-    # attack). Multi-link files stay untouched (the I33-6 vector); check
-    # 28b reports anything left non-letta-owned for the operator.
+    # half of a hardlink pair, so chowning it cannot ride the
+    # attack). Multi-link files stay untouched (the vector); check
+    # the startup ownership check reports anything left non-letta-owned for the operator.
     find "${LETTA_DIR}/agent_files" -xdev ! -type l \( -type d -o -links 1 \) -exec chown -h letta:letta {} + 2>/dev/null || true
-    # logs/ deliberately NOT chowned (see I29-3 comment above)
+    # logs/ deliberately NOT chowned (see the comment above)
     chmod 755 "${LETTA_DIR}/logs" 2>/dev/null || true
 fi
 
-# v0.16.40 (U-6, review P-2): the CONTAINER requires secure mode. A 0.0.0.0
+# v0.16.40): the CONTAINER requires secure mode. A 0.0.0.0
 # bind in a container is what makes the port reachable from outside it, so
-# insecure mode in a container is exactly the case U-6 exists to prevent.
+# insecure mode in a container is exactly the case this rule exists to prevent.
 # Loopback binds still work (docker run --network host with HOST=127.0.0.1
 # for local development). The error names the fix.
 if [ "${LETTA_SERVER_SECURE:-}" = "false" ] || [ "${SECURE:-}" = "false" ]; then
@@ -143,7 +143,7 @@ if [ -n "$LETTA_REDIS_HOST" ]; then
     echo "External Redis configuration detected, using env var LETTA_REDIS_HOST=$LETTA_REDIS_HOST"
 else
     echo "No external Redis configuration detected, starting internal Redis..."
-    # v0.16.41 (S-2 + U-3): internal Redis binds LOOPBACK with a generated
+    # v0.16.41 + ): internal Redis binds LOOPBACK with a generated
     # password. The password is written to a 0600 config file — NEVER argv
     # (/proc/<pid>/cmdline is world-readable; a --requirepass argument would
     # hand it to the sandbox uid). It rides the server's environment
@@ -151,10 +151,13 @@ else
     REDIS_PASSWORD="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
     REDIS_CONF="${LETTA_DIR:-/data/letta}/redis.conf"
     mkdir -p "$(dirname "$REDIS_CONF")"
-    # v0.16.42 (P0-8 P4): created 0600 from the start (umask), not chmod'ed after the write.
+    # v0.16.42: created 0600 from the start (umask), not chmod'ed after the write.
+    # save "": Redis would write its data to dump.rdb in the folder it starts in,
+    # and that is /app, which a sandboxed tool may read. Nothing needs the file.
     ( umask 077; cat > "$REDIS_CONF" <<REDISCONF
 bind 127.0.0.1
 requirepass ${REDIS_PASSWORD}
+save ""
 REDISCONF
     )
     chmod 600 "$REDIS_CONF"
@@ -180,13 +183,13 @@ if [ -n "$LETTA_PG_URI" ]; then
     echo "External Postgres configuration detected, using env var LETTA_PG_URI"
 else
     echo "No external Postgres configuration detected, starting internal PostgreSQL..."
-    # v0.16.41 (S-2): internal Postgres uses SCRAM auth + a GENERATED
+    # v0.16.41: internal Postgres uses SCRAM auth + a GENERATED
     # password. initdb only honors POSTGRES_PASSWORD on FIRST init, so the
     # generated value is persisted (0600, under LETTA_DIR) and reused on
     # restarted volumes. The password rides the server's ENV
     # (LETTA_PG_URI) — protected from tool code by the sandbox uid split.
-    # U-3: never argv (cmdline is world-readable).
-    # C-1 (v0.16.41 adversarial review): the generated password must travel
+    # never argv (cmdline is world-readable).
+    # v0.16.41: the generated password must travel
     # WITH the database. A copy lives inside PGDATA (.letta_pg_password,
     # 0600) and wins over the LETTA_DIR copy: when /data/letta is not on a
     # volume (or a pre-.41 install booted once on the old mount) but PGDATA
@@ -206,7 +209,7 @@ else
         else
             POSTGRES_PASSWORD="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
             mkdir -p "${LETTA_DIR:-/data/letta}"
-            ( umask 077; printf '%s' "$POSTGRES_PASSWORD" > "${LETTA_DIR:-/data/letta}/pg_password" )  # P0-8 P4
+            ( umask 077; printf '%s' "$POSTGRES_PASSWORD" > "${LETTA_DIR:-/data/letta}/pg_password" )  # 
             chmod 600 "${LETTA_DIR:-/data/letta}/pg_password"
         fi
         export POSTGRES_PASSWORD
@@ -214,7 +217,7 @@ else
     export POSTGRES_HOST_AUTH_METHOD="${POSTGRES_HOST_AUTH_METHOD:-scram-sha-256}"
     export POSTGRES_INITDB_ARGS="${POSTGRES_INITDB_ARGS:---auth-local=scram-sha-256 --auth-host=scram-sha-256}"
 
-    # v0.16.41 (interim-5 V-1): record whether the DATABASE predates this
+    # v0.16.41: record whether the DATABASE predates this
     # boot BEFORE starting Postgres — initdb runs only when PGDATA is
     # absent, so PG_EXISTED=1 means the db user's password and pg_hba.conf
     # are whatever the volume was created with. (The previous gate — the
@@ -227,7 +230,7 @@ else
         PG_EXISTED=1
     fi
 
-    # C-1: keep the password copy that lives with the database in sync.
+    # keep the password copy that lives with the database in sync.
     write_pg_pw_copy() {
         if [ "${PG_PW_MANAGED}" = "1" ]; then
             ( umask 077; printf '%s' "$POSTGRES_PASSWORD" > "$PG_PW_FILE" )
@@ -236,14 +239,14 @@ else
     }
 
     # Start PostgreSQL using the base image's entrypoint script.
-    # v0.16.41 (interim-4 G-3.1): loopback only — the image default is '*'.
-    # listen_addresses is not a secret; the command line is fine (U-3).
+    # v0.16.41: loopback only — the image default is '*'.
+    # listen_addresses is not a secret; the command line is fine.
     /usr/local/bin/docker-entrypoint.sh postgres -c listen_addresses=127.0.0.1 &
 
     # Wait for PostgreSQL to be ready
     wait_for_postgres
 
-    # v0.16.41 (interim-6 W-2): a FRESH volume just initdb'd under .41 —
+    # v0.16.41: a FRESH volume just initdb'd under .41 —
     # the auth is already scram + the generated password. Write the marker
     # NOW, or every later boot of this healthy install would take the
     # convergence branch and warn about a legacy password that never
@@ -253,22 +256,22 @@ else
         write_pg_pw_copy
     fi
 
-    # v0.16.41 (interim-4 G-2, interim-5 V-1): on a pre-.41 DATABASE, initdb
+    # v0.16.41: on a pre-.41 DATABASE, initdb
     # never re-runs — converge auth to the .41 posture: ALTER USER to the
-    # generated password (statement via STDIN — V-2: never argv; PGPASSWORD
+    # generated password (statement via STDIN — never argv; PGPASSWORD
     # env carries the old one), and scram-sha-256 in pg_hba. The marker
     # (.letta_v041_scram) lives in PGDATA so the database's own state
     # decides, and idempotent re-runs skip.
     if [ "${PG_EXISTED}" = "1" ] && [ ! -f "$PGDATA_DIR/.letta_v041_scram" ]; then
         echo "Pre-v0.16.41 Postgres volume detected: converging auth to scram + generated password"
-        # C-2: the probe and the ALTER are if-conditions. Under `set -e` a
+        # the probe and the ALTER are if-conditions. Under `set -e` a
         # bare failing psql exited the boot silently before the
         # LEGACY_PG_PASSWORD guidance below could print.
         if PGPASSWORD="${LEGACY_PG_PASSWORD:-letta}" psql -h localhost -U "${POSTGRES_USER:-letta}" -d postgres >/dev/null 2>&1 <<'PSQLPROBE'
 SELECT 1;
 PSQLPROBE
         then
-            # V-2: the ALTER statement goes through stdin — the new password
+            # the ALTER statement goes through stdin — the new password
             # never appears in /proc/<pid>/cmdline.
             if PGPASSWORD="${LEGACY_PG_PASSWORD:-letta}" psql -h localhost -U "${POSTGRES_USER:-letta}" -d postgres >/dev/null 2>&1 <<PSQLALTER
 ALTER USER ${POSTGRES_USER:-letta} WITH PASSWORD '${POSTGRES_PASSWORD}';
@@ -288,11 +291,11 @@ PSQLALTER
                     # Reload via SQL (pg_reload_conf) — pg_ctl as root
                     # cannot touch the postgres-owned data dir; the SQL
                     # path runs as the connected user and actually takes
-                    # effect. Verified by the V-1 witness: without an
+                    # effect. Verified by the traversal-probe witness: without an
                     # effective reload the running server kept the OLD
                     # (trust) hba in memory and the old password still
                     # authenticated.
-                    # X-3 (interim-7): a failed reload means the RUNNING
+                    # a failed reload means the RUNNING
                     # postgres still honors the old TRUST hba — every local
                     # connection gets in without a password for the whole
                     # boot, defeating the SCRAM change. FAIL CLOSED:
@@ -305,7 +308,7 @@ PSQLALTER
                         _reloaded=1
                     else
                         echo "  pg_reload_conf() failed — restarting postgres to load the new hba (fail closed)"
-                        # Z-1 (interim-9): NO output redirect — without -l the
+                        # NO output redirect — without -l the
                         # restarted postmaster inherits pg_ctl's stdout/stderr;
                         # redirecting them to /dev/null would discard every
                         # Postgres log line for the rest of the boot.
@@ -315,14 +318,14 @@ PSQLALTER
                         else
                             echo "  ERROR: postgres restart after hba convergence failed."
                             echo "  The running server still honors the OLD (trust) pg_hba. Refusing to start"
-                            echo "  the Letta server on trust auth (S-2). Fix pg_hba.conf manually and re-run."
+                            echo "  the Theta server on trust auth. Fix pg_hba.conf manually and re-run."
                             exit 1
                         fi
                     fi
                 fi
                 # Marker IN the database dir: the db's own auth state now
                 # matches .41 AND the running server loaded it. Idempotent
-                # for every later boot. (X-3: only after _reloaded=1.)
+                # for every later boot.: only after _reloaded=1.)
                 if [ "${_reloaded:-0}" = "1" ]; then
                     touch "$PGDATA_DIR/.letta_v041_scram"
                     write_pg_pw_copy
@@ -331,7 +334,7 @@ PSQLALTER
                 # paired with an old db volume needs it for later boots).
                 if [ ! -f "${LETTA_DIR:-/data/letta}/pg_password" ]; then
                     mkdir -p "${LETTA_DIR:-/data/letta}"
-                    ( umask 077; printf '%s' "$POSTGRES_PASSWORD" > "${LETTA_DIR:-/data/letta}/pg_password" )  # P0-8 P4
+                    ( umask 077; printf '%s' "$POSTGRES_PASSWORD" > "${LETTA_DIR:-/data/letta}/pg_password" )  # 
                     chmod 600 "${LETTA_DIR:-/data/letta}/pg_password"
                 fi
             else
@@ -346,7 +349,7 @@ PSQLALTER
         fi
     fi
 
-    # C-1: a converged database (marker present) without the copy that
+    # a converged database (marker present) without the copy that
     # lives with it: an install from before this fix, or one whose
     # LETTA_DIR copy was lost. Prove the password works before recording
     # it; otherwise recover with LEGACY_PG_PASSWORD, or stop with a named
@@ -363,7 +366,7 @@ PSQLRECOVER
         else
             echo "ERROR: the Postgres password for this database volume is unknown."
             echo "The generated password file (${LETTA_DIR:-/data/letta}/pg_password) is missing and the"
-            echo "database has no copy of its own (C-1). Restore that file, or set LEGACY_PG_PASSWORD to the"
+            echo "database has no copy of its own. Restore that file, or set LEGACY_PG_PASSWORD to the"
             echo "database's current password and re-run. Refusing to start without database authentication."
             exit 1
         fi
@@ -477,6 +480,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "Starting Letta Server at http://$HOST:$PORT..."
+echo "Starting Theta Server at http://$HOST:$PORT..."
 echo "Executing: $CMD"
 exec $CMD

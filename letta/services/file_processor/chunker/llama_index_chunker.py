@@ -1,6 +1,6 @@
 from typing import List, Optional, Union
 
-from mistralai import OCRPageObject
+from mistralai.client.models import OCRPageObject
 
 from letta.log import get_logger
 from letta.otel.tracing import trace_method

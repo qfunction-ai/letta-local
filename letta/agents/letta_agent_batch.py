@@ -31,6 +31,8 @@ from letta.schemas.openai.chat_completion_response import ToolCall as OpenAITool
 from letta.schemas.sandbox_config import SandboxConfig
 from letta.schemas.tool_execution_result import ToolExecutionResult
 from letta.schemas.user import User
+from letta.security.block_text import decode_block_text
+from letta.security.block_writer import AgentToolWriter
 from letta.server.rest_api.utils import create_heartbeat_system_message, create_letta_messages_from_llm_response
 from letta.services.agent_manager import AgentManager
 from letta.services.block_manager import BlockManager
@@ -109,7 +111,7 @@ async def execute_tool_wrapper(params: ToolExecutionParams) -> tuple[str, ToolEx
     except Exception as e:
         # The model sees a fixed refusal; the exception detail is logged
         # server-side, never returned.
-        logger.error(f"Policy gate failed for {params.tool_call_name} on {params.agent_id}: {e}")
+        logger.error(f"Policy gate failed for {params.tool_call_name!r} on {params.agent_id}: {type(e).__name__}")
         return params.agent_id, ToolExecutionResult(
             func_return=f"Tool '{params.tool_call_name}' was refused by the security policy.",
             status="error",
@@ -134,7 +136,7 @@ async def execute_tool_wrapper(params: ToolExecutionParams) -> tuple[str, ToolEx
     except Exception as e:
         # The model sees a fixed failure message; the exception detail is
         # logged server-side, never returned.
-        logger.error(f"Tool execution failed for {params.tool_call_name} on {params.agent_id}: {e}")
+        logger.error(f"Tool execution failed for {params.tool_call_name!r} on {params.agent_id}: {type(e).__name__}")
         return params.agent_id, ToolExecutionResult(func_return=f"Tool '{params.tool_call_name}' failed to execute.", status="error")
 
 
@@ -332,6 +334,7 @@ class LettaAgentBatch(BaseAgent):
             self.logger.warning(f"Run wall clock budget exceeded for batch {letta_batch_id}: {reason}")
             await _sec.audit_run_limit_trip(self, f"batch={letta_batch_id} {reason}")
             _job_metadata["run_limit_tripped"] = reason
+            _job_metadata["run_limit_kind"] = "wall_clock"
             await self.job_manager.update_job_by_id_async(
                 job_id=letta_batch_id, job_update=JobUpdate(status=JobStatus.failed, metadata=_job_metadata), actor=self.actor
             )
@@ -556,9 +559,82 @@ class LettaAgentBatch(BaseAgent):
         return results
 
     @trace_method
+    async def _batch_writer_may_write(self, block, agent_id: str) -> bool:
+        """Whether this agent may write the block.
+
+        The SAME guard the non-batch path uses (the owner check against
+        the DB-loaded block), so a batch and a single write agree on who
+        may write what. The guard raises on refusal; here the refusal is
+        turned into the caller's error result, and the denial event is
+        recorded by the guard itself.
+        """
+        from letta.security.block_owner_guard import check_tool_write_allowed
+        from letta.security.block_writer import AgentToolWriter
+
+        writer = AgentToolWriter(agent_id=agent_id)
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
+
+        try:
+            async with db_registry.async_session() as session:
+                from sqlalchemy import select
+
+                from letta.orm.block import Block as BlockModel
+
+                db_block = (
+                    await session.execute(select(BlockModel).where(BlockModel.id == block.id))
+                ).scalar_one_or_none()
+                if db_block is None:
+                    # The block is NOT in the database - so the
+                    # pre-check cannot see it, and it cannot say
+                    # anything about who may write it. That is the
+                    # UNKNOWN case, not a refusal: the bulk update's
+                    # own guard is the authority, and it re-checks
+                    # every write. Refusing here would refuse a
+                    # write the authority would have allowed.
+                    logger.warning("The batch write pre-check could not find the block; the bulk update's guard decides")
+                    return None
+                await check_tool_write_allowed(session, db_block, writer, tool_name="batch_update")
+        except ValueError:
+            # the guard refused: this writer may not write this block
+            return False
+        except Exception:
+            # An unexpected failure is neither a permission nor a
+            # refusal: the pre-check is a FAST PATH, and the bulk
+            # update's own guard (which re-checks every write with the
+            # per-entry writer) is the authority. The write goes there
+            # and the authority decides.
+            #
+            # What the pre-check must never do is claim "may write" on
+            # an unknown failure - so the unknown case is UNKNOWN, and
+            # the caller treats it as "let the authority decide".
+            logger.exception("The batch write pre-check could not decide; the bulk update's guard decides")
+            return None
+        return True
+
     async def _bulk_rethink_memory_async(self, params: List[ToolExecutionParams]) -> Sequence[tuple[str, ToolExecutionResult]]:
+        # the batch path bypasses the tool executor: decode block-text
+        # arguments here so the stored values are the decoded form
+        params = [
+            ToolExecutionParams(
+                agent_id=param.agent_id,
+                tool_call_name=param.tool_call_name,
+                tool_args={k: decode_block_text(v) if isinstance(v, str) else v for k, v in (param.tool_args or {}).items()},
+                agent_state=param.agent_state,
+                actor=param.actor,
+                sbx_config=param.sbx_config,
+                sbx_env_vars=param.sbx_env_vars,
+                attribution=param.attribution,
+            )
+            for param in params
+        ]
         updates = {}
         queued_positions = {}
+        entry_writers = {}
+        # the entries whose pre-check could NOT decide: they go to the
+        # bulk guard on their own, so the owner's queued write survives
+        unknown_writes = []
         result = []
         for param in params:
             # The memory-write path applies the agent's tool-call policy
@@ -577,7 +653,7 @@ class LettaAgentBatch(BaseAgent):
                     param.agent_state, param.actor, target_tool, param.tool_call_name, param.tool_args, direct_attribution=getattr(self, "attribution", None)
                 )
             except Exception as e:
-                logger.error(f"Policy gate failed for {param.tool_call_name} on {param.agent_id}: {e}")
+                logger.error(f"Policy gate failed for {param.tool_call_name!r} on {param.agent_id}: {type(e).__name__}")
                 result.append(
                     (
                         param.agent_id,
@@ -639,12 +715,52 @@ class LettaAgentBatch(BaseAgent):
 
             block_id = target_block.id
 
+            # The OWNER check runs BEFORE the supersede step. A caller
+            # that may not write the block cannot supersede the owner's
+            # queued update either: "the last call to a block wins" is a
+            # statement about permitted writers, not about whoever
+            # called last. Without this, a later non-owner call marks
+            # the owner's queued update as superseded (an error) while
+            # its own write is refused in the bulk update - the owner's
+            # write is lost and the non-owner sees "success".
+            may_write = await self._batch_writer_may_write(target_block, param.agent_id)
+            if may_write is False:
+                result.append(
+                    (
+                        param.agent_id,
+                        ToolExecutionResult(
+                            func_return=(
+                                f"Write refused: agent {param.agent_id} does not own the block "
+                                f"'{target_block.label}' and is not its sleeptime companion."
+                            ),
+                            status="error",
+                        ),
+                    )
+                )
+                continue
+
             # The last call to a block in this resume wins. An earlier
             # queued call for the same block is refused, naming the call
             # that superseded it, in either arrival order.
-            if block_id in queued_positions:
-                earlier_agent_id, _earlier = result[queued_positions[block_id]]
-                result[queued_positions[block_id]] = (
+            #
+            # But only when this caller MAY write: the supersede step
+            # is a decision about who may write, and an unknown
+            # pre-check has not made one. So an unknown skips the
+            # supersede step and lets the bulk update's own guard
+            # decide - otherwise the owner's queued update is marked
+            # superseded (an error) before the guard refuses this
+            # write, and the owner's write is lost.
+            # The last call to a block in this resume wins - but only
+            # when this caller MAY write. The supersede step is a
+            # decision about who may write, and an unknown pre-check
+            # has not made one: an unknown neither supersedes the
+            # owner's queued call nor replaces its value. It goes to
+            # the bulk guard on its own, and the guard re-checks the
+            # ownership.
+            if may_write is not False and may_write is not None and block_id in queued_positions:
+                earlier_position = queued_positions[block_id]
+                earlier_agent_id, _earlier = result[earlier_position]
+                result[earlier_position] = (
                     earlier_agent_id,
                     ToolExecutionResult(
                         func_return=(
@@ -655,28 +771,144 @@ class LettaAgentBatch(BaseAgent):
                     ),
                 )
 
-            queued_positions[block_id] = len(result)
-            updates[block_id] = new_value
-
             # TODO: This is quite ugly and confusing - this is mostly to align with the returns of other tools
+            position = len(result)
             result.append((param.agent_id, ToolExecutionResult(status="success")))
 
+            if may_write is None:
+                # The pre-check could NOT decide (it raised), so
+                # THIS entry's result is NOT decided here: it is
+                # decided by the bulk guard, which runs below. The
+                # placeholder is a FAILURE until the guard says
+                # otherwise - a caller whose write was refused must
+                # not see "success".
+                # The pre-check could NOT decide (it raised). The
+                # owner's queued update must survive: overwriting
+                # updates[block_id] and entry_writers[block_id] here
+                # would replace the owner's value with this caller's
+                # and then let the bulk guard refuse it - the owner's
+                # write would be lost and this caller would see
+                # "success".
+                #
+                # So the owner's entry stays, and THIS entry goes to
+                # the bulk guard on its own: the guard re-checks the
+                # ownership and refuses this write if it must. The
+                # guard's answer decides this entry's result.
+                unknown_writes.append((block_id, new_value, param.agent_id, position))
+                # the guard has not decided this entry yet, so the
+                # entry's result is NOT "success"
+                result[position] = (
+                    param.agent_id,
+                    ToolExecutionResult(
+                        func_return="The memory update could not be saved.",
+                        status="error",
+                    ),
+                )
+            else:
+                queued_positions[block_id] = position
+                updates[block_id] = new_value
+                # the writer for this entry is the agent whose tool call
+                # produced it — the trusted id the batch worker runs under
+                entry_writers[block_id] = AgentToolWriter(agent_id=param.agent_id)
+
+        # The OWNER's queued update goes first, on its own: it is the
+        # write the owner is entitled to.
         if updates:
             try:
-                await self.block_manager.bulk_update_block_values_async(updates=updates, actor=self.actor)
+                # the refusals are ASKED FOR here too: the real bulk
+                # update skips a refused entry and returns normally, so
+                # a refusal would be invisible to the caller
+                refused_updates: dict = {}
+                await self.block_manager.bulk_update_block_values_async(
+                    updates=updates,
+                    actor=self.actor,
+                    entry_writers=entry_writers,
+                    refused=refused_updates,
+                )
+                if refused_updates:
+                    # the entries the guard refused report the refusal
+                    for block_id in refused_updates:
+                        position = queued_positions.get(block_id)
+                        if position is None:
+                            continue
+                        agent_id, _res = result[position]
+                        result[position] = (
+                            agent_id,
+                            ToolExecutionResult(
+                                func_return="The memory update could not be saved.", status="error"
+                            ),
+                        )
+                    logger.error(f"Bulk memory update refused for {len(refused_updates)} block(s)")
             except Exception as e:
                 # Every queued update failed together: log server-side and
                 # give each queued call a neutral error result. Return
                 # normally so the worker-pool tool calls in the same
                 # resume still run.
-                logger.error(f"Bulk memory update failed for {len(updates)} block(s): {e}")
+                logger.error(f"Bulk memory update failed for {len(updates)} block(s): {type(e).__name__}")
                 for block_id, position in queued_positions.items():
                     agent_id, _res = result[position]
                     result[position] = (
                         agent_id,
                         ToolExecutionResult(func_return="The memory update could not be saved.", status="error"),
                     )
+                # the entries whose pre-check could not decide report
+                # an error too: their writes never happened, so leaving
+                # them as "success" would claim a write that was not
+                # made
+                for _block_id, _new_value, agent_id, position in unknown_writes:
+                    result[position] = (
+                        agent_id,
+                        ToolExecutionResult(func_return="The memory update could not be saved.", status="error"),
+                    )
                 return result
+
+        # The entries whose pre-check could NOT decide go to the bulk
+        # guard ON THEIR OWN, and AFTER the owner's queued write: the
+        # guard re-checks the ownership and refuses the write if it
+        # must. So the owner's write is applied, and this caller's
+        # entry is either refused (the owner keeps the block) or
+        # allowed (the guard says this caller may write).
+        #
+        # The ORDER, exactly: the owner's queued write is applied
+        # FIRST, and the unknown entries follow - one at a time, in the
+        # order they arrived (the list is already in that order, so
+        # there is nothing to sort). Among the unknown entries for a
+        # block, the LAST arrival is the one that lands, and it lands
+        # after the owner's write.
+        for block_id, new_value, agent_id, position in unknown_writes:
+            try:
+                # The refusal is ASKED FOR: the real bulk update skips a
+                # refused entry and returns normally, so without this
+                # the entry would report "success" for a write the
+                # guard refused.
+                refused: dict = {}
+                await self.block_manager.bulk_update_block_values_async(
+                    updates={block_id: new_value},
+                    actor=self.actor,
+                    entry_writers={block_id: AgentToolWriter(agent_id=agent_id)},
+                    refused=refused,
+                )
+                if block_id in refused:
+                    # the guard refused this write
+                    logger.error(f"Memory update for block {block_id} was refused: the ownership check refused it")
+                    result[position] = (
+                        agent_id,
+                        ToolExecutionResult(func_return="The memory update could not be saved.", status="error"),
+                    )
+                    continue
+                # the guard accepted this write
+                result[position] = (agent_id, ToolExecutionResult(status="success"))
+            except Exception as e:
+                # the guard refused this write (or the write failed):
+                # the entry reports the refusal, and the owner's
+                # queued write is unaffected
+                # the TYPE, not the exception: the message may carry
+                # the tool's text, and the value that was refused
+                logger.error(f"Memory update for block {block_id} was refused: {type(e).__name__}")
+                result[position] = (
+                    agent_id,
+                    ToolExecutionResult(func_return="The memory update could not be saved.", status="error"),
+                )
 
         return result
 
@@ -800,7 +1032,7 @@ class LettaAgentBatch(BaseAgent):
         try:
             tool_args = json.loads(tool_call_args_str)
         except json.JSONDecodeError:
-            logger.warning(f"Failed to JSON decode tool call argument string: {tool_call_args_str}")
+            logger.warning(f"Failed to JSON decode tool call argument string: {len(tool_call_args_str)} characters")
             tool_args = {}
 
         # Get request heartbeats and coerce to bool
@@ -833,9 +1065,20 @@ class LettaAgentBatch(BaseAgent):
 
     @staticmethod
     def _prepare_tools_per_agent(agent_state: AgentState, tool_rules_solver: ToolRulesSolver) -> List[dict]:
+        # agent-to-agent messaging is disabled: the multi-agent tools are
+        # never offered to the model. The type filter below keeps only
+        # CUSTOM, LETTA_CORE and LETTA_MEMORY_CORE, so a custom COPY
+        # imported under a multi-agent name would still pass — the name
+        # check is what closes that.
+        from letta.security.agent_to_agent_gate import is_multi_agent_tool_name
+
         tools = [t for t in agent_state.tools if t.tool_type in {ToolType.CUSTOM, ToolType.LETTA_CORE, ToolType.LETTA_MEMORY_CORE}]
         valid_tool_names = tool_rules_solver.get_allowed_tool_names(available_tools=set([t.name for t in tools]))
-        return [enable_strict_mode(t.json_schema, strict=agent_state.llm_config.strict) for t in tools if t.name in set(valid_tool_names)]
+        return [
+            enable_strict_mode(t.json_schema, strict=agent_state.llm_config.strict)
+            for t in tools
+            if t.name in set(valid_tool_names) and not is_multi_agent_tool_name(t.name)
+        ]
 
     async def _prepare_in_context_messages_per_agent_async(
         self, agent_state: AgentState, input_messages: List[MessageCreate]

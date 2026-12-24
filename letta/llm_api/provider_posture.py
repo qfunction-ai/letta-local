@@ -1,12 +1,12 @@
-"""Local-first provider posture (v0.16.43 item 1).
+"""Local-first provider posture (v0.16.43).
 
-LettaLocal runs local models by default. Local model servers (Ollama, vLLM, LM Studio, ...) are always on, and so
+Theta runs local models by default. Local model servers (Ollama, vLLM, LM Studio, ...) are always on, and so
 is a generic OpenAI-compatible endpoint: provider type `openai` with a base URL that isn't OpenAI's own host (an
 enterprise gateway, a local server). Named cloud providers stay in the code but are off unless the operator
 lists their provider types in LETTA_CLOUD_PROVIDERS, e.g. "anthropic,openai" (`openai` there means OpenAI's
 own host). Types not on the local list count as cloud, so a new upstream type is off by default.
 
-The setting is read from the server environment only; no API changes it. It governs LettaLocal's provider
+The setting is read from the server environment only; no API changes it. It governs Theta's provider
 integrations. It is not an egress control: a generic endpoint can point anywhere the URL policy allows.
 
 Kept free of heavy imports: llm_client_base and the provider schemas import it.
@@ -175,7 +175,7 @@ def check_allowed(provider_type, base_url=None, env=None) -> None:
     name = cloud_name(provider_type, base_url)
     if name is not None and name not in enabled_cloud_providers(env)[0]:
         raise ProviderDisabled(
-            f"The cloud provider '{name}' is off on this server: LettaLocal uses local models by default. "
+            f"The cloud provider '{name}' is off on this server: Theta uses local models by default. "
             f"The operator can turn it on by adding '{name}' to {ENV_VAR}."
         )
 

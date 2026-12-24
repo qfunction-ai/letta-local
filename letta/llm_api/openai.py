@@ -15,7 +15,7 @@ from letta.llm_api.openai_client import (
 )
 from letta.local_llm.constants import INNER_THOUGHTS_KWARG, INNER_THOUGHTS_KWARG_DESCRIPTION, INNER_THOUGHTS_KWARG_DESCRIPTION_GO_FIRST
 from letta.local_llm.utils import num_tokens_from_functions, num_tokens_from_messages
-from letta.log import get_logger
+from letta.log import describe_error, get_logger
 from letta.otel.tracing import log_event
 from letta.schemas.llm_config import LLMConfig
 from letta.schemas.message import Message as PydanticMessage, MessageRole as _MessageRole
@@ -67,7 +67,7 @@ async def openai_get_model_list_async(
         if model_settings.openrouter_title:
             headers["X-Title"] = model_settings.openrouter_title
 
-    logger.debug(f"Sending request to {url}")
+    logger.debug("Requesting the model list")
 
     # Use provided client or create a new one
     close_client = False
@@ -82,23 +82,18 @@ async def openai_get_model_list_async(
         response = await client.get(url, headers=headers, params=extra_params)
         response.raise_for_status()
         result = response.json()
-        logger.debug(f"response = {result}")
         return result
     except httpx.HTTPStatusError as http_err:
         # Handle HTTP errors (e.g., response 4XX, 5XX)
-        try:
-            error_response = http_err.response.json()
-        except Exception:
-            error_response = {"status_code": http_err.response.status_code, "text": http_err.response.text}
-        logger.debug(f"Got HTTPError, exception={http_err}, response={error_response}")
+        logger.debug(f"Got HTTPError, exception={describe_error(http_err)}, status={http_err.response.status_code}")
         raise http_err
     except httpx.RequestError as req_err:
         # Handle other httpx-related errors (e.g., connection error)
-        logger.debug(f"Got RequestException, exception={req_err}")
+        logger.debug(f"Got RequestException, exception={describe_error(req_err)}")
         raise req_err
     except Exception as e:
         # Handle other potential errors
-        logger.debug(f"Got unknown Exception, exception={e}")
+        logger.debug(f"Got unknown Exception, exception={describe_error(e)}")
         raise e
     finally:
         if close_client:
@@ -194,7 +189,7 @@ def build_openai_chat_completions_request(
                     structured_output_version = convert_to_structured_output(tool.function.model_dump())
                     tool.function = FunctionSchema(**structured_output_version)
                 except ValueError as e:
-                    logger.warning(f"Failed to convert tool function to structured output, tool={tool}, error={e}")
+                    logger.warning(f"Failed to convert tool function to structured output, tool={tool.function.name}, error={describe_error(e)}")
     return data
 
 
@@ -286,7 +281,7 @@ def openai_chat_completions_process_stream(
         ):
             assert isinstance(chat_completion_chunk, ChatCompletionChunkResponse), type(chat_completion_chunk)
             if chat_completion_chunk.choices is None or len(chat_completion_chunk.choices) == 0:
-                logger.warning(f"No choices in chunk: {chat_completion_chunk}")
+                logger.warning("No choices in chunk")
                 continue
 
             # NOTE: this assumes that the tool call ID will only appear in one of the chunks during the stream
@@ -382,7 +377,7 @@ def openai_chat_completions_process_stream(
                                 accum_message.tool_calls[tool_call_delta.index].id = tool_call_delta.id
                             except IndexError:
                                 logger.warning(
-                                    f"Tool call index out of range ({tool_call_delta.index})\ncurrent tool calls: {accum_message.tool_calls}\ncurrent delta: {tool_call_delta}"
+                                    f"Tool call index out of range ({tool_call_delta.index}) of {len(accum_message.tool_calls)} tool calls"
                                 )
                                 # force index 0
                                 # accum_message.tool_calls[0].id = tool_call_delta.id
@@ -396,14 +391,14 @@ def openai_chat_completions_process_stream(
                                     ].function.name += tool_call_delta.function.name  # TODO check for parallel tool calls
                                 except IndexError:
                                     logger.warning(
-                                        f"Tool call index out of range ({tool_call_delta.index})\ncurrent tool calls: {accum_message.tool_calls}\ncurrent delta: {tool_call_delta}"
+                                        f"Tool call index out of range ({tool_call_delta.index}) of {len(accum_message.tool_calls)} tool calls"
                                     )
                             if tool_call_delta.function.arguments is not None:
                                 try:
                                     accum_message.tool_calls[tool_call_delta.index].function.arguments += tool_call_delta.function.arguments
                                 except IndexError:
                                     logger.warning(
-                                        f"Tool call index out of range ({tool_call_delta.index})\ncurrent tool calls: {accum_message.tool_calls}\ncurrent delta: {tool_call_delta}"
+                                        f"Tool call index out of range ({tool_call_delta.index}) of {len(accum_message.tool_calls)} tool calls"
                                     )
 
                 if message_delta.function_call is not None:
@@ -427,7 +422,7 @@ def openai_chat_completions_process_stream(
         import traceback
 
         traceback.print_exc()
-        logger.error(f"Parsing ChatCompletion stream failed with error:\n{str(e)}")
+        logger.error(f"Parsing ChatCompletion stream failed with error:\n{describe_error(e)}")
         raise e
     finally:
         logger.info("Finally ending streaming interface.")
@@ -487,7 +482,7 @@ def openai_chat_completions_request_stream(
             # TODO: Use the native OpenAI objects here?
             yield ChatCompletionChunkResponse(**chunk.model_dump(exclude_none=True))
     except Exception as e:
-        logger.error(f"Error request stream from /v1/chat/completions, url={url}, data={data}: {e}")
+        logger.error(f"Error request stream from /v1/chat/completions: {describe_error(e)}")
         raise e
 
 
@@ -552,7 +547,7 @@ def prepare_openai_payload(chat_completion_request: ChatCompletionRequest):
     #         try:
     #             tool["function"] = convert_to_structured_output(tool["function"])
     #         except ValueError as e:
-    #             logger.warning(f"Failed to convert tool function to structured output, tool={tool}, error={e}")
+    #             logger.warning(f"Failed to convert tool function to structured output, tool={tool.function.name}, error={e}")
 
     if not supports_parallel_tool_calling(chat_completion_request.model):
         data.pop("parallel_tool_calls", None)

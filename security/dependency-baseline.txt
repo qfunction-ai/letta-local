@@ -1,4 +1,4 @@
-# LettaLocal dependency advisory baseline
+# Theta dependency advisory baseline
 #
 # Counting rule (the .40 plan review, change 1 — every later delta uses this rule):
 #   Tool: pip-audit (latest at generation time), requirement mode against a pinned export.

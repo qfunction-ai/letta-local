@@ -14,10 +14,22 @@ Usage in agent files:
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 if TYPE_CHECKING:
     from letta.schemas.llm_config import LLMConfig
+
+
+def _is_an_object(raw_args_str: str) -> bool:
+    """It parsed: `{}` is what a model sends for a tool without arguments.
+
+    The arguments can also be empty because the loop took its own ones out.
+    """
+    try:
+        return isinstance(json.loads(raw_args_str), dict)
+    except ValueError:
+        return False
 
 
 def handle_malformed_args(
@@ -47,7 +59,7 @@ def handle_malformed_args(
         None if no retry (caller should proceed normally).
     """
     # Only retry if parsing failed and retry is configured
-    if parsed_args or not raw_args_str:
+    if parsed_args or not raw_args_str or _is_an_object(raw_args_str):
         return None
 
     constraints = getattr(active_llm_config, "constraints", None)
@@ -81,7 +93,7 @@ def handle_malformed_args(
     else:
         agent._tool_call_retry_count = 0
         agent.logger.warning(
-            f"Tool call retry limit ({max_retries}) exceeded for {tool_name}. "
+            f"Tool call retry limit ({max_retries}) exceeded for {tool_name!r}. "
             f"Proceeding with empty args."
         )
         return None

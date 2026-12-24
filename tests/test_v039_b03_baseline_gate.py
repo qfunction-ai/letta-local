@@ -1,4 +1,4 @@
-"""B-3 baseline-gated scan witnesses (v0.16.39 review decision 3.1).
+"""Baseline-gated scan witnesses (v0.16.39 review decision 3.1).
 
 Covers the three required witnesses:
   1. the gate PASSES on the current lockfile's advisories when the baseline is in place;
@@ -79,8 +79,8 @@ class TestGate:
         """The shipped baseline parses, is non-empty, and matches its recorded size."""
         text = BASELINE.read_text()
         ids, _ = gate.parse_baseline(text)
-        # v0.16.40 floor: the baseline shrank 421 -> 196 via C-1 upgrades
-        # (urllib3/pypdf/pillow/aiohttp: -171) and the C-2 container-extras
+        # v0.16.40 floor: the baseline shrank 421 -> 196 via dependency upgrades
+        # (urllib3/pypdf/pillow/aiohttp: -171) and the container-extras
         # trim (-54). The floor guards against accidental wholesale loss,
         # not growth — growth is the growth-check's job.
         assert len(ids) > 150

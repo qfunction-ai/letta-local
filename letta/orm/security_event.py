@@ -3,7 +3,7 @@
 import uuid
 from typing import Optional
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, JSON, String, func
+from sqlalchemy import JSON, CheckConstraint, DateTime, ForeignKey, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from letta.orm.sqlalchemy_base import SqlalchemyBase
@@ -36,7 +36,7 @@ class SecurityEvent(SqlalchemyBase):
     id: Mapped[str] = mapped_column(
         String, primary_key=True, default=lambda: f"sevt-{uuid.uuid4()}"
     )
-    # v0.16.43 DS-2 (review A-7): no foreign key, so the event outlives a deleted agent (and its steps).
+    # no foreign key, so the event outlives a deleted agent (and its steps).
     # v0.16.44: agent_id and organization_id are nullable — events with no agent (admin actions,
     # authentication failures) and deployment-wide events exist; `scope` records what the row is about.
     agent_id: Mapped[Optional[str]] = mapped_column(

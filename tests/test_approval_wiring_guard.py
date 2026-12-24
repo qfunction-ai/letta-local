@@ -55,7 +55,7 @@ class TestV2ApprovalOrder:
         deny = [ln for ln, t in _ifs_in_order(fn) if "not policy_decision.allowed" in t]
 
         assert canary, "V2 canary check missing in _handle_ai_response"
-        assert approval, "V2 policy require_approval branch missing (L-12 regression)"
+        assert approval, "V2 policy require_approval branch missing regression)"
         assert deny, "V2 deny branch missing"
         assert canary[0] < approval[0], "P-13: canary check must run BEFORE the approval request is built"
         assert approval[0] < deny[0], "require_approval must be checked BEFORE the generic deny branch (or it is dead code)"
@@ -66,7 +66,7 @@ class TestV2ApprovalOrder:
 
     def test_approval_binding_check_present(self):
         """P-3 condition 1: approval response tool_call_id must match the request.
-        v0.16.38 (F2): the check moved into _approval_response_matches_request;
+        v0.16.38: the check moved into _approval_response_matches_request;
         _step must still null the response on mismatch."""
         step = _find_function(_parse(V2), "_step")
         assert step is not None
@@ -123,7 +123,7 @@ class TestV3ApprovalWiring:
 
 
 class TestF2ExtractionWiring:
-    """v0.16.38 (F2): the approval binding logic was extracted to unit-testable
+    """v0.16.38: the approval binding logic was extracted to unit-testable
     helpers (V3 _extract_approval_actions, V2 _approval_response_matches_request).
     These guards pin that _step actually CALLS the helpers — a refactor cannot
     silently inline the logic back (or bypass the binding) without breaking
@@ -139,7 +139,7 @@ class TestF2ExtractionWiring:
         ]
         assert "_extract_approval_actions" in calls, (
             "V3 _step must route approval extraction through _extract_approval_actions "
-            "(F2 extraction target — behavioral tests in test_approval_binding_behavioral.py)"
+            "(extraction target — behavioral tests in test_approval_binding_behavioral.py)"
         )
 
     def test_v2_step_calls_approval_response_matches_request(self):
@@ -152,7 +152,7 @@ class TestF2ExtractionWiring:
         ]
         assert "_approval_response_matches_request" in calls, (
             "V2 _step must route the exact-call binding check through "
-            "_approval_response_matches_request (F2 extraction target)"
+            "_approval_response_matches_request (extraction targets)"
         )
 
     def test_v3_helper_exists_at_module_level(self):

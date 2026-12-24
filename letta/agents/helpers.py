@@ -241,7 +241,7 @@ async def _prepare_in_context_messages_no_persist_async(
                 if msg.role == "tool" and validate_persisted_tool_call_ids(msg, input_messages[0]):
                     logger.info(
                         f"Idempotency check: Found matching tool return in recent in-context history. "
-                        f"tool_returns={msg.tool_returns}, approval_response.approvals={input_messages[0].approvals}"
+                        f"message_id={msg.id}"
                     )
                     approval_already_processed = True
                     break
@@ -261,7 +261,7 @@ async def _prepare_in_context_messages_no_persist_async(
                 if len(last_tool_messages) == 1 and validate_persisted_tool_call_ids(last_tool_messages[0], input_messages[0]):
                     logger.info(
                         f"Idempotency check: Found matching tool return in full history (post-compaction). "
-                        f"tool_returns={last_tool_messages[0].tool_returns}, approval_response.approvals={input_messages[0].approvals}"
+                        f"message_id={last_tool_messages[0].id}"
                     )
                     approval_already_processed = True
 
@@ -285,8 +285,10 @@ async def _prepare_in_context_messages_no_persist_async(
                     input_messages=keep_alive_messages, agent_id=agent_state.id, timezone=agent_state.timezone, run_id=run_id, actor=actor
                 )
                 return current_in_context_messages, new_in_context_messages
-            logger.warn(
-                f"Cannot process approval response: No tool call is currently awaiting approval. Last message: {current_in_context_messages[-1]}"
+            the_last_message = current_in_context_messages[-1]
+            logger.warning(
+                "Cannot process approval response: No tool call is currently awaiting approval. "
+                f"Last message: {the_last_message.id}, role {the_last_message.role}"
             )
             raise ValueError(
                 "Cannot process approval response: No tool call is currently awaiting approval. "
@@ -508,7 +510,7 @@ def _load_last_function_response(in_context_messages: list[Message]):
     return None
 
 
-def format_tools_as_text(tools: list[dict], include_response_format: bool = True) -> str:
+def format_tools_as_text(tools: list[dict], include_response_format: bool = True, a_call_is_required: bool = False) -> str:
     """Format OpenAI-style tool schemas as text for prompt-based tool calling.
 
     Converts the JSON Schema tool definitions into a human-readable text block
@@ -519,6 +521,8 @@ def format_tools_as_text(tools: list[dict], include_response_format: bool = True
         tools: List of tool dicts in OpenAI function format:
             [{"type": "function", "function": {"name": ..., "description": ..., "parameters": {...}}}]
         include_response_format: If True, include instructions on the expected JSON response format.
+        a_call_is_required: the caller needs a tool call. This text is all that the model sees of that:
+            the request itself has no tools and no tool_choice in this mode.
 
     Returns:
         A text block describing the available tools and expected response format.
@@ -532,6 +536,11 @@ def format_tools_as_text(tools: list[dict], include_response_format: bool = True
             "You have access to the following functions. To call a function, "
             "respond with a JSON object in this exact format:\n"
             '{"function": "<function_name>", "params": {<param_name>: <param_value>}}\n'
+            # the server runs a call only if the reply holds nothing else
+            "When you call a function, that object must be your whole reply. Write nothing before it and nothing "
+            "after it: if there is any other text, nothing is called. Make at most one call in a reply, and say that "
+            "something is done only after you have seen the result. "
+            + ("Call a function now.\n" if a_call_is_required else "If you need no function, answer in plain text.\n")
         )
     lines.append("Available functions:")
 

@@ -8,7 +8,7 @@ from letta.errors import ErrorCode, LLMAuthenticationError, LLMError
 from letta.llm_api.google_constants import GOOGLE_MODEL_FOR_API_KEY_CHECK
 from letta.llm_api.google_vertex_client import GoogleVertexClient
 from letta.llm_api.key_binding import KeyBindingRefused
-from letta.log import get_logger
+from letta.log import describe_error, get_logger
 from letta.schemas.enums import ProviderCategory
 from letta.schemas.llm_config import LLMConfig
 from letta.settings import model_settings
@@ -25,7 +25,7 @@ class GoogleAIClient(GoogleVertexClient):
         api_key = None
         if llm_config:
             api_key, _, _ = self.get_byok_overrides(llm_config)
-            # v0.16.42 K-1: a BYOK config uses only its own key; the server key is never substituted.
+            # a BYOK config uses only its own key; the server key is never substituted.
             if llm_config.provider_category == ProviderCategory.byok and not api_key:
                 raise KeyBindingRefused("BYOK Google AI provider has no key; the server key is never substituted.")
         if not api_key:
@@ -40,7 +40,7 @@ class GoogleAIClient(GoogleVertexClient):
         api_key = None
         if llm_config:
             api_key, _, _ = await self.get_byok_overrides_async(llm_config)
-            # v0.16.42 K-1: a BYOK config uses only its own key; the server key is never substituted.
+            # a BYOK config uses only its own key; the server key is never substituted.
             if llm_config.provider_category == ProviderCategory.byok and not api_key:
                 raise KeyBindingRefused("BYOK Google AI provider has no key; the server key is never substituted.")
         if not api_key:
@@ -124,18 +124,18 @@ async def google_ai_get_model_list_async(
 
     except httpx.HTTPStatusError as http_err:
         # Handle HTTP errors (e.g., response 4XX, 5XX)
-        printd(f"Got HTTPError, exception={http_err}")
-        logger.error(f"HTTP Error: {http_err.response.status_code}, Message: {http_err.response.text}")
+        printd(f"Got HTTPError, exception={describe_error(http_err)}")
+        logger.error(f"HTTP Error: {http_err.response.status_code}")
         raise http_err
 
     except httpx.RequestError as req_err:
         # Handle other httpx-related errors (e.g., connection error)
-        printd(f"Got RequestException, exception={req_err}")
+        printd(f"Got RequestException, exception={describe_error(req_err)}")
         raise req_err
 
     except Exception as e:
         # Handle other potential errors
-        printd(f"Got unknown Exception, exception={e}")
+        printd(f"Got unknown Exception, exception={describe_error(e)}")
         raise e
 
     finally:
@@ -163,28 +163,26 @@ async def google_ai_get_model_details_async(
 
     try:
         response = await client.get(url, headers=headers)
-        printd(f"response = {response}")
         response.raise_for_status()  # Raises HTTPStatusError for 4XX/5XX status
         response_data = response.json()  # convert to dict from string
-        printd(f"response.json = {response_data}")
 
         # Return the model details
         return response_data
 
     except httpx.HTTPStatusError as http_err:
         # Handle HTTP errors (e.g., response 4XX, 5XX)
-        printd(f"Got HTTPError, exception={http_err}")
-        logger.error(f"HTTP Error: {http_err.response.status_code}, Message: {http_err.response.text}")
+        printd(f"Got HTTPError, exception={describe_error(http_err)}")
+        logger.error(f"HTTP Error: {http_err.response.status_code}")
         raise http_err
 
     except httpx.RequestError as req_err:
         # Handle other httpx-related errors (e.g., connection error)
-        printd(f"Got RequestException, exception={req_err}")
+        printd(f"Got RequestException, exception={describe_error(req_err)}")
         raise req_err
 
     except Exception as e:
         # Handle other potential errors
-        printd(f"Got unknown Exception, exception={e}")
+        printd(f"Got unknown Exception, exception={describe_error(e)}")
         raise e
 
     finally:

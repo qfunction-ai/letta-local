@@ -19,11 +19,11 @@ The guards prevent:
 3. Flipping the read_only flag on a read-only block (escalation)
 4. Changing the VALUE of a read-only block (v0.16.37 — a canary value
    rewrite is a full defeat even with label/flag guarded)
-5. Changing the DESCRIPTION of a read-only block (v0.16.37, review P-6 —
+5. Changing the DESCRIPTION of a read-only block (v0.16.37 review —
    description is rendered into the system prompt, so it is an injection
    channel into exactly the blocks marked as protected)
 6. Relabeling any block TO __canary__, or attaching a second __canary__
-   block (v0.16.37, review P-15 — load_canary arms the first __canary__
+   block (v0.16.37 review — load_canary arms the first __canary__
    block it finds; a writable impostor with a known value could become
    the armed canary)
 
@@ -35,7 +35,7 @@ an audit trail, not an API field.
 
 from letta.constants import READ_ONLY_BLOCK_EDIT_ERROR
 
-# Fields that may not change on a read-only block (review P-6: description
+# Fields that may not change on a read-only block (review: description
 # reaches the system prompt, so it is NOT cosmetic).
 PROTECTED_BLOCK_FIELDS = frozenset({"value", "label", "read_only", "description"})
 
@@ -101,7 +101,7 @@ def check_read_only_update(block, block_update) -> None:
 def enforce_read_only_mutation(block, changes: dict, teardown: bool = False) -> None:
     """Refuse mutations of protected fields on a read-only block.
 
-    This is the lowest-common-layer guard (v0.16.37, review P-1/P-6): every
+    This is the lowest-common-layer guard (v0.16.37): every
     block-mutating function routes its change set through here BEFORE
     applying it, so the five bypass routes that skipped the old
     update_block_async-only guard (modify_block_by_label_async,
@@ -138,7 +138,7 @@ def enforce_read_only_mutation(block, changes: dict, teardown: bool = False) -> 
 
 
 def enforce_canary_label_protection(block, changes: dict) -> None:
-    """Refuse relabeling a block TO __canary__ (review P-15).
+    """Refuse relabeling a block TO __canary__.
 
     load_canary arms the FIRST block whose label is __canary__. Relabeling
     an ordinary writable block to __canary__ with a known value plants an

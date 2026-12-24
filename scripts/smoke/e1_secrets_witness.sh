@@ -1,5 +1,5 @@
 #!/bin/bash
-# v0.16.40 (E-1) rig witness: re-encryption end-to-end on a real image.
+# v0.16.40 rig witness: re-encryption end-to-end on a real image.
 #
 # REQUIRED for v0.16.40 and for any later release touching secret.py or the
 # secret-holding managers (per the plan's rig-cost ruling).
@@ -12,7 +12,7 @@
 #
 # Usage (from repo root, rig compose already up is NOT required — this brings
 # its own):
-#   SMOKE_IMAGE=letta-local:v040smoke scripts/smoke/e1_secrets_witness.sh
+#   SMOKE_IMAGE=theta:v040smoke scripts/smoke/e1_secrets_witness.sh
 set -euo pipefail
 
 PORT="${E1_PORT:-8286}"
@@ -24,7 +24,24 @@ NAME="e1-smoke-$(date +%s)"
 
 cd "$(dirname "$0")/../.."
 
+# The base compose file interpolates VLLM_API_KEY from the N3_CANARY
+# variable (required, runtime-generated in the smoke rig). This witness
+# never uses the VLLM endpoint; it generates its own canary for the
+# interpolation so `compose up` succeeds with an unguessable value.
+N3_CANARY="vllmkey-canary-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+export N3_CANARY
+
 compose() { docker compose -f scripts/smoke/docker-compose.smoke.yml -f scripts/smoke/docker-compose.e1-override.yml -p e1-smoke "$@"; }
+
+# The psql helper: the database's password comes from the server's own
+# file (the server sets scram-sha-256 with a generated password, so a
+# psql without one is refused). The other witnesses read it the same
+# way.
+lettac_psql() {
+  local ctr="$1"
+  docker exec -i "$ctr" sh -c 'PGPASSWORD=$(cat "${LETTA_DIR:-/data/letta}/pg_password" 2>/dev/null || printf %s "${POSTGRES_PASSWORD:-letta}") psql -tA -h localhost -U letta -d letta' 2>/dev/null
+}
+
 
 cleanup() {
   compose down -v 2>/dev/null || true
@@ -32,11 +49,30 @@ cleanup() {
 trap cleanup EXIT
 
 wait_health() {
-  # 240s: shared-docker-host contention (other agents' stacks + suites)
-  # can double boot time; 120s was observed insufficient.
-  for i in $(seq 1 120); do
-    if curl -sf -H "Authorization: Bearer ${PASSWORD}" "$BASE/v1/health" >/dev/null 2>&1; then
+  # 480s: shared-docker-host contention (other agents' stacks + suites)
+  # can double boot time; 120s was observed insufficient, and 240s was
+  # too short on a host running the behaviour table's model.
+  #
+  # The health check FOLLOWS the redirect: the server answers /v1/health
+  # with a 307 to /v1/health/, and a check that does not follow it
+  # sees a body-less redirect - which is not the answer the check is
+  # asking about.
+  for i in $(seq 1 240); do
+    if curl -sfL -H "Authorization: Bearer ${PASSWORD}" "$BASE/v1/health" >/dev/null 2>&1; then
       return 0
+    fi
+    # the container's own log, so a server that refuses to start says
+    # why instead of the witness just timing out.
+    #
+    # The inspect is guarded: `docker inspect` on a container that is
+    # not there exits NON-ZERO, and under `set -e` that kills the
+    # script - so the check has to tolerate it.
+    THE_STATE="$(docker inspect -f '{{.State.Status}}' e1-smoke-letta-1 2>/dev/null || true)"
+    if [ "$THE_STATE" = "exited" ]; then
+      THE_CODE="$(docker inspect -f '{{.State.ExitCode}}' e1-smoke-letta-1 2>/dev/null || true)"
+      echo "FAIL: the server exited with ${THE_CODE}"
+      docker logs e1-smoke-letta-1 2>&1 | tail -20 || true
+      return 1
     fi
     sleep 2
   done
@@ -45,9 +81,27 @@ wait_health() {
 }
 
 echo "== gen 0: key from the START — seed UNMARKED ciphertext (the v0.16.39-style install / the orchestrator consumer's upgrade path) =="
+# The compose reads the key from THIS variable, so each generation
+# sets it: the key for gen 0 and gen 2, and nothing for gen 1.
+export E1_ENCRYPTION_KEY="${KEY}"
 export LETTA_ENCRYPTION_KEY="${KEY}"
 compose up -d letta
 wait_health
+
+# The models the witness's agent needs must be in provider_models: the
+# agent's llm_config has no handle, so the server resolves it against
+# that table - and a FRESH database has no rows there. The rig seeds
+# them (the other witnesses do the same), so the witness seeds them
+# too. Without them the agent creation fails with "no handle
+# resolution", and the witness never reaches what it is checking.
+CTR0=$(compose ps -q letta)
+if [ -n "$CTR0" ]; then
+  docker exec -i "$CTR0" sh -c 'PGPASSWORD=$(cat /data/letta/pg_password) psql -h localhost -U letta -d letta' <<'SQL' >/dev/null
+INSERT INTO providers (id, name, provider_type, provider_category, base_url, organization_id) VALUES ('provider-11111111-1111-4111-8111-111111111111', 'ollama', 'ollama', 'base', 'http://host.docker.internal:11434/v1', 'org-00000000-0000-4000-8000-000000000000') ON CONFLICT (id) DO NOTHING;
+INSERT INTO provider_models (handle, display_name, name, provider_id, organization_id, model_type, model_endpoint_type, id) VALUES ('ollama/nemotron-3-nano:4b', 'nemotron-3-nano:4b', 'ollama/nemotron-3-nano:4b', 'provider-11111111-1111-4111-8111-111111111111', 'org-00000000-0000-4000-8000-000000000000', 'llm', 'openai', 'model-22222222-2222-4222-8222-222222222222') ON CONFLICT (id) DO NOTHING;
+INSERT INTO provider_models (handle, display_name, name, provider_id, organization_id, model_type, model_endpoint_type, id) VALUES ('ollama/embeddinggemma:latest', 'embeddinggemma:latest', 'ollama/embeddinggemma:latest', 'provider-11111111-1111-4111-8111-111111111111', 'org-00000000-0000-4000-8000-000000000000', 'embedding', 'openai', 'model-33333333-3333-4333-8333-333333333333') ON CONFLICT (id) DO NOTHING;
+SQL
+fi
 AGENT_JSON=$(cat <<EOF2
 {
   "name": "${NAME}-enc",
@@ -61,8 +115,13 @@ AGENT_ENC_ID=$(python3 -c "import json; print(json.load(open('/tmp/e1_agent_enc.
 echo "enc agent: ${AGENT_ENC_ID}"
 # strip the marker: the row is now exactly a .39-style write
 CTR=$(compose ps -q letta)
-docker exec "$CTR" psql -U letta -d letta -tAc "UPDATE agent_environment_variables SET value_enc = SUBSTRING(value_enc FROM 8) WHERE key='WITNESS_ENC'" >/dev/null
-UNMARKED0=$(docker exec "$CTR" psql -U letta -d letta -tAc "SELECT LEFT(value_enc, 8) FROM agent_environment_variables WHERE key='WITNESS_ENC'")
+lettac_psql "$CTR" <<'SQL' >/dev/null
+UPDATE agent_environment_variables SET value_enc = SUBSTRING(value_enc FROM 8) WHERE key='WITNESS_ENC';
+SQL
+UNMARKED0=$(lettac_psql "$CTR" <<'SQL'
+SELECT LEFT(value_enc, 8) FROM agent_environment_variables WHERE key='WITNESS_ENC';
+SQL
+)
 case "$UNMARKED0" in
   enc:v1:*) echo "FAIL: marker strip failed"; exit 1 ;;
   *) echo "PASS: gen-0 row is unmarked ciphertext (the orchestrator consumer's path)" ;;
@@ -74,7 +133,21 @@ docker logs "$(compose ps -q letta)" > /tmp/e1_logs_gen0.txt 2>&1
 compose down 2>/dev/null || true
 
 echo "== gen 1: NO encryption key — seed a secret (stored plaintext) =="
-export LETTA_ENCRYPTION_KEY=""
+export E1_ENCRYPTION_KEY=""
+# the key is UNSET, not set to an empty value: an empty value is a
+# value, and the compose passes it through
+unset LETTA_ENCRYPTION_KEY
+# Gen 1 keeps gen 0's data: the three generations share the
+# database throughout, and gen 2 checks BOTH rows - gen 1's
+# plaintext secret AND gen 0's unmarked ciphertext. So the
+# volumes are NOT dropped.
+#
+# The key FILE stays too, and that is the point: the startup
+# generates a key on every boot (the internal-Postgres branch),
+# so a server with 'no key' is not a thing this image can do -
+# it finds the generated file and uses it. The file and the
+# database therefore have to TRAVEL TOGETHER, and gen 1's
+# plaintext secret is what the preflight's own report is about.
 compose up -d letta
 wait_health
 
@@ -91,8 +164,9 @@ AGENT_ID=$(python3 -c "import json; print(json.load(open('/tmp/e1_agent.json'))[
 echo "agent: ${AGENT_ID}"
 
 # verify stored PLAINTEXT in the DB (psql inside the container)
-STORED=$(docker exec "$(compose ps -q letta)" psql -U letta -d letta -tAc \
-  "SELECT value_enc FROM agent_environment_variables WHERE key='WITNESS_SECRET'")
+STORED=$(lettac_psql "$(compose ps -q letta)" <<SQL
+SELECT value_enc FROM agent_environment_variables WHERE key='WITNESS_SECRET'
+SQL)
 if [ "$STORED" != "witness-plaintext-value" ]; then
   echo "FAIL: gen-1 storage is not plaintext (got: ${STORED:0:12}...)"
   exit 1
@@ -103,6 +177,7 @@ echo "== gen 2: restart WITH encryption key =="
 # Q-1: same as gen 0 — the plaintext secret was submitted in THIS container.
 docker logs "$(compose ps -q letta)" > /tmp/e1_logs_gen1.txt 2>&1
 compose down 2>/dev/null || true
+export E1_ENCRYPTION_KEY="${KEY}"
 export LETTA_ENCRYPTION_KEY="${KEY}"
 compose up -d letta
 # NOTE: this wait used to be `docker logs | grep -q ... && break` — under
@@ -140,8 +215,9 @@ grep -q "apply complete" <<<"$APPLY" || { echo "FAIL: apply did not complete"; e
 echo "PASS: apply completed"
 
 # stored value now MARKED
-STORED2=$(docker exec "$(compose ps -q letta)" psql -U letta -d letta -tAc \
-  "SELECT value_enc FROM agent_environment_variables WHERE key='WITNESS_SECRET'")
+STORED2=$(lettac_psql "$(compose ps -q letta)" <<SQL
+SELECT value_enc FROM agent_environment_variables WHERE key='WITNESS_SECRET'
+SQL)
 case "$STORED2" in
   enc:v1:*) echo "PASS: stored value is marked ciphertext" ;;
   *) echo "FAIL: stored value not marked (got: ${STORED2:0:12}...)"; exit 1 ;;
@@ -155,8 +231,9 @@ echo "PASS: second apply is a no-op (idempotent)"
 # the value SURVIVED: read it back through the API (agents endpoint returns
 # secrets as names, so verify via capture of the tool env instead — simplest
 # observable: the startup report went quiet)
-UNMARKED=$(docker exec "$(compose ps -q letta)" psql -U letta -d letta -tAc \
-  "SELECT COUNT(*) FROM agent_environment_variables WHERE value_enc IS NOT NULL AND value_enc NOT LIKE 'enc:v1:%'")
+UNMARKED=$(lettac_psql "$(compose ps -q letta)" <<SQL
+SELECT COUNT(*) FROM agent_environment_variables WHERE value_enc IS NOT NULL AND value_enc NOT LIKE 'enc:v1:%'
+SQL)
 if [ "$UNMARKED" = "0" ]; then
   echo "PASS: unmarked count is zero after apply"
 else
@@ -165,8 +242,9 @@ else
 fi
 
 # the gen-0 row (the orchestrator consumer's path): unmarked ciphertext -> marked + readable
-ENC_STORED=$(docker exec "$(compose ps -q letta)" psql -U letta -d letta -tAc \
-  "SELECT value_enc FROM agent_environment_variables WHERE key='WITNESS_ENC'")
+ENC_STORED=$(lettac_psql "$(compose ps -q letta)" <<SQL
+SELECT value_enc FROM agent_environment_variables WHERE key='WITNESS_ENC'
+SQL)
 case "$ENC_STORED" in
   enc:v1:*) echo "PASS: gen-0 unmarked-encrypted row is now marked" ;;
   *) echo "FAIL: gen-0 row not marked (got: ${ENC_STORED:0:12})"; exit 1 ;;
@@ -232,4 +310,4 @@ done
 echo "PASS: no secret value in any generation's logs or command output"
 
 echo
-echo "E-1 WITNESS: ALL PASS"
+echo "RE-ENCRYPTION WITNESS: ALL PASS"

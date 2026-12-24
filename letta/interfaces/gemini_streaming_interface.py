@@ -14,7 +14,7 @@ from google.genai.types import (
     GenerateContentResponse,
 )
 
-from letta.log import get_logger
+from letta.log import describe_error, get_logger
 from letta.schemas.letta_message import (
     ApprovalRequestMessage,
     AssistantMessage,
@@ -37,6 +37,27 @@ from letta.utils import get_tool_call_id
 
 logger = get_logger(__name__)
 
+
+
+def _span_error_attributes(exc: BaseException) -> dict:
+    """The attributes for a span's stop_reason event.
+
+    With the provider trace capture off, the event carries the
+    exception's TYPE only: the message and the stacktrace embed the
+    model's output and the tool's text. With the capture on, they are
+    recorded as before.
+    """
+    import traceback
+
+    from letta.otel.tracing import _payload_capture_enabled
+
+    attributes = {"stop_reason": StopReasonType.error.value}
+    if _payload_capture_enabled():
+        attributes["error"] = str(exc)
+        attributes["stacktrace"] = traceback.format_exc()
+    else:
+        attributes["error"] = type(exc).__name__
+    return attributes
 
 class SimpleGeminiStreamingInterface:
     """
@@ -173,9 +194,8 @@ class SimpleGeminiStreamingInterface:
                             prev_message_type = new_message_type
                         yield message
                 except (asyncio.CancelledError, RunCancelledException) as e:
-                    import traceback
 
-                    logger.info("Cancelled stream attempt but overriding (%s) %s: %s", type(e).__name__, e, traceback.format_exc())
+                    logger.info("Cancelled stream attempt but overriding: %s", describe_error(e))
                     async for message in self._process_event(event, ttft_span, prev_message_type, message_index):
                         new_message_type = message.message_type
                         if new_message_type != prev_message_type:
@@ -188,13 +208,14 @@ class SimpleGeminiStreamingInterface:
                     continue
 
         except Exception as e:
-            import traceback
 
-            logger.exception("Error processing stream: %s", e)
+            # the TYPE only, and NOT the traceback: the exception's
+            # text is the provider's, and it carries the model's output
+            logger.error("Error processing stream (%s)", type(e).__name__)
             if ttft_span:
                 ttft_span.add_event(
                     name="stop_reason",
-                    attributes={"stop_reason": StopReasonType.error.value, "error": str(e), "stacktrace": traceback.format_exc()},
+                    attributes=_span_error_attributes(e),
                 )
             yield LettaStopReason(stop_reason=StopReasonType.error)
             raise e
@@ -245,7 +266,7 @@ class SimpleGeminiStreamingInterface:
                     }
                 )
             except Exception as e:
-                logger.error(f"Failed to capture raw_usage from Gemini: {e}")
+                logger.error(f"Failed to capture raw_usage from Gemini: {describe_error(e)}")
                 self.raw_usage = None
 
         if not event.candidates or len(event.candidates) == 0:

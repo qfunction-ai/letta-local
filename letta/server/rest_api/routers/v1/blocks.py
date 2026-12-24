@@ -1,15 +1,15 @@
 from typing import TYPE_CHECKING, List, Literal, Optional
 
-from fastapi import APIRouter, Body, Depends, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
+from letta.orm.block import Block as BlockModel
 from letta.orm.errors import NoResultFound
 from letta.schemas.agent import AgentRelationships, AgentState
 from letta.schemas.block import Block, BlockResponse, BlockUpdate, CreateBlock
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
 from letta.server.server import SyncServer
-from letta.utils import is_1_0_sdk_version
 from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
-from letta.orm.block import Block as BlockModel
+from letta.utils import is_1_0_sdk_version
 from letta.validators import (
     BlockDescriptionSearchQuery,
     BlockId,
@@ -24,6 +24,13 @@ if TYPE_CHECKING:
     pass
 
 router = APIRouter(prefix="/blocks", tags=["blocks"])
+
+
+
+
+def _refuse_the_block(exc: ValueError) -> HTTPException:
+    """A read-only block, a reserved label: the caller's mistake, and a 400 as on the agent routes."""
+    return HTTPException(status_code=400, detail=str(exc))
 
 
 @router.get("/", response_model=List[BlockResponse], operation_id="list_blocks")
@@ -153,7 +160,14 @@ async def create_block(
 ):
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     block = Block(**create_block.model_dump())
-    return await server.block_manager.create_or_update_block_async(actor=actor, block=block, attribution=getattr(headers, "attribution", None))
+    from letta.security.block_writer import PrincipalWriter
+
+    try:
+        return await server.block_manager.create_or_update_block_async(
+            actor=actor, block=block, attribution=getattr(headers, "attribution", None), writer=PrincipalWriter(actor_id=actor.id)
+        )
+    except ValueError as exc:
+        raise _refuse_the_block(exc) from exc
 
 
 @router.patch("/{block_id}", response_model=BlockResponse, operation_id="modify_block")
@@ -164,7 +178,18 @@ async def modify_block(
     headers: HeaderParams = Depends(get_headers),
 ):
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
-    return await server.block_manager.update_block_async(block_id=block_id, block_update=block_update, actor=actor, attribution=getattr(headers, "attribution", None))
+    from letta.security.block_writer import PrincipalWriter
+
+    try:
+        return await server.block_manager.update_block_async(
+            block_id=block_id,
+            block_update=block_update,
+            actor=actor,
+            attribution=getattr(headers, "attribution", None),
+            writer=PrincipalWriter(actor_id=actor.id),
+        )
+    except ValueError as exc:
+        raise _refuse_the_block(exc) from exc
 
 
 @router.delete("/{block_id}", operation_id="delete_block")
@@ -173,8 +198,10 @@ async def delete_block(
     server: SyncServer = Depends(get_letta_server),
     headers: HeaderParams = Depends(get_headers),
 ):
+    from letta.security.block_writer import PrincipalWriter
+
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
-    await server.block_manager.delete_block_async(block_id=block_id, actor=actor)
+    await server.block_manager.delete_block_async(block_id=block_id, actor=actor, writer=PrincipalWriter(actor_id=actor.id))
 
 
 @router.get("/{block_id}", response_model=BlockResponse, operation_id="retrieve_block")
@@ -281,3 +308,78 @@ async def detach_identity_from_block(
         actor=actor,
     )
     return await server.block_manager.get_block_by_id_async(block_id=block_id, actor=actor)
+
+
+@router.patch("/{block_id}/owner", response_model=Block, operation_id="set_block_owner")
+async def set_block_owner(
+    block_id: str,
+    owner_agent_id: Optional[str] = Body(None, embed=True, description="The agent whose tool calls may write this block (must be in the same organization). Pass null to clear the owner."),
+    server: "SyncServer" = Depends(get_letta_server),
+    headers: HeaderParams = Depends(get_headers),
+):
+    """The audited operator operation that sets or clears a block's owner.
+
+    The ONLY way an owner changes after the structural attach: a person
+    or app assigns it, organization-checked, and the assignment is
+    audited. Tools can never set it (the field is absent from
+    BlockUpdate). Owner deletion clears the owner and stamps
+    owner_cleared_at instead."""
+    from fastapi import HTTPException
+
+    from letta.orm.agent import Agent as AgentModel
+    from letta.security.audit import AuditLogger, SecurityEventType
+
+    actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
+
+    async def _apply():
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
+
+        async with db_registry.async_session() as session:
+            from sqlalchemy import select
+
+            block = (await session.execute(select(BlockModel).where(BlockModel.id == block_id))).scalar_one_or_none()
+            if block is None:
+                raise HTTPException(status_code=404, detail=f"Block {block_id} not found")
+            if owner_agent_id is not None:
+                await assert_id_in_organization_async(AgentModel, owner_agent_id, actor.organization_id, "owner agent")
+                # the target block must be visible from this actor's org too
+                await assert_id_in_organization_async(BlockModel, block_id, actor.organization_id, "block")
+            else:
+                await assert_id_in_organization_async(BlockModel, block_id, actor.organization_id, "block")
+
+            # the audited set-owner operation is a principal write: the
+            # owner change is applied directly here (the schemas never
+            # carry the field), then audited
+            block.owner_agent_id = owner_agent_id
+            if owner_agent_id is not None:
+                # an operator ASSIGN clears the deletion marker: the
+                # marker records that the owning agent was deleted and
+                # the block was left ownerless. A new owner is a new
+                # grant, so the marker goes.
+                block.owner_cleared_at = None
+            await session.commit()
+
+            await AuditLogger().log(
+                agent_id=owner_agent_id,
+                organization_id=actor.organization_id,
+                event_type=SecurityEventType.BLOCK_OWNER_SET.value,
+                scope="organization",
+                principal_id=actor.id,
+                principal_scope="user",
+                event_data={
+                    "block_id": block_id,
+                    "owner_agent_id": owner_agent_id,
+                },
+                actor_id=actor.id,
+            )
+            return block
+
+    await _apply()
+    result = await server.block_manager.get_block_by_id_async(block_id=block_id, actor=actor)
+    if result is None:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=404, detail=f"Block {block_id} not found")
+    return result

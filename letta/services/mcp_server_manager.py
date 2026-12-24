@@ -10,6 +10,7 @@ from sqlalchemy import delete, desc, null, select
 from starlette.requests import Request
 
 import letta.constants as constants
+from letta.errors import LettaMCPConnectionError
 from letta.functions.mcp_client.types import (
     MCPServerType,
     MCPTool,
@@ -44,13 +45,35 @@ from letta.schemas.user import User as PydanticUser
 from letta.server.db import db_registry
 from letta.services.mcp.fastmcp_client import AsyncFastMCPSSEClient, AsyncFastMCPStreamableHTTPClient
 from letta.services.mcp.server_side_oauth import ServerSideOAuth
-from letta.services.mcp.sse_client import MCP_CONFIG_TOPLEVEL_KEY
 from letta.services.mcp.stdio_client import AsyncStdioMCPClient
 from letta.services.tool_manager import ToolManager
 from letta.settings import tool_settings
 from letta.utils import enforce_types, printd, safe_create_task
 
 logger = get_logger(__name__)
+
+def stdio_command_missing(e: BaseException) -> bool:
+    """True when the connect failure's cause chain carries the
+    file-not-found error that a nonexistent command produces."""
+    current = e
+    seen = 0
+    while current is not None and seen < 12:
+        if isinstance(current, FileNotFoundError):
+            return True
+        current = current.__cause__ or current.__context__
+        seen += 1
+    return False
+
+
+class MCPStdioConnectError(Exception):
+    """The configured stdio command could not be started.
+
+    Carries only the command name — never its arguments or environment.
+    The create routes map exactly this error to a 400; everything else
+    keeps its own status."""
+    def __init__(self, command: str):
+        self.command = command
+        super().__init__(command)
 
 
 
@@ -61,7 +84,7 @@ def r2s2_clear_credentials_on_identity_change(
     logger,
     mcp_server_id: str,
 ) -> None:
-    """R2S-2/I37-1 shared helper: clear stored credentials when the server's
+    """shared helper: clear stored credentials when the server's
     identity changes (server_url or server_type) and no new credentials
     arrive in the same request. New credentials in the same request are
     kept (explicit re-entry). Mutates mcp_server attrs and update_data."""
@@ -79,7 +102,7 @@ def r2s2_clear_credentials_on_identity_change(
     if update_data.get("token") is None and (getattr(mcp_server, "token_enc", None) or getattr(mcp_server, "token", None)):
         logger.info(
             f"MCP server {mcp_server_id}: identity changed (url/type) and no new token "
-            "provided — clearing stored token (R2S-2/I37-1)."
+            "provided — clearing stored token"
         )
         mcp_server.token_enc = None
         mcp_server.token = None
@@ -90,7 +113,7 @@ def r2s2_clear_credentials_on_identity_change(
     ):
         logger.info(
             f"MCP server {mcp_server_id}: identity changed (url/type) and no new custom_headers "
-            "provided — clearing stored headers (R2S-2/I37-1)."
+            "provided — clearing stored headers"
         )
         mcp_server.custom_headers_enc = None
         mcp_server.custom_headers = None
@@ -228,7 +251,7 @@ class MCPServerManager:
         except Exception as e:
             # MCP tool listing errors are often due to connection/configuration issues, not system errors
             # Log at info level to avoid triggering Sentry alerts for expected failures
-            logger.warning(f"Error listing tools for MCP server {mcp_server_id}: {e}")
+            logger.warning(f"Error listing tools for MCP server {mcp_server_id}: {type(e).__name__}")
             raise e
         finally:
             if mcp_client:
@@ -261,7 +284,9 @@ class MCPServerManager:
 
             # call tool
             result, success = await mcp_client.execute_tool(tool_name, tool_args)
-            logger.info(f"MCP Result: {result}, Success: {success}")
+            # the result carries the tool's output, so it is NOT
+            # logged: only the outcome is
+            logger.info(f"MCP tool call finished: success={success}")
             return result, success
         finally:
             if mcp_client:
@@ -305,7 +330,7 @@ class MCPServerManager:
                         else:
                             logger.warning(f"MCP tool {mcp_tool_name} still INVALID after normalization. Reasons: {health_reasons}")
                     except Exception as e:
-                        logger.error(f"Failed to normalize schema for tool {mcp_tool_name}: {e}", exc_info=True)
+                        logger.error(f"Failed to normalize schema for tool {mcp_tool_name}: {type(e).__name__}", exc_info=True)
 
                 # After normalization attempt, check if still INVALID
                 if mcp_tool.health and mcp_tool.health.status == "INVALID":
@@ -352,7 +377,7 @@ class MCPServerManager:
             if "MCP stdio servers are disabled" not in str(e):
                 # a genuine upstream ValueError is a connection-class
                 # failure: the wrapper's 502 below
-                logger.error(f"Failed to fetch tools from MCP server {mcp_server_name}: {e}")
+                logger.error(f"Failed to fetch tools from MCP server {mcp_server_name}: {type(e).__name__}")
                 raise HTTPException(
                     status_code=502,
                     detail={
@@ -365,7 +390,7 @@ class MCPServerManager:
             # connection failure: let it surface as the caller's 400
             raise
         except Exception as e:
-            logger.error(f"Failed to fetch tools from MCP server {mcp_server_name}: {e}")
+            logger.error(f"Failed to fetch tools from MCP server {mcp_server_name}: {type(e).__name__}")
             # a connection failure is an upstream problem, not a missing
             # row: 404 stays reserved for the isolation refusal
             raise HTTPException(
@@ -512,6 +537,13 @@ class MCPServerManager:
         # template or clone path can store a stdio command
         if pydantic_mcp_server.server_type == MCPServerType.STDIO and tool_settings.mcp_disable_stdio:
             raise ValueError("MCP stdio servers are disabled. Set MCP_DISABLE_STDIO=false to enable them.")
+        # the smuggled stdio shape — a non-stdio type carrying a
+        # stdio_config — is refused for EVERY caller (the same shape the
+        # agent-file import refuses by name), admin included
+        if pydantic_mcp_server.server_type != MCPServerType.STDIO and getattr(pydantic_mcp_server, "stdio_config", None) is not None:
+            raise ValueError(
+                f"the request declares non-stdio MCP servers that carry a stdio_config: {pydantic_mcp_server.server_name}"
+            )
         async with db_registry.async_session() as session:
             try:
                 # Set the organization id at the ORM layer
@@ -563,7 +595,7 @@ class MCPServerManager:
                     if oauth_sessions:
                         logger.info(
                             f"Linked {len(oauth_sessions)} OAuth sessions to MCP server {mcp_server.id} "
-                            f"(URL: {server_url}, name: {server_name}) for user {actor.id}"
+                            f"(name: {server_name}) for user {actor.id}"
                         )
 
                 # context manager now handles commits
@@ -680,14 +712,42 @@ class MCPServerManager:
         # First, create the MCP server
         created_server = await self.create_mcp_server(pydantic_mcp_server, actor)
 
-        # Optimistically try to sync tools
+        # Optimistically try to sync tools. The initial connect is
+        # required: if it fails (e.g. the configured command does not
+        # exist in this image), roll the record back and raise so the
+        # caller gets the error instead of a stored server whose tool
+        # list would silently stay empty.
         try:
             logger.info(f"Attempting to auto-sync tools from MCP server: {created_server.server_name}")
-
-            # List all tools from the MCP server
             mcp_tools = await self.list_mcp_server_tools(created_server.id, actor=actor)
+        except Exception as e:
+            # the refusal is scoped to stdio commands that do not exist
+            # in this image (npx is removed from the published image): the
+            # record is rolled back and the dedicated error raised, because
+            # a failed initial connect means the configuration cannot work.
+            # Other stdio connect failures, and SSE/streamable entirely,
+            # keep the best-effort behavior with an empty tool set.
+            if pydantic_mcp_server.server_type == MCPServerType.STDIO and stdio_command_missing(e):
+                # the command lives on the stdio variant or in its
+                # stdio_config, depending on which schema reached us
+                command = getattr(pydantic_mcp_server, "command", None)
+                if command is None:
+                    cfg = getattr(pydantic_mcp_server, "stdio_config", None)
+                    command = cfg.get("command") if isinstance(cfg, dict) else getattr(cfg, "command", None)
+                try:
+                    await self.delete_mcp_server_by_id(created_server.id, actor=actor)
+                except Exception as cleanup_error:
+                    logger.warning(f"Failed to roll back the MCP server record after the failed connect: {type(cleanup_error).__name__}")
+                raise MCPStdioConnectError(command or "stdio") from e
+            logger.warning(
+                f"Failed to connect to MCP server {created_server.server_name}: {type(e).__name__}; "
+                f"storing the server with an empty tool set"
+            )
+            mcp_tools = []
 
-            # Filter out invalid tools
+        # Persisting valid tools is best-effort: the server record stays
+        # even when this part fails.
+        try:
             valid_tools = [tool for tool in mcp_tools if not (tool.health and tool.health.status == "INVALID")]
 
             # Register tools sequentially to avoid exhausting database connection pool
@@ -713,7 +773,7 @@ class MCPServerManager:
                                 await self.create_mcp_tool_mapping(created_server.id, result.id, actor)
                                 successful_count += 1
                             except Exception as e:
-                                logger.warning(f"Failed to create mapping for tool {result.id}: {e}")
+                                logger.warning(f"Failed to create mapping for tool {result.id}: {type(e).__name__}")
                     except Exception as e:
                         results.append(e)
 
@@ -729,7 +789,7 @@ class MCPServerManager:
         except Exception as e:
             # Log the error but don't fail the server creation
             logger.warning(
-                f"Failed to auto-sync tools from MCP server {created_server.server_name}: {e}. "
+                f"Failed to auto-sync tools from MCP server {created_server.server_name}: {type(e).__name__}. "
                 f"Server was created successfully but tools were not persisted."
             )
 
@@ -741,6 +801,16 @@ class MCPServerManager:
         async with db_registry.async_session() as session:
             # Fetch the tool by ID
             mcp_server = await MCPServerModel.read_async(db_session=session, identifier=mcp_server_id, actor=actor)
+
+            # the smuggled stdio shape on the update path: a stdio_config
+            # landing on a NON-stdio row is refused for every caller,
+            # identical to the create gate's sentence
+            if getattr(mcp_server, "server_type", None) != MCPServerType.STDIO and getattr(
+                mcp_server_update, "stdio_config", None
+            ) is not None:
+                raise ValueError(
+                    f"the request declares non-stdio MCP servers that carry a stdio_config: {mcp_server.server_name}"
+                )
 
             # Update tool attributes with only the fields that were explicitly set
             update_data = mcp_server_update.model_dump(to_orm=True, exclude_unset=True)
@@ -764,7 +834,7 @@ class MCPServerManager:
                             )
                         )
 
-            # R2S-2/I37-1: identity change (url/type) clears stored
+            # identity change (url/type) clears stored
             # credentials unless new ones arrive in the same request.
             r2s2_clear_credentials_on_identity_change(
                 mcp_server, update_data, logger, mcp_server_id
@@ -785,7 +855,7 @@ class MCPServerManager:
                 if existing_token != update_data["token"]:
                     token_secret = await Secret.from_plaintext_async(update_data["token"])
                     mcp_server.token_enc = token_secret.get_encrypted()
-                    mcp_server.token = None  # DS-1 (A-3): the value lives only in token_enc
+                    mcp_server.token = None  # the value lives only in token_enc
 
                 # Remove from update_data since we set directly on mcp_server
                 update_data.pop("token", None)
@@ -812,7 +882,7 @@ class MCPServerManager:
                     if existing_headers_json != json_str:
                         headers_secret = await Secret.from_plaintext_async(json_str)
                         mcp_server.custom_headers_enc = headers_secret.get_encrypted()
-                        mcp_server.custom_headers = None  # DS-1 (A-3): the value lives only in custom_headers_enc
+                        mcp_server.custom_headers = None  # the value lives only in custom_headers_enc
 
                     # Remove from update_data since we set directly on mcp_server
                     update_data.pop("custom_headers", None)
@@ -961,7 +1031,7 @@ class MCPServerManager:
 
                 if oauth_count > 0:
                     logger.info(
-                        f"Deleted {oauth_count} OAuth sessions for MCP server {mcp_server_id} (URL: {server_url}) for user {actor.id}"
+                        f"Deleted {oauth_count} OAuth sessions for MCP server {mcp_server_id} for user {actor.id}"
                     )
 
                 # Delete the MCP server, will cascade delete to linked OAuth sessions
@@ -979,64 +1049,8 @@ class MCPServerManager:
                 raise ValueError(f"MCP server with id {mcp_server_id} not found.")
             except Exception as e:
                 await session.rollback()
-                logger.error(f"Failed to delete MCP server {mcp_server_id}: {e}")
+                logger.error(f"Failed to delete MCP server {mcp_server_id}: {type(e).__name__}")
                 raise
-
-    def read_mcp_config(self) -> dict[str, Union[SSEServerConfig, StdioServerConfig, StreamableHTTPServerConfig]]:
-        mcp_server_list = {}
-
-        # Attempt to read from ~/.letta/mcp_config.json
-        mcp_config_path = os.path.join(constants.LETTA_DIR, constants.MCP_CONFIG_NAME)
-        if os.path.exists(mcp_config_path):
-            with open(mcp_config_path, "r") as f:
-                try:
-                    mcp_config = json.load(f)
-                except Exception as e:
-                    # Config parsing errors are user configuration issues, not system errors
-                    logger.warning(f"Failed to parse MCP config file ({mcp_config_path}) as json: {e}")
-                    return mcp_server_list
-
-                # Proper formatting is "mcpServers" key at the top level,
-                # then a dict with the MCP server name as the key,
-                # with the value being the schema from StdioServerParameters
-                if MCP_CONFIG_TOPLEVEL_KEY in mcp_config:
-                    for server_name, server_params_raw in mcp_config[MCP_CONFIG_TOPLEVEL_KEY].items():
-                        # No support for duplicate server names
-                        if server_name in mcp_server_list:
-                            # Duplicate server names are configuration issues, not system errors
-                            logger.warning(f"Duplicate MCP server name found (skipping): {server_name}")
-                            continue
-
-                        if "url" in server_params_raw:
-                            # Attempt to parse the server params as an SSE server
-                            try:
-                                server_params = SSEServerConfig(
-                                    server_name=server_name,
-                                    server_url=server_params_raw["url"],
-                                    auth_header=server_params_raw.get("auth_header", None),
-                                    auth_token=server_params_raw.get("auth_token", None),
-                                    headers=server_params_raw.get("headers", None),
-                                )
-                                mcp_server_list[server_name] = server_params
-                            except Exception as e:
-                                # Config parsing errors are user configuration issues, not system errors
-                                logger.warning(f"Failed to parse server params for MCP server {server_name} (skipping): {e}")
-                                continue
-                        else:
-                            # Attempt to parse the server params as a StdioServerParameters
-                            try:
-                                server_params = StdioServerConfig(
-                                    server_name=server_name,
-                                    command=server_params_raw["command"],
-                                    args=server_params_raw.get("args", []),
-                                    env=server_params_raw.get("env", {}),
-                                )
-                                mcp_server_list[server_name] = server_params
-                            except Exception as e:
-                                # Config parsing errors are user configuration issues, not system errors
-                                logger.warning(f"Failed to parse server params for MCP server {server_name} (skipping): {e}")
-                                continue
-        return mcp_server_list
 
     async def get_mcp_client(
         self,
@@ -1068,13 +1082,36 @@ class MCPServerManager:
             oauth_session = await self.get_oauth_session_by_server(server_config.server_url, actor, status=OAuthSessionStatus.AUTHORIZED)
             # Check if access token exists by attempting to decrypt it
             if oauth_session and oauth_session.access_token_enc and await oauth_session.access_token_enc.get_plaintext_async():
-                # Create ServerSideOAuth from stored credentials
+                if not getattr(oauth_session, "issuer", None):
+                    # fail closed: a stored registration with no issuer
+                    # (pre-3.x format) must not send its credentials to
+                    # whatever authorization server the MCP server now
+                    # ertises. Mark it for re-authorisation.
+                    await self.update_oauth_session(
+                        oauth_session.id,
+                        MCPOAuthSessionUpdate(
+                            status=OAuthSessionStatus.ERROR,
+                            authorization_url=None,
+                        ),
+                        actor,
+                    )
+                    logger.warning(
+                        f"Stored MCP OAuth session {oauth_session.id} carries no issuer binding (pre-3.x format); "
+                        "refusing to reuse its credentials — re-authorise the server"
+                    )
+                    raise LettaMCPConnectionError(
+                        "The stored MCP OAuth registration predates issuer binding and must be re-authorised: "
+                        "disconnect and re-add the server to continue"
+                    )
+                # Create ServerSideOAuth from stored credentials, bound to
+                # the recorded authorization server
                 oauth = ServerSideOAuth(
                     mcp_url=oauth_session.server_url,
                     session_id=oauth_session.id,
                     mcp_manager=self,
                     actor=actor,
                     redirect_uri=oauth_session.redirect_uri,
+                    issuer=oauth_session.issuer,
                 )
 
         if server_config.type == MCPServerType.SSE:
@@ -1134,6 +1171,9 @@ class MCPServerManager:
             status=oauth_session.status,
             created_at=oauth_session.created_at,
             updated_at=oauth_session.updated_at,
+            # the authorization-server binding must survive the conversion —
+            # dropping it would refuse a legitimately bound registration
+            issuer=oauth_session.issuer,
             # Encrypted fields as Secret objects (converted from encrypted strings in DB)
             authorization_code_enc=Secret.from_encrypted(oauth_session.authorization_code_enc)
             if oauth_session.authorization_code_enc
@@ -1247,7 +1287,7 @@ class MCPServerManager:
                 if existing_code != session_update.authorization_code:
                     code_secret = await Secret.from_plaintext_async(session_update.authorization_code)
                     oauth_session.authorization_code_enc = code_secret.get_encrypted()
-                    oauth_session.authorization_code = None  # DS-1 (A-3): only authorization_code_enc
+                    oauth_session.authorization_code = None  # only authorization_code_enc
 
             # Handle encryption for access_token
             # Only re-encrypt if the value has actually changed
@@ -1264,7 +1304,7 @@ class MCPServerManager:
                 if existing_token != session_update.access_token:
                     token_secret = await Secret.from_plaintext_async(session_update.access_token)
                     oauth_session.access_token_enc = token_secret.get_encrypted()
-                    oauth_session.access_token = None  # DS-1 (A-3): only access_token_enc
+                    oauth_session.access_token = None  # only access_token_enc
 
             # Handle encryption for refresh_token
             # Only re-encrypt if the value has actually changed
@@ -1281,7 +1321,7 @@ class MCPServerManager:
                 if existing_refresh != session_update.refresh_token:
                     refresh_secret = await Secret.from_plaintext_async(session_update.refresh_token)
                     oauth_session.refresh_token_enc = refresh_secret.get_encrypted()
-                    oauth_session.refresh_token = None  # DS-1 (A-3): only refresh_token_enc
+                    oauth_session.refresh_token = None  # only refresh_token_enc
 
             if session_update.token_type is not None:
                 oauth_session.token_type = session_update.token_type
@@ -1307,12 +1347,14 @@ class MCPServerManager:
                 if existing_secret_val != session_update.client_secret:
                     client_secret_encrypted = await Secret.from_plaintext_async(session_update.client_secret)
                     oauth_session.client_secret_enc = client_secret_encrypted.get_encrypted()
-                    oauth_session.client_secret = None  # DS-1 (A-3): only client_secret_enc
+                    oauth_session.client_secret = None  # only client_secret_enc
 
             if session_update.redirect_uri is not None:
                 oauth_session.redirect_uri = session_update.redirect_uri
             if session_update.status is not None:
                 oauth_session.status = session_update.status
+            if session_update.issuer is not None:
+                oauth_session.issuer = session_update.issuer
 
             # Always update the updated_at timestamp
             oauth_session.updated_at = datetime.now()
@@ -1417,11 +1459,12 @@ class MCPServerManager:
             redirect_uri = f"{LETTA_AGENTS_ENDPOINT}/v1/tools/mcp/oauth/callback"
         else:
             logger.error(
-                f"No redirect URI found for request and base urls: {http_request.headers if http_request else 'No headers'} {NEXT_PUBLIC_CURRENT_HOST} {LETTA_AGENTS_ENDPOINT}"
+                f"No redirect URI found for request and base urls: {NEXT_PUBLIC_CURRENT_HOST} {LETTA_AGENTS_ENDPOINT}"
             )
             raise HTTPException(status_code=400, detail="No redirect URI found")
 
-        # Create ServerSideOAuth for FastMCP client
+        # Create ServerSideOAuth for FastMCP client; after discovery the
+        # session row is updated with the AS issuer the registration used
         oauth = ServerSideOAuth(
             mcp_url=request.server_url,
             session_id=session_id,
@@ -1460,7 +1503,7 @@ class MCPServerManager:
             yield oauth_stream_event(OauthStreamEvent.SUCCESS, tools=tools)
 
         except Exception as e:
-            logger.error(f"Error triggering OAuth flow: {e}")
+            logger.error(f"Error triggering OAuth flow: {type(e).__name__}")
             yield oauth_stream_event(OauthStreamEvent.ERROR, message=f"Failed to trigger OAuth: {str(e)}")
             raise e
         finally:
@@ -1475,4 +1518,4 @@ class MCPServerManager:
                 try:
                     await temp_client.cleanup()
                 except Exception as cleanup_error:
-                    logger.warning(f"Error during temp MCP client cleanup: {cleanup_error}")
+                    logger.warning(f"Error during temp MCP client cleanup: {type(cleanup_error).__name__}")

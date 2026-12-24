@@ -12,8 +12,8 @@ from letta.schemas.letta_message import LettaMessageSearchResult, LettaMessageUn
 from letta.schemas.letta_request import CreateBatch
 from letta.schemas.letta_response import LettaBatchMessages
 from letta.schemas.message import Message, SearchAllMessagesRequest
-from letta.server.rest_api.principal import principal_storage_id
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
+from letta.server.rest_api.principal import principal_storage_id
 from letta.server.server import SyncServer
 from letta.settings import settings
 from letta.validators import MessageId
@@ -128,7 +128,9 @@ async def create_batch(
     # subset); one foreign or missing id refuses the whole request with
     # 404 BEFORE the job row exists — nothing is written
     from letta.orm import Agent as AgentModel
-    from letta.server.db import db_registry
+    from letta.server import db as _db_module
+
+    db_registry = _db_module.db_registry
     from letta.services.helpers.id_scope_helper import assert_ids_in_organization_async
 
     async with db_registry.async_session() as session:

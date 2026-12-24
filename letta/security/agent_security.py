@@ -46,13 +46,13 @@ def init_agent_attributes(agent: "BaseAgent") -> None:
     security checkers, and hardening objects. Replaces ~30 lines of
     individual imports and assignments.
     """
+    from letta.agents.circuit_breaker import AgentCircuitBreaker
+    from letta.agents.token_budget import TokenBudget
     from letta.observability.agent_step_recorder import AgentStepRecorder
     from letta.observability.tool_call_recorder import ToolCallRecorder
     from letta.security.audit import AuditLogger
     from letta.security.canary import CanaryChecker
     from letta.security.policy import PolicyChecker
-    from letta.agents.token_budget import TokenBudget
-    from letta.agents.circuit_breaker import AgentCircuitBreaker
 
     # Observability
     agent.recorder = AgentStepRecorder()
@@ -86,10 +86,10 @@ def init_security(agent: "BaseAgentV2") -> None:
     the old _initialize_security() method that was defined on
     BaseAgentV2.
     """
+    from letta.observability.tool_call_recorder import ToolCallRecorder
     from letta.security.audit import AuditLogger
     from letta.security.canary import CanaryChecker
     from letta.security.policy import PolicyChecker
-    from letta.observability.tool_call_recorder import ToolCallRecorder
 
     agent.audit_logger = AuditLogger()
     agent.policy_checker = PolicyChecker()
@@ -193,13 +193,13 @@ def ignore_carried_validation_metadata(metadata: Optional[dict], origin: str) ->
 def _inject_default_secret_rule(agent) -> None:
     """Inject a default CONTAINS_SECRET audit rule if the policy doesn't have one.
 
-    v0.16.37 (review L-5): renamed from "secret-in-memory-write" to
+    v0.16.37: renamed from "secret-in-memory-write" to
     "secret-in-tool-args" — the rule's condition is on tool_args, NOT on
     tool category, so the old name lied about scope. The rule audits ANY
     tool call whose arguments contain a secret. It does NOT block — AUDIT
     is log-and-continue in the engine, so it never shadows deny rules
     below it. The model-facing warning text is gated to memory-write tools
-    (P-7); the event fires for every tool. Strict deployments can change
+   ; the event fires for every tool. Strict deployments can change
     the action to DENY or REQUIRE_APPROVAL.
     """
     from letta.security.policy import PolicyAction, PolicyCondition, PolicyOperator, PolicyRule
@@ -235,9 +235,11 @@ async def load_tool_call_policy(agent) -> None:
     Works with both BaseAgent and BaseAgentV2 — reads agent_id
     and actor from the agent object.
     """
-    from letta.security.policy import LoopDetectionConfig, ToolCallPolicy
     from letta.orm.tool_call_policy import ToolCallPolicyModel
-    from letta.server.db import db_registry
+    from letta.security.policy import ToolCallPolicy
+    from letta.server import db as _db_module
+
+    db_registry = _db_module.db_registry
     from sqlalchemy import select
 
     try:
@@ -284,7 +286,6 @@ def _apply_loop_detection_opt_out(policy: "ToolCallPolicy", override_row) -> tup
     PUT/PATCH writes it, audited. Any other stored disable — earlier
     app-written policies or a future write path without the row — falls
     back to the deployment default. Returns (policy, skipped)."""
-    from letta.security.policy import ToolCallPolicy
 
     if policy.loop_detection is not None and not policy.loop_detection.enabled:
         if override_row is None or getattr(override_row, "set_by", None) != "admin":
@@ -297,7 +298,8 @@ def _apply_loop_detection_opt_out(policy: "ToolCallPolicy", override_row) -> tup
             raw = settings.default_loop_detection
             try:
                 policy.loop_detection = LoopDetectionConfig(
-                    enabled=bool(raw.get("enabled", False)),
+                    # as in policy.py: a setting that is there is on
+                    enabled=bool(raw.get("enabled", True)),
                     window=int(raw.get("window", 5)),
                     threshold=int(raw.get("threshold", 3)),
                 )
@@ -346,7 +348,7 @@ async def load_canary(agent) -> None:
             # available at the call site
             return
 
-        # v0.16.37 (review P-15): prefer the read_only canary when more than
+        # v0.16.37: prefer the read_only canary when more than
         # one __canary__ block exists (pre-attach-guard data, or a payload with
         # two canary blocks). The framework's canary is read_only by
         # construction; a writable impostor is never preferred for arming.
@@ -397,7 +399,9 @@ async def _persist_canary_read_only(block) -> None:
     persistence only.
     """
     from letta.orm.block import Block as BlockModel
-    from letta.server.db import db_registry
+    from letta.server import db as _db_module
+
+    db_registry = _db_module.db_registry
     from sqlalchemy import select
 
     async with db_registry.async_session() as session:
@@ -417,11 +421,15 @@ async def _create_canary_block(agent, agent_state, canary_value: str) -> None:
     Internal to this module — not called directly by agent files.
     """
     from uuid import uuid4
-    from letta.security.canary import CanaryChecker
+
     from letta.orm.block import Block as BlockModel
-    from letta.server.db import db_registry
-    from letta.schemas.block import Block
+    from letta.security.canary import CanaryChecker
+    from letta.server import db as _db_module
+
+    db_registry = _db_module.db_registry
     from sqlalchemy import select
+
+    from letta.schemas.block import Block
 
     async with db_registry.async_session() as session:
         # Check if the block already exists in DB (race safety)
@@ -592,16 +600,17 @@ async def check_policy(
     if decision.allowed:
         agent.policy_checker.record_call(tool_name, tool_args)
 
-    # v0.16.37 (review L-5): AUDIT is log-and-continue in the engine, so audit
+    # v0.16.37: AUDIT is log-and-continue in the engine, so audit
     # matches arrive as decision.audit_entries REGARDLESS of the terminal
     # action (allow, deny, require_approval, or default). Log one event per
     # collected entry — a secret-bearing call that a deny rule then blocks
     # produces both the SECRET_DETECTED event and the denial.
     if decision.audit_entries:
         from letta.security import audit_helpers as _ah
-        from letta.security.secret_scanner import SecretPatternChecker
+        from letta.security.block_text import decode_memory_tool_args
         from letta.security.content_validator import ContentValidator
-        tool_args = tool_args or {}
+        from letta.security.secret_scanner import SecretPatternChecker
+        tool_args = decode_memory_tool_args(tool_name, tool_args or {})
 
         # Determine the label for the audit event
         label = "unknown"
@@ -646,7 +655,7 @@ async def check_policy(
                     attribution=agent.attribution,
                 )
 
-        # P-7 (review): the model-facing warning text is appended ONLY for
+        # (review): the model-facing warning text is appended ONLY for
         # memory-write tools. The event fires for every tool; the warning
         # fires where it changes behavior. Otherwise every UUID-bearing call
         # pollutes the model's context with warnings.
@@ -664,11 +673,9 @@ async def check_policy(
 # Token budget creation — called per step
 # ---------------------------------------------------------------------------
 
-# A stored per-agent run budget above this clamps at load (the release
-# notice). Only the operator's setting may disable a budget: a per-agent
-# 0, a negative value, or a non-integer falls back to the deployment
-# default and is logged.
-RUN_BUDGET_LOAD_CLAMP = 500_000
+# Only the operator's setting may raise or disable a run budget: a
+# per-agent value above it is lowered to it, and a per-agent 0, a
+# negative value, or a non-integer falls back to it and is logged.
 
 
 def _typed_int(value) -> Optional[int]:
@@ -685,6 +692,7 @@ def _typed_int(value) -> Optional[int]:
 def create_token_budget(
     agent_state,
     admin_increase: Optional[int] = None,
+    compaction_trigger: Optional[int] = None,
 ) -> "TokenBudget":
     """Create a TokenBudget from agent metadata.
 
@@ -697,8 +705,7 @@ def create_token_budget(
     An admin-written increase arrives through ``admin_increase`` — the
     value of an agent_security_overrides row of kind 'budget_increase'
     written by the admin (audited) — and replaces the run budget
-    outright; metadata never raises a budget. Stored metadata values
-    above 500,000 clamp at load (the release notice).
+    outright; metadata never raises a budget.
 
     Metadata keys:
     - token_budget_run: int — max cumulative tokens per run
@@ -735,8 +742,6 @@ def create_token_budget(
         max_run = deployment_run
     else:
         max_run = min(typed_run, deployment_run)
-    if max_run is not None and admin_increase is None and max_run > RUN_BUDGET_LOAD_CLAMP:
-        max_run = RUN_BUDGET_LOAD_CLAMP  # the release notice clamp
 
     raw_step = metadata.get("token_budget_step")
     typed_step = _typed_int(raw_step)
@@ -748,16 +753,22 @@ def create_token_budget(
     if max_step is not None and max_run is not None:
         max_step = min(max_step, max_run)
 
+    explicit_ratio = "token_budget_context_ratio" in metadata
     raw_ratio = metadata.get("token_budget_context_ratio", 0.7)
     try:
         ratio = float(raw_ratio)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         ratio = 0.7
+        explicit_ratio = False
     import math
 
     if not math.isfinite(ratio) or ratio <= 0:
         ratio = 0.7  # NaN survives min(); a non-finite or non-positive ratio fails open
+        explicit_ratio = False
     else:
+        # 0.7 is the highest limit there is: asking for it, or for more,
+        # asks for nothing lower than the default
+        explicit_ratio = explicit_ratio and ratio < 0.7
         ratio = min(ratio, 0.7)
 
     return TokenBudget(
@@ -765,6 +776,12 @@ def create_token_budget(
         max_step_tokens=max_step,
         context_window_limit=agent_state.llm_config.context_window,
         context_window_ratio=ratio,
+        # the ratio stop fires only at-or-above the compaction
+        # trigger — the floor applies ONLY to the default (no explicit
+        # per-agent ratio). An explicit app ratio is the app's deliberate
+        # headroom and keeps its exact (clamped) value.
+        compaction_trigger=None if explicit_ratio else compaction_trigger,
+        context_ratio_is_explicit=explicit_ratio,
     )
 
 
@@ -800,7 +817,7 @@ class RunLimits:
         return cls(run_started_monotonic=_time.monotonic(), wall_clock_seconds=wall, budget=budget, shared=group)
 
 
-async def load_run_limits(agent) -> "RunLimits":
+async def load_run_limits(agent, compaction_trigger: Optional[int] = None) -> "RunLimits":
     """Load the agent's run limits at the start of a run.
 
     Reads the budget via :func:`create_token_budget`. When the operator's
@@ -808,6 +825,10 @@ async def load_run_limits(agent) -> "RunLimits":
     agent_security_overrides row of kind 'budget_increase' written by the
     admin — the raised budget is that row's value, never agent metadata.
     Never raises: a failed provenance read fails closed (no increase).
+
+    ``compaction_trigger`` floors the DEFAULT context-ratio limit at the
+    loop's compaction trigger (v3 passes it; v1/v2, which have no
+    compaction, do not).
     """
     from letta.settings import settings
 
@@ -847,7 +868,9 @@ async def load_run_limits(agent) -> "RunLimits":
             if hasattr(agent, "logger"):
                 agent.logger.warning(f"Failed to read the budget increase override; treating as absent: {e}")
 
-    budget = create_token_budget(getattr(agent, "agent_state", None) or agent, admin_increase=admin_increase)
+    budget = create_token_budget(
+        getattr(agent, "agent_state", None) or agent, admin_increase=admin_increase, compaction_trigger=compaction_trigger
+    )
     limits = RunLimits.for_run(budget=budget)
     agent.run_limits = limits
     return limits
@@ -891,6 +914,29 @@ def check_run_limits(limits: Optional[RunLimits], step_tokens: int = 0, total_ru
     return None
 
 
+def stop_reason_for_trip(trip):
+    """Map a tripped-reason string to the client-visible stop reason.
+
+    The trip string is stable and safe to log; the stop reason is the
+    enumerated value clients see. A wall-clock trip gets its own value
+    (``max_wall_clock_exceeded``); every other trip (the token and
+    context budgets) keeps ``max_tokens_exceeded``.
+
+    Returns ``letta.schemas.letta_stop_reason.StopReasonType``.
+    """
+    from letta.schemas.letta_stop_reason import StopReasonType
+
+    if trip and trip.startswith("wall_clock:"):
+        return StopReasonType.max_wall_clock_exceeded
+    return StopReasonType.max_tokens_exceeded
+
+
+# The machine-readable kinds recorded alongside a tripped limit (batch
+# job metadata ``run_limit_kind``).
+RUN_LIMIT_KIND_WALL_CLOCK = "wall_clock"
+RUN_LIMIT_KIND_TOKEN_BUDGET = "token_budget"
+
+
 async def audit_run_limit_trip(agent, detail: str) -> None:
     """Record a security event naming which run limit tripped, so
     operators can see a stopped run without reading logs."""
@@ -930,7 +976,7 @@ def handle_circuit_breaker_error(agent, error_type: str) -> Optional[str]:
         ``"auto_compact"`` if the threshold is exceeded, ``None`` otherwise.
     """
     return agent.circuit_breaker.record_error(error_type)
-# v0.16.37 (A8, P-14): replacement for blocked tool-call arguments at the
+# v0.16.37: replacement for blocked tool-call arguments at the
 # storage redaction point. MUST be a valid JSON object STRING: the persisted
 # tool_use message is replayed to the provider on the next request, and
 # providers reject non-JSON arguments (rig catch: Ollama 400

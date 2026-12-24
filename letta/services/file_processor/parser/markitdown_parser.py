@@ -3,7 +3,7 @@ import os
 import tempfile
 
 from markitdown import MarkItDown
-from mistralai import OCRPageObject, OCRResponse, OCRUsageInfo
+from mistralai.client.models import OCRPageObject, OCRResponse, OCRUsageInfo
 
 from letta.log import get_logger
 from letta.otel.tracing import trace_method

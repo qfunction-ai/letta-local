@@ -12,6 +12,10 @@ from typing import Literal, Optional
 
 from fastapi import HTTPException, Request
 
+from letta.log import get_logger
+
+logger = get_logger(__name__)
+
 
 class Principal:
     """Who the request is for. kind is exactly one of:
@@ -24,7 +28,7 @@ class Principal:
       callback), listed by exact path in the middleware.
     """
 
-    __slots__ = ("kind", "app_id", "credential_id", "insecure")
+    __slots__ = ("app_id", "credential_id", "insecure", "kind")
 
     def __init__(
         self,
@@ -77,6 +81,50 @@ def principal_storage_id(request: Request) -> Optional[str]:
     return None
 
 
+async def _write_admin_scope_denied_event(principal, path: str) -> None:
+    """Record an admin-scope refusal.
+
+    The event reuses the per-app rate limit the other denials use (so a
+    flood of refusals is capped and summarized), and it records NO
+    subject: the route, the reason and the principal's kind only.
+    """
+    try:
+        from letta.server.rest_api import dependencies as _deps
+
+        app_id = getattr(principal, "app_id", None) or getattr(principal, "id", None)
+        if app_id is None:
+            return
+        await _deps._write_auth_denial_event(
+            str(app_id),
+            "admin_scope_required",
+            path,
+            None,
+            _deps._denial_windows,
+        )
+    except Exception:
+        # the refusal must never be masked by an audit failure
+        pass
+
+
+async def write_admin_refused_event(reason: str, path: str) -> None:
+    """Record that the admin credential was refused on an app's route. It
+    has no app, so it has its own rate limit."""
+    try:
+        from letta.server.rest_api import dependencies as _deps
+
+        await _deps._write_auth_denial_event(
+            "admin",
+            reason,
+            path,
+            None,
+            _deps._denial_windows,
+            principal_scope="deployment",
+        )
+    except Exception as e:
+        # the refusal must never be masked by an audit failure
+        logger.error(f"The refusal of the admin credential was not recorded: {type(e).__name__}")
+
+
 async def enforce_principal(request: Request) -> Principal:
     """App-level guard (a global dependency): the route must not run
     without a principal, and the matched route's scope decides who may
@@ -104,9 +152,9 @@ async def enforce_principal(request: Request) -> Principal:
     # user_id header, on a data-plane route (get_headers re-checks on the
     # routes that carry it; this gate also covers routes without it)
     if request.headers.get("x-letta-organization") is not None:
-        from letta.server.rest_api.route_scopes import SCOPE_APP, SCOPE_APP_NO_USER, classify
+        from letta.server.rest_api.route_scopes import SCOPE_APP, SCOPE_APP_NO_USER, classify, request_route_template
 
-        path = getattr(request.scope.get("route"), "path", None)
+        path = request_route_template(request)
         on_data_plane = classify(path) in (SCOPE_APP, SCOPE_APP_NO_USER)
         if principal.kind != "app" or request.headers.get("user_id") is not None or not on_data_plane:
             raise HTTPException(
@@ -114,18 +162,45 @@ async def enforce_principal(request: Request) -> Principal:
                 detail="X-Letta-Organization is only accepted on an app request without a user_id header, on a data-plane route",
             )
 
-    from letta.server.rest_api.route_scopes import classify
+    from letta.server.rest_api.route_scopes import classify, is_openai_surface_route, request_route_template
 
-    route = request.scope.get("route")
-    path = getattr(route, "path", None)
+    path = request_route_template(request)
 
     scope_kind = classify(path)
     if scope_kind is None:
         raise HTTPException(status_code=403, detail="route has no access scope")
+
+    # The OpenAI-compatible surface refuses the ADMIN credential,
+    # whatever LETTA_ADMIN_DATA_PLANE says (the decision is recorded on
+    # the audit log). The surface is app scope with delegated
+    # identity, so the deployment-wide admin credential is not one of
+    # its principals: under LETTA_ADMIN_DATA_PLANE=allow the admin
+    # would otherwise reach it as the default user.
+    #
+    # The decision is made from the route TEMPLATE - the identity map's
+    # entry for the route the request matched - never from the raw
+    # request path, which the caller controls.
+    #
+    # INSECURE loopback mode is exempt: it has no password at all and
+    # is already unauthenticated by design, so the refusal would break
+    # the local development mode without adding anything.
+    if principal.kind == "admin" and is_openai_surface_route(path) and not getattr(principal, "insecure", False):
+        await write_admin_refused_event("admin_credential_refused_on_openai_surface", path)
+        raise HTTPException(
+            status_code=403,
+            detail="the admin credential is not accepted on the OpenAI-compatible surface; use an app credential with a delegated assertion",
+        )
+
     if scope_kind == "public":
         return principal
     if scope_kind == "admin":
         if principal.kind != "admin":
+            # The admin credential is deployment-wide, so an admin from
+            # another organization is not a case here: the refusal is
+            # "this principal is not the admin". The event records the
+            # route, the reason and the principal's kind — NO subject
+            # (no user id, no token, no headers).
+            await _write_admin_scope_denied_event(principal, path)
             raise HTTPException(status_code=403, detail="admin credential required")
         return principal
     # app / app_no_user: admin and app principals pass; the data-plane

@@ -103,6 +103,26 @@ def test_format_tools_includes_response_format():
     assert '"params"' in result
 
 
+def test_the_model_is_told_the_rule_that_the_server_applies():
+    """A call with a sentence around it is text, so the model has to know that."""
+    from letta.helpers.json_helpers import _parse_strict_tool_call_envelope
+
+    a_tool = {"type": "function", "function": {"name": "memory_insert", "description": "Save a note.", "parameters": {}}}
+    a_call = '{"function": "memory_insert", "params": {"label": "notes", "new_string": "green"}}'
+    assert _parse_strict_tool_call_envelope(a_call)["function"] == "memory_insert"
+    assert _parse_strict_tool_call_envelope(f"I have saved that information.\n\n{a_call}") is None
+    assert _parse_strict_tool_call_envelope(f"{a_call}\nI have saved it.") is None
+
+    result = format_tools_as_text([a_tool])
+    assert "must be your whole reply" in result
+    assert "if there is any other text, nothing is called" in result
+    assert "answer in plain text" in result
+    # the request has no tool_choice in this mode, so the text must not invite a plain answer
+    result = format_tools_as_text([a_tool], a_call_is_required=True)
+    assert "Call a function now." in result and "plain text" not in result
+    assert "whole reply" not in format_tools_as_text([a_tool], include_response_format=False)
+
+
 def test_format_tools_required_params():
     """Required params are marked with (required)."""
     tools = [

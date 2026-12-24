@@ -72,7 +72,7 @@ def wipe_letta_home():
     config.create_config_dir()
 
 
-def configure_letta_localllm():
+def configure_theta_localllm():
     import pexpect
 
     wipe_config()
@@ -127,7 +127,7 @@ def configure_letta(enable_openai=False, enable_azure=False):
     elif enable_azure:
         raise NotImplementedError
     else:
-        configure_letta_localllm()
+        configure_theta_localllm()
 
 
 def wait_for_incoming_message(

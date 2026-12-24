@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Baseline-gated dependency-scan logic for LettaLocal (B-3, v0.16.39 review decision 3.1).
+"""Baseline-gated dependency-scan logic for Theta.
 
 Policy:
   - Advisories listed in security/dependency-baseline.txt are accepted (ignored).

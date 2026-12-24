@@ -9,11 +9,10 @@ OLLAMA_API_SUFFIX = "/api/generate"
 
 def get_ollama_completion(endpoint, auth_type, auth_key, model, prompt, context_window, grammar=None):
     """See https://github.com/jmorganca/ollama/blob/main/docs/api.md for instructions on how to run the LLM web server"""
-    from letta.utils import printd
-
     # Approximate token count: bytes / 4 (pre-call estimate)
     # Corrected by model-family factor for local models
     from letta.local_llm.token_correction import get_token_correction
+    from letta.utils import printd
 
     raw_bytes4_estimate = len(prompt.encode("utf-8")) // 4
     prompt_tokens = int(raw_bytes4_estimate * get_token_correction(model))

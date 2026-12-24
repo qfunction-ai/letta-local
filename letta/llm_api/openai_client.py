@@ -42,7 +42,7 @@ from letta.llm_api.key_binding import PLACEHOLDER_KEY, resolve_api_key, server_b
 from letta.llm_api.llm_client_base import LLMClientBase
 from letta.llm_api.openai_ws_session import AsyncStreamCompat, OpenAIWSSessionManager
 from letta.local_llm.constants import INNER_THOUGHTS_KWARG, INNER_THOUGHTS_KWARG_DESCRIPTION, INNER_THOUGHTS_KWARG_DESCRIPTION_GO_FIRST
-from letta.log import get_logger
+from letta.log import describe_code, describe_error, get_logger
 from letta.otel.tracing import trace_method
 from letta.schemas.agent import AgentType
 from letta.schemas.embedding_config import EmbeddingConfig
@@ -70,6 +70,24 @@ from letta.schemas.usage import LettaUsageStatistics
 from letta.settings import model_settings
 
 logger = get_logger(__name__)
+
+def _request_excerpt(request_data: dict) -> str:
+    """A size-bounded excerpt of the provider request for an error log.
+
+    The full request carries the whole prompt, so it is NOT logged. The
+    excerpt is recorded only when provider trace capture is on (the same
+    switch that governs the trace), and it is bounded either way.
+    """
+    from letta.otel.tracing import _payload_capture_enabled
+
+    if not _payload_capture_enabled():
+        return "<request data withheld: provider trace capture is off>"
+    try:
+        text = json.dumps(request_data)
+    except Exception:
+        return "<request data unavailable>"
+    return text[:2000]
+
 
 
 def is_openai_reasoning_model(model: str) -> bool:
@@ -174,18 +192,18 @@ def supports_content_none(llm_config: LLMConfig) -> bool:
 
 
 class OpenAIClient(LLMClientBase):
-    # v0.16.42 K-1: the provider whose server-held key this client may send. OpenAI-compatible
+    # the provider whose server-held key this client may send. OpenAI-compatible
     # subclasses override it, so inherited paths (streaming, Responses, WebSocket) bind their own key.
     KEY_PROVIDER = "openai"
 
     def _key_provider(self, llm_config: LLMConfig) -> str:
-        # Interim-297 (N-1): a vLLM-typed config binds to the vllm server provider
+        # a vLLM-typed config binds to the vllm server provider
         # (model_endpoint_type, never the handle string), so vllm_api_key goes only
         # to the operator's vllm_api_base.
         if self.KEY_PROVIDER == "openai" and llm_config.model_endpoint_type == "vllm":
             return "vllm"
         # OpenRouter is recognised by its server-configured base URL, never by a substring or a name.
-        # v0.16.42 (adversarial review M-6): an endpoint that is the operator's own OPENAI_BASE_URL keeps
+        # v0.16.42: an endpoint that is the operator's own OPENAI_BASE_URL keeps
         # the OpenAI key, even when that base is OpenRouter's address.
         if self.KEY_PROVIDER == "openai" and not url_matches_base(llm_config.model_endpoint, server_base_url("openai")):
             if url_matches_base(llm_config.model_endpoint, server_base_url("openrouter")):
@@ -222,17 +240,17 @@ class OpenAIClient(LLMClientBase):
         return kwargs
 
     def _prepare_client_kwargs_embedding(self, embedding_config: EmbeddingConfig) -> dict:
-        # v0.16.42 K-1: an embedding config carries no provider category, so it never gets a BYOK key.
+        # an embedding config carries no provider category, so it never gets a BYOK key.
         # No endpoint means this client's server-configured base, stated explicitly rather than left
         # to the openai library's own default. Subclasses bind their own provider (KEY_PROVIDER).
-        # v0.16.43 adv L-3: this builder resolves ONLY the server provider's key/URL. A BYOK
+        # this builder resolves ONLY the server provider's key/URL. A BYOK
         # handle is resolved ASYNC (identity-based) by _prepare_client_kwargs_embedding_async,
         # which returns the resolved BYOK kwargs itself and only calls this builder for
         # the server case - this builder never touches ProviderManager (a structural ast
         # test enforces that), because the sync list_providers has no session in this tree.
         endpoint = embedding_config.embedding_endpoint or server_base_url(self.KEY_PROVIDER)
         api_key = resolve_api_key(self.KEY_PROVIDER, endpoint)
-        # v0.16.40 (R-7): never default a CLOUD embedding endpoint to a dummy key.
+        # v0.16.40: never default a CLOUD embedding endpoint to a dummy key.
         # The fallback preset points at api.openai.com; with a dummy key the
         # request still leaves the machine with uploaded document chunks in
         # the body (401 at best) — in a product sold as local. Fail closed
@@ -245,7 +263,7 @@ class OpenAIClient(LLMClientBase):
                 "No embedding model configured: an OpenAI embedding endpoint is set but no API key "
                 "(OPENAI_API_KEY / model settings). Configure a local embedding endpoint "
                 "(e.g. Ollama embeddinggemma) or provide a key. Refusing to send document "
-                "content to api.openai.com unauthenticated (v0.16.40 R-7)."
+                "content to api.openai.com unauthenticated (v0.16.40)."
             )
         # no http_client here: the only caller is the ASYNC embedding
         # entry, which binds the async no-redirect client itself — a sync
@@ -458,7 +476,7 @@ class OpenAIClient(LLMClientBase):
             text_config_kwargs["verbosity"] = llm_config.verbosity
 
         # Add response_format support for structured outputs via text.format.
-        # B-6 (v0.16.39): an explicit response_format OVERRIDES the local-model
+        # (v0.16.39): an explicit response_format OVERRIDES the local-model
         # disable_structured_output constraint (auto-applied by
         # apply_default_constraints when constraints are unset) — explicit
         # configuration wins over the heuristic.
@@ -570,7 +588,9 @@ class OpenAIClient(LLMClientBase):
             from letta.agents.helpers import format_tools_as_text
 
             tool_count = len(tools)
-            tool_documentation = format_tools_as_text(tools)
+            tool_documentation = format_tools_as_text(
+                tools, a_call_is_required=force_tool_call is not None or requires_subsequent_tool_call
+            )
             # Inject tool docs into the system message
             system_msg = request_messages[0]
             # Handle both string and list[TextContent] content formats
@@ -683,7 +703,7 @@ class OpenAIClient(LLMClientBase):
             data.parallel_tool_calls = llm_config.parallel_tool_calls
 
         # Add response_format support for structured outputs.
-        # B-6 (v0.16.39): an explicit response_format OVERRIDES the local-model
+        # (v0.16.39): an explicit response_format OVERRIDES the local-model
         # disable_structured_output constraint (auto-applied by
         # apply_default_constraints when constraints are unset) — explicit
         # configuration wins over the heuristic.
@@ -822,7 +842,7 @@ class OpenAIClient(LLMClientBase):
                 response: ChatCompletion = client.chat.completions.create(**request_data)
                 return response.model_dump()
         except json.JSONDecodeError as e:
-            logger.error(f"[OpenAI] Failed to parse API response as JSON: {e}")
+            logger.error(f"[OpenAI] Failed to parse API response as JSON: {describe_error(e)}")
             raise LLMServerError(
                 message=f"OpenAI API returned invalid JSON response (likely an HTML error page): {str(e)}",
                 code=ErrorCode.INTERNAL_SERVER_ERROR,
@@ -848,7 +868,7 @@ class OpenAIClient(LLMClientBase):
                 response: ChatCompletion = await client.chat.completions.create(**request_data)
                 return response.model_dump()
         except json.JSONDecodeError as e:
-            logger.error(f"[OpenAI] Failed to parse API response as JSON: {e}")
+            logger.error(f"[OpenAI] Failed to parse API response as JSON: {describe_error(e)}")
             raise LLMServerError(
                 message=f"OpenAI API returned invalid JSON response (likely an HTML error page): {str(e)}",
                 code=ErrorCode.INTERNAL_SERVER_ERROR,
@@ -857,6 +877,24 @@ class OpenAIClient(LLMClientBase):
 
     def is_reasoning_model(self, llm_config: LLMConfig) -> bool:
         return is_openai_reasoning_model(llm_config.model)
+
+    @staticmethod
+    def _parse_prompt_mode_reply(text: str) -> dict | None:
+        """The tool call a PROMPT-MODE reply carries, or None.
+
+        PROMPT MODE IS STRICT: the reply must BE the envelope. The
+        whole reply, after the surrounding whitespace and one optional
+        code fence are stripped, must be ONE object with a "function"
+        and a "params". Nothing else touches this text - no "}{"
+        cut-down, no clean_json, no regex repair - so a reply that
+        QUOTES an envelope stays a text reply.
+
+        The streaming path applies the same rule to the accumulated
+        text, so the two paths agree on what a call is.
+        """
+        from letta.helpers.json_helpers import _parse_strict_tool_call_envelope
+
+        return _parse_strict_tool_call_envelope(text)
 
     def extract_usage_statistics(self, response_data: dict | None, llm_config: LLMConfig) -> LettaUsageStatistics:
         """Extract usage statistics from OpenAI response and return as LettaUsageStatistics."""
@@ -1033,11 +1071,14 @@ class OpenAIClient(LLMClientBase):
             choice = chat_completion_response.choices[0]
             # Only parse if there's text content and no native tool calls
             if choice.message.content and not choice.message.tool_calls:
-                from letta.agents.helpers import _safe_load_tool_call_str
                 from letta.utils import get_tool_call_id
 
                 text_content = choice.message.content
-                parsed = _safe_load_tool_call_str(text_content, llm_config=llm_config)
+                # PROMPT MODE IS STRICT: the reply must BE the envelope.
+                # Nothing else touches this text - no "}{" cut-down, no
+                # clean_json, no regex repair - so a reply that QUOTES
+                # an envelope stays a text reply.
+                parsed = self._parse_prompt_mode_reply(text_content)
 
                 if parsed and parsed.get("function"):
                     # Successfully parsed a tool call from text
@@ -1045,7 +1086,7 @@ class OpenAIClient(LLMClientBase):
                     func_params = parsed.get("params", {})
                     logger.info(
                         f"Prompt-based tool calling: parsed tool call "
-                        f"{func_name}({list(func_params.keys())}) from text output"
+                        f"{describe_code(func_name)} with {len(func_params)} arguments from text output"
                     )
                     import json
                     tool_call = ToolCall(
@@ -1175,7 +1216,7 @@ class OpenAIClient(LLMClientBase):
                 # Wrap in AsyncStreamCompat so callers can use ``async with stream:``
                 return AsyncStreamCompat(ws_session.stream_responses(request_data))
             except Exception as e:
-                logger.error(f"Error streaming OpenAI Responses WebSocket request: {e}")
+                logger.error(f"Error streaming OpenAI Responses WebSocket request: {describe_error(e)}")
                 raise
 
         # --- HTTP SSE path (default) ---
@@ -1191,7 +1232,7 @@ class OpenAIClient(LLMClientBase):
                     # stream_options={"include_usage": True},
                 )
             except Exception as e:
-                logger.error(f"Error streaming OpenAI Responses request: {e} with request data: {json.dumps(request_data)}")
+                logger.error(f"Error streaming the OpenAI Responses request ({type(e).__name__})")
                 raise e
         else:
             try:
@@ -1201,7 +1242,7 @@ class OpenAIClient(LLMClientBase):
                     stream_options={"include_usage": True},
                 )
             except Exception as e:
-                logger.error(f"Error streaming OpenAI Chat Completions request: {e} with request data: {json.dumps(request_data)}")
+                logger.error(f"Error streaming the OpenAI Chat Completions request ({type(e).__name__})")
                 raise e
         return response_stream
 
@@ -1220,7 +1261,7 @@ class OpenAIClient(LLMClientBase):
 
     @trace_method
     async def _resolve_byok_embed_kwargs_async(self, embedding_config: EmbeddingConfig) -> Optional[dict]:
-        """adv L-3: resolve the embedding config's handle to its provider for the calling
+        """resolve the embedding config's handle to its provider for the calling
         actor (org-scoped, async). Returns the kwargs dict to bind (BYOK key + the
         provider's own base_url), or None when the config is not BYOK-derived."""
         if not (embedding_config.handle and "/" in embedding_config.handle):
@@ -1242,7 +1283,7 @@ class OpenAIClient(LLMClientBase):
         provider_manager = ProviderManager()
         providers = await provider_manager.list_providers_async(actor=self.actor, name=provider_name)
         if not providers:
-            # ENT-1: the handle names a provider that does not exist in the calling
+            # the handle names a provider that does not exist in the calling
             # actor's organisation. Refuse - never fall through to the server key by URL.
             raise KeyBindingRefused(
                 f"Refused: embedding handle '{provider_name}/...' names a provider that "
@@ -1261,7 +1302,7 @@ class OpenAIClient(LLMClientBase):
                 f"BYOK provider '{provider_name}' has no key; the server key is never substituted."
             )
         if not provider.base_url:
-            # adv L-3: a BYOK provider with no stored base_url must be refused — sending
+            # a BYOK provider with no stored base_url must be refused — sending
             # its key to the config's URL would be a decision by URL again.
             raise KeyBindingRefused(
                 f"Refused: BYOK provider '{provider_name}' has no stored base_url; its key "
@@ -1270,9 +1311,9 @@ class OpenAIClient(LLMClientBase):
         return {"api_key": byok_key, "base_url": provider.base_url}
 
     async def _prepare_client_kwargs_embedding_async(self, embedding_config: EmbeddingConfig) -> dict:
-        """adv L-3: the ONE async entry point for embedding client kwargs (openai,
+        """the ONE async entry point for embedding client kwargs (openai,
         xai and together call sites). Resolves a BYOK handle identity-based (org-scoped,
-        ENT-1 refusals), then binds the server key/URL for everything else."""
+        refusals), then binds the server key/URL for everything else."""
         byok_kwargs = await self._resolve_byok_embed_kwargs_async(embedding_config)
         if byok_kwargs is not None:
             byok_kwargs.setdefault("http_client", provider_async_http_client())
@@ -1303,7 +1344,7 @@ class OpenAIClient(LLMClientBase):
 
         for idx, inp in enumerate(inputs):
             if not isinstance(inp, str):
-                logger.error(f"Invalid input at index {idx}: type={type(inp)}, value={inp}")
+                logger.error(f"Invalid input at index {idx}: type={type(inp)}")
                 raise ValueError(f"Input at index {idx} is not a string: {type(inp)}")
             if not inp or not inp.strip():
                 logger.warning(f"Empty or whitespace-only input at index {idx}, replacing with placeholder")
@@ -1389,11 +1430,9 @@ class OpenAIClient(LLMClientBase):
                         if chunk_inputs[mid:]:
                             failed_chunks.append((start_idx + mid, chunk_inputs[mid:], 1))
                     else:
-                        chunk_preview = str(chunk_inputs)[:500] if chunk_inputs else "None"
                         logger.error(
                             f"Failed to get embeddings for chunk starting at {start_idx} even with batch_size=1 "
-                            f"and minimum chunk size {min_chunk_size}. Error: {result}. "
-                            f"Chunk preview (first 500 chars): {chunk_preview}"
+                            f"and minimum chunk size {min_chunk_size}. Error: {describe_error(result)}"
                         )
                         raise result
                 else:
@@ -1423,16 +1462,17 @@ class OpenAIClient(LLMClientBase):
         # Log OpenRouter upstream provider errors with searchable tag
         if llm_config and self._is_openrouter_request(llm_config):
             or_provider = self._extract_openrouter_provider(e)
+            # the log carries the error's TYPE and the upstream's
+            # provider - the message can carry the upstream's body
             logger.warning(
                 f"[OPENROUTER_PROVIDER_ERROR] handle={llm_config.handle} "
-                f"upstream_provider={or_provider} error_type={type(e).__name__} "
-                f"status={getattr(e, 'status_code', None)} "
-                f"message={str(e)[:500]}"
+                f"upstream_provider={describe_code(or_provider)} error_type={type(e).__name__} "
+                f"status={getattr(e, 'status_code', None)}"
             )
 
         if isinstance(e, openai.APITimeoutError):
             timeout_duration = getattr(e, "timeout", "unknown")
-            logger.warning(f"[OpenAI] Request timeout after {timeout_duration} seconds: {e}")
+            logger.warning(f"[OpenAI] Request timeout after {timeout_duration} seconds ({type(e).__name__})")
             return LLMTimeoutError(
                 message=f"Request to OpenAI timed out: {str(e)}",
                 code=ErrorCode.TIMEOUT,
@@ -1444,7 +1484,7 @@ class OpenAIClient(LLMClientBase):
             )
 
         if isinstance(e, openai.APIConnectionError):
-            logger.warning(f"[OpenAI] API connection error: {e}")
+            logger.warning(f"[OpenAI] API connection error ({type(e).__name__})")
             return LLMConnectionError(
                 message=f"Failed to connect to OpenAI: {str(e)}",
                 code=ErrorCode.INTERNAL_SERVER_ERROR,
@@ -1455,7 +1495,7 @@ class OpenAIClient(LLMClientBase):
         # when the remote server closes the connection unexpectedly
         # (e.g., "peer closed connection without sending complete message body")
         if isinstance(e, httpx.RemoteProtocolError):
-            logger.warning(f"[OpenAI] Remote protocol error during streaming: {e}")
+            logger.warning(f"[OpenAI] Remote protocol error during streaming ({type(e).__name__})")
             return LLMConnectionError(
                 message=f"Connection error during OpenAI streaming: {str(e)}",
                 code=ErrorCode.INTERNAL_SERVER_ERROR,
@@ -1465,7 +1505,7 @@ class OpenAIClient(LLMClientBase):
         # Handle httpx network errors which can occur during streaming
         # when the connection is unexpectedly closed while reading/writing
         if isinstance(e, (httpx.ReadError, httpx.WriteError, httpx.ConnectError)):
-            logger.warning(f"[OpenAI] Network error during streaming: {type(e).__name__}: {e}")
+            logger.warning(f"[OpenAI] Network error during streaming ({type(e).__name__})")
             return LLMConnectionError(
                 message=f"Network error during OpenAI streaming: {str(e)}",
                 code=ErrorCode.INTERNAL_SERVER_ERROR,
@@ -1473,7 +1513,7 @@ class OpenAIClient(LLMClientBase):
             )
 
         if isinstance(e, openai.RateLimitError):
-            logger.warning(f"[OpenAI] Rate limited (429). Consider backoff. Error: {e}")
+            logger.warning(f"[OpenAI] Rate limited (429). Consider backoff. ({type(e).__name__})")
             body_details = e.body if isinstance(e.body, dict) else {"body": e.body}
             return LLMRateLimitError(
                 message=f"Rate limited by OpenAI: {str(e)}",
@@ -1482,7 +1522,9 @@ class OpenAIClient(LLMClientBase):
             )
 
         if isinstance(e, openai.BadRequestError):
-            logger.warning(f"[OpenAI] Bad request (400): {str(e)}")
+            # the log carries the error's TYPE, not its message: the
+            # message can carry the upstream's body
+            logger.warning(f"[OpenAI] Bad request (400): {type(e).__name__}")
             error_str = str(e)
 
             if "<html" in error_str.lower() or (e.body and isinstance(e.body, str) and "<html" in e.body.lower()):
@@ -1551,7 +1593,8 @@ class OpenAIClient(LLMClientBase):
             )
 
         if isinstance(e, openai.AuthenticationError):
-            logger.error(f"[OpenAI] Authentication error (401): {str(e)}")  # More severe log level
+            # the log carries the error's TYPE, not its message
+            logger.error(f"[OpenAI] Authentication error (401): {type(e).__name__}")  # More severe log level
             body_details = e.body if isinstance(e.body, dict) else {"body": e.body}
             return LLMAuthenticationError(
                 message=f"Authentication failed with OpenAI: {str(e)}",
@@ -1560,7 +1603,7 @@ class OpenAIClient(LLMClientBase):
             )
 
         if isinstance(e, openai.PermissionDeniedError):
-            logger.error(f"[OpenAI] Permission denied (403): {str(e)}")  # More severe log level
+            logger.error(f"[OpenAI] Permission denied (403): {type(e).__name__}")  # More severe log level
             body_details = e.body if isinstance(e.body, dict) else {"body": e.body}
             return LLMPermissionDeniedError(
                 message=f"Permission denied by OpenAI: {str(e)}",
@@ -1569,7 +1612,7 @@ class OpenAIClient(LLMClientBase):
             )
 
         if isinstance(e, openai.NotFoundError):
-            logger.warning(f"[OpenAI] Resource not found (404): {str(e)}")
+            logger.warning(f"[OpenAI] Resource not found (404): {type(e).__name__}")
             # Could be invalid model name, etc.
             body_details = e.body if isinstance(e.body, dict) else {"body": e.body}
             return LLMNotFoundError(
@@ -1579,7 +1622,7 @@ class OpenAIClient(LLMClientBase):
             )
 
         if isinstance(e, openai.UnprocessableEntityError):
-            logger.warning(f"[OpenAI] Unprocessable entity (422): {str(e)}")
+            logger.warning(f"[OpenAI] Unprocessable entity (422): {type(e).__name__}")
             body_details = e.body if isinstance(e.body, dict) else {"body": e.body}
             return LLMUnprocessableEntityError(
                 message=f"Invalid request content for OpenAI: {str(e)}",
@@ -1589,7 +1632,7 @@ class OpenAIClient(LLMClientBase):
 
         # General API error catch-all
         if isinstance(e, openai.APIStatusError):
-            logger.warning(f"[OpenAI] API status error ({e.status_code}): {str(e)}")
+            logger.warning(f"[OpenAI] API status error ({e.status_code}): {type(e).__name__}")
             # Handle 413 Request Entity Too Large - request payload exceeds size limits
             if e.status_code == 413:
                 return ContextWindowExceededError(

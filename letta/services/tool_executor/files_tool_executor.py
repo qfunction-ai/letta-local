@@ -361,7 +361,7 @@ class LettaFileToolExecutor(ToolExecutor):
                 include_pattern = include
 
             self._validate_regex_pattern(include_pattern)
-            # S-17: the regex engine with a timeout (see regex_guard)
+            # the regex engine with a timeout (see regex_guard)
             include_regex = compile_guarded(include_pattern, multiline=False)
 
         # Get all attached files for this agent
@@ -375,7 +375,7 @@ class LettaFileToolExecutor(ToolExecutor):
             # that exist on disk but aren't in the FileAgent table yet.
             return await self._grep_files_filesystem(agent_state, pattern, include_regex, context_lines, offset)
 
-        # S-17: one time budget for every search of this call. asyncio.wait_for (below)
+        # one time budget for every search of this call. asyncio.wait_for (below)
         # cannot interrupt a regex that is running; the per-call timeout can.
         deadline = Deadline(self.GREP_TIMEOUT_SECONDS)
 
@@ -384,7 +384,7 @@ class LettaFileToolExecutor(ToolExecutor):
             original_count = len(file_agents)
             kept = []
             for fa in file_agents:
-                await deadline.pace()  # F4: yield on time, not on a line count
+                await deadline.pace()  # yield on time, not on a line count
                 if deadline.search(include_regex, fa.file_name):
                     kept.append(fa)
             file_agents = kept
@@ -395,7 +395,7 @@ class LettaFileToolExecutor(ToolExecutor):
         if offset is not None and offset < 0:
             offset = 0  # Treat negative offsets as 0
 
-        # Compile regex pattern with appropriate flags (S-17: time-bounded engine)
+        # Compile regex pattern with appropriate flags: time-bounded engine)
         pattern_regex = compile_guarded(pattern)
 
         # Collect all matches first (up to a reasonable limit)
@@ -448,7 +448,7 @@ class LettaFileToolExecutor(ToolExecutor):
 
                 # Search for matches in formatted lines
                 for line_index, formatted_line in enumerate(formatted_lines):
-                    await deadline.pace()  # S-17/F4: let other requests run during a long search
+                    await deadline.pace()  # let other requests run during a long search
                     if len(all_matches) >= self.MAX_TOTAL_COLLECTED:
                         # Stop collecting if we hit the upper limit
                         break
@@ -580,7 +580,7 @@ class LettaFileToolExecutor(ToolExecutor):
             return None
         file_path = os.path.join(base_dir, file_name)
 
-        # R-2: exact containment (the classic prefix bug — agent-X must not
+        # exact containment (the classic prefix bug — agent-X must not
         # match agent-XLonger) + symlinks refused at the leaf.
         base_real = os.path.realpath(base_dir)
         file_real = os.path.realpath(file_path)
@@ -596,9 +596,9 @@ class LettaFileToolExecutor(ToolExecutor):
             return None
 
         try:
-            # I71-3/I78-1: fstat the OPENED fd — S_ISREG plus the
+            # fstat the OPENED fd — S_ISREG plus the
             # st_dev/st_ino identity match against the pre-open lstat.
-            # I78-1: read ONCE from this verified fd — no second open.
+            # read ONCE from this verified fd — no second open.
             with open(file_path, "rb") as f:
                 _fst = os.fstat(f.fileno())
                 if not _stat.S_ISREG(_fst.st_mode):
@@ -609,8 +609,8 @@ class LettaFileToolExecutor(ToolExecutor):
         except OSError:
             return None
 
-        # I78-1: decode from the verified bytes (no second open).
-        # I79-1: io.StringIO(..., newline=None) reproduces text-mode
+        # decode from the verified bytes (no second open).
+        # io.StringIO(..., newline=None) reproduces text-mode
         # readlines() exactly (universal newlines: \r\n and \r become
         # \n; no \x0c/\x1c-\x1e/\u2028 splits) — keeping line numbers
         # identical to LineChunker. The rstrip("\n") matches the old
@@ -674,7 +674,7 @@ class LettaFileToolExecutor(ToolExecutor):
         if offset is None:
             offset = 0
 
-        # Compile regex (S-17: time-bounded engine, one budget for the whole walk)
+        # Compile regex: time-bounded engine, one budget for the whole walk)
         pattern_regex = compile_guarded(pattern)
         deadline = Deadline(self.GREP_TIMEOUT_SECONDS)
 
@@ -692,13 +692,13 @@ class LettaFileToolExecutor(ToolExecutor):
                 rel_path = os.path.relpath(fpath, base_dir)
 
                 # Apply include filter
-                await deadline.pace()  # F4
+                await deadline.pace()
                 if include_regex and not deadline.search(include_regex, rel_path):
                     continue
 
                 # Skip binary files (detect via null bytes in first 8KB)
                 try:
-                    # R-2: skip symlinks/non-regular files BEFORE opening
+                    # skip symlinks/non-regular files BEFORE opening
                     # as root — a planted link (x -> /etc/shadow) would be
                     # read and its lines returned to the model.
                     _lst = os.lstat(fpath)
@@ -707,7 +707,7 @@ class LettaFileToolExecutor(ToolExecutor):
                     if not _stat.S_ISREG(_lst.st_mode):
                         continue
                     with open(fpath, "rb") as f:
-                        # I71-3: fstat the OPENED fd — S_ISREG plus the
+                        # fstat the OPENED fd — S_ISREG plus the
                         # st_dev/st_ino identity match against the
                         # pre-open lstat. A swapped-in symlink is refused.
                         _fst = os.fstat(f.fileno())
@@ -722,10 +722,10 @@ class LettaFileToolExecutor(ToolExecutor):
                     continue
 
                 # Read file and search
-                # I78-1: read ONCE from the verified fd — no second open
+                # read ONCE from the verified fd — no second open
                 # (a swap between the identity-checked open and a second
                 # open would return the outside file's lines).
-                # I79-1: StringIO(newline=None) + readlines() matches
+                # StringIO(newline=None) + readlines() matches
                 # text-mode (CRLF normalized, no \u2028 splits).
                 try:
                     with open(fpath, "rb") as f:
@@ -741,7 +741,7 @@ class LettaFileToolExecutor(ToolExecutor):
 
                 file_count = 0
                 for i, line in enumerate(lines):
-                    await deadline.pace()  # S-17/F4: let other requests run during a long search
+                    await deadline.pace()  # let other requests run during a long search
                     if len(all_matches) >= self.MAX_TOTAL_COLLECTED:
                         break
                     if deadline.search(pattern_regex, line):

@@ -1,4 +1,4 @@
-"""W-1 (interim-6): the G-4 traversal probe must actually RUN, pass on a
+"""The traversal probe must actually RUN, pass on a
 traversable dir, and raise the named error on a mode-700 parent.
 
 The original `await asyncio.to_thread(open, _probe, "w").close()` bound as
@@ -75,9 +75,9 @@ async def test_probe_canary_mode700_parent():
 
 @pytest.mark.asyncio
 async def test_probe_class_cache():
-    """X-2 (interim-7): the REAL gate (_ensure_traversal), two SEPARATE
+    """: the REAL gate (_ensure_traversal), two SEPARATE
     instances, _traversal_probe patched to count calls — one call total.
-    (The previous test copied the call-site if into the test, the C-2
+    (The previous test copied the call-site if into the test, the
     anti-pattern: it would pass with the cache deleted.)"""
     calls = []
 
@@ -101,7 +101,7 @@ async def test_probe_class_cache():
 
 @pytest.mark.asyncio
 async def test_probe_failure_not_cached():
-    """X-2 canary: a FAILING probe is never cached — every call re-runs
+    """canary: a FAILING probe is never cached — every call re-runs
     and re-raises (the operator sees the actionable error on every tool
     call, not once per server lifetime)."""
     attempts = []

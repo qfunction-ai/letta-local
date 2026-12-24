@@ -1,7 +1,7 @@
-"""R2A-1 (v0.16.41): policy checks must evaluate the CANONICAL arguments —
+"""(v0.16.41): policy checks must evaluate the CANONICAL arguments —
 the same values the tool receives.
 
-The round-2 adversarial review verified a full bypass: the policy engine
+The   verified a full bypass: the policy engine
 checked the RAW parsed args while the executor rewrote them (json.loads/
 literal_eval on every string), so a model could stringify or escape a value
 ("...\\u0044ROP TABLE users", "DR" "OP TABLE users", "5000") and slip past
@@ -104,7 +104,7 @@ def _cond(field, op, value):
 
 class TestFailClosed:
     def test_gt_against_non_number_denies(self):
-        """F-3 rule: a deny rule with gt against a NON-number matches (fail
+        """rule: a deny rule with gt against a NON-number matches (fail
         closed). Previously the TypeError was swallowed -> False -> allow."""
         rule = PolicyRule(
             name="cap-amount",
@@ -117,7 +117,7 @@ class TestFailClosed:
         assert decision.action == "deny", "a type mismatch must make a deny rule MATCH"
 
     def test_allow_rule_never_matches_on_mismatch(self):
-        """F-3: the allow rule itself never MATCHES on a mismatch — the
+        """the allow rule itself never MATCHES on a mismatch — the
         decision falls through to the default action (not the rule's). The
         asymmetric protection lives in deny/approval rules firing; an allow
         rule's non-match leaves the default policy in charge."""
@@ -146,7 +146,7 @@ class TestFailClosed:
 
 class TestAstParsersStrDecode:
     def test_str_annotated_value_never_decoded(self):
-        """F-3 rule 2: str-typed parameters are never json-decoded."""
+        """rule 2: str-typed parameters are never json-decoded."""
         def tool(query: str) -> str:
             return query
 
@@ -181,7 +181,7 @@ class TestEndToEndInvariant:
         assert decision.action == "deny"
 
     def test_json_escaped_drop_denied(self):
-        """The round-2 verified bypass: the escaped form used to pass (the
+        """The verified bypass: the escaped form used to pass (the
         rule saw the escaped text, the tool got the decoded value). With
         canonicalization, the str-typed value STAYS the escaped string —
         the contains rule must match the DECODED content.
@@ -216,9 +216,13 @@ class TestSourceShape:
 
         src = open("letta/agents/letta_agent_v3.py").read()
         assert "canonical_args[tc.id] = canonicalize_tool_args(" in src
-        assert "canonical_args.get(tc.id" in src, "exec specs must consume the canonical dict"
-        # the canary check consumes canonical too
-        assert "self.canary_checker.check(canonical_args.get(tc.id" in src
+        # the exec specs consume the canonical dict
+        assert "args = dict(canonical_args[tc.id])" in src
+        # the canary check consumes canonical too: the canonical args are
+        # kept aside as _model_args BEFORE a tool rule may replace them,
+        # so the check still sees the model's own arguments.
+        assert "_model_args, _model_text = canonical_args[tc.id], tc.function.arguments" in src
+        assert "self.canary_checker.check(_model_args)" in src
 
     def test_v2_policy_uses_canonical(self):
         src = open("letta/agents/letta_agent_v2.py").read()
@@ -231,7 +235,7 @@ class TestSourceShape:
 
     def test_in_sandbox_coercion_gone(self):
         src = open("letta/services/tool_sandbox/base.py").read()
-        assert "coerce_dict_args_by_annotations(" not in src, "F-3: the in-sandbox rewriter must stay removed"
+        assert "coerce_dict_args_by_annotations(" not in src, ": the in-sandbox rewriter must stay removed"
 
     def test_executor_no_recoerce(self):
         src = open("letta/services/tool_executor/sandbox_tool_executor.py").read()
@@ -239,22 +243,22 @@ class TestSourceShape:
 
 
 # ---------------------------------------------------------------------------
-# interim-2 R-1 + F-6: no raw-args fallback; approval exemption is scoped
+# R-1 + : no raw-args fallback; approval exemption is scoped
 # ---------------------------------------------------------------------------
 
 
 class TestR1NoRawFallback:
-    """interim-2 R-1: execution must consume canonical_args[tc.id] with NO
+    """Execution must consume canonical_args[tc.id] with NO
     raw re-parse fallback. A missing entry is rejected with a named error."""
 
     def test_v3_no_fallback_in_source(self):
         src = open("letta/agents/letta_agent_v3.py").read()
         assert "canonical_args.get(tc.id) or _safe_load_tool_call_str" not in src, (
-            "the raw-args fallback (interim-2 R-1) must not exist — a raw "
-            "re-parse is the R2A-1 bypass kept alive as a safety net"
+            "the raw-args fallback R-1) must not exist — a raw "
+            "re-parse is the bypass kept alive as a safety net"
         )
         assert "canonical_args[tc.id]" in src, "execution must index the canonical dict"
-        assert "R2A-1 invariant violation" in src, "a missing canonical entry must be a named rejection"
+        assert "argument-canonicalization invariant violation" in src, "a missing canonical entry must be a named rejection"
 
     def test_v3_v2_single_arg_source(self):
         """Every exec-spec args site flows from ONE canonical source."""
@@ -271,7 +275,7 @@ class TestR1NoRawFallback:
 
 
 class TestF6ApprovalExemptionScoped:
-    """F-6 (round-2 traced real; interim-3: all three layers). On an
+    """ traced real; : all three layers). On an
     approval-response step ONLY the approved call ids execute. Passengers
     are rejected with a named error; the policy waive is per-approved-id;
     the step-2 gate skip is safe because passengers never reach it; None
@@ -280,14 +284,14 @@ class TestF6ApprovalExemptionScoped:
     def test_passengers_rejected_in_source(self):
         src = open("letta/agents/letta_agent_v3.py").read()
         assert "was not part of the approved set and cannot execute" in src, (
-            "unapproved passengers must be rejected with a named error (interim-3 layer 3)"
+            "unapproved passengers must be rejected with a named error layer 3)"
         )
-        assert "F-6: rejecting unapproved passenger tool call" in src
+        assert "Rejecting unapproved passenger tool call" in src
 
     def test_waive_scoped_per_call(self):
         src = open("letta/agents/letta_agent_v3.py").read()
         assert "tc.id in (approved_tool_call_ids or set())" in src, (
-            "waive_approval must be scoped to approved ids (interim-3 layer 2)"
+            "waive_approval must be scoped to approved ids layer 2)"
         )
         # and the fallback re-check in _run_one is scoped too
         assert 'spec.get("id") in (approved_tool_call_ids or set())' in src

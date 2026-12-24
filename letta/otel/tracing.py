@@ -7,7 +7,7 @@ import time
 from functools import wraps
 from typing import Any, Dict, List, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from opentelemetry import trace
@@ -225,7 +225,8 @@ def _url_for_span(url: str) -> str:
     Strips userinfo (user:pass@), query (?...), and fragment (#...). The
     inbound middleware uses it for http.url (a request with ?token=… must not
     record the token); the outbound requests request_hook uses it for
-    http.url/url.full; a future httpx instrumentor must reuse it too — this
+    http.url/url.full; a future httpx instrumentor (or an httpx2 one for the
+    Anthropic family, whose SDK moved to httpx2) must reuse it too — this
     comment is the pointer. IPv6 hosts keep their brackets; ports are kept.
     JSON-escaped text (backslash-slash) is unescaped first, and the
     userinfo-tail sweep (_cut_userinfo) runs on the whole url before the
@@ -452,6 +453,10 @@ async def _trace_request_middleware(request: Request, call_next):
     with tracer.start_as_current_span(
         initial_span_name,
         kind=trace.SpanKind.SERVER,
+        # the exception's MESSAGE must not reach the span: the status
+        # description is 'ExcType: <message>' by default
+        record_exception=_payload_capture_enabled(),
+        set_status_on_exception=_payload_capture_enabled(),
     ) as span:
         # Record when we entered the application (useful for detecting worker queuing)
         span.set_attribute("entry.timestamp_ms", int(entry_time * 1000))
@@ -459,17 +464,29 @@ async def _trace_request_middleware(request: Request, call_next):
         try:
             response = await call_next(request)
 
-            # Update span name with route pattern after FastAPI has matched the route
-            route = request.scope.get("route")
-            if route and hasattr(route, "path"):
-                span.update_name(f"{request.method} {route.path}")
+            # Update span name with the full registered template after
+            # FastAPI has matched the route (route.path is
+            # router-relative under 0.137+ nesting); keep the initial
+            # method+URL-path name when the map yields nothing
+            from letta.server.rest_api.route_scopes import request_route_template
+
+            template = request_route_template(request)
+            if template:
+                span.update_name(f"{request.method} {template}")
 
             span.set_attribute("http.status_code", response.status_code)
             span.set_status(Status(StatusCode.OK if response.status_code < 400 else StatusCode.ERROR))
             return response
         except Exception as e:
             span.set_status(Status(StatusCode.ERROR))
-            span.record_exception(e)
+            # With the provider trace capture OFF, only the exception's
+            # TYPE is recorded: some exceptions carry raw model output
+            # or tool text in their message, and that content must not
+            # reach a span.
+            if _payload_capture_enabled():
+                span.record_exception(e)
+            else:
+                _record_exception_type(span, e)
             raise
 
 
@@ -478,16 +495,27 @@ async def _update_trace_attributes(request: Request):
     if not _is_tracing_initialized:
         return
 
+    # exclusion matching happens HERE, on the template from the identity
+    # map (a missing template fails closed: excluded means skipped, and
+    # an unknown route is skipped too)
+    from letta.server.rest_api.route_scopes import request_route_template
+
+    template = request_route_template(request)
+    if template is None:
+        return
+    full_name = f"{request.method} {template}"
+    if any(re.match(regex, full_name) for regex in _excluded_v1_endpoints_regex):
+        return
+
     span = trace.get_current_span()
     if not span:
         return
 
     # Wrap attribute-setting work in a span to measure time before body parsing
     with tracer.start_as_current_span("trace.set_attributes"):
-        # Update span name with route pattern
-        route = request.scope.get("route")
-        if route and hasattr(route, "path"):
-            span.update_name(f"{request.method} {route.path}")
+        # Update span name with the full registered template (route.path
+        # is router-relative under 0.137+ nesting)
+        span.update_name(full_name)
 
         # Add request info
         span.set_attribute("http.method", request.method)
@@ -525,12 +553,22 @@ async def _update_trace_attributes(request: Request):
                 span.set_attribute(span_key, header_value)
 
     # Add request body if available (only for JSON requests)
+    #
+    # The SURFACE's templates are SKIPPED: the body there is read by
+    # the handler itself, with a byte counter, so the cap is enforced
+    # as the bytes arrive. A body read here would consume the stream
+    # before the handler's counter ran, and the cap would be a cap on
+    # nothing.
     content_type = request.headers.get("content-type", "")
-    if "application/json" in content_type and request.method in ("POST", "PUT", "PATCH"):
+    if (
+        "application/json" in content_type
+        and request.method in ("POST", "PUT", "PATCH")
+        and not _is_a_surface_request(request)
+    ):
         try:
             with tracer.start_as_current_span("trace.request_body"):
                 body = await request.json()
-                # F4 (independent review): the key names only. A body value can be a secret whose key
+                #: the key names only. A body value can be a secret whose key
                 # says nothing (an environment variable's "value"), so no body value is recorded.
                 if isinstance(body, dict):
                     span.set_attribute("http.request.body.keys", ",".join(sorted(str(k) for k in body)))
@@ -539,20 +577,44 @@ async def _update_trace_attributes(request: Request):
             pass
 
 
+def _is_a_surface_request(request: Request) -> bool:
+    """Whether the request is one of the OpenAI-compatible surface's
+    routes.
+
+    The surface's handler reads the body itself, with a byte counter,
+    so the trace dependency must not read it first.
+    """
+    try:
+        from letta.server.rest_api.route_scopes import is_openai_surface_route, request_route_template
+
+        return is_openai_surface_route(request_route_template(request))
+    except Exception:
+        return False
+
+
 async def _trace_error_handler(_request: Request, exc: Exception) -> JSONResponse:
     status_code = getattr(exc, "status_code", 500)
     error_msg = str(exc)
 
-    # Add error details to current span
+    # Add error details to current span.
+    #
+    # With the provider trace capture OFF, only the exception's TYPE
+    # is recorded: some exceptions carry raw model output or tool
+    # text in their message, and that content must not reach a span.
     span = trace.get_current_span()
     if span:
-        span.record_exception(
-            exc,
-            attributes={
-                "exception.message": error_msg,
-                "exception.type": type(exc).__name__,
-            },
-        )
+        if _payload_capture_enabled():
+            span.record_exception(
+                exc,
+                attributes={
+                    "exception.message": error_msg,
+                    "exception.type": type(exc).__name__,
+                },
+            )
+        else:
+            # the type only, and NOT through record_exception (which
+            # records the message itself)
+            _record_exception_type(span, exc)
 
     # A request VALIDATION error is a 422: the client's payload was
     # malformed, not the server. Return the app's 422 shape (the
@@ -582,7 +644,7 @@ def _requests_request_hook(span, request_obj):
     the full url (query included) by the time this runs; overwrite both with
     scheme://host[:port]/path. The same strip rule as the inbound middleware —
     one helper (_url_for_span) for both, and for any httpx instrumentor added
-    later."""
+    later (or an httpx2 one for the Anthropic family)."""
     if not span or not span.get_span_context().is_valid:
         return
     url = getattr(request_obj, "url", None)
@@ -633,7 +695,9 @@ def setup_tracing(
     if settings.sqlalchemy_tracing:
         from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
 
-        from letta.server.db import db_registry
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
 
         # For OpenTelemetry SQLAlchemy instrumentation, we need to use the sync_engine
         async_engine = db_registry.get_async_engine()
@@ -675,19 +739,191 @@ def setup_tracing(
         # Add middleware first
         app.middleware("http")(_trace_request_middleware)
 
-        # Add dependency to v1 routes
-        from letta.server.rest_api.routers.v1 import ROUTERS as V1_ROUTES
-
-        for router in V1_ROUTES:
-            for route in router.routes:
-                full_path = ((next(iter(route.methods)) + " ") if route.methods else "") + "/v1" + route.path
-                if not any(re.match(regex, full_path) for regex in _excluded_v1_endpoints_regex):
-                    route.dependencies.append(Depends(_update_trace_attributes))
-
-        # Register exception handlers for tracing
-        app.exception_handler(HTTPException)(_trace_error_handler)
+        # Register exception handlers for tracing.
+        #
+        # The HTTPException handler is the SURFACE's handler, wrapped:
+        # the tracing handler records the exception on the span, and
+        # then the surface's shape is applied - so turning the tracing
+        # on does not REMOVE the shape from the surface's refusals.
+        app.exception_handler(HTTPException)(_the_traced_surface_handler)
         app.exception_handler(RequestValidationError)(_trace_error_handler)
         app.exception_handler(Exception)(_trace_error_handler)
+
+
+async def _the_traced_surface_handler(request: Request, exc: HTTPException):
+    """The tracing RECORDS the exception, and the surface ANSWERS.
+
+    The tracing handler replaces the app's HTTPException handler, so
+    without this the surface's refusals would lose their shape the
+    moment the tracing is turned on.
+
+    So the exception is recorded on the span HERE - the type only,
+    and never the message - and the ANSWER comes from the surface's
+    own handler: the shape on a surface route, and the tree's own
+    answer everywhere else.
+    """
+    from letta.server.rest_api.app import _the_surface_http_exception_handler
+
+    span = trace.get_current_span()
+    if span:
+        if _payload_capture_enabled():
+            span.record_exception(
+                exc,
+                attributes={
+                    "exception.message": str(exc),
+                    "exception.type": type(exc).__name__,
+                },
+            )
+        else:
+            # the type only, and NOT through record_exception (which
+            # records the message itself)
+            _record_exception_type(span, exc)
+
+    from letta.server.rest_api.app import _the_surface_template, is_openai_surface_route
+
+    if not is_openai_surface_route(_the_surface_template(request)):
+        # off the surface: the answer tracing always gave
+        return JSONResponse(status_code=exc.status_code, content={"detail": str(exc), "trace_id": get_trace_id() or ""})
+    return await _the_surface_http_exception_handler(request, exc)
+
+
+def _record_exception_type(span, exc: Exception) -> None:
+    """Record the exception's TYPE on a span, and not its message.
+
+    With the provider trace capture off, the message must not reach
+    the span: some exceptions carry raw model output or tool text. The
+    type is recorded so the failure stays diagnosable.
+
+    `record_exception` is not used: it records the message itself. A
+    span that cannot take an attribute gets the type as an event
+    instead, so the type is never silently dropped.
+    """
+    exc_type = type(exc).__name__
+    set_attribute = getattr(span, "set_attribute", None)
+    if callable(set_attribute):
+        set_attribute("exception.type", exc_type)
+        # The status carries the TYPE only: the API's default status
+        # description is 'ExcType: <message>', and the message embeds
+        # the model's output or the tool's text.
+        set_status = getattr(span, "set_status", None)
+        if callable(set_status):
+            try:
+                from opentelemetry.trace import Status, StatusCode
+
+                set_status(Status(StatusCode.ERROR, exc_type))
+            except Exception:
+                pass
+        return
+    add_event = getattr(span, "add_event", None)
+    if callable(add_event):
+        add_event("exception", {"exception.type": exc_type})
+
+def _payload_capture_enabled() -> bool:
+    """Whether the payload parameters may be recorded on a span.
+
+    Provider trace capture is off by default; with it off, the request,
+    the tool arguments and the tool result are not recorded. The check
+    is lazy (the settings object is imported on first use) so importing
+    this module does not pull the settings in.
+    """
+    try:
+        from letta.settings import settings
+
+        return bool(settings.track_provider_trace)
+    except Exception:
+        # fail closed: no payload is recorded if the state is unknown
+        return False
+
+
+# The parameters whose values are CONTENT — the provider request (the
+# whole prompt), the input messages, the response, the block updates, the
+# passage text, the summarizer prompts, the tool calls and their results.
+# With provider trace capture OFF these are never recorded.
+_CONTENT_PARAM_NAMES = {
+    "request_data",
+    "response_data",
+    "input_messages",
+    "messages",
+    "function_args",
+    "args",
+    "kwargs",
+    "tool_result",
+    "tool_args",
+    "tool_call",
+    "tool_calls",
+    "blocks",
+    "block_value",
+    "block_values",
+    "passages",
+    "passage_text",
+    "source_text",
+    "file_content",
+    "file_value",
+    "file_text",
+    "summary",
+    "summarizer_prompt",
+    "prompt",
+    "content",
+    "text",
+}
+
+
+# The parameters that are known to be NON-content: ids, counts, flags,
+# model names and sizes. With provider trace capture OFF only these are
+# recorded. A parameter that is not on this list is not recorded — the
+# allow-list fails closed.
+_NON_CONTENT_PARAM_NAMES = {
+    "agent_id",
+    "agent_ids",
+    "run_id",
+    "run_ids",
+    "step_id",
+    "step_ids",
+    "conversation_id",
+    "block_id",
+    "block_ids",
+    "message_id",
+    "message_ids",
+    "tool_id",
+    "tool_ids",
+    "organization_id",
+    "project_id",
+    "user_id",
+    "app_id",
+    "credential_id",
+    "principal_id",
+    "model",
+    "model_handle",
+    "model_name",
+    "provider",
+    "provider_type",
+    "count",
+    "counts",
+    "total",
+    "size",
+    "max_steps",
+    "max_tokens",
+    "temperature",
+    "top_p",
+    "stream",
+    "streaming",
+    "background",
+    "include_reasoning",
+    "return_logprobs",
+    "stop_reason",
+    "status",
+    "code",
+    "page",
+    "limit",
+    "offset",
+    "label",
+    "name",
+    "kind",
+    "type",
+    "version",
+    "created_at",
+    "updated_at",
+}
 
 
 def trace_method(func):
@@ -736,17 +972,53 @@ def trace_method(func):
             # Priority parameters that should ALWAYS be logged (exempt from opt-out)
             NEVER_SKIP_PARAMS = {"request_data"}
 
+            # With provider trace capture OFF, the span records ONLY the
+            # parameters whose names are known to be non-content: ids,
+            # counts, flags, model names and sizes. Everything else is
+            # dropped — the provider request (the whole prompt), the
+            # input messages, the response, the block updates, the
+            # passage text, the summarizer prompts and the tool calls.
+            #
+            # This is an ALLOW-list, not a deny-list: a deny-list only
+            # knows about the names someone thought of, so a new
+            # content-bearing parameter (or one that already existed and
+            # was never on the list) would leak by default. An
+            # allow-list fails closed — a parameter nobody has thought
+            # about is not recorded.
+            #
+            # With capture ON, today's behaviour stays: everything that
+            # is not on the size opt-out list is recorded.
+            if not _payload_capture_enabled():
+                SKIP_PARAMS = SKIP_PARAMS | _CONTENT_PARAM_NAMES
+                RECORD_PARAMS = _NON_CONTENT_PARAM_NAMES
+            else:
+                RECORD_PARAMS = None
+
             # Max size for parameter value strings
             MAX_PARAM_SIZE = 1024 * 1024 * 2  # 2MB (supports ~500k tokens)
             # Max total size for all parameters
             MAX_TOTAL_SIZE = 1024 * 1024 * 4  # 4MB
             total_size = 0
 
-            from letta.otel.redact import REDACTED, is_secret_name, redact  # v0.16.42 R2S-4
+            from letta.otel.redact import REDACTED, is_secret_name, redact  # v0.16.42
 
             for name, value in param_items:
                 try:
-                    # R2S-4: a secret-named parameter is recorded as redacted; anything else is
+                    # With the capture OFF, only the allow-listed
+                    # non-content parameters are recorded at all — with
+                    # one exception: a SECRET-NAMED parameter is still
+                    # recorded, as the redacted marker. The fact that a
+                    # secret-named parameter was passed is a useful
+                    # signal and carries no content; dropping the
+                    # attribute entirely would lose it, and the
+                    # redaction test expects the marker.
+                    #
+                    # The check is BEFORE the size opt-out, so a
+                    # content-bearing parameter cannot slip through on
+                    # either path.
+                    if RECORD_PARAMS is not None and name not in RECORD_PARAMS and not is_secret_name(name):
+                        continue
+                    # a secret-named parameter is recorded as redacted; anything else is
                     # recorded with the secrets inside it (dict keys, model fields, Secret objects) redacted.
                     if is_secret_name(name):
                         span.set_attribute(f"parameter.{name}", REDACTED)
@@ -801,7 +1073,7 @@ def trace_method(func):
                         total_size += len(param_value)
                         continue
 
-                    # R2S-4: secrets inside the value (dict keys, model fields, Secret objects) are redacted
+                    # secrets inside the value (dict keys, model fields, Secret objects) are redacted
                     # before it is turned into a string.
                     value = redact(value)
 
@@ -868,13 +1140,40 @@ def trace_method(func):
         if not _is_tracing_initialized:
             return await func(*args, **kwargs)
 
-        with tracer.start_as_current_span(_get_span_name(func, args)) as span:
+        # OpenTelemetry's own context manager records the exception -
+        # WITH ITS MESSAGE - when the block exits with one. So the
+        # wrapper opens the span with record_exception off and records
+        # the type itself: with the capture off, the message must
+        # reach no span.
+        with tracer.start_as_current_span(
+            _get_span_name(func, args),
+            record_exception=_payload_capture_enabled(),
+            set_status_on_exception=_payload_capture_enabled(),
+        ) as span:
             _add_parameters_to_span(span, func, args, kwargs)
 
             try:
                 result = await func(*args, **kwargs)
                 span.set_status(Status(StatusCode.OK))
                 return result
+            except Exception as e:
+                # With the provider trace capture OFF, only the
+                # exception's TYPE is recorded: some exceptions carry
+                # raw model output or tool text in their message, and
+                # that content must not reach a span.
+                span.set_status(Status(StatusCode.ERROR))
+                if _payload_capture_enabled():
+                    span.record_exception(
+                        e,
+                        attributes={
+                            "exception.type": type(e).__name__,
+                            "function.name": func.__name__,
+                            "function.module": func.__module__,
+                        },
+                    )
+                else:
+                    _record_exception_type(span, e)
+                raise
             except asyncio.CancelledError as e:
                 # Get current task info
                 current_task = asyncio.current_task()
@@ -883,18 +1182,23 @@ def trace_method(func):
                 # Log detailed information
                 logger.error(f"Task {task_name} cancelled in {func.__module__}.{func.__name__}")
 
-                # Add to span
+                # Add to span. With the provider trace capture OFF,
+                # only the exception's TYPE is recorded: the message
+                # may carry raw model output or tool text.
                 span.set_status(Status(StatusCode.ERROR))
-                span.record_exception(
-                    e,
-                    attributes={
-                        "exception.type": "asyncio.CancelledError",
-                        "task.name": task_name,
-                        "function.name": func.__name__,
-                        "function.module": func.__module__,
-                        "cancellation.timestamp": time.time_ns(),
-                    },
-                )
+                if _payload_capture_enabled():
+                    span.record_exception(
+                        e,
+                        attributes={
+                            "exception.type": "asyncio.CancelledError",
+                            "task.name": task_name,
+                            "function.name": func.__name__,
+                            "function.module": func.__module__,
+                            "cancellation.timestamp": time.time_ns(),
+                        },
+                    )
+                else:
+                    _record_exception_type(span, e)
                 raise
 
     @wraps(func)
@@ -902,12 +1206,40 @@ def trace_method(func):
         if not _is_tracing_initialized:
             return func(*args, **kwargs)
 
-        with tracer.start_as_current_span(_get_span_name(func, args)) as span:
+        # OpenTelemetry's own context manager records the exception -
+        # WITH ITS MESSAGE - when the block exits with one. So the
+        # wrapper opens the span with record_exception off and records
+        # the type itself: with the capture off, the message must
+        # reach no span.
+        with tracer.start_as_current_span(
+            _get_span_name(func, args),
+            record_exception=_payload_capture_enabled(),
+            set_status_on_exception=_payload_capture_enabled(),
+        ) as span:
             _add_parameters_to_span(span, func, args, kwargs)
 
-            result = func(*args, **kwargs)
-            span.set_status(Status(StatusCode.OK))
-            return result
+            try:
+                result = func(*args, **kwargs)
+                span.set_status(Status(StatusCode.OK))
+                return result
+            except Exception as e:
+                # With the provider trace capture OFF, only the
+                # exception's TYPE is recorded: some exceptions carry
+                # raw model output or tool text in their message, and
+                # that content must not reach a span.
+                span.set_status(Status(StatusCode.ERROR))
+                if _payload_capture_enabled():
+                    span.record_exception(
+                        e,
+                        attributes={
+                            "exception.type": type(e).__name__,
+                            "function.name": func.__name__,
+                            "function.module": func.__module__,
+                        },
+                    )
+                else:
+                    _record_exception_type(span, e)
+                raise
 
     return async_wrapper if inspect.iscoroutinefunction(func) else sync_wrapper
 
@@ -952,12 +1284,89 @@ def safe_json_dumps(data) -> str:
         return json.dumps({"error": f"Serialization failed: {str(e)}", "type": str(type(data))})
 
 
+# the span attributes that carry a payload (the provider request, the
+# provider response, the reasoning, the tool arguments and the tool
+# result). They are recorded only when provider trace capture is on.
+_PAYLOAD_ATTRIBUTES = {
+    "request_data",
+    "response_data",
+    "prompt",
+    "completion",
+    "reasoning.content",
+    "tool_args",
+    "tool_result",
+    "function_args",
+}
+
+
 def log_attributes(attributes: Dict[str, Any]) -> None:
     current_span = trace.get_current_span()
     if current_span:
-        from letta.otel.redact import REDACTED, is_secret_name  # v0.16.42 R2S-4
+        from letta.otel.redact import REDACTED, is_secret_name  # v0.16.42
 
+        if not _payload_capture_enabled():
+            # the payload attributes are dropped with the capture off —
+            # the span keeps the non-payload facts
+            attributes = {k: v for k, v in attributes.items() if k not in _PAYLOAD_ATTRIBUTES}
         current_span.set_attributes({k: (REDACTED if is_secret_name(k) else v) for k, v in attributes.items()})
+
+
+# the span EVENTS that carry a payload. The event itself still fires
+# (the step happened); its payload attributes do not.
+_PAYLOAD_EVENTS = {
+    "llm_request_sent",
+    "llm_response_received",
+    "reasoning.captured",
+}
+
+
+# the event attributes that are known to be NON-content. With provider
+# trace capture OFF, only these are recorded on an event; everything
+# else is dropped. The allow-list fails closed.
+_NON_CONTENT_EVENT_ATTRIBUTES = {
+    "agent_id",
+    "run_id",
+    "step_id",
+    "conversation_id",
+    "block_id",
+    "message_id",
+    "tool_id",
+    "organization_id",
+    "model",
+    "model_name",
+    "provider",
+    "provider_type",
+    "count",
+    "counts",
+    "total",
+    "size",
+    "max_steps",
+    "max_tokens",
+    "temperature",
+    "top_p",
+    "stream",
+    "streaming",
+    "background",
+    "include_reasoning",
+    "stop_reason",
+    "status",
+    "code",
+    "label",
+    "name",
+    "kind",
+    "type",
+    "version",
+    "created_at",
+    "updated_at",
+    "tool_name",
+    "tool_call_name",
+    "duration_ms",
+    "elapsed_ms",
+    "tokens",
+    "prompt_tokens",
+    "completion_tokens",
+    "total_tokens",
+}
 
 
 def log_event(name: str, attributes: Optional[Dict[str, Any]] = None, timestamp: Optional[int] = None) -> None:
@@ -971,7 +1380,14 @@ def log_event(name: str, attributes: Optional[Dict[str, Any]] = None, timestamp:
                 return v
             return str(v)
 
-        from letta.otel.redact import redact_param  # v0.16.42 R2S-4
+        from letta.otel.redact import redact_param  # v0.16.42
+
+        if attributes and not _payload_capture_enabled():
+            # a payload event with the capture off keeps only the
+            # non-payload facts. This is an ALLOW-list, like the span
+            # parameters: an attribute nobody has classified is not
+            # recorded.
+            attributes = {k: v for k, v in attributes.items() if k in _NON_CONTENT_EVENT_ATTRIBUTES}
 
         attributes = {k: _safe_convert(redact_param(k, v)) for k, v in attributes.items()} if attributes else None
         current_span.add_event(name=name, attributes=attributes, timestamp=timestamp)

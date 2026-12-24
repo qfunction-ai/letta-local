@@ -62,7 +62,9 @@ async def create_block(
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     block_obj = Block(**block.model_dump())
-    return await server.block_manager.create_or_update_block_async(block_obj, actor=actor)
+    from letta.security.block_writer import PrincipalWriter
+
+    return await server.block_manager.create_or_update_block_async(block_obj, actor=actor, writer=PrincipalWriter(actor_id=actor.id))
 
 
 @router.post("/blocks/batch", response_model=List[Block], operation_id="create_internal_template_blocks_batch")
@@ -78,7 +80,9 @@ async def create_blocks_batch(
     created_blocks = []
     for block in blocks:
         block_obj = Block(**block.model_dump())
-        created_block = await server.block_manager.create_or_update_block_async(block_obj, actor=actor)
+        from letta.security.block_writer import PrincipalWriter
+
+        created_block = await server.block_manager.create_or_update_block_async(block_obj, actor=actor, writer=PrincipalWriter(actor_id=actor.id))
         created_blocks.append(created_block)
     return created_blocks
 
@@ -147,7 +151,9 @@ async def list_deployment_entities(
         from sqlalchemy import select
 
         from letta.orm.block import Block as BlockModel
-        from letta.server.db import db_registry
+        from letta.server import db as _db_module
+
+        db_registry = _db_module.db_registry
 
         async with db_registry.async_session() as session:
             block_query = select(BlockModel).where(
@@ -241,7 +247,9 @@ async def delete_deployment(
     from sqlalchemy import select
 
     from letta.orm.block import Block as BlockModel
-    from letta.server.db import db_registry
+    from letta.server import db as _db_module
+
+    db_registry = _db_module.db_registry
 
     async with db_registry.async_session() as session:
         # Get all blocks with the deployment_id
@@ -251,9 +259,11 @@ async def delete_deployment(
         result = await session.execute(block_query)
         blocks = result.scalars().all()
 
+        from letta.security.block_writer import PrincipalWriter
+
         for block in blocks:
             try:
-                await server.block_manager.delete_block_async(block.id, actor, teardown=True)
+                await server.block_manager.delete_block_async(block.id, actor, teardown=True, writer=PrincipalWriter(actor_id=actor.id))
                 deleted_blocks.append(block.id)
             except Exception as e:
                 # Continue deleting other blocks even if one fails

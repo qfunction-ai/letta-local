@@ -2,7 +2,7 @@
 
 An operator should not have to run a tool to find out that this kernel refuses it. The decisions here
 follow, in the same order, the ones the Landlock wrapper (letta/bin/letta_landlock_wrapper.py,
-apply_landlock) and the LOCAL executor make at run time. tests/reviewer/test_sandbox_report.py runs the
+apply_landlock) and the LOCAL executor make at run time. tests/security/test_sandbox_report.py runs the
 real wrapper across the same cases and fails if the two disagree.
 
 Report only: nothing here changes what runs.
@@ -66,7 +66,7 @@ def decide(executor, abi, net_rules_ok, env):
             )
     else:
         tools = "run sandboxed"
-    # Every Landlock config is checked against the operator's port list (F3), so an invalid
+    # Every Landlock config is checked against the operator's port list, so an invalid
     # LETTA_LANDLOCK_TCP_CONNECT_PORTS fails every Landlock tool run, network or not.
     ports, ports_text = _ports_text(env)
     if ports is None and tools.startswith("run"):

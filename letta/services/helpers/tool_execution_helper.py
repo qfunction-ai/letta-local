@@ -2,9 +2,9 @@ import os
 import platform
 import re
 import stat
-import threading
-import tempfile
 import subprocess
+import tempfile
+import threading
 import venv
 from typing import TYPE_CHECKING, Dict, Optional
 
@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 
-# B-12 (v0.16.39): pip/venv subprocesses run in the SERVER process, outside
+# (v0.16.39): pip/venv subprocesses run in the SERVER process, outside
 # Landlock/seccomp. They never get a copy of the server environment — only
 # what pip itself needs. Server secrets (LETTA_SERVER_PASSWORD, pg URI,
 # encryption key) must never reach a package's build/setup code.
@@ -41,7 +41,7 @@ PIP_ENV_BASE_KEYS = (
     "no_proxy",
 )
 
-# T-2 (Part B re-check): one pip home per SERVER PROCESS, not per call.
+# (Part B re-check): one pip home per SERVER PROCESS, not per call.
 # build_pip_subprocess_env() used to mkdtemp() per invocation and nothing
 # removed it — one orphaned temp dir (plus an unreusable pip cache) per
 # sandboxed tool run. A process-lifetime 0700 home with a persistent cache
@@ -51,7 +51,7 @@ _pip_home: Optional[str] = None
 
 
 def _get_pip_home() -> str:
-    """Process-lifetime HOME for pip subprocesses (T-2). Created once, mode
+    """Process-lifetime HOME for pip subprocesses. Created once, mode
     0700 (mkdtemp default), with a .cache dir so pip reuses downloaded wheels
     across installs. Never the server user's home; never per-call."""
     global _pip_home
@@ -65,7 +65,7 @@ def _get_pip_home() -> str:
 
 
 def build_pip_subprocess_env() -> Dict[str, str]:
-    """Minimal environment for pip/venv subprocesses (B-12).
+    """Minimal environment for pip/venv subprocesses.
 
     Allowlist only — never os.environ.copy(). HOME is a fresh temp dir so
     package code cannot read server-user files (~/.pip config, credentials).
@@ -73,7 +73,7 @@ def build_pip_subprocess_env() -> Dict[str, str]:
     """
     env: Dict[str, str] = {k: os.environ[k] for k in PIP_ENV_BASE_KEYS if k in os.environ}
     env.update({k: v for k, v in os.environ.items() if k.startswith("PIP_")})
-    env["HOME"] = _get_pip_home()  # T-2: process-lifetime, not per-call
+    env["HOME"] = _get_pip_home()  # process-lifetime, not per-call
     return env
 
 
@@ -103,7 +103,7 @@ def find_python_executable(local_configs: LocalSandboxConfig) -> str:
     return python_exec
 
 
-# RR-1: PEP 508 project name (optionally with extras) and a PEP 440-shaped
+# PEP 508 project name (optionally with extras) and a PEP 440-shaped
 # version string. Neither may start with "-".
 _PIP_NAME_RE = re.compile(
     r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"  # project name
@@ -111,7 +111,7 @@ _PIP_NAME_RE = re.compile(
     r"(?:(?:===|==|>=|<=|~=|!=|>|<)[A-Za-z0-9*][A-Za-z0-9.*+!_-]*(?:,(?:===|==|>=|<=|~=|!=|>|<)[A-Za-z0-9*][A-Za-z0-9.*+!_-]*)*)?"  # specifiers
 )
 _PIP_VERSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.*+!_-]*")
-# RR-3: pip reads a requirement that ends in an archive extension as a LOCAL
+# pip reads a requirement that ends in an archive extension as a LOCAL
 # FILE in the working directory (pip's is_archive_file), and installs an
 # sdist given that way even under --only-binary=:all:. Same list as pip's
 # ARCHIVE_EXTENSIONS.
@@ -119,12 +119,12 @@ _PIP_ARCHIVE_SUFFIXES = (
     ".zip", ".whl", ".tar.bz2", ".tbz", ".tar.gz", ".tgz", ".tar",
     ".tar.xz", ".txz", ".tlz", ".tar.lz", ".tar.lzma",
 )
-# RR-3: whitespace around operators, commas and brackets is normalised away
+# whitespace around operators, commas and brackets is normalised away
 # ("pkg >= 1, < 2", "foo[bar, baz]"); whitespace anywhere else stays invalid.
 _PIP_SPACE_RE = re.compile(r"\s*([<>=!~,\[\]])\s*")
 
 
-# RR-4 (the maintainer, 2026-11-29 22:21 PT): tool virtual environments are refused in
+# (the maintainer, 2026-11-29 22:21 PT): tool virtual environments are refused in
 # v0.16.41. A tool venv installs pip packages as the server user (root in the
 # single-container image), and the venv's own python then runs that code
 # (e.g. a wheel's .pth file) outside the sandbox — on every tool call. Fail
@@ -140,7 +140,7 @@ TOOL_VENV_DISABLED_MESSAGE = (
 
 
 class ToolVenvDisabledError(RuntimeError):
-    """RR-4: raised wherever a tool venv would be created or used."""
+    """raised wherever a tool venv would be created or used."""
 
 
 class SandboxRefusalError(RuntimeError):
@@ -151,7 +151,7 @@ class SandboxRefusalError(RuntimeError):
 
 
 def refuse_tool_venv(config) -> None:
-    """RR-4: fail closed when a sandbox config asks for a tool venv."""
+    """fail closed when a sandbox config asks for a tool venv."""
     if getattr(config, "use_venv", False):
         raise ToolVenvDisabledError(TOOL_VENV_DISABLED_MESSAGE)
 
@@ -171,14 +171,26 @@ def run_subprocess(command: list, env: Optional[Dict[str, str]] = None, fail_msg
     logger.info(f"Running command: {' '.join(command)}")
     try:
         result = subprocess.run(command, check=True, capture_output=True, text=True, env=env)
-        logger.info(f"Command successful. Output:\n{result.stdout}")
+        # the command's stdout may carry content, so it is NOT logged:
+        # only the shape of the outcome is
+        logger.info("Command successful")
         return result.stdout
     except subprocess.CalledProcessError as e:
-        logger.error(f"{fail_msg}\nSTDOUT:\n{e.stdout}\nSTDERR:\n{e.stderr}")
-        raise RuntimeError(f"{fail_msg}: {e.stderr.strip()}") from e
+        # the command's stdout and stderr may carry its output, so
+        # they are NOT logged: the failure is logged, the output is
+        # not.
+        #
+        # Nor does the stderr go into the RAISED exception: the
+        # exception's message is logged wherever it is caught, so the
+        # command's output would reach the log that way. The exit
+        # code is enough to say what happened.
+        logger.error(f"{fail_msg}")
+        raise RuntimeError(f"{fail_msg} (exit code {e.returncode})") from e
     except Exception as e:
-        logger.error(f"{fail_msg}: {e}")
-        raise RuntimeError(f"{fail_msg}: {e}")
+        # the exception's message may carry the command's output, so
+        # only its TYPE is logged and raised
+        logger.error(f"{fail_msg}: {type(e).__name__}")
+        raise RuntimeError(f"{fail_msg}: {type(e).__name__}")
 
 
 def ensure_pip_is_up_to_date(python_exec: str, env: Optional[Dict[str, str]] = None):
@@ -190,7 +202,7 @@ def ensure_pip_is_up_to_date(python_exec: str, env: Optional[Dict[str, str]] = N
         env (dict, optional): Environment variables to pass to subprocess.
     """
     run_subprocess(
-        # B-12: wheel-only here too — this is a pip install path like any other
+        # wheel-only here too — this is a pip install path like any other
         [python_exec, "-m", "pip", "install", "--only-binary=:all:", "--upgrade", "pip", "setuptools", "wheel"],
         env=env,
         fail_msg="Failed to upgrade pip, setuptools, and wheel.",
@@ -217,7 +229,7 @@ def install_pip_requirements_for_sandbox(
     if local_configs.use_venv:
         ensure_pip_is_up_to_date(python_exec, env=env)
 
-    # RR-1 (.41 security re-review): every requirement string is validated
+    # (.41 security re-review): every requirement string is validated
     # before it reaches pip's argv. An unvalidated name such as
     # "--no-binary=:all:" or "--index-url=..." was parsed by pip as an
     # OPTION (re-enabling sdist builds, which run setup code as the server
@@ -262,15 +274,15 @@ def install_pip_requirements_for_sandbox(
 
     # Construct pip install command
     pip_cmd = [python_exec, "-m", "pip", "install"]
-    # B-12 (v0.16.39): wheels only. sdist installs run package build/setup
-    # code as the server user, unsandboxed — a path around L-3's closure.
+    # (v0.16.39): wheels only. sdist installs run package build/setup
+    # code as the server user, unsandboxed — a path around 's closure.
     # A package with no wheel for the platform fails with a clear message.
     pip_cmd.append("--only-binary=:all:")
     if upgrade:
         pip_cmd.append("--upgrade")
     if user_install_if_no_venv and not local_configs.use_venv:
         pip_cmd.append("--user")
-    # RR-1: "--" ends option parsing, so nothing after it is read as an option.
+    # "--" ends option parsing, so nothing after it is read as an option.
     pip_cmd.append("--")
     pip_cmd += all_packages
 
@@ -319,7 +331,7 @@ def create_venv_for_local_sandbox(sandbox_dir_path: str, venv_path: str, env: Di
     try:
         # Step 2: Upgrade pip
         logger.info("Upgrading pip in the virtual environment...")
-        # B-12 (re-check nit): wheel-only here too — this is a pip install path;
+        # (re-check nit): wheel-only here too — this is a pip install path;
         # "every pip path is wheel-only" means this one as well.
         subprocess.run([pip_path, "install", "--only-binary=:all:", "--upgrade", "pip"], env=env, check=True)
 
@@ -327,7 +339,7 @@ def create_venv_for_local_sandbox(sandbox_dir_path: str, venv_path: str, env: Di
         requirements_txt_path = os.path.join(sandbox_dir_path, "requirements.txt")
         if os.path.isfile(requirements_txt_path):
             logger.info(f"Installing packages from requirements file: {requirements_txt_path}")
-            # B-12 (R-1 fix): wheels only on this path too — sdist installs run
+            # wheels only on this path too — sdist installs run
             # package build code as the server user, unsandboxed.
             subprocess.run([pip_path, "install", "--only-binary=:all:", "-r", requirements_txt_path], env=env, check=True)
             logger.info("Successfully installed packages from requirements.txt")

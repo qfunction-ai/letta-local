@@ -160,6 +160,63 @@ def _extract_first_json_object(s: str) -> str:
     return s
 
 
+def _strip_one_code_fence(text: str) -> str:
+    """Strip ONE optional code fence around the text.
+
+    A fenced envelope is still a call: a model that puts its call in a
+    ```json fence means the call. Anything else around the fence
+    (prose before or after) is NOT stripped - the caller sees the
+    whole reply and decides.
+    """
+    stripped = text.strip()
+    # words on the fence's own line are prose too, and prose makes it a text reply
+    if not re.match(r"```[\w+-]*[ \t]*(\r?\n|$)", stripped):
+        return stripped
+    # the opening fence, then the optional language tag
+    lines = stripped.split("\n")
+    if len(lines) < 2:
+        return stripped
+    # drop the opening fence line
+    lines = lines[1:]
+    # drop the closing fence line (the last non-empty line, if it is a fence)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if lines and lines[-1].strip() == "```":
+        lines.pop()
+    return "\n".join(lines).strip()
+
+
+def _parse_strict_tool_call_envelope(text: str) -> dict | None:
+    """Parse the text as ONE tool-call envelope, or return None.
+
+    The text must be, after the surrounding whitespace and ONE optional
+    code fence are stripped, exactly one JSON object with a "function"
+    and a "params". Anything else - prose around it, a second envelope,
+    a quote of an envelope - is not a tool call.
+    """
+    candidate_text = _strip_one_code_fence(text)
+    if not candidate_text:
+        return None
+    try:
+        candidate = json.loads(candidate_text, strict=False)
+    except (json.JSONDecodeError, ValueError):
+        return None
+    if not isinstance(candidate, dict):
+        return None
+    if "function" not in candidate or "params" not in candidate:
+        return None
+    # the envelope's shape: "function" is the call's NAME (a string) and
+    # "params" is the call's ARGUMENTS (an object). A "function" that
+    # is not a string, or a "params" that is not an object, is not a
+    # tool call - the caller's code would fail on it later, and the
+    # decision must be made HERE, where the envelope is read.
+    if not isinstance(candidate.get("function"), str) or not candidate["function"].strip():
+        return None
+    if not isinstance(candidate.get("params"), dict):
+        return None
+    return candidate
+
+
 def safe_load_tool_call_str(tool_call_args_str: str, llm_config=None) -> dict:
     """Lenient JSON → dict with fallback repair strategies for degraded models.
 
@@ -179,22 +236,21 @@ def safe_load_tool_call_str(tool_call_args_str: str, llm_config=None) -> dict:
         tool_args = json.loads(tool_call_args_str, strict=False)
         if not isinstance(tool_args, dict):
             # Anthropic sometimes returns weird nested JSON
-            tool_args = json.loads(tool_args)
-        return tool_args
+            tool_args = json.loads(tool_args) if isinstance(tool_args, str) else None
+        # null, a list or a number are no arguments at all
+        return tool_args if isinstance(tool_args, dict) else {}
     except json.JSONDecodeError:
         pass
 
-    # Envelope-aware extraction for prompt-based tool calling
-    # ({"function": "...", "params": {...}} format)
-    # This runs before clean_json so the envelope structure is preserved
-    if "function" in tool_call_args_str and "params" in tool_call_args_str:
-        try:
-            extracted = _extract_first_json_object(tool_call_args_str)
-            candidate = json.loads(extracted, strict=False)
-            if isinstance(candidate, dict) and "function" in candidate and "params" in candidate:
-                return candidate
-        except json.JSONDecodeError:
-            pass
+    # NOTE: this is the NATIVE path - the arguments a model provider
+    # handed us as a tool call's arguments. The repair stages below
+    # belong here: a degraded provider can mangle the arguments.
+    #
+    # PROMPT MODE IS DIFFERENT, and strict: there the whole REPLY is
+    # the candidate, and a reply that quotes an envelope is a text
+    # reply, not a call. The prompt-mode callers call
+    # _parse_strict_tool_call_envelope directly on the reply text, so
+    # no repair stage ever sees it.
 
     # Determine repair level from constraints
     repair_level = "basic"

@@ -6,7 +6,7 @@ from pydantic import BaseModel
 
 from letta.errors import LettaInvalidArgumentError
 from letta.otel.tracing import tracer
-from letta.schemas.enums import MCPServerType, PrimitiveType
+from letta.schemas.enums import PrimitiveType
 from letta.schemas.provider_trace import BillingContext
 from letta.security.audit import Attribution
 from letta.validators import PRIMITIVE_ID_PATTERNS
@@ -36,45 +36,77 @@ def _configured_issuer_for(app_id: str, config) -> Optional[str]:
     return None
 
 
-async def _write_auth_denial_event(app_id: str, reason: str, route: Optional[str], config, windows: dict) -> None:
-    """Write the auth-denial audit event for one app request:
-    principal_id is the app, idp_issuer is the app's CONFIGURED issuer,
+def _is_openai_surface_template(path_template: Optional[str]) -> bool:
+    """Whether the route template is one of the OpenAI-compatible
+    surface's own routes.
+
+    The template comes from the app's identity map, so it is the route
+    the request matched - not a string from the request.
+    """
+    from letta.server.rest_api.route_scopes import is_openai_surface_template
+
+    return is_openai_surface_template(path_template)
+
+
+def _is_openai_surface_route(path_template: Optional[str]) -> bool:
+    """Whether the route template belongs to the OpenAI-compatible
+    surface - its own routes and the kept legacy path."""
+    from letta.server.rest_api.route_scopes import is_openai_surface_route
+
+    return is_openai_surface_route(path_template)
+
+
+async def _write_auth_denial_event(
+    app_id: str,
+    reason: str,
+    route: Optional[str],
+    config,
+    windows: dict,
+    principal_scope: str = "app",
+    window_key: Optional[str] = None,
+) -> None:
+    """Write the auth-denial audit event for one app request (or, with
+    app_id "admin" and principal_scope "deployment", for the admin
+    credential): principal_id is the app, idp_issuer is the app's CONFIGURED issuer,
     idp_subject is NEVER recorded (the claim is unverified by definition
     here). Rate-limited per app — the first N per window individually,
-    then one overflow summary when the cap is first crossed. ERROR-classed
+    then one overflow summary when the cap is first crossed. A reason
+    that is ordinary noise gets a window of its own (window_key), so it
+    does not use up the one the serious refusals share. ERROR-classed
     on write failure; the denial itself still returns 401."""
     import time as _time
 
     from letta.security.audit import Attribution, AuditLogger, audit_log
 
-    window = windows.get(app_id)
+    window_key = window_key or app_id
+    window = windows.get(window_key)
     now = _time.monotonic()
     if window is None or now - window[0] >= _DENIAL_WINDOW_SECONDS:
         window = (now, 0, 0)
-        windows[app_id] = window
+        windows[window_key] = window
     count = window[1] + 1
     overflow = window[2]
     issuer = _configured_issuer_for(app_id, config)
     if count > _DENIAL_MAX_PER_WINDOW:
         overflow += 1
-        windows[app_id] = (window[0], count, overflow)
+        windows[window_key] = (window[0], count, overflow)
         if count == _DENIAL_MAX_PER_WINDOW + 1:
             # one summary event when the cap is first crossed
             await audit_log(
                 AuditLogger(),
                 event_type="auth_request_denied_overflow",
-                event_data={"route": route},
+                event_data={"route": route, "reason": reason},
                 scope="deployment",
-                attribution=Attribution(principal_id=app_id, idp_issuer=issuer, idp_subject=None, principal_scope="app"),
+                attribution=Attribution(principal_id=app_id, idp_issuer=issuer, idp_subject=None, principal_scope=principal_scope),
             )
         return
-    windows[app_id] = (window[0], count, overflow)
+    windows[window_key] = (window[0], count, overflow)
     await audit_log(
         AuditLogger(),
         event_type="auth_request_denied",
         event_data={"reason": reason, "route": route},
         scope="deployment",
-        attribution=Attribution(principal_id=app_id, idp_issuer=issuer, idp_subject=None, principal_scope="app"),
+        attribution=Attribution(principal_id=app_id, idp_issuer=issuer, idp_subject=None, principal_scope=principal_scope),
     )
 
 if TYPE_CHECKING:
@@ -93,6 +125,21 @@ class ExperimentalParams(BaseModel):
     openai_responses_websocket: Optional[bool] = None
 
 
+def principal_storage_id_of(principal) -> Optional[str]:
+    """The principal's storage id: "admin", "app:<app_id>" or None.
+
+    It is the id the run's own principal_id carries, so a route that
+    builds a mapping's scope and a route that reads it back agree.
+    """
+    if principal is None:
+        return None
+    if principal.kind == "admin":
+        return "admin"
+    if principal.kind == "app":
+        return f"app:{principal.app_id}"
+    return None
+
+
 class HeaderParams(BaseModel):
     """Common header parameters used across REST API endpoints.
 
@@ -108,6 +155,11 @@ class HeaderParams(BaseModel):
     # resolved ONCE by get_headers; routes that gate on the caller kind
     # read this instead of reaching back into the request
     principal_kind: Optional[str] = None
+    # the principal's STORAGE id ("admin", "app:<app_id>" or None),
+    # resolved ONCE by get_headers. The scope of a run mapping is
+    # built from it, so the writers and the readers must agree on it -
+    # and every route reads it from here, not from the request.
+    principal_id: Optional[str] = None
     # the resolved actor (a User in production; typed loosely so tests can
     # supply a stand-in) — resolved ONCE by get_headers
     actor: Optional[Any] = None
@@ -121,6 +173,12 @@ class HeaderParams(BaseModel):
     sdk_version: Optional[str] = None
     experimental_params: Optional[ExperimentalParams] = None
     billing_context: Optional[BillingContext] = None
+    # the conversation the request names, read ONLY from the header
+    # (X-Letta-Conversation-Id). The surface's turns are on a
+    # conversation: with no header the user's own conversation is used,
+    # and with one the conversation must be one the caller may name -
+    # on the `model` agent, and the same end user's.
+    conversation_id: Optional[str] = None
 
 
 # Admin on the data plane: the audit event is written at most once per
@@ -134,6 +192,8 @@ async def get_headers(
     letta_organization: Optional[str] = Header(None, alias="X-Letta-Organization", include_in_schema=False),
     user_agent: Optional[str] = Header(None, alias="User-Agent"),
     project_id: Optional[str] = Header(None, alias="X-Project-Id"),
+    # the conversation the request names. Read ONLY from the header -
+    # never from the body - and only the surface uses it.
     letta_source: Optional[str] = Header(None, alias="X-Letta-Source", include_in_schema=False),
     sdk_version: Optional[str] = Header(None, alias="X-Stainless-Package-Version", include_in_schema=False),
     message_async: Optional[str] = Header(None, alias="X-Experimental-Message-Async", include_in_schema=False),
@@ -170,14 +230,20 @@ async def get_headers(
 
     with tracer.start_as_current_span("dependency.get_headers"):
         if actor_id is not None and PRIMITIVE_ID_PATTERNS[PrimitiveType.USER.value].match(actor_id) is None:
+            # The client's own value is NOT echoed: it may be anything,
+            # and the refusal says what was wrong and not what it said.
             raise LettaInvalidArgumentError(
-                message=(f"Invalid user ID format: {actor_id}. Expected format: '{PrimitiveType.USER.value}-<uuid4>'"),
+                message=(
+                    "the user id is not in the expected format: "
+                    f"'{PrimitiveType.USER.value}-<uuid4>'"
+                ),
                 argument_name="user_id",
             )
 
         principal = getattr(request.state, "principal", None)
-        route = request.scope.get("route")
-        path_template = getattr(route, "path", None)
+        from letta.server.rest_api.route_scopes import request_route_template
+
+        path_template = request_route_template(request)
         scope_kind = classify(path_template) if path_template else None
         on_data_plane = scope_kind in (SCOPE_APP, SCOPE_APP_NO_USER)
 
@@ -198,7 +264,7 @@ async def get_headers(
         # then a count — a flood of bad assertions cannot fill the
         # events table. The windows live at MODULE level (a per-request
         # dict would reset on every request and never limit).
-        async def _auth_denial_event(reason: str, config=None) -> None:
+        async def _auth_denial_event(reason: str, config=None, window_key: Optional[str] = None) -> None:
             """The get_headers denial write: module-level helper (so the
             denial path is testable directly), rate-limited per app."""
             await _write_auth_denial_event(
@@ -207,11 +273,40 @@ async def get_headers(
                 route=path_template,
                 config=config,
                 windows=_denial_windows,
+                window_key=window_key,
             )
 
         if principal is not None and principal.kind == "admin":
             if not getattr(principal, "insecure", False):
+                # The OpenAI-compatible surface refuses the ADMIN
+                # credential, whatever LETTA_ADMIN_DATA_PLANE says (the
+                # decision is recorded in the audit log). The surface
+                # is app scope with delegated identity, so the
+                # deployment-wide admin credential is not one of its
+                # principals: under LETTA_ADMIN_DATA_PLANE=allow the
+                # admin would otherwise reach it as the default user.
+                #
+                # The decision is made from the route TEMPLATE - the
+                # identity map's entry for the route the request
+                # matched - never from the raw request path, which the
+                # caller controls.
+                #
+                # INSECURE loopback mode is exempt: it has no password
+                # at all and is already unauthenticated by design, so
+                # the refusal would break the local development mode
+                # without adding anything.
+                if _is_openai_surface_route(path_template):
+                    from letta.server.rest_api.principal import write_admin_refused_event
+
+                    await write_admin_refused_event("admin_credential_refused_on_openai_surface", path_template)
+                    raise HTTPException(
+                        status_code=403,
+                        detail="the admin credential is not accepted on the OpenAI-compatible surface; use an app credential with a delegated assertion",
+                    )
                 if on_data_plane and settings.admin_data_plane != "allow":
+                    from letta.server.rest_api.principal import write_admin_refused_event
+
+                    await write_admin_refused_event("admin_credential_refused_on_data_route", path_template)
                     raise HTTPException(
                         status_code=403,
                         detail="the admin credential is not accepted on data routes; use an app credential, or set LETTA_ADMIN_DATA_PLANE=allow",
@@ -244,6 +339,25 @@ async def get_headers(
 
             actor = await UserManager().get_actor_or_default_async(actor_id=actor_id)
         elif principal is not None and principal.kind == "app":
+            # an app that forgets its assertions makes many of these
+            no_assertion = f"{principal.app_id}:no_assertion"
+            # The OpenAI-compatible surface REQUIRES the delegated
+            # assertion. Without it the actor would be resolved
+            # WITHOUT the app's assertion - either the synthetic
+            # app-context actor or, through the migration `user_id`
+            # header, an unverified one. The surface is app scope WITH
+            # delegated identity, the models list included, so
+            # the check comes FIRST: before the migration header
+            # branch and before the app-context actor.
+            #
+            # The admin credential is not this branch: it is refused on
+            # the surface by enforce_principal, with a 403.
+            if (
+                request.headers.get("X-Letta-User-Assertion") is None
+                and _is_openai_surface_route(path_template)
+            ):
+                await _auth_denial_event("assertion_required_on_openai_surface", window_key=no_assertion)
+                raise HTTPException(status_code=401, detail="Unauthorized")
             # : the trusted client `user_id` header is ENDED for
             # apps. A header on an app request is 401 — whether or not
             # the app has identity_config — unless the operator enabled
@@ -251,6 +365,15 @@ async def get_headers(
             # attribution-only behaviour for apps WITHOUT identity
             # config only (a migration aid, never for configured apps).
             if actor_id is not None:
+                # ON THE SURFACE the `user_id` header is refused
+                # outright, whatever the setting: the surface's actor
+                # comes from a VERIFIED assertion, and the migration
+                # header cannot produce one. With the setting on, a
+                # header on an app WITHOUT identity config produced an
+                # actor that was never verified.
+                if _is_openai_surface_route(path_template):
+                    await _auth_denial_event("user_id_header_refused_on_openai_surface")
+                    raise HTTPException(status_code=401, detail="Unauthorized")
                 allow_header = False
                 if settings.app_allow_user_header:
                     # the app's identity config lives on its row, loaded by
@@ -281,6 +404,14 @@ async def get_headers(
                 actor = resolved
             else:
                 assertion = request.headers.get("X-Letta-User-Assertion")
+
+                # The OpenAI-compatible surface REQUIRES the delegated
+                # assertion. Without it an app request would get the
+                # synthetic app-context actor - and the surface's scope
+                # is app scope with delegated identity, the models
+                # list included. So the assertion is required here, and
+                # a request without it is refused with a 401.
+
                 identity_config_raw = None
                 if assertion is not None:
                     from letta.orm.app_security_managers import AppPrincipalManager
@@ -291,6 +422,16 @@ async def get_headers(
                     except Exception:
                         # fail closed: a config load error refuses
                         # verification generically
+                        await _auth_denial_event("identity_config_unavailable")
+                        raise HTTPException(status_code=401, detail="Unauthorized")
+                    if not identity_config_raw and _is_openai_surface_route(path_template):
+                        # ON THE SURFACE the assertion must be
+                        # VERIFIED. An app with no identity config
+                        # cannot verify one, so the request is refused:
+                        # the synthetic app-context actor is not an
+                        # acceptable fallback here, and a junk assertion
+                        # header must not pass for a verified one.
+                        await _auth_denial_event("assertion_required_on_openai_surface", window_key=no_assertion)
                         raise HTTPException(status_code=401, detail="Unauthorized")
                 if assertion is not None and identity_config_raw:
                     from letta.schemas.app_identity import AppIdentityConfig
@@ -306,12 +447,18 @@ async def get_headers(
                         raise HTTPException(status_code=401, detail="Unauthorized")
 
                     try:
+                        the_keys = await _resolve_oidc_keys(principal.app_id, identity_config)
+                    except HTTPException:
+                        await _auth_denial_event("assertion_keys_unavailable", identity_config)
+                        raise
+
+                    try:
                         verified = verify_user_assertion(
                             assertion,
                             identity_config,
                             principal.app_id,
                             await get_deployment_id_async(),
-                            jwks_keys=await _resolve_oidc_keys(principal.app_id, identity_config),
+                            jwks_keys=the_keys,
                         )
                     except AppIdentityError as e:
                         # an unknown kid with a jwks_uri configured may
@@ -340,6 +487,9 @@ async def get_headers(
 
                     attachments = await _attached_orgs(principal)
                     org_ids = [attachment.organization_id for attachment in attachments]
+                    if not org_ids:
+                        await _auth_denial_event("app_without_organization", identity_config)
+                        raise HTTPException(status_code=401, detail="Unauthorized")
                     if len(org_ids) > 1 and not identity_config.organization_claim:
                         # more than one organization and no claim to
                         # disambiguate: refuse rather than guess
@@ -348,10 +498,14 @@ async def get_headers(
                     if identity_config.organization_claim:
                         candidates = [org for org in org_ids if verified.organization == org]
                         if len(candidates) == 0:
+                            # signed and valid, but for an organization
+                            # that is not one of the app's, or for none
+                            await _auth_denial_event("organization_not_allowed", identity_config)
                             raise HTTPException(status_code=401, detail="Unauthorized")
                         if len(candidates) > 1:
                             # the claim matched two of the app's
                             # organizations: ambiguous, refused
+                            await _auth_denial_event("organization_ambiguous", identity_config)
                             raise HTTPException(status_code=401, detail="Unauthorized")
                         target_org = candidates[0]
                     else:
@@ -381,6 +535,7 @@ async def get_headers(
                         principal_id=principal.app_id, idp_issuer=None, idp_subject=None, principal_scope="app"
                     )
                 else:
+                    await _auth_denial_event("assertion_required", window_key=no_assertion)
                     raise HTTPException(status_code=401, detail="Unauthorized")
 
         # the request attribution, built ONCE here and carried explicitly
@@ -398,9 +553,14 @@ async def get_headers(
             actor_id=actor.id if actor is not None else actor_id,
             actor=actor,
             principal_kind=(principal.kind if principal is not None else None),
+            principal_id=(principal_storage_id_of(principal)),
             attribution=attribution,
             user_agent=user_agent,
             project_id=project_id,
+            # the conversation the request names. Read ONLY from the
+            # header - never from the body - and only the surface uses
+            # it.
+            conversation_id=request.headers.get("X-Letta-Conversation-Id"),
             letta_source=letta_source,
             sdk_version=sdk_version,
             experimental_params=ExperimentalParams(

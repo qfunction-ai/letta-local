@@ -64,9 +64,12 @@ async def list_security_events(
     admin credential sees everything (the organization filter lifts)
     and may filter by principal.
     """
+    from sqlalchemy import desc, select
+
     from letta.orm.security_event import SecurityEvent
-    from letta.server.db import db_registry
-    from sqlalchemy import select, desc
+    from letta.server import db as _db_module
+
+    db_registry = _db_module.db_registry
 
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
 
@@ -148,9 +151,12 @@ async def get_security_event(
     request: Request = None,
 ):
     """Get a single security event by ID."""
-    from letta.orm.security_event import SecurityEvent
-    from letta.server.db import db_registry
     from sqlalchemy import select
+
+    from letta.orm.security_event import SecurityEvent
+    from letta.server import db as _db_module
+
+    db_registry = _db_module.db_registry
 
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
 

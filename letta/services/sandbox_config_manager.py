@@ -138,15 +138,18 @@ class SandboxConfigManager:
         """Update an existing sandbox configuration."""
         async with db_registry.async_session() as session:
             sandbox = await SandboxConfigModel.read_async(db_session=session, identifier=sandbox_config_id, actor=actor)
-            # We need to check that the sandbox_update provided is the same type as the original sandbox
-            if sandbox.type != sandbox_update.config.type:
+            # We need to check that the sandbox_update provided is the same type as the original sandbox —
+            # only when config was actually SET: a PATCH that omits config
+            # (SandboxConfigUpdate.config defaults to None) is the
+            # null-vs-omitted no-op path, not a type mismatch
+            if sandbox_update.config is not None and sandbox.type != sandbox_update.config.type:
                 raise ValueError(
                     f"Mismatched type for sandbox config update: tried to update sandbox_config of type {sandbox.type} with config of type {sandbox_update.config.type}"
                 )
 
             update_data = sandbox_update.model_dump(exclude_unset=True, exclude_none=True)
             if "config" in update_data:
-                # F3: connect ports equal to the operator's list are not stored (see sandbox_config_to_store)
+                # connect ports equal to the operator's list are not stored (see sandbox_config_to_store)
                 update_data["config"] = sandbox_config_to_store(sandbox_update.config, exclude_unset=True)
             update_data = {key: value for key, value in update_data.items() if getattr(sandbox, key) != value}
 
@@ -214,6 +217,10 @@ class SandboxConfigManager:
         self, env_var_create: SandboxEnvironmentVariableCreate, sandbox_config_id: str, actor: PydanticUser
     ) -> PydanticEnvVar:
         """Create a new sandbox environment variable."""
+
+        from letta.security.server_credentials import refuse_credential_env_names
+
+        refuse_credential_env_names({env_var_create.key: env_var_create.value})
         # v0.16.44: refuse the code-loading key names at write time. The
         # sandbox-config env is admin-only, so egress keys (a corporate
         # proxy, a TLS-inspecting CA) are accepted here — an app can never
@@ -256,12 +263,37 @@ class SandboxConfigManager:
         self, env_var_id: str, env_var_update: SandboxEnvironmentVariableUpdate, actor: PydanticUser
     ) -> PydanticEnvVar:
         """Update an existing sandbox environment variable."""
+
+        from letta.security.server_credentials import refuse_credential_env_names
+
+        _update_dict = env_var_update.model_dump(exclude_unset=True)
+        # The refusal checks the VARIABLE NAME, so the mapping is keyed
+        # by the name the update sets - the same shape as the create
+        # path (env_var_create.key: env_var_create.value). Passing the
+        # update's own dict checked the dict's keys ("key", "value"),
+        # not the variable name, so updating a variable to a
+        # credential name was accepted.
+        if "key" in _update_dict and _update_dict["key"] is not None:
+            # the name changes: check the NEW name
+            refuse_credential_env_names({_update_dict["key"]: _update_dict.get("value")})
+        elif "value" in _update_dict:
+            # only the value changes: the NAME is already stored, so it
+            # is read back and checked too. The read happens inside the
+            # update's own session, so it costs nothing extra.
+            pass
         if getattr(env_var_update, "key", None) is not None:
             from letta.security.interpreter_env import refuse_code_loading_env_key
 
             refuse_code_loading_env_key(env_var_update.key)
         async with db_registry.async_session() as session:
             env_var = await SandboxEnvVarModel.read_async(db_session=session, identifier=env_var_id, actor=actor)
+
+            # the value-only update: the stored NAME is checked too (the
+            # write-time refusal must cover a variable whose name is a
+            # credential name and whose value is being replaced)
+            if "value" in _update_dict:
+                refuse_credential_env_names({env_var.key: _update_dict["value"]})
+
             update_data = env_var_update.model_dump(to_orm=True, exclude_unset=True, exclude_none=True)
 
             # Handle encryption for value if provided

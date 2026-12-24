@@ -13,7 +13,7 @@ async def mistral_get_model_list_async(url: str, api_key: str) -> dict:
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
-    logger.debug("Sending request to %s", url)
+    logger.debug("Requesting the model list")
 
     async with aiohttp.ClientSession() as session:
         # TODO add query param "tool" to be true

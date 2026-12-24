@@ -10,7 +10,7 @@ from letta.helpers.json_helpers import sanitize_unicode_surrogates
 from letta.llm_api.http_clients import provider_async_http_client, provider_sync_http_client
 from letta.llm_api.key_binding import KeyBindingRefused, resolve_api_key, server_base_url
 from letta.llm_api.openai_client import OpenAIClient
-from letta.log import get_logger
+from letta.log import describe_error, get_logger
 from letta.otel.tracing import trace_method
 from letta.schemas.embedding_config import EmbeddingConfig
 from letta.schemas.enums import ProviderCategory
@@ -18,6 +18,24 @@ from letta.schemas.llm_config import LLMConfig
 from letta.settings import model_settings
 
 logger = get_logger(__name__)
+
+def _request_excerpt(request_data: dict) -> str:
+    """A size-bounded excerpt of the provider request for an error log.
+
+    The full request carries the whole prompt, so it is NOT logged. The
+    excerpt is recorded only when provider trace capture is on (the same
+    switch that governs the trace), and it is bounded either way.
+    """
+    from letta.otel.tracing import _payload_capture_enabled
+
+    if not _payload_capture_enabled():
+        return "<request data withheld: provider trace capture is off>"
+    try:
+        text = json.dumps(request_data)
+    except Exception:
+        return "<request data unavailable>"
+    return text[:2000]
+
 
 
 class AzureClient(OpenAIClient):
@@ -43,10 +61,10 @@ class AzureClient(OpenAIClient):
 
         return None, None, None
 
-    KEY_PROVIDER = "azure"  # v0.16.42 K-1: inherited OpenAIClient paths bind this provider's key
+    KEY_PROVIDER = "azure"  # inherited OpenAIClient paths bind this provider's key
 
     def _resolve_credentials(self, llm_config: Optional[LLMConfig], api_key, base_url, api_version):
-        """v0.16.42 K-1b.3: a BYOK config uses only its own key AND its own base URL; anything else uses
+        """ v0.16.42: a BYOK config uses only its own key AND its own base URL; anything else uses
         only the server's key AND the server's base URL. Never a mix. For v1 endpoints, api_version is
         not required."""
         if llm_config is not None and llm_config.provider_category == ProviderCategory.byok:
@@ -134,7 +152,7 @@ class AzureClient(OpenAIClient):
                     stream=True,
                 )
             except Exception as e:
-                logger.error(f"Error streaming Azure Responses request: {e} with request data: {json.dumps(request_data)}")
+                logger.error(f"Error streaming Azure Responses request: {describe_error(e)} with request data: {_request_excerpt(request_data)}")
                 raise e
         else:
             try:
@@ -144,7 +162,7 @@ class AzureClient(OpenAIClient):
                     stream_options={"include_usage": True},
                 )
             except Exception as e:
-                logger.error(f"Error streaming Azure Chat Completions request: {e} with request data: {json.dumps(request_data)}")
+                logger.error(f"Error streaming Azure Chat Completions request: {describe_error(e)} with request data: {_request_excerpt(request_data)}")
                 raise e
         return response_stream
 

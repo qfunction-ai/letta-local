@@ -1,4 +1,5 @@
 import asyncio
+from collections import OrderedDict
 from typing import List, Optional
 
 from sqlalchemy import select
@@ -19,10 +20,30 @@ from letta.utils import enforce_types
 logger = get_logger(__name__)
 
 
-# the JIT single-flight lock: process-local serialization for concurrent
-# first requests of the same subject; the database's unique index remains
-# the cross-replica guarantee
-_jit_singleflight_lock = asyncio.Lock()
+# the JIT single-flight locks: one lock per (organization, issuer,
+# subject), so concurrent first requests of DIFFERENT subjects never
+# serialize behind each other. The map is bounded: past _JIT_LOCK_MAP_MAX
+# entries the oldest lock is dropped (an OrderedDict), and eviction is
+# safe by construction — a waiter holding a dropped lock still serializes
+# its own create attempt, and the database's unique index remains the
+# cross-replica guarantee either way.
+_jit_lock_map: "OrderedDict[tuple, asyncio.Lock]" = OrderedDict()
+_JIT_LOCK_MAP_MAX = 1024
+_jit_lock_map_guard = asyncio.Lock()
+
+
+async def _jit_lock_for(organization_id: str, external_issuer: str, external_subject: str) -> asyncio.Lock:
+    key = (organization_id, external_issuer, external_subject)
+    async with _jit_lock_map_guard:
+        lock = _jit_lock_map.get(key)
+        if lock is None:
+            while len(_jit_lock_map) >= _JIT_LOCK_MAP_MAX:
+                _jit_lock_map.popitem(last=False)
+            lock = asyncio.Lock()
+            _jit_lock_map[key] = lock
+        else:
+            _jit_lock_map.move_to_end(key)
+    return lock
 
 
 class UserManager:
@@ -131,7 +152,6 @@ class UserManager:
         concurrent first requests) and the database's unique index
         itself — the cross-replica guarantee. A loser of the index race
         re-reads instead of racing."""
-        import asyncio as _asyncio
         import uuid as _uuid
 
         async def _read():
@@ -145,7 +165,8 @@ class UserManager:
                 user = result.scalar_one_or_none()
                 return user.to_pydantic() if user else None
 
-        async with _jit_singleflight_lock:
+        lock = await _jit_lock_for(organization_id, external_issuer, external_subject)
+        async with lock:
             existing = await _read()
             if existing:
                 return existing

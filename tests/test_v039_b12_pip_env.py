@@ -1,4 +1,4 @@
-"""B-12 witnesses: pip/venv subprocess env narrowing + wheel-only installs.
+"""Witnesses: pip/venv subprocess env narrowing + wheel-only installs.
 
 RED on 05a7d0af5: build_pip_subprocess_env did not exist; the three call
 sites passed os.environ.copy(); pip_cmd had no --only-binary flag; a local
@@ -109,7 +109,7 @@ def test_sdist_build_code_refused(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# R-1 (Part B review): the HOT PATH — _prepare_venv — must use the pip
+# The HOT PATH — _prepare_venv — must use the pip
 # allowlist env, not the tool-execution env. The original B-12 wiring covered
 # three operator-triggered call sites; the path every pip_requirements tool
 # actually takes is _prepare_venv in both sandboxes. These witnesses drive it.
@@ -188,7 +188,7 @@ async def test_prepare_venv_hot_path_uses_pip_allowlist_env(monkeypatch, tmp_pat
 
 
 def test_source_guard_prepare_venv_never_passes_tool_env_to_pip():
-    """AST guard (R-1): both _prepare_venv bodies must route pip/venv calls
+    """AST guard: both _prepare_venv bodies must route pip/venv calls
     through build_pip_subprocess_env, never the raw tool env parameter."""
     import ast
 
@@ -218,7 +218,7 @@ def test_source_guard_prepare_venv_never_passes_tool_env_to_pip():
 
 
 # ---------------------------------------------------------------------------
-# T-2 (Part B re-check): build_pip_subprocess_env() used to mkdtemp() per
+# build_pip_subprocess_env() used to mkdtemp() per
 # call with no cleanup — one orphaned temp dir per sandboxed tool run once
 # R-1 routed the hot path through it. The pip home is now process-lifetime.
 # ---------------------------------------------------------------------------

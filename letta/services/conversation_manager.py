@@ -4,6 +4,8 @@ if TYPE_CHECKING:
     from letta.server.server import SyncServer
 
 # Import AgentState outside TYPE_CHECKING for @enforce_types decorator
+import uuid
+
 from sqlalchemy import and_, asc, delete, desc, func, nulls_last, or_, select, update
 
 from letta.errors import LettaInvalidArgumentError
@@ -16,15 +18,27 @@ from letta.orm.conversation_messages import ConversationMessage as ConversationM
 from letta.orm.message import Message as MessageModel
 from letta.orm.run import Run as RunModel
 from letta.otel.tracing import trace_method
+from letta.prompts.prompt_generator import PromptGenerator
 from letta.schemas.agent import AgentState
 from letta.schemas.block import Block as PydanticBlock
 from letta.schemas.conversation import Conversation as PydanticConversation, CreateConversation, UpdateConversation
 from letta.schemas.letta_message import LettaMessage, MessageType
 from letta.schemas.message import Message as PydanticMessage
 from letta.schemas.user import User as PydanticUser
-from letta.server.db import db_registry
 from letta.services.helpers.agent_manager_helper import validate_agent_exists_async
 from letta.utils import enforce_types
+
+
+def _the_registry():
+    """The tree's current database registry.
+
+    It is read at CALL time, not bound at import: the tests patch
+    `letta.server.db.db_registry`, and a module that bound it at
+    import would keep the old one.
+    """
+    from letta.server import db as _db_module
+
+    return _db_module.db_registry
 
 
 class ConversationManager:
@@ -64,7 +78,7 @@ class ConversationManager:
         Returns:
             The created conversation with isolated_block_ids if any were created
         """
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             # Validate that the agent exists before creating the conversation
             await validate_agent_exists_async(session, agent_id, actor)
             conversation = ConversationModel(
@@ -121,7 +135,7 @@ class ConversationManager:
         Returns:
             The newly created forked conversation
         """
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             source_conversation = await ConversationModel.read_async(
                 db_session=session,
                 identifier=conversation_id,
@@ -189,7 +203,7 @@ class ConversationManager:
         # Skip the system message (always position 0); the fork gets its own.
         message_ids_to_copy = source_message_ids[1:] if source_message_ids else []
 
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             new_conversation = ConversationModel(
                 agent_id=agent_id,
                 summary=None,
@@ -219,6 +233,124 @@ class ConversationManager:
         return pydantic_conversation
 
     @trace_method
+    async def _create_the_conversation_row(
+        self,
+        session,
+        agent_id: str,
+        organization_id: str,
+        conversation_id: Optional[str] = None,
+        summary: Optional[str] = None,
+    ) -> ConversationModel:
+        """The conversation's row, in the caller's transaction.
+
+        The per-user conversation writes its row, its mapping row and
+        its system message in ONE transaction, so the row has to be
+        creatable inside a session the caller owns. That is what this
+        is: the row is added and NOT committed, and the caller commits
+        the whole transaction.
+
+        The native conversation path has its own row creation - it
+        commits its own session - so this is not the one way to make a
+        conversation row.
+        """
+        conversation = ConversationModel(
+            id=conversation_id or f"conv-{uuid.uuid4()}",
+            agent_id=agent_id,
+            summary=summary,
+            organization_id=organization_id,
+        )
+        await conversation.create_async(session, actor=None, no_commit=True)
+        return conversation
+
+    async def _save_the_system_message(
+        self,
+        session,
+        conversation_id: str,
+        agent_id: str,
+        actor: Optional[PydanticUser] = None,
+        agent_state: Optional[AgentState] = None,
+    ) -> None:
+        """The conversation's system message, in the caller's session.
+
+        `compile_and_save_system_message_for_conversation` opens its own
+        session, so it cannot join the caller's transaction. This is
+        the same work with the session given, so the per-user
+        conversation's row, its mapping row and its system message
+        commit together - or not at all.
+        """
+        from letta.helpers.datetime_helpers import get_utc_time
+        from letta.services.message_manager import MessageManager
+        from letta.services.passage_manager import PassageManager
+
+        if agent_state is None:
+            agent_state = await self._the_agent_state_for_the_message(agent_id, actor)
+
+        message_manager = MessageManager()
+        passage_manager = PassageManager()
+        num_messages = await message_manager.size_async(actor=actor, agent_id=agent_id)
+        num_archival_memories = await passage_manager.agent_passage_size_async(actor=actor, agent_id=agent_id)
+
+        system_message_str = await PromptGenerator.compile_system_message_async(
+            system_prompt=agent_state.system,
+            in_context_memory=agent_state.memory,
+            agent_id=agent_state.id,
+            conversation_id=conversation_id,
+            in_context_memory_last_edit=get_utc_time(),
+            timezone=agent_state.timezone,
+            user_defined_variables=None,
+            append_icm_if_missing=True,
+            previous_message_count=num_messages,
+            archival_memory_size=num_archival_memories,
+            sources=agent_state.sources,
+            max_files_open=agent_state.max_files_open,
+        )
+
+        system_message = PydanticMessage.dict_to_message(
+            agent_id=agent_id,
+            model=agent_state.llm_config.model,
+            openai_message_dict={"role": "system", "content": system_message_str},
+        )
+        system_message.conversation_id = conversation_id
+
+        # the message goes in the CALLER's session, so it is part of the
+        # same transaction as the conversation's row and its mapping row.
+        # `create_many_messages_async` opens a session of its own, so
+        # the message is written here, with the same preprocess.
+        from letta.orm.message import Message as MessageModel
+
+        msg_data = system_message.model_dump(to_orm=True)
+        msg_data["organization_id"] = actor.organization_id
+        # no_commit: the message joins the CALLER's transaction, so
+        # the conversation row, the mapping row and the system message
+        # commit together
+        await MessageModel.batch_create_async([MessageModel(**msg_data)], session, actor, no_commit=True)
+
+        # the links go in the CALLER's session too, so the row, the
+        # mapping and the message are one transaction
+        await self._add_messages_to_conversation_in_session(
+            session=session,
+            conversation_id=conversation_id,
+            agent_id=agent_id,
+            message_ids=[system_message.id],
+            actor=actor,
+            starting_position=0,
+        )
+
+    async def _the_agent_state_for_the_message(self, agent_id: str, actor: Optional[PydanticUser] = None) -> AgentState:
+        """The agent state the system message is compiled from.
+
+        The same call the standalone system-message path makes, so the
+        message a conversation starts with is the message it would
+        have got otherwise.
+        """
+        from letta.services.agent_manager import AgentManager
+
+        return await AgentManager().get_agent_by_id_async(
+            agent_id=agent_id,
+            include_relationships=["memory", "sources"],
+            actor=actor,
+        )
+
     async def compile_and_save_system_message_for_conversation(
         self,
         conversation_id: str,
@@ -314,7 +446,7 @@ class ConversationManager:
         actor: PydanticUser,
     ) -> PydanticConversation:
         """Retrieve a conversation by its ID, including in-context message IDs."""
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             conversation = await ConversationModel.read_async(
                 db_session=session,
                 identifier=conversation_id,
@@ -359,7 +491,7 @@ class ConversationManager:
         Returns:
             List of conversations matching the criteria
         """
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             # Build base query with optional join for last_run_completion
             if sort_by == "last_run_completion":
                 # Subquery to get the latest completed_at for each conversation
@@ -523,7 +655,7 @@ class ConversationManager:
         actor: PydanticUser,
     ) -> PydanticConversation:
         """Update a conversation."""
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             conversation = await ConversationModel.read_async(
                 db_session=session,
                 identifier=conversation_id,
@@ -559,7 +691,7 @@ class ConversationManager:
         actor: PydanticUser,
     ) -> None:
         """Soft delete a conversation and hard-delete its isolated blocks."""
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             conversation = await ConversationModel.read_async(
                 db_session=session,
                 identifier=conversation_id,
@@ -642,7 +774,7 @@ class ConversationManager:
         Returns message IDs ordered by position in the conversation.
         Only returns messages that are currently in_context.
         """
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             return await self._get_message_ids_for_conversation_with_session(
                 session=session,
                 conversation_id=conversation_id,
@@ -662,7 +794,7 @@ class ConversationManager:
         Returns full Message objects ordered by position in the conversation.
         Only returns messages that are currently in_context.
         """
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             query = (
                 select(MessageModel)
                 .join(
@@ -736,7 +868,7 @@ class ConversationManager:
             actor: The user performing the action
             starting_position: Optional starting position (defaults to next available)
         """
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             await self._add_messages_to_conversation_with_session(
                 session=session,
                 conversation_id=conversation_id,
@@ -746,6 +878,32 @@ class ConversationManager:
                 starting_position=starting_position,
             )
             await session.commit()
+
+    async def _add_messages_to_conversation_in_session(
+        self,
+        session,
+        conversation_id: str,
+        agent_id: str,
+        message_ids: List[str],
+        actor: PydanticUser,
+        starting_position: Optional[int] = None,
+    ) -> None:
+        """The conversation's message links, in the CALLER's session.
+
+        `add_messages_to_conversation` opens a session of its own, so
+        it cannot join the caller's transaction. The per-user
+        conversation writes the row, the mapping row and the system
+        message in ONE transaction, so the links go in the caller's
+        session too.
+        """
+        await self._add_messages_to_conversation_with_session(
+            session=session,
+            conversation_id=conversation_id,
+            agent_id=agent_id,
+            message_ids=message_ids,
+            actor=actor,
+            starting_position=starting_position,
+        )
 
     @enforce_types
     @trace_method
@@ -770,7 +928,7 @@ class ConversationManager:
             in_context_message_ids: List of message IDs in the desired order
             actor: The user performing the action
         """
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             # Get all conversation messages for this conversation
             query = select(ConversationMessageModel).where(
                 ConversationMessageModel.conversation_id == conversation_id,
@@ -829,7 +987,7 @@ class ConversationManager:
         Returns:
             List of LettaMessage objects
         """
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             # Build base query joining Message with ConversationMessage
             query = (
                 select(MessageModel)
@@ -931,6 +1089,9 @@ class ConversationManager:
             source_block = agent_blocks_by_label[label]
 
             # Create a copy of the block with a new ID using Pydantic schema (which auto-generates ID)
+            # the isolated copy takes the CONVERSATION'S OWN AGENT as owner
+            # (it inherits write authority from the conversation, not from
+            # the source block's owner)
             new_block_pydantic = PydanticBlock(
                 label=source_block.label,
                 description=source_block.description,
@@ -938,6 +1099,7 @@ class ConversationManager:
                 limit=source_block.limit,
                 metadata=source_block.metadata_,
                 read_only=source_block.read_only,
+                owner_agent_id=conversation.agent_id,
             )
 
             # Convert to ORM model
@@ -972,7 +1134,7 @@ class ConversationManager:
         Returns:
             Dictionary mapping block labels to their conversation-specific blocks
         """
-        async with db_registry.async_session() as session:
+        async with _the_registry().async_session() as session:
             conversation = await ConversationModel.read_async(
                 db_session=session,
                 identifier=conversation_id,

@@ -41,4 +41,4 @@ def test_home_tmpdir_assigned_after_exec_env_built():
             )
         return
 
-    raise AssertionError("no exec_env['HOME'] assignment found in landlock_sandbox.py — per-exec HOME/TMPDIR (v0.16.38 L-1) is missing")
+    raise AssertionError("no exec_env['HOME'] assignment found in landlock_sandbox.py — per-exec HOME/TMPDIR (v0.16.38) is missing")

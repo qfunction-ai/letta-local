@@ -1,4 +1,4 @@
-"""Agent observability for letta-local.
+"""Agent observability for Theta.
 
 Observer, not participant. The agent loop calls the recorder at phase
 boundaries; the recorder decides what OTel data to emit. No coupling.

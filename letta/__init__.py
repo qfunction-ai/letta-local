@@ -14,8 +14,8 @@ if os.environ.get("LETTA_VERSION"):
 
 # Import sqlite_functions early to ensure event handlers are registered (only for SQLite)
 # This is only needed for the server, not for client usage.
-# v0.16.38 (L-1): also skip in sandboxed tool children. The child env no longer
-# carries LETTA_PG_URI (credential scrub, R-1), so a child would otherwise take
+# v0.16.38: also skip in sandboxed tool children. The child env no longer
+# carries LETTA_PG_URI (credential scrub), so a child would otherwise take
 # the SQLITE branch and pull in the full ORM (numpy via helpers.converters) —
 # numpy's OpenBLAS thread pool wedges under the sandbox seccomp filter
 # (clone blocked -> spin), killing every agent_state-carrying tool call.

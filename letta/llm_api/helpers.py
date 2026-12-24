@@ -4,7 +4,7 @@ from collections import OrderedDict
 from typing import List, Optional
 
 from letta.helpers.json_helpers import json_dumps
-from letta.log import get_logger
+from letta.log import describe_error, get_logger
 from letta.schemas.openai.chat_completion_response import ChatCompletionResponse, Choice
 from letta.schemas.response_format import (
     JsonObjectResponseFormat,
@@ -308,19 +308,18 @@ def unpack_inner_thoughts_from_kwargs(choice: Choice, inner_thoughts_key: str) -
                 new_choice.message.tool_calls[0].function.arguments = json_dumps(func_args)
                 # also replace the message content
                 if new_choice.message.content is not None:
-                    logger.warning(f"Overwriting existing inner monologue ({new_choice.message.content}) with kwarg ({inner_thoughts})")
+                    logger.warning("Overwriting existing inner monologue with the tool call's own")
                 new_choice.message.content = inner_thoughts
 
                 # update the choice object
                 rewritten_choice = new_choice
             else:
-                logger.warning(f"Did not find inner thoughts in tool call: {str(tool_call)}")
+                logger.warning(f"Did not find inner thoughts in tool call {tool_call.id}")
 
         except json.JSONDecodeError as e:
-            logger.warning(f"Failed to strip inner thoughts from kwargs: {e}")
-            logger.error(f"Failed to strip inner thoughts from kwargs: {e}, Tool call arguments: {tool_call.function.arguments}")
+            logger.warning(f"Failed to strip inner thoughts from kwargs: {describe_error(e)}")
             raise e
     else:
-        logger.warning(f"Did not find tool call in message: {str(message)}")
+        logger.warning("Did not find tool call in message")
 
     return rewritten_choice

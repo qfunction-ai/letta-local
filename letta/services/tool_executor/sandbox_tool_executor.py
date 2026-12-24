@@ -10,9 +10,9 @@ from letta.schemas.tool import Tool
 from letta.schemas.tool_execution_result import ToolExecutionResult
 from letta.schemas.user import User
 from letta.services.agent_manager import AgentManager
+from letta.services.helpers.tool_execution_helper import SandboxRefusalError, ToolVenvDisabledError
 from letta.services.sandbox_credentials_service import SandboxCredentialsService
 from letta.services.tool_executor.tool_executor_base import ToolExecutor
-from letta.services.helpers.tool_execution_helper import SandboxRefusalError, ToolVenvDisabledError
 from letta.services.tool_sandbox.local_sandbox import AsyncToolSandboxLocal
 from letta.settings import tool_settings
 from letta.types import JsonDict
@@ -227,9 +227,21 @@ class SandboxToolExecutor(ToolExecutor):
                 new_memory_str = agent_state.memory.compile(llm_config=agent_state.llm_config)
                 assert orig_memory_str == new_memory_str, "Memory should not be modified in a sandbox tool"
 
-            # Update agent memory if needed
+            # Update agent memory if needed. The returned memory supplies
+            # VALUES only; the target block ids come from the trusted
+            # pre-execution memory (the same in-memory state — including
+            # any conversation-isolated overrides — that was sent into the
+            # sandbox), never from sandbox output.
             if tool_execution_result.agent_state is not None:
-                await AgentManager().update_memory_if_changed_async(agent_state.id, tool_execution_result.agent_state.memory, actor)
+                from letta.security.block_writer import AgentToolWriter
+
+                await AgentManager().update_memory_if_changed_async(
+                    agent_state.id,
+                    tool_execution_result.agent_state.memory,
+                    actor,
+                    trusted_memory=agent_state.memory,
+                    writer=AgentToolWriter(agent_id=agent_state.id),
+                )
 
             return tool_execution_result
 
@@ -272,11 +284,11 @@ class SandboxToolExecutor(ToolExecutor):
 
     @staticmethod
     def _prepare_function_args(function_args: JsonDict, tool: Tool, function_name: str) -> dict:
-        """Pass-through since R2A-1 (v0.16.41).
+        """Pass-through since  (v0.16.41).
 
         The agent loops canonicalize tool arguments server-side BEFORE the
         policy/canary/approval checks; the executor receives the exact dict
-        the checks evaluated. Re-coercing here would reintroduce the R2A-1
+        the checks evaluated. Re-coercing here would reintroduce the
         bypass: a decoded value the policy never saw. Kept as a single
         choke point so any future executor-side arg transformation has ONE
         obvious place to justify itself against the canonical-form rule.

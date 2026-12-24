@@ -5,13 +5,13 @@ from fastapi.responses import JSONResponse
 from pydantic import Field
 
 from letta.constants import DEFAULT_MESSAGE_TOOL, DEFAULT_MESSAGE_TOOL_KWARG
+from letta.orm.group import Group as GroupModel
+from letta.orm.message import Message as MessageModel
 from letta.schemas.group import Group, GroupCreate, GroupUpdate, ManagerType
 from letta.schemas.letta_message import LettaMessageUnion, LettaMessageUpdateUnion, MessageType
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
-from letta.orm.group import Group as GroupModel
-from letta.orm.message import Message as MessageModel
-from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
 from letta.server.server import SyncServer
+from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
 from letta.validators import GroupId, MessageId
 
 router = APIRouter(prefix="/groups", tags=["groups"])
@@ -149,7 +149,7 @@ async def modify_group_message(
     # the group and the message must belong to the caller's organization
     await assert_id_in_organization_async(GroupModel, group_id, actor.organization_id, "group")
     await assert_id_in_organization_async(MessageModel, message_id, actor.organization_id, "message")
-    return await server.message_manager.update_message_by_letta_message(message_id=message_id, letta_message_update=request, actor=actor)
+    return await server.message_manager.update_message_by_letta_message_async(message_id=message_id, letta_message_update=request, actor=actor)
 
 
 @router.get("/{group_id}/messages", response_model=GroupMessagesResponse, operation_id="list_group_messages", deprecated=True)

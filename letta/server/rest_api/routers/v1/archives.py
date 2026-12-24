@@ -4,16 +4,16 @@ from fastapi import APIRouter, Body, Depends, Query
 from pydantic import BaseModel, Field
 
 from letta import AgentState
+from letta.orm.archive import Archive as ArchiveModel
 from letta.schemas.agent import AgentRelationships
 from letta.schemas.archive import Archive as PydanticArchive
 from letta.schemas.embedding_config import EmbeddingConfig
 from letta.schemas.passage import Passage
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
 from letta.server.server import SyncServer
+from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
 from letta.settings import settings
 from letta.validators import ArchiveId, PassageId
-from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
-from letta.orm.archive import Archive as ArchiveModel
 
 router = APIRouter(prefix="/archives", tags=["archives"])
 
@@ -84,7 +84,7 @@ async def create_archive(
             )
         # Otherwise, embedding_config remains None (text search only)
     else:
-        # v0.16.42 K-4: a supplied embedding config is rebuilt from its handle (server endpoint only).
+        # a supplied embedding config is rebuilt from its handle (server endpoint only).
         embedding_config = await server.provider_manager.validate_embedding_config_routing(embedding_config, actor)
 
     return await server.archive_manager.create_archive_async(
@@ -160,7 +160,7 @@ async def modify_archive(
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     embedding_config = None
     if archive.embedding is not None:
-        # v0.16.42 K-5: repair route; same model and dimension only.
+        # repair route; same model and dimension only.
         existing = await server.archive_manager.get_archive_by_id_async(archive_id=archive_id, actor=actor)
         embedding_config = await server.provider_manager.embedding_config_for_update(
             existing.embedding_config, None, archive.embedding, actor

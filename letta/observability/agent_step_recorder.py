@@ -70,8 +70,8 @@ class AgentStepRecorder:
 
     def __init__(self):
         from letta.otel.tracing import (
-            log_event,
             log_attributes,
+            log_event,
         )
         self._log_event = log_event
         self._log_attributes = log_attributes
@@ -171,11 +171,23 @@ class AgentStepRecorder:
         if not self._is_tracing_enabled:
             return
         try:
-            self._log_event("reasoning.captured", attributes={
-                "reasoning.content": (reasoning_content or "")[:5000],
-                "reasoning.type": reasoning_type,
-                "reasoning.model": model_name,
-            })
+            # the reasoning CONTENT is a payload: it is recorded only
+            # when provider trace capture is on. With the capture off the
+            # event carries the type and the model, not the reasoning.
+            from letta.otel.tracing import _payload_capture_enabled
+
+            if _payload_capture_enabled():
+                attributes = {
+                    "reasoning.content": (reasoning_content or "")[:5000],
+                    "reasoning.type": reasoning_type,
+                    "reasoning.model": model_name,
+                }
+            else:
+                attributes = {
+                    "reasoning.type": reasoning_type,
+                    "reasoning.model": model_name,
+                }
+            self._log_event("reasoning.captured", attributes=attributes)
             _set_llm_attributes(model_name, prompt_tokens, completion_tokens)
         except Exception:
             logger.debug("on_llm_response: tracing emission failed", exc_info=True)

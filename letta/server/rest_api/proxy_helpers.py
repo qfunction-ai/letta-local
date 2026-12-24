@@ -128,7 +128,7 @@ def prepare_headers(request: Request, proxy_name: str, use_bearer_auth: bool = F
     Returns:
         Dictionary of headers to forward, or None if authentication fails
     """
-    # v0.16.42 (independent security review M-4): forward an allowlist, not everything but a denylist.
+    # v0.16.42: forward an allowlist, not everything but a denylist.
     # The old denylist forwarded X-BARE-PASSWORD (the server's own password), cookies and Letta's user
     # and org headers to the upstream provider. Only what the provider's API uses goes upstream.
     headers = {}
@@ -145,7 +145,7 @@ def prepare_headers(request: Request, proxy_name: str, use_bearer_auth: bool = F
         api_key = headers["anthropic-api-key"]
     elif not use_bearer_auth:
         # Fallback to letta's anthropic api key if not provided. Anthropic proxy only: its upstream is
-        # the fixed api.anthropic.com. v0.16.42 K-2: the Z.ai proxy (use_bearer_auth) forwards to Z.ai,
+        # the fixed api.anthropic.com. v0.16.42: the Z.ai proxy (use_bearer_auth) forwards to Z.ai,
         # so it never falls back to the server's Anthropic key — the caller must send its own.
         api_key = model_settings.anthropic_api_key
         if api_key:

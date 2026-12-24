@@ -16,10 +16,9 @@ import uvicorn
 # Enable Python fault handler to get stack traces on segfaults
 faulthandler.enable()
 
-import orjson
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, ORJSONResponse
+from fastapi.responses import JSONResponse
 from marshmallow import ValidationError
 from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
 from starlette.middleware.cors import CORSMiddleware
@@ -61,10 +60,9 @@ from letta.errors import (
     NoActiveRunsToCancelError,
     PendingApprovalError,
 )
-from letta.helpers.json_helpers import sanitize_unicode_surrogates
 from letta.helpers.pinecone_utils import get_pinecone_indices, should_use_pinecone, upsert_pinecone_indices
 from letta.jobs.scheduler import start_scheduler_with_leader_election
-from letta.log import get_logger
+from letta.log import apply_the_exception_rule_everywhere, get_logger
 from letta.orm.errors import (
     DatabaseDeadlockError,
     DatabaseLockNotAvailableError,
@@ -82,37 +80,14 @@ from letta.schemas.letta_message_content import (
     create_letta_user_message_content_union_schema,
 )
 from letta.server.constants import REST_DEFAULT_PORT
-
-
-class SafeORJSONResponse(ORJSONResponse):
-    """ORJSONResponse that handles Python strings containing UTF-8 surrogates.
-
-    LLM responses or user input can occasionally contain surrogate characters
-    (U+D800–U+DFFF) which are valid in Python str but illegal in UTF-8.
-    Standard orjson serialisation rejects them with:
-        TypeError: str is not valid UTF-8: surrogates not allowed
-    This subclass catches that error, strips the surrogates, and retries.
-    """
-
-    def render(self, content) -> bytes:
-        try:
-            return super().render(content)
-        except TypeError as exc:
-            if "surrogates" not in str(exc):
-                raise
-            sanitized = sanitize_unicode_surrogates(content)
-            return orjson.dumps(
-                sanitized,
-                option=orjson.OPT_NON_STR_KEYS | orjson.OPT_SERIALIZE_NUMPY,
-            )
-
-
 from letta.server.global_exception_handler import setup_global_exception_handlers
 
 # NOTE(charles): these are extra routes that are not part of v1 but we still need to mount to pass tests
 from letta.server.rest_api.interface import StreamingServerInterface
+from letta.server.rest_api.json_response import SafeJSONResponse
 from letta.server.rest_api.middleware import AuthMiddleware, LoggingMiddleware, RequestIdMiddleware
 from letta.server.rest_api.principal import enforce_principal
+from letta.server.rest_api.route_scopes import is_openai_surface_route, request_route_template
 from letta.server.rest_api.routers.v1 import ROUTERS as v1_routes
 from letta.server.rest_api.routers.v1.organizations import router as organizations_router
 from letta.server.rest_api.routers.v1.users import router as users_router  # TODO: decide on admin
@@ -140,13 +115,31 @@ def generate_openapi_schema(app: FastAPI):
 
     letta_docs = app.openapi_schema.copy()
     letta_docs["paths"] = {k: v for k, v in letta_docs["paths"].items() if not k.startswith("/openai")}
-    letta_docs["info"]["title"] = "Letta API"
+    letta_docs["info"]["title"] = "Theta API"
     letta_docs["components"]["schemas"]["LettaMessageUnion"] = create_letta_message_union_schema()
     letta_docs["components"]["schemas"]["LettaMessageContentUnion"] = create_letta_message_content_union_schema()
     letta_docs["components"]["schemas"]["LettaAssistantMessageContentUnion"] = create_letta_assistant_message_content_union_schema()
     letta_docs["components"]["schemas"]["LettaToolReturnContentUnion"] = create_letta_tool_return_content_union_schema()
     letta_docs["components"]["schemas"]["LettaUserMessageContentUnion"] = create_letta_user_message_content_union_schema()
     letta_docs["components"]["schemas"]["LettaErrorMessage"] = create_letta_error_message_schema()
+
+    # The surface's chat completion request: the handler reads the raw
+    # body, so FastAPI never sees the model and never generates its
+    # component - and the `$ref` the route publishes would DANGLE. The
+    # component is added here, so the published schema carries the
+    # request the surface expects.
+    from letta.server.rest_api.routers.v1.chat_completions import ChatCompletionRequest
+
+    # the request's schema, with its NESTED definitions HOISTED to the
+    # top level: a `$ref` inside the component points at
+    # `#/components/schemas/...`, so a definition that stays inside
+    # the component is a ref that points at nothing.
+    the_request_schema = ChatCompletionRequest.model_json_schema(ref_template="#/components/schemas/{model}")
+    the_nested = the_request_schema.pop("$defs", {})
+    the_components = letta_docs["components"]["schemas"]
+    for a_name, a_schema in the_nested.items():
+        the_components.setdefault(a_name, a_schema)
+    the_components["ChatCompletionRequest"] = the_request_schema
 
     # Update the app's schema with our modified version
     app.openapi_schema = letta_docs
@@ -165,10 +158,9 @@ def generate_openapi_schema(app: FastAPI):
             pass  # Read-only filesystem — skip schema file write
 
 
-# v0.16.38 (L-3/R-1): password resolution lives in server_credentials so the
+# v0.16.38: password resolution lives in server_credentials so the
 # scrub/validate layer can compare against it. Registered module-level here.
 from letta.security.server_credentials import check_encryption_at_startup, resolve_server_password
-
 
 random_password = resolve_server_password()
 
@@ -238,19 +230,7 @@ async def lifespan(app_: FastAPI):
         start_watchdog(loop, check_interval=5.0, timeout_threshold=15.0)
         logger.info(f"[Worker {worker_id}] Event loop watchdog started")
     except Exception as e:
-        logger.warning(f"[Worker {worker_id}] Failed to start watchdog: {e}")
-
-    # Pre-download NLTK data to avoid blocking during requests (fallback if Docker build failed)
-    try:
-        import asyncio
-
-        import nltk
-
-        logger.info(f"[Worker {worker_id}] Checking NLTK data availability...")
-        await asyncio.to_thread(nltk.download, "punkt_tab", quiet=True)
-        logger.info(f"[Worker {worker_id}] NLTK data ready")
-    except Exception as e:
-        logger.warning(f"[Worker {worker_id}] Failed to download NLTK data: {e}")
+        logger.warning(f"[Worker {worker_id}] Failed to start watchdog: {type(e).__name__}")
 
     # Log effective database timeout settings for debugging
     try:
@@ -268,7 +248,7 @@ async def lifespan(app_: FastAPI):
             statement_timeout = result.scalar()
             logger.warning(f"[Worker {worker_id}] PostgreSQL statement_timeout: {statement_timeout}")
     except Exception as e:
-        logger.warning(f"[Worker {worker_id}] Failed to query statement_timeout: {e}")
+        logger.warning(f"[Worker {worker_id}] Failed to query statement_timeout: {type(e).__name__}")
 
     if should_use_pinecone():
         if settings.upsert_pinecone_indices:
@@ -299,13 +279,35 @@ async def lifespan(app_: FastAPI):
         set_server_instance(server)
         logger.info(f"[Worker {worker_id}] Git HTTP server instance set")
     except Exception as e:
-        logger.warning(f"[Worker {worker_id}] Failed to set git HTTP server instance: {e}")
+        logger.warning(f"[Worker {worker_id}] Failed to set git HTTP server instance: {type(e).__name__}")
 
     try:
         await start_scheduler_with_leader_election(server)
         logger.info(f"[Worker {worker_id}] Scheduler initialization completed")
     except Exception as e:
-        logger.error(f"[Worker {worker_id}] Scheduler initialization failed: {e}", exc_info=True)
+        logger.error(f"[Worker {worker_id}] Scheduler initialization failed: {type(e).__name__}", exc_info=True)
+
+    # The provider-trace retention has its OWN schedule and its OWN
+    # leader lock, independent of the batch-polling scheduler (which
+    # returns immediately unless batch polling is enabled — a default
+    # deployment would never run a job housed there). The first purge is
+    # SCHEDULED, not awaited: startup does not wait for it, and a
+    # transient lock error never fails startup.
+    try:
+        from letta.jobs.provider_trace_retention import start_retention_scheduler
+
+        await start_retention_scheduler(server)
+        logger.info(f"[Worker {worker_id}] Provider trace retention initialized")
+    except Exception as e:
+        logger.error(f"[Worker {worker_id}] Provider trace retention initialization failed: {type(e).__name__}", exc_info=True)
+
+    # provider trace capture is OFF by default. Say so, loudly,
+    # when it is ON: the raw provider request and response are recorded.
+    if settings.track_provider_trace:
+        logger.warning(
+            "[Worker %s] Provider trace capture is ON: the raw provider request and response are recorded for every step.",
+            worker_id,
+        )
 
     # Initialize EcoLogits for emissions tracking (optional dependency)
     try:
@@ -317,9 +319,9 @@ async def lifespan(app_: FastAPI):
         else:
             logger.info(f"[Worker {worker_id}] EcoLogits not available, falling back to size-class estimator")
     except Exception as e:
-        logger.warning(f"[Worker {worker_id}] EcoLogits initialization failed: {e}")
+        logger.warning(f"[Worker {worker_id}] EcoLogits initialization failed: {type(e).__name__}")
 
-    # v0.16.40 (E-1): report-only count of unmarked secret rows (legacy
+    # v0.16.40: report-only count of unmarked secret rows (legacy
     # plaintext / pre-.40 ciphertext), gated on a configured key. Runs HERE —
     # the DB is migrated and ready; the app-module init was too early (the
     # count silently failed during migrations).
@@ -328,9 +330,9 @@ async def lifespan(app_: FastAPI):
 
         report_unmarked_secret_rows()
     except Exception as e:
-        logger.warning(f"[Worker {worker_id}] unmarked-secret-row report failed: {e}")
+        logger.warning(f"[Worker {worker_id}] unmarked-secret-row report failed: {type(e).__name__}")
 
-    # v0.16.42 (K-6): report-only count of stored configs whose endpoint isn't server-configured
+    # v0.16.42: report-only count of stored configs whose endpoint isn't server-configured
     # (they are refused by the key binding until repaired). Logs ids, never endpoints.
     try:
         from letta.services.endpoint_report import report_unconfigured_endpoints
@@ -339,11 +341,11 @@ async def lifespan(app_: FastAPI):
     except Exception as e:
         logger.warning(f"[Worker {worker_id}] endpoint report failed: {type(e).__name__}")
 
-    # W-1 (v0.16.43): background scan of stored tool-facing values that carry a
+    # v0.16.43: background scan of stored tool-facing values that carry a
     # server secret (sandbox env vars, agents' tool_exec_environment_variables /
     # "secrets"). Scheduled as a task — never awaited — so it cannot delay
     # startup; the scan itself is time-budgeted and swallows its own errors.
-    # Placed next to the K-6 report (NOT inside the statement_timeout block,
+    # Placed next to the endpoint report (NOT inside the statement_timeout block,
     # which is Postgres-only and raises on SQLite). lifespan runs once per
     # worker, so each worker scans and warns; acceptable, the budget bounds it.
     _stored_secret_scan_task = None
@@ -356,19 +358,23 @@ async def lifespan(app_: FastAPI):
             scan_stored_values_for_secrets(), name="stored-secret-scan"
         )
     except Exception as e:
-        logger.warning(f"[Worker {worker_id}] stored-secret scan could not be scheduled: {e}")
+        logger.warning(f"[Worker {worker_id}] stored-secret scan could not be scheduled: {type(e).__name__}")
 
     set_readiness_state(reason="ready", source="lifespan_startup_complete")
     logger.info(f"[Worker {worker_id}] Lifespan startup completed")
     yield
 
-    # W-1: cancel the scan task on shutdown (strong reference held above).
+    # cancel the scan task on shutdown (strong reference held above).
     if _stored_secret_scan_task is not None and not _stored_secret_scan_task.done():
         _stored_secret_scan_task.cancel()
 
     # Cleanup on shutdown
     set_readiness_state(reason="draining", source="lifespan_shutdown")
     logger.info(f"[Worker {worker_id}] Starting lifespan shutdown")
+
+    from letta.services.streaming_service import wait_for_the_pending_releases
+
+    await wait_for_the_pending_releases()
 
     # Stop watchdog thread (important for clean test/worker shutdown)
     try:
@@ -377,7 +383,7 @@ async def lifespan(app_: FastAPI):
         stop_watchdog()
         logger.info(f"[Worker {worker_id}] Event loop watchdog stopped")
     except Exception as e:
-        logger.warning(f"[Worker {worker_id}] Failed to stop watchdog: {e}")
+        logger.warning(f"[Worker {worker_id}] Failed to stop watchdog: {type(e).__name__}")
 
     try:
         from letta.jobs.scheduler import shutdown_scheduler_and_release_lock
@@ -385,7 +391,7 @@ async def lifespan(app_: FastAPI):
         await shutdown_scheduler_and_release_lock()
         logger.info(f"[Worker {worker_id}] Scheduler shutdown completed")
     except Exception as e:
-        logger.error(f"[Worker {worker_id}] Scheduler shutdown failed: {e}", exc_info=True)
+        logger.error(f"[Worker {worker_id}] Scheduler shutdown failed: {type(e).__name__}", exc_info=True)
 
     # Cleanup SQLAlchemy instrumentation
     if not settings.disable_tracing and settings.sqlalchemy_tracing:
@@ -395,16 +401,185 @@ async def lifespan(app_: FastAPI):
             teardown_letta_db_instrumentation()
             logger.info(f"[Worker {worker_id}] SQLAlchemy instrumentation shutdown completed")
         except Exception as e:
-            logger.warning(f"[Worker {worker_id}] SQLAlchemy instrumentation shutdown failed: {e}")
+            logger.warning(f"[Worker {worker_id}] SQLAlchemy instrumentation shutdown failed: {type(e).__name__}")
 
     logger.info(f"[Worker {worker_id}] Lifespan shutdown completed")
+
+
+def _disable_the_datadog_llm_capture() -> None:
+    """Turn the Datadog LLM capture OFF, before ddtrace is imported.
+
+    ddtrace reads these switches when it is IMPORTED, so an
+    assignment after the import is too late. The assignment is by
+    ASSIGNMENT and not by setdefault: an operator's own
+    DD_LLMOBS_ENABLED=true must not turn the capture back on.
+
+    The two integrations that can sample the model's prompt and
+    completion are switched off in the patch_all call too, so nothing
+    depends on the version's default.
+    """
+    os.environ["DD_LLMOBS_ENABLED"] = "false"
+    os.environ["DD_TRACE_OPENAI_ENABLED"] = "false"
+    os.environ["DD_TRACE_ANTHROPIC_ENABLED"] = "false"
+
+
+# The switches are set at import time: ddtrace reads them when IT is
+# imported, and anything that imports ddtrace first would see the
+# operator's own values.
+_disable_the_datadog_llm_capture()
+
+
+# The surface's ONE error shape, at the app level.
+#
+# The handler checks the route template: a route that IS the surface's
+# answers with the shape, and any other route keeps the tree's own
+# shape - the answer is `{"detail": ...}`, exactly as it was.
+#
+# The exceptions the surface's caller can meet are the ones the
+# route's own code cannot catch: the dependencies' refusals (a missing
+# assertion, a bad credential), the body's cap, the busy 409 raised in
+# the service, the request's own validation and the generic 500.
+def _the_surface_template(request: Request) -> Optional[str]:
+    """The path template of the route THIS request matched.
+
+    The template comes from the app's identity map, and it is the
+    route the request matched - not a string from the request.
+
+    When the map does not know the route - the scope carries no route
+    object, which is what happens when the exception is raised before
+    the route is dispatched - the request's OWN PATH is the next best
+    thing: it is the path the client asked for, and the surface's
+    routes are the ones under its prefix. A route that is mounted
+    under a PREFIX carries the prefix in the path and not in the
+    router's own template, so the path's /latest form is normalised to
+    the /v1 one.
+    """
+    the_template = request_route_template(request)
+    if the_template:
+        return the_template
+
+    the_path = request.url.path
+    if not the_path:
+        return None
+    if the_path.startswith("/latest/"):
+        the_path = "/v1/" + the_path[len("/latest/") :]
+    return the_path
+
+
+def _the_shape_everywhere(app: "FastAPI") -> None:
+    """Wrap every registered handler ONCE, so the surface's shape is
+    everywhere - and only on the surface.
+
+    A handler registered LATER replaces the earlier one, so the OTLP
+    tracing's own handler took the surface's shape away the moment the
+    tracing was turned on. So the wrappers are installed AFTER the
+    tracing is set up, and each wrapper calls the handler it wraps and
+    re-shapes the answer on a surface route.
+
+    This covers the refusals the handler for ONE exception does not
+    reach: the malformed user_id, the 405, the unknown path, the
+    models list, and the tracing's own handler.
+    """
+    for the_exception, the_handler in list(app.exception_handlers.items()):
+        if getattr(the_handler, "_the_wrapped", False):
+            # already wrapped: the wrapper is not wrapped again
+            continue
+
+        async def _the_wrapper(request: Request, exc: Exception, the_handler=the_handler):
+            the_response = await the_handler(request, exc)
+            return _the_reshaped(request, the_response, exc)
+
+        # the wrapper KEEPS the status the handler it wraps gives, so
+        # the status is still readable from the registered handler
+        the_status = getattr(the_handler, "keywords", {}).get("code")
+        if the_status is None:
+            the_status = getattr(the_handler, "status_code", None)
+        if isinstance(the_status, int):
+            _the_wrapper._the_status = the_status
+        _the_wrapper._the_wrapped = True
+
+        app.add_exception_handler(the_exception, _the_wrapper)
+
+
+def _the_reshaped(request: Request, the_response, the_exception: Optional[Exception] = None):
+    """The answer, in the surface's shape when the route is the
+    surface's.
+
+    The status stays the status the handler gave - and the body is the
+    surface's one error shape. Off the surface the answer is the
+    handler's own, byte for byte.
+    """
+    if not is_openai_surface_route(_the_surface_template(request)):
+        return the_response
+
+    the_body = getattr(the_response, "body", None)
+    if the_body is None:
+        return the_response
+
+    import json as _json
+
+    try:
+        the_parsed = _json.loads(the_body)
+    except Exception:
+        return the_response
+    if not isinstance(the_parsed, dict):
+        return the_response
+    the_error = the_parsed.get("error")
+    if isinstance(the_error, dict) and set(the_parsed) == {"error"} and set(the_error) == {"type", "message"}:
+        # already the surface's own shape
+        return the_response
+
+    # the status the handler gave, and the surface's shape for it
+    from letta.schemas.openai.chat_completion_response import the_surface_error_response as _the_response_for
+
+    the_status = getattr(the_response, "status_code", 500)
+
+    # the EXCEPTION is carried through, and not a plain one: the
+    # exception may name the parameter the request carries, and the
+    # client needs to know which one.
+    if the_exception is None:
+        the_exception = Exception(the_parsed.get("detail", "the request was refused"))
+
+    the_new = _the_response_for(the_exception, the_status)
+
+    # the ORIGINAL headers are carried over - and NOT its
+    # Content-Length: the new body is a different length, and a body
+    # longer than the declared length breaks the connection.
+    the_headers = dict(the_response.headers)
+    the_headers.pop("content-length", None)
+    the_headers.pop("Content-Length", None)
+    the_new.headers.update(the_headers)
+    return the_new
+
+
+async def _the_surface_http_exception_handler(request: Request, exc: HTTPException):
+    """The surface's refusals carry the surface's ONE error shape.
+
+    The refusals the dependencies make - the admin credential on the
+    surface, a missing assertion, the body's cap - are HTTPExceptions,
+    and the surface's client parses one thing on every route.
+
+    A route that is NOT the surface's keeps the tree's own shape: the
+    answer is FastAPI's OWN handler's, called directly, so the
+    exception's headers and the 304's empty body are exactly what they
+    were before.
+    """
+    if not is_openai_surface_route(_the_surface_template(request)):
+        from fastapi.exception_handlers import http_exception_handler
+
+        return await http_exception_handler(request, exc)
+
+    from letta.schemas.openai.chat_completion_response import the_surface_error_response
+
+    return the_surface_error_response(exc)
+
 
 
 def create_application() -> "FastAPI":
     """the application start routine"""
     # global server
     # server = SyncServer(default_interface_factory=lambda: interface())
-    print(f"\n[[ Letta server // v{letta_version} ]]")
+    print(f"\n[[ Theta server // v{letta_version} ]]")
 
     if SENTRY_ENABLED:
         sentry_sdk.init(
@@ -435,51 +610,54 @@ def create_application() -> "FastAPI":
             # are set via deployment configs and automatically picked up by ddtrace
 
             # Initialize Datadog tracer for APM (distributed tracing)
+            #
+            # ddtrace reads its switches when it is IMPORTED, so the
+            # switches are set BEFORE the import below - by assignment,
+            # so an operator's own value does not win.
+            _disable_the_datadog_llm_capture()
+
             import ddtrace
 
-            ddtrace.patch_all()  # Auto-instrument FastAPI, HTTP, DB, etc.
-
-            llmobs_flag = os.getenv("DD_LLMOBS_ENABLED", "")
-            from ddtrace.llmobs import LLMObs
-
+            # The two LLM integrations are turned OFF explicitly:
+            # they are the ones that can sample the model's prompt and
+            # completion, and their defaults differ between ddtrace
+            # versions. Switching them off here does not depend on
+            # which version is installed, so no prompt leaves through
+            # them whatever the version's default is.
+            #
+            # The LLMObs LLM capture is OFF in this release. It
+            # recorded the model's prompt and completion on the OpenAI
+            # integration, and it was enabled by an ENVIRONMENT VARIABLE
+            # (DD_LLMOBS_ENABLED) — so it sat outside every Letta
+            # setting, and DD_LLMOBS_ENABLED=false turned it ON (only a
+            # non-empty string was checked). The LLM capture is now off
+            # with no setting to turn it on; the APM tracer above stays.
+            # The Datadog provider detection patch goes with it (it
+            # only existed for the LLM capture).
             try:
-                from ddtrace.llmobs._constants import MODEL_PROVIDER
-                from ddtrace.llmobs._integrations.openai import OpenAIIntegration
-
-                if not getattr(OpenAIIntegration, "_letta_provider_patch_done", False):
-                    original_set_tags = OpenAIIntegration._llmobs_set_tags
-
-                    def _letta_set_tags(self, span, args, kwargs, response=None, operation=""):
-                        original_set_tags(self, span, args, kwargs, response=response, operation=operation)
-
-                        base_url = span.get_tag("openai.api_base")
-                        if not base_url:
-                            try:
-                                client = getattr(self, "_client", None)
-                                base_url = str(getattr(client, "_base_url", "") or "")
-                            except Exception:
-                                base_url = ""
-
-                        u = (base_url or "").lower()
-                        provider = None
-                        if "openrouter" in u:
-                            provider = "openrouter"
-                        elif "groq" in u:
-                            provider = "groq"
-
-                        if provider:
-                            span._set_ctx_item(MODEL_PROVIDER, provider)
-                            span._set_tag_str("openai.request.provider", provider)
-
-                    OpenAIIntegration._llmobs_set_tags = _letta_set_tags
-                    OpenAIIntegration._letta_provider_patch_done = True
+                ddtrace.settings._llmobs_enabled = False
             except Exception:
-                logger.exception("Failed to patch ddtrace OpenAI LLMObs provider detection")
+                # the attribute is not there in this version: the
+                # environment variable above is the switch
+                pass
 
-            if llmobs_flag:
-                LLMObs.enable(
-                    ml_app=os.getenv("DD_LLMOBS_ML_APP") or telemetry_settings.datadog_service_name,
-                )
+            # The integrations that can carry the model's prompt or
+            # completion are switched off: openai and anthropic (the
+            # LLM capture), and google_genai, botocore, langchain,
+            # mistralai, langgraph and mcp - they wrap the model
+            # clients and the agent frameworks too, and an operator
+            # who has not turned the capture on must not get the
+            # prompt in a span through a different library.
+            ddtrace.patch_all(  # Auto-instrument FastAPI, HTTP, DB, etc.
+                openai=False,
+                anthropic=False,
+                google_genai=False,
+                botocore=False,
+                langchain=False,
+                mistralai=False,
+                langgraph=False,
+                mcp=False,
+            )
 
             logger.info(
                 f"Datadog tracer initialized: env={dd_env}, "
@@ -511,21 +689,33 @@ def create_application() -> "FastAPI":
                     f"agent={telemetry_settings.datadog_agent_host}:{telemetry_settings.datadog_agent_port}{git_info}"
                 )
         except Exception as e:
-            logger.error(f"Failed to initialize Datadog tracing/profiling: {e}", exc_info=True)
+            logger.error(f"Failed to initialize Datadog tracing/profiling: {type(e).__name__}", exc_info=True)
             if SENTRY_ENABLED:
                 sentry_sdk.capture_exception(e)
             # Don't fail application startup if Datadog initialization fails
 
     debug_mode = "--debug" in sys.argv
     app = FastAPI(
+        # FastAPI 0.137+ ships native OpenTelemetry, on by default: turn
+        # it OFF, always — letta's own instrumentation (letta.otel) is the
+        # only exporter. An explicit auto_configure=False also overrides
+        # the FASTAPI_OTEL_AUTO_CONFIGURE environment variable, so an
+        # operator's OTLP env cannot silently enable it.
+        telemetry={
+            "tracing": False,
+            "metrics": False,
+            "logs": False,
+            "operation_spans": False,
+            "auto_configure": False,
+        },
         swagger_ui_parameters={"docExpansion": "none"},
         # openapi_tags=TAGS_METADATA,
-        title="Letta",
+        title="Theta",
         summary="Create LLM agents with long-term memory and custom tools 📚🦙",
         version=letta_version,
         debug=debug_mode,  # if True, the stack trace will be printed in the response
         lifespan=lifespan,
-        default_response_class=SafeORJSONResponse,  # Use orjson for 10x faster JSON serialization, with surrogate safety
+        default_response_class=SafeJSONResponse,
         # v0.16.44: app-level, middleware-independent guard — a
         # request that reaches a route without request.state.principal is
         # 401, so a middleware-order change fails closed
@@ -538,6 +728,9 @@ def create_application() -> "FastAPI":
 
     # === Exception Handlers ===
     # TODO (cliandy): move to separate file
+
+    # the surface's refusals carry the surface's ONE error shape
+    app.add_exception_handler(HTTPException, _the_surface_http_exception_handler)
 
     @app.exception_handler(anyio.BrokenResourceError)
     @app.exception_handler(anyio.ClosedResourceError)
@@ -561,11 +754,12 @@ def create_application() -> "FastAPI":
         if hasattr(request.state, "org_id"):
             user_context["org_id"] = request.state.org_id
 
+        # the exception's MESSAGE may carry the model's output and the
+        # tool's text, so it is not logged: the type is
         logger.error(
-            f"Unhandled error: {exc.__class__.__name__}: {str(exc)}",
+            f"Unhandled error: {exc.__class__.__name__}",
             extra={
                 "exception_type": exc.__class__.__name__,
-                "exception_message": str(exc),
                 "exception_module": exc.__class__.__module__,
                 "request": request_context,
                 "user": user_context,
@@ -725,7 +919,7 @@ def create_application() -> "FastAPI":
 
     @app.exception_handler(DatabaseLockNotAvailableError)
     async def database_lock_not_available_handler(request: Request, exc: DatabaseLockNotAvailableError):
-        logger.warning(f"Lock not available: {exc}. Original exception: {exc.original_exception}")
+        logger.warning(f"Lock not available: {type(exc).__name__}")
         return JSONResponse(
             status_code=409,
             content={"detail": "The resource is currently locked by another operation. Please retry shortly."},
@@ -734,7 +928,7 @@ def create_application() -> "FastAPI":
 
     @app.exception_handler(DatabaseDeadlockError)
     async def database_deadlock_error_handler(request: Request, exc: DatabaseDeadlockError):
-        logger.error(f"Deadlock detected: {exc}. Original exception: {exc.original_exception}")
+        logger.error(f"Deadlock detected: {type(exc).__name__}")
         return JSONResponse(
             status_code=409,
             content={"detail": "A database deadlock was detected. Please retry your request."},
@@ -743,17 +937,19 @@ def create_application() -> "FastAPI":
 
     @app.exception_handler(DBAPIError)
     async def dbapi_error_handler(request: Request, exc: DBAPIError):
-        from asyncpg.exceptions import DeadlockDetectedError
+        from letta.orm.sqlalchemy_base import _is_deadlock_error
 
-        if isinstance(exc.orig, DeadlockDetectedError):
-            logger.error(f"Deadlock detected (DBAPIError wrapper): {exc}")
+        if _is_deadlock_error(exc):
+            logger.error(f"Deadlock detected (DBAPIError wrapper): {type(exc).__name__}")
             return JSONResponse(
                 status_code=409,
                 content={"detail": "A database deadlock was detected. Please retry your request."},
                 headers={"Retry-After": "1"},
             )
 
-        logger.error(f"Unhandled DBAPIError: {exc}", exc_info=True)
+        # the type, not the message: the message carries the bound
+        # SQL parameters, and those are the values the query was about
+        logger.error(f"Unhandled DBAPIError: {type(exc).__name__}", exc_info=True)
         if SENTRY_ENABLED:
             sentry_sdk.capture_exception(exc)
         return JSONResponse(
@@ -778,7 +974,7 @@ def create_application() -> "FastAPI":
 
     @app.exception_handler(DatabaseTimeoutError)
     async def database_timeout_error_handler(request: Request, exc: DatabaseTimeoutError):
-        logger.error(f"Timeout occurred: {exc}. Original exception: {exc.original_exception}")
+        logger.error(f"Timeout occurred: {type(exc).__name__}")
         if SENTRY_ENABLED:
             sentry_sdk.capture_exception(exc)
 
@@ -905,10 +1101,10 @@ def create_application() -> "FastAPI":
             },
         )
 
-    # v0.16.38 (L-3): secure mode is ON by default. Opt out explicitly with
+    # v0.16.38: secure mode is ON by default. Opt out explicitly with
     # LETTA_SERVER_SECURE=false (local dev only) — an insecure start logs a
     # WARNING naming the risk. The password value is NEVER printed (v0.16.38
-    # W4): container logs ship to SIEMs. If the password was generated (env
+    # container logs ship to SIEMs. If the password was generated (env
     # unset), it is written to ${LETTA_DIR}/server_password (mode 0600) and
     # only the file path is logged.
     secure = (os.getenv("LETTA_SERVER_SECURE", "true").lower() != "false") or ("--secure" in sys.argv)
@@ -916,7 +1112,7 @@ def create_application() -> "FastAPI":
         if os.getenv("LETTA_SERVER_PASSWORD"):
             print("▶ Secure mode ON (password from LETTA_SERVER_PASSWORD).")
         else:
-            # v0.16.40 (R-6): single writer — server_credentials owns the file
+            # v0.16.40: single writer — server_credentials owns the file
             # (0600 atomic create, read-side tighten). This block only reports.
             from letta.security import server_credentials as _creds
 
@@ -927,7 +1123,7 @@ def create_application() -> "FastAPI":
             else:
                 print("▶ Secure mode ON (generated password could NOT be written to disk — set LETTA_SERVER_PASSWORD to authenticate).")
     else:
-        # v0.16.40 (U-6): insecure mode is ONLY for loopback. An unauthenticated
+        # v0.16.40: insecure mode is ONLY for loopback. An unauthenticated
         # API bound to a non-loopback address is on the network — refuse to
         # start. The error names the fix.
         from letta.security.server_credentials import check_insecure_bind_host
@@ -936,28 +1132,28 @@ def create_application() -> "FastAPI":
         print(
             "▶ WARNING: insecure mode (LETTA_SERVER_SECURE=false). The REST API is UNAUTHENTICATED — "
             "any process on this machine, including sandboxed tool code, can call every endpoint "
-            "(known hole L-3, see README). Use only for local development (loopback only, v0.16.40 U-6)."
+            "(known hole, see README). Use only for local development (loopback only, v0.16.40)."
         )
 
-    # v0.16.39 (B-4): refuse to start / warn loudly when secrets would be stored
+    # v0.16.39: refuse to start / warn loudly when secrets would be stored
     # in plaintext. LETTA_REQUIRE_ENCRYPTION=true + no LETTA_ENCRYPTION_KEY ->
     # RuntimeError before serving; secure mode + no key -> one startup WARNING.
     check_encryption_at_startup(secure=secure)
 
-    # v0.16.40 (R-5): warn when a configured secret is too short for
+    # v0.16.40: warn when a configured secret is too short for
     # containment matching (exact-match-only protection).
     from letta.security.server_credentials import warn_on_short_secrets
 
     warn_on_short_secrets()
 
 
-    # v0.16.40 (U-5/L-10): the image-fetch SSRF guard's operator escape hatch.
+    # v0.16.40: the image-fetch SSRF guard's operator escape hatch.
     # When on, image URLs may target private/loopback addresses — lab setups
     # serving images internally. Loud on purpose, every start.
     if os.getenv("LETTA_IMAGE_FETCH_ALLOW_PRIVATE", "").lower() in ("1", "true", "yes"):
         print(
             "▶ WARNING: LETTA_IMAGE_FETCH_ALLOW_PRIVATE is set — the server-side image fetch "
-            "will follow URLs to private/loopback/metadata addresses (U-5 lab mode). "
+            "will follow URLs to private/loopback/metadata addresses (lab mode). "
             "Do not enable in production."
         )
 
@@ -987,8 +1183,8 @@ def create_application() -> "FastAPI":
         allow_headers=["*"],
     )
 
-    # v0.16.40 (U-7): server-enforced Origin + Host validation. CORS middleware
-    # is browser-advisory (foreign-Origin requests executed with 200); this
+    # v0.16.40: server-enforced Origin + Host validation. CORS middleware
+    # is browser-isory (foreign-Origin requests executed with 200); this
     # guard REJECTS them, plus foreign Host headers (DNS-rebinding signature).
     # Middleware order: added after CORS, so it runs BEFORE it (middleware
     # executes in reverse add order) — rejections win over CORS handling.
@@ -1024,18 +1220,27 @@ def create_application() -> "FastAPI":
                 )
                 print("▶ SQLAlchemy synchronous operation instrumentation enabled")
             except Exception as e:
-                logger.warning(f"Failed to setup SQLAlchemy instrumentation: {e}")
+                logger.warning(f"Failed to setup SQLAlchemy instrumentation: {type(e).__name__}")
                 # Don't fail startup if instrumentation fails
 
         # Ensure our validation handler overrides tracing's handler when tracing is enabled
         app.add_exception_handler(RequestValidationError, custom_request_validation_handler)
 
+    # the tracing attributes dependency rides the include (a documented
+    # FastAPI feature that behaves the same under nested routers); the
+    # dependency itself does the exclusion matching against the identity
+    # map's template
+    from fastapi import Depends as _FastDepends
+
+    from letta.otel.tracing import _update_trace_attributes as _update_trace_attrs
+
+    trace_deps = [_FastDepends(_update_trace_attrs)]
     for route in v1_routes:
-        app.include_router(route, prefix=API_PREFIX)
+        app.include_router(route, prefix=API_PREFIX, dependencies=trace_deps)
         # this gives undocumented routes for "latest" and bare api calls.
         # we should always tie this to the newest version of the api.
         # app.include_router(route, prefix="", include_in_schema=False)
-        app.include_router(route, prefix="/latest", include_in_schema=False)
+        app.include_router(route, prefix="/latest", include_in_schema=False, dependencies=trace_deps)
 
     # admin/users
     app.include_router(users_router, prefix=ADMIN_PREFIX)
@@ -1045,16 +1250,28 @@ def create_application() -> "FastAPI":
     # (registered under /v1 only — never mirrored under /latest)
     from letta.server.rest_api.routers.v1.admin import router as admin_router
 
-    app.include_router(admin_router, prefix=API_PREFIX)
+    app.include_router(admin_router, prefix=API_PREFIX, dependencies=trace_deps)
 
     # / static files
     mount_static_files(app)
+
+    # the route identity map: route object -> full template, built once
+    # at startup from the same derivation every template reader uses
+    from letta.server.rest_api.route_scopes import build_route_identity_map
+
+    build_route_identity_map(app)
 
     no_generation = "--no-generation" in sys.argv
 
     # Generate OpenAPI schema after all routes are mounted
     if not no_generation:
         generate_openapi_schema(app)
+
+    # The ONE shape everywhere: every registered handler is wrapped
+    # ONCE, and the wrappers are installed LAST - a handler registered
+    # later replaces the earlier one, and the tracing registers its own
+    # handlers after the app's.
+    _the_shape_everywhere(app)
 
     return app
 
@@ -1069,18 +1286,18 @@ def start_server(
     reload: bool = False,
 ):
     """Convenience method to start the server from within Python"""
-    # v0.16.40 (U-6): insecure mode + non-loopback bind refuses to start.
+    # v0.16.40: insecure mode + non-loopback bind refuses to start.
     # (Runs FIRST: a refused start must not touch the environment.)
     if os.getenv("LETTA_SERVER_SECURE", "true").lower() == "false":
         from letta.security.server_credentials import check_insecure_bind_host
 
         check_insecure_bind_host(host)
-    # v0.16.40.1 (T-2): record the effective bind host BEFORE the workers
+    # v0.16.40.1: record the effective bind host BEFORE the workers
     # import app.py. The Origin/Host guard is constructed at import time
     # and reads os.getenv("HOST"); `letta server --host 0.0.0.0` used to
     # never reach it, so the guard misclassified the bind as loopback and
-    # 403'd every LAN client (same class as the container A-1 bug).
-    # Only when we will actually serve — the U-6 refusal path above must
+    # 403'd every LAN client (same class as the container bind bug).
+    # Only when we will actually serve — the refusal path above must
     # leave the environment untouched (a refused start recording HOST
     # leaks into any in-process test/middleware constructed afterwards).
     if host:
@@ -1095,6 +1312,11 @@ def start_server(
         # Set the formatter (optional)
         formatter = logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
         stream_handler.setFormatter(formatter)
+        # the ONE rule, on the debug handler too: without it this
+        # handler writes the exception's message
+        from letta.log import _TheExceptionFilter
+
+        stream_handler.addFilter(_TheExceptionFilter())
         # Add the handler to the logger
         server_logger.addHandler(stream_handler)
 
@@ -1113,7 +1335,7 @@ def start_server(
     if (os.getenv("LOCAL_HTTPS") == "true") or "--localhttps" in sys.argv:
         from letta.server.rest_api.local_tls import local_tls_paths
 
-        ssl_keyfile, ssl_certfile = local_tls_paths()  # v0.16.42 S-15: no shipped key; named error if missing
+        ssl_keyfile, ssl_certfile = local_tls_paths()  # v0.16.42: no shipped key; named error if missing
         print(f"▶ Server running at: https://{host or 'localhost'}:{port or REST_DEFAULT_PORT}")
         if importlib.util.find_spec("granian") is not None and settings.use_granian:
             from granian import Granian
@@ -1137,6 +1359,8 @@ def start_server(
                 ssl_cert=ssl_certfile,
             ).serve()
         else:
+            # the ONE rule, on every handler that exists now
+            apply_the_exception_rule_everywhere()
             uvicorn.run(
                 "letta.server.rest_api.app:app",
                 host=host or "localhost",
@@ -1144,6 +1368,14 @@ def start_server(
                 workers=settings.uvicorn_workers,
                 reload=reload or settings.uvicorn_reload,
                 timeout_keep_alive=settings.uvicorn_timeout_keep_alive,
+                # uvicorn installs its OWN handler on the "uvicorn"
+                # logger when it is not told otherwise, and that
+                # handler is not filtered - so a stock server writes
+                # the exception's message and its chained causes
+                # ("Exception in ASGI application"). None keeps
+                # uvicorn's own logging OFF, so Letta's configuration
+                # (which carries the ONE rule) is the only one.
+                log_config=None,
                 ssl_keyfile=ssl_keyfile,
                 ssl_certfile=ssl_certfile,
                 access_log=False,
@@ -1176,6 +1408,8 @@ def start_server(
                 # log_level="info"
             ).serve()
         else:
+            # the ONE rule, on every handler that exists now
+            apply_the_exception_rule_everywhere()
             uvicorn.run(
                 "letta.server.rest_api.app:app",
                 host=host or "localhost",
@@ -1183,5 +1417,8 @@ def start_server(
                 workers=settings.uvicorn_workers,
                 reload=reload or settings.uvicorn_reload,
                 timeout_keep_alive=settings.uvicorn_timeout_keep_alive,
+                # uvicorn's own handler is not filtered - see the other
+                # call
+                log_config=None,
                 access_log=False,
             )

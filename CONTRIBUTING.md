@@ -1,4 +1,4 @@
-# How to Contribute to Letta
+# How to Contribute to Theta
 
 Thank you for investing time in contributing to our project! Here's a guide to get you started.
 
@@ -12,9 +12,9 @@ In short: AI tools are welcome, but you must disclose their use, and a human mus
 
 ### 🍴 Fork the Repository
 
-First things first, let's get you a personal copy of Letta to play with. Think of it as your very own playground. 🎪
+First things first, let's get you a personal copy of Theta to play with. Think of it as your very own playground. 🎪
 
-1. Head over to the LettaLocal repository (qfunction-ai/letta-local) on GitHub.
+1. Head over to the Theta repository (qfunction-ai/theta) on GitHub.
 2. In the upper-right corner, hit the 'Fork' button.
 
 ### 🚀 Clone the Repository
@@ -22,7 +22,7 @@ First things first, let's get you a personal copy of Letta to play with. Think o
 Now, let's bring your new playground to your local machine.
 
 ```shell
-git clone https://github.com/your-username/letta-local.git
+git clone https://github.com/your-username/theta.git
 ```
 
 ### 🧩 Install dependencies & configure environment
@@ -65,9 +65,9 @@ export LETTA_PG_URI="postgresql://${POSTGRES_USER:-letta}:${POSTGRES_PASSWORD:-l
 
 First, install uv using [the official instructions here](https://docs.astral.sh/uv/getting-started/installation/).
 
-Once uv is installed, navigate to the letta directory and install the Letta project with uv:
+Once uv is installed, navigate to the theta directory and install the Theta project with uv:
 ```shell
-cd letta
+cd theta
 eval $(uv env activate)
 uv sync --all-extras
 ```
@@ -82,7 +82,7 @@ uv run alembic upgrade head
 
 Now when you want to use `letta`, you can use `uv run` to run any letta command:
 ```shell
-uv run letta server
+uv run theta server
 ```
 
 #### Installing pre-commit
@@ -109,7 +109,7 @@ Now, the world is your oyster! Go ahead and craft your fabulous changes. 🎨
 
 
 #### Handling Database Migrations
-If you are running Letta for the first time, your database will be automatically be setup. If you are updating Letta, you may need to run migrations. To run migrations, use the following command:
+If you are running Theta for the first time, your database will be automatically be setup. If you are updating Theta, you may need to run migrations. To run migrations, use the following command:
 ```shell
 uv run alembic upgrade head
 ```
@@ -142,7 +142,7 @@ pytest -s tests
 If you added a major feature change, please add new tests in the `tests/` directory.
 
 ## 4. 🧩 Adding new dependencies
-If you need to add a new dependency to Letta, please add the package via `uv add <PACKAGE_NAME>`. This will update the `pyproject.toml` and `uv.lock` files. If the dependency does not need to be installed by all users, make sure to mark the dependency as optional in the `pyproject.toml` file and if needed, create a new extra under `[project.optional-dependencies]`.
+If you need to add a new dependency to Theta, please add the package via `uv add <PACKAGE_NAME>`. This will update the `pyproject.toml` and `uv.lock` files. If the dependency does not need to be installed by all users, make sure to mark the dependency as optional in the `pyproject.toml` file and if needed, create a new extra under `[project.optional-dependencies]`.
 
 ## 5. 🚀 Submitting Changes
 
@@ -158,15 +158,15 @@ You're almost there! It's time to share your work. 🌍
 
 This fork does not use PR-gated merging. Instead:
 
-1. Branch from `main` and do the work with a written plan (see `plans/` for the format).
-2. Push your branch to `qfunction-ai/letta-local` and send the diff for a reviewer pass.
+1. Branch from `main` and do the work with a written plan (a plan states the goal, the changes, the risks and how each change is tested).
+2. Push your branch to `qfunction-ai/theta` and send the diff for a reviewer pass.
 3. Once approved, the maintainer fast-forwards `main` to your branch and tags a release if one is warranted.
 
 Do not open pull requests against `letta-ai/letta`: Letta archived the V1 server there in August 2026, and it does not accept changes to it. Contribute to this repository instead.
 
 ## 6. 🔍 Review and Approval
 
-The maintainer will review your plan and diff, and might suggest changes or ask for more details. Once they give the thumbs up, your work becomes part of LettaLocal!
+The maintainer will review your plan and diff, and might suggest changes or ask for more details. Once they give the thumbs up, your work becomes part of Theta!
 
 ## 7. 📜 Code of Conduct
 
@@ -174,12 +174,12 @@ Please be sure to follow the project's Code of Conduct.
 
 ## 8. 📫 Contact
 
-Reach out by filing an issue on this GitHub repository (qfunction-ai/letta-local). For security issues, use private vulnerability reporting — do not open a public issue.
+Reach out by filing an issue on this GitHub repository (qfunction-ai/theta). For security issues, use private vulnerability reporting — do not open a public issue.
 
-Thanks for making LettaLocal even more fantastic!
+Thanks for making Theta even more fantastic!
 
 ## WIP - 🐋 Docker Development
-If you prefer to keep your resources isolated by developing purely in containers, you can start Letta in development with:
+If you prefer to keep your resources isolated by developing purely in containers, you can start Theta in development with:
 ```shell
 docker compose -f compose.yaml -f development.compose.yml up
 ```

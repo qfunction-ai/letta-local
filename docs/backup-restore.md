@@ -1,6 +1,6 @@
-# Backing up and restoring LettaLocal
+# Backing up and restoring Theta
 
-LettaLocal keeps state in three places. A backup needs all three.
+Theta keeps state in three places. A backup needs all three.
 
 | What | Where | Notes |
 |---|---|---|
@@ -57,17 +57,19 @@ To restore, create empty volumes, untar into them preserving ownership (`tar xzp
 
 ## External Postgres
 
-Use your database's normal backup (`pg_dump -Fc`, or your managed service's snapshots), plus the `/data/letta` volume (without `keys/`), plus `keys.tgz` if you run the image, or your copy of `LETTA_ENCRYPTION_KEY`. On restore into a database that already holds rows (an upgrade in place, a failed migration), reset the schema first — drop and recreate the public schema — before `pg_restore`, so the dump's objects land cleanly; then start LettaLocal against the restored database with the same key; migrations run at startup.
+Use your database's normal backup (`pg_dump -Fc`, or your managed service's snapshots), plus the `/data/letta` volume (without `keys/`), plus `keys.tgz` if you run the image, or your copy of `LETTA_ENCRYPTION_KEY`. On restore into a database that already holds rows (an upgrade in place, a failed migration), reset the schema first — drop and recreate the public schema — before `pg_restore`, so the dump's objects land cleanly; then start Theta against the restored database with the same key; migrations run at startup.
 
 ## Losing the key
 
 If the key is lost, only the stored secrets are lost: agents, memory, messages, tools and policies are unaffected — they are not encrypted with it. The recovery is:
 
 ```bash
-docker exec <container> letta deployment key-reset --discard-secrets --yes
+docker exec <container> theta deployment key-reset --discard-secrets --yes
 ```
 
-which discards every stored secret (a dry run without `--yes` prints counts per table/column), writes a fresh key check, and then the secrets are re-entered through the API. Anything still running re-encrypts new writes with the current key.
+which discards every stored secret (a dry run without `--yes` prints counts per table/column) and writes a fresh key check. Restart the container after it, because it stays in maintenance mode until then, and re-enter the secrets through the API. Anything still running re-encrypts new writes with the current key.
+
+In images before 0.16.45 the command is `letta deployment key-reset`.
 
 ## Maintenance mode
 
@@ -82,6 +84,57 @@ When the startup preflight cannot converge the stored secrets to the configured 
 A v0.16.44 database stores marked ciphertext, which v0.16.43 can read — what it cannot read is the key file. Rolling back therefore means restoring the **pre-upgrade backup, which needs both the data and the key**: the data archives above, plus `keys.tgz` (or the key value for `LETTA_ENCRYPTION_KEY`).
 
 A plain image swap to v0.16.43 is **not supported**: this release adds database migrations (deployment state, security-event scope, principals) that the older release does not know about, so the older image would run against a schema it cannot use. Restore the backup taken before the upgrade instead.
+
+## Moving from Postgres 15 to 17
+
+This is about the image with the database inside.
+
+Since 0.16.44 the image holds Postgres 17. It refuses to start on a data
+directory initialised by an older major — it prints the
+dump-and-restore instructions and leaves the directory untouched.
+Dump with `pg_dumpall` from the old image, strip the old client's
+restriction markers with a filtered copy (the new client refuses a
+marker it did not mint and would restore the later sections into the
+wrong database):
+
+```bash
+grep -vE '^\\(un)?restrict ' letta-dump.sql > letta-dump.clean.sql
+```
+
+Then restore with the sequence a release test uses:
+
+1. Start the new image on an **empty** data volume, with the postgres
+   command overridden so no server, migrations or seed run:
+   `docker run -d --name <tmp> -v <data-volume>:/var/lib/postgresql/data -e POSTGRES_USER=letta -e POSTGRES_PASSWORD=<pw> -e POSTGRES_DB=letta <new-image> postgres -c listen_addresses=''`
+2. Restore into it with the same user and database:
+   `docker exec -i <tmp> psql -U letta -d postgres -q < letta-dump.clean.sql`
+3. Stop that container (`docker stop <tmp>`).
+4. Start the new image normally on the same volume.
+
+Fresh installs are unaffected: new volumes initialise directly on 17.
+Compose and external databases are unaffected.
+
+## Turning on encryption on an existing install
+
+If the server ran without an encryption key, secrets (agent API keys, provider keys, MCP tokens) were stored as plaintext. Since v0.16.44 setting a key is enough to encrypt them; how depends on the install:
+
+- **The image, also in the compose stack**: just restart. The startup script runs the deployment preflight, which **re-encrypts the plaintext rows with the current key automatically**, then records a key check.
+- **Other installs** (pip, `python -c`): there is no startup preflight — after setting the key, run it once yourself:
+  ```bash
+  theta deployment preflight
+  ```
+  It does the same and records the key check.
+
+Manual run (optional: the same work, for when you want to see the counts first, or not wait for a restart):
+
+```bash
+docker exec <container> letta secrets reencrypt            # dry run: counts, never values
+docker exec <container> letta secrets reencrypt --apply --yes
+```
+
+Values that could be either plain text or encrypted with another key ("ambiguous") block `--apply` unless you re-enter those secrets through the API (the write path now encrypts them) or pass `--treat-ambiguous-as-plaintext --yes`, declaring no other key has ever been used on this database. A second `--apply` changes nothing. The command also encrypts and moves plaintext left in the legacy columns beside the encrypted ones (old MCP tokens, OAuth tokens, provider keys, environment variables), and clears those copies. It is safe to run against a live server: each row is rewritten only if it still holds the value the scan read, and rows changed mid-run are listed as "changed while this ran" — run it again for them. Run it as documented, then restart: tool execution stays on.
+
+**Do not downgrade below v0.16.40 after secrets have been written (or after `--apply`) without restoring a database backup taken before the upgrade** — older versions take the encrypted values (`enc:v1:...`) for plain text and give them to tools as credentials. The same rule covers the whole v0.16.44 upgrade: its database migrations are one-way, so in a compose deployment a plain image swap back to an older release fails against the migrated schema — the rollback is restoring the pre-upgrade backup, and an older-version replica must not run against the migrated database alongside the new one.
 
 ## Tested
 

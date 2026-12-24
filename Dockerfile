@@ -41,12 +41,13 @@ RUN uv python install 3.12.12
 COPY pyproject.toml uv.lock README.md ./
 
 # Install dependencies before copying source — source changes don't invalidate the dep cache
-# v0.16.40 C-2 step 1: explicit extras, not --all-extras. The dev extra is
+# explicit extras, not --all-extras. The dev extra is
 # GONE (test tooling in a production image; 43 advisory IDs of noise — pytest,
-# virtualenv, tornado, filelock). Remaining extras pending the consumer matrix
-# (plans/V016_40_CONSUMER_EXTRAS_REQUEST.md): postgres+sqlite+server+external-tools
-# are load-bearing for the rig; desktop/experimental/modal/profiling/bedrock/
-# pinecone/redis/cloud-tool-sandbox await KEEP/DROP answers.
+# virtualenv, tornado, filelock). The consumer matrix settled the image extras
+# as postgres, server, redis and sqlite; `external-tools` is dropped (no
+# consumer uses web_search; exa-py stays in base regardless). desktop/
+# experimental/modal/profiling/bedrock/pinecone/cloud-tool-sandbox are not
+# installed in the image.
 RUN uv sync --frozen --no-dev --python 3.12.12 \
     --extra postgres --extra sqlite --extra server --extra redis
 
@@ -104,24 +105,20 @@ ARG NODE_VERSION=26.14.0
 ARG NODE_SHA256_AMD64=9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1
 ARG NODE_SHA256_ARM64=99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833915e872b
 
-# npm replaces the copy bundled in the Node tarball; pinned to an exact
-# release (the then-current npm@latest, registry.npmjs.org/npm/latest).
-# The npm-tree "tar" package is pinned separately: its sha256 was taken
-# from the bytes whose sha512 matches the registry's published
-# integrity string for that exact version
-# (registry.npmjs.org/tar/7.5.24, dist.integrity).
-ARG NPM_VERSION=12.2.3
-ARG TAR_VERSION=7.5.24
-ARG TAR_SHA256=c6720e7bb10839d1bc01261741b12ec0e5f46d16f15f5e5691ce6bae561d85f6
+# npm, npx and corepack are removed on purpose after the Node tarball is
+# unpacked: node stays, its package managers go (their bundled dependency
+# trees cannot take the published fixes and the runtime never calls them
+# itself). Stdio MCP servers configured with an absolute command or uvx
+# are unaffected.
 
 # Allow overriding the OpenTelemetry Collector version and let Docker inject TARGETARCH during build
-ARG OTEL_VERSION=0.166.0
+ARG OTEL_VERSION=0.167.0
 # sha256s from the release's per-asset sidecar files
 # (https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${OTEL_VERSION}/otelcol-contrib_${OTEL_VERSION}_linux_<arch>.tar.gz.sha256);
 # the release also publishes sigstore signatures for those files, which are
-# NOT verified by this build. Recorded 2026-12-08.
-ARG OTEL_SHA256_AMD64=928cb39c115d428c53211818b7e33cd8b26810b8896dc74e0bd13b8d1457c391
-ARG OTEL_SHA256_ARM64=595e0f99e24d6e161f6fb4a0deea28ac18c4b93c5a4ee482fd3c0f85cbf15582
+# NOT verified by this build. Recorded 2026-12-17.
+ARG OTEL_SHA256_AMD64=d18d46290e760f6bdd3bed1a5d867e3431609532f429976d70082f37418872b8
+ARG OTEL_SHA256_ARM64=2d5c09d39b8bfb3d5d86c6d5646388ffbd59c08262129e1efa0e24a969ee14ad
 ARG TARGETARCH
 
 RUN apt-get update && \
@@ -132,11 +129,14 @@ RUN apt-get update && \
         libc-bin=2.41-12+deb13u6 \
         libc6=2.41-12+deb13u6 \
         libc-l10n=2.41-12+deb13u6 \
-        locales=2.41-12+deb13u6 && \
+        locales=2.41-12+deb13u6 \
+        login.defs=1:4.17.5-0+deb13u1 \
+        passwd=1:4.17.5-0+deb13u1 && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 # The --only-upgrade line above is a bridge: REMOVE it once the pinned
-# base digest's snapshot carries the fixed zstd (1.5.7+dfsg-1+deb13u1)
-# and glibc (2.41-12+deb13u6).
+# base digest's snapshot carries the fixed zstd (1.5.7+dfsg-1+deb13u1),
+# glibc (2.41-12+deb13u6) and shadow (login.defs and passwd
+# 1:4.17.5-0+deb13u1).
 
 # Node.js from the official nodejs.org tarball (https://nodejs.org/dist/),
 # verified against the published SHASUMS256.txt lines (vendored as ARGs above)
@@ -155,19 +155,14 @@ RUN set -eux; \
     mkdir -p /usr/local/lib/nodejs; \
     tar -xJf "/tmp/${NODE_TARBALL}" -C /usr/local/lib/nodejs; \
     ln -sf "/usr/local/lib/nodejs/node-v${NODE_VERSION}-linux-${NODE_ARCH}/bin/node" /usr/local/bin/node; \
-    ln -sf "/usr/local/lib/nodejs/node-v${NODE_VERSION}-linux-${NODE_ARCH}/bin/npm" /usr/local/bin/npm; \
-    ln -sf "/usr/local/lib/nodejs/node-v${NODE_VERSION}-linux-${NODE_ARCH}/bin/npx" /usr/local/bin/npx; \
-    npm config set prefix "/usr/local/lib/nodejs/node-v${NODE_VERSION}-linux-${NODE_ARCH}" && \
-    npm install -g --no-audit --no-fund npm@${NPM_VERSION} && \
-    cd "/usr/local/lib/nodejs/node-v${NODE_VERSION}-linux-${NODE_ARCH}/lib/node_modules/npm" && \
-    rm -rf node_modules/tar && mkdir -p node_modules/tar && \
-    curl -fsSL "https://registry.npmjs.org/tar/-/tar-${TAR_VERSION}.tgz" -o /tmp/npm-tar.tgz && \
-    echo "${TAR_SHA256}  /tmp/npm-tar.tgz" | sha256sum --check --status && \
-    tar -xzf /tmp/npm-tar.tgz -C node_modules/tar --strip-components=1 && \
-    rm -f /tmp/npm-tar.tgz && \
-    rm -f "/tmp/${NODE_TARBALL}" && \
-    test -f node_modules/tar/package.json && \
-    npm --version
+    NODE_DIR="/usr/local/lib/nodejs/node-v${NODE_VERSION}-linux-${NODE_ARCH}"; \
+    rm -rf "${NODE_DIR}/lib/node_modules/npm" "${NODE_DIR}/lib/node_modules/corepack"; \
+    rm -f "${NODE_DIR}/bin/npm" "${NODE_DIR}/bin/npx" "${NODE_DIR}/bin/corepack" \
+          /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack; \
+    node --version; \
+    if command -v npm >/dev/null 2>&1 || command -v npx >/dev/null 2>&1 || command -v corepack >/dev/null 2>&1; then \
+      echo "npm/npx/corepack must not exist in the image" >&2; exit 1; \
+    fi
 
 RUN set -eux; \
     case "${TARGETARCH:-amd64}" in \
@@ -211,11 +206,16 @@ ENV LETTA_ENVIRONMENT=${LETTA_ENVIRONMENT} \
     PATH="/app/.venv/bin:$PATH" \
     HOST=0.0.0.0 \
     POSTGRES_USER=letta \
-    POSTGRES_PASSWORD=letta \
     POSTGRES_DB=letta
 
 ARG LETTA_VERSION
 ENV LETTA_VERSION=${LETTA_VERSION}
+
+# The flattened stage re-declares the base-copied values as literals;
+# record this stage's live values so the flattened build fails loudly
+# if a base-image bump drifts any of them.
+RUN printf 'PATH=%s\nPG_MAJOR=%s\nPG_VERSION=%s\nPGDATA=%s\nLANG=%s\n' \
+    "$PATH" "$PG_MAJOR" "$PG_VERSION" "$PGDATA" "$LANG" > /base-values.env
 
 WORKDIR /app
 
@@ -248,9 +248,8 @@ RUN LETTA_DIR=/tmp/build-check /app/.venv/bin/python -c "import letta" && \
 # opt-in). Any OTHER non-root uid (e.g. an OpenShift restricted-v2
 # arbitrary uid) is refused outright — the opt-in does not cover it. The
 # supported modes: run the server as root (the default; tools drop to
-# this uid), the 1000:1000 mode with the opt-in, or the .44
-# sandbox-sidecar profile (tools run in the sidecar under a distinct
-# uid).
+# this uid), or the 1000:1000 mode with the opt-in. On hosts where no
+# uid separation is possible, tools stay refused.
 # When using internal Postgres/Redis, the container must run as root
 # (the pgvector entrypoint uses gosu to drop to postgres).
 # The user is created here so the image supports both modes.
@@ -270,3 +269,40 @@ EXPOSE 8283
 # postgres data-directory major guard (see letta-entrypoint.sh).
 ENTRYPOINT ["/usr/local/bin/letta-entrypoint.sh"]
 CMD ["./letta/server/startup.sh"]
+
+# The final stage is a flatten: everything the runtime stage built, copied
+# into a fresh image so the base image's layers (the pgvector base's gosu
+# binary among them) are not part of the shipped artifact at all. A copy
+# carries neither the base's metadata nor ours, so every piece of image
+# config is re-declared below; the revision label arrives from the build
+# command's --label, which lands on the last stage.
+FROM scratch AS flattened
+COPY --from=runtime / /
+ARG LETTA_ENVIRONMENT=DEV
+ARG LETTA_VERSION
+ENV PATH=/app/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/postgresql/17/bin \
+    GOSU_VERSION=1.20 \
+    LANG=en_US.utf8 \
+    PG_MAJOR=17 \
+    PG_VERSION=17.12-1.pgdg13+1 \
+    PGDATA=/var/lib/postgresql/data \
+    LETTA_ENVIRONMENT=${LETTA_ENVIRONMENT} \
+    VIRTUAL_ENV=/app/.venv \
+    HOST=0.0.0.0 \
+    POSTGRES_USER=letta \
+    POSTGRES_DB=letta \
+    LETTA_VERSION=${LETTA_VERSION}
+# The base-copied values above are literals; fail the build if any of
+# them drifted from what the runtime stage recorded, then drop the file.
+RUN set -eux; \
+    printf 'PATH=%s\nPG_MAJOR=%s\nPG_VERSION=%s\nPGDATA=%s\nLANG=%s\n' \
+      "$PATH" "$PG_MAJOR" "$PG_VERSION" "$PGDATA" "$LANG" \
+      > /tmp/flattened-values.env; \
+    diff /base-values.env /tmp/flattened-values.env; \
+    rm -f /base-values.env /tmp/flattened-values.env
+WORKDIR /app
+ENTRYPOINT ["/usr/local/bin/letta-entrypoint.sh"]
+CMD ["./letta/server/startup.sh"]
+EXPOSE 5432 8283
+VOLUME /var/lib/postgresql/data
+STOPSIGNAL SIGINT

@@ -5,7 +5,7 @@ import re
 from typing import Dict, List, Optional, Union
 
 import anthropic
-import httpx
+import httpx2
 from anthropic import AsyncStream
 from anthropic.types.beta import BetaMessage as AnthropicMessage, BetaRawMessageStreamEvent
 from anthropic.types.beta.message_create_params import MessageCreateParamsNonStreaming
@@ -40,7 +40,7 @@ from letta.llm_api.http_clients import provider_async_anthropic_client, provider
 from letta.llm_api.key_binding import KeyBindingRefused
 from letta.llm_api.llm_client_base import LLMClientBase
 from letta.local_llm.constants import INNER_THOUGHTS_KWARG, INNER_THOUGHTS_KWARG_DESCRIPTION
-from letta.log import get_logger
+from letta.log import describe_error, get_logger
 from letta.otel.tracing import trace_method
 from letta.schemas.agent import AgentType
 from letta.schemas.enums import ProviderCategory
@@ -60,6 +60,32 @@ from letta.settings import model_settings
 DUMMY_FIRST_USER_MESSAGE = "User initializing bootup sequence."
 
 logger = get_logger(__name__)
+
+def _request_excerpt(request_data: dict) -> str:
+    """A size-bounded excerpt of the provider request for an error log.
+
+    The full request carries the whole prompt, so it is NOT logged. The
+    excerpt is recorded only when provider trace capture is on (the same
+    switch that governs the trace), and it is bounded either way.
+    """
+    from letta.otel.tracing import _payload_capture_enabled
+
+    if not _payload_capture_enabled():
+        return "<request data withheld: provider trace capture is off>"
+    try:
+        text = json.dumps(request_data)
+    except Exception:
+        return "<request data unavailable>"
+    return text[:2000]
+
+
+
+def _batch_request_params(params: dict) -> dict:
+    """Batch requests build typed params from the shared request builder.
+    extra_body is a create()-only kwarg (MiniMax's temperature rides there);
+    on the batch path it would go out as a literal body key, so it never
+    rides along."""
+    return {k: v for k, v in params.items() if k != "extra_body"}
 
 
 class AnthropicClient(LLMClientBase):
@@ -127,7 +153,7 @@ class AnthropicClient(LLMClientBase):
                 logger.warning(
                     "[Anthropic] Non-streaming request rejected due to potential long duration. Error: %s. "
                     "Note: Synchronous fallback to streaming is not supported. Use async API instead.",
-                    str(e),
+                    describe_error(e),
                 )
                 # Re-raise as LLMBadRequestError (maps to 502 Bad Gateway) since this is a downstream provider constraint
                 raise LLMBadRequestError(
@@ -199,7 +225,7 @@ class AnthropicClient(LLMClientBase):
             if "streaming is required" in str(e).lower():
                 logger.warning(
                     "[Anthropic] Non-streaming request rejected due to potential long duration. Falling back to streaming mode. Error: %s",
-                    str(e),
+                    describe_error(e),
                 )
                 return await self._request_via_streaming(request_data, llm_config, betas)
             raise
@@ -373,7 +399,7 @@ class AnthropicClient(LLMClientBase):
         try:
             return await client.beta.messages.create(**request_data, betas=betas)
         except Exception as e:
-            logger.error(f"Error streaming Anthropic request: {e} with request data: {json.dumps(request_data)}")
+            logger.error(f"Error streaming Anthropic request: {describe_error(e)} with request data: {_request_excerpt(request_data)}")
             raise e
 
     @trace_method
@@ -417,7 +443,8 @@ class AnthropicClient(LLMClientBase):
             client = await self._get_anthropic_client_async(next(iter(agent_llm_config_mapping.values())), async_client=True)
 
             anthropic_requests = [
-                Request(custom_id=agent_id, params=MessageCreateParamsNonStreaming(**params)) for agent_id, params in requests.items()
+                Request(custom_id=agent_id, params=MessageCreateParamsNonStreaming(**_batch_request_params(params)))
+                for agent_id, params in requests.items()
             ]
 
             batch_response = await client.beta.messages.batches.create(requests=anthropic_requests)
@@ -434,7 +461,7 @@ class AnthropicClient(LLMClientBase):
         self, llm_config: LLMConfig, async_client: bool = False
     ) -> Union[anthropic.AsyncAnthropic, anthropic.Anthropic]:
         api_key, _, _ = self.get_byok_overrides(llm_config)
-        # v0.16.42 K-1b.3: a BYOK config uses only its own key. Without one, the SDK would fall back
+        # a BYOK config uses only its own key. Without one, the SDK would fall back
         # to the server's ANTHROPIC_API_KEY, so refuse instead.
         if llm_config.provider_category == ProviderCategory.byok and not api_key:
             raise KeyBindingRefused("BYOK Anthropic provider has no key; the server key is never substituted.")
@@ -476,7 +503,7 @@ class AnthropicClient(LLMClientBase):
         self, llm_config: LLMConfig, async_client: bool = False
     ) -> Union[anthropic.AsyncAnthropic, anthropic.Anthropic]:
         api_key, _, _ = await self.get_byok_overrides_async(llm_config)
-        # v0.16.42 K-1b.3: a BYOK config uses only its own key. Without one, the SDK would fall back
+        # a BYOK config uses only its own key. Without one, the SDK would fall back
         # to the server's ANTHROPIC_API_KEY, so refuse instead.
         if llm_config.provider_category == ProviderCategory.byok and not api_key:
             raise KeyBindingRefused("BYOK Anthropic provider has no key; the server key is never substituted.")
@@ -546,10 +573,13 @@ class AnthropicClient(LLMClientBase):
         if "/" in model_name:
             model_name = model_name.split("/", 1)[-1]
 
+        # API version 2026-10-21 removed temperature/top_p/top_k: any of the
+        # three in a request returns a 400 on every model, so an agent's
+        # temperature setting no longer applies to Anthropic models (it is
+        # still sent, via extra_body, on the MiniMax path).
         data = {
             "model": model_name,
             "max_tokens": max_output_tokens,
-            "temperature": llm_config.temperature,
         }
 
         # Extended Thinking
@@ -577,8 +607,8 @@ class AnthropicClient(LLMClientBase):
                     "type": "enabled",
                     "budget_tokens": thinking_budget,
                 }
-            # `temperature` may only be set to 1 when thinking is enabled. Please consult our documentation at https://docs.anthropic.com/en/docs/build-with-claude/extended-thinking#important-considerations-when-using-extended-thinking'
-            data["temperature"] = 1.0
+            # (temperature is no longer sent at all: removed by API version
+            # 2026-10-21, so the old thinking-only-1.0 rule is moot)
 
             # Silently disable prefix_fill for now
             prefix_fill = False
@@ -1016,47 +1046,51 @@ class AnthropicClient(LLMClientBase):
             or "request_too_large" in error_str
             or "request exceeds the maximum size" in error_str
         ):
-            logger.warning(f"[Anthropic] Context window exceeded: {str(e)}")
+            logger.warning(f"[Anthropic] Context window exceeded: {describe_error(e)}")
             return ContextWindowExceededError(
                 message=f"Context window exceeded for Anthropic: {str(e)}",
                 details={"is_byok": is_byok},
             )
 
         if isinstance(e, anthropic.APITimeoutError):
-            logger.warning(f"[Anthropic] Request timeout: {e}")
+            logger.warning(f"[Anthropic] Request timeout: {describe_error(e)}")
             return LLMTimeoutError(
                 message=f"Request to Anthropic timed out: {str(e)}",
                 code=ErrorCode.TIMEOUT,
                 details={"cause": str(e.__cause__) if e.__cause__ else None, "is_byok": is_byok},
             )
 
-        if isinstance(e, anthropic.APIConnectionError):
-            logger.warning(f"[Anthropic] API connection error: {e.__cause__}")
-            return LLMConnectionError(
-                message=f"Failed to connect to Anthropic: {str(e)}",
-                code=ErrorCode.INTERNAL_SERVER_ERROR,
-                details={"cause": str(e.__cause__) if e.__cause__ else None, "is_byok": is_byok},
-            )
-
-        # Handle httpx.RemoteProtocolError which can occur during streaming
-        # when the remote server closes the connection unexpectedly
-        # (e.g., "peer closed connection without sending complete message body")
-        if isinstance(e, httpx.RemoteProtocolError):
-            logger.warning(f"[Anthropic] Remote protocol error during streaming: {e}")
+        # The httpx2-based transport wraps connection failures in
+        # anthropic.APIConnectionError; classify by the wrapped error so the
+        # detailed messages survive the SDK change.
+        if isinstance(e, anthropic.APIConnectionError) and isinstance(e.__cause__, httpx2.RemoteProtocolError):
+            logger.warning(f"[Anthropic] Remote protocol error during streaming: {describe_error(e)}")
             return LLMConnectionError(
                 message=f"Connection error during Anthropic streaming: {str(e)}",
                 code=ErrorCode.INTERNAL_SERVER_ERROR,
                 details={"cause": str(e.__cause__) if e.__cause__ else None, "is_byok": is_byok},
             )
 
-        # Handle httpx network errors which can occur during streaming
-        # when the connection is unexpectedly closed while reading/writing
-        if isinstance(e, (httpx.ReadError, httpx.WriteError, httpx.ConnectError)):
-            logger.warning(f"[Anthropic] Network error during streaming: {type(e).__name__}: {e}")
+        if isinstance(e, anthropic.APIConnectionError) and isinstance(
+            e.__cause__, (httpx2.ReadError, httpx2.WriteError, httpx2.ConnectError)
+        ):
+            logger.warning(f"[Anthropic] Network error during streaming: {describe_error(e)}")
             return LLMConnectionError(
                 message=f"Network error during Anthropic streaming: {str(e)}",
                 code=ErrorCode.INTERNAL_SERVER_ERROR,
-                details={"cause": str(e.__cause__) if e.__cause__ else None, "error_type": type(e).__name__, "is_byok": is_byok},
+                details={
+                    "cause": str(e.__cause__) if e.__cause__ else None,
+                    "error_type": type(e.__cause__).__name__,
+                    "is_byok": is_byok,
+                },
+            )
+
+        if isinstance(e, anthropic.APIConnectionError):
+            logger.warning(f"[Anthropic] API connection error: {describe_error(e)}")
+            return LLMConnectionError(
+                message=f"Failed to connect to Anthropic: {str(e)}",
+                code=ErrorCode.INTERNAL_SERVER_ERROR,
+                details={"cause": str(e.__cause__) if e.__cause__ else None, "is_byok": is_byok},
             )
 
         if isinstance(e, anthropic.RateLimitError):
@@ -1068,7 +1102,7 @@ class AnthropicClient(LLMClientBase):
             )
 
         if isinstance(e, anthropic.BadRequestError):
-            logger.warning(f"[Anthropic] Bad request: {str(e)}")
+            logger.warning(f"[Anthropic] Bad request: {describe_error(e)}")
             error_str = str(e).lower()
             if (
                 "prompt is too long" in error_str
@@ -1093,7 +1127,7 @@ class AnthropicClient(LLMClientBase):
                 )
 
         if isinstance(e, anthropic.AuthenticationError):
-            logger.warning(f"[Anthropic] Authentication error: {str(e)}")
+            logger.warning(f"[Anthropic] Authentication error: {describe_error(e)}")
             return LLMAuthenticationError(
                 message=f"Authentication failed with Anthropic: {str(e)}",
                 code=ErrorCode.INTERNAL_SERVER_ERROR,
@@ -1101,7 +1135,7 @@ class AnthropicClient(LLMClientBase):
             )
 
         if isinstance(e, anthropic.PermissionDeniedError):
-            logger.warning(f"[Anthropic] Permission denied: {str(e)}")
+            logger.warning(f"[Anthropic] Permission denied: {describe_error(e)}")
             return LLMPermissionDeniedError(
                 message=f"Permission denied by Anthropic: {str(e)}",
                 code=ErrorCode.INTERNAL_SERVER_ERROR,
@@ -1109,7 +1143,7 @@ class AnthropicClient(LLMClientBase):
             )
 
         if isinstance(e, anthropic.NotFoundError):
-            logger.warning(f"[Anthropic] Resource not found: {str(e)}")
+            logger.warning(f"[Anthropic] Resource not found: {describe_error(e)}")
             return LLMNotFoundError(
                 message=f"Resource not found in Anthropic: {str(e)}",
                 code=ErrorCode.INTERNAL_SERVER_ERROR,
@@ -1117,7 +1151,7 @@ class AnthropicClient(LLMClientBase):
             )
 
         if isinstance(e, anthropic.UnprocessableEntityError):
-            logger.warning(f"[Anthropic] Unprocessable entity: {str(e)}")
+            logger.warning(f"[Anthropic] Unprocessable entity: {describe_error(e)}")
             return LLMUnprocessableEntityError(
                 message=f"Invalid request content for Anthropic: {str(e)}",
                 code=ErrorCode.INTERNAL_SERVER_ERROR,
@@ -1127,7 +1161,7 @@ class AnthropicClient(LLMClientBase):
         if isinstance(e, anthropic.InternalServerError):
             error_str = str(e).lower()
             if "overflow" in error_str or "upstream connect error" in error_str:
-                logger.warning(f"[Anthropic] Upstream infrastructure error (transient): {str(e)}")
+                logger.warning(f"[Anthropic] Upstream infrastructure error (transient): {describe_error(e)}")
                 return LLMServerError(
                     message=f"Anthropic upstream infrastructure error (transient, may resolve on retry): {str(e)}",
                     code=ErrorCode.INTERNAL_SERVER_ERROR,
@@ -1143,7 +1177,7 @@ class AnthropicClient(LLMClientBase):
                     code=ErrorCode.INTERNAL_SERVER_ERROR,
                     details={"is_byok": is_byok},
                 )
-            logger.warning(f"[Anthropic] Internal server error: {str(e)}")
+            logger.warning(f"[Anthropic] Internal server error: {describe_error(e)}")
             return LLMServerError(
                 message=f"Anthropic internal server error: {str(e)}",
                 code=ErrorCode.INTERNAL_SERVER_ERROR,
@@ -1155,7 +1189,7 @@ class AnthropicClient(LLMClientBase):
             )
 
         if isinstance(e, anthropic.APIStatusError):
-            logger.warning(f"[Anthropic] API status error: {str(e)}")
+            logger.warning(f"[Anthropic] API status error: {describe_error(e)}")
             if (hasattr(e, "status_code") and e.status_code == 402) or is_insufficient_credits_message(str(e)):
                 msg = str(e)
                 return LLMInsufficientCreditsError(
@@ -1164,7 +1198,7 @@ class AnthropicClient(LLMClientBase):
                     details={"status_code": getattr(e, "status_code", None), "is_byok": is_byok},
                 )
             if hasattr(e, "status_code") and e.status_code == 413:
-                logger.warning(f"[Anthropic] Request too large (413): {str(e)}")
+                logger.warning(f"[Anthropic] Request too large (413): {describe_error(e)}")
                 return ContextWindowExceededError(
                     message=f"Request too large for Anthropic (413): {str(e)}",
                     details={"is_byok": is_byok},
@@ -1322,11 +1356,10 @@ class AnthropicClient(LLMClientBase):
         else:
             # Log the full response for debugging
             logger.error(
-                "[Anthropic] Received response with empty content. Response ID: %s, Model: %s, Stop reason: %s, Full response: %s",
+                "[Anthropic] Received response with empty content. Response ID: %s, Model: %s, Stop reason: %s",
                 response.id,
                 response.model,
                 response.stop_reason,
-                json.dumps(response_data),
             )
             raise LLMEmptyResponseError(
                 message=f"LLM provider returned empty content in response (ID: {response.id}, model: {response.model}, stop_reason: {response.stop_reason})",

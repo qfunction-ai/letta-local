@@ -41,6 +41,7 @@ from letta.services.helpers.id_scope_helper import assert_id_in_organization_asy
 from letta.services.mcp.oauth_utils import MCPOAuthSession, drill_down_exception, oauth_stream_event
 from letta.services.mcp.stdio_client import AsyncStdioMCPClient
 from letta.services.mcp.types import OauthStreamEvent
+from letta.services.mcp_server_manager import MCPStdioConnectError
 from letta.settings import tool_settings
 from letta.validators import ToolId
 
@@ -402,7 +403,7 @@ async def run_tool_from_source(
     """
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
 
-    # v0.16.38 (R-1): env vars carrying the server password reopen L-3
+    # v0.16.38: env vars carrying the server password reopen
     from letta.security.server_credentials import reject_sensitive_env_vars
 
     try:
@@ -466,7 +467,9 @@ async def _mcp_server_is_stdio(server, actor, mcp_server_name: str) -> bool:
     from sqlalchemy import select
 
     from letta.orm.mcp_server import MCPServer as MCPServerModel
-    from letta.server.db import db_registry
+    from letta.server import db as _db_module
+
+    db_registry = _db_module.db_registry
 
     async with db_registry.async_session() as session:
         row = (
@@ -483,7 +486,9 @@ async def _mcp_server_in_org(server, actor, mcp_server_name: str) -> None:
     from sqlalchemy import select
 
     from letta.orm.mcp_server import MCPServer as MCPServerModel
-    from letta.server.db import db_registry
+    from letta.server import db as _db_module
+
+    db_registry = _db_module.db_registry
 
     async with db_registry.async_session() as session:
         row = (
@@ -642,12 +647,12 @@ async def add_mcp_server_to_config(
         refuse_app_stdio_mcp(http_request, request)
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
 
-    # v0.16.42 R2S-8: the stdio check comes first, for both storage modes. With
+    # the stdio check comes first, for both storage modes. With
     # MCP_READ_FROM_CONFIG=true it used to be skipped.
     if isinstance(request, StdioServerConfig) and tool_settings.mcp_disable_stdio:
         raise HTTPException(
             status_code=400,
-            detail="stdio is not supported in the current environment, please use a self-hosted Letta server in order to add a stdio MCP server",
+            detail="stdio is not supported in the current environment, please use a self-hosted Theta server in order to add a stdio MCP server",
         )
 
     if tool_settings.mcp_read_from_config:
@@ -657,7 +662,16 @@ async def add_mcp_server_to_config(
         # log to DB
         # Create MCP server and optimistically sync tools
         # The mcp_manager will handle encryption of sensitive fields
-        await server.mcp_manager.create_mcp_server_from_config_with_tools(request, actor=actor)
+        try:
+            await server.mcp_manager.create_mcp_server_from_config_with_tools(request, actor=actor)
+        except MCPStdioConnectError as e:
+            # exactly and only the stdio connect failure is a
+            # client-facing 400; the fixed message names the command
+            raise HTTPException(
+                status_code=400,
+                detail=f"Failed to create the MCP server: could not connect to the configured command '{e.command}'. "
+                "Check that the command exists in this image.",
+            )
 
         # TODO: don't do this in the future (just return MCPServer)
         all_servers = await server.mcp_manager.list_mcp_servers(actor=actor)
@@ -856,7 +870,7 @@ async def connect_mcp_server(
                     yield oauth_stream_event(OauthStreamEvent.ERROR, message="OAuth not supported for stdio")
                     return
                 # Continue to OAuth flow
-                logger.info(f"Attempting OAuth flow for {request}...")
+                logger.info(f"Attempting OAuth flow for {request.server_name!r}...")
             except Exception as e:
                 yield oauth_stream_event(OauthStreamEvent.ERROR, message=f"Connection failed: {str(e)}")
                 return
@@ -1037,7 +1051,8 @@ async def mcp_oauth_callback(
         return {"status": "success", "message": "Authorization successful", "server_url": success.server_url}
 
     except Exception as e:
-        logger.error(f"OAuth callback error: {e}")
+        # the text of a database error holds the statement's values, and the state is one of them
+        logger.error(f"OAuth callback error: {type(e).__name__}")
         return {"status": "error", "message": f"OAuth callback failed: {str(e)}"}
 
 

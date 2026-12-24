@@ -45,8 +45,8 @@ async def test_post_push_sync_runs_after_stream_close(monkeypatch):
             return DummyActor()
 
     class DummyAgentManager:
-        async def get_agent_by_id_async(self, **kwargs):
-            return object()
+        async def validate_agent_exists_async(self, agent_id, actor):
+            assert (agent_id, actor.id) == ("agent-123", "user-123")
 
     class DummyServer:
         user_manager = DummyUserManager()
@@ -95,7 +95,7 @@ async def test_post_push_sync_runs_after_stream_close(monkeypatch):
         path=path,
         request=request,
         server=DummyServer(),
-        headers=HeaderParams(actor_id="user-123"),
+        headers=HeaderParams(actor_id="user-123", actor=DummyActor()),
     )
 
     body = b""

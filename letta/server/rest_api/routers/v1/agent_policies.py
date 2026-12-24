@@ -334,6 +334,8 @@ async def record_validation_opt_out(metadata, agent_id: str, actor=None, princip
         )
     else:
         set_by = principal_storage or "unknown"
+        # the event names the app by its id, as every other event does
+        by_app = set_by.startswith("app:")
         await manager.revoke(agent_id=agent_id, kind="content_validation_off")
         await AuditLogger().log(
             agent_id=agent_id,
@@ -341,8 +343,8 @@ async def record_validation_opt_out(metadata, agent_id: str, actor=None, princip
             event_type="validation_opt_out_revoked",
             event_data={"set_by": set_by},
             actor_id=getattr(actor, "id", None),
-            principal_id="admin",
-            principal_scope="deployment",
+            principal_id=set_by.removeprefix("app:") if by_app or set_by == "admin" else None,
+            principal_scope="app" if by_app else ("deployment" if set_by == "admin" else None),
         )
 
 
@@ -407,7 +409,9 @@ async def _load_policy(agent_id: str, actor) -> ToolCallPolicy:
     from sqlalchemy import select
 
     from letta.orm.tool_call_policy import ToolCallPolicyModel
-    from letta.server.db import db_registry
+    from letta.server import db as _db_module
+
+    db_registry = _db_module.db_registry
 
     _org_id = actor.organization_id
 
@@ -424,10 +428,10 @@ async def _load_policy(agent_id: str, actor) -> ToolCallPolicy:
     return ToolCallPolicy()  # default: allow all
 
 
-async def _save_policy(agent_id: str, actor, policy: ToolCallPolicy, method: str) -> None:
+async def _save_policy(agent_id: str, actor, policy: ToolCallPolicy, method: str, attribution) -> None:
     """Save a policy to the DB. Creates or updates.
 
-    v0.16.37 (L-13): every mutation is audited — a policy change is a
+    v0.16.37: every mutation is audited — a policy change is a
     security-relevant event (a deny rule removed is an attack the old
     policy would have stopped). The audit event is written AFTER the save
     commits, in its own session: audit_log is fail-open by design (never
@@ -439,7 +443,9 @@ async def _save_policy(agent_id: str, actor, policy: ToolCallPolicy, method: str
     from sqlalchemy.exc import IntegrityError
 
     from letta.orm.tool_call_policy import ToolCallPolicyModel
-    from letta.server.db import db_registry
+    from letta.server import db as _db_module
+
+    db_registry = _db_module.db_registry
 
     _org_id = actor.organization_id
     policy_dict = policy.model_dump()
@@ -465,7 +471,7 @@ async def _save_policy(agent_id: str, actor, policy: ToolCallPolicy, method: str
 
             await session.flush()
 
-    # v0.16.42 P0-3: one policy per agent (UNIQUE agent_id). Two concurrent first saves
+    # v0.16.42: one policy per agent (UNIQUE agent_id). Two concurrent first saves
     # used to insert two rows, after which the agent failed closed to deny-all and its
     # policy could not be read, saved or deleted. Now the losing insert fails on the
     # constraint (its transaction is rolled back) and is retried once: the retry finds
@@ -476,7 +482,7 @@ async def _save_policy(agent_id: str, actor, policy: ToolCallPolicy, method: str
         await _create_or_update()
 
     # Audit the mutation (fail-open; see docstring for ordering rationale)
-    from letta.security.audit import Attribution, AuditLogger
+    from letta.security.audit import AuditLogger
     from letta.security.audit_helpers import log_policy_updated
 
     await log_policy_updated(
@@ -485,7 +491,7 @@ async def _save_policy(agent_id: str, actor, policy: ToolCallPolicy, method: str
         actor,
         policy.model_dump(),
         method,
-        attribution=Attribution(principal_id="admin", idp_issuer=None, idp_subject=None, principal_scope="deployment"),
+        attribution=attribution,
     )
 
 
@@ -509,7 +515,9 @@ async def _resolve_agent_at_deployment_scope(agent_id: str) -> str:
     from sqlalchemy import select
 
     from letta.orm.agent import Agent as AgentModel
-    from letta.server.db import db_registry
+    from letta.server import db as _db_module
+
+    db_registry = _db_module.db_registry
 
     async with db_registry.async_session() as session:
         row = (await session.execute(select(AgentModel).where(AgentModel.id == agent_id))).scalar_one_or_none()
@@ -528,7 +536,9 @@ async def _set_stored_loop_detection(agent_id: str, agent_org_id: str, enabled: 
 
     from letta.orm.tool_call_policy import ToolCallPolicyModel
     from letta.security.policy import LoopDetectionConfig, ToolCallPolicy
-    from letta.server.db import db_registry
+    from letta.server import db as _db_module
+
+    db_registry = _db_module.db_registry
 
     async with db_registry.async_session() as session:
         # agent_id is the unique key (uq_tool_call_policies_agent_id):
@@ -620,7 +630,7 @@ async def update_tool_call_policy(
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     await _verify_agent_access(agent_id, server, actor)
     policy = _to_policy(request)
-    await _save_policy(agent_id, actor, policy, method="put")
+    await _save_policy(agent_id, actor, policy, method="put", attribution=headers.attribution)
     # a PUT always defines loop_detection: keep the provenance row in step
     await _record_loop_detection_opt_out(agent_id, actor, policy)
     return _to_response(agent_id, policy)
@@ -665,7 +675,7 @@ async def patch_tool_call_policy(
     if request.loop_detection is not None:
         existing.loop_detection = _to_loop_detection(request.loop_detection)
 
-    await _save_policy(agent_id, actor, existing, method="patch")
+    await _save_policy(agent_id, actor, existing, method="patch", attribution=headers.attribution)
     # touch the provenance row only when THIS request set loop_detection:
     # a PATCH of other fields must never re-run the admin-disable write
     # (an insert there would 500 or forge an admin audit event on an app
@@ -732,12 +742,14 @@ async def delete_tool_call_policy(
     from sqlalchemy import select
 
     from letta.orm.tool_call_policy import ToolCallPolicyModel
-    from letta.server.db import db_registry
+    from letta.server import db as _db_module
+
+    db_registry = _db_module.db_registry
 
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     await _verify_agent_access(agent_id, server, actor)
 
-    # Capture the policy being deleted for the audit trail (v0.16.37, L-13).
+    # Capture the policy being deleted for the audit trail (v0.16.37).
     # The plan asserted no DELETE endpoint existed — it does, and it is the
     # most dangerous mutation: it silently removes every deny rule.
     deleted_policy = await _load_policy(agent_id, actor)
@@ -757,7 +769,7 @@ async def delete_tool_call_policy(
             await session.flush()
 
     # Audit the reset (fail-open, after commit — same rationale as _save_policy)
-    from letta.security.audit import Attribution, AuditLogger
+    from letta.security.audit import AuditLogger
     from letta.security.audit_helpers import log_policy_updated
 
     await log_policy_updated(
@@ -766,7 +778,7 @@ async def delete_tool_call_policy(
         actor,
         deleted_policy.model_dump(),
         method="delete",
-        attribution=Attribution(principal_id="admin", idp_issuer=None, idp_subject=None, principal_scope="deployment"),
+        attribution=headers.attribution,
     )
 
     # Return the default policy with all 5 fields
@@ -921,7 +933,8 @@ async def set_run_budget_increase(
         raise HTTPException(status_code=403, detail="budget increases need the admin credential")
 
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
-    await _verify_agent_access(agent_id, server, actor)
+    # the agent usually belongs to an app's organization, not the admin's
+    agent_org_id = await _resolve_agent_at_deployment_scope(agent_id)
 
     from letta.orm.app_security_managers import AgentSecurityOverrideManager
     from letta.security.audit import AuditLogger
@@ -934,7 +947,7 @@ async def set_run_budget_increase(
     )
     await AuditLogger().log(
         agent_id=agent_id,
-        organization_id=getattr(actor, "organization_id", None),
+        organization_id=agent_org_id,
         event_type="budget_increase_override_recorded",
         event_data={"token_budget_run": request.token_budget_run},
         actor_id=getattr(actor, "id", None),
@@ -962,7 +975,8 @@ async def revoke_run_budget_increase(
         raise HTTPException(status_code=403, detail="budget increases need the admin credential")
 
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
-    await _verify_agent_access(agent_id, server, actor)
+    # the agent usually belongs to an app's organization, not the admin's
+    agent_org_id = await _resolve_agent_at_deployment_scope(agent_id)
 
     from letta.orm.app_security_managers import AgentSecurityOverrideManager
     from letta.security.audit import AuditLogger
@@ -970,7 +984,7 @@ async def revoke_run_budget_increase(
     await AgentSecurityOverrideManager().revoke(agent_id=agent_id, kind="budget_increase")
     await AuditLogger().log(
         agent_id=agent_id,
-        organization_id=getattr(actor, "organization_id", None),
+        organization_id=agent_org_id,
         event_type="budget_increase_override_revoked",
         event_data={},
         actor_id=getattr(actor, "id", None),

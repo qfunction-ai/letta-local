@@ -64,11 +64,21 @@ class TokenBudget:
         max_step_tokens: int | None = None,
         context_window_limit: int | None = None,
         context_window_ratio: float = 0.7,
+        compaction_trigger: int | None = None,
+        context_ratio_is_explicit: bool = False,
     ) -> None:
         self.max_run_tokens = max_run_tokens
         self.max_step_tokens = max_step_tokens
         self.context_window_limit = context_window_limit
         self.context_window_ratio = context_window_ratio
+        # floors the context-ratio limit at the loop's compaction
+        # trigger. Set ONLY for the default (no explicit per-agent ratio):
+        # an explicit app ratio is deliberate headroom and keeps its exact
+        # value. None on loops without compaction (v1/v2).
+        self.compaction_trigger = compaction_trigger
+        # an explicit ratio is a hard stop: compaction does not get to
+        # shrink the context first
+        self.context_ratio_is_explicit = context_ratio_is_explicit
         self._run_tokens_used: int = 0
 
     def check(
@@ -119,6 +129,10 @@ class TokenBudget:
         #    OOM the model.
         if self.context_window_limit is not None:
             effective_limit = int(self.context_window_limit * self.context_window_ratio)
+            if self.compaction_trigger is not None:
+                # the ratio stop fires only at-or-above the compaction
+                # trigger: compaction owns the range between them
+                effective_limit = max(effective_limit, int(self.compaction_trigger))
             context_tokens = current_context_tokens if current_context_tokens is not None else total_run_tokens
             if context_tokens > effective_limit:
                 return TokenBudgetDecision(
@@ -133,6 +147,18 @@ class TokenBudget:
                 )
 
         return TokenBudgetDecision(exceeded=False, reason="", budget_type="")
+
+    def context_window_effective_limit(self) -> int | None:
+        """The effective context-ratio limit this budget enforces: the
+        clamped ratio applied to the window, floored at the compaction
+        trigger when one was given (the default case). None when no
+        context window is known."""
+        if self.context_window_limit is None:
+            return None
+        effective_limit = int(self.context_window_limit * self.context_window_ratio)
+        if self.compaction_trigger is not None:
+            effective_limit = max(effective_limit, int(self.compaction_trigger))
+        return effective_limit
 
     @property
     def run_tokens_used(self) -> int:
@@ -153,6 +179,11 @@ def enforce_budget_override(agent: object) -> None:
     Call it immediately after _handle_ai_response returns.
     """
     if getattr(agent, "_budget_exceeded", False):
+        # NOTE: a default-floor context_window overage does NOT set
+        # _budget_exceeded — it routes to the loop's compaction first
+        # (the stop fires only if the context is still above the limit
+        # after the compaction attempt). Only step/run budgets and
+        # explicit-ratio context trips set the flag.
         agent.should_continue = False
         if agent.stop_reason is None:
             from letta.schemas.letta_stop_reason import LettaStopReason, StopReasonType

@@ -1,7 +1,7 @@
-"""I29-1: the landlock_net_port_attr struct must match the kernel layout
+"""the landlock_net_port_attr struct must match the kernel layout
 (allowed_access FIRST, port SECOND) — the reversed pack made every net
-rule EINVAL, degrading the sandbox to net-unrestricted (I28-1), which
-I28-2's fail-closed then turned into "all network tools refused
+rule EINVAL, degrading the sandbox to net-unrestricted, which
+'s fail-closed then turned into "all network tools refused
 everywhere"."""
 
 import struct

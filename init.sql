@@ -1,17 +1,10 @@
 -- Title: Init Letta Database
 
 -- Fetch the docker secrets, if they are available.
--- Otherwise fall back to environment variables, or hardwired 'letta'
+-- Otherwise fall back to environment variables.
 \set db_user `([ -r /var/run/secrets/letta-user ] && cat /var/run/secrets/letta-user) || echo "${POSTGRES_USER:-letta}"`
-\set db_password `([ -r /var/run/secrets/letta-password ] && cat /var/run/secrets/letta-password) || echo "${POSTGRES_PASSWORD:-letta}"`
 \set db_name `([ -r /var/run/secrets/letta-db ] && cat /var/run/secrets/letta-db) || echo "${POSTGRES_DB:-letta}"`
 
--- CREATE USER :"db_user"
---     WITH PASSWORD :'db_password'
---     NOCREATEDB
---     NOCREATEROLE
---     ;
---
 -- CREATE DATABASE :"db_name"
 --     WITH
 --     OWNER = :"db_user"

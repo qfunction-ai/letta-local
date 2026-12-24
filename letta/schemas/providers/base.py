@@ -41,7 +41,7 @@ class Provider(ProviderBase):
 
     @classmethod
     def __pydantic_init_subclass__(cls, **kwargs):
-        # v0.16.43 item 1: a provider the operator hasn't turned on (LETTA_CLOUD_PROVIDERS) can't be checked or
+        # v0.16.43: a provider the operator hasn't turned on (LETTA_CLOUD_PROVIDERS) can't be checked or
         # listed: these methods call the provider. See letta/llm_api/provider_posture.py.
         super().__pydantic_init_subclass__(**kwargs)
         from letta.llm_api.provider_posture import PROVIDER_GATED, gate_class, gate_provider_method
@@ -177,7 +177,7 @@ class Provider(ProviderBase):
         Returns:
             str: The handle for the model.
         """
-        # v0.16.42 K-9: a BYOK provider's handles always start with its own name. The fixed
+        # a BYOK provider's handles always start with its own name. The fixed
         # prefixes (openai-proxy, baseten, a vLLM/SGLang/OpenAI-compatible handle_base) name
         # server providers' models; a BYOK provider using one would share the server's handles,
         # and an org's own model wins a handle lookup, so it would take over the server's model.

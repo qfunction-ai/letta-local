@@ -8,7 +8,7 @@ from letta.helpers.json_helpers import sanitize_unicode_surrogates
 from letta.llm_api.anthropic_client import AnthropicClient
 from letta.llm_api.http_clients import provider_async_anthropic_client, provider_sync_anthropic_client
 from letta.llm_api.key_binding import resolve_api_key
-from letta.log import get_logger
+from letta.log import describe_error, get_logger
 from letta.otel.tracing import trace_method
 from letta.schemas.agent import AgentType
 from letta.schemas.enums import ProviderCategory
@@ -43,7 +43,7 @@ class MiniMaxClient(AnthropicClient):
         byok_key, _, _ = self.get_byok_overrides(llm_config)
 
         # Always use model_endpoint for base_url (works for both base and BYOK providers).
-        # v0.16.42 K-1b.3: the key is bound to it — the server MiniMax key only to the configured
+        # the key is bound to it — the server MiniMax key only to the configured
         # MiniMax base, a BYOK key only for its own config.
         base_url = llm_config.model_endpoint
         api_key = resolve_api_key(
@@ -65,7 +65,7 @@ class MiniMaxClient(AnthropicClient):
         byok_key, _, _ = await self.get_byok_overrides_async(llm_config)
 
         # Always use model_endpoint for base_url (works for both base and BYOK providers).
-        # v0.16.42 K-1b.3: the key is bound to it — the server MiniMax key only to the configured
+        # the key is bound to it — the server MiniMax key only to the configured
         # MiniMax base, a BYOK key only for its own config.
         base_url = llm_config.model_endpoint
         api_key = resolve_api_key(
@@ -110,7 +110,7 @@ class MiniMaxClient(AnthropicClient):
             if "streaming is required" in str(e).lower():
                 logger.warning(
                     "[MiniMax] Non-streaming request rejected. Falling back to streaming mode. Error: %s",
-                    str(e),
+                    describe_error(e),
                 )
                 return await self._request_via_streaming(request_data, llm_config, betas=[])
             raise
@@ -130,7 +130,7 @@ class MiniMaxClient(AnthropicClient):
         try:
             return await client.beta.messages.create(**request_data)
         except Exception as e:
-            logger.error(f"Error streaming MiniMax request: {e}")
+            logger.error(f"Error streaming MiniMax request: {describe_error(e)}")
             raise e
 
     @trace_method
@@ -162,15 +162,20 @@ class MiniMaxClient(AnthropicClient):
             system,
         )
 
-        # MiniMax temperature range is (0.0, 1.0], recommended value: 1
-        if data.get("temperature") is not None:
-            temp = data["temperature"]
+        # MiniMax temperature range is (0.0, 1.0], recommended value: 1.
+        # API version 2026-10-21 removed temperature from the SDK's typed
+        # parameters (the Anthropic API 400s on it), but MiniMax's backend
+        # still accepts it, so it rides in extra_body: the SDK sends
+        # extra_body's keys in the request body without type-checking them.
+        temp = llm_config.temperature
+        if temp is not None:
             if temp <= 0:
-                data["temperature"] = 0.01  # Minimum valid value (exclusive of 0)
-                logger.warning(f"[MiniMax] Temperature {temp} is invalid. Clamped to 0.01.")
+                temp = 0.01  # Minimum valid value (exclusive of 0)
+                logger.warning(f"[MiniMax] Temperature {llm_config.temperature} is invalid. Clamped to 0.01.")
             elif temp > 1.0:
-                data["temperature"] = 1.0  # Maximum valid value
-                logger.warning(f"[MiniMax] Temperature {temp} is invalid. Clamped to 1.0.")
+                temp = 1.0  # Maximum valid value
+                logger.warning(f"[MiniMax] Temperature {llm_config.temperature} is invalid. Clamped to 1.0.")
+            data["extra_body"] = {"temperature": temp}
 
         # MiniMax ignores these Anthropic-specific parameters, but we can remove them
         # to avoid potential issues (they won't cause errors, just ignored)

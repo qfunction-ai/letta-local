@@ -1,4 +1,4 @@
-# Letta Configuration File
+# Theta Configuration File
 # Place at ~/.letta/conf.yaml, ./conf.yaml, or set LETTA_CONFIG_PATH
 # Environment variables take precedence over config file values
 #
@@ -82,12 +82,26 @@ letta:
     # password: ""
 
   disable_tracing: false
-  llm_api_logging: true
+  # llm_api_logging: true
   track_last_agent_run: false
   track_errored_messages: true
   track_stop_reason: true
   track_agent_run: true
-  track_provider_trace: true
+  # track_provider_trace: false
+  #
+  # Provider trace capture is OFF by default in this release (the raw
+  # provider request and response are recorded when it is on).
+  #
+  # These two keys are COMMENTED OUT on purpose. This file is the
+  # PROJECT config, and the loader reads the USER config
+  # (~/.letta/conf.yaml) first and this one LAST — the last file wins.
+  # In the image the working directory is /app, so a key set here would
+  # override what an operator set in their own file. Leaving them out
+  # means the settings default applies (capture off), and an operator who
+  # wants traces sets track_provider_trace: true in THEIR file.
+  #
+  # An operator whose file was copied from the old template keeps
+  # track_provider_trace: true — an explicit True stays on.
 
   # =============================================================================
   # Uvicorn (LETTA_UVICORN_*)
