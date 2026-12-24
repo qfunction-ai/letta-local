@@ -31,6 +31,7 @@ from anthropic.types.beta import (
 
 from letta.constants import DEFAULT_MESSAGE_TOOL, DEFAULT_MESSAGE_TOOL_KWARG
 from letta.errors import LLMEmptyResponseError
+from letta.llm_api.finish_reason import translate_finish_reason
 from letta.local_llm.constants import INNER_THOUGHTS_KWARG
 from letta.log import describe_error, get_logger
 from letta.schemas.letta_message import (
@@ -116,6 +117,10 @@ class AnthropicStreamingInterface:
         # usage trackers
         self.input_tokens = 0
         self.output_tokens = 0
+
+        # Why the model stopped, in our names. None when the provider
+        # did not say: Anthropic sends null until the message ends.
+        self.finish_reason: Optional[str] = None
         self.model = None
 
         # reasoning object trackers
@@ -616,6 +621,13 @@ class AnthropicStreamingInterface:
             # Per Anthropic docs: "The token counts shown in the usage field of the
             # message_delta event are *cumulative*." So we assign, not accumulate.
             self.output_tokens = event.usage.output_tokens
+            # The reason the model stopped: max_tokens means the answer
+            # was cut at the limit, and becomes "length". A reason that
+            # is absent, or an empty text, leaves the one we have.
+            stop_reason = getattr(getattr(event, "delta", None), "stop_reason", None)
+            the_reason = translate_finish_reason(stop_reason)
+            if the_reason is not None:
+                self.finish_reason = the_reason
         elif isinstance(event, BetaRawMessageStopEvent):
             # Check if any content was produced during the stream
             # Empty responses (no text and no tool calls) should raise an error
@@ -669,6 +681,10 @@ class SimpleAnthropicStreamingInterface:
         # usage trackers
         self.input_tokens = 0
         self.output_tokens = 0
+
+        # Why the model stopped, in our names. None when the provider
+        # did not say: Anthropic sends null until the message ends.
+        self.finish_reason: Optional[str] = None
         self.model = None
 
         # reasoning object trackers
@@ -1046,6 +1062,11 @@ class SimpleAnthropicStreamingInterface:
             # Per Anthropic docs: "The token counts shown in the usage field of the
             # message_delta event are *cumulative*." So we assign, not accumulate.
             self.output_tokens = event.usage.output_tokens
+            # The reason the model stopped: max_tokens means the answer
+            # was cut at the limit, and becomes "length".
+            stop_reason = getattr(getattr(event, "delta", None), "stop_reason", None)
+            if stop_reason is not None:
+                self.finish_reason = translate_finish_reason(stop_reason)
 
         elif isinstance(event, BetaRawMessageStopEvent):
             # Check if any content was produced during the stream

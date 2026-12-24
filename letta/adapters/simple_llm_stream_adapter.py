@@ -272,6 +272,10 @@ class SimpleLLMStreamAdapter(LettaLLMStreamAdapter):
                     self._finish_reason = incomplete_reason
                 elif getattr(resp, "status", None) == "completed":
                     self._finish_reason = "stop"
+            elif getattr(self.interface, "finish_reason", None) is not None:
+                # The chat completions interfaces keep the provider's
+                # reason as it arrives, in our names.
+                self._finish_reason = self.interface.finish_reason
 
             # Log request and response data
             self.log_provider_trace(step_id=step_id, actor=actor)

@@ -1919,6 +1919,10 @@ _THE_STOP_REASON_TABLE: dict[StopReasonType, tuple[Optional[str], Optional[str]]
     StopReasonType.invalid_llm_response: ("error", "the run ended in an error"),
     StopReasonType.invalid_tool_call: ("error", "the run ended in an error"),
     StopReasonType.no_tool_call: ("error", "the run ended in an error"),
+    # The run's OWN token budget ran out: that is an error. The MODEL's
+    # answer being cut is a different thing, and it is handled by the
+    # caller of this table, which knows whether the model's output was
+    # truncated (see LettaStopReason.model_output_truncated).
     StopReasonType.max_tokens_exceeded: ("error", "the run ended in an error"),
     StopReasonType.max_wall_clock_exceeded: ("error", "the run ended in an error"),
     StopReasonType.context_window_overflow_in_system_prompt: ("error", "the run ended in an error"),
@@ -2400,6 +2404,13 @@ class OpenAIChatCompletionsStreamTransformer:
                 elif isinstance(chunk, LettaStopReason):
                     self._the_saw_a_stop_reason = True
                     the_finish_reason, the_error_message = _the_finish_reason(chunk.stop_reason)
+                    if the_error_message is not None and getattr(chunk, "model_output_truncated", False):
+                        # The MODEL's own answer was cut short: this is
+                        # not a failure of the run. The text that came is
+                        # the answer, and the finish_reason says it was
+                        # cut - as OpenAI's own API does.
+                        the_finish_reason = "length"
+                        the_error_message = None
                     if the_error_message is not None:
                         # a failed stop is an ERROR event, never a 200
                         # with empty content.

@@ -30,6 +30,7 @@ from anthropic.types.beta import (
     BetaToolUseBlock,
 )
 
+from letta.llm_api.finish_reason import translate_finish_reason
 from letta.log import describe_error, get_logger
 from letta.schemas.letta_message import (
     ApprovalRequestMessage,
@@ -123,6 +124,10 @@ class SimpleAnthropicStreamingInterface:
         # usage trackers
         self.input_tokens = 0
         self.output_tokens = 0
+
+        # Why the model stopped, in our names. None when the provider
+        # did not say: Anthropic sends null until the message ends.
+        self.finish_reason: Optional[str] = None
         self.model = None
 
         # cache tracking (Anthropic-specific)
@@ -544,6 +549,13 @@ class SimpleAnthropicStreamingInterface:
             # Per Anthropic docs: "The token counts shown in the usage field of the
             # message_delta event are *cumulative*." So we assign, not accumulate.
             self.output_tokens = event.usage.output_tokens
+            # The reason the model stopped: max_tokens means the answer
+            # was cut at the limit, and becomes "length". A reason that
+            # is absent, or an empty text, leaves the one we have.
+            stop_reason = getattr(getattr(event, "delta", None), "stop_reason", None)
+            the_reason = translate_finish_reason(stop_reason)
+            if the_reason is not None:
+                self.finish_reason = the_reason
 
         elif isinstance(event, BetaRawMessageStopEvent):
             # Update raw_usage with final accumulated values for accurate provider trace logging

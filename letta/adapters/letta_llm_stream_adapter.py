@@ -221,6 +221,13 @@ class LettaLLMStreamAdapter(LettaLLMAdapter):
             except Exception:
                 self.message_id = None
 
+            # Why the model stopped, in our names. The interface keeps
+            # it as it arrives; None when the provider did not say.
+            try:
+                self._finish_reason = getattr(self.interface, "finish_reason", None)
+            except Exception:
+                self._finish_reason = None
+
             # Log request and response data
             self.log_provider_trace(step_id=step_id, actor=actor)
 

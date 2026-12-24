@@ -809,22 +809,20 @@ class GoogleVertexClient(LLMClientBase):
                     # OpenAI: 'stop', 'length', 'function_call', 'content_filter', null
                     #   see: https://platform.openai.com/docs/guides/text-generation/chat-completions-api
                     # Google AI API: FINISH_REASON_UNSPECIFIED, STOP, MAX_TOKENS, SAFETY, RECITATION, OTHER
-                    #   see: https://ai.google.dev/api/python/google/ai/generativelanguage/Candidate/FinishReason
+                    #   see: https://ai.google.dev/api/python/google/ai/generativelanguage/Candidate/FinishReaso
+                    #
+                    # The table of words is the shared one
+                    # (letta/llm_api/finish_reason.py), so that the streaming
+                    # path and this path cannot drift apart.
+                    from letta.llm_api.finish_reason import translate_finish_reason
+
                     finish_reason = candidate.finish_reason.value
-                    if finish_reason == "STOP":
-                        openai_finish_reason = (
-                            "function_call"
-                            if openai_response_message.tool_calls is not None and len(openai_response_message.tool_calls) > 0
-                            else "stop"
-                        )
-                    elif finish_reason == "MAX_TOKENS":
-                        openai_finish_reason = "length"
-                    elif finish_reason == "SAFETY":
-                        openai_finish_reason = "content_filter"
-                    elif finish_reason == "RECITATION":
-                        openai_finish_reason = "content_filter"
-                    else:
+                    openai_finish_reason = translate_finish_reason(finish_reason)
+                    if openai_finish_reason is None:
                         raise LLMServerError(f"Unrecognized finish reason in Google AI response: {finish_reason}")
+                    if openai_finish_reason == "stop" and openai_response_message.tool_calls is not None and len(openai_response_message.tool_calls) > 0:
+                        # a call from Gemini still arrives as a call
+                        openai_finish_reason = "tool_calls"
 
                     choices.append(
                         Choice(

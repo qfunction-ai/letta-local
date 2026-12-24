@@ -3071,7 +3071,14 @@ class LettaAgentV3(LettaAgentV2):
             # No required tools remaining → end turn
             # Check if the LLM hit max_tokens (finish_reason == "length")
             if finish_reason == "length":
-                return False, None, LettaStopReason(stop_reason=StopReasonType.max_tokens_exceeded.value)
+                # The MODEL's own answer was cut at the limit: the turn
+                # ends with the token limit, and it says so, so that the
+                # OpenAI endpoint can answer with the text and
+                # finish_reason "length" instead of an error.
+                return False, None, LettaStopReason(
+                    stop_reason=StopReasonType.max_tokens_exceeded.value,
+                    model_output_truncated=True,
+                )
             return False, None, LettaStopReason(stop_reason=StopReasonType.end_turn.value)
         else:
             if tool_rule_violated:

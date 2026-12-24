@@ -1099,7 +1099,10 @@ class OpenAIClient(LLMClientBase):
                     )
                     choice.message.tool_calls = [tool_call]
                     choice.message.content = None  # Clear text content since it was a tool call
-                    choice.finish_reason = "tool_calls"
+                    # The provider's own reason survives: an answer that was
+                    # cut at the limit keeps "length", and the loop can tell.
+                    if choice.finish_reason in (None, "stop"):
+                        choice.finish_reason = "tool_calls"
                 else:
                     # No tool call found in text — fall back to send_message if available
                     valid_tool_names = (getattr(llm_config, "valid_tool_names", None) or set()) if llm_config else set()
@@ -1119,7 +1122,10 @@ class OpenAIClient(LLMClientBase):
                         )
                         choice.message.tool_calls = [tool_call]
                         choice.message.content = None
-                        choice.finish_reason = "tool_calls"
+                        # The provider's own reason survives: an answer that was
+                        # cut at the limit keeps "length", and the loop can tell.
+                        if choice.finish_reason in (None, "stop"):
+                            choice.finish_reason = "tool_calls"
                     else:
                         logger.info(
                             "Prompt-based tool calling: no tool call found in text, "
@@ -1129,27 +1135,40 @@ class OpenAIClient(LLMClientBase):
                         # Keep text content, no tool calls — agent loop will
                         # produce an assistant message with this content.
                         choice.message.tool_calls = None
-                        choice.finish_reason = "stop"
+                        # The provider's own reason survives.
+                        if choice.finish_reason in (None, "tool_calls"):
+                            choice.finish_reason = "stop"
 
         # Detect empty responses (no content and no tool calls)
         # Some providers (e.g., OpenRouter/GLM-5) return these instead of an error
         if chat_completion_response.choices and len(chat_completion_response.choices) > 0:
             choice = chat_completion_response.choices[0]
             if choice.message.content is None and not choice.message.tool_calls:
-                raise LLMEmptyResponseError(
-                    message=(
-                        f"LLM provider returned empty content in response "
-                        f"(ID: {chat_completion_response.id}, model: {chat_completion_response.model}, "
-                        f"finish_reason: {choice.finish_reason})"
-                    ),
-                    code=ErrorCode.INTERNAL_SERVER_ERROR,
-                    details={
-                        "response_id": chat_completion_response.id,
-                        "model": chat_completion_response.model,
-                        "finish_reason": choice.finish_reason,
-                        "response_data": str(response_data)[:500],
-                    },
-                )
+                # An answer with only thinking, cut at the limit, is not
+                # an empty response: the model stopped at the limit, and
+                # the turn ends with the token limit.
+                #
+                # There is NO return here: the code below reads the
+                # thinking from the field `reasoning`, which is the name
+                # the newer vLLM versions use, and an early return would
+                # lose it.
+                if choice.finish_reason == "length":
+                    chat_completion_response.choices[0].message.content = ""
+                else:
+                    raise LLMEmptyResponseError(
+                        message=(
+                            f"LLM provider returned empty content in response "
+                            f"(ID: {chat_completion_response.id}, model: {chat_completion_response.model}, "
+                            f"finish_reason: {choice.finish_reason})"
+                        ),
+                        code=ErrorCode.INTERNAL_SERVER_ERROR,
+                        details={
+                            "response_id": chat_completion_response.id,
+                            "model": chat_completion_response.model,
+                            "finish_reason": choice.finish_reason,
+                            "response_data": str(response_data)[:500],
+                        },
+                    )
 
         chat_completion_response = self._fix_truncated_json_response(chat_completion_response)
 

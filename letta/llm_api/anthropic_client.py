@@ -1870,17 +1870,17 @@ def remap_finish_reason(stop_reason: str) -> str:
         "stop_sequence": One of your specified custom stop sequences was generated.
         "max_tokens": (unchanged)
 
+    The table of words is the shared one (letta/llm_api/finish_reason.py),
+    so that the streaming path and this path cannot drift apart.
     """
-    if stop_reason == "end_turn":
-        return "stop"
-    elif stop_reason == "stop_sequence":
-        return "stop"
-    elif stop_reason == "max_tokens":
-        return "length"
-    elif stop_reason == "tool_use":
-        return "function_call"
-    else:
+    from letta.llm_api.finish_reason import translate_finish_reason
+
+    the_reason = translate_finish_reason(stop_reason)
+    if the_reason is None:
+        # the provider said nothing: that is not an answer, and it is
+        # an error
         raise LLMServerError(f"Unexpected stop_reason: {stop_reason}")
+    return the_reason
 
 
 def strip_xml_tags(string: str, tag: Optional[str]) -> str:

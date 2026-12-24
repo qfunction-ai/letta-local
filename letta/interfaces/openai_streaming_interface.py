@@ -41,6 +41,7 @@ from openai.types.responses.response_stream_event import ResponseStreamEvent
 
 from letta.constants import DEFAULT_MESSAGE_TOOL, DEFAULT_MESSAGE_TOOL_KWARG
 from letta.llm_api.error_utils import is_context_window_overflow_message
+from letta.llm_api.finish_reason import translate_finish_reason
 from letta.llm_api.openai_client import is_openai_reasoning_model
 from letta.local_llm.utils import num_tokens_from_functions, num_tokens_from_messages
 from letta.log import describe_code, describe_error, get_logger
@@ -155,6 +156,10 @@ class OpenAIStreamingInterface:
         # Token counters (from OpenAI usage)
         self.input_tokens = 0
         self.output_tokens = 0
+
+        # Why the model stopped, in our names. None when the provider
+        # did not say: the provider may send null, or an empty text.
+        self.finish_reason: Optional[str] = None
 
         # Fallback token counters (using tiktoken cl200k-base)
         self.fallback_input_tokens = 0
@@ -378,6 +383,13 @@ class OpenAIStreamingInterface:
         if chunk.choices:
             choice = chunk.choices[0]
             message_delta = choice.delta
+
+            # why the model stopped, in our names. The last chunk with a
+            # reason wins; a chunk with none - or with an empty text -
+            # leaves the one we have.
+            the_reason = translate_finish_reason(choice.finish_reason)
+            if the_reason is not None:
+                self.finish_reason = the_reason
 
             if message_delta.tool_calls is not None and len(message_delta.tool_calls) > 0:
                 tool_call = message_delta.tool_calls[0]
@@ -667,6 +679,10 @@ class SimpleOpenAIStreamingInterface:
         # Token counters (from OpenAI usage)
         self.input_tokens = 0
         self.output_tokens = 0
+
+        # Why the model stopped, in our names. None when the provider
+        # did not say: the provider may send null, or an empty text.
+        self.finish_reason: Optional[str] = None
 
         # Cache and reasoning token tracking
         # None means "not reported by provider", 0 means "provider reported 0"
@@ -1050,6 +1066,14 @@ class SimpleOpenAIStreamingInterface:
         if not self.model or not self.message_id:
             self.model = chunk.model
             self.message_id = chunk.id
+
+        # why the model stopped, in our names. The last chunk with a
+        # reason wins; a chunk with none - or with an empty text -
+        # leaves the one we have.
+        if chunk.choices:
+            the_reason = translate_finish_reason(chunk.choices[0].finish_reason)
+            if the_reason is not None:
+                self.finish_reason = the_reason
 
         # track usage
         if chunk.usage:

@@ -54,7 +54,17 @@ class StopReasonType(str, Enum):
 class LettaStopReason(BaseModel):
     """
     The stop reason from Letta indicating why agent loop stopped execution.
+
+    `model_output_truncated` says that the MODEL's own last answer was
+    cut short - at the token limit, or by another way to stop early.
+    It is False when the run stopped for another reason, and a run's
+    own token budget (which is the run's, not the model's) is a
+    different thing and stays an error.
     """
 
     message_type: Literal["stop_reason"] = Field("stop_reason", description="The type of the message.")
     stop_reason: StopReasonType = Field(..., description="The reason why execution stopped.")
+    model_output_truncated: bool = Field(
+        False,
+        description="True when the model's own last answer was cut short, and the reason says why.",
+    )

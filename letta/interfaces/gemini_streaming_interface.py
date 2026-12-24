@@ -14,6 +14,7 @@ from google.genai.types import (
     GenerateContentResponse,
 )
 
+from letta.llm_api.finish_reason import translate_finish_reason
 from letta.log import describe_error, get_logger
 from letta.schemas.letta_message import (
     ApprovalRequestMessage,
@@ -107,6 +108,10 @@ class SimpleGeminiStreamingInterface:
         # Token counters
         self.input_tokens = 0
         self.output_tokens = 0
+
+        # Why the model stopped, in our names. None when the provider
+        # did not say.
+        self.finish_reason: Optional[str] = None
 
         # Cache token tracking (Gemini uses cached_content_token_count)
         # None means "not reported by provider", 0 means "provider reported 0"
@@ -274,6 +279,14 @@ class SimpleGeminiStreamingInterface:
         else:
             # NOTE: should always be len 1
             candidate = event.candidates[0]
+
+        # Why the model stopped, in our names. MAX_TOKENS means the
+        # answer was cut at the limit, and becomes "length". A reason
+        # that is absent, or an empty text, leaves the one we have.
+        the_reason = getattr(candidate, "finish_reason", None)
+        the_word = translate_finish_reason(getattr(the_reason, "value", the_reason))
+        if the_word is not None:
+            self.finish_reason = the_word
 
         if not candidate.content or not candidate.content.parts:
             return
