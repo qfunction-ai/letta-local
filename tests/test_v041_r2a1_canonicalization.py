@@ -216,9 +216,13 @@ class TestSourceShape:
 
         src = open("letta/agents/letta_agent_v3.py").read()
         assert "canonical_args[tc.id] = canonicalize_tool_args(" in src
-        assert "canonical_args.get(tc.id" in src, "exec specs must consume the canonical dict"
-        # the canary check consumes canonical too
-        assert "self.canary_checker.check(canonical_args.get(tc.id" in src
+        # the exec specs consume the canonical dict
+        assert "args = dict(canonical_args[tc.id])" in src
+        # the canary check consumes canonical too: the canonical args are
+        # kept aside as _model_args BEFORE a tool rule may replace them,
+        # so the check still sees the model's own arguments.
+        assert "_model_args, _model_text = canonical_args[tc.id], tc.function.arguments" in src
+        assert "self.canary_checker.check(_model_args)" in src
 
     def test_v2_policy_uses_canonical(self):
         src = open("letta/agents/letta_agent_v2.py").read()
