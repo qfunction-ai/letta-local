@@ -43,12 +43,12 @@ _PROVIDER_WORDS = {
     "stop": "stop",
     "end_turn": "stop",
     "stop_sequence": "stop",
-    # an answer that ended in a call. The OpenAI shape's word for it
-    # is "tool_calls", and "function_call" is its older word; Anthropic's
-    # "tool_use" becomes the OpenAI one.
+    # an answer that ended in a call. ONE word for it, everywhere:
+    # "tool_calls". Anthropic's "tool_use" and the OpenAI shape's older
+    # "function_call" both become it.
     "tool_calls": "tool_calls",
-    "function_call": "function_call",
-    "tool_use": "function_call",
+    "function_call": "tool_calls",
+    "tool_use": "tool_calls",
     # the limit
     "length": "length",
     "max_tokens": "length",

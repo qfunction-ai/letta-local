@@ -45,10 +45,12 @@ class TestTheTranslation:
         assert translate_finish_reason("model_context_window_exceeded") == "length"
 
     def test_an_answer_that_ended_in_a_call_is_a_call(self):
+        """ONE word for a call, everywhere: tool_calls."""
         assert translate_finish_reason("tool_calls") == "tool_calls"
-        # Anthropic's tool_use is the OpenAI shape's older word
-        assert translate_finish_reason("tool_use") == "function_call"
-        assert translate_finish_reason("function_call") == "function_call"
+        # Anthropic's tool_use
+        assert translate_finish_reason("tool_use") == "tool_calls"
+        # the OpenAI shape's older word
+        assert translate_finish_reason("function_call") == "tool_calls"
 
     def test_anthropic_normal_ends_are_stop(self):
         assert translate_finish_reason("end_turn") == "stop"
@@ -301,7 +303,7 @@ class TestTheWholeAnswerPaths:
         assert remap_finish_reason("end_turn") == "stop"
         assert remap_finish_reason("stop_sequence") == "stop"
         assert remap_finish_reason("max_tokens") == "length"
-        assert remap_finish_reason("tool_use") == "function_call"
+        assert remap_finish_reason("tool_use") == "tool_calls"
 
     def test_anthropic_keeps_a_word_it_does_not_know(self):
         """A word we don't know keeps its name, like everywhere else."""

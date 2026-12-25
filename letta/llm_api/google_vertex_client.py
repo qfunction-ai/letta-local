@@ -809,7 +809,7 @@ class GoogleVertexClient(LLMClientBase):
                     # OpenAI: 'stop', 'length', 'function_call', 'content_filter', null
                     #   see: https://platform.openai.com/docs/guides/text-generation/chat-completions-api
                     # Google AI API: FINISH_REASON_UNSPECIFIED, STOP, MAX_TOKENS, SAFETY, RECITATION, OTHER
-                    #   see: https://ai.google.dev/api/python/google/ai/generativelanguage/Candidate/FinishReaso
+                    #   see: https://ai.google.dev/api/python/google/ai/generativelanguage/Candidate/FinishReason
                     #
                     # The table of words is the shared one
                     # (letta/llm_api/finish_reason.py), so that the streaming

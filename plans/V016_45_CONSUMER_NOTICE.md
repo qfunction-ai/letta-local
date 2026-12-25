@@ -452,19 +452,13 @@ isn't listed here, such as `logit_bias` or `prompt_cache_retention`. The
 refusal never repeats anything the client sent.
 
 **An answer that reaches the model's output limit** ends in two ways. With
-the native API it is an error: a 500 of the type `max_tokens_exceeded`, or
-the text and then the error in a stream. On the OpenAI endpoint it is
-**the text with a 200** and `finish_reason: "length"` - as OpenAI's own API
-does - and in a stream the same, with the length in the last chunk. An
-answer with only thinking and a cut at the limit comes back with an empty
-text and the same `length`. The limit is the agent's `max_tokens`, and not
-a parameter of the request. Unless you set it, it is 16384 with Ollama and
+a vLLM server and native tool calls it is an error: a 500 of the type
+`max_tokens_exceeded`, or the text and then the error in a stream. With
+other servers, and in prompt mode, the text is cut and the answer looks
+complete (`stop`). The limit is the agent's `max_tokens`, and not a
+parameter of the request. Unless you set it, it is 16384 with Ollama and
 LM Studio, and 4096 with vLLM, SGLang and most other local servers. Give
 the agent a higher one if its answers are long.
-
-**A turn that ran out of the RUN's own token budget** is a different thing,
-and it stays an error: a 500 of the type `max_tokens_exceeded` on both
-endpoints.
 
 **`stream_options.include_usage`**: set it to `true` and the stream
 carries one usage chunk - with the native stream's token counts -
