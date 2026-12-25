@@ -14,6 +14,7 @@ from typing import Any, AsyncGenerator, Optional
 from letta.adapters.simple_llm_request_adapter import SimpleLLMRequestAdapter
 from letta.helpers.datetime_helpers import get_utc_timestamp_ns
 from letta.llm_api.sglang_native_client import SGLangNativeClient
+from letta.llm_api.tool_call_arguments import UNREADABLE_ARGUMENTS, parse_strictly, read_tool_call_arguments
 from letta.log import describe_code, describe_error, get_logger
 from letta.schemas.enums import ProviderType
 from letta.schemas.letta_message import LettaMessage
@@ -135,10 +136,9 @@ def _to_openai_messages(messages: list) -> list[dict]:
                     tc_args = tc.get("function", {}).get("arguments", "{}")
                 # GLM chat template expects arguments as dict, not JSON string
                 if isinstance(tc_args, str):
-                    try:
-                        tc_args = json.loads(tc_args)
-                    except (json.JSONDecodeError, ValueError):
-                        tc_args = {}
+                    tc_args = read_tool_call_arguments(tc_args, may_be_empty=True)
+                    if tc_args is None:
+                        tc_args = dict(UNREADABLE_ARGUMENTS)
                 parsed_calls.append(
                     {
                         "id": tc_id,
@@ -188,21 +188,18 @@ def _parse_glm47_tool_calls(text: str) -> list[ToolCall]:
         inner = inner.strip()
         # JSON format fallback
         if inner.startswith("{"):
+            # A text that can't be read goes on as it is: the agent loop refuses the call.
+            name, args = "", inner
             try:
-                data = json.loads(inner)
-                args = data.get("arguments", {})
-                if isinstance(args, dict):
-                    args = json.dumps(args)
-                tool_calls.append(
-                    ToolCall(
-                        id=f"call_{uuid.uuid4().hex[:8]}",
-                        type="function",
-                        function=FunctionCall(name=data.get("name", ""), arguments=args),
-                    )
-                )
-                continue
-            except json.JSONDecodeError:
+                data = parse_strictly(inner)
+                if isinstance(data.get("name"), str):
+                    name = data["name"]
+                    args = data.get("arguments", {})
+                    args = args if isinstance(args, str) else json.dumps(args)
+            except ValueError:
                 pass
+            tool_calls.append(ToolCall(id=f"call_{uuid.uuid4().hex[:8]}", type="function", function=FunctionCall(name=name, arguments=args)))
+            continue
         # GLM-4.7 XML format: first non-tag text is function name
         name_match = re.match(r"^([^<\n]+)", inner)
         if not name_match:
@@ -210,11 +207,14 @@ def _parse_glm47_tool_calls(text: str) -> list[ToolCall]:
         func_name = name_match.group(1).strip()
         keys = re.findall(r"<arg_key>(.*?)</arg_key>", inner, re.DOTALL)
         vals = re.findall(r"<arg_value>(.*?)</arg_value>", inner, re.DOTALL)
+        the_rest = re.sub(r"<arg_key>.*?</arg_key>\s*<arg_value>.*?</arg_value>", "", inner[name_match.end() :], flags=re.DOTALL).strip()
+        # one value for each key, each key once, and nothing else: otherwise it can't be read
+        is_whole = not the_rest and len(keys) == len(vals) == len(set(keys))
         tool_calls.append(
             ToolCall(
                 id=f"call_{uuid.uuid4().hex[:8]}",
                 type="function",
-                function=FunctionCall(name=func_name, arguments=json.dumps(dict(zip(keys, vals)))),
+                function=FunctionCall(name=func_name, arguments=json.dumps(dict(zip(keys, vals))) if is_whole else inner),
             )
         )
     return tool_calls
@@ -337,7 +337,7 @@ class SGLangNativeAdapter(SimpleLLMRequestAdapter):
 
         finish_reason_info = meta_info.get("finish_reason", {})
         finish_reason = finish_reason_info.get("type", "stop") if isinstance(finish_reason_info, dict) else "stop"
-        if parsed_tool_calls:
+        if parsed_tool_calls and finish_reason == "stop":
             finish_reason = "tool_calls"
 
         logprobs_content = None

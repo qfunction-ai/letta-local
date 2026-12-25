@@ -15,9 +15,9 @@ from letta.agents.helpers import (
     _create_letta_response,
     _pop_heartbeat,
     _prepare_in_context_messages_no_persist_async,
-    _safe_load_tool_call_str,
     generate_step_id,
 )
+from letta.agents.refused_calls import can_be_read, end_a_turn_of_an_older_type, takes_no_parameters
 from letta.constants import DEFAULT_MAX_STEPS, NON_USER_MSG_PREFIX, REQUEST_HEARTBEAT_PARAM
 from letta.errors import ContextWindowExceededError, LLMError
 from letta.helpers import ToolRulesSolver
@@ -27,8 +27,10 @@ from letta.helpers.step_ceiling import clamp_max_steps
 from letta.helpers.tool_execution_helper import enable_strict_mode
 from letta.interfaces.anthropic_streaming_interface import AnthropicStreamingInterface
 from letta.interfaces.openai_streaming_interface import OpenAIStreamingInterface
+from letta.llm_api.cut_off import the_limit_of_a_request, the_tokens_of_a_stream, why_the_answer_was_cut_off
 from letta.llm_api.llm_client import LLMClient
 from letta.llm_api.llm_client_base import LLMClientBase
+from letta.llm_api.tool_call_arguments import UNREADABLE_RESULT, read_tool_call_arguments
 from letta.local_llm.constants import INNER_THOUGHTS_KWARG
 from letta.log import describe_error, get_logger
 from letta.otel.context import get_ctx_attributes
@@ -450,6 +452,9 @@ class LettaAgent(BaseAgent):
                         agent_state,
                         tool_rules_solver,
                         response.usage,
+                        the_cut=why_the_answer_was_cut_off(
+                            response.choices[0].finish_reason, response.usage.completion_tokens, the_limit_of_a_request(request_data)
+                        ),
                         reasoning_content=reasoning,
                         step_id=effective_step_id,
                         initial_messages=initial_messages,
@@ -831,6 +836,9 @@ class LettaAgent(BaseAgent):
                         agent_state,
                         tool_rules_solver,
                         response.usage,
+                        the_cut=why_the_answer_was_cut_off(
+                            response.choices[0].finish_reason, response.usage.completion_tokens, the_limit_of_a_request(request_data)
+                        ),
                         reasoning_content=reasoning,
                         step_id=effective_step_id,
                         initial_messages=initial_messages,
@@ -1185,6 +1193,9 @@ class LettaAgent(BaseAgent):
 
                     stream_end_time_ns = get_utc_timestamp_ns()
 
+                    # what the provider reported, not an estimate
+                    the_reported_tokens = the_tokens_of_a_stream(interface)
+
                     # Some providers that rely on the OpenAI client currently e.g. LMStudio don't get usage metrics back on the last streaming chunk, fall back to manual values
                     if isinstance(interface, OpenAIStreamingInterface) and not interface.input_tokens and not interface.output_tokens:
                         logger.warning(
@@ -1272,6 +1283,9 @@ class LettaAgent(BaseAgent):
                             prompt_tokens=usage.prompt_tokens,
                             total_tokens=usage.total_tokens,
                         ),
+                        the_cut=why_the_answer_was_cut_off(
+                            interface.finish_reason, the_reported_tokens, the_limit_of_a_request(request_data), is_a_stream=True
+                        ),
                         reasoning_content=reasoning_content,
                         pre_computed_assistant_message_id=interface.letta_message_id,
                         step_id=effective_step_id,
@@ -1329,7 +1343,8 @@ class LettaAgent(BaseAgent):
                     # TODO (cliandy): the stream POST request span has ended at this point, we should tie this to the stream
                     # log_event("agent.stream.llm_response.processed") # [4^]
 
-                    if persisted_messages[-1].role != "approval":
+                    # a refused call leaves nothing to show
+                    if len(persisted_messages) > new_message_idx and persisted_messages[-1].role != "approval":
                         # yields tool response as this is handled from Letta and not the response from the LLM provider
                         tool_return = [msg for msg in persisted_messages if msg.role == "tool"][-1].to_letta_messages()[0]
                         if not (use_assistant_message and tool_return.name == "send_message"):
@@ -1924,12 +1939,18 @@ class LettaAgent(BaseAgent):
         is_approval: bool | None = None,
         is_denial: bool | None = None,
         denial_reason: str | None = None,
+        the_cut: str | None = None,
     ) -> tuple[list[Message], bool, LettaStopReason | None]:
         """
         Handle the final AI response once streaming completes, execute / validate the
         tool call, decide whether we should keep stepping, and persist state.
         """
         tool_call_id: str = tool_call.id or f"call_{uuid.uuid4().hex[:8]}"
+
+        # A stored call that waited for a person can be older than this check. If it
+        # can't be read, it doesn't run, whatever the person said.
+        if is_approval and not can_be_read(tool_call, agent_state.tools):
+            is_denial, denial_reason = True, UNREADABLE_RESULT
 
         if is_denial:
             continue_stepping = True
@@ -1957,6 +1978,15 @@ class LettaAgent(BaseAgent):
             )
             return persisted_messages, continue_stepping, stop_reason
 
+        # Before every check, and before a person sees it: did the model finish the
+        # call, and can it be read? If not, only the user's message is stored.
+        refused = await end_a_turn_of_an_older_type(self, tool_call, the_cut, agent_state.tools, step_id, run_id)
+        if refused is not None:
+            persisted_messages = await self.message_manager.create_many_messages_async(
+                initial_messages or [], actor=self.actor, project_id=agent_state.project_id, template_id=agent_state.template_id
+            )
+            return persisted_messages, False, refused
+
         # 1.  Parse and validate the tool-call envelope
         tool_call_name: str = tool_call.function.name
 
@@ -1978,7 +2008,9 @@ class LettaAgent(BaseAgent):
             completion_tokens=usage.completion_tokens,
         )
 
-        tool_args = _safe_load_tool_call_str(tool_call.function.arguments)
+        tool_args = read_tool_call_arguments(
+            tool_call.function.arguments, may_be_empty=takes_no_parameters(tool_call_name, agent_state.tools)
+        )
         request_heartbeat: bool = _pop_heartbeat(tool_args)
         tool_args.pop(INNER_THOUGHTS_KWARG, None)
 

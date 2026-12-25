@@ -14,7 +14,7 @@ Theta gives agents memory, tools and conversations that last, and runs them on m
 
 **For local models**
 - **Two ways to call tools.** Models that support native tool calls use them. For the others, the tools are described in the system prompt and the model answers with a JSON tool call. The server finds out which way works, or you set it. See [How tool calls work](#how-tool-calls-work).
-- **Repair of small JSON errors** in the arguments of native tool calls.
+- **No guessing.** A tool call that the model didn't finish, or whose arguments can't be read, never runs and is never repaired.
 - **Model lists from the server itself** for Ollama, vLLM and SGLang, and provider types for LocalAI, llama.cpp, llamafile, MLX and any OpenAI-compatible server.
 - **An OpenAI-compatible endpoint**, so that an agent can be used like a model.
 - **Better context estimates.** Most local tokenizers need more tokens than the usual guess of four bytes for each token. The server corrects the guess (by 2.5 for most models) and uses the model server's own count after every call.
@@ -333,7 +333,7 @@ The [consumer notice](plans/V016_45_CONSUMER_NOTICE.md) lists the parameters, th
 
 ## How tool calls work
 
-**Native.** The tools go to the model in the `tools` parameter, and the model answers with structured calls. If the arguments hold a small JSON error, the server repairs it.
+**Native.** The tools go to the model in the `tools` parameter, and the model answers with structured calls. A call runs only if the model finished it and its arguments are one readable JSON object. The server never repairs one: it tells the model, which can send the call again.
 
 **Prompt.** The tools are described in the system prompt. The model must answer with one JSON object and nothing else; a code fence around it is allowed. A reply that mixes text and a call is treated as text, and nothing runs.
 

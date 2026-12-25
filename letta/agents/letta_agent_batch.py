@@ -1,4 +1,3 @@
-import json
 import uuid
 from dataclasses import dataclass
 from typing import Any, AsyncGenerator, Dict, List, Optional, Sequence, Tuple, Union
@@ -14,7 +13,9 @@ from letta.helpers.datetime_helpers import get_utc_time
 from letta.helpers.step_ceiling import clamp_max_steps
 from letta.helpers.tool_execution_helper import enable_strict_mode
 from letta.jobs.types import RequestStatusUpdateInfo, StepStatusUpdateInfo
+from letta.llm_api.cut_off import why_the_answer_was_cut_off
 from letta.llm_api.llm_client import LLMClient
+from letta.llm_api.tool_call_arguments import UNREADABLE_ARGUMENTS, UNREADABLE_RESULT, read_tool_call_arguments
 from letta.local_llm.constants import INNER_THOUGHTS_KWARG
 from letta.log import get_logger
 from letta.otel.tracing import log_event, trace_method
@@ -509,6 +510,11 @@ class LettaAgentBatch(BaseAgent):
         )
         tool_call = response.choices[0].message.tool_calls[0]
 
+        the_arguments = read_tool_call_arguments(tool_call.function.arguments, may_be_empty=True)
+        if the_arguments is None or why_the_answer_was_cut_off(response.choices[0].finish_reason):
+            logger.warning("A tool call was cut off or can't be read. The call does not run.")
+            return tool_call.function.name, dict(UNREADABLE_ARGUMENTS), False
+
         return self._extract_tool_call_and_decide_continue(tool_call, item.step_state)
 
     async def _update_request_statuses_async(self, updates: List[RequestStatusUpdateInfo]) -> None:
@@ -529,7 +535,11 @@ class LettaAgentBatch(BaseAgent):
         # TODO: This is a special case - we need to think about how to generalize this
         # TODO: Rethink memory is a common op that is easily batchable, so we pull this logic out
         rethink_memory_params = []
+        refused: List[Tuple[str, ToolExecutionResult]] = []
         for aid in ctx.agent_ids:
+            if ctx.tool_call_args_map[aid] == UNREADABLE_ARGUMENTS:
+                refused.append((aid, ToolExecutionResult(func_return=UNREADABLE_RESULT, status="error")))
+                continue
             param = ToolExecutionParams(
                 agent_id=aid,
                 tool_call_name=ctx.tool_call_name_map[aid],
@@ -550,7 +560,7 @@ class LettaAgentBatch(BaseAgent):
         # other group's results. Run the memory-write group through the
         # same per-call policy gate as everything else, and collect every
         # result before returning.
-        results: List[Tuple[str, ToolExecutionResult]] = []
+        results: List[Tuple[str, ToolExecutionResult]] = refused
         if rethink_memory_params:
             results.extend(await self._bulk_rethink_memory_async(rethink_memory_params))
         if tool_params:
@@ -1027,13 +1037,8 @@ class LettaAgentBatch(BaseAgent):
         At the end, set self._continue_execution accordingly.
         """
         tool_call_name = tool_call.function.name
-        tool_call_args_str = tool_call.function.arguments
-
-        try:
-            tool_args = json.loads(tool_call_args_str)
-        except json.JSONDecodeError:
-            logger.warning(f"Failed to JSON decode tool call argument string: {len(tool_call_args_str)} characters")
-            tool_args = {}
+        # it was checked in _extract_tool_call_from_result
+        tool_args = read_tool_call_arguments(tool_call.function.arguments, may_be_empty=True)
 
         # Get request heartbeats and coerce to bool
         request_heartbeat = tool_args.pop("request_heartbeat", False)

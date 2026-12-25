@@ -4,6 +4,8 @@ import re
 from datetime import datetime
 from typing import Any
 
+from letta.llm_api.tool_call_arguments import parse_strictly
+
 # Precompiled regex for surrogate range U+D800..U+DFFF — much faster than char-by-char ord() loop
 _SURROGATE_RE = re.compile("[\ud800-\udfff]")
 
@@ -128,37 +130,9 @@ def json_dumps(data, indent=2) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Tool call JSON repair — fork-specific logic for handling malformed LLM output
+# Tool calls in prompt mode: the whole reply is one envelope, or it is text.
+# Nothing is repaired. The arguments of native calls: tool_call_arguments.py
 # ---------------------------------------------------------------------------
-
-def _extract_first_json_object(s: str) -> str:
-    """Extract the first balanced JSON object from a string.
-
-    Handles parallel tool calls (}{  boundary), leading/trailing
-    noise, and nested braces. Returns the first complete JSON object
-    found, or the original string if no balanced object is found.
-
-    Limitation: does not handle braces inside JSON string values
-    (e.g., {"key": "hello {world}"}). This is acceptable because
-    LLM output in the tool-calling context does not produce
-    unbalanced braces inside string values while also concatenating
-    two JSON objects.
-    """
-    depth = 0
-    start = None
-    for i, ch in enumerate(s):
-        if ch == "{":
-            if depth == 0:
-                start = i
-            depth += 1
-        elif ch == "}":
-            if depth > 0:
-                depth -= 1
-                if depth == 0 and start is not None:
-                    return s[start:i + 1]
-    # No balanced object found — return original
-    return s
-
 
 def _strip_one_code_fence(text: str) -> str:
     """Strip ONE optional code fence around the text.
@@ -198,8 +172,8 @@ def _parse_strict_tool_call_envelope(text: str) -> dict | None:
     if not candidate_text:
         return None
     try:
-        candidate = json.loads(candidate_text, strict=False)
-    except (json.JSONDecodeError, ValueError):
+        candidate = parse_strictly(candidate_text)
+    except ValueError:
         return None
     if not isinstance(candidate, dict):
         return None
@@ -215,80 +189,3 @@ def _parse_strict_tool_call_envelope(text: str) -> dict | None:
     if not isinstance(candidate.get("params"), dict):
         return None
     return candidate
-
-
-def safe_load_tool_call_str(tool_call_args_str: str, llm_config=None) -> dict:
-    """Lenient JSON → dict with fallback repair strategies for degraded models.
-
-    Moved from helpers.py to keep fork-specific repair logic in a
-    module with zero upstream overlap.
-
-    Repair intensity depends on ModelConstraints.json_repair_level:
-    - "none": fail fast, return {} on JSON errors
-    - "basic": try clean_json repair pipeline (default)
-    - "aggressive": also try regex extraction of JSON-like structures
-    """
-    # Handle parallel tool calling — extract first complete JSON object
-    if "}{" in tool_call_args_str:
-        tool_call_args_str = _extract_first_json_object(tool_call_args_str)
-
-    try:
-        tool_args = json.loads(tool_call_args_str, strict=False)
-        if not isinstance(tool_args, dict):
-            # Anthropic sometimes returns weird nested JSON
-            tool_args = json.loads(tool_args) if isinstance(tool_args, str) else None
-        # null, a list or a number are no arguments at all
-        return tool_args if isinstance(tool_args, dict) else {}
-    except json.JSONDecodeError:
-        pass
-
-    # NOTE: this is the NATIVE path - the arguments a model provider
-    # handed us as a tool call's arguments. The repair stages below
-    # belong here: a degraded provider can mangle the arguments.
-    #
-    # PROMPT MODE IS DIFFERENT, and strict: there the whole REPLY is
-    # the candidate, and a reply that quotes an envelope is a text
-    # reply, not a call. The prompt-mode callers call
-    # _parse_strict_tool_call_envelope directly on the reply text, so
-    # no repair stage ever sees it.
-
-    # Determine repair level from constraints
-    repair_level = "basic"
-    if llm_config is not None and llm_config.constraints is not None:
-        repair_level = llm_config.constraints.json_repair_level
-
-    if repair_level == "none":
-        return {}
-
-    # Basic repair: use the existing clean_json pipeline
-    if repair_level in ("basic", "aggressive"):
-        try:
-            from letta.local_llm.json_parser import clean_json
-            tool_args = clean_json(tool_call_args_str)
-            if isinstance(tool_args, dict):
-                return tool_args
-        except Exception:
-            pass
-
-    # Aggressive repair: regex extraction of JSON-like structures
-    if repair_level == "aggressive":
-        # Try to find a balanced JSON object
-        json_match = re.search(r'\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}', tool_call_args_str)
-        if json_match:
-            try:
-                tool_args = json.loads(json_match.group(), strict=False)
-                if isinstance(tool_args, dict):
-                    return tool_args
-            except json.JSONDecodeError:
-                pass
-
-        # Last resort: try removing common noise characters
-        cleaned = re.sub(r'[\x00-\x1f\x7f]', '', tool_call_args_str)
-        try:
-            tool_args = json.loads(cleaned, strict=False)
-            if isinstance(tool_args, dict):
-                return tool_args
-        except json.JSONDecodeError:
-            pass
-
-    return {}

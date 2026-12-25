@@ -17,11 +17,21 @@ from letta.agents.helpers import (
     _maybe_get_approval_messages,
     _maybe_get_pending_tool_call_message,
     _prepare_in_context_messages_no_persist_async,
-    _safe_load_tool_call_str,
     generate_step_id,
     merge_and_validate_prefilled_args,
 )
 from letta.agents.letta_agent_v2 import LettaAgentV2
+from letta.agents.refused_calls import (
+    MAX_UNREADABLE_ANSWERS,
+    SortedCalls,
+    log_the_refused_calls,
+    make_the_unreadable_pair,
+    sort_the_calls,
+    takes_no_parameters,
+    the_messages_without_the_calls,
+    the_stop_reason,
+    why_this_answer_was_cut_off,
+)
 from letta.agents.token_budget import enforce_budget_override
 from letta.constants import DEFAULT_MAX_STEPS, NON_USER_MSG_PREFIX, REQUEST_HEARTBEAT_PARAM
 from letta.errors import (
@@ -37,8 +47,8 @@ from letta.helpers import ToolRulesSolver
 from letta.helpers.datetime_helpers import get_utc_time, get_utc_timestamp_ns
 from letta.helpers.step_ceiling import clamp_max_steps
 from letta.helpers.tool_execution_helper import enable_strict_mode
-from letta.llm_api import tool_call_repair as _tcr
 from letta.llm_api.llm_client import LLMClient
+from letta.llm_api.tool_call_arguments import UNREADABLE_ARGUMENTS, UNREADABLE_RESULT, read_tool_call_arguments
 from letta.local_llm.constants import INNER_THOUGHTS_KWARG
 from letta.log import describe_error
 from letta.observability import step_recorder_integration as _sri
@@ -248,6 +258,27 @@ class LettaAgentV3(LettaAgentV2):
         # _handle_ai_response; consumed by the streaming tool-call chunk
         # holdback (redact before yield) and the storage-time arg redaction.
         self._security_blocked_tool_call_ids: set = set()
+        self._filled_in_arguments: Dict[str, Optional[str]] = {}
+
+    def _all_tools(self) -> list:
+        """The agent's own tools, and those that the caller runs."""
+        return [*self.agent_state.tools, *(self.client_tools or [])]
+
+    def _no_step_is_left(self) -> LettaStopReason:
+        """If the model was to send a call again, that is what is missing."""
+        return LettaStopReason(stop_reason=(StopReasonType.invalid_tool_call if self._the_unreadable_pair else StopReasonType.max_steps).value)
+
+    def _end_or_go_on_after(self, sorted_calls: SortedCalls, new_messages: list[Message]) -> None:
+        """A cut-off answer ends the turn. A call that can't be read may be sent again, twice in a turn."""
+        if not self.should_continue:
+            return  # the calls that are left ended it already, or wait for a person
+        if not sorted_calls.cut_off:
+            self._unreadable_answers += 1
+        if sorted_calls.cut_off or self._unreadable_answers > MAX_UNREADABLE_ANSWERS:
+            self.should_continue, self.stop_reason = False, the_stop_reason(sorted_calls)
+            return
+        the_stored = new_messages[-1] if new_messages and not sorted_calls.good else None
+        self._the_unreadable_pair = make_the_unreadable_pair(self.agent_state, sorted_calls.refused, self._all_tools(), the_stored)
 
     def _redact_tool_call_chunk(self, chunk):
         """ v0.16.37: redact a buffered tool_call chunk before release.
@@ -575,7 +606,7 @@ class LettaAgentV3(LettaAgentV2):
             # input_messages_to_persist = []
 
             if i == max_steps - 1 and self.stop_reason is None:
-                self.stop_reason = LettaStopReason(stop_reason=StopReasonType.max_steps.value)
+                self.stop_reason = self._no_step_is_left()
 
         ## Rebuild context window after stepping (safety net)
         # if not self.agent_state.message_buffer_autoclear:
@@ -893,7 +924,7 @@ class LettaAgentV3(LettaAgentV2):
                 credit_task = safe_create_task_with_return(self._check_credits())
 
                 if i == max_steps - 1 and self.stop_reason is None:
-                    self.stop_reason = LettaStopReason(stop_reason=StopReasonType.max_steps.value)
+                    self.stop_reason = self._no_step_is_left()
 
             # Security: flush the streaming canary filter. Emits the held-back
             # tail (the filter delays content by the holdback window) and, if a
@@ -1328,6 +1359,7 @@ class LettaAgentV3(LettaAgentV2):
             # the release point is safe on every path (approval-response steps
             # never fill it; cleared per retry attempt).
             _tool_call_chunks_buffer: list = []
+            sorted_calls = SortedCalls()
 
             # Refresh messages at the start of each step to scrub inner thoughts.
             # NOTE: We skip system prompt refresh during normal steps to preserve prefix caching.
@@ -1472,9 +1504,10 @@ class LettaAgentV3(LettaAgentV2):
                             client_skills=self.client_skills,
                             current_system_message=messages[0],
                         )
+                        the_messages_to_send = self._the_unreadable_pair.added_to(messages) if self._the_unreadable_pair else messages
                         request_data = active_llm_client.build_request_data(
                             agent_type=self.agent_state.agent_type,
-                            messages=messages,
+                            messages=the_messages_to_send,
                             llm_config=active_llm_config,
                             tools=valid_tools,
                             force_tool_call=force_tool_call,
@@ -1534,7 +1567,7 @@ class LettaAgentV3(LettaAgentV2):
 
                         invocation = llm_adapter.invoke_llm(
                             request_data=request_data,
-                            messages=messages,
+                            messages=the_messages_to_send,
                             tools=valid_tools,
                             use_assistant_message=False,  # NOTE: set to false
                             requires_approval_tools=self.tool_rules_solver.get_requires_approval_tools(
@@ -1790,7 +1823,7 @@ class LettaAgentV3(LettaAgentV2):
                 if len(tool_calls) > 1 and not active_llm_config.parallel_tool_calls:
                     self.logger.warning(
                         f"LLM returned {len(tool_calls)} tool calls but parallel_tool_calls=false. "
-                        f"Truncating to first tool call: {tool_calls[0].function.name!r}"
+                        "Only the first one goes on."
                     )
                     tool_calls = [tool_calls[0]]
 
@@ -1800,6 +1833,14 @@ class LettaAgentV3(LettaAgentV2):
                     step_progression = StepProgression.FINISHED
                     return
 
+                # From here on there are only calls that the model finished and that can
+                # be read. Everything below sees the same object: the checks, a person,
+                # the caller, the tool and the conversation.
+                sorted_calls = sort_the_calls(tool_calls, why_this_answer_was_cut_off(llm_adapter), self._all_tools())
+                await log_the_refused_calls(self, sorted_calls, self._all_tools(), step_id, run_id)
+                tool_calls = sorted_calls.good
+                self._the_unreadable_pair = None  # the model has seen it
+
             # get the new generated `Message` objects from handling the LLM response
             # the ids the approval response actually APPROVED. Only
             # these get the tool-rule exemption in _handle_ai_response;
@@ -1807,30 +1848,39 @@ class LettaAgentV3(LettaAgentV2):
             _approved_ids: set[str] = set()
             if approval_response is not None and approval_response.approvals:
                 _approved_ids, _ = _the_answers(approval_request, approval_response)
-            new_messages, self.should_continue, self.stop_reason = await self._handle_ai_response(
-                tool_calls=tool_calls,
-                valid_tool_names=[tool["name"] for tool in valid_tools],
-                tool_rules_solver=self.tool_rules_solver,
-                usage=UsageStatistics(
-                    completion_tokens=self.usage.completion_tokens,
-                    prompt_tokens=self.usage.prompt_tokens,
-                    total_tokens=self.usage.total_tokens,
-                ),
-                content=content or llm_adapter.content,
-                pre_computed_assistant_message_id=llm_adapter.message_id,
-                step_id=step_id,
-                initial_messages=[],  # input_messages_to_persist, # TODO: deprecate - super confusing
-                agent_step_span=agent_step_span,
-                is_final_step=(remaining_turns == 0),
-                run_id=run_id,
-                step_metrics=step_metrics,
-                is_approval_response=approval_response is not None,
-                tool_call_denials=tool_call_denials,
-                tool_returns=tool_returns,
-                finish_reason=llm_adapter.finish_reason,
-                active_llm_config=active_llm_config,
-                approved_tool_call_ids=_approved_ids,
-            )
+            if sorted_calls.refused and not tool_calls:
+                new_messages = the_messages_without_the_calls(
+                    self.agent_state, content or llm_adapter.content, llm_adapter.message_id, step_id, run_id
+                )
+                _tool_call_chunks_buffer.clear()  # the caller gets nothing of a refused call
+                self.should_continue, self.stop_reason = True, None  # decided below
+            else:
+                new_messages, self.should_continue, self.stop_reason = await self._handle_ai_response(
+                    tool_calls=tool_calls,
+                    valid_tool_names=[tool["name"] for tool in valid_tools],
+                    tool_rules_solver=self.tool_rules_solver,
+                    usage=UsageStatistics(
+                        completion_tokens=self.usage.completion_tokens,
+                        prompt_tokens=self.usage.prompt_tokens,
+                        total_tokens=self.usage.total_tokens,
+                    ),
+                    content=content or llm_adapter.content,
+                    pre_computed_assistant_message_id=llm_adapter.message_id,
+                    step_id=step_id,
+                    initial_messages=[],  # input_messages_to_persist, # TODO: deprecate - super confusing
+                    agent_step_span=agent_step_span,
+                    is_final_step=(remaining_turns == 0),
+                    run_id=run_id,
+                    step_metrics=step_metrics,
+                    is_approval_response=approval_response is not None,
+                    tool_call_denials=tool_call_denials,
+                    tool_returns=tool_returns,
+                    finish_reason=llm_adapter.finish_reason,
+                    active_llm_config=active_llm_config,
+                    approved_tool_call_ids=_approved_ids,
+                )
+            if sorted_calls.refused:
+                self._end_or_go_on_after(sorted_calls, new_messages)
             enforce_budget_override(self)
 
             # Stopped while a tool ran: the conversation is free since then, and what
@@ -2365,8 +2415,14 @@ class LettaAgentV3(LettaAgentV2):
         # consult the blocked set and never double-log.
         _canary_audited_ids: set = set()
         _prefill_errors: Dict[str, str] = {}
+        _unreadable_ids: set[str] = set()
         for tc in tool_calls:
-            _raw_args = _safe_load_tool_call_str(tc.function.arguments, llm_config=active_llm_config)
+            # A new call was read before it came here. A stored one that waited for a
+            # person can be older than this check: it is refused, never run with `{}`.
+            _raw_args = read_tool_call_arguments(tc.function.arguments, may_be_empty=takes_no_parameters(tc.function.name, self._all_tools()))
+            if _raw_args is None:
+                _unreadable_ids.add(tc.id)
+                _raw_args = {}
             _tool_schema = None
             try:
                 _t = next((t for t in self.agent_state.tools if t.name == tc.function.name), None)
@@ -2385,10 +2441,8 @@ class LettaAgentV3(LettaAgentV2):
             # A tool that the client brings itself is not the rule's tool.
             _is_the_clients = any(ct.name == tc.function.name for ct in self.client_tools or [])
             _prefill = None if is_approval_response or _is_the_clients else tool_rules_solver.last_prefilled_args_by_tool.get(tc.function.name)
-            if _prefill and _t is not None:
+            if _prefill and _t is not None and tc.id not in _unreadable_ids:
                 try:
-                    if not (_raw_args or not _model_text or _tcr._is_an_object(_model_text)):
-                        raise ValueError("the call's own arguments can't be read. Send the call again with valid JSON.")
                     canonical_args[tc.id] = merge_and_validate_prefilled_args(tool=_t, llm_args=_model_args, prefilled_args=_prefill)
                     tc.function.arguments = json.dumps(canonical_args[tc.id], ensure_ascii=False)
                     if any(0xD800 <= ord(c) <= 0xDFFF for c in tc.function.arguments):
@@ -2658,13 +2712,17 @@ class LettaAgentV3(LettaAgentV2):
             args.pop(REQUEST_HEARTBEAT_PARAM, None)
             args.pop(INNER_THOUGHTS_KWARG, None)
 
-            # Detect malformed tool call arguments: the model attempted a tool
-            # call but the JSON was unparseable even after repair. Instead of
-            # executing with empty args (which will fail on required params),
-            # inject a structured error so the model can retry.
-            retry_spec = _tcr.handle_malformed_args(self, call_id, name, raw_args_str, args, active_llm_config)
-            if retry_spec:
-                exec_specs.append(retry_spec)
+            if tc.id in _unreadable_ids:
+                exec_specs.append(
+                    {
+                        "id": call_id,
+                        "name": name,
+                        "args": dict(UNREADABLE_ARGUMENTS),
+                        "raw_arguments": raw_args_str,
+                        "violated": False,
+                        "error": UNREADABLE_RESULT,
+                    }
+                )
                 continue
 
             # on an approval-response step,

@@ -41,6 +41,7 @@ from letta.errors import (
     LLMTimeoutError,
 )
 from letta.helpers.json_helpers import sanitize_unicode_surrogates
+from letta.llm_api.finish_reason import the_reason_of_a_response
 from letta.llm_api.llm_client_base import LLMClientBase
 from letta.log import describe_code, describe_error, get_logger
 from letta.otel.tracing import trace_method
@@ -334,8 +335,8 @@ class ChatGPTOAuthClient(LLMClientBase):
                         reasoning_content += s.get("text", "")
 
         # Build ChatCompletion response
-        finish_reason = "stop"
-        if tool_calls:
+        finish_reason = the_reason_of_a_response(response_data) or "stop"
+        if tool_calls and finish_reason == "stop":
             finish_reason = "tool_calls"
 
         transformed = {
@@ -464,6 +465,7 @@ class ChatGPTOAuthClient(LLMClientBase):
         model = ""
         response_id = ""
         usage = {}
+        the_end: Optional[dict] = None
 
         async for line in response.aiter_lines():
             if not line.startswith("data: "):
@@ -515,13 +517,17 @@ class ChatGPTOAuthClient(LLMClientBase):
                 if delta.get("type") == "text_delta":
                     accumulated_content += delta.get("text", "")
 
-            elif event_type == "response.done":
+            elif event_type in ("response.done", "response.completed", "response.incomplete", "response.failed"):
                 # Final response event
+                the_end = event.get("response") or {}
                 if event.get("response", {}).get("usage"):
                     usage = event["response"]["usage"]
 
         # Build final response
-        finish_reason = "stop" if not accumulated_tool_calls else "tool_calls"
+        # no last event at all: the stream broke off
+        finish_reason = "error" if the_end is None else the_reason_of_a_response(the_end) or "stop"
+        if accumulated_tool_calls and finish_reason == "stop":
+            finish_reason = "tool_calls"
 
         return {
             "id": response_id or "chatgpt-response",

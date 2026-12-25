@@ -75,6 +75,9 @@ class SimpleLLMStreamAdapter(LettaLLMStreamAdapter):
         """
         # Store request data
         self.request_data = request_data
+        # the adapter is used for the whole turn: a stream that breaks off must not
+        # inherit the reason of the answer before it
+        self._finish_reason = None
 
         # Track request start time for latency calculation
         request_start_ns = get_utc_timestamp_ns()
@@ -272,6 +275,8 @@ class SimpleLLMStreamAdapter(LettaLLMStreamAdapter):
                     self._finish_reason = incomplete_reason
                 elif getattr(resp, "status", None) == "completed":
                     self._finish_reason = "stop"
+                elif getattr(resp, "status", None) is not None:
+                    self._finish_reason = "error"  # failed, cancelled, or not finished
             elif getattr(self.interface, "finish_reason", None) is not None:
                 # The chat completions interfaces keep the provider's
                 # reason as it arrives, in our names.

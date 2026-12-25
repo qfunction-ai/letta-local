@@ -98,6 +98,15 @@ def translate_finish_reason(reason: Optional[str]) -> Optional[str]:
     return _PROVIDER_WORDS.get(lowered, the_word)
 
 
+def the_reason_of_a_response(the_response: dict) -> Optional[str]:
+    """OpenAI's Responses API has a status, and a reason only if the answer isn't complete."""
+    the_reason = (the_response.get("incomplete_details") or {}).get("reason")
+    if the_reason:
+        return translate_finish_reason(the_reason)
+    the_status = the_response.get("status")
+    return "stop" if the_status == "completed" else None if not the_status else "error"
+
+
 def is_early_stop(reason: Optional[str]) -> bool:
     """True when the answer was cut short, whatever the provider called
     it."""

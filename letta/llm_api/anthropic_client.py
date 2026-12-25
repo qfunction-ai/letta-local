@@ -1299,7 +1299,7 @@ class AnthropicClient(LLMClientBase):
         }
         """
         response = AnthropicMessage(**response_data)
-        finish_reason = remap_finish_reason(str(response.stop_reason))
+        finish_reason = remap_finish_reason(response.stop_reason) if response.stop_reason else None
 
         # Extract usage via centralized method
         from letta.schemas.enums import ProviderType

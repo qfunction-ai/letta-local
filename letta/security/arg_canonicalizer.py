@@ -24,8 +24,9 @@ all consume. Rules:
   doesn't match" case that should trip deny rules.
 """
 
-import json
 from typing import Any, Dict, Optional
+
+from letta.llm_api.tool_call_arguments import parse_strictly
 
 
 def canonicalize_tool_args(
@@ -80,7 +81,9 @@ def _canonicalize_value(value: Any, spec: Optional[Dict[str, Any]]) -> Any:
     # array/object arriving as a JSON string: decode + shape-check.
     if declared in ("array", "object"):
         try:
-            decoded = json.loads(value)
+            # as strict as the reading of the call itself: a person who approves the
+            # text and the tool that gets the value must not see two different things
+            decoded = parse_strictly(value)
         except ValueError:
             return value  # unparseable -> raw -> fail-closed rules trip
         if declared == "array" and not isinstance(decoded, list):

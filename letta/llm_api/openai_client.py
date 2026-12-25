@@ -32,6 +32,7 @@ from letta.errors import (
 )
 from letta.helpers.json_helpers import sanitize_unicode_surrogates
 from letta.llm_api.error_utils import is_context_window_overflow_message, is_insufficient_credits_message
+from letta.llm_api.finish_reason import the_reason_of_a_response
 from letta.llm_api.helpers import (
     add_inner_thoughts_to_functions,
     convert_response_format_to_responses_api,
@@ -990,14 +991,7 @@ class OpenAIClient(LLMClientBase):
             reasoning_content_signature = None
             tool_calls = None
 
-            # Check for incomplete_details first (e.g., max_output_tokens reached)
-            incomplete_details = response_data.get("incomplete_details")
-            if incomplete_details and incomplete_details.get("reason") == "max_output_tokens":
-                finish_reason = "length"
-            elif response_data.get("status") == "completed":
-                finish_reason = "stop"
-            else:
-                finish_reason = None
+            finish_reason = the_reason_of_a_response(response_data)
 
             # Optionally capture reasoning presence
             for out in outputs:
@@ -1169,8 +1163,6 @@ class OpenAIClient(LLMClientBase):
                             "response_data": str(response_data)[:500],
                         },
                     )
-
-        chat_completion_response = self._fix_truncated_json_response(chat_completion_response)
 
         # Parse reasoning_content from vLLM/OpenRouter/OpenAI proxies that return this field
         # This handles cases where the proxy returns .reasoning_content in the response

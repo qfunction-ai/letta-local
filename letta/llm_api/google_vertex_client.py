@@ -35,7 +35,6 @@ from letta.helpers.datetime_helpers import get_utc_time_int
 from letta.helpers.json_helpers import json_dumps, json_loads, sanitize_unicode_surrogates
 from letta.llm_api.error_utils import is_insufficient_credits_message
 from letta.llm_api.llm_client_base import LLMClientBase
-from letta.local_llm.json_parser import clean_json_string_extra_backslash
 from letta.log import describe_error, get_logger
 from letta.otel.tracing import trace_method
 from letta.schemas.agent import AgentType
@@ -710,7 +709,7 @@ class GoogleVertexClient(LLMClientBase):
                             type="function",
                             function=FunctionCall(
                                 name=function_name,
-                                arguments=clean_json_string_extra_backslash(json_dumps(function_args)),
+                                arguments=json_dumps(function_args),
                             ),
                         )
 
@@ -768,7 +767,7 @@ class GoogleVertexClient(LLMClientBase):
                                 type="function",
                                 function=FunctionCall(
                                     name=function_name,
-                                    arguments=clean_json_string_extra_backslash(json_dumps(function_args)),
+                                    arguments=json_dumps(function_args),
                                 ),
                             )
                             if openai_response_message is None:

@@ -18,8 +18,16 @@ run, never shown to a person, never sent to the caller as a call, and
 never repaired.** The turn ends with the stop reason
 `max_tokens_exceeded` instead. On the native API the turn ends with a
 **200** and the stop reason `max_tokens_exceeded`, and the run is
-`failed`; on the OpenAI endpoint the answer that came is returned with
-**200** and `finish_reason: "length"`.
+`failed`. On the OpenAI endpoint a turn that ended with a cut-off
+**call** is an **error**. A cut-off **text** comes back with **200**
+and `finish_reason: "length"` there (see below).
+
+Nothing of the call is stored: only your message, and the thinking and
+the text that came before the call. The next message in the same
+conversation gets a normal answer.
+
+If the model stopped for another reason than the limit, for example
+`abort` or `content_filter`, the turn ends with `llm_api_error`.
 
 This is the change to check before you upgrade: a model that used to
 have its cut-off call run with a repaired value will now have the turn
@@ -45,6 +53,29 @@ stop reason `invalid_tool_call`.
 **The caller receives nothing of the call**, and the security event
 `tool_denied` holds the reason, the tool's name when the agent has
 that tool, and no arguments.
+
+What can't be read: anything that isn't one whole JSON object, `null`,
+a key that occurs twice, `NaN` and `Infinity`, and no text at all for
+a tool that has parameters. If an answer has several calls, those that
+can be read run.
+
+**Older agent types** (`memgpt_v2_agent` and before) follow the same
+rules, but have no second try: the turn ends with `invalid_tool_call`.
+When they stream word by word, the pieces of a call arrive before its
+end is known. Act on a call only when the turn has ended well.
+
+If one call of an answer waits for approval, or for your own code, the
+model isn't told about another call of the same answer that couldn't
+be read. It never ran, and the event `tool_denied` shows it.
+
+**A call that waited for approval since before the update** and can't
+be read is refused, whatever the person answers.
+
+**Two settings have no effect any more:** `tool_call_retry_count` and
+`json_repair_level` in the model constraints.
+
+**Arguments with backslashes** (`C:\new`, `\d+`) now reach a tool
+unchanged with Gemini, without streaming too.
 
 **An empty pair of arguments is still a call** when the model sends
 it: a tool that has no parameters of its own runs, and a tool whose

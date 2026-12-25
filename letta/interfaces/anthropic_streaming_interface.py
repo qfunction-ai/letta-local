@@ -32,6 +32,7 @@ from anthropic.types.beta import (
 from letta.constants import DEFAULT_MESSAGE_TOOL, DEFAULT_MESSAGE_TOOL_KWARG
 from letta.errors import LLMEmptyResponseError
 from letta.llm_api.finish_reason import translate_finish_reason
+from letta.llm_api.tool_call_arguments import read_tool_call_arguments
 from letta.local_llm.constants import INNER_THOUGHTS_KWARG
 from letta.log import describe_error, get_logger
 from letta.schemas.letta_message import (
@@ -117,6 +118,8 @@ class AnthropicStreamingInterface:
         # usage trackers
         self.input_tokens = 0
         self.output_tokens = 0
+        # the first event has a token count already. Only the reason shows a whole answer.
+        self.a_whole_answer_has_a_reason = True
 
         # Why the model stopped, in our names. None when the provider
         # did not say: Anthropic sends null until the message ends.
@@ -144,21 +147,14 @@ class AnthropicStreamingInterface:
         """Useful for agent loop"""
         if not self.tool_call_name:
             raise ValueError("No tool call returned")
+        args_str = "".join(self._accumulated_tool_call_args_parts)
+        # Anthropic sends no text at all for a tool without arguments
+        tool_input = read_tool_call_arguments(args_str, may_be_empty=True)
+        if tool_input is None:
+            # the agent loop refuses this call: it must see it as the model wrote it
+            return ToolCall(id=self.tool_call_id, function=FunctionCall(arguments=args_str, name=self.tool_call_name))
         # hack for tool rules
-        try:
-            args_str = "".join(self._accumulated_tool_call_args_parts)
-            tool_input = json.loads(args_str)
-        except json.JSONDecodeError as e:
-            # Attempt to use OptimisticJSONParser to handle incomplete/malformed JSON
-            try:
-                tool_input = self.json_parser.parse(args_str)
-            except Exception:
-                logger.warning(
-                    f"Failed to decode tool call arguments for tool_call_id={self.tool_call_id}, "
-                    f"name={self.tool_call_name!r}. Input length: {len(args_str)}. Error: {describe_error(e)}"
-                )
-                raise e
-        if "id" in tool_input and tool_input["id"].startswith("toolu_") and "function" in tool_input:
+        if str(tool_input.get("id")).startswith("toolu_") and "function" in tool_input:
             arguments = str(json.dumps(tool_input["function"]["arguments"], indent=2))
         else:
             arguments = str(json.dumps(tool_input, indent=2))
@@ -681,6 +677,8 @@ class SimpleAnthropicStreamingInterface:
         # usage trackers
         self.input_tokens = 0
         self.output_tokens = 0
+        # the first event has a token count already. Only the reason shows a whole answer.
+        self.a_whole_answer_has_a_reason = True
 
         # Why the model stopped, in our names. None when the provider
         # did not say: Anthropic sends null until the message ends.
@@ -707,21 +705,14 @@ class SimpleAnthropicStreamingInterface:
         if not self.tool_call_name:
             return None
 
+        args_str = "".join(self._accumulated_tool_call_args_parts)
+        # Anthropic sends no text at all for a tool without arguments
+        tool_input = read_tool_call_arguments(args_str, may_be_empty=True)
+        if tool_input is None:
+            # the agent loop refuses this call: it must see it as the model wrote it
+            return ToolCall(id=self.tool_call_id, function=FunctionCall(arguments=args_str, name=self.tool_call_name))
         # hack for tool rules
-        try:
-            args_str = "".join(self._accumulated_tool_call_args_parts)
-            tool_input = json.loads(args_str)
-        except json.JSONDecodeError as e:
-            # Attempt to use OptimisticJSONParser to handle incomplete/malformed JSON
-            try:
-                tool_input = self.json_parser.parse(args_str)
-            except Exception:
-                logger.warning(
-                    f"Failed to decode tool call arguments for tool_call_id={self.tool_call_id}, "
-                    f"name={self.tool_call_name!r}. Input length: {len(args_str)}. Error: {describe_error(e)}"
-                )
-                raise e
-        if "id" in tool_input and tool_input["id"].startswith("toolu_") and "function" in tool_input:
+        if str(tool_input.get("id")).startswith("toolu_") and "function" in tool_input:
             arguments = str(json.dumps(tool_input["function"]["arguments"], indent=2))
         else:
             arguments = str(json.dumps(tool_input, indent=2))

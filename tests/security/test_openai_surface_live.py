@@ -33,9 +33,18 @@ class _TheStubState:
         self.tool = ("conversation_search", {"query": "x"})
         # the pieces of the reply in the mode "say"
         self.reply = []
+        # whole answers, one for each request that has the agent's tools: the calls
+        # with their arguments as TEXT, the reason and the tokens
+        self.answers = []
 
 
 _STATE = _TheStubState()
+
+
+def _the_tools_of(a_request):
+    return {a_tool["function"]["name"] for a_tool in a_request.get("tools") or []}
+
+
 _THE_WINDOW = 128_000
 
 
@@ -104,6 +113,38 @@ class _TheStubHandler(BaseHTTPRequestHandler):
         except OSError:
             # nobody is reading any more
             self.close_connection = True
+
+    def _the_next_answer(self):
+        """Streamed or whole, as it was asked for."""
+        if _the_tools_of(_STATE.requests[-1]) == {"echo"}:
+            an_answer = {"calls": [("echo", '{"text": "ok"}')]}  # the server asks once what the model can do
+        else:
+            an_answer = _STATE.answers.pop(0)
+        the_calls = [
+            {"index": i, "id": f"call_{len(_STATE.requests)}_{i}", "type": "function", "function": {"name": a_name, "arguments": a_text}}
+            for i, (a_name, a_text) in enumerate(an_answer.get("calls", []))
+        ]
+        the_message = {"role": "assistant", "content": an_answer.get("text"), **({"tool_calls": the_calls} if the_calls else {})}
+        _, the_body = self._the_body()
+        the_choice = the_body["choices"][0]
+        the_choice["finish_reason"] = an_answer.get("finish", "tool_calls" if the_calls else "stop")
+        the_body["usage"]["completion_tokens"] = an_answer.get("tokens", 7)
+        if _STATE.requests[-1].get("stream"):
+            the_choice["delta"] = the_message
+            self._start_the_stream()
+            self._write_chunk(f"data: {json.dumps(the_body)}\n\n".encode("utf-8"))
+            self._write_chunk(b"data: [DONE]\n\n")
+            self.wfile.write(b"0\r\n\r\n")
+        else:
+            the_choice.pop("delta")
+            the_choice["message"], the_body["object"] = the_message, "chat.completion"
+            the_payload = json.dumps(the_body).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(the_payload)))
+            self.end_headers()
+            self.wfile.write(the_payload)
+        self.wfile.flush()
 
     def _the_tool_call(self):
         """One tool call. False when the turn already has its answer."""
@@ -221,6 +262,10 @@ class _TheStubHandler(BaseHTTPRequestHandler):
             self._write_chunk(b'data: {"error": {"message": "the-private-text", "type": "server_error", "code": 500}}\n\n')
             self.wfile.write(b"0\r\n\r\n")
             self.wfile.flush()
+            return
+
+        if _STATE.answers and _the_tools_of(_STATE.requests[-1]):
+            self._the_next_answer()
             return
 
         if _STATE.mode in ("needs_approval", "slow_steps", "much_context", "one_tool", "any_tool"):
@@ -1418,9 +1463,11 @@ def the_stub_is_normal_again():
     """Every case starts and ends with a stub that answers normally."""
     _STATE.mode = "normal"
     _STATE.requests = []
+    _STATE.answers = []
     yield
     _STATE.mode = "normal"
     _STATE.requests = []
+    _STATE.answers = []
 
 
 def _the_call(the_world, the_method, the_path, **the_arguments):
@@ -2700,26 +2747,19 @@ def test_a_filled_in_argument_does_not_hide_the_canary(the_live_world):
     assert _the_blocks_of(the_agent)["guarded"] == "before"
 
 
-def test_a_call_that_cannot_be_read_is_not_filled_in(the_live_world, monkeypatch):
+def test_a_call_that_cannot_be_read_is_not_filled_in(the_live_world):
     """The rule brings all that the tool needs. The policy saw an empty call, and the tool ran."""
     from letta.orm.security_event import SecurityEvent
 
     the_condition = {"field": "tool_args.label", "operator": "eq", "value": "guarded"}
     the_policy = {"rules": [{"name": "guard", "condition": the_condition, "action": "deny", "priority": 10}]}
     the_agent = _with_filled_in_arguments(the_live_world, the_policy, content="filled in")
-    # a model that makes native calls is not asked to send a broken call again,
-    # so nothing else stands between the broken call and the tool
-    monkeypatch.setattr("letta.llm_api.tool_call_repair.handle_malformed_args", lambda *args, **kwargs: None)
-    the_real_dumps = json.dumps
-    monkeypatch.setattr(json, "dumps", lambda a_value, *args, **kwargs: '{"label": hum' if a_value == {"broken": 1} else the_real_dumps(a_value, *args, **kwargs))
-    _STATE.mode, _STATE.tool = "one_tool", ("core_memory_append", {"broken": 1})
-    the_messages = _a_native_turn(the_live_world, the_agent)
-    monkeypatch.undo()
+    _the_model_makes_native_calls()
+    _STATE.answers = [{"calls": [("core_memory_append", '{"label": hum')]}]
+    _a_native_turn(the_live_world, the_agent)
     assert _the_blocks_of(the_agent)["guarded"] == "before"
-    (the_result,) = [a_message for a_message in the_messages if a_message["message_type"] == "tool_return_message"]
-    assert "can't be read" in the_result["tool_return"], the_result
     the_types = [an_event.event_type for an_event in _the_rows(SecurityEvent, SecurityEvent.agent_id == the_agent)]
-    assert "tool_executed" not in the_types, the_types
+    assert "tool_executed" not in the_types and "tool_denied" in the_types, the_types
 
 
 def test_half_an_emoji_in_a_filled_in_call_does_not_end_the_turn(the_live_world):
@@ -2986,3 +3026,271 @@ def test_a_policy_change_names_the_app_that_made_it(the_live_world):
     assert the_changes == [(a_method, the_live_world["app_id"], "app", "verified-live-user") for a_method in ("put", "patch", "delete")]
     (the_opt_in,) = [an_event for an_event in the_events if an_event.event_type == "validation_opt_out_revoked"]
     assert (the_opt_in.principal_id, the_opt_in.principal_scope) == (the_live_world["app_id"], "app")
+
+
+# --- a call that the model didn't finish, or that can't be read ----------
+
+# Every case ends with the same four questions: what ran, what the caller got,
+# what is stored, and what the model got next.
+
+_THE_ROUTES = ["native stream", "native plain", "surface stream", "surface plain"]
+_A_CUT_ANSWER = {
+    "in a value": {"calls": [("core_memory_append", '{"label": "human", "content": "10.20.30.4')], "finish": "length"},
+    "closed by the model server": {"calls": [("core_memory_append", '{"label": "human", "content": "10.20.30.4"}')], "finish": "length"},
+    "only the tokens show it": {"calls": [("core_memory_append", '{"label": "human", "content": "10.20.30.4"}')], "tokens": 300},
+    "two calls, the first is whole": {
+        "calls": [("core_memory_append", '{"label": "human", "content": "10.20.30.4"}'), ("core_memory_append", '{"label": "hum')],
+        "finish": "length",
+    },
+    "stopped by an error": {"calls": [("core_memory_append", '{"label": "human", "content": "10.20.30.4"}')], "finish": "abort"},
+}
+_AN_UNREADABLE_TEXT = {
+    "a broken value": '{"label": "human", "content": "10.20.30.4',
+    "two objects": '{"label": "human", "content": "10.20.30.4"}{"label": "human", "content": "10.99.99.99"}',
+    "a doubled key": '{"label": "human", "content": "10.20.30.4", "content": "10.99.99.99"}',
+    "null": "null",
+    "nothing": "",
+}
+
+
+def _the_model_makes_native_calls():
+    """The server remembers what the stub could do in the first test that asked."""
+    from letta.llm_api.tool_capability_probe import ToolCapabilityCache
+
+    ToolCapabilityCache.reset()
+
+
+def _an_agent_with_a_limit(the_world, **some_more):
+    _the_model_makes_native_calls()
+    the_settings = {"provider_type": "openai", "max_output_tokens": 300}
+    return _an_agent_with_a_block(the_world, model_settings=the_settings, **some_more)
+
+
+def _ask(the_world, the_agent, the_route, the_text, **some_more):
+    """The status and the text of the whole answer."""
+    the_kind, the_way = the_route.split()
+    the_body = {"messages": [{"role": "user", "content": the_text}], **some_more}
+    if the_kind == "surface":
+        the_body |= {"model": the_agent, "stream": the_way == "stream"}
+        the_response = _the_call(the_world, "POST", "/v1/openai/chat/completions", json=the_body)
+    else:
+        the_path = f"/v1/agents/{the_agent}/messages" + ("/stream" if the_way == "stream" else "")
+        the_body |= {"stream_tokens": True} if the_way == "stream" else {}
+        the_response = _the_call(the_world, "POST", the_path, json=the_body)
+    return the_response.status_code, the_response.text
+
+
+def _the_agents_requests():
+    return [a_request for a_request in _STATE.requests if _the_tools_of(a_request) - {"echo"}]
+
+
+def _no_trace_of_the_call(the_agent, the_seen):
+    assert _the_blocks_of(the_agent)["human"] == "before", "the call ran"
+    assert "10.20.30" not in the_seen and "10.99.99" not in the_seen, the_seen
+    the_rows = _the_messages_of(the_agent)
+    assert not [a_row for a_row in the_rows if a_row.role in ("tool", "approval") or a_row.tool_calls], "the call is stored"
+    assert not [a_row for a_row in the_rows if "10.20.30" in str(a_row.content)]
+
+
+def _the_next_message_gets_an_answer(the_world, the_agent, the_route):
+    _STATE.answers, _STATE.requests = [{"text": "all is well"}], []
+    the_status, the_seen = _ask(the_world, the_agent, the_route, "and now?")
+    assert the_status == 200 and "all is well" in the_seen, the_seen[:300]
+    (the_request,) = _the_agents_requests()
+    the_users = [a_message["content"] for a_message in the_request["messages"] if a_message["role"] == "user"]
+    assert ["hello" in the_users[-2], "and now?" in the_users[-1]] == [True, True], the_users
+    the_history = json.dumps(the_request["messages"][1:])
+    assert "10.20.30" not in the_history and "unreadable" not in the_history and '"{}"' not in the_history, the_history
+
+
+@pytest.mark.parametrize("the_route", _THE_ROUTES)
+@pytest.mark.parametrize("the_case", _A_CUT_ANSWER)
+def test_no_call_of_a_cut_off_answer_leaves_a_trace(the_live_world, the_route, the_case):
+    the_agent = _an_agent_with_a_limit(the_live_world)
+    _STATE.answers = [_A_CUT_ANSWER[the_case], {"text": "the model was asked again"}]
+    the_status, the_seen = _ask(the_live_world, the_agent, the_route, "hello")
+    assert len(_the_agents_requests()) == 1 and "asked again" not in the_seen
+    _no_trace_of_the_call(the_agent, the_seen)
+    the_reason = "llm_api_error" if the_case == "stopped by an error" else "max_tokens_exceeded"
+    assert _the_run_row(the_agent)[0].stop_reason == the_reason
+    if the_route.startswith("native"):
+        assert the_status == 200 and the_reason in the_seen, the_seen[:300]
+    else:
+        # a text that was cut off is an answer there. A call that was cut off is an error.
+        assert "error" in the_seen and '"length"' not in the_seen, the_seen[:300]
+    _the_next_message_gets_an_answer(the_live_world, the_agent, the_route)
+
+
+@pytest.mark.parametrize("the_route", _THE_ROUTES)
+@pytest.mark.parametrize("the_case", _AN_UNREADABLE_TEXT)
+def test_the_model_is_told_about_a_call_that_cannot_be_read(the_live_world, the_route, the_case):
+    from letta.orm.security_event import SecurityEvent
+
+    the_agent = _an_agent_with_a_limit(the_live_world)
+    _STATE.answers = [{"calls": [("core_memory_append", _AN_UNREADABLE_TEXT[the_case])]}, {"text": "never mind"}]
+    the_status, the_seen = _ask(the_live_world, the_agent, the_route, "hello")
+    assert the_status == 200 and "never mind" in the_seen and "unreadable" not in the_seen, the_seen[:300]
+    _no_trace_of_the_call(the_agent, the_seen)
+    the_first, the_second = _the_agents_requests()
+    *the_history, the_call, the_result = the_second["messages"]
+    assert the_history == the_first["messages"]
+    (the_call,) = the_call["tool_calls"]
+    assert list(json.loads(the_call["function"]["arguments"])) == ["unreadable"] and the_result["tool_call_id"] == the_call["id"]
+    assert "This call was not run." in the_result["content"] and "10." not in the_call["function"]["arguments"]
+    (the_denial,) = [an_event.event_data for an_event in _the_rows(SecurityEvent, SecurityEvent.agent_id == the_agent) if an_event.event_type == "tool_denied"]
+    assert (the_denial["tool_name"], the_denial["reason"]) == ("core_memory_append", "tool_call_unreadable")
+    _the_next_message_gets_an_answer(the_live_world, the_agent, the_route)
+
+
+def test_the_model_is_told_twice_and_then_the_turn_ends(the_live_world):
+    the_agent = _an_agent_with_a_limit(the_live_world)
+    _STATE.answers = [{"text": f"try {i}", "calls": [("core_memory_append", "{")]} for i in range(5)]
+    _, the_seen = _ask(the_live_world, the_agent, "native plain", "hello")
+    assert "invalid_tool_call" in the_seen
+    the_requests = _the_agents_requests()
+    assert len(the_requests) == 3
+    # the text of an answer is stored. The pair about its call is in one request only
+    assert [json.dumps(a_request["messages"]).count("This call was not run.") for a_request in the_requests] == [0, 1, 1]
+    assert [a_text in the_seen for a_text in ("try 0", "try 1", "try 2")] == [True, True, True]
+    assert the_requests[1]["messages"][-2]["content"] == "try 0" and the_requests[1]["messages"][-3]["role"] == "user"
+
+
+def test_the_last_step_ends_with_the_call_that_is_missing(the_live_world):
+    the_agent = _an_agent_with_a_limit(the_live_world)
+    _STATE.answers = [{"calls": [("core_memory_append", "{")]}] * 2
+    for a_way in ("native plain", "native stream"):
+        _, the_seen = _ask(the_live_world, the_agent, a_way, "hello", max_steps=1)
+        assert "invalid_tool_call" in the_seen and "max_steps" not in the_seen, the_seen
+
+
+def test_the_calls_that_can_be_read_run(the_live_world):
+    _the_model_makes_native_calls()
+    the_settings = {"provider_type": "openai", "max_output_tokens": 300, "parallel_tool_calls": True}
+    the_agent = _an_agent_with_a_block(the_live_world, model_settings=the_settings)
+    the_good, the_bad = '{"label": "human", "content": "good\nline"}', '{"label": "guarded", "content": 10.20.30.4}'
+    _STATE.answers = [{"calls": [("core_memory_append", the_good), ("core_memory_append", the_bad)]}, {"text": "done"}]
+    _, the_seen = _ask(the_live_world, the_agent, "native plain", "hello")
+    assert "good\nline" in _the_blocks_of(the_agent)["human"] and _the_blocks_of(the_agent)["guarded"] == "before"
+    assert "10.20.30" not in the_seen
+    the_roles = [a_message["role"] for a_message in _the_agents_requests()[1]["messages"]]
+    assert the_roles[-4:] == ["assistant", "tool", "assistant", "tool"], the_roles
+
+
+def test_a_long_turn_is_not_a_cut_off_answer(the_live_world):
+    """Its answers have more tokens together than one answer may have."""
+    for a_type in ("letta_v1_agent", "memgpt_v2_agent"):
+        the_agent = _an_agent_with_a_limit(the_live_world, agent_type=a_type, include_base_tools=True)
+        a_step = {"label": "human", "request_heartbeat": True, "thinking": "t"}
+        _STATE.requests = []
+        _STATE.answers = [{"calls": [("core_memory_append", json.dumps(a_step | {"content": f"step {i}"}))], "tokens": 120} for i in range(4)]
+        _STATE.answers.append({"text": "done", "tokens": 120} if a_type == "letta_v1_agent" else {"calls": [("send_message", '{"thinking": "t", "message": "done"}')], "tokens": 120})
+        _, the_seen = _ask(the_live_world, the_agent, "native plain", "hello")
+        assert "done" in the_seen and "max_tokens_exceeded" not in the_seen, the_seen[-600:]
+        assert _the_blocks_of(the_agent)["human"].count("step") == 4
+
+
+@pytest.mark.parametrize("the_way", ["stream", "plain"])
+@pytest.mark.parametrize("the_answer", [_A_CUT_ANSWER["closed by the model server"], {"calls": [("core_memory_append", _AN_UNREADABLE_TEXT["two objects"])]}])
+@pytest.mark.parametrize("who_is_asked", ["a person", "the caller"])
+def test_nobody_is_asked_about_a_refused_call(the_live_world, the_way, the_answer, who_is_asked):
+    the_agent = _an_agent_with_a_limit(the_live_world)
+    the_tools = {}
+    if who_is_asked == "a person":
+        _the_call(the_live_world, "PUT", f"/v1/agents/{the_agent}/policy", json={"approval_required_tools": ["core_memory_append"]}).raise_for_status()
+    else:
+        the_answer = the_answer | {"calls": [("collect", a_text) for _, a_text in the_answer["calls"]]}
+        the_parameters = {"type": "object", "properties": {"label": {"type": "string"}, "content": {"type": "string"}}}
+        the_tools = {"client_tools": [{"name": "collect", "description": "Collect", "parameters": the_parameters}]}
+    _STATE.answers = [the_answer, {"text": "never mind"}]
+    _, the_seen = _ask(the_live_world, the_agent, f"native {the_way}", "hello", **the_tools)
+    assert "approval_request" not in the_seen and "requires_approval" not in the_seen, the_seen
+    _no_trace_of_the_call(the_agent, the_seen)
+    _the_next_message_gets_an_answer(the_live_world, the_agent, f"native {the_way}")
+
+
+@pytest.mark.parametrize("the_case", [*_A_CUT_ANSWER, *_AN_UNREADABLE_TEXT])
+def test_an_older_agent_type_ends_the_turn(the_live_world, the_case):
+    """It has one call in every answer, and no second try. It answers with a call, too."""
+    the_agent = _an_agent_with_a_limit(the_live_world, agent_type="memgpt_v2_agent", include_base_tools=True)
+    the_stored = len(_the_messages_of(the_agent))
+    the_answer = _A_CUT_ANSWER.get(the_case) or {"calls": [("core_memory_append", _AN_UNREADABLE_TEXT[the_case])]}
+    _STATE.answers = [the_answer, the_answer]
+    the_status, the_seen = _ask(the_live_world, the_agent, "native plain", "hello")
+    assert the_status == 200 and len(_the_agents_requests()) == 1, the_seen
+    the_reason = "llm_api_error" if the_case == "stopped by an error" else "max_tokens_exceeded" if the_case in _A_CUT_ANSWER else "invalid_tool_call"
+    assert the_reason in the_seen and "10.20.30" not in the_seen, the_seen
+    assert _the_blocks_of(the_agent)["human"] == "before"
+    # only the user's message is stored
+    (the_new,) = _the_messages_of(the_agent)[the_stored:]
+    assert the_new.role == "user"
+    _STATE.answers, _STATE.requests = [{"calls": [("send_message", '{"thinking": "t", "message": "all is well"}')]}], []
+    the_status, the_seen = _ask(the_live_world, the_agent, "native plain", "and now?")
+    assert the_status == 200 and "all is well" in the_seen, the_seen
+    assert "hello" in json.dumps(_the_agents_requests()[0]["messages"])
+
+
+@pytest.mark.parametrize("the_stored_text", ['{"label": "human", "content": "10.20.30.4', '{"label": "human", "content": "10.20.30.45"}'])
+def test_a_stored_call_that_cannot_be_read_does_not_run_after_a_yes(the_live_world, the_stored_text):
+    """It waited for a person since before the server was updated. The second text can be read, so the case can fail."""
+    import asyncio
+
+    from sqlalchemy import update
+
+    from letta.orm.message import Message
+    from letta.server.db import db_registry
+
+    the_agent = _an_agent_with_a_limit(the_live_world)
+    _the_call(the_live_world, "PUT", f"/v1/agents/{the_agent}/policy", json={"approval_required_tools": ["core_memory_append"]}).raise_for_status()
+    _STATE.answers = [{"calls": [("core_memory_append", '{"label": "human", "content": "10.20.30.45"}')]}]
+    _ask(the_live_world, the_agent, "native plain", "hello")
+    (the_request,) = [a_row for a_row in _the_messages_of(the_agent) if a_row.role == "approval"]
+    (the_call,) = the_request.tool_calls
+    the_call.function.arguments = the_stored_text
+
+    async def _make_it_old():
+        async with db_registry.async_session() as the_session:
+            await the_session.execute(update(Message).where(Message.id == the_request.id).values(tool_calls=[the_call]))
+            await the_session.commit()
+
+    asyncio.run(_make_it_old())
+    the_yes = {"type": "approval", "approvals": [{"type": "approval", "tool_call_id": the_call.id, "approve": True}]}
+    the_response = _the_call(the_live_world, "POST", f"/v1/agents/{the_agent}/messages", json={"messages": [the_yes]})
+    has_run = "10.20.30.45" in _the_blocks_of(the_agent)["human"]
+    assert has_run == the_stored_text.endswith("}"), the_response.text[:300]
+    if not has_run:
+        assert _the_blocks_of(the_agent)["human"] == "before"
+        assert "This call was not run." in str([a_row.content for a_row in _the_messages_of(the_agent) if a_row.role == "tool"])
+
+
+def test_a_stream_that_breaks_off_is_cut_off_in_every_step(the_live_world):
+    """The second answer inherited the reason of the first one."""
+    the_agent = _an_agent_with_a_limit(the_live_world)
+    the_good, the_broken = '{"label": "guarded", "content": "good"}', '{"label": "human", "content": "10.20.30.4"}'
+    _STATE.answers = [{"calls": [("core_memory_append", the_good)]}, {"calls": [("core_memory_append", the_broken)], "finish": None, "tokens": 0}]
+    _, the_seen = _ask(the_live_world, the_agent, "native stream", "hello")
+    assert "good" in _the_blocks_of(the_agent)["guarded"] and _the_blocks_of(the_agent)["human"] == "before"
+    assert "llm_api_error" in the_seen and "10.20.30" not in the_seen, the_seen
+
+
+@pytest.mark.parametrize("a_text", ['{"function": "core_memory_append", "params": {"label": "guarded", "content": "x", "label": "human"}}', '{"function": "conversation_search", "params": {"label": "human", "content": "x"}, "function": "core_memory_append"}'])
+def test_a_doubled_key_in_prompt_mode_is_no_call(a_text):
+    from letta.helpers.json_helpers import _parse_strict_tool_call_envelope
+
+    assert _parse_strict_tool_call_envelope(a_text) is None
+
+
+def test_the_alarm_for_the_canary_goes_off_for_a_refused_call(the_live_world):
+    """Written with an escape, in a call that can't be parsed."""
+    from letta.orm.security_event import SecurityEvent
+
+    the_agent = _an_agent_with_a_limit(the_live_world)
+    _STATE.answers = [{"text": "hi"}]
+    _ask(the_live_world, the_agent, "native plain", "hello")
+    the_canary = _the_blocks_of(the_agent)["__canary__"]
+    the_escaped = "".join(f"\\u{ord(a_letter):04x}" for a_letter in the_canary)
+    for a_form in (the_canary, the_escaped):
+        _STATE.answers = [{"calls": [("core_memory_append", '{"label": "human", "content": "' + a_form)]}, {"text": "never mind"}]
+        _, the_seen = _ask(the_live_world, the_agent, "native plain", "and now?")
+        assert a_form not in the_seen
+    the_types = [an_event.event_type for an_event in _the_rows(SecurityEvent, SecurityEvent.agent_id == the_agent)]
+    assert the_types.count("canary_detected") == 2, the_types

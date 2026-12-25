@@ -23,7 +23,8 @@ from datetime import datetime, timezone
 
 import pytest
 
-from letta.agents.helpers import format_tools_as_text, _safe_load_tool_call_str
+from letta.agents.helpers import format_tools_as_text
+from letta.helpers.json_helpers import _parse_strict_tool_call_envelope
 from letta.llm_api.openai_client import OpenAIClient
 from letta.schemas.enums import AgentType, LLMCallType, MessageRole
 from letta.schemas.llm_config import LLMConfig, ModelConstraints
@@ -234,7 +235,7 @@ async def test_phi3_blocking_prompt_tool_calling():
     assert text_content, "Model should return text content"
 
     # Parse the text as a tool call
-    parsed = _safe_load_tool_call_str(text_content)
+    parsed = _parse_strict_tool_call_envelope(text_content) or {}
     assert parsed.get("function"), f"Expected a tool call in text, got: {text_content[:200]}"
 
     # Verify it's a send_message call
@@ -284,7 +285,7 @@ async def test_phi3_blocking_core_memory_replace():
     text_content = response_json["choices"][0]["message"].get("content", "")
     assert text_content
 
-    parsed = _safe_load_tool_call_str(text_content)
+    parsed = _parse_strict_tool_call_envelope(text_content) or {}
     assert parsed.get("function"), f"Expected a tool call, got: {text_content[:200]}"
     assert parsed["function"] == "core_memory_replace"
 
@@ -402,7 +403,7 @@ async def test_phi3_json_repair_pipeline():
     print(f"\n--- Raw phi3:mini output ---\n{text_content}\n---")
 
     # The repair pipeline should handle this
-    parsed = _safe_load_tool_call_str(text_content)
+    parsed = _parse_strict_tool_call_envelope(text_content) or {}
     assert parsed.get("function"), f"Repair pipeline failed on: {text_content[:200]}"
 
     # Verify the function name

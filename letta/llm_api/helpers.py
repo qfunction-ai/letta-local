@@ -1,10 +1,10 @@
 import copy
-import json
 from collections import OrderedDict
 from typing import List, Optional
 
 from letta.helpers.json_helpers import json_dumps
-from letta.log import describe_error, get_logger
+from letta.llm_api.tool_call_arguments import read_tool_call_arguments
+from letta.log import get_logger
 from letta.schemas.openai.chat_completion_response import ChatCompletionResponse, Choice
 from letta.schemas.response_format import (
     JsonObjectResponseFormat,
@@ -296,29 +296,27 @@ def unpack_inner_thoughts_from_kwargs(choice: Choice, inner_thoughts_key: str) -
         # TODO support multiple tool calls
         tool_call = message.tool_calls[0]
 
-        try:
-            # Sadly we need to parse the JSON since args are in string format
-            func_args = dict(json.loads(tool_call.function.arguments))
-            if inner_thoughts_key in func_args:
-                # extract the inner thoughts
-                inner_thoughts = func_args.pop(inner_thoughts_key)
+        # Sadly we need to parse the JSON since args are in string format
+        func_args = read_tool_call_arguments(tool_call.function.arguments)
+        if func_args is None:
+            # the agent loop refuses this call: it must see it as the model wrote it
+            logger.warning("The arguments of a tool call can't be read")
+        elif inner_thoughts_key in func_args:
+            # extract the inner thoughts
+            inner_thoughts = func_args.pop(inner_thoughts_key)
 
-                # replace the kwargs
-                new_choice = choice.model_copy(deep=True)
-                new_choice.message.tool_calls[0].function.arguments = json_dumps(func_args)
-                # also replace the message content
-                if new_choice.message.content is not None:
-                    logger.warning("Overwriting existing inner monologue with the tool call's own")
-                new_choice.message.content = inner_thoughts
+            # replace the kwargs
+            new_choice = choice.model_copy(deep=True)
+            new_choice.message.tool_calls[0].function.arguments = json_dumps(func_args)
+            # also replace the message content
+            if new_choice.message.content is not None:
+                logger.warning("Overwriting existing inner monologue with the tool call's own")
+            new_choice.message.content = inner_thoughts
 
-                # update the choice object
-                rewritten_choice = new_choice
-            else:
-                logger.warning(f"Did not find inner thoughts in tool call {tool_call.id}")
-
-        except json.JSONDecodeError as e:
-            logger.warning(f"Failed to strip inner thoughts from kwargs: {describe_error(e)}")
-            raise e
+            # update the choice object
+            rewritten_choice = new_choice
+        else:
+            logger.warning(f"Did not find inner thoughts in tool call {tool_call.id}")
     else:
         logger.warning("Did not find tool call in message")
 

@@ -16,9 +16,9 @@ from letta.agents.helpers import (
     _maybe_get_approval_messages,
     _pop_heartbeat,
     _prepare_in_context_messages_no_persist_async,
-    _safe_load_tool_call_str,
     generate_step_id,
 )
+from letta.agents.refused_calls import can_be_read, end_a_turn_of_an_older_type, takes_no_parameters, why_this_answer_was_cut_off
 from letta.agents.token_budget import enforce_budget_override
 from letta.constants import DEFAULT_MAX_STEPS, NON_USER_MSG_PREFIX, REQUEST_HEARTBEAT_PARAM
 from letta.errors import ContextWindowExceededError, InsufficientCreditsError, LLMError
@@ -28,6 +28,7 @@ from letta.helpers.reasoning_helper import scrub_inner_thoughts_from_messages
 from letta.helpers.step_ceiling import clamp_max_steps
 from letta.helpers.tool_execution_helper import enable_strict_mode
 from letta.llm_api.llm_client import LLMClient
+from letta.llm_api.tool_call_arguments import UNREADABLE_RESULT, read_tool_call_arguments
 from letta.local_llm.constants import INNER_THOUGHTS_KWARG
 from letta.log import describe_error, get_logger
 from letta.observability import step_recorder_integration as _sri
@@ -746,6 +747,7 @@ class LettaAgentV2(BaseAgentV2):
                 is_final_step=(remaining_turns == 0),
                 run_id=run_id,
                 step_metrics=step_metrics,
+                the_cut=why_this_answer_was_cut_off(llm_adapter) if approval_response is None else None,
                 is_approval=approval_response.approve if approval_response is not None else False,
                 is_denial=(approval_response.approve == False) if approval_response is not None else False,
                 denial_reason=approval_response.denial_reason if approval_response is not None else None,
@@ -755,7 +757,9 @@ class LettaAgentV2(BaseAgentV2):
             new_message_idx = len(input_messages_to_persist) if input_messages_to_persist else 0
             self.response_messages.extend(persisted_messages[new_message_idx:])
 
-            if llm_adapter.supports_token_streaming():
+            if len(persisted_messages) == new_message_idx:
+                pass  # the call was refused: there is nothing to show
+            elif llm_adapter.supports_token_streaming():
                 if persisted_messages[-1].role != "approval":
                     tool_return = [msg for msg in persisted_messages if msg.role == "tool"][-1].to_letta_messages()[0]
                     if not (use_assistant_message and tool_return.name == "send_message"):
@@ -774,7 +778,8 @@ class LettaAgentV2(BaseAgentV2):
 
             # Persist approval responses immediately to prevent agent from getting into a bad state
             if (
-                len(input_messages_to_persist) == 1
+                len(persisted_messages) > 1
+                and len(input_messages_to_persist) == 1
                 and input_messages_to_persist[0].role == "approval"
                 and persisted_messages[0].role == "approval"
                 and persisted_messages[1].role == "tool"
@@ -885,6 +890,10 @@ class LettaAgentV2(BaseAgentV2):
         # instance-reusing path (WS adapter, batch, future eval runners)
         # cannot leak a set nudge flag or a stale notice marker across turns):
         self._empty_step_nudged = False
+        # calls that couldn't be read: how many answers of this turn had one, and
+        # what the model is told about the last one in the next request only
+        self._unreadable_answers = 0
+        self._the_unreadable_pair = None
         self._pending_notice_text = None
         self._pending_notice_step_id = None
         # v0.16.32 security-flag propagation: the single accumulated
@@ -1321,12 +1330,18 @@ class LettaAgentV2(BaseAgentV2):
         is_approval: bool | None = None,
         is_denial: bool | None = None,
         denial_reason: str | None = None,
+        the_cut: str | None = None,
     ) -> tuple[list[Message], bool, LettaStopReason | None]:
         """
         Handle the final AI response once streaming completes, execute / validate the
         tool call, decide whether we should keep stepping, and persist state.
         """
         tool_call_id: str = tool_call.id or f"call_{uuid.uuid4().hex[:8]}"
+
+        # A stored call that waited for a person can be older than this check. If it
+        # can't be read, it doesn't run, whatever the person said.
+        if is_approval and not can_be_read(tool_call, agent_state.tools):
+            is_denial, denial_reason = True, UNREADABLE_RESULT
 
         if is_denial:
             continue_stepping = True
@@ -1363,10 +1378,24 @@ class LettaAgentV2(BaseAgentV2):
             )
             return persisted_messages, continue_stepping, stop_reason
 
+        # Before every check, and before a person sees it: did the model finish the
+        # call, and can it be read? If not, only the user's message is stored.
+        refused = await end_a_turn_of_an_older_type(self, tool_call, the_cut, agent_state.tools, step_id, run_id)
+        if refused is not None:
+            for message in initial_messages or []:
+                message.step_id = step_id
+                message.run_id = run_id
+            persisted_messages = await self.message_manager.create_many_messages_async(
+                initial_messages or [], actor=self.actor, run_id=run_id, project_id=agent_state.project_id, template_id=agent_state.template_id
+            )
+            return persisted_messages, False, refused
+
         # 1.  Parse and validate the tool-call envelope
         tool_call_name: str = tool_call.function.name
 
-        tool_args = _safe_load_tool_call_str(tool_call.function.arguments)
+        tool_args = read_tool_call_arguments(
+            tool_call.function.arguments, may_be_empty=takes_no_parameters(tool_call_name, agent_state.tools)
+        )
         # v0.16.41: canonicalize BEFORE the canary check, the
         # policy check, the approval request and execution — the executor's
         # rewrite used to decode values the checks never saw.

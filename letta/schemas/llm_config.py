@@ -33,8 +33,7 @@ class ModelConstraints(BaseModel):
     )
     tool_call_retry_count: int = Field(
         0,
-        description="Number of times to retry on malformed tool calls. "
-        "0 = fail fast, 2-3 = recommended for degraded models.",
+        description="No effect since 0.16.46. A model is told about a call that can't be read at most twice in a turn.",
     )
 
     # Output format
@@ -62,8 +61,7 @@ class ModelConstraints(BaseModel):
     # JSON robustness
     json_repair_level: Literal["none", "basic", "aggressive"] = Field(
         "basic",
-        description="JSON repair aggressiveness. 'none' = fail fast, "
-        "'basic' = existing repair strategies, 'aggressive' = regex extraction + fuzzy matching.",
+        description="No effect since 0.16.46. The arguments of a tool call are never repaired.",
     )
 
     # Tool schema complexity

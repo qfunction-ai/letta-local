@@ -268,10 +268,8 @@ class TestR1NoRawFallback:
         # all "args": sites must follow the canonical assignment
         canonical_assign = "args = dict(canonical_args[tc.id])"
         assert canonical_assign in src
-        # the malformed-args retry path uses the SAME args var
-        idx_retry = src.index("_tcr.handle_malformed_args")
-        idx_canon = src.index(canonical_assign)
-        assert idx_canon < idx_retry
+        # a call that can't be read is refused before, and never becomes `{}`
+        assert "read_tool_call_arguments(" in src and "_safe_load_tool_call_str" not in src
 
 
 class TestF6ApprovalExemptionScoped:

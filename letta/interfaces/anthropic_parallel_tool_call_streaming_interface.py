@@ -31,6 +31,7 @@ from anthropic.types.beta import (
 )
 
 from letta.llm_api.finish_reason import translate_finish_reason
+from letta.llm_api.tool_call_arguments import read_tool_call_arguments
 from letta.log import describe_error, get_logger
 from letta.schemas.letta_message import (
     ApprovalRequestMessage,
@@ -45,7 +46,6 @@ from letta.schemas.letta_message_content import ReasoningContent, RedactedReason
 from letta.schemas.letta_stop_reason import LettaStopReason, StopReasonType
 from letta.schemas.message import Message
 from letta.schemas.openai.chat_completion_response import FunctionCall, ToolCall
-from letta.server.rest_api.json_parser import JSONParser, PydanticJSONParser
 from letta.server.rest_api.streaming_response import RunCancelledException
 from letta.server.rest_api.utils import decrement_message_uuid
 
@@ -104,7 +104,6 @@ class SimpleAnthropicStreamingInterface:
         step_id: str | None = None,
         llm_config: "LLMConfig | None" = None,
     ):
-        self.json_parser: JSONParser = PydanticJSONParser()
         self.run_id = run_id
         self.step_id = step_id
         self.llm_config = llm_config
@@ -124,6 +123,8 @@ class SimpleAnthropicStreamingInterface:
         # usage trackers
         self.input_tokens = 0
         self.output_tokens = 0
+        # the first event has a token count already. Only the reason shows a whole answer.
+        self.a_whole_answer_has_a_reason = True
 
         # Why the model stopped, in our names. None when the provider
         # did not say: Anthropic sends null until the message ends.
@@ -573,16 +574,10 @@ class SimpleAnthropicStreamingInterface:
             if ctx is not None and ctx.get("id") and ctx.get("name") is not None:
                 parts = ctx.get("args_parts") if isinstance(ctx.get("args_parts"), list) else None
                 raw_args = "".join(parts) if parts else ""
-                try:
-                    # Prefer strict JSON load, fallback to permissive parser
-                    tool_input = json.loads(raw_args) if raw_args else {}
-                except json.JSONDecodeError:
-                    try:
-                        tool_input = self.json_parser.parse(raw_args) if raw_args else {}
-                    except Exception:
-                        tool_input = {}
-
-                arguments = json.dumps(tool_input)
+                # Anthropic sends no text at all for a tool without arguments. A text that
+                # can't be read goes on as the model wrote it: the agent loop refuses it.
+                tool_input = read_tool_call_arguments(raw_args, may_be_empty=True)
+                arguments = raw_args if tool_input is None else json.dumps(tool_input)
                 finalized = ToolCall(id=ctx["id"], function=FunctionCall(arguments=arguments, name=ctx["name"]))
                 # Keep both raw list and indexed list for compatibility
                 self.collected_tool_calls.append(finalized)
