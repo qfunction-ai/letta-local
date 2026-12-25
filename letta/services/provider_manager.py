@@ -135,6 +135,61 @@ def _the_registry():
 
 
 
+async def _the_restore_a_model(
+    session,
+    handle: str,
+    name: str,
+    provider_id: str,
+    organization_id: str,
+    model_type: str,
+):
+    """A model that comes back is restored, or None if it was never there.
+
+    The model server may list a model now that it did not list at the
+    last start: the server was switched to another model and back. The
+    model was marked deleted then, and the unique constraint on the
+    table does not know about `is_deleted` - so the soft-deleted row
+    blocks the creation of a new one, the insert is skipped, and the
+    model stays deleted for good. Every request for it gets a 404.
+
+    So the row is found, including the soft-deleted ones, and restored
+    with the values the model server reports now. The caller updates
+    the values that changed - the window, the endpoint type - as it
+    does for a model that was never deleted.
+    """
+    from sqlalchemy import and_, select, update
+
+    # The DELETED rows only: a living row is not to be restored, and
+    # .first() could take either.
+    the_query = select(ProviderModelORM).where(
+        and_(
+            ProviderModelORM.organization_id == organization_id,
+            ProviderModelORM.model_type == model_type,
+            ProviderModelORM.is_deleted == True,
+        )
+    )
+    the_result = await session.execute(the_query)
+    the_rows = the_result.scalars().all()
+
+    # the handle first, then the name. The name is the model's OWN
+    # name, which may itself carry a slash ("google/gemma-..."): the
+    # last part of the handle is not the name.
+    the_row = next((a_row for a_row in the_rows if a_row.handle == handle), None)
+    if the_row is None:
+        the_row = next((a_row for a_row in the_rows if a_row.name == name and a_row.provider_id == provider_id), None)
+    if the_row is None:
+        return None
+
+    the_update = (
+        update(ProviderModelORM).where(ProviderModelORM.id == the_row.id).values(is_deleted=False, enabled=True)
+    )
+    await session.execute(the_update)
+    await session.commit()
+    await session.refresh(the_row)
+    logger.info(f"Restored the soft-deleted {model_type} model {handle}")
+    return the_row
+
+
 class ProviderManager:
     @enforce_types
     @trace_method
@@ -675,6 +730,7 @@ class ProviderManager:
             logger.error(f"Failed to sync models for provider '{provider.name}': {e}")
             # Don't fail provider creation if model sync fails
 
+
     @enforce_types
     @trace_method
     async def sync_base_providers(self, base_providers: list[PydanticProvider], actor: PydanticUser) -> None:
@@ -708,7 +764,18 @@ class ProviderManager:
                     )
 
                     if existing_providers:
-                        logger.debug(f"Base provider '{provider.name}' already exists in database, skipping")
+                        # The base provider may be there but SOFT-DELETED:
+                        # it was switched off for one start and is on
+                        # again now. A base provider that stays deleted
+                        # cannot be used, so it is restored.
+                        _the_base = existing_providers[0]
+                        if getattr(_the_base, "is_deleted", False):
+                            _the_base.is_deleted = False
+                            await _the_base.update_async(session, actor=actor)
+                            await session.commit()
+                            logger.info(f"Restored the base provider '{provider.name}' that had been deleted")
+                        else:
+                            logger.debug(f"Base provider '{provider.name}' already exists in database, skipping")
                         continue
 
                     # Convert Provider to ProviderCreate
@@ -833,6 +900,28 @@ class ProviderManager:
                     )
 
                 if not existing:
+                    # The model may be there but SOFT-DELETED: the model
+                    # server did not list it at the last start, and now
+                    # it lists it again. The unique constraint on the
+                    # table does not know about is_deleted, so a
+                    # soft-deleted row blocks the creation of a new one
+                    # and the model would stay deleted for good.
+                    #
+                    # So it is restored, with the values the model
+                    # server reports now.
+                    _the_restored = await _the_restore_a_model(
+                        session=session,
+                        handle=llm_config.handle,
+                        name=llm_config.model,
+                        provider_id=provider.id,
+                        organization_id=organization_id,
+                        model_type="llm",
+                    )
+                    if _the_restored is not None:
+                        existing = [_the_restored]
+                        logger.info(f"    Restored the LLM model {llm_config.handle} that had been deleted")
+
+                if not existing:
                     logger.info(f"    Creating new LLM model {llm_config.handle}")
                     # Create new model entry
                     pydantic_model = PydanticProviderModel(
@@ -916,6 +1005,21 @@ class ProviderManager:
                             "model_type": "embedding",
                         },
                     )
+
+                if not existing:
+                    # A model that comes back is restored, the same way
+                    # as an LLM model.
+                    _the_restored = await _the_restore_a_model(
+                        session=session,
+                        handle=embedding_config.handle,
+                        name=embedding_config.embedding_model,
+                        provider_id=provider.id,
+                        organization_id=organization_id,
+                        model_type="embedding",
+                    )
+                    if _the_restored is not None:
+                        existing = [_the_restored]
+                        logger.info(f"    Restored the embedding model {embedding_config.handle} that had been deleted")
 
                 if not existing:
                     logger.info(f"    Creating new embedding model {embedding_config.handle}")
