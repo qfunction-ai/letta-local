@@ -76,6 +76,9 @@ _LLM_USER_FIELDS = frozenset({
     "reasoning_effort", "max_reasoning_tokens", "effort", "frequency_penalty",
     "put_inner_thoughts_in_kwargs", "verbosity", "parallel_tool_calls",
     "response_format", "strict", "return_logprobs", "top_logprobs", "tool_call_parser",
+    # the thinking level is the user's choice: low, medium or high, and
+    # empty when nobody chose one
+    "thinking_level",
 })
 # capped at the server's resolved value: a requested or imported
 # window must not exceed what the server-configured model supports

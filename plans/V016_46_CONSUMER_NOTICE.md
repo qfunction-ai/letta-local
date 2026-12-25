@@ -108,6 +108,31 @@ the streaming path alike. Nothing in the server's own code reads the
 old word, and the OpenAI endpoint's `finish_reason` is the one a
 client of that API expects.
 
+### The operator decides about vLLM's thinking
+
+A vLLM request carries two optional fields: the **switch**
+(`chat_template_kwargs.enable_thinking`) and the **level**
+(`reasoning_effort`). The level is `low`, `medium` or `high`, and it
+is empty by default - a level somebody chose can be told apart from
+the default "high" that nobody chose.
+
+**Three operator's settings, each a list with commas, each empty by
+default:**
+
+- `VLLM_MODELS_WITHOUT_THINKING_SWITCH` - the models that never get
+  the switch.
+- `VLLM_MODELS_WITHOUT_THINKING_LEVEL` - the models that never get a
+  level.
+- `VLLM_MODELS_THAT_ALWAYS_THINK` - the models that cannot stop
+  thinking. For them, "off" becomes `low`.
+
+An agent's own settings cannot overrule them.
+
+**If the model server refuses a field**, the request is repeated
+without it - once, and only when the error is about that field. The
+refusal is remembered for ten minutes, for that address, model, field
+and value, so the next request does not carry the field at all.
+
 ## The known limits
 
 The limits of 0.16.45 are in

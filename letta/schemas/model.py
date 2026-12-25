@@ -291,6 +291,14 @@ class VLLMModelSettings(OpenAIModelSettings):
         False,
         description="vLLM does not enforce strict tool calling schema validation.",
     )
+    thinking_level: Optional[Literal["low", "medium", "high"]] = Field(
+        None,
+        description=(
+            "How much thinking vLLM is asked for: low, medium or high. "
+            "Empty means that nothing is sent. The switch stays the reasoning "
+            "field: 'none' is off, everything else is on."
+        ),
+    )
 
     def _to_legacy_config_params(self) -> dict:
         params = super()._to_legacy_config_params()
@@ -299,6 +307,11 @@ class VLLMModelSettings(OpenAIModelSettings):
         # Left alone when the caller said nothing about reasoning.
         if "reasoning" in self.model_fields_set:
             params["enable_reasoner"] = self.reasoning.reasoning_effort != "none"
+        # the level is only sent when somebody chose it, and it counts
+        # if the caller named it: a level that nobody chose is not a
+        # choice, and a null takes the level back
+        if "thinking_level" in self.model_fields_set:
+            params["thinking_level"] = self.thinking_level
         return params
 
 

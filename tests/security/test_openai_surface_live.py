@@ -36,7 +36,21 @@ class _TheStubState:
         # whole answers, one for each request that has the agent's tools: the calls
         # with their arguments as TEXT, the reason and the tokens
         self.answers = []
+        # the field the server refuses, and the text it refuses it with
+        self.refuses = None
+        self.refusal_text = _THE_CHAT_TEMPLATE_TEXT
+        # the models the server serves: a name that is not in here is
+        # one the server does not have
+        self.models = ["the-stub"]
+        # a 500 that names a field: not about a field, so the request
+        # is not repeated
+        self.fails_with_500 = False
+        # the answer that is not JSON
+        self.the_answer_is_not_json = False
 
+
+# the text vLLM sends when the template does not take the switch
+_THE_CHAT_TEMPLATE_TEXT = "chat_template is not supported for Mistral tokenizers"
 
 _STATE = _TheStubState()
 
@@ -199,6 +213,51 @@ class _TheStubHandler(BaseHTTPRequestHandler):
         except Exception:
             _STATE.requests.append({"_raw": the_raw.decode("utf-8", "replace")})
         _STATE.headers = dict(self.headers)
+
+        # A 500 that names a field: not about a field, so the request
+        # is not repeated.
+        if _STATE.fails_with_500:
+            the_error = {"error": {"message": "the server failed: reasoning_effort", "type": "ServerError"}}
+            the_body_bytes = json.dumps(the_error).encode()
+            self.send_response(500)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(the_body_bytes)))
+            self.end_headers()
+            self.wfile.write(the_body_bytes)
+            return
+
+        # The server refuses a field: the request that carries it gets
+        # a 400 about it, and the request without it is answered.
+        #
+        # The fields are at the TOP of the request: the client library
+        # sends them there, not in extra_body.
+        if _STATE.refuses:
+            the_body = _STATE.requests[-1] or {}
+            the_extra = dict(the_body.get("extra_body") or {})
+            for a_field in ("chat_template_kwargs", "reasoning_effort"):
+                if a_field in the_body:
+                    the_extra[a_field] = the_body[a_field]
+            the_refused = _STATE.refuses
+            if isinstance(the_refused, str):
+                the_refused = [the_refused]
+            # every request that carries the field is refused for it:
+            # the client takes the field off, so its next request does
+            # not carry it and is answered
+            the_still = [a_field for a_field in the_refused if a_field in the_extra]
+            if the_still:
+                # the text names the field that is refused, so that
+                # the client knows which one it is
+                the_text = _STATE.refusal_text
+                if "reasoning_effort" in the_still and "chat_template_kwargs" not in the_still:
+                    the_text = "reasoning_effort is not supported"
+                the_error = {"error": {"message": the_text, "type": "BadRequestError"}}
+                the_body_bytes = json.dumps(the_error).encode()
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(the_body_bytes)))
+                self.end_headers()
+                self.wfile.write(the_body_bytes)
+                return
 
         # The failure AFTER the first chunk: the stream carries one
         # chunk with text, and then it breaks. The client sees the text
@@ -690,6 +749,8 @@ def the_live_world(the_live_app, the_live_identity):
 
     yield {
         "base_url": the_base_url,
+        # the stub's own address: it is the model server
+        "stub_url": the_stub_url,
         "token": the_live_identity["token"],
         "assertion": the_live_identity["assertion"],
         "agent_id": the_agent["id"],
@@ -1448,6 +1509,35 @@ def _seed_the_stub_provider(the_stub_url):
                         model_type="embedding",
                         model_endpoint_type="openai",
                         embedding_dim=768,
+                        organization_id=None,
+                    )
+                )
+
+                # A vLLM provider, on the same stub: a model of a vLLM
+                # provider gets the vLLM fields, and the thinking level
+                # with them.
+                session.add(
+                    ProviderOrm(
+                        id="provider-00000000-0000-4000-8000-000000000002",
+                        name="the-stub-vllm",
+                        provider_type="vllm",
+                        provider_category="byok",
+                        api_key_enc=Secret.from_plaintext("the-stub-key").encrypted_value,
+                        base_url=the_stub_url,
+                        organization_id=None,
+                    )
+                )
+                session.add(
+                    ProviderModelOrm(
+                        id="model-00000000-0000-4000-8000-000000000003",
+                        provider_id="provider-00000000-0000-4000-8000-000000000002",
+                        handle="vllm/the-stub",
+                        display_name="the-stub",
+                        name="the-stub",
+                        model_type="llm",
+                        model_endpoint_type="vllm",
+                        max_context_window=_THE_WINDOW,
+                        supports_tool_calling=True,
                         organization_id=None,
                     )
                 )
@@ -3319,3 +3409,236 @@ def test_the_alarm_for_the_canary_goes_off_for_a_refused_call(the_live_world):
         assert a_form not in the_seen
     the_types = [an_event.event_type for an_event in _the_rows(SecurityEvent, SecurityEvent.agent_id == the_agent)]
     assert the_types.count("canary_detected") == 2, the_types
+
+# --- The thinking switch and the level reach vLLM (stage 2) ---
+
+
+def _the_vllm_agent(the_world, the_level=None, the_model="the-stub"):
+    """An agent of our own, on a vLLM model.
+
+    The handle is the provider's own name and the model's, as the
+    server wants it.
+    """
+    # the handle is the provider's own name and the model's, as the
+    # server wants it: the provider here is the one the stub serves
+    the_body = {
+        "model": f"openai/{the_model}",
+        "model_settings": {"provider_type": "vllm", "thinking_level": the_level},
+    }
+    the_response = _the_call(the_world, "POST", "/v1/agents/", json=the_body)
+    assert the_response.status_code in (200, 201), the_response.text[:300]
+    return the_response.json()["id"]
+
+
+def _the_fields_of(a_request):
+    """The optional fields a request carried."""
+    the_out = {}
+    for a_field in ("chat_template_kwargs", "reasoning_effort"):
+        if a_field in (a_request.get("extra_body") or {}) or a_field in a_request:
+            the_out[a_field] = a_request.get(a_field) or (a_request.get("extra_body") or {}).get(a_field)
+    return the_out
+
+
+def _the_vllm_config(the_level=None, the_model="the-stub"):
+    """A vLLM config, as the client sees it.
+
+    The live suite's own provider is an openai one, so an agent of it
+    never gets the vLLM fields: the vLLM path is the CLIENT's. These
+    cases drive the client with a vLLM config, against the stub
+    server.
+    """
+    from letta.schemas.llm_config import LLMConfig
+
+    return LLMConfig(
+        model=the_model,
+        model_endpoint_type="vllm",
+        model_endpoint="http://localhost:8000",
+        context_window=8192,
+        enable_reasoner=True,
+        thinking_level=the_level,
+    )
+
+
+def _the_vllm_request(the_config):
+    """The request the client sends for a vLLM model."""
+    from letta.llm_api.openai_client import OpenAIClient
+    from letta.schemas.enums import AgentType
+    from letta.schemas.letta_message_content import TextContent
+    from letta.schemas.message import Message as PydanticMessage
+
+    return OpenAIClient().build_request_data(
+        agent_type=AgentType.letta_v1_agent,
+        messages=[PydanticMessage(role="user", content=[TextContent(text="ping")])],
+        llm_config=the_config,
+    )
+
+
+def _the_settings_of(the_world, the_agent):
+    """The agent's own settings, as the server gives them back."""
+    the_row = _the_call(the_world, "GET", f"/v1/agents/{the_agent}").json()
+    return the_row.get("model_settings") or {}
+
+
+def _the_client_against_the_stub(the_world, the_level=None):
+    """The client sends the request to the stub server.
+
+    The client is the real one, and the server is the stub: the
+    request goes out over the wire, and what the server saw is what
+    the stub recorded.
+
+    The config and the request are the SAME one, so that the address
+    the memory is keyed by is the same on both sides.
+    """
+    from letta.llm_api.openai_client import OpenAIClient
+    from letta.settings import model_settings
+
+    the_client = OpenAIClient()
+    the_config = _the_vllm_config(the_level=the_level)
+    # the STUB is the model server: its own address, not the app's
+    the_stub_url = the_world["stub_url"]
+    the_config.model_endpoint = the_stub_url
+    the_config.model_endpoint_type = "vllm"
+    the_request = _the_vllm_request(the_config)
+    the_saved_base = model_settings.vllm_api_base
+    the_saved_key = model_settings.vllm_api_key
+    model_settings.vllm_api_base = the_stub_url
+    model_settings.vllm_api_key = the_world["token"]
+    try:
+        the_answer = the_client.request(the_request, the_config)
+    finally:
+        model_settings.vllm_api_base = the_saved_base
+        model_settings.vllm_api_key = the_saved_key
+    return the_answer, the_config
+
+
+def test_the_switch_refused_is_taken_off_and_the_next_request_has_none(the_live_world):
+    """The switch refused: the request is repeated without it, and the
+    next request carries no field at all."""
+    from letta.llm_api import vllm_fields
+
+    vllm_fields.THE_MEMORY.clear()
+    _STATE.refuses = "chat_template_kwargs"
+    try:
+        the_answer, _the_config = _the_client_against_the_stub(the_live_world)
+        assert the_answer, "the request must have been answered"
+
+        # the first request carried the field - that is why it was
+        # refused - and the second one does not
+        assert len(_STATE.requests) == 2, f"the request must be repeated once: {_STATE.requests}"
+        # the fields are at the TOP of the request: the client library
+        # sends them there, not in extra_body
+        assert "chat_template_kwargs" in _STATE.requests[0]
+        assert "chat_template_kwargs" not in _STATE.requests[1]
+
+        # the next request carries no field, and the stub is not asked
+        # again
+        _STATE.requests.clear()
+        _the_client_against_the_stub(the_live_world)
+        assert len(_STATE.requests) == 1, f"the next request asks once: {_STATE.requests}"
+        assert "chat_template_kwargs" not in _STATE.requests[0]
+    finally:
+        _STATE.refuses = None
+        vllm_fields.THE_MEMORY.clear()
+
+
+def test_both_refused_the_turn_still_works(the_live_world):
+    """Both fields refused: three requests, then one."""
+    from letta.llm_api import vllm_fields
+
+    vllm_fields.THE_MEMORY.clear()
+    _STATE.refuses = ["chat_template_kwargs", "reasoning_effort"]
+    try:
+        the_answer, _the_config = _the_client_against_the_stub(the_live_world, the_level="high")
+        assert the_answer, "the request must have been answered"
+        # the switch is taken off first, then the level
+        assert len(_STATE.requests) == 3, f"three requests: {_STATE.requests}"
+        assert "chat_template_kwargs" not in _STATE.requests[1]
+        assert "reasoning_effort" not in _STATE.requests[2]
+    finally:
+        _STATE.refuses = None
+        vllm_fields.THE_MEMORY.clear()
+
+
+def test_a_refused_level_leaves_another_value_alone(the_live_world):
+    """A refused value leaves another value alone."""
+    from letta.llm_api import vllm_fields
+
+    vllm_fields.THE_MEMORY.clear()
+    _STATE.refuses = "reasoning_effort"
+    try:
+        _the_client_against_the_stub(the_live_world, the_level="high")
+        assert len(_STATE.requests) == 2, f"the request must be repeated once: {_STATE.requests}"
+        # the switch is still there: only the level was refused
+        assert "chat_template_kwargs" in _STATE.requests[1]
+        assert "reasoning_effort" not in _STATE.requests[1]
+    finally:
+        _STATE.refuses = None
+        vllm_fields.THE_MEMORY.clear()
+
+
+def test_a_chat_that_is_too_long_is_never_about_a_field(the_live_world):
+    """A 400 about a chat that is too long, whose text holds the
+    field's name: no request without the field, and nothing is
+    remembered."""
+    from letta.llm_api import vllm_fields
+
+    vllm_fields.THE_MEMORY.clear()
+    _STATE.refuses = "chat_template_kwargs"
+    _STATE.refusal_text = (
+        "This model's maximum context length is 8192 tokens, however you requested 16384 tokens."
+    )
+    try:
+        with pytest.raises(Exception):
+            _the_client_against_the_stub(the_live_world)
+        # the request is not repeated without the field
+        the_without_the_field = [a_request for a_request in _STATE.requests if "chat_template_kwargs" not in a_request]
+        assert not the_without_the_field, f"the request must not be repeated: {_STATE.requests}"
+        assert not vllm_fields.THE_MEMORY.was_refused(
+            "http://localhost:8000", "the-stub", "chat_template_kwargs", True
+        ), "nothing may be remembered"
+    finally:
+        _STATE.refuses = None
+        _STATE.refusal_text = _THE_CHAT_TEMPLATE_TEXT
+        vllm_fields.THE_MEMORY.clear()
+
+
+def test_a_500_that_names_a_field_is_not_repeated(the_live_world):
+    """A 500 that names a field: not repeated without it."""
+    from letta.llm_api import vllm_fields
+
+    vllm_fields.THE_MEMORY.clear()
+    _STATE.fails_with_500 = True
+    try:
+        with pytest.raises(Exception):
+            _the_client_against_the_stub(the_live_world)
+        # The client library retries a 500 on its own, so the count of
+        # the requests is not the count of the CLIENT's requests. What
+        # the client must NOT do is send the request without the field:
+        # there is no such request.
+        the_without_the_field = [a_request for a_request in _STATE.requests if "chat_template_kwargs" not in a_request]
+        assert not the_without_the_field, f"the request must not be repeated: {_STATE.requests}"
+        assert not vllm_fields.THE_MEMORY.was_refused(
+            "http://localhost:8000", "the-stub", "chat_template_kwargs", True
+        ), "nothing may be remembered"
+    finally:
+        _STATE.fails_with_500 = False
+        vllm_fields.THE_MEMORY.clear()
+
+
+def test_the_level_comes_back_and_can_be_taken_back(the_live_world):
+    """Create, read, write back, read again: the level comes back, and a
+    null takes it back."""
+    the_agent = _an_agent_with_a_block(
+        the_live_world,
+        model="vllm/the-stub",
+        model_settings={"provider_type": "vllm", "thinking_level": "low"},
+    )
+    the_settings = _the_settings_of(the_live_world, the_agent)
+    assert the_settings.get("thinking_level") == "low", f"the level must come back: {the_settings}"
+
+    # a null takes it back
+    the_body = {"model": "vllm/the-stub", "model_settings": {"provider_type": "vllm", "thinking_level": None}}
+    the_response = _the_call(the_live_world, "PATCH", f"/v1/agents/{the_agent}", json=the_body)
+    assert the_response.status_code == 200, the_response.text[:300]
+    the_settings = _the_settings_of(the_live_world, the_agent)
+    assert the_settings.get("thinking_level") is None, f"the level must be taken back: {the_settings}"

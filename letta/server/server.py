@@ -450,6 +450,14 @@ class SyncServer(object):
 
         logger.warning(provider_posture_line(self._enabled_providers, self._providers_off))
 
+        # the operator's vLLM thinking settings: one line for each entry
+        # of the three lists
+        from letta.llm_api.vllm_fields import the_start_log as vllm_fields_start_log
+
+        the_vllm_line = vllm_fields_start_log()
+        if the_vllm_line:
+            logger.warning(the_vllm_line)
+
         # (v0.16.39): report agents whose stored configs still point at
         # removed upstream endpoints. Report-only — never rewrites configs.
         await self._report_stored_upstream_endpoints_async()

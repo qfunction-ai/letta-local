@@ -24,6 +24,7 @@ from typing import Optional
 import httpx
 import requests
 
+from letta.llm_api import vllm_fields
 from letta.llm_api.key_binding import PLACEHOLDER_KEY, KeyBindingRefused, resolve_api_key
 from letta.log import describe_error, get_logger
 from letta.schemas.enums import ProviderCategory
@@ -60,15 +61,36 @@ _PROBE_TOOL = {
 }
 
 
+# The probe's own address: a refusal it learns is the probe's, and the
+# agent's request keeps its field.
+_THE_PROBE_ADDRESS = "the-capability-probe"
+
+
 def _apply_thinking_flags(llm_config, payload: dict) -> None:
     """Thinking flags for capability probes: Ollama-style chat_template_args for
     enable_reasoner models; vLLM (by model_endpoint_type) reads chat_template_kwargs
-    and must receive enable_thinking in BOTH directions (Qwen3 thinks by default)."""
+    and must receive enable_thinking in BOTH directions (Qwen3 thinks by default).
+
+    The optional fields are built by the one function that holds them, so
+    that nobody else writes one of them.
+    """
     if llm_config.enable_reasoner:
         payload["chat_template_args"] = {"enable_thinking": True}
     if llm_config.model_endpoint_type == "vllm":
         payload.pop("chat_template_args", None)  # vLLM ignores this key; send only kwargs
-        payload["chat_template_kwargs"] = {"enable_thinking": bool(llm_config.enable_reasoner)}
+        payload.pop("chat_template_kwargs", None)
+        payload.pop("reasoning_effort", None)
+        # The probe's request is not the agent's request: its own
+        # address tells the memory the two apart, so a refusal the
+        # probe learns is not the agent's.
+        the_optional = vllm_fields.the_fields_for(
+            the_model=llm_config.model,
+            enable_reasoner=llm_config.enable_reasoner,
+            thinking_level=getattr(llm_config, "thinking_level", None),
+            the_endpoint_type=llm_config.model_endpoint_type,
+            the_address=_THE_PROBE_ADDRESS,
+        )
+        payload.update(the_optional.the_fields())
 
 
 class ToolCapabilityCache:

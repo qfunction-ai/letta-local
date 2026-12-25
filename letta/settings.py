@@ -459,6 +459,26 @@ class Settings(BaseSettings):
     # and an audit event.
     admin_data_plane: Literal["allow", "deny"] = "deny"
 
+    # The operator's lists of models for the vLLM thinking switch and
+    # the level. Each is a list with commas, holds the model's name as
+    # vLLM lists it, and is empty by default. An agent's own row cannot
+    # overrule them.
+    vllm_models_without_thinking_switch: str = Field(
+        default="",
+        validation_alias=AliasChoices("letta_vllm_models_without_thinking_switch", "vllm_models_without_thinking_switch"),
+        description="The models that never get the thinking switch, as a list with commas.",
+    )
+    vllm_models_without_thinking_level: str = Field(
+        default="",
+        validation_alias=AliasChoices("letta_vllm_models_without_thinking_level", "vllm_models_without_thinking_level"),
+        description="The models that never get a thinking level, as a list with commas.",
+    )
+    vllm_models_that_always_think: str = Field(
+        default="",
+        validation_alias=AliasChoices("letta_vllm_models_that_always_think", "vllm_models_that_always_think"),
+        description="The models that cannot stop thinking, as a list with commas.",
+    )
+
     #  migration aid (plan v4, flagged to the operator): restore the
     #  trusted `user_id` header for app requests WITHOUT identity
     # config. Default OFF — an app with identity_config never falls back

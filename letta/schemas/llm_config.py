@@ -195,6 +195,15 @@ class LLMConfig(BaseModel):
         0,
         description="Configurable thinking budget for extended thinking. Used for enable_reasoner and also for Google Vertex models like Gemini 2.5 Flash. Minimum value is 1024 when used with enable_reasoner.",
     )
+    thinking_level: Optional[Literal["low", "medium", "high"]] = Field(
+        None,
+        description=(
+            "How much thinking vLLM is asked for: low, medium or high. "
+            "Empty means that nothing is sent - the level is a choice, and the "
+            "default 'high' that nobody chose is not a choice. "
+            "The switch stays enable_reasoner: 'none' is off, everything else is on."
+        ),
+    )
     effort: Optional[Literal["low", "medium", "high", "max"]] = Field(
         None,
         description="The effort level for Anthropic models that support it (Opus 4.5, Opus 4.6). Controls token spending and thinking behavior. Not setting this gives similar performance to 'high'.",
@@ -702,6 +711,10 @@ class LLMConfig(BaseModel):
                 temperature=self.temperature,
                 reasoning=OpenAIReasoning(reasoning_effort=the_effort if self.enable_reasoner else "none"),
                 strict=False,
+                # the level the caller chose, and it counts only if the
+                # caller named it: a level that nobody chose is not a
+                # choice
+                thinking_level=self.thinking_level if "thinking_level" in self.model_fields_set else None,
             )
         elif self.model_endpoint_type == "minimax":
             # MiniMax uses Anthropic-compatible API
