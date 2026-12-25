@@ -1,6 +1,6 @@
 """A model that comes back can be used again.
 
-RED on the pre-1d tree by assertion: the model server starts with
+RED on the old code by assertion: the model server starts with
 model A, later with model B, later with A again - and A stays deleted,
 because the soft-deleted row blocks the insert of a new one and the
 insert is skipped. Every request for A gets a 404.

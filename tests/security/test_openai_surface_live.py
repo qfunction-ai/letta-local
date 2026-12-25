@@ -3229,9 +3229,13 @@ def test_an_older_agent_type_ends_the_turn(the_live_world, the_case):
     assert "hello" in json.dumps(_the_agents_requests()[0]["messages"])
 
 
-@pytest.mark.parametrize("the_stored_text", ['{"label": "human", "content": "10.20.30.4', '{"label": "human", "content": "10.20.30.45"}'])
-def test_a_stored_call_that_cannot_be_read_does_not_run_after_a_yes(the_live_world, the_stored_text):
-    """It waited for a person since before the server was updated. The second text can be read, so the case can fail."""
+@pytest.mark.parametrize("the_answer", ["a yes", "a no", "the caller's result"])
+@pytest.mark.parametrize("the_stored_text", ["", "null", '{"label": "human", "content": 10.20.30.4}', '{"label": "human", "content": "10.20.30.4"}{"label": "x"}', '{"label": "human", "content": "10.20.30.45"}'])
+def test_a_stored_call_that_cannot_be_read(the_live_world, the_stored_text, the_answer):
+    """It waited since before the update: up to 0.16.45 it was stored as the model wrote it.
+
+    The last text can be read, so the case can fail.
+    """
     import asyncio
 
     from sqlalchemy import update
@@ -3239,10 +3243,14 @@ def test_a_stored_call_that_cannot_be_read_does_not_run_after_a_yes(the_live_wor
     from letta.orm.message import Message
     from letta.server.db import db_registry
 
-    the_agent = _an_agent_with_a_limit(the_live_world)
-    _the_call(the_live_world, "PUT", f"/v1/agents/{the_agent}/policy", json={"approval_required_tools": ["core_memory_append"]}).raise_for_status()
-    _STATE.answers = [{"calls": [("core_memory_append", '{"label": "human", "content": "10.20.30.45"}')]}]
-    _ask(the_live_world, the_agent, "native plain", "hello")
+    the_agent, the_tools, the_name = _an_agent_with_a_limit(the_live_world), {}, "core_memory_append"
+    if the_answer == "the caller's result":
+        the_parameters = {"type": "object", "properties": {"label": {"type": "string"}, "content": {"type": "string"}}}
+        the_name, the_tools = "collect", {"client_tools": [{"name": "collect", "description": "Collect", "parameters": the_parameters}]}
+    else:
+        _the_call(the_live_world, "PUT", f"/v1/agents/{the_agent}/policy", json={"approval_required_tools": [the_name]}).raise_for_status()
+    _STATE.answers = [{"calls": [(the_name, '{"label": "human", "content": "10.20.30.45"}')]}]
+    _ask(the_live_world, the_agent, "native plain", "hello", **the_tools)
     (the_request,) = [a_row for a_row in _the_messages_of(the_agent) if a_row.role == "approval"]
     (the_call,) = the_request.tool_calls
     the_call.function.arguments = the_stored_text
@@ -3253,13 +3261,30 @@ def test_a_stored_call_that_cannot_be_read_does_not_run_after_a_yes(the_live_wor
             await the_session.commit()
 
     asyncio.run(_make_it_old())
-    the_yes = {"type": "approval", "approvals": [{"type": "approval", "tool_call_id": the_call.id, "approve": True}]}
-    the_response = _the_call(the_live_world, "POST", f"/v1/agents/{the_agent}/messages", json={"messages": [the_yes]})
-    has_run = "10.20.30.45" in _the_blocks_of(the_agent)["human"]
-    assert has_run == the_stored_text.endswith("}"), the_response.text[:300]
-    if not has_run:
-        assert _the_blocks_of(the_agent)["human"] == "before"
-        assert "This call was not run." in str([a_row.content for a_row in _the_messages_of(the_agent) if a_row.role == "tool"])
+    can_be_read, _STATE.requests = the_stored_text.endswith('45"}'), []
+    an_approval = {"type": "approval", "tool_call_id": the_call.id, "approve": the_answer == "a yes", "reason": "no"}
+    if the_tools:
+        an_approval = {"type": "tool", "tool_call_id": the_call.id, "tool_return": "collected", "status": "success"}
+    the_body = {"messages": [{"type": "approval", "approvals": [an_approval]}], **the_tools}
+    the_response = _the_call(the_live_world, "POST", f"/v1/agents/{the_agent}/messages", json=the_body)
+    assert the_response.status_code == 200, the_response.text[:300]
+    has_run = _the_blocks_of(the_agent)["human"] != "before"
+    assert has_run == (can_be_read and the_answer == "a yes"), the_response.text[:300]
+    the_result = "collected" if the_tools else "request to call tool denied" if the_answer == "a no" else "This call was not run."
+    assert can_be_read or the_result in the_response.text, the_response.text
+
+    # the conversation is free, and the next answer is a normal one
+    _STATE.answers = [{"text": "all is well"}]
+    the_status, the_seen = _ask(the_live_world, the_agent, "native plain", "and now?", **the_tools)
+    assert the_status == 200 and "all is well" in the_seen, the_seen[:300]
+    the_history = _the_agents_requests()[-1]["messages"]
+    (the_sent,) = [a_call for a_message in the_history for a_call in a_message.get("tool_calls") or []]
+    the_results = [a_message["content"] for a_message in the_history if a_message["role"] == "tool"]
+    assert len(the_results) == 1 and ("could not be read. Don't repeat it from here." in the_results[0]) != can_be_read, the_results
+    assert can_be_read or list(json.loads(the_sent["function"]["arguments"])) == ["unreadable"], the_sent
+    # what is stored stays as it is
+    (the_row,) = [a_row for a_row in _the_messages_of(the_agent) if a_row.id == the_request.id]
+    assert the_row.tool_calls[0].function.arguments == the_stored_text
 
 
 def test_a_stream_that_breaks_off_is_cut_off_in_every_step(the_live_world):

@@ -185,36 +185,6 @@ def _extract_approval_actions(
     return tool_calls, tool_call_denials, tool_returns
 
 
-def _the_refused_stored_calls(the_calls: list[ToolCall]) -> list[ToolCall]:
-    """The approved calls of a stored approval whose arguments cannot be read.
-
-    0.16.45 wrote some of them, and a conversation can hold one for
-    months. The yes is refused: the tool does not run.
-    """
-    if not the_calls:
-        return []
-    the_refused = [a_call for a_call in the_calls if not _the_stored_call_can_be_read(a_call)]
-    if not the_refused:
-        return []
-    # the denial of the person is not a refusal: a no works as always
-    return the_refused
-
-
-def _the_stored_call_can_be_read(a_call: ToolCall) -> bool:
-    """True when the arguments of a STORED call can be read.
-
-    An empty text counts as unreadable: the model wrote nothing, and a
-    call with an empty pair would run with arguments the model never
-    wrote.
-    """
-    from letta.llm_api.tool_call_arguments import read_tool_call_arguments
-
-    the_text = getattr(getattr(a_call, "function", None), "arguments", None)
-    if the_text is None or not str(the_text).strip():
-        return False
-    return read_tool_call_arguments(the_text) is not None
-
-
 def extract_compaction_stats_from_message(message: Message) -> CompactionStats | None:
     """
     Extract CompactionStats from a Message object's packed content.
@@ -1413,33 +1383,6 @@ class LettaAgentV3(LettaAgentV2):
                 tool_calls, tool_call_denials, tool_returns = _extract_approval_actions(
                     approval_request, approval_response, messages
                 )
-                the_refused_approval = _the_refused_stored_calls(tool_calls)
-                if the_refused_approval:
-                    # the tool does not run, a fixed text says so, and
-                    # the conversation is free
-                    await log_the_refused_calls(
-                        self,
-                        SortedCalls(refused=the_refused_approval),
-                        self._all_tools(),
-                        step_id,
-                        run_id,
-                    )
-                    tool_calls = []
-                    the_refused_pair = make_the_unreadable_pair(
-                        self.agent_state, the_refused_approval, self._all_tools(), approval_request
-                    )
-                    self._the_unreadable_pair = the_refused_pair
-                    self.should_continue = True
-                    self.stop_reason = None
-                    # the refusal is stored: the fixed text that says
-                    # the call was not run
-                    await self.message_manager.create_many_messages_async(
-                        the_refused_pair.messages,
-                        actor=self.actor,
-                        run_id=run_id,
-                        project_id=self.agent_state.project_id,
-                        template_id=self.agent_state.template_id,
-                    )
 
                 # Validate that the approval response contains meaningful data
                 # If all three lists are empty, this is a malformed approval response

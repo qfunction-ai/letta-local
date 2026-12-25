@@ -13,10 +13,11 @@ from typing import Any, Dict, Optional
 # deeper than any real call, and far from Python's own limit
 MAX_NESTING_DEPTH = 64
 
-# What the model gets back for a call that couldn't be read. Neither text holds
+# What the model gets back for a call that couldn't be read. None of the texts holds
 # anything that the model wrote. Never `{}`: the model would learn from its own
 # history that an empty call is fine.
 UNREADABLE_ARGUMENTS = {"unreadable": "The arguments of this call could not be read and are not shown."}
+A_STORED_CALL_IS_UNREADABLE = "[The arguments of this call could not be read. Don't repeat it from here.]"
 UNREADABLE_RESULT = "This call was not run. Its arguments were not one JSON object. Send the whole call again."
 
 
