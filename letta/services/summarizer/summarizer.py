@@ -648,6 +648,19 @@ async def simple_summary(
     return summary
 
 
+def _the_arguments_can_be_read(the_text: Optional[str]) -> bool:
+    """True when the arguments of a call can be read.
+
+    An empty text counts as unreadable here: the model wrote nothing,
+    and an empty pair would look like a call the model meant.
+    """
+    from letta.llm_api.tool_call_arguments import read_tool_call_arguments
+
+    if the_text is None or not str(the_text).strip():
+        return False
+    return read_tool_call_arguments(the_text) is not None
+
+
 def format_transcript(messages: List[Message], include_system: bool = False) -> List[str]:
     """
     Turn a list of Message objects into a human-readable transcript.
@@ -688,6 +701,15 @@ def format_transcript(messages: List[Message], include_system: bool = False) -> 
             parts = []
             for call in msg.tool_calls:
                 args_str = call.function.arguments
+                # a call whose arguments cannot be read - one that is
+                # ALREADY STORED and was written by an older version -
+                # goes into the transcript as the fixed pair, never as
+                # the stored text: the summary must not carry a broken
+                # call, and must not carry `{}` either.
+                if not _the_arguments_can_be_read(args_str):
+                    from letta.llm_api.tool_call_arguments import UNREADABLE_ARGUMENTS
+
+                    args_str = json.dumps(UNREADABLE_ARGUMENTS)
                 if call.function.name == DEFAULT_MESSAGE_TOOL:
                     try:
                         args = json.loads(args_str)

@@ -2591,7 +2591,80 @@ class Message(BaseMessage):
         # cannot emit multiple tool_use blocks with the same id (Anthropic requirement)
         messages = Message.dedupe_tool_calls_for_llm_api(messages)
 
+        # A call that is ALREADY STORED and whose arguments cannot be
+        # read: 0.16.45 wrote some, and a conversation can hold one for
+        # months. The conversation goes on: the call goes into the
+        # request with the fixed pair - never with the stored text and
+        # never with an empty pair - and before its result stands the
+        # fixed note, so the model does not read its own broken call
+        # and repeat it.
+        messages = Message._the_unreadable_calls_become_the_fixed_pair(messages)
+
         return messages
+
+
+    @staticmethod
+    def _the_unreadable_calls_become_the_fixed_pair(messages: List[Message]) -> List[Message]:
+        """A stored call whose arguments cannot be read goes on with the fixed pair.
+
+        The message in memory and the row in the database stay as they
+        are: the function gives back COPIES, so nothing that is stored
+        is changed by a request.
+        """
+        from letta.llm_api.tool_call_arguments import UNREADABLE_ARGUMENTS, read_tool_call_arguments
+
+        the_note = "[The arguments of this call could not be read. Don't repeat it from here.]"
+        the_fixed_arguments = json.dumps(UNREADABLE_ARGUMENTS)
+
+        # the calls that cannot be read, by their id
+        the_broken_ids = set()
+        for a_message in messages:
+            for a_call in getattr(a_message, "tool_calls", None) or []:
+                the_arguments = getattr(getattr(a_call, "function", None), "arguments", None)
+                # an empty text counts as unreadable here: the model
+                # wrote nothing, and an empty pair would look like a
+                # call the model meant
+                if the_arguments is None or not str(the_arguments).strip():
+                    the_broken_ids.add(a_call.id)
+                elif read_tool_call_arguments(the_arguments) is None:
+                    the_broken_ids.add(a_call.id)
+
+        if not the_broken_ids:
+            return messages
+
+        # the calls go in with the fixed pair
+        the_new = []
+        for a_message in messages:
+            the_calls = getattr(a_message, "tool_calls", None)
+            if not the_calls:
+                the_new.append(a_message)
+                continue
+            the_new_calls = []
+            for a_call in the_calls:
+                if a_call.id in the_broken_ids:
+                    the_new_call = a_call.model_copy(deep=True)
+                    the_new_call.function.arguments = the_fixed_arguments
+                    the_new_calls.append(the_new_call)
+                    continue
+                the_new_calls.append(a_call)
+            the_new_message = a_message.model_copy(deep=True)
+            the_new_message.tool_calls = the_new_calls
+            the_new.append(the_new_message)
+
+        # and the note stands before the result of each of them
+        the_with_notes = []
+        for a_message in the_new:
+            the_with_notes.append(a_message)
+            for a_return in getattr(a_message, "tool_returns", None) or []:
+                if getattr(a_return, "tool_call_id", None) in the_broken_ids:
+                    the_with_notes.append(
+                        Message(
+                            role=MessageRole.tool,
+                            content=[TextContent(text=the_note)],
+                            tool_call_id=a_return.tool_call_id,
+                        )
+                    )
+        return the_with_notes
 
     @staticmethod
     def collapse_tool_call_messages_for_llm_api(

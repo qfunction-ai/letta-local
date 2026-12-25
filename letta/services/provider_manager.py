@@ -730,7 +730,6 @@ class ProviderManager:
             logger.error(f"Failed to sync models for provider '{provider.name}': {e}")
             # Don't fail provider creation if model sync fails
 
-
     @enforce_types
     @trace_method
     async def sync_base_providers(self, base_providers: list[PydanticProvider], actor: PydanticUser) -> None:
