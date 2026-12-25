@@ -98,7 +98,7 @@ async def self_summarize_all(
 
     # Build request data using agent's llm_client
     # Match params used by agent_v3 for cache compatibility
-    request_data = llm_client.build_request_data(
+    request_data = await llm_client.prepare_request_data(
         agent_type,
         messages_with_request,
         agent_llm_config,

@@ -220,7 +220,7 @@ class LLMClientBase:
         If stream=True, returns a Stream[ChatCompletionChunk] that can be iterated over.
         Otherwise returns a ChatCompletionResponse.
         """
-        request_data = self.build_request_data(
+        request_data = await self.prepare_request_data(
             agent_type,
             messages,
             llm_config,
@@ -295,6 +295,13 @@ class LLMClientBase:
         Issues a batch request to the downstream model endpoint and parses response.
         """
         raise NotImplementedError
+
+    async def prepare_request_data(self, agent_type: AgentType, messages: List[Message], llm_config: LLMConfig, *args, **kwargs) -> dict:
+        """build_request_data, after whatever has to be known about the model first.
+
+        Everybody who needs a request calls this one.
+        """
+        return self.build_request_data(agent_type, messages, llm_config, *args, **kwargs)
 
     @abstractmethod
     def build_request_data(

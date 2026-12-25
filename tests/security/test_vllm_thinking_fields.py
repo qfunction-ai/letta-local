@@ -3,7 +3,7 @@
 import pytest
 
 from letta.llm_api import vllm_fields
-from letta.llm_api.tool_capability_probe import _apply_thinking_flags
+from letta.llm_api.tool_capability_probe import _optional_fields
 from letta.schemas.llm_config import LLMConfig
 from letta.settings import model_settings
 
@@ -46,9 +46,7 @@ def test_the_fields_of_a_request(monkeypatch, the_setting, thinks, the_level, wa
         monkeypatch.setattr(model_settings, the_setting, "another, a-model")
     assert _sent(_the_config(thinks, the_level)) == wanted
     # the check of the model gets the same ones
-    the_payload = {}
-    _apply_thinking_flags(_the_config(thinks, the_level), the_payload)
-    assert the_payload == vllm_fields.the_fields_for(_the_config(thinks, the_level))
+    assert _optional_fields(_the_config(thinks, the_level)) == vllm_fields.the_fields_for(_the_config(thinks, the_level))
     # and a model that isn't listed gets what it always gets
     assert _sent(_the_config(thinks, the_level, "a-model-2")) == (thinks, the_level if thinks else None)
 

@@ -626,7 +626,7 @@ class LettaAgentV2(BaseAgentV2):
                             client_skills=self.client_skills,
                             current_system_message=messages[0],
                         )
-                        request_data = self.llm_client.build_request_data(
+                        request_data = await self.llm_client.prepare_request_data(
                             agent_type=self.agent_state.agent_type,
                             messages=messages,
                             llm_config=self.agent_state.llm_config,

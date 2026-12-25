@@ -559,7 +559,7 @@ async def simple_summary(
     summarizer_llm_config.put_inner_thoughts_in_kwargs = False
     summarizer_llm_config.enable_reasoner = False
 
-    request_data = llm_client.build_request_data(AgentType.letta_v1_agent, input_messages_obj, summarizer_llm_config, tools=[])
+    request_data = await llm_client.prepare_request_data(AgentType.letta_v1_agent, input_messages_obj, summarizer_llm_config, tools=[])
     try:
         summary = await _run_summarizer_request(request_data, input_messages_obj, summarizer_llm_config, llm_client, actor=actor)
     except Exception as e:
@@ -590,7 +590,7 @@ async def simple_summary(
                 ]
             input_messages_obj = [simple_message_wrapper(msg) for msg in input_messages]
 
-            request_data = llm_client.build_request_data(
+            request_data = await llm_client.prepare_request_data(
                 AgentType.letta_v1_agent,
                 input_messages_obj,
                 summarizer_llm_config,
@@ -630,7 +630,7 @@ async def simple_summary(
                     ]
                 input_messages_obj = [simple_message_wrapper(msg) for msg in input_messages]
 
-                request_data = llm_client.build_request_data(
+                request_data = await llm_client.prepare_request_data(
                     AgentType.letta_v1_agent,
                     input_messages_obj,
                     summarizer_llm_config,
@@ -808,7 +808,7 @@ async def _run_summarizer_request(
             fallback_llm_config.put_inner_thoughts_in_kwargs = False
             fallback_llm_config.enable_reasoner = False
 
-            fallback_req = fallback_client.build_request_data(AgentType.letta_v1_agent, req_messages_obj, fallback_llm_config, tools=[])
+            fallback_req = await fallback_client.prepare_request_data(AgentType.letta_v1_agent, req_messages_obj, fallback_llm_config, tools=[])
             return await _run_summarizer_request(
                 fallback_req, req_messages_obj, fallback_llm_config, fallback_client, actor=actor, is_fallback=True
             )

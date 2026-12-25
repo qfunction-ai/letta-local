@@ -89,7 +89,6 @@ THE_REVIEWED = {
     "response_dict['usage']['input_tokens']",
     "response_dict['usage']['output_tokens']",
     "schema_part['format']",
-    "self._AUTH_UNAVAILABLE_TTL_SEC",
     "self._provider_name()",
     "self._provider_prefix()",
     "self._watchdog_run_len",
@@ -231,7 +230,7 @@ class _TheClient:
     def set_telemetry_context(self, **kwargs):
         """The case has no telemetry."""
 
-    def build_request_data(self, *args, **kwargs):
+    async def prepare_request_data(self, *args, **kwargs):
         return {"messages": [{"role": "user", "content": THE_TEXT}]}
 
     def handle_llm_error(self, e, llm_config=None):

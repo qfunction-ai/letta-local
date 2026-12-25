@@ -578,7 +578,8 @@ def _make_vllm_config() -> LLMConfig:
 
 
 @requires_vllm
-def test_vllm_auto_probe_detects_capability():
+@pytest.mark.asyncio
+async def test_vllm_auto_probe_detects_capability():
     """
     Test that the auto-detection probe correctly identifies the vLLM model's
     tool-calling capability. This is the core test of the auto-probe system.
@@ -590,7 +591,7 @@ def test_vllm_auto_probe_detects_capability():
     config = _make_vllm_config()
 
     # Probe the model
-    supports_native = cache.probe(config)
+    supports_native = await cache.supports_native(config)
 
     # The probe should have cached the result
     assert cache.get_cached(config) is not None, "Probe should cache result"
@@ -604,18 +605,19 @@ def test_vllm_auto_probe_detects_capability():
 
 
 @requires_vllm
-def test_vllm_auto_mode_resolves_correctly():
+@pytest.mark.asyncio
+async def test_vllm_auto_mode_resolves_correctly():
     """
-    Test that resolve_tool_calling_mode() correctly resolves "auto" for
+    Test that resolve_tool_calling_mode_async() correctly resolves "auto" for
     the vLLM model based on the probe result.
     """
-    from letta.llm_api.tool_capability_probe import ToolCapabilityCache, resolve_tool_calling_mode
+    from letta.llm_api.tool_capability_probe import ToolCapabilityCache, resolve_tool_calling_mode_async
 
     ToolCapabilityCache.reset()
     config = _make_vllm_config()
 
     # Resolve auto mode
-    resolved = resolve_tool_calling_mode(config)
+    resolved = await resolve_tool_calling_mode_async(config)
 
     # The resolved mode should be "native" or "prompt" (not "auto")
     assert resolved in ("native", "prompt"), f"Expected 'native' or 'prompt', got '{resolved}'"
@@ -659,7 +661,7 @@ async def test_vllm_blocking_auto_mode():
     )
 
     # Build request data (auto-mode resolution happens here)
-    request_data = client.build_request_data(
+    request_data = await client.prepare_request_data(
         agent_type=AgentType.letta_v1_agent,
         messages=messages,
         llm_config=config,

@@ -40,6 +40,9 @@ class _TheStubState:
         self.refuses = {}
         # status and bytes for every request that isn't refused
         self.a_raw_answer = None
+        # the check of the model: how long it takes, and status and bytes instead of a yes
+        self.check_seconds = 0
+        self.check_answer = None
 
 
 _STATE = _TheStubState()
@@ -208,6 +211,9 @@ class _TheStubHandler(BaseHTTPRequestHandler):
         a_raw_answer = _STATE.a_raw_answer
         if the_text is not None:
             a_raw_answer = (400, json.dumps({"error": {"message": the_text, "type": "BadRequestError"}}).encode())
+        elif _the_tools_of(_STATE.requests[-1]) == {"echo"}:
+            time.sleep(_STATE.check_seconds)
+            a_raw_answer = _STATE.check_answer or a_raw_answer
         if a_raw_answer is not None:
             self.send_response(a_raw_answer[0])
             self.send_header("Content-Type", "application/json")
@@ -3371,19 +3377,29 @@ _NO_SWITCH = {"chat_template_kwargs": "chat_template is not supported for Mistra
 _NO_LEVEL = {"reasoning_effort": "Extra inputs are not permitted: reasoning_effort"}
 
 
+_A_CALL_OF_THE_CHECK = {"id": "call_1", "type": "function", "function": {"name": "echo", "arguments": '{"text": "test"}'}}
+_A_YES = {"choices": [{"finish_reason": "tool_calls", "message": {"role": "assistant", "tool_calls": [_A_CALL_OF_THE_CHECK]}}]}
+
+
 @pytest.fixture
 def the_vllm_world(the_live_world):
     from letta.llm_api import vllm_fields
 
     vllm_fields.REFUSALS.clear()
     _the_model_makes_native_calls()
+    _STATE.check_answer = (200, json.dumps(_A_YES).encode())
     yield the_live_world
     _STATE.refuses, _STATE.a_raw_answer = {}, None
+    _STATE.check_seconds, _STATE.check_answer = 0, None
     vllm_fields.REFUSALS.clear()
 
 
-def _a_vllm_agent(the_world, **some_settings):
-    return _an_agent_with_a_block(the_world, model="vllm/the-stub", model_settings={"provider_type": "vllm", **some_settings})
+def _a_vllm_agent(the_world, is_checked=True, **some_settings):
+    """Its model is checked already, so that only the turns ask from here on."""
+    the_agent = _an_agent_with_a_block(the_world, model="vllm/the-stub", model_settings={"provider_type": "vllm", **some_settings})
+    if is_checked:
+        _the_call(the_world, "POST", f"/v1/agents/{_an_agent_with_a_block(the_world, model='vllm/the-stub')}/messages", json={"input": "hello"})
+    return the_agent
 
 
 def _the_vllm_fields_of_a_turn(the_world, the_agent, the_route="native plain", the_text="hello"):
@@ -3497,3 +3513,49 @@ def test_a_level_comes_back_stays_and_can_be_taken_back(the_vllm_world):
     # who doesn't name it leaves it alone
     assert _written({"provider_type": "vllm", "temperature": 0.1})["thinking_level"] == "low"
     assert _written({**the_settings, "thinking_level": None})["thinking_level"] is None
+
+
+def _the_kinds_of_requests():
+    """The check, a turn with native tools, or a turn with the tools in its prompt."""
+    the_kinds = {True: "check", False: "native", None: "prompt"}
+    return [the_kinds["echo" in the_tools if (the_tools := _the_tools_of(a_request)) else None] for a_request in _STATE.requests]
+
+
+@pytest.mark.parametrize("the_route", _THE_ROUTES)
+def test_a_check_that_fails_turns_native_calls_off_for_a_minute_only(the_vllm_world, monkeypatch, the_route):
+    from letta.llm_api import tool_capability_probe
+
+    the_time, a_yes = [1000.0], _STATE.check_answer
+    monkeypatch.setattr(tool_capability_probe, "_now", lambda: the_time[0])
+    the_agent = _a_vllm_agent(the_vllm_world, is_checked=False)
+    for the_check, the_seconds, wanted in (
+        (_a_failure(503, "loading"), 0, ["check", "prompt"]),
+        (a_yes, 59, ["prompt"]),
+        (a_yes, 2, ["check", "native"]),
+        (_a_failure(503, "loading"), 599, ["native"]),
+    ):
+        _STATE.check_answer, _STATE.requests = the_check, []
+        the_time[0] += the_seconds
+        the_status, the_seen = _ask(the_vllm_world, the_agent, the_route, "hello")
+        assert the_status == 200 and _the_kinds_of_requests() == wanted, (the_seen[:300], wanted)
+
+
+@pytest.mark.parametrize("an_agent_type", ["letta_v1_agent", "memgpt_v2_agent"])
+def test_a_slow_check_holds_its_own_turns_only(the_vllm_world, an_agent_type):
+    from concurrent.futures import ThreadPoolExecutor
+
+    the_settings = {"provider_type": "vllm"}
+    the_agents = [
+        _an_agent_with_a_block(the_vllm_world, model="vllm/the-stub", model_settings=the_settings, agent_type=an_agent_type)
+        for _ in range(3)
+    ]
+    _STATE.check_seconds, _STATE.requests = 3, []
+    with ThreadPoolExecutor(3) as the_callers:
+        the_turns = [the_callers.submit(_ask, the_vllm_world, an_agent, "native plain", "hello") for an_agent in the_agents]
+        time.sleep(1)
+        the_start = time.monotonic()
+        assert _the_call(the_vllm_world, "GET", "/v1/health/").status_code == 200
+        assert time.monotonic() - the_start < 1 and _the_kinds_of_requests() == ["check"]
+        for a_turn in the_turns:
+            a_turn.result()
+    assert _the_kinds_of_requests().count("check") == 1 and "prompt" not in _the_kinds_of_requests()

@@ -1505,7 +1505,7 @@ class LettaAgentV3(LettaAgentV2):
                             current_system_message=messages[0],
                         )
                         the_messages_to_send = self._the_unreadable_pair.added_to(messages) if self._the_unreadable_pair else messages
-                        request_data = active_llm_client.build_request_data(
+                        request_data = await active_llm_client.prepare_request_data(
                             agent_type=self.agent_state.agent_type,
                             messages=the_messages_to_send,
                             llm_config=active_llm_config,

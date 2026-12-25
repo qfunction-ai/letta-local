@@ -173,7 +173,7 @@ class AgentGenerateCompletionManager:
         # TODO: create a separate agent type
         effective_agent_type = AgentType.split_thread_agent if response_schema else agent.agent_type
 
-        request_data = llm_client.build_request_data(
+        request_data = await llm_client.prepare_request_data(
             agent_type=effective_agent_type,
             messages=letta_messages,
             llm_config=llm_config,

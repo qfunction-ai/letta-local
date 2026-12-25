@@ -86,7 +86,7 @@ def _make_agent(cls) -> LettaAgentV3 | LettaAgentV2:
         blocks=[],
         message_ids=[f"message-{uuid.uuid4()}"],  # production agents always carry message_ids
     )
-    with patch(f"letta.agents.{cls.__module__.split('.')[-1]}.LLMClient.create", return_value=MagicMock()):
+    with patch(f"letta.agents.{cls.__module__.split('.')[-1]}.LLMClient.create", return_value=MagicMock(prepare_request_data=AsyncMock())):
         # CI's tests job builds the agent outside a request — the
         # attribution is the sanctioned no-principal fallback
         return cls(agent_state=agent_state, actor=actor, attribution=Attribution.NO_API_PRINCIPAL)

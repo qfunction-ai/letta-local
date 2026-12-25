@@ -71,7 +71,7 @@ def _make_agent() -> LettaAgentV3:
         blocks=[],
         message_ids=[f"message-{uuid.uuid4()}"],
     )
-    with patch("letta.agents.letta_agent_v3.LLMClient.create", return_value=MagicMock()):
+    with patch("letta.agents.letta_agent_v3.LLMClient.create", return_value=MagicMock(prepare_request_data=AsyncMock())):
         return LettaAgentV3(agent_state=agent_state, actor=actor, attribution=Attribution.NO_API_PRINCIPAL)
 
 

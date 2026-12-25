@@ -123,11 +123,9 @@ class SimpleLLMStreamAdapter(LettaLLMStreamAdapter):
                 is_proxy = False
 
             # Determine tool_calling_mode for prompt-based tool calling support
-            # Read pre-resolved mode from the agent loop, or fall back to sync resolve
-            tool_calling_mode = self.llm_config.resolved_tool_calling_mode
-            if tool_calling_mode is None:
-                from letta.llm_api.tool_capability_probe import resolve_tool_calling_mode
-                tool_calling_mode = resolve_tool_calling_mode(self.llm_config)
+            from letta.llm_api.tool_capability_probe import resolve_tool_calling_mode
+
+            tool_calling_mode = resolve_tool_calling_mode(self.llm_config)
 
             if use_responses and not is_proxy:
                 self.interface = SimpleOpenAIResponsesStreamingInterface(

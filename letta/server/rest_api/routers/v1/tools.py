@@ -1120,7 +1120,7 @@ async def generate_tool_from_prompt(
             "required": ["raw_source_code", "sample_args_json", "pip_requirements_json"],
         },
     }
-    request_data = llm_client.build_request_data(
+    request_data = await llm_client.prepare_request_data(
         AgentType.letta_v1_agent,
         input_messages,
         llm_config,

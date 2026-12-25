@@ -50,7 +50,7 @@ class TestToolGenerationTelemetry:
         with patch.object(LLMClient, "create") as mock_create:
             mock_client = MagicMock()
             mock_client.set_telemetry_context = capture_telemetry
-            mock_client.build_request_data = MagicMock(return_value={})
+            mock_client.prepare_request_data = AsyncMock(return_value={})
             mock_client.request_async_with_telemetry = AsyncMock(return_value={})
             mock_client.convert_response_to_chat_completion = AsyncMock(
                 return_value=MagicMock(
@@ -116,7 +116,7 @@ class TestToolGenerationTelemetry:
         with patch.object(LLMClient, "create") as mock_create:
             mock_client = MagicMock()
             mock_client.set_telemetry_context = capture_telemetry
-            mock_client.build_request_data = MagicMock(return_value={})
+            mock_client.prepare_request_data = AsyncMock(return_value={})
             mock_client.request_async_with_telemetry = AsyncMock(return_value={})
             mock_client.convert_response_to_chat_completion = AsyncMock(
                 return_value=MagicMock(

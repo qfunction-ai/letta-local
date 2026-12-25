@@ -87,7 +87,7 @@ class EphemeralSummaryAgent(BaseAgent):
             run_id=None,  # TODO: add this
         )
 
-        request_data = llm_client.build_request_data(agent_state.agent_type, messages, agent_state.llm_config, tools=[])
+        request_data = await llm_client.prepare_request_data(agent_state.agent_type, messages, agent_state.llm_config, tools=[])
         from letta.services.telemetry_manager import TelemetryManager
 
         llm_client.set_telemetry_context(

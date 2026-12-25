@@ -134,6 +134,30 @@ commas, as vLLM lists its models. An agent's settings can't overrule them:
 The start log has a line for each name, and says so if the model server
 lists no model with that name.
 
+### One failed check no longer turns native tool calls off
+
+Before the first turn with a model, Theta asks the model server whether the
+model makes native tool calls. If not, the tools go into the prompt.
+
+Until now, one failed check decided this until Theta was restarted, for
+example when the model server was still loading. Of many turns that began at
+the same time with a new model, only the first got native calls.
+
+- **A check that couldn't tell decides nothing.** The turn works with the
+  tools in the prompt, and the next check comes after a minute, or after five
+  if the model server refused the key.
+- **A clear answer is checked again after ten minutes,** in the background.
+  No turn waits for that. So a model server that got another configuration is
+  noticed without a restart.
+- **Turns that begin together wait for the same check,** at most 30 seconds.
+- **A no needs two complete answers without a call,** or the server's own words
+  that it doesn't support tools.
+
+The check uses the same TLS settings as every other request now. A private
+certificate authority belongs in `SSL_CERT_FILE`; `REQUESTS_CA_BUNDLE` no
+longer counts here. The result of a check, or the reason why it couldn't tell,
+is in the log.
+
 ## The known limits
 
 The limits of 0.16.45 are in
