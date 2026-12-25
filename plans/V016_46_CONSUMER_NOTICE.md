@@ -183,6 +183,15 @@ request that timed out was sent again while the model still worked on the first.
 
 Cloud providers keep their own limits.
 
+## What is stored is what the caller read
+
+When an answer came word by word, the end of a longer answer (about 200
+characters) was stored in the wrong place. The caller read the right text, but
+the conversation kept the wrong one, and the model saw it in the next turn. It
+happened with models of the type `openai` and other providers that send words;
+models on vLLM and Ollama weren't affected. Texts that are stored already stay
+as they are. The filter for the canary now also covers what is stored.
+
 ## The known limits
 
 The limits of 0.16.45 are in

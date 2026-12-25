@@ -31,6 +31,7 @@ from letta.log import get_logger
 
 if TYPE_CHECKING:
     from letta.schemas.letta_message import LettaMessageUnion
+    from letta.schemas.message import Message
 
 logger = get_logger(__name__)
 
@@ -258,6 +259,25 @@ def apply_canary_filter_to_message(
     except Exception as e:
         logger.warning(f"Canary output filter failed (fail-open): {e}")
         return message
+
+
+def without_the_canary(message: "Message", canary_value: Optional[str]) -> "Message":
+    """The message as it's stored: a copy if the model's text repeats the canary, otherwise the same one.
+
+    The caller's answer has its own filter, with the event and the warning.
+    """
+    from letta.schemas.letta_message_content import TextContent
+
+    if not canary_value or message.role not in ("assistant", "approval") or not message.content:
+        return message
+    pattern = _canary_pattern(canary_value)
+    if not any(isinstance(a_part, TextContent) and pattern.search(a_part.text or "") for a_part in message.content):
+        return message
+    the_parts = [
+        a_part.model_copy(update={"text": pattern.sub(REDACTED_CANARY, a_part.text or "")}) if isinstance(a_part, TextContent) else a_part
+        for a_part in message.content
+    ]
+    return message.model_copy(update={"content": the_parts})
 
 
 class StreamingCanaryFilter:

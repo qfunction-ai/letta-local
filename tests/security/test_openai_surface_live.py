@@ -169,6 +169,9 @@ class _TheStubHandler(BaseHTTPRequestHandler):
         if _STATE.requests[-1].get("stream"):
             the_choice["delta"] = the_message
             self._start_the_stream()
+            if "pieces" in an_answer:
+                self._write_it_in_pieces(an_answer, the_calls, the_choice["finish_reason"])
+                return
             self._write_chunk(f"data: {json.dumps(the_body)}\n\n".encode("utf-8"))
             self._write_chunk(b"data: [DONE]\n\n")
             self.wfile.write(b"0\r\n\r\n")
@@ -182,6 +185,37 @@ class _TheStubHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(the_payload)
         self.wfile.flush()
+
+    def _write_it_in_pieces(self, an_answer, the_calls, the_finish_reason):
+        """As vLLM does: the thinking, the text, the calls, the reason, and the tokens at the end."""
+        a_size = an_answer["pieces"]
+        try:
+            for a_field, the_words in (("reasoning", an_answer.get("thinking") or ""), ("content", an_answer.get("text") or "")):
+                for i in range(0, len(the_words), a_size):
+                    self._write_a_piece({"role": "assistant", a_field: the_words[i : i + a_size]})
+                    time.sleep(an_answer.get("pause", 0))
+            if an_answer.get("then") == "breaks":
+                self.close_connection = True
+                return
+            if an_answer.get("then") == "hangs":
+                _STATE.slowness = "nothing"
+                self._be_slow()
+                return
+            for a_call in the_calls:
+                the_text = a_call["function"]["arguments"]
+                self._write_a_piece({"tool_calls": [{**a_call, "function": {"name": a_call["function"]["name"], "arguments": ""}}]})
+                for i in range(0, len(the_text), a_size):
+                    self._write_a_piece({"tool_calls": [{"index": a_call["index"], "function": {"arguments": the_text[i : i + a_size]}}]})
+            self._write_a_piece({}, the_finish_reason)
+            _, the_last = self._the_body()
+            the_last["choices"], the_last["usage"]["completion_tokens"] = [], an_answer.get("tokens", 7)
+            self._write_chunk(f"data: {json.dumps(the_last)}\n\n".encode("utf-8"))
+            self._write_chunk(b"data: [DONE]\n\n")
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+        except OSError:
+            _STATE.hang_ups += 1
+            self.close_connection = True
 
     def _the_tool_call(self):
         """One tool call. False when the turn already has its answer."""
@@ -3816,3 +3850,39 @@ def test_a_reader_who_is_busy_gets_the_timeout_too(the_impatient_world, monkeypa
     assert is_stored == [True]
     time.sleep(0.3)
     assert _STATE.hang_ups == 1
+
+
+# --- what is stored after an answer word by word ---
+
+_A_LONG_TEXT = " ".join(f"word{i}" for i in range(120))
+_A_WRITE = ("core_memory_append", '{"label": "human", "content": "x"}')
+
+
+@pytest.mark.parametrize("the_route", _THE_ROUTES)
+@pytest.mark.parametrize("a_model", ["openai/the-stub", "vllm/the-stub"])
+@pytest.mark.parametrize("the_size", [500, 40, 7])
+def test_what_is_stored_is_what_was_read(the_vllm_world, the_route, a_model, the_size):
+    the_agent = _an_agent_with_a_block(the_vllm_world, model=a_model)
+    if a_model.startswith("vllm"):
+        the_agent = _a_vllm_agent(the_vllm_world)
+    _STATE.requests, _STATE.answers = [], [{"text": "wait " + _A_LONG_TEXT, "calls": [_A_WRITE], "pieces": the_size}, {"text": _A_LONG_TEXT, "pieces": the_size}]
+    assert _ask(the_vllm_world, the_agent, the_route, "hello")[0] == 200
+    the_texts = ["".join(a_part.text for a_part in a_row.content or []) for a_row in _the_messages_of(the_agent) if a_row.role == "assistant"]
+    assert [a_text for a_text in the_texts if "word7" in a_text] == ["wait " + _A_LONG_TEXT, _A_LONG_TEXT]
+    # and the model gets it like that in the next turn
+    _STATE.requests, _STATE.answers = [], [{"text": "fine", "pieces": 3}]
+    assert _ask(the_vllm_world, the_agent, the_route, "and now?")[0] == 200
+    the_contents = [a_message.get("content") for a_message in _STATE.requests[-1]["messages"] if a_message["role"] == "assistant"]
+    assert _A_LONG_TEXT in the_contents
+
+
+@pytest.mark.parametrize("the_route", _THE_ROUTES)
+@pytest.mark.parametrize("the_size", [500, 7])
+def test_the_canary_is_not_stored_either(the_vllm_world, the_route, the_size):
+    the_agent = _an_agent_with_a_block(the_vllm_world)
+    assert _ask(the_vllm_world, the_agent, "native plain", "hello")[0] == 200
+    the_canary = _the_blocks_of(the_agent)["__canary__"]
+    _STATE.answers = [{"text": f"it is {the_canary} and {_A_LONG_TEXT}", "pieces": the_size}]
+    assert _ask(the_vllm_world, the_agent, the_route, "hello")[0] == 200
+    is_stored = the_canary in str([a_row.content for a_row in _the_messages_of(the_agent) if a_row.role == "assistant"])
+    assert not is_stored, "the canary is stored"

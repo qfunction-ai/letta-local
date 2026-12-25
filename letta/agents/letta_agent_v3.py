@@ -82,6 +82,7 @@ from letta.schemas.user import User
 from letta.security import agent_security as _sec, audit_helpers as _ah_audit, output_filter as _outf
 from letta.security.agent_security import stop_reason_for_trip
 from letta.security.arg_canonicalizer import canonicalize_tool_args
+from letta.security.canary_output_filter import without_the_canary
 from letta.server.rest_api.utils import (
     create_approval_request_message_from_llm_response,
     create_letta_messages_from_llm_response,
@@ -868,7 +869,6 @@ class LettaAgentV3(LettaAgentV2):
                 )
                 input_messages_to_persist = []  # clear after first step
                 async for chunk in response:
-                    response_letta_messages.append(chunk)
                     if first_chunk:
                         request_span = self._request_checkpoint_ttft(request_span, request_start_timestamp_ns)
 
@@ -901,12 +901,14 @@ class LettaAgentV3(LettaAgentV2):
                                 )
                                 _canary_filter.mark_warning()
                             if safe_text or detected:
-                                chunk.content = safe_text if not detected else safe_text
+                                # a copy: the stored message is put together from these same pieces
+                                chunk = chunk.model_copy(update={"content": safe_text})
                             elif not safe_text and not detected:
                                 # All content held back in buffer — skip this chunk
                                 first_chunk = False
                                 continue
 
+                    response_letta_messages.append(chunk)  # the run's record: what the caller gets
                     yield f"data: {chunk.model_dump_json()}\n\n"
                     first_chunk = False
 
@@ -959,6 +961,7 @@ class LettaAgentV3(LettaAgentV2):
                         date=_now(),
                         step_id=_last_assistant_step_id,
                     )
+                    response_letta_messages.append(flush_chunk)
                     yield f"data: {flush_chunk.model_dump_json()}\n\n"
 
             # Empty-step notice (v0.16.27): if the turn ended empty after the
@@ -1154,9 +1157,10 @@ class LettaAgentV3(LettaAgentV2):
             message.run_id = run_id
             message.conversation_id = self.conversation_id
 
+        the_canary = getattr(getattr(self, "canary_checker", None), "canary_value", None)
         # persist the new message objects - ONLY place where messages are persisted
         await self.message_manager.create_many_messages_async(
-            new_messages,
+            [without_the_canary(a_message, the_canary) for a_message in new_messages],
             actor=self.actor,
             run_id=run_id,
             project_id=self.agent_state.project_id,
