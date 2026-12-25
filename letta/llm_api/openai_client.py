@@ -193,188 +193,32 @@ def supports_content_none(llm_config: LLMConfig) -> bool:
     return True
 
 
-def _the_text_of(the_error: Exception) -> str:
-    """Everything the error says, as text.
-
-    The library's own message is short - "Error code: 400" - and the
-    text the server sent is in the body. Both are read, so that a 400
-    about a field can be recognised.
-    """
-    the_parts = []
-    for a_part in (
-        getattr(the_error, "message", None),
-        str(the_error),
-        getattr(the_error, "body", None),
-    ):
-        if a_part:
-            the_parts.append(str(a_part))
-
-    # the response's own body, when there is one
-    the_response = getattr(the_error, "response", None)
-    if the_response is not None:
-        try:
-            the_parts.append(the_response.text)
-        except Exception:
-            pass
-    return " ".join(the_parts)
-
-
-def _the_copy_of(request_data: dict) -> dict:
-    """A copy of the request, so that the caller's request is not
-    changed."""
-    the_copy = dict(request_data)
-    the_extra = request_data.get("extra_body")
-    if isinstance(the_extra, dict):
-        the_copy["extra_body"] = dict(the_extra)
-    return the_copy
-
-
-def _the_address_of(llm_config: LLMConfig) -> str:
-    """The address of the model server."""
-    return getattr(llm_config, "model_endpoint", None) or getattr(llm_config, "base_url", None) or ""
-
-
-def _the_send_the_request(client, request_data: dict) -> dict:
-    """Send the request, and give back the answer as a dict."""
-    if "input" in request_data and "messages" not in request_data:
-        the_response = client.responses.create(**request_data)
-        return the_response.model_dump()
-    the_response: ChatCompletion = client.chat.completions.create(**request_data)
-    return the_response.model_dump()
-
-
-async def _the_send_the_request_async(client, request_data: dict) -> dict:
-    """Send the request, and give back the answer as a dict."""
-    if "input" in request_data and "messages" not in request_data:
-        the_response = await client.responses.create(**request_data)
-        return the_response.model_dump()
-    the_response: ChatCompletion = await client.chat.completions.create(**request_data)
-    return the_response.model_dump()
-
-
-def _the_send_with_the_refused_fields_taken_out(client, request_data: dict, llm_config: LLMConfig) -> dict:
-    """Send the request, and repeat it without the fields the server refuses.
-
-    The request is repeated without a field only if the 400 is about
-    that field: its text names the field, or it is one of the known
-    texts. **One field at a time, each at most once.**
-
-    After a success, all the noted fields are remembered - so the next
-    request carries none of them.
-
-    If the last request fails too, the caller gets the **first** error,
-    and nothing is remembered.
-    """
-    the_noted = []
-    the_current = request_data
-    the_first_error = None
+def _ask(client: OpenAI, request_data: dict, llm_config: LLMConfig) -> ChatCompletion:
+    """The call to the server. A field that vLLM refuses is left out, and the request sent again."""
+    attempt = vllm_fields.Attempt(request_data, llm_config)
     while True:
         try:
-            the_answer = _the_send_the_request(client, the_current)
-            break
-        except openai.BadRequestError as e:
-            the_without = _the_without_the_refused_field(the_current, llm_config, e)
-            if the_without is None:
-                # no field is about it: the caller gets the first error
-                if the_first_error is None:
-                    the_first_error = e
-                raise the_first_error from None
-            the_noted.extend(the_without.pop("_the_noted_fields", None) or [])
-            the_current = the_without
-        except Exception:
-            if the_first_error is None:
-                raise
-            # the last request failed too: the caller gets the FIRST
-            # error
-            raise the_first_error from None
-    # after a success, all the noted fields are remembered
-    for a_field, a_value in the_noted:
-        vllm_fields.THE_MEMORY.remember(_the_address_of(llm_config), llm_config.model, a_field, a_value)
-    return the_answer
+            the_answer = client.chat.completions.create(**attempt.request_data)
+        except Exception as e:
+            attempt.leave_out_the_refused_field_or_raise(e)
+        else:
+            attempt.remember_what_was_refused()
+            return the_answer
 
 
-async def _the_send_with_the_refused_fields_taken_out_async(client, request_data: dict, llm_config: LLMConfig) -> dict:
-    """Send the request, and repeat it without the fields the server refuses.
-
-    The asynchronous twin of the synchronous one above.
-    """
-    the_noted = []
-    the_current = request_data
-    the_first_error = None
+async def _ask_async(
+    client: AsyncOpenAI, request_data: dict, llm_config: LLMConfig, **the_stream_options
+) -> ChatCompletion | AsyncStream[ChatCompletionChunk]:
+    """The same. A 400 comes before the first piece, so a stream that has begun is never sent again."""
+    attempt = vllm_fields.Attempt(request_data, llm_config)
     while True:
         try:
-            the_answer = await _the_send_the_request_async(client, the_current)
-            break
-        except openai.BadRequestError as e:
-            the_without = _the_without_the_refused_field(the_current, llm_config, e)
-            if the_without is None:
-                # no field is about it: the caller gets the first error
-                if the_first_error is None:
-                    the_first_error = e
-                raise the_first_error from None
-            the_noted.extend(the_without.pop("_the_noted_fields", None) or [])
-            the_current = the_without
-        except Exception:
-            if the_first_error is None:
-                raise
-            # the last request failed too: the caller gets the FIRST
-            # error
-            raise the_first_error from None
-    # after a success, all the noted fields are remembered
-    for a_field, a_value in the_noted:
-        vllm_fields.THE_MEMORY.remember(_the_address_of(llm_config), llm_config.model, a_field, a_value)
-    return the_answer
-
-
-def _the_without_the_refused_field(request_data: dict, llm_config: LLMConfig, the_error) -> Optional[dict]:
-    """The request without the field the server refused, or None.
-
-    Which field that is still in the request is it about? None: the
-    caller gets the error, as today.
-
-    The 400 about a chat that is too long is never about a field, what
-    its text holds: the context window is asked about first.
-
-    The fields taken out are noted, so that they can be remembered if
-    the request without them succeeds.
-    """
-    # a chat that is too long is never about a field
-    try:
-        from letta.llm_api.error_utils import is_context_window_overflow_message
-
-        if is_context_window_overflow_message(_the_text_of(the_error)):
-            return None
-    except Exception:
-        pass
-
-    the_error_text = _the_text_of(the_error)
-
-    # The fields that are still in the request. The request holds them
-    # in the extra_body, and the client library sends that as the
-    # top-level fields of the request - so the server sees them at the
-    # top and the request holds them in the extra_body.
-    the_extra = request_data.get("extra_body")
-    if not isinstance(the_extra, dict):
-        the_extra = {}
-    the_present = [a_field for a_field in vllm_fields.THE_FIELDS if a_field in the_extra or a_field in request_data]
-    for the_field in the_present:
-        if not vllm_fields.the_refusal_is_about(the_error_text, the_field):
-            continue
-        the_carried = the_extra.get(the_field, request_data.get(the_field))
-        # the value the memory keeps is the field's own value - the
-        # switch is True or False, the level is low, medium or high -
-        # so that the fields and the memory speak of the same thing
-        the_value = vllm_fields.the_value_of(the_field, the_carried)
-        the_without = _the_copy_of(request_data)
-        the_without.pop(the_field, None)
-        # the field is in the extra_body too: the client library sends
-        # that as the top-level fields of the request
-        the_extra_copy = the_without.get("extra_body")
-        if isinstance(the_extra_copy, dict):
-            the_extra_copy.pop(the_field, None)
-        the_without["_the_noted_fields"] = [(the_field, the_value)]
-        return the_without
-    return None
+            the_answer = await client.chat.completions.create(**attempt.request_data, **the_stream_options)
+        except Exception as e:
+            attempt.leave_out_the_refused_field_or_raise(e)
+        else:
+            attempt.remember_what_was_refused()
+            return the_answer
 
 
 class OpenAIClient(LLMClientBase):
@@ -983,23 +827,10 @@ class OpenAIClient(LLMClientBase):
         # vLLM reads chat_template_kwargs (not chat_template_args), and Qwen3-style
         # models think BY DEFAULT — so false must be sent too, not omitted.
         # vLLM is identified by model_endpoint_type, never by the handle string.
-        #
-        # The optional fields - the switch and the level - are built by
-        # the one function that holds them, so that nobody else writes
-        # one of them.
         if llm_config.model_endpoint_type == "vllm":
             extra = request_data.setdefault("extra_body", {})
             extra.pop("chat_template_args", None)  # vLLM ignores this key; send only kwargs
-            the_optional = vllm_fields.the_fields_for(
-                the_model=llm_config.model,
-                enable_reasoner=llm_config.enable_reasoner,
-                thinking_level=getattr(llm_config, "thinking_level", None),
-                the_endpoint_type=llm_config.model_endpoint_type,
-                the_address=_the_address_of(llm_config),
-            )
-            extra.pop("chat_template_kwargs", None)
-            extra.pop("reasoning_effort", None)
-            extra.update(the_optional.the_fields())
+            extra.update(vllm_fields.the_fields_for(llm_config))
 
         # Add OpenRouter reasoning configuration via extra_body
         if is_openrouter and llm_config.enable_reasoner:
@@ -1034,10 +865,12 @@ class OpenAIClient(LLMClientBase):
         client = OpenAI(**self._prepare_client_kwargs(llm_config))
         # Route based on payload shape: Responses uses 'input', Chat Completions uses 'messages'
         try:
-            try:
-                return _the_send_with_the_refused_fields_taken_out(client, request_data, llm_config)
-            except json.JSONDecodeError:
-                raise
+            if "input" in request_data and "messages" not in request_data:
+                resp = client.responses.create(**request_data)
+                return resp.model_dump()
+            else:
+                response: ChatCompletion = _ask(client, request_data, llm_config)
+                return response.model_dump()
         except json.JSONDecodeError as e:
             logger.error(f"[OpenAI] Failed to parse API response as JSON: {describe_error(e)}")
             raise LLMServerError(
@@ -1058,10 +891,12 @@ class OpenAIClient(LLMClientBase):
         client = AsyncOpenAI(**kwargs)
         # Route based on payload shape: Responses uses 'input', Chat Completions uses 'messages'
         try:
-            try:
-                return await _the_send_with_the_refused_fields_taken_out_async(client, request_data, llm_config)
-            except json.JSONDecodeError:
-                raise
+            if "input" in request_data and "messages" not in request_data:
+                resp = await client.responses.create(**request_data)
+                return resp.model_dump()
+            else:
+                response: ChatCompletion = await _ask_async(client, request_data, llm_config)
+                return response.model_dump()
         except json.JSONDecodeError as e:
             logger.error(f"[OpenAI] Failed to parse API response as JSON: {describe_error(e)}")
             raise LLMServerError(
@@ -1441,31 +1276,13 @@ class OpenAIClient(LLMClientBase):
                 raise e
         else:
             try:
-                # A stream that has begun is never repeated, and a 400
-                # comes before the first piece - so this is the one
-                # case where the stream is repeated.
-                the_noted = []
-                the_current = request_data
-                while True:
-                    try:
-                        response_stream: AsyncStream[ChatCompletionChunk] = await client.chat.completions.create(
-                            **the_current,
-                            stream=True,
-                            stream_options={"include_usage": True},
-                        )
-                        break
-                    except openai.BadRequestError as e:
-                        the_without = _the_without_the_refused_field(the_current, llm_config, e)
-                        if the_without is None:
-                            raise
-                        the_noted.extend(the_without.pop("_the_noted_fields", None) or [])
-                        the_current = the_without
-                # after a success, all the noted fields are remembered
-                for a_field, a_value in the_noted:
-                    vllm_fields.THE_MEMORY.remember(
-                        _the_address_of(llm_config), llm_config.model, a_field, a_value
-                    )
-                return response_stream
+                response_stream: AsyncStream[ChatCompletionChunk] = await _ask_async(
+                    client,
+                    request_data,
+                    llm_config,
+                    stream=True,
+                    stream_options={"include_usage": True},
+                )
             except Exception as e:
                 logger.error(f"Error streaming the OpenAI Chat Completions request ({type(e).__name__})")
                 raise e

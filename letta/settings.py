@@ -292,6 +292,10 @@ class ModelSettings(BaseSettings):
     vllm_api_base: Optional[str] = None
     vllm_api_key: Optional[SecretStr] = None
     vllm_handle_base: Optional[str] = None
+    # Names with commas, as vLLM lists its models. An agent's own settings can't overrule them.
+    vllm_models_without_thinking_switch: str = ""  # these never get chat_template_kwargs
+    vllm_models_without_thinking_level: str = ""  # these never get a level
+    vllm_models_that_always_think: str = ""  # these can't stop, so "off" is sent as the level "low"
 
     # SGLang
     sglang_api_base: Optional[str] = None
@@ -458,26 +462,6 @@ class Settings(BaseSettings):
     # behaviour (user_id header or default user) with a deprecation warning
     # and an audit event.
     admin_data_plane: Literal["allow", "deny"] = "deny"
-
-    # The operator's lists of models for the vLLM thinking switch and
-    # the level. Each is a list with commas, holds the model's name as
-    # vLLM lists it, and is empty by default. An agent's own row cannot
-    # overrule them.
-    vllm_models_without_thinking_switch: str = Field(
-        default="",
-        validation_alias=AliasChoices("letta_vllm_models_without_thinking_switch", "vllm_models_without_thinking_switch"),
-        description="The models that never get the thinking switch, as a list with commas.",
-    )
-    vllm_models_without_thinking_level: str = Field(
-        default="",
-        validation_alias=AliasChoices("letta_vllm_models_without_thinking_level", "vllm_models_without_thinking_level"),
-        description="The models that never get a thinking level, as a list with commas.",
-    )
-    vllm_models_that_always_think: str = Field(
-        default="",
-        validation_alias=AliasChoices("letta_vllm_models_that_always_think", "vllm_models_that_always_think"),
-        description="The models that cannot stop thinking, as a list with commas.",
-    )
 
     #  migration aid (plan v4, flagged to the operator): restore the
     #  trusted `user_id` header for app requests WITHOUT identity

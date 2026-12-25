@@ -711,10 +711,7 @@ class LLMConfig(BaseModel):
                 temperature=self.temperature,
                 reasoning=OpenAIReasoning(reasoning_effort=the_effort if self.enable_reasoner else "none"),
                 strict=False,
-                # the level the caller chose, and it counts only if the
-                # caller named it: a level that nobody chose is not a
-                # choice
-                thinking_level=self.thinking_level if "thinking_level" in self.model_fields_set else None,
+                thinking_level=self.thinking_level,
             )
         elif self.model_endpoint_type == "minimax":
             # MiniMax uses Anthropic-compatible API
