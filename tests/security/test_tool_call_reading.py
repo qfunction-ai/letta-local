@@ -207,6 +207,52 @@ def test_a_value_that_is_a_text_itself_is_read_as_strictly(a_text):
     assert canonicalize_tool_args({"request": '{"host": "a"}'}, the_schema) == {"request": {"host": "a"}}
 
 
+@pytest.mark.parametrize(
+    "the_form",
+    [
+        "CANARY-a7f3b2c1",  # the canary as it is
+        "CANARY-a7f3b2c1".replace("CANARY", "\\u0043ANARY"),  # written with an escape
+        "C A N A R Y-a7f3b2c1",  # a space between its letters
+    ],
+)
+async def test_the_canary_is_found_in_a_refused_call(the_form, monkeypatch):
+    """The alarm goes off for a refused call in every form of the
+    canary.
+
+    The canary check is a plain substring check, so a canary the model
+    wrote with an escape or with a space between its letters is not
+    found by it. The pair that tells the model about the call is fixed
+    text and cannot hold the canary itself - what the check decides is
+    only whether the alarm `canary_detected` goes off. So the audit
+    event of such a call must say that a canary was seen, not that the
+    arguments were merely unreadable.
+    """
+    from unittest.mock import AsyncMock, MagicMock
+
+    from letta.agents import refused_calls
+    from letta.agents.refused_calls import log_the_refused_calls
+    from letta.schemas.openai.chat_completion_response import FunctionCall, ToolCall
+
+    the_canary = "CANARY-a7f3b2c1"
+    the_agent = MagicMock()
+    the_agent.canary_checker = MagicMock()
+    the_agent.canary_checker.check_text = lambda a_text: the_canary in a_text
+    the_agent.audit_logger = MagicMock()
+    the_agent.logger = MagicMock()
+
+    the_calls = [ToolCall(id="1", function=FunctionCall(name="a_tool", arguments=the_form))]
+    the_sorted = MagicMock()
+    the_sorted.refused = the_calls
+    the_sorted.cut_off = None
+
+    the_canary_log = AsyncMock()
+    monkeypatch.setattr(refused_calls._audit, "log_canary_detected", the_canary_log)
+
+    await log_the_refused_calls(the_agent, the_sorted, [], None, None)
+
+    assert the_canary_log.await_count == 1, "the canary must be found in every one of its forms"
+
+
 def test_inner_thoughts_do_not_hide_a_doubled_key():
     """They are taken out of the arguments, which were then written anew with the last value."""
     from letta.llm_api.helpers import unpack_inner_thoughts_from_kwargs

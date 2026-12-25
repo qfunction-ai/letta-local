@@ -113,8 +113,12 @@ async def log_the_refused_calls(an_agent: Any, the_sorted: SortedCalls, the_tool
     for a_call in the_sorted.refused:
         the_name = a_call.function.name if a_call.function.name in the_names else AN_UNKNOWN_TOOL
         the_text = a_call.function.arguments or ""
-        # a text that can't be parsed can still hold the canary with escapes in it
-        if any(an_agent.canary_checker.check_text(a_form) for a_form in (the_text, _without_escapes(the_text))):
+        # a text that can't be parsed can still hold the canary with
+        # escapes in it, or with a space between its letters
+        if any(
+            an_agent.canary_checker.check_text(a_form)
+            for a_form in (the_text, _without_escapes(the_text), _without_spaces(the_text))
+        ):
             await _audit.log_canary_detected(
                 an_agent.audit_logger, an_agent.agent_id, an_agent.actor, the_name, step_id, run_id, attribution=an_agent.attribution
             )
@@ -126,6 +130,21 @@ async def log_the_refused_calls(an_agent: Any, the_sorted: SortedCalls, the_tool
 
 def _without_escapes(the_text: str) -> str:
     return re.sub(r"\\u([0-9a-fA-F]{4})", lambda a_match: chr(int(a_match[1], 16)), the_text)
+
+
+def _without_spaces(the_text: str) -> str:
+    """The text without the spaces between its letters.
+
+    The canary check is a plain substring check, so a canary that the
+    model wrote with a space between its letters is not found by it.
+
+    What this form is for: the alarm `canary_detected` goes off for a
+    refused call whose arguments carry the canary in ANY form. The
+    pair that tells the model about the call is fixed text, so it
+    cannot hold the canary itself - this check decides only whether
+    the alarm goes off.
+    """
+    return re.sub(r"\s+", "", the_text)
 
 
 def the_messages_without_the_calls(
