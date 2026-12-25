@@ -1000,6 +1000,19 @@ def create_application() -> "FastAPI":
 
     @app.exception_handler(LLMTimeoutError)
     async def llm_timeout_error_handler(request: Request, exc: LLMTimeoutError):
+        from letta.llm_api.time_limit import is_the_runs_limit
+
+        if is_the_runs_limit(exc):
+            return JSONResponse(
+                status_code=504,
+                content={
+                    "error": {
+                        "type": "max_wall_clock_exceeded",
+                        "message": "The run's own limit was reached. Please try again.",
+                        "detail": str(exc),
+                    }
+                },
+            )
         return JSONResponse(
             status_code=504,
             content={

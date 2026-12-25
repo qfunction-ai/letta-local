@@ -2096,6 +2096,9 @@ class LettaAgentV3(LettaAgentV2):
             self.logger.warning(f"Error during step processing ({type(e).__name__})")
             self.job_update_metadata = {"error": error_detail}
 
+            if the_limit := await _sec.the_runs_limit_behind(self, e):
+                self.stop_reason = LettaStopReason(stop_reason=the_limit)
+
             # Stop the agent loop on any exception to prevent wasteful retry loops
             # (e.g., if post-step compaction fails, we don't want to keep retrying)
             self.should_continue = False

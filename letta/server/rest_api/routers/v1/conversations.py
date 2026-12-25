@@ -316,6 +316,7 @@ async def _send_agent_direct_message(
             assistant_message_tool_kwarg=request.assistant_message_tool_kwarg,
             include_return_message_types=request.include_return_message_types,
             override_model=request.override_model,
+            llm_timeout_seconds=request.llm_timeout_seconds,
             client_tools=request.client_tools,
             client_skills=request.client_skills,
             override_system=request.override_system,
@@ -444,6 +445,7 @@ async def _send_agent_direct_message(
                     namespace="raw",
                 )
 
+        agent._llm_timeout_seconds = request.llm_timeout_seconds
         agent_loop = AgentLoop.load(agent_state=agent, actor=actor, principal_id=principal_id, attribution=attribution)
         return await agent_loop.step(
             request.messages,
@@ -553,6 +555,7 @@ async def send_conversation_message(
             assistant_message_tool_kwarg=request.assistant_message_tool_kwarg,
             include_return_message_types=request.include_return_message_types,
             override_model=request.override_model,
+            llm_timeout_seconds=request.llm_timeout_seconds,
             client_tools=request.client_tools,
             client_skills=request.client_skills,
             override_system=request.override_system,
@@ -579,6 +582,8 @@ async def send_conversation_message(
         actor,
         include_relationships=["memory", "multi_agent_group", "sources", "tool_exec_environment_variables", "tools", "tags"],
     )
+
+    agent._llm_timeout_seconds = request.llm_timeout_seconds
 
     # Apply conversation-level model override if set (lower priority than request override)
     if conversation.model and not request.override_model:

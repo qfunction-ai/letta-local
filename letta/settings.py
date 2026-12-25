@@ -731,6 +731,14 @@ class Settings(BaseSettings):
     # for OCR
     mistral_api_key: Optional[str] = None
 
+    # a whole request to a local model server, from sending it to its last piece (letta/llm_api/time_limit.py)
+    local_llm_request_timeout_seconds: float = Field(
+        default=600.0,
+        ge=1.0,
+        le=1800.0,
+        description="The time limit for a whole request to a local model server, in seconds.",
+    )
+
     # LLM request timeout settings (model + embedding model)
     llm_request_timeout_seconds: float = Field(default=60.0, ge=10.0, le=1800.0, description="Timeout for LLM requests in seconds")
     llm_stream_timeout_seconds: float = Field(

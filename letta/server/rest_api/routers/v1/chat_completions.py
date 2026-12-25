@@ -10,7 +10,7 @@ from pydantic import BaseModel, FailFast, Field
 from letta.errors import LettaInvalidArgumentError
 from letta.log import get_logger
 from letta.schemas.enums import MessageRole
-from letta.schemas.letta_request import LettaStreamingRequest
+from letta.schemas.letta_request import LettaStreamingRequest, SecondsForTheModel
 from letta.schemas.message import MessageCreate
 from letta.schemas.openai.chat_completion_response import the_surface_error_response
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
@@ -50,6 +50,9 @@ class ChatCompletionRequest(BaseModel):
     top_p: Optional[float] = Field(None, ge=0, le=1, description="Nucleus sampling parameter")
     n: Optional[int] = Field(1, ge=1, description="Number of chat completion choices to generate")
     stream: Optional[bool] = Field(False, description="Whether to stream back partial progress")
+    llm_timeout_seconds: Optional[SecondsForTheModel] = Field(
+        None, description="The time limit for each request to a local model server in this turn"
+    )
     # the client's stream options: `include_usage` asks for the token
     # counts in the stream, and the surface honours it
     stream_options: Optional[Dict[str, Any]] = Field(None, description="The client's stream options")
@@ -474,6 +477,7 @@ async def _handle_chat_completion(
     letta_request = LettaStreamingRequest(
         messages=letta_messages,
         stream_tokens=True,
+        llm_timeout_seconds=request.llm_timeout_seconds,
     )
 
     streaming_service = StreamingService(server)

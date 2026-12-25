@@ -31,6 +31,7 @@ from letta.errors import (
     SystemPromptTokenExceededError,
 )
 from letta.helpers.datetime_helpers import get_utc_timestamp_ns
+from letta.llm_api.time_limit import is_the_runs_limit
 from letta.log import get_logger
 from letta.otel.context import get_ctx_attributes
 from letta.otel.metric_registry import MetricRegistry
@@ -614,6 +615,8 @@ class StreamingService:
             actor,
             include_relationships=["memory", "multi_agent_group", "sources", "tool_exec_environment_variables", "tools", "tags"],
         )
+
+        agent._llm_timeout_seconds = request.llm_timeout_seconds
 
         # Apply conversation-level model override if set (lower priority than request override)
         if conversation_id and not request.override_model:
@@ -1455,10 +1458,11 @@ class StreamingService:
                 MetricRegistry().request_timeout_counter.add(1, attributes=in_flight_attrs)
                 MetricRegistry().provider_timeout_counter.add(1, attributes={"provider": provider_name})
                 run_status = RunStatus.failed
-                stop_reason = LettaStopReason(stop_reason=StopReasonType.llm_api_error)
+                is_the_runs = is_the_runs_limit(e)
+                stop_reason = LettaStopReason(stop_reason=StopReasonType.max_wall_clock_exceeded if is_the_runs else StopReasonType.llm_api_error)
                 error_message = LettaErrorMessage(
                     run_id=run_id,
-                    error_type="llm_timeout",
+                    error_type="max_wall_clock_exceeded" if is_the_runs else "llm_timeout",
                     message="The LLM request timed out. Please try again.",
                     detail=str(e),
                 )

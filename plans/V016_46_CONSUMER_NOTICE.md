@@ -158,6 +158,31 @@ certificate authority belongs in `SSL_CERT_FILE`; `REQUESTS_CA_BUNDLE` no
 longer counts here. The result of a check, or the reason why it couldn't tell,
 is in the log.
 
+## A time limit for a request to the model
+
+A request to a local model server now ends after **600 seconds**, counted from
+sending it to the last piece of the answer. Until now, a server that sent
+something now and then could hold a turn until the run's own limit, and a
+request that timed out was sent again while the model still worked on the first.
+
+- **For the operator:** `LETTA_LOCAL_LLM_REQUEST_TIMEOUT_SECONDS` (1 to 1800),
+  or `local_llm: request_timeout_seconds` in `conf.yaml`.
+- **For an app:** the optional field `llm_timeout_seconds` in a message, on
+  every way in: the agent's and the conversation's messages and the OpenAI
+  endpoint. It counts for each request to the model in that turn. A value above
+  the operator's limit is lowered to it; zero, a negative number or a text is
+  refused (422, and 400 on the OpenAI endpoint).
+- **What the caller sees:** the error `llm_timeout`, and the connection to the
+  model server is closed. If the run's own limit comes first, the run ends with
+  `max_wall_clock_exceeded`, now also in the middle of a request.
+- **What is sent again,** at most twice and within the same limit: a connection
+  that could not be opened, and the answers 429, 502 and 503. A timeout, a
+  broken connection, a 500 and a 504 are not sent again, because the model may
+  have worked on the request already. An app that repeats a turn after such an
+  error should know that tools may have run in it.
+
+Cloud providers keep their own limits.
+
 ## The known limits
 
 The limits of 0.16.45 are in

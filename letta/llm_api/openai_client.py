@@ -31,7 +31,7 @@ from letta.errors import (
     LLMUnprocessableEntityError,
 )
 from letta.helpers.json_helpers import sanitize_unicode_surrogates
-from letta.llm_api import vllm_fields
+from letta.llm_api import time_limit, vllm_fields
 from letta.llm_api.error_utils import is_context_window_overflow_message, is_insufficient_credits_message
 from letta.llm_api.finish_reason import the_reason_of_a_response
 from letta.llm_api.helpers import (
@@ -69,7 +69,7 @@ from letta.schemas.openai.chat_completion_response import (
 from letta.schemas.openai.responses_request import ResponsesRequest
 from letta.schemas.response_format import JsonSchemaResponseFormat
 from letta.schemas.usage import LettaUsageStatistics
-from letta.settings import model_settings
+from letta.settings import model_settings, settings
 
 logger = get_logger(__name__)
 
@@ -194,7 +194,10 @@ def supports_content_none(llm_config: LLMConfig) -> bool:
 
 
 def _ask(client: OpenAI, request_data: dict, llm_config: LLMConfig) -> ChatCompletion:
-    """The call to the server. A field that vLLM refuses is left out, and the request sent again."""
+    """The call to the server. A field that vLLM refuses is left out, and the request sent again.
+
+    No turn comes through here, so there is no end for the whole: only the limit between two pieces.
+    """
     attempt = vllm_fields.Attempt(request_data, llm_config)
     while True:
         try:
@@ -209,16 +212,28 @@ def _ask(client: OpenAI, request_data: dict, llm_config: LLMConfig) -> ChatCompl
 async def _ask_async(
     client: AsyncOpenAI, request_data: dict, llm_config: LLMConfig, **the_stream_options
 ) -> ChatCompletion | AsyncStream[ChatCompletionChunk]:
-    """The same. A 400 comes before the first piece, so a stream that has begun is never sent again."""
-    attempt = vllm_fields.Attempt(request_data, llm_config)
+    """The same with one end for everything: all tries, the pauses, and the pieces of a stream.
+
+    A 400 comes before the first piece, so a stream that has begun is never sent again.
+    """
+    attempt, the_end = vllm_fields.Attempt(request_data, llm_config), time_limit.TheEnd(llm_config)
+    the_failures = 0
     while True:
+        if the_end.left() == 0:
+            raise the_end.error()
         try:
-            the_answer = await client.chat.completions.create(**attempt.request_data, **the_stream_options)
+            the_answer = await the_end.wait_for(client.chat.completions.create(**attempt.request_data, **the_stream_options))
+        except LLMTimeoutError:
+            raise  # it's ours
         except Exception as e:
-            attempt.leave_out_the_refused_field_or_raise(e)
+            if the_end.at is not None and time_limit.can_be_sent_again(e) and the_failures < time_limit.THE_TRIES - 1:
+                await asyncio.sleep(the_end.pause_before(e, the_failures))
+                the_failures += 1
+            else:
+                attempt.leave_out_the_refused_field_or_raise(e)
         else:
             attempt.remember_what_was_refused()
-            return the_answer
+            return time_limit.TimedStream(the_answer, the_end) if the_stream_options.get("stream") and the_end.at is not None else the_answer
 
 
 class OpenAIClient(LLMClientBase):
@@ -249,6 +264,11 @@ class OpenAIClient(LLMClientBase):
             byok_key=byok_key,
         )
         kwargs = {"api_key": api_key, "base_url": llm_config.model_endpoint}
+        if llm_config.is_local_inference_endpoint:
+            # the library repeats a timeout and a 500 too; `_ask_async` does what may be done
+            kwargs["max_retries"] = 0
+            # its own 600 seconds between two pieces would end a request before a longer limit does
+            kwargs["timeout"] = httpx.Timeout(settings.local_llm_request_timeout_seconds, connect=5.0)
 
         if provider == "openrouter" or self._is_openrouter_request(llm_config):
             # Optional OpenRouter attribution headers (not credentials)

@@ -1858,6 +1858,9 @@ async def _finalize_a_run(
 
     if result:
         stop_reason = result.stop_reason.stop_reason
+    elif agent_loop is not None and getattr(agent_loop, "stop_reason", None) is not None:
+        # the agent set it before it raised
+        stop_reason = agent_loop.stop_reason.stop_reason
     elif run_status == RunStatus.failed:
         stop_reason = StopReasonType.error.value
     else:
@@ -1973,6 +1976,8 @@ async def send_message(
         actor,
         include_relationships=["memory", "multi_agent_group", "sources", "tool_exec_environment_variables", "tools", "tags"],
     )
+
+    agent._llm_timeout_seconds = request.llm_timeout_seconds
 
     # Handle model override if specified in the request
     if request.override_model:
@@ -2329,6 +2334,7 @@ async def _process_message_background(
     max_steps: int = DEFAULT_MAX_STEPS,
     include_return_message_types: list[MessageType] | None = None,
     override_model: str | None = None,
+    llm_timeout_seconds: float | None = None,
     override_system: str | None = None,
     include_compaction_messages: bool = False,
     billing_context: "BillingContext | None" = None,
@@ -2383,6 +2389,8 @@ async def _process_message_background(
             actor,
             include_relationships=["memory", "multi_agent_group", "sources", "tool_exec_environment_variables", "tools", "tags"],
         )
+
+        agent._llm_timeout_seconds = llm_timeout_seconds
 
         # Handle model override if specified
         if override_model:
@@ -2595,6 +2603,7 @@ async def send_message_async(
             max_steps=request.max_steps,
             include_return_message_types=request.include_return_message_types,
             override_model=request.override_model,
+            llm_timeout_seconds=request.llm_timeout_seconds,
             override_system=request.override_system,
             include_compaction_messages=request.include_compaction_messages,
             billing_context=headers.billing_context,

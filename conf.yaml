@@ -145,6 +145,14 @@ letta:
     stream_timeout_seconds: 600.0
 
   # =============================================================================
+  # Local LLM timeouts (LETTA_LOCAL_LLM_*)
+  # A whole request to a local model server, from sending it to its last piece.
+  # The 60 seconds under `llm` don't count here.
+  # =============================================================================
+  local_llm:
+    request_timeout_seconds: 600.0
+
+  # =============================================================================
   # Pinecone (LETTA_PINECONE_*, LETTA_ENABLE_PINECONE, LETTA_UPSERT_PINECONE_INDICES)
   # =============================================================================
   enable_pinecone: false

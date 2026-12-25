@@ -2,7 +2,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Dict, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 from letta.constants import (
     DEFAULT_EMBEDDING_CHUNK_SIZE,
@@ -84,6 +84,8 @@ class AgentState(OrmMetadataBase, validate_assignment=True):
     agent_type: AgentType = Field(..., description="The type of agent.")
 
     # model information
+    # what the caller named for this one turn: no field, so no answer and no export has it
+    _llm_timeout_seconds: Optional[float] = PrivateAttr(default=None)
     llm_config: LLMConfig = Field(
         ..., description="Deprecated: Use `model` field instead. The LLM configuration used by the agent.", deprecated=True
     )

@@ -794,6 +794,9 @@ class LettaAgentV2(BaseAgentV2):
             self.logger.warning(f"Error during step processing: {describe_error(e)}")
             self.job_update_metadata = {"error": str(e)}
 
+            if the_limit := await _sec.the_runs_limit_behind(self, e):
+                self.stop_reason = LettaStopReason(stop_reason=the_limit)
+
             # This indicates we failed after we decided to stop stepping, which indicates a bug with our flow.
             if not self.stop_reason:
                 self.stop_reason = LettaStopReason(stop_reason=StopReasonType.error.value)

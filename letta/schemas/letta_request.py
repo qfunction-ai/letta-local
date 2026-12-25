@@ -1,6 +1,6 @@
-from typing import Any, Dict, List, Optional, Union
+from typing import Annotated, Any, Dict, List, Optional, Union
 
-from pydantic import AliasChoices, BaseModel, Field, HttpUrl, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, BeforeValidator, Field, HttpUrl, field_validator, model_validator
 
 from letta.constants import DEFAULT_MAX_STEPS, DEFAULT_MESSAGE_TOOL, DEFAULT_MESSAGE_TOOL_KWARG
 from letta.schemas.letta_message import MessageType
@@ -33,6 +33,15 @@ class ClientSkillSchema(BaseModel):
     name: str = Field(..., description="The name of the skill")
     description: str = Field(..., description="Description of what the skill does")
     location: str = Field(..., description="Path or location hint for the skill (e.g. skills/my-skill/SKILL.md)")
+
+
+def _is_a_number(a_value: Any) -> Any:
+    if isinstance(a_value, bool) or not isinstance(a_value, (int, float)):
+        raise ValueError("must be a number of seconds")
+    return a_value
+
+
+SecondsForTheModel = Annotated[float, BeforeValidator(_is_a_number), Field(gt=0, allow_inf_nan=False)]
 
 
 class LettaRequest(BaseModel):
@@ -158,6 +167,11 @@ class LettaRequest(BaseModel):
             self.messages = [MessageCreate(role=MessageRole.user, content=self.input)]
 
         return self
+
+    llm_timeout_seconds: Optional[SecondsForTheModel] = Field(
+        default=None,
+        description="The time limit for each request to a local model server in this turn. The operator's limit stays the longest one.",
+    )
 
 
 class LettaStreamingRequest(LettaRequest):

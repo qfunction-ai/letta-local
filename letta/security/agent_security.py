@@ -805,6 +805,12 @@ class RunLimits:
     shared: bool = False
     tripped_reason: Optional[str] = None
 
+    def set_the_end_for_the_model(self) -> None:
+        """The requests to the model end with the run at the latest."""
+        from letta.llm_api.time_limit import THE_END_OF_THE_RUN
+
+        THE_END_OF_THE_RUN.set(None if self.wall_clock_seconds is None else self.run_started_monotonic + self.wall_clock_seconds)
+
     @classmethod
     def for_run(cls, budget: Optional["TokenBudget"] = None, group: bool = False) -> "RunLimits":
         import time as _time
@@ -830,7 +836,11 @@ async def load_run_limits(agent, compaction_trigger: Optional[int] = None) -> "R
     loop's compaction trigger (v3 passes it; v1/v2, which have no
     compaction, do not).
     """
+    from letta.llm_api.time_limit import THE_CALLERS_SECONDS
     from letta.settings import settings
+
+    # what the caller named for this turn (the state of the agent carries it)
+    the_callers_seconds = getattr(getattr(agent, "agent_state", None), "_llm_timeout_seconds", None)
 
     # a group run shares one RunLimits across participants: the group
     # manager assigned it before the step; reuse it so the whole run is
@@ -838,6 +848,7 @@ async def load_run_limits(agent, compaction_trigger: Optional[int] = None) -> "R
     existing = getattr(agent, "run_limits", None)
     if existing is not None and getattr(existing, "shared", False):
         agent.token_budget = existing.budget
+        existing.set_the_end_for_the_model()
         return existing
 
     admin_increase: Optional[int] = None
@@ -873,6 +884,8 @@ async def load_run_limits(agent, compaction_trigger: Optional[int] = None) -> "R
     )
     limits = RunLimits.for_run(budget=budget)
     agent.run_limits = limits
+    THE_CALLERS_SECONDS.set(the_callers_seconds)
+    limits.set_the_end_for_the_model()
     return limits
 
 
@@ -957,6 +970,18 @@ async def audit_run_limit_trip(agent, detail: str) -> None:
     except Exception:
         if hasattr(agent, "logger"):
             agent.logger.warning("run limit audit write failed")
+
+
+async def the_runs_limit_behind(agent, an_error: BaseException) -> Optional[str]:
+    """The stop reason if the step failed because the run's time was over, with its event. Otherwise None."""
+    from letta.llm_api.time_limit import is_the_runs_limit
+    from letta.schemas.letta_stop_reason import StopReasonType
+
+    if not is_the_runs_limit(an_error):
+        return None
+    limits = getattr(agent, "run_limits", None)
+    await audit_run_limit_trip(agent, f"wall_clock:run_wall_clock_seconds={getattr(limits, 'wall_clock_seconds', None)} during a model request")
+    return StopReasonType.max_wall_clock_exceeded.value
 
 
 # ---------------------------------------------------------------------------

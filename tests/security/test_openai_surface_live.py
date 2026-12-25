@@ -10,6 +10,7 @@ the status, the header, the run's row, and that the NEXT turn is a 200.
 """
 
 import json
+import select
 import socket
 import threading
 import time
@@ -43,6 +44,11 @@ class _TheStubState:
         # the check of the model: how long it takes, and status and bytes instead of a yes
         self.check_seconds = 0
         self.check_answer = None
+        # for the turns: a status, or one and its seconds, for each of the next requests (None: the connection breaks), and
+        # after them how the server is slow: "nothing", "bytes" or "words", until the caller hangs up
+        self.failures = []
+        self.slowness = None
+        self.hang_ups = 0
 
 
 _STATE = _TheStubState()
@@ -121,12 +127,36 @@ class _TheStubHandler(BaseHTTPRequestHandler):
             # nobody is reading any more
             self.close_connection = True
 
+    def _be_slow(self):
+        """Without a slowness, the connection breaks at once. Otherwise until the caller hangs up."""
+        self.close_connection = True
+        if _STATE.slowness == "bytes":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", "100000")
+            self.end_headers()
+        elif _STATE.slowness == "words":
+            self._start_the_stream()
+        the_end = time.monotonic() + (15 if _STATE.slowness else 0)
+        try:
+            while time.monotonic() < the_end:
+                if _STATE.slowness == "bytes":
+                    self.wfile.write(b" ")
+                elif _STATE.slowness == "words":
+                    self._write_a_piece({"role": "assistant", "content": "word "})
+                self.wfile.flush()
+                if select.select([self.connection], [], [], 0.1)[0] and not self.connection.recv(1, socket.MSG_PEEK):
+                    raise ConnectionError
+        except OSError:
+            _STATE.hang_ups += 1
+
     def _the_next_answer(self):
         """Streamed or whole, as it was asked for."""
         if _the_tools_of(_STATE.requests[-1]) == {"echo"}:
             an_answer = {"calls": [("echo", '{"text": "ok"}')]}  # the server asks once what the model can do
         else:
             an_answer = _STATE.answers.pop(0)
+            time.sleep(an_answer.get("seconds", 0))
         the_calls = [
             {"index": i, "id": f"call_{len(_STATE.requests)}_{i}", "type": "function", "function": {"name": a_name, "arguments": a_text}}
             for i, (a_name, a_text) in enumerate(an_answer.get("calls", []))
@@ -214,6 +244,14 @@ class _TheStubHandler(BaseHTTPRequestHandler):
         elif _the_tools_of(_STATE.requests[-1]) == {"echo"}:
             time.sleep(_STATE.check_seconds)
             a_raw_answer = _STATE.check_answer or a_raw_answer
+        elif _STATE.failures or _STATE.slowness:
+            if _STATE.failures and (a_status := _STATE.failures.pop(0)) is not None:
+                a_status, the_seconds = a_status if isinstance(a_status, tuple) else (a_status, 0)
+                time.sleep(the_seconds)
+                a_raw_answer = _a_failure(a_status, "a failure")
+            else:
+                self._be_slow()
+                return
         if a_raw_answer is not None:
             self.send_response(a_raw_answer[0])
             self.send_header("Content-Type", "application/json")
@@ -3391,6 +3429,7 @@ def the_vllm_world(the_live_world):
     yield the_live_world
     _STATE.refuses, _STATE.a_raw_answer = {}, None
     _STATE.check_seconds, _STATE.check_answer = 0, None
+    _STATE.failures, _STATE.slowness, _STATE.hang_ups = [], None, 0
     vllm_fields.REFUSALS.clear()
 
 
@@ -3559,3 +3598,221 @@ def test_a_slow_check_holds_its_own_turns_only(the_vllm_world, an_agent_type):
         for a_turn in the_turns:
             a_turn.result()
     assert _the_kinds_of_requests().count("check") == 1 and "prompt" not in _the_kinds_of_requests()
+
+
+# --- one time limit for a whole request to the model ---
+
+
+def _a_timed_turn(the_world, the_agent, the_route, **some_more):
+    """What the caller got, after how many seconds, and how many requests the model server saw."""
+    _STATE.requests, _STATE.hang_ups = [], 0
+    the_start = time.monotonic()
+    the_status, the_seen = _ask(the_world, the_agent, the_route, "hello", **some_more)
+    return the_status, the_seen, time.monotonic() - the_start, _the_kinds_of_requests().count("native")
+
+
+def _the_conversation_goes_on(the_world, the_agent, the_route):
+    _STATE.failures, _STATE.slowness, _STATE.requests = [], None, []
+    the_status, the_seen = _ask(the_world, the_agent, the_route, "and now?")
+    assert the_status == 200 and _the_kinds_of_requests() == ["native"], the_seen[:300]
+
+
+@pytest.fixture
+def the_impatient_world(the_vllm_world, monkeypatch):
+    from letta.settings import settings
+
+    monkeypatch.setattr(settings, "local_llm_request_timeout_seconds", 3)
+    return the_vllm_world
+
+
+@pytest.mark.parametrize("the_route", _THE_ROUTES)
+@pytest.mark.parametrize("the_slowness", ["nothing", "bytes"])
+@pytest.mark.parametrize("the_apps_limit, the_limit", [(None, 3), (1, 1), (100, 3)])
+def test_a_model_request_ends_at_its_limit(the_impatient_world, the_route, the_slowness, the_apps_limit, the_limit):
+    """One byte now and then doesn't make it longer, and a caller can only make it shorter."""
+    the_agent, _STATE.slowness = _a_vllm_agent(the_impatient_world), the_slowness
+    some_more = {} if the_apps_limit is None else {"llm_timeout_seconds": the_apps_limit}
+    _the_status, the_seen, the_seconds, the_count = _a_timed_turn(the_impatient_world, the_agent, the_route, **some_more)
+    assert "llm_timeout" in the_seen and the_limit <= the_seconds < the_limit + 1.5, (the_seconds, the_seen[:500])
+    time.sleep(0.3)
+    assert (the_count, _STATE.hang_ups) == (1, 1), "sent again, or the connection is still open"
+    _the_conversation_goes_on(the_impatient_world, the_agent, the_route)
+
+
+@pytest.mark.parametrize("an_agent_type", ["memgpt_v2_agent", "memgpt_agent"])
+def test_the_limit_counts_for_the_older_types(the_impatient_world, an_agent_type):
+    the_agent = _an_agent_with_a_block(
+        the_impatient_world, model="vllm/the-stub", model_settings={"provider_type": "vllm"}, agent_type=an_agent_type
+    )
+    _STATE.slowness = "bytes"
+    _the_status, the_seen, the_seconds, _the_count = _a_timed_turn(the_impatient_world, the_agent, "native plain")
+    assert "llm_timeout" in the_seen and the_seconds < 5, (the_seconds, the_seen[:500])
+    assert _STATE.hang_ups == 1 and len([a_kind for a_kind in _the_kinds_of_requests() if a_kind != "check"]) == 1
+
+
+def test_the_client_ends_a_stream_at_the_limit_too(the_impatient_world, monkeypatch):
+    """No turn streams from vLLM yet, so this is the client itself."""
+    import asyncio
+
+    from letta.errors import LLMTimeoutError
+    from letta.llm_api.openai_client import OpenAIClient
+    from letta.schemas.llm_config import LLMConfig
+    from letta.settings import model_settings
+
+    monkeypatch.setattr(model_settings, "vllm_api_base", the_impatient_world["stub_url"])
+    the_config = LLMConfig(
+        model="the-stub", model_endpoint_type="vllm", model_endpoint=the_impatient_world["stub_url"], context_window=_THE_WINDOW
+    )
+    _STATE.slowness, the_pieces = "words", []
+
+    async def _read():
+        async with await OpenAIClient().stream_async({"model": "the-stub", "messages": []}, the_config) as the_stream:
+            async for a_piece in the_stream:
+                the_pieces.append(a_piece)
+
+    the_start = time.monotonic()
+    with pytest.raises(LLMTimeoutError):
+        asyncio.run(_read())
+    assert the_pieces and 3 <= time.monotonic() - the_start < 4.5
+    time.sleep(0.3)
+    assert _STATE.hang_ups == 1
+
+
+@pytest.mark.parametrize("the_route", _THE_ROUTES)
+def test_the_runs_own_limit_can_be_the_shorter_one(the_vllm_world, monkeypatch, the_route):
+    from letta.settings import settings
+
+    monkeypatch.setattr(settings, "run_wall_clock_seconds", 2)
+    the_agent, _STATE.slowness = _a_vllm_agent(the_vllm_world), "bytes"
+    _the_status, the_seen, the_seconds, the_count = _a_timed_turn(the_vllm_world, the_agent, the_route)
+    assert the_seconds < 4 and the_count == 1 and "llm_timeout" not in the_seen, (the_seconds, the_seen[:500])
+    assert _the_run_row(the_agent)[0].stop_reason == "max_wall_clock_exceeded"
+    monkeypatch.setattr(settings, "run_wall_clock_seconds", 900)
+    _the_conversation_goes_on(the_vllm_world, the_agent, the_route)
+
+
+@pytest.mark.parametrize("the_route", _THE_ROUTES)
+@pytest.mark.parametrize("a_bad_value", [0, -1, "soon", True])
+def test_a_limit_that_is_no_limit_is_refused(the_vllm_world, the_route, a_bad_value):
+    the_agent = _a_vllm_agent(the_vllm_world)
+    the_status, _the_seen, _the_seconds, the_count = _a_timed_turn(the_vllm_world, the_agent, the_route, llm_timeout_seconds=a_bad_value)
+    assert the_status == (400 if the_route.startswith("surface") else 422) and the_count == 0
+
+
+@pytest.mark.parametrize("the_route", ["native plain", "surface stream"])
+@pytest.mark.parametrize(
+    "the_failures, the_count, works",
+    [
+        ([429], 2, True),
+        ([502], 2, True),
+        ([503, 503], 3, True),
+        ([503, 503, 503], 3, False),
+        # the model may have worked on these already
+        ([500], 1, False),
+        ([504], 1, False),
+        ([None], 1, False),
+    ],
+)
+def test_what_is_sent_again(the_vllm_world, the_route, the_failures, the_count, works):
+    the_agent, _STATE.failures = _a_vllm_agent(the_vllm_world), list(the_failures)
+    the_status, the_seen, _the_seconds, a_count = _a_timed_turn(the_vllm_world, the_agent, the_route)
+    assert a_count == the_count and (the_status == 200 and "error" not in the_seen) == works, (a_count, the_seen[:500])
+    _the_conversation_goes_on(the_vllm_world, the_agent, the_route)
+
+
+def test_a_request_may_take_longer_than_a_minute():
+    """The shipped conf.yaml has 60 seconds for another setting, which must not come to count here."""
+    from letta.settings import Settings
+
+    assert Settings().local_llm_request_timeout_seconds == 600
+
+
+@pytest.mark.parametrize("the_route", _THE_ROUTES)
+def test_all_tries_of_a_request_share_its_limit(the_impatient_world, the_route):
+    the_agent, _STATE.failures = _a_vllm_agent(the_impatient_world), [(503, 2), (503, 2), (503, 2)]
+    _the_status, the_seen, the_seconds, the_count = _a_timed_turn(the_impatient_world, the_agent, the_route)
+    assert the_seconds < 4.5 and the_count == 2 and "llm_timeout" in the_seen, (the_seconds, the_count, the_seen[:500])
+
+
+@pytest.mark.parametrize("the_route", ["native plain", "surface stream"])
+def test_a_refused_field_is_no_failure(the_vllm_world, the_route):
+    """Two refused fields and two failures: that's the third try, not the fifth."""
+    the_agent = _a_vllm_agent(the_vllm_world, thinking_level="high")
+    _STATE.refuses, _STATE.failures = {**_NO_SWITCH, **_NO_LEVEL}, [503, 503]
+    the_status, the_seen, _the_seconds, the_count = _a_timed_turn(the_vllm_world, the_agent, the_route)
+    assert the_status == 200 and "error" not in the_seen and the_count == 5, (the_count, the_seen[:500])
+
+
+@pytest.mark.parametrize("the_route", _THE_ROUTES)
+def test_the_runs_limit_counts_from_its_start(the_vllm_world, monkeypatch, the_route):
+    """The second request of a run gets what is left of it, not the whole time again."""
+    from letta.orm.security_event import SecurityEvent
+    from letta.settings import settings
+
+    monkeypatch.setattr(settings, "run_wall_clock_seconds", 4)
+    the_agent = _a_vllm_agent(the_vllm_world)
+    the_call = ("core_memory_append", '{"label": "human", "content": "x"}')
+    _STATE.answers = [{"calls": [the_call], "seconds": 2.5}, {"text": "too late", "seconds": 10}]
+    _the_status, the_seen, the_seconds, the_count = _a_timed_turn(the_vllm_world, the_agent, the_route)
+    assert the_count == 2 and the_seconds < 5.5 and "too late" not in the_seen, (the_seconds, the_seen[:500])
+    assert _the_run_row(the_agent)[0].stop_reason == "max_wall_clock_exceeded"
+    assert len(_the_rows(SecurityEvent, SecurityEvent.agent_id == the_agent, SecurityEvent.event_type == "run_limit_tripped")) == 1
+
+
+@pytest.mark.parametrize("the_way", ["plain", "stream", "async"])
+@pytest.mark.parametrize("the_place", ["the agent", "a conversation", "the default one"])
+def test_every_way_in_takes_the_apps_limit(the_vllm_world, the_way, the_place):
+    the_agent = _a_vllm_agent(the_vllm_world)
+    the_body = {"messages": [{"role": "user", "content": "hello"}], "llm_timeout_seconds": 1}
+    if the_place == "the agent":
+        the_path = f"/v1/agents/{the_agent}/messages" + {"plain": "", "stream": "/stream", "async": "/async"}[the_way]
+    elif the_way == "async":
+        pytest.skip("a conversation has no such way in")
+    else:
+        the_conversation = "default"
+        if the_place == "a conversation":
+            the_conversation = _the_call(the_vllm_world, "POST", f"/v1/conversations/?agent_id={the_agent}", json={}).json()["id"]
+        the_body |= {"streaming": the_way == "stream"} | ({"agent_id": the_agent} if the_conversation == "default" else {})
+        the_path = f"/v1/conversations/{the_conversation}/messages"
+    assert _the_call(the_vllm_world, "POST", the_path, json=the_body | {"llm_timeout_seconds": 0}).status_code == 422
+    _STATE.slowness, _STATE.hang_ups, the_start = "nothing", 0, time.monotonic()
+    _the_call(the_vllm_world, "POST", the_path, json=the_body)
+    while not _STATE.hang_ups:
+        assert time.monotonic() < the_start + 4, "the app's limit doesn't count here"
+        time.sleep(0.1)
+
+
+def test_the_apps_limit_is_no_part_of_the_agent(the_vllm_world):
+    """It belongs to one request: an agent has no such field, in no answer and in no export."""
+    the_agent = _a_vllm_agent(the_vllm_world)
+    for the_path in (f"/v1/agents/{the_agent}", f"/v1/agents/{the_agent}/export"):
+        assert "llm_timeout" not in _the_call(the_vllm_world, "GET", the_path).text
+
+
+def test_a_reader_who_is_busy_gets_the_timeout_too(the_impatient_world, monkeypatch):
+    """The turn stores something between two pieces when the time ends: that isn't cancelled,
+    and the next piece is the error."""
+    import asyncio
+
+    from letta.errors import LLMTimeoutError
+    from letta.llm_api.openai_client import OpenAIClient
+    from letta.schemas.llm_config import LLMConfig
+    from letta.settings import model_settings
+
+    monkeypatch.setattr(model_settings, "vllm_api_base", the_impatient_world["stub_url"])
+    the_config = LLMConfig(
+        model="the-stub", model_endpoint_type="vllm", model_endpoint=the_impatient_world["stub_url"], context_window=_THE_WINDOW
+    )
+    _STATE.slowness, is_stored = "words", []
+
+    async def _read():
+        async with await OpenAIClient().stream_async({"model": "the-stub", "messages": []}, the_config) as the_stream:
+            async for _a_piece in the_stream:
+                await asyncio.sleep(4)
+                is_stored.append(True)
+
+    with pytest.raises(LLMTimeoutError):
+        asyncio.run(_read())
+    assert is_stored == [True]
+    time.sleep(0.3)
+    assert _STATE.hang_ups == 1
