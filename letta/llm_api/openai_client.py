@@ -31,7 +31,7 @@ from letta.errors import (
     LLMUnprocessableEntityError,
 )
 from letta.helpers.json_helpers import sanitize_unicode_surrogates
-from letta.llm_api import time_limit, vllm_fields
+from letta.llm_api import kept_thinking, time_limit, vllm_fields
 from letta.llm_api.error_utils import is_context_window_overflow_message, is_insufficient_credits_message
 from letta.llm_api.finish_reason import the_reason_of_a_response
 from letta.llm_api.helpers import (
@@ -582,11 +582,23 @@ class OpenAIClient(LLMClientBase):
         request_data = data.model_dump(exclude_unset=True)
         return request_data
 
-    async def prepare_request_data(self, agent_type: AgentType, messages: list[PydanticMessage], llm_config: LLMConfig, *args, **kwargs) -> dict:
+    async def prepare_request_data(
+        self,
+        agent_type: AgentType,
+        messages: list[PydanticMessage],
+        llm_config: LLMConfig,
+        *args,
+        without_thinking: bool = False,
+        **kwargs,
+    ) -> dict:
         from letta.llm_api.tool_capability_probe import resolve_tool_calling_mode_async
 
         await resolve_tool_calling_mode_async(llm_config)
-        return self.build_request_data(agent_type, messages, llm_config, *args, **kwargs)
+        messages = await kept_thinking.with_the_thinking_that_is_sent(messages, llm_config, self.actor)
+        request_data = self.build_request_data(agent_type, messages, llm_config, *args, **kwargs)
+        if kept_thinking.carries_thinking(request_data):
+            kept_thinking.make_it_fit(request_data, llm_config, not_even_the_last=without_thinking)
+        return request_data
 
     @trace_method
     def build_request_data(

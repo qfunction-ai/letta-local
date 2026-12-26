@@ -658,8 +658,10 @@ async def create_agent(
     # v0.16.39: env vars carrying server credentials reopen  — same
     # rejection as the import paths and tool/sandbox-config routes. Covers the
     # deprecated tool_exec_environment_variables field and the current secrets field.
+    from letta.llm_api.kept_thinking import refuse_thinking_from_a_caller
     from letta.security.server_credentials import reject_sensitive_env_vars
 
+    refuse_thinking_from_a_caller(agent.initial_message_sequence)
     try:
         reject_sensitive_env_vars(agent.tool_exec_environment_variables)
         reject_sensitive_env_vars(agent.secrets)

@@ -296,10 +296,13 @@ class LLMClientBase:
         """
         raise NotImplementedError
 
-    async def prepare_request_data(self, agent_type: AgentType, messages: List[Message], llm_config: LLMConfig, *args, **kwargs) -> dict:
+    async def prepare_request_data(
+        self, agent_type: AgentType, messages: List[Message], llm_config: LLMConfig, *args, without_thinking: bool = False, **kwargs
+    ) -> dict:
         """build_request_data, after whatever has to be known about the model first.
 
-        Everybody who needs a request calls this one.
+        Everybody who needs a request calls this one. `without_thinking` means
+        something only where the model gets its thinking back (vLLM).
         """
         return self.build_request_data(agent_type, messages, llm_config, *args, **kwargs)
 

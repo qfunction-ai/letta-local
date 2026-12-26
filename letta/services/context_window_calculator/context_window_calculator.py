@@ -3,6 +3,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from openai.types.beta.function_tool import FunctionTool as OpenAITool
 
+from letta.llm_api.kept_thinking import with_the_thinking_that_is_sent
 from letta.log import get_logger
 from letta.schemas.agent import AgentState
 from letta.schemas.enums import MessageRole
@@ -278,7 +279,10 @@ class ContextWindowCalculator:
             )
 
         # Convert messages to appropriate format
-        converted_messages = token_counter.convert_messages(in_context_messages)
+        the_sent_messages = in_context_messages
+        if agent_state.llm_config.model_endpoint_type == "vllm":
+            the_sent_messages = await with_the_thinking_that_is_sent(in_context_messages, agent_state.llm_config, actor)
+        converted_messages = token_counter.convert_messages(the_sent_messages)
 
         # Extract system components
         components: Dict[str, Optional[str]] = {

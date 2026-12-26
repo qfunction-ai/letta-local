@@ -27,6 +27,8 @@ from letta.helpers.datetime_helpers import get_utc_time, get_utc_timestamp_ns, n
 from letta.helpers.reasoning_helper import scrub_inner_thoughts_from_messages
 from letta.helpers.step_ceiling import clamp_max_steps
 from letta.helpers.tool_execution_helper import enable_strict_mode
+from letta.llm_api.error_utils import is_context_window_overflow_message
+from letta.llm_api.kept_thinking import carries_thinking
 from letta.llm_api.llm_client import LLMClient
 from letta.llm_api.tool_call_arguments import UNREADABLE_RESULT, read_tool_call_arguments
 from letta.local_llm.constants import INNER_THOUGHTS_KWARG
@@ -633,6 +635,7 @@ class LettaAgentV2(BaseAgentV2):
                             tools=valid_tools,
                             force_tool_call=force_tool_call,
                             system=request_system_prompt,
+                            without_thinking=self._the_thinking_is_too_long,
                         )
                         if dry_run:
                             yield request_data
@@ -683,6 +686,10 @@ class LettaAgentV2(BaseAgentV2):
                             continue  # retry with compacted context
                         raise e
                     except Exception as e:
+                        # the thinking goes before a summary is made. An answer that isn't streamed brings the client's own error
+                        if carries_thinking(request_data) and is_context_window_overflow_message(str(e)):
+                            self._the_thinking_is_too_long = True
+                            continue
                         if isinstance(e, ContextWindowExceededError) and llm_request_attempt < summarizer_settings.max_summarizer_retries:
                             # Circuit breaker: track consecutive context overflow errors
                             action = _hard.record_circuit_breaker_error(self, "context_window_overflow")
@@ -890,6 +897,7 @@ class LettaAgentV2(BaseAgentV2):
         self.should_continue = True
         self.stop_reason = None
         self.usage = LettaUsageStatistics()
+        self._the_thinking_is_too_long = False  # the model server refused a prompt with it
         self.last_step_usage: LettaUsageStatistics | None = None  # Per-step usage for Step token details
         self.job_update_metadata = None
         self.last_function_response = None

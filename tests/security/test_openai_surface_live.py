@@ -49,6 +49,8 @@ class _TheStubState:
         self.failures = []
         self.slowness = None
         self.hang_ups = 0
+        # a prompt with more letters is refused, as by a server with a small window
+        self.longest_prompt = None
 
 
 _STATE = _TheStubState()
@@ -163,10 +165,12 @@ class _TheStubHandler(BaseHTTPRequestHandler):
             for i, (a_name, a_text) in enumerate(an_answer.get("calls", []))
         ]
         the_message = {"role": "assistant", "content": an_answer.get("text"), **({"tool_calls": the_calls} if the_calls else {})}
+        the_message |= {"reasoning": an_answer["thinking"]} if "thinking" in an_answer else {}
         _, the_body = self._the_body()
         the_choice = the_body["choices"][0]
         the_choice["finish_reason"] = an_answer.get("finish", "tool_calls" if the_calls else "stop")
         the_body["usage"]["completion_tokens"] = an_answer.get("tokens", 7)
+        the_body["usage"]["prompt_tokens"] = an_answer.get("prompt", 11)
         if _STATE.requests[-1].get("stream"):
             the_choice["delta"] = the_message
             self._start_the_stream()
@@ -273,6 +277,8 @@ class _TheStubHandler(BaseHTTPRequestHandler):
         _STATE.headers = dict(self.headers)
 
         the_text = next((a_text for a_field, a_text in _STATE.refuses.items() if a_field in _STATE.requests[-1]), None)
+        if _STATE.longest_prompt and len(the_raw) > _STATE.longest_prompt:
+            the_text = "This model's maximum context length is 100 tokens."
         a_raw_answer = _STATE.a_raw_answer
         if the_text is not None:
             a_raw_answer = (400, json.dumps({"error": {"message": the_text, "type": "BadRequestError"}}).encode())
@@ -3464,7 +3470,7 @@ def the_vllm_world(the_live_world):
     yield the_live_world
     _STATE.refuses, _STATE.a_raw_answer = {}, None
     _STATE.check_seconds, _STATE.check_answer = 0, None
-    _STATE.failures, _STATE.slowness, _STATE.hang_ups = [], None, 0
+    _STATE.failures, _STATE.slowness, _STATE.hang_ups, _STATE.longest_prompt = [], None, 0, None
     vllm_fields.REFUSALS.clear()
 
 
@@ -4538,3 +4544,277 @@ def test_nobody_can_lock_the_agent_of_others_or_see_that_it_is_busy(the_vllm_wor
         assert _the_answer_for(the_agent) == when_nothing_is_there and not the_taken
     finally:
         in_process_lock._clear_for_the_tests()
+
+
+# --- the thinking of a turn goes back to the model until the turn ends ---
+
+_THE_NAMES_OF_THINKING = ("reasoning", "reasoning_content", "reasoning_content_signature", "redacted_reasoning_content", "omitted_reasoning_content")
+_A_CALLERS_TOOL = {"name": "collect", "description": "Collect", "parameters": {"type": "object", "properties": {"host": {"type": "string"}}}}
+
+
+def _the_thinking_of(a_request):
+    """What each of the model's own messages carries. vLLM knows one name for it, and no other may be sent."""
+    the_names = {a_name for a_message in a_request["messages"] for a_name in _THE_NAMES_OF_THINKING if a_name in a_message}
+    assert the_names <= {"reasoning"}, the_names
+    return [a_message.get("reasoning") for a_message in a_request["messages"] if a_message["role"] == "assistant" and a_message.get("tool_calls")]
+
+
+def _the_turns_requests():
+    return [a_request for a_request in _STATE.requests if "echo" not in _the_tools_of(a_request)]
+
+
+@pytest.mark.parametrize("the_route", _THE_ROUTES)
+@pytest.mark.parametrize("the_text", [None, "I'll write that down."])
+def test_the_model_gets_its_thinking_back_inside_the_turn(the_vllm_world, the_route, the_text):
+    the_agent = _a_vllm_agent(the_vllm_world)
+    _STATE.requests, _STATE.answers = [], [
+        {"thinking": "first I think", "text": the_text, "calls": [_A_WRITE]},
+        {"thinking": "then I think", "calls": [_A_WRITE]},
+        {"thinking": "at last I think", "text": "done"},
+    ]
+    assert _ask(the_vllm_world, the_agent, the_route, "hello")[0] == 200
+    the_requests = _the_turns_requests()
+    assert [_the_thinking_of(a_request)[-2:] for a_request in the_requests][1:] == [["first I think"], ["first I think", "then I think"]]
+    # the next turn carries none of it, wherever it could be
+    _STATE.requests, _STATE.answers = [], [{"calls": [_A_WRITE], "thinking": "anew"}, {"text": "done"}]
+    assert _ask(the_vllm_world, the_agent, the_route, "and now?")[0] == 200
+    the_requests = _the_turns_requests()
+    assert len(the_requests) == 2 and " I think" not in json.dumps(the_requests)
+    assert _the_thinking_of(the_requests[1]) == [None, None, "anew"]
+
+
+def _a_turn_that_waits(the_world, the_agent, how):
+    """The model has thought and called. The answer to it comes from outside."""
+    if how == "the caller's tool":
+        some_more, the_call = {"client_tools": [_A_CALLERS_TOOL]}, ("collect", '{"host": "a"}')
+    else:
+        the_path = f"/v1/agents/{the_agent}/tools/approval/core_memory_append"
+        _the_call(the_world, "PATCH", the_path, json={"requires_approval": True}).raise_for_status()
+        some_more, the_call = {}, _A_WRITE
+    _STATE.answers = [{"thinking": "before the call", "calls": [the_call]}]
+    assert _ask(the_world, the_agent, "native plain", "hello", **some_more)[0] == 200
+    (the_request,) = [a_row for a_row in _the_messages_of(the_agent) if a_row.role == "approval"]
+    the_id = the_request.tool_calls[0].id
+    if how == "the caller's tool":
+        the_answer = {"type": "tool", "tool_call_id": the_id, "tool_return": "collected", "status": "success"}
+    else:
+        the_answer = {"type": "approval", "tool_call_id": the_id, "approve": True}
+    return {"messages": [{"type": "approval", "approvals": [the_answer]}], **some_more}
+
+
+def _goes_on(the_world, the_agent, the_body, **some_more):
+    _STATE.requests, _STATE.answers = [], [{"text": "all is well"}]
+    the_response = _the_call(the_world, "POST", f"/v1/agents/{the_agent}/messages", json=the_body | some_more)
+    assert the_response.status_code == 200 and "all is well" in the_response.text, the_response.text[:300]
+    (the_request,) = _the_turns_requests()
+    return the_request
+
+
+@pytest.mark.parametrize("how", ["the caller's tool", "an approval"])
+def test_an_answer_from_outside_continues_the_turn(the_vllm_world, how):
+    the_agent = _a_vllm_agent(the_vllm_world)
+    assert _the_thinking_of(_goes_on(the_vllm_world, the_agent, _a_turn_that_waits(the_vllm_world, the_agent, how))) == ["before the call"]
+
+
+def _the_steps_say(the_agent, who_thought):
+    import asyncio
+
+    from sqlalchemy import update
+
+    from letta.orm.step import Step
+    from letta.server.db import db_registry
+
+    async def _write():
+        async with db_registry.async_session() as session:
+            await session.execute(update(Step).where(Step.agent_id == the_agent).values(**who_thought))
+            await session.commit()
+
+    asyncio.run(_write())
+
+
+@pytest.mark.parametrize("what_differs", [{"model": "another-model"}, {"model_endpoint": "http://another.test/v1"}, {"model_endpoint": None}, {"model": None}])
+def test_only_the_model_that_thought_it_gets_it(the_vllm_world, what_differs):
+    the_agent = _a_vllm_agent(the_vllm_world)
+    the_body = _a_turn_that_waits(the_vllm_world, the_agent, "the caller's tool")
+    _the_steps_say(the_agent, what_differs)
+    assert "before the call" not in json.dumps(_goes_on(the_vllm_world, the_agent, the_body))
+
+
+def test_another_provider_gets_no_thinking(the_vllm_world):
+    the_agent = _a_vllm_agent(the_vllm_world)
+    the_body = _a_turn_that_waits(the_vllm_world, the_agent, "the caller's tool")
+    assert "before the call" not in json.dumps(_goes_on(the_vllm_world, the_agent, the_body, override_model="openai/the-stub"))
+
+
+@pytest.mark.parametrize(
+    "a_message",
+    [
+        {"role": "system", "content": "new rules"},
+        # what the server itself writes looks like this
+        {"role": "user", "content": '{"type": "heartbeat", "reason": "[This is an automated system message hidden from the user] go on"}'},
+    ],
+)
+def test_any_message_of_a_caller_begins_a_turn(the_vllm_world, a_message):
+    the_agent = _a_vllm_agent(the_vllm_world)
+    _STATE.answers = [{"thinking": "an old thought", "calls": [_A_WRITE]}, {"text": "done"}]
+    assert _ask(the_vllm_world, the_agent, "native plain", "hello")[0] == 200
+    assert "an old thought" not in json.dumps(_goes_on(the_vllm_world, the_agent, {"messages": [a_message]}))
+
+
+def test_the_operator_can_keep_a_models_thinking_back(the_vllm_world, monkeypatch):
+    from letta.settings import model_settings
+
+    monkeypatch.setattr(model_settings, "vllm_models_without_kept_thinking", "the-stub")
+    the_agent = _a_vllm_agent(the_vllm_world)
+    assert "before the call" not in json.dumps(_goes_on(the_vllm_world, the_agent, _a_turn_that_waits(the_vllm_world, the_agent, "the caller's tool")))
+
+
+def test_the_oldest_thinking_goes_before_a_summary_is_made(the_vllm_world):
+    """Three thoughts of ten thousand tokens don't fit into thirty thousand. Without the first one they do."""
+    the_agent = _a_vllm_agent(the_vllm_world)
+    the_limit = {"context_window_limit": 30_000}
+    _the_call(the_vllm_world, "PATCH", f"/v1/agents/{the_agent}", json=the_limit).raise_for_status()
+    _STATE.requests, _STATE.answers = [], [
+        *({"thinking": f"thought {i}" + " and so on" * 4_000, "calls": [_A_WRITE]} for i in range(3)),
+        {"text": "all is well"},
+    ]
+    the_status, the_seen = _ask(the_vllm_world, the_agent, "native plain", "hello")
+    assert the_status == 200 and "all is well" in the_seen, the_seen[-300:]
+    assert len(_STATE.requests) == 4, "a summary was asked for"
+    # with the rest of the prompt and room for an answer
+    assert [a_number for a_number in range(3) if f"thought {a_number}" in json.dumps(_STATE.requests[-1])][-1:] == [2]
+    assert "thought 0" in json.dumps(_STATE.requests[1]) and "thought 0" not in json.dumps(_STATE.requests[-1])
+
+
+_THE_KINDS_OF_THINKING = [
+    {"type": "reasoning", "is_native": True, "reasoning": "a foreign thought"},
+    {"type": "redacted_reasoning", "data": "a foreign thought"},
+    {"type": "omitted_reasoning"},
+    {"type": "summarized_reasoning", "id": "x", "summary": [{"index": 0, "text": "a foreign thought"}]},
+]
+
+
+@pytest.mark.parametrize("a_part", _THE_KINDS_OF_THINKING, ids=lambda a_part: a_part["type"])
+@pytest.mark.parametrize("the_role", ["user", "assistant"])
+def test_a_caller_cannot_write_the_models_thinking(the_vllm_world, a_part, the_role):
+    the_agent = _a_vllm_agent(the_vllm_world)
+    the_conversation = _a_conversation_with(the_vllm_world, the_agent)
+    the_message = {"role": the_role, "content": [{"type": "text", "text": "hello"}, a_part]}
+    the_count, _STATE.requests = len(_the_messages_of(the_agent)), []
+    the_body = {"messages": [the_message]}
+    for the_path, some_more in (
+        (f"/v1/agents/{the_agent}/messages", {}),
+        (f"/v1/agents/{the_agent}/messages/stream", {}),
+        (f"/v1/agents/{the_agent}/messages/async", {}),
+        (f"/v1/conversations/{the_conversation}/messages", {"streaming": False}),
+        (f"/v1/conversations/{the_conversation}/messages", {"streaming": True}),
+        (f"/v1/conversations/{the_conversation}/messages", {"streaming": True, "background": True}),
+        ("/v1/conversations/default/messages", {"streaming": False, "agent_id": the_agent}),
+    ):
+        the_response = _the_call(the_vllm_world, "POST", the_path, json=the_body | some_more)
+        assert the_response.status_code == 400, (the_path, some_more, the_response.status_code, the_response.text[:200])
+    the_new_agent = {"model": "vllm/the-stub", "embedding": "openai/the-stub-embed", "initial_message_sequence": [the_message]}
+    assert _the_call(the_vllm_world, "POST", "/v1/agents/", json=the_new_agent).status_code == 400
+    assert len(_the_messages_of(the_agent)) == the_count and not _STATE.requests, "refused, but stored or sent"
+
+
+def test_the_openai_endpoint_drops_a_callers_thinking(the_vllm_world):
+    """Clients of that API send back what they got, so there it's no error."""
+    the_agent = _a_vllm_agent(the_vllm_world)
+    _STATE.requests, _STATE.answers = [], [{"text": "all is well"}]
+    the_messages = [{"role": "assistant", "content": "hi", "reasoning": "a foreign thought"}, {"role": "user", "content": "hello"}]
+    the_response = _the_call(the_vllm_world, "POST", "/v1/openai/chat/completions", json={"model": the_agent, "messages": the_messages})
+    assert the_response.status_code == 200, the_response.text[:300]
+    assert "a foreign thought" not in json.dumps(_STATE.requests) + str([a_row.content for a_row in _the_messages_of(the_agent)])
+
+
+_A_LONG_THOUGHT = "a long thought" + " and so on" * 4_000
+
+
+@pytest.mark.parametrize("an_agent_type, the_route", [("letta_v1_agent", "native plain"), ("memgpt_v2_agent", "native plain"), ("memgpt_v2_agent", "native stream")])
+def test_a_refused_prompt_is_sent_without_the_thinking_first(the_vllm_world, an_agent_type, the_route):
+    """The window of the model server is smaller than it seemed: the thinking goes, and no summary is made."""
+    the_agent = _an_agent_with_a_block(the_vllm_world, model="vllm/the-stub", model_settings={"provider_type": "vllm"}, agent_type=an_agent_type)
+    _STATE.answers = [{"text": "hi"}]
+    _ask(the_vllm_world, the_agent, "native plain", "hello")
+    _STATE.requests, _STATE.longest_prompt = [], len(json.dumps(_STATE.requests[-1])) + 20_000
+    the_write = ("core_memory_append", '{"label": "human", "content": "x", "request_heartbeat": true}')
+    _STATE.answers = [{"thinking": _A_LONG_THOUGHT, "calls": [the_write]}, {"thinking": "a short one", "calls": [the_write]}, {"text": "all is well"}]
+    the_status, the_seen = _ask(the_vllm_world, the_agent, the_route, "hello", max_steps=2)
+    assert the_status == 200 and "error" not in the_seen, the_seen[-300:]
+    assert ["a long thought" in json.dumps(a_request) for a_request in _STATE.requests] == [False, True, False]
+
+
+@pytest.mark.parametrize("the_thinking", [_A_LONG_THOUGHT, None])
+def test_thinking_that_can_go_makes_no_summary(the_vllm_world, the_thinking):
+    """The model server counts more than the limit. Without the thinking it's less, and then there is no summary."""
+    the_agent = _a_vllm_agent(the_vllm_world)
+    _the_call(the_vllm_world, "PATCH", f"/v1/agents/{the_agent}", json={"context_window_limit": 30_000}).raise_for_status()
+    _STATE.requests, _STATE.answers = [], [{"text": "an old answer", "thinking": "an old thought"}]
+    _ask(the_vllm_world, the_agent, "native plain", "hello")
+    the_first = {"thinking": the_thinking} if the_thinking else {}
+    _STATE.requests, _STATE.answers = [], [{**the_first, "calls": [_A_WRITE]}, {"calls": [_A_WRITE], "prompt": 28_000}, {"text": "all is well"}]
+    the_status, the_seen = _ask(the_vllm_world, the_agent, "native plain", "and now?")
+    assert the_status == 200 and "all is well" in the_seen, the_seen[-300:]
+    assert len(_STATE.requests) - len(_the_turns_requests_with_tools()) == (0 if the_thinking else 1)
+    assert "a long thought" not in json.dumps(_STATE.requests[-1]) and "an old thought" not in json.dumps(_STATE.requests)
+
+
+def _the_turns_requests_with_tools():
+    """A summary is asked for without tools."""
+    return [a_request for a_request in _STATE.requests if _the_tools_of(a_request)]
+
+
+def test_two_calls_of_one_answer_carry_its_thinking_once(the_vllm_world):
+    """One runs here, the other waits for the caller."""
+    the_agent = _a_vllm_agent(the_vllm_world)
+    _the_call(the_vllm_world, "PATCH", f"/v1/agents/{the_agent}", json={"model_settings": {"provider_type": "vllm", "parallel_tool_calls": True}}).raise_for_status()
+    the_tool = {"client_tools": [_A_CALLERS_TOOL]}
+    _STATE.answers = [{"thinking": "before both", "calls": [_A_WRITE, ("collect", '{"host": "a"}')]}]
+    assert _ask(the_vllm_world, the_agent, "native plain", "hello", **the_tool)[0] == 200
+    (the_request,) = [a_row for a_row in _the_messages_of(the_agent) if a_row.role == "approval"]
+    (the_id,) = [a_call.id for a_call in the_request.tool_calls if a_call.function.name == "collect"]
+    the_answer = {"type": "tool", "tool_call_id": the_id, "tool_return": "collected", "status": "success"}
+    the_request = _goes_on(the_vllm_world, the_agent, {"messages": [{"type": "approval", "approvals": [the_answer]}], **the_tool})
+    assert _the_thinking_of(the_request) == ["before both"]
+
+
+def test_a_call_that_could_not_be_read_keeps_its_thinking(the_vllm_world):
+    the_agent = _a_vllm_agent(the_vllm_world)
+    _STATE.requests = []
+    _STATE.answers = [{"thinking": "before the bad call", "calls": [("core_memory_append", '{"label": "hum')]}, {"text": "never mind"}]
+    assert _ask(the_vllm_world, the_agent, "native plain", "hello")[0] == 200
+    assert _the_thinking_of(_the_turns_requests()[-1]) == ["before the bad call"]
+
+
+def test_no_server_gets_the_thinking_of_another_model(the_vllm_world):
+    """It used to get it if the message had text too. What the same model thought goes out as before."""
+    the_agent = _an_agent_with_a_block(the_vllm_world)
+    _STATE.answers = [{"thinking": "a foreign thought", "text": "a text"}]
+    _ask(the_vllm_world, the_agent, "native plain", "hello")
+    _the_steps_say(the_agent, {"model": "another-model"})
+    _STATE.requests, _STATE.answers = [], [{"thinking": "its own thought", "text": "a text"}, {"text": "done"}]
+    for the_text in ("and now?", "and then?"):
+        assert _ask(the_vllm_world, the_agent, "native plain", the_text)[0] == 200
+    the_last = json.dumps(_STATE.requests[-1])
+    assert "a foreign thought" not in json.dumps(_STATE.requests)
+    assert '"reasoning_content": "its own thought"' in the_last
+
+
+def test_imported_thinking_is_never_sent(the_vllm_world):
+    """An agent file can say anything about who thought what."""
+    the_agent = _a_vllm_agent(the_vllm_world)
+    the_body = _a_turn_that_waits(the_vllm_world, the_agent, "the caller's tool")
+    the_file = _the_call(the_vllm_world, "GET", f"/v1/agents/{the_agent}/export").json()
+    the_file = the_file if isinstance(the_file, dict) else json.loads(the_file)
+    assert "before the call" in json.dumps(the_file)
+    (the_step,) = {a_row.step_id for a_row in _the_messages_of(the_agent) if a_row.role == "approval"}
+    for a_message in the_file["agents"][0]["messages"]:
+        a_message["step_id"] = the_step
+    the_file["tools"], the_file["agents"][0]["tool_ids"] = [], []  # the server's own tools don't come from a file
+    the_files = {"file": ("agent.af", json.dumps(the_file), "application/json")}
+    the_response = _the_call(the_vllm_world, "POST", "/v1/agents/import", files=the_files)
+    assert the_response.status_code == 200, the_response.text[:300]
+    (the_copy,) = the_response.json()["agent_ids"]
+    assert "before the call" in str([a_row.content for a_row in _the_messages_of(the_copy)])
+    assert "before the call" not in json.dumps(_goes_on(the_vllm_world, the_copy, the_body))

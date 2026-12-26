@@ -48,6 +48,7 @@ from letta.helpers import ToolRulesSolver
 from letta.helpers.datetime_helpers import get_utc_time, get_utc_timestamp_ns
 from letta.helpers.step_ceiling import clamp_max_steps
 from letta.helpers.tool_execution_helper import enable_strict_mode
+from letta.llm_api.kept_thinking import carries_thinking, what_must_stay
 from letta.llm_api.llm_client import LLMClient
 from letta.llm_api.tool_call_arguments import UNREADABLE_ARGUMENTS, UNREADABLE_RESULT, read_tool_call_arguments
 from letta.local_llm.constants import INNER_THOUGHTS_KWARG
@@ -1328,6 +1329,7 @@ class LettaAgentV3(LettaAgentV2):
             self.logger.warning("Context token estimate is not set")
 
         compaction_trigger_threshold = get_compaction_trigger_threshold(self.agent_state.llm_config)
+        the_tokens_that_stay = self.context_token_estimate or 0  # without the thinking that the next request can do without
 
         step_progression = StepProgression.START
         caught_exception = None
@@ -1520,6 +1522,7 @@ class LettaAgentV3(LettaAgentV2):
                             requires_subsequent_tool_call=self._require_tool_call,
                             tool_return_truncation_chars=self._compute_tool_return_truncation_chars(),
                             system=request_system_prompt,
+                            without_thinking=self._the_thinking_is_too_long,
                         )
                         # TODO: Extend to more providers, and also approval tool rules
                         # TODO: this entire code block should be inside of the clients
@@ -1696,6 +1699,9 @@ class LettaAgentV3(LettaAgentV2):
                                 self.should_continue = False
                                 self.stop_reason = LettaStopReason(stop_reason=StopReasonType.cancelled.value)
                                 return
+                            if carries_thinking(request_data):  # it goes before a summary is made
+                                self._the_thinking_is_too_long = True
+                                continue
                             # Retry case
                             self.logger.info(
                                 f"Context window exceeded (error {describe_error(e)}), trying to compact messages attempt {llm_request_attempt + 1} of {summarizer_settings.max_summarizer_retries + 1}"
@@ -1801,6 +1807,7 @@ class LettaAgentV3(LettaAgentV2):
                 else:
                     self.context_token_estimate = llm_adapter.usage.total_tokens
                 self.logger.info(f"Context token estimate after LLM request: {self.context_token_estimate}")
+                the_tokens_that_stay = what_must_stay(active_llm_config, request_data, self.context_token_estimate) or 0
 
                 # Extract logprobs if present (for RL training)
                 if llm_adapter.logprobs is not None:
@@ -2011,6 +2018,7 @@ class LettaAgentV3(LettaAgentV2):
             if (
                 self.context_token_estimate is not None
                 and self.context_token_estimate > compaction_trigger_threshold
+                and the_tokens_that_stay > compaction_trigger_threshold
                 and not (run_id and await self._check_run_cancellation(run_id))
             ):
                 self.logger.info(

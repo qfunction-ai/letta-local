@@ -18,7 +18,7 @@ SWITCH = "chat_template_kwargs"
 LEVEL = "reasoning_effort"
 
 
-def _is_listed(the_model: str, the_setting: str) -> bool:
+def is_listed(the_model: str, the_setting: str) -> bool:
     return the_model in _the_names(the_setting)
 
 
@@ -36,13 +36,13 @@ def the_fields_for(llm_config: LLMConfig) -> Dict[str, Any]:
     the_model, thinks, the_level = llm_config.model, bool(llm_config.enable_reasoner), llm_config.thinking_level
     if not thinks:
         the_level = None
-        if _is_listed(the_model, "vllm_models_that_always_think"):
+        if is_listed(the_model, "vllm_models_that_always_think"):
             thinks, the_level = True, "low"
 
     the_fields: Dict[str, Any] = {}
-    if not _is_listed(the_model, "vllm_models_without_thinking_switch"):
+    if not is_listed(the_model, "vllm_models_without_thinking_switch"):
         the_fields[SWITCH] = {"enable_thinking": thinks}
-    if the_level and not _is_listed(the_model, "vllm_models_without_thinking_level"):
+    if the_level and not is_listed(the_model, "vllm_models_without_thinking_level"):
         the_fields[LEVEL] = the_level
     return {a_field: a_value for a_field, a_value in the_fields.items() if not REFUSALS.has(llm_config, a_field, a_value)}
 
@@ -130,7 +130,7 @@ class Attempt:
 
 
 def start_lines(the_models: Set[str]) -> List[str]:
-    """What the start log says about the operator's three settings: a line for each name.
+    """What the start log says about the operator's four settings: a line for each name.
 
     A typing mistake would do nothing, silently. Without any model, the server wasn't there to ask.
     """
@@ -139,6 +139,7 @@ def start_lines(the_models: Set[str]) -> List[str]:
         ("vllm_models_without_thinking_switch", "gets no thinking switch"),
         ("vllm_models_without_thinking_level", "gets no thinking level"),
         ("vllm_models_that_always_think", "always thinks: off is sent as the level low"),
+        ("vllm_models_without_kept_thinking", "doesn't get its thinking back between two tool calls"),
     ):
         for a_name in _the_names(a_setting):
             a_doubt = "" if a_name in the_models or not the_models else " BUT THE MODEL SERVER LISTS NO MODEL WITH THIS NAME"

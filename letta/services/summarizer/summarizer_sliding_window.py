@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING, List, Optional, Tuple
 if TYPE_CHECKING:
     from letta.schemas.tool import Tool
 
+from letta.llm_api.kept_thinking import leave_out_what_does_not_fit, with_the_thinking_that_is_sent
 from letta.log import get_logger
 from letta.otel.tracing import trace_method
 from letta.schemas.enums import MessageRole
@@ -27,19 +28,26 @@ logger = get_logger(__name__)
 APPROX_TOKEN_SAFETY_MARGIN = 1.3
 
 
-async def count_tokens(actor: User, llm_config: LLMConfig, messages: List[Message]) -> int:
-    """Count tokens in messages using the appropriate token counter for the model configuration."""
+async def count_tokens(actor: User, llm_config: LLMConfig, messages: List[Message], beside: int = 0) -> int:
+    """Count tokens in messages using the appropriate token counter for the model configuration.
+
+    `beside` is what else goes into the request. It isn't counted here, but it takes room from the thinking.
+    """
     token_counter = create_token_counter(
         model_endpoint_type=llm_config.model_endpoint_type,
         model=llm_config.model,
         actor=actor,
     )
-    converted_messages = token_counter.convert_messages(messages)
-    tokens = await token_counter.count_message_tokens(converted_messages)
-
     # Apply safety margin for approximate counting to avoid underestimating
     from letta.local_llm.token_correction import get_token_correction
     from letta.services.context_window_calculator.token_counter import ApproxTokenCounter
+
+    if llm_config.model_endpoint_type == "vllm":
+        messages = await with_the_thinking_that_is_sent(messages, llm_config, actor)
+    converted_messages = token_counter.convert_messages(messages)
+    if llm_config.model_endpoint_type == "vllm":
+        leave_out_what_does_not_fit(converted_messages, llm_config, beside=beside, the_ratio=get_token_correction(llm_config.model))
+    tokens = await token_counter.count_message_tokens(converted_messages)
 
     if isinstance(token_counter, ApproxTokenCounter):
         correction = get_token_correction(llm_config.model)
@@ -67,11 +75,8 @@ async def count_tokens_with_tools(
     Returns:
         Total token count for messages + tools.
     """
-    # Delegate message counting to existing function
-    message_tokens = await count_tokens(actor, llm_config, messages)
-
     if not tools:
-        return message_tokens
+        return await count_tokens(actor, llm_config, messages)
 
     # Count tools
     from openai.types.beta.function_tool import FunctionTool as OpenAITool
@@ -93,14 +98,15 @@ async def count_tokens_with_tools(
     ]
     tool_tokens = await token_counter.count_tool_tokens(tool_definitions) if tool_definitions else 0
 
-    # Apply safety margin for approximate counting (message_tokens already has margin applied)
+    # Apply safety margin for approximate counting (count_tokens applies its own)
     from letta.local_llm.token_correction import get_token_correction as _get_correction
 
     if isinstance(token_counter, ApproxTokenCounter):
         correction = _get_correction(llm_config.model)
         tool_tokens = int(tool_tokens * correction)
 
-    return message_tokens + tool_tokens
+    # Delegate message counting to existing function
+    return await count_tokens(actor, llm_config, messages, beside=tool_tokens) + tool_tokens
 
 
 @trace_method

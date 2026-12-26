@@ -14,7 +14,7 @@ from enum import Enum
 from typing import Any, Dict, List, Literal, Optional, Union
 
 from openai.types.chat.chat_completion_message_tool_call import ChatCompletionMessageToolCall as OpenAIToolCall, Function as OpenAIFunction
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 
 from letta.constants import DEFAULT_MESSAGE_TOOL, DEFAULT_MESSAGE_TOOL_KWARG, REQUEST_HEARTBEAT_PARAM, TOOL_CALL_ID_MAX_LEN
 from letta.helpers.datetime_helpers import get_utc_time, is_utc_datetime
@@ -1360,6 +1360,12 @@ class Message(BaseMessage):
                     run_id=run_id,
                 )
 
+    # What the model thought before this message, where a request sends it back. Never stored.
+    _the_sent_thinking: Optional[str] = PrivateAttr(default=None)
+
+    def sent_with_the_thinking(self, the_thinking: str) -> None:
+        self._the_sent_thinking = the_thinking or None
+
     def to_openai_dict_search_results(self, max_tool_id_length: int = TOOL_CALL_ID_MAX_LEN) -> dict:
         result_json = self.to_openai_dict()
         search_result_json = {"timestamp": self.created_at, "message": {"content": result_json["content"], "role": result_json["role"]}}
@@ -1534,6 +1540,9 @@ class Message(BaseMessage):
                         openai_message["reasoning_content_signature"] = content.signature
                 if isinstance(content, RedactedReasoningContent):
                     openai_message["redacted_reasoning_content"] = content.data
+
+        if self._the_sent_thinking and openai_message["role"] == "assistant":
+            openai_message["reasoning"] = self._the_sent_thinking
 
         return openai_message
 

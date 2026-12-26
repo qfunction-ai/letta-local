@@ -250,6 +250,31 @@ Now the lock lives for **three minutes** and is renewed while the run goes on.
 it was tried up to three more times in other ways, each of them against the same
 slow server.
 
+## A model on vLLM keeps its thinking until the turn ends
+
+A model that thinks before it calls a tool now gets that thinking back with
+the tool's result. Until now it was lost exactly there, so the model had to
+think it all again after each call.
+
+- **A turn goes from your message to the model's answer.** A tool that your own
+  code runs, or an approval, continues the turn. Your next message begins a new
+  one, and the thinking of earlier turns isn't sent.
+- **Only the model that thought it gets it:** the same name at the same address.
+  Thinking from an agent file is never sent.
+- **It makes prompts longer.** If the window gets tight, the oldest thinking
+  goes first, before a summary is made. A summary never holds any.
+- The operator can switch it off for a model, with its name in
+  `VLLM_MODELS_WITHOUT_KEPT_THINKING`.
+
+For other providers nothing changes, with one exception: a provider of the
+OpenAI kind no longer gets what another model thought.
+
+**A message can't hold the model's thinking.** On the native API, a content
+part of the type `reasoning`, `redacted_reasoning`, `omitted_reasoning` or
+`summarized_reasoning` in a message to an agent, or in the first messages of a
+new agent, is refused with a **400**. If your app sends the content of earlier
+answers back, leave those parts out. The OpenAI endpoint drops them, as before.
+
 ## What is stored is what the caller read
 
 When an answer came word by word, the end of a longer answer (about 200
@@ -269,7 +294,7 @@ they still hold. The two that this release changes:
   not an error the caller has to interpret: the stop reason says
   `max_tokens_exceeded`.
 - **A tool that the caller runs ends the run**, and its result comes
-  back in a new turn. If the call was cut off, it is never handed
+  back in a new run. If the call was cut off, it is never handed
   over, and the conversation is free for the next turn.
 
 ## Before you upgrade

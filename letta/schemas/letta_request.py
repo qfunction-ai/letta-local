@@ -166,6 +166,9 @@ class LettaRequest(BaseModel):
             # Both str and List[LettaMessageContentUnion] are valid content types for MessageCreate
             self.messages = [MessageCreate(role=MessageRole.user, content=self.input)]
 
+        from letta.llm_api.kept_thinking import refuse_thinking_from_a_caller
+
+        refuse_thinking_from_a_caller(self.messages)
         return self
 
     llm_timeout_seconds: Optional[SecondsForTheModel] = Field(

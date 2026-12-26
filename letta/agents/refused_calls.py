@@ -201,7 +201,13 @@ def make_the_unreadable_pair(
     the_same = {"agent_id": agent_state.id, "model": agent_state.llm_config.model}
     return TheUnreadablePair(
         messages=[
-            Message(role=MessageRole.assistant, content=list(the_stored.content or []) if the_stored else [], tool_calls=the_calls, **the_same),
+            Message(
+                role=MessageRole.assistant,
+                content=list(the_stored.content or []) if the_stored else [],
+                tool_calls=the_calls,
+                step_id=the_stored.step_id if the_stored else None,  # says which model thought it
+                **the_same,
+            ),
             Message(
                 role=MessageRole.tool,
                 content=[TextContent(text=the_result) for _ in the_calls],
