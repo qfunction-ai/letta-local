@@ -383,6 +383,17 @@ summary it isn't, so don't let a person answer a request twice.
 `GET /v1/steps/` answered every request with a 400, also in earlier releases. It works
 now, newest step first, and `order=asc` gives the oldest first.
 
+## A model server that moves
+
+A new address in `VLLM_API_BASE` (or in the setting of another server of your own) counts from
+the next start, also for agents that exist already. In earlier releases the database kept
+the address of the first start, and every request of every agent was refused.
+
+Embedding models are different: agents, folders and archives keep their own copy of the
+address. The log of the start lists those with an old one and says how to repair them
+(`endpoint report: …`). In earlier releases one agent without an embedding model was
+enough to end that report without a list.
+
 ## The known limits
 
 The limits of 0.16.45 are in

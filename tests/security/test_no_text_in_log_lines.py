@@ -211,6 +211,18 @@ def test_an_error_is_described_without_its_text():
     assert describe_code({"message": THE_TEXT}) == "(not a plain code)"
 
 
+def test_an_error_raised_while_another_was_handled_names_that_one_too():
+    from letta.log import describe_error
+
+    try:
+        try:
+            raise ValueError(THE_TEXT)
+        except ValueError:
+            raise RuntimeError(THE_TEXT)
+    except RuntimeError as the_error:
+        assert describe_error(the_error) == "RuntimeError cause=ValueError"
+
+
 def test_the_status_of_an_httpx_error_is_kept():
     import httpx
 

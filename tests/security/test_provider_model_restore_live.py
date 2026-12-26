@@ -283,3 +283,51 @@ async def test_a_base_provider_that_comes_back_is_restored(the_live_registry, de
         )
         assert the_row, "the base provider should be there"
         assert the_row[0].is_deleted is False, "the base provider must not be deleted"
+
+
+async def test_a_base_provider_follows_a_new_address_in_the_settings(the_live_registry, default_user, default_organization, monkeypatch):
+    """The model server moves, for example behind a proxy. The key goes to
+    the configured address only, so an old address in the database means
+    that every request of every agent is refused."""
+    from letta.llm_api.key_binding import resolve_api_key
+    from letta.schemas.providers import VLLMProvider
+    from letta.settings import model_settings
+
+    the_name = "moved-provider-base"
+    the_manager = ProviderManager()
+
+    def the_settings_say(an_address):
+        monkeypatch.setattr(model_settings, "vllm_api_base", an_address)
+        return VLLMProvider(name=the_name, provider_category=ProviderCategory.base, base_url=an_address)
+
+    # a customer's own provider of the same name keeps its address
+    the_customers = await the_manager.create_provider_async(
+        ProviderCreate(name=the_name, provider_type=ProviderType.vllm, api_key="its-own", base_url="http://customer.example:8000/v1"),
+        actor=default_user,
+    )
+
+    await the_manager.sync_base_providers([the_settings_say("http://old-place:8000/v1")], actor=default_user)
+    the_first = await _the_base_row(the_live_registry, the_name)
+    the_model = _the_llm(the_name, "model-a")
+    the_model.model_endpoint_type = "openai"
+    await _the_sync(the_manager, the_first.to_pydantic(), [the_model], [], None)
+
+    await the_manager.sync_base_providers([the_settings_say("https://new-place:8443/v1")], actor=default_user)
+
+    the_second = await _the_base_row(the_live_registry, the_name)
+    assert the_second.id == the_first.id, "its models and agents belong to this row"
+    assert the_second.base_url == "https://new-place:8443/v1"
+    the_config = await the_manager.get_llm_config_from_handle(handle=f"{the_name}/model-a", actor=default_user)
+    assert the_config.model_endpoint == "https://new-place:8443/v1"
+    assert resolve_api_key("vllm", the_config.model_endpoint), "the key must be allowed to go there"
+    assert (await the_manager.get_provider_async(provider_id=the_customers.id, actor=default_user)).base_url == (
+        "http://customer.example:8000/v1"
+    )
+
+
+async def _the_base_row(the_registry, the_name):
+    from letta.orm.provider import Provider as ProviderModel
+
+    async with the_registry.async_session() as session:
+        (the_row,) = await ProviderModel.list_async(db_session=session, name=the_name, organization_id=None, limit=2)
+        return the_row

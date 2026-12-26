@@ -1048,7 +1048,7 @@ class LettaAgentV3(LettaAgentV2):
             error_detail = the_sentence(e)
             # the log carries the error TYPE, not the message: the
             # message can carry the model's output
-            self.logger.warning(f"Error during the agent stream ({type(e).__name__})")
+            self.logger.warning(f"Error during the agent stream ({describe_error(e)})")
 
             # Set stop_reason if not already set
             if self.stop_reason is None:
@@ -2181,7 +2181,7 @@ class LettaAgentV3(LettaAgentV2):
             # the log carries the error TYPE, not the message. The
             # run's METADATA still carries the detail - that is a known
             # limit, and the notice says so.
-            self.logger.warning(f"Error during step processing ({type(e).__name__})")
+            self.logger.warning(f"Error during step processing ({describe_error(e)})")
             self.job_update_metadata = {"error": error_detail}
 
             if the_limit := await _sec.the_runs_limit_behind(self, e):

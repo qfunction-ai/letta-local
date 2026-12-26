@@ -44,6 +44,9 @@ ready. The proxy doesn't start if a key is weak, missing or used twice, or if a 
 
 Both replace the server's list of trusted authorities, they don't add to it.
 
+A Theta server that used another address before takes the new one at its next start (from
+0.16.46 on; an earlier one goes on with the old address and then refuses every request).
+
 `/tokenize` isn't under `/v1`: its address is `https://<proxy name>:8443/tokenize`.
 
 ## Who can connect

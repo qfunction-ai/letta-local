@@ -742,7 +742,8 @@ class ProviderManager:
         This method is safe to call from multiple pods simultaneously as it:
         1. Checks if provider exists before creating
         2. Handles race conditions with UniqueConstraintViolationError
-        3. Only creates providers that don't exist (no updates to avoid conflicts)
+        3. Creates providers that don't exist. Of those that do, only the address follows the environment:
+           every worker has the same one, so they can't disagree
 
         Args:
             base_providers: List of base provider instances from environment variables
@@ -771,6 +772,14 @@ class ProviderManager:
                         # again now. A base provider that stays deleted
                         # cannot be used, so it is restored.
                         _the_base = existing_providers[0]
+                        _is_the_servers_own = _the_base.organization_id is None and _the_base.provider_category == ProviderCategory.base.value
+                        if _is_the_servers_own and provider.base_url and _the_base.base_url != provider.base_url:
+                            # An agent's model gets its address from here each time. With the old one,
+                            # every request would be refused: the server's key goes to the configured address only.
+                            _the_base.base_url = provider.base_url
+                            await _the_base.update_async(session, actor=actor)
+                            await session.commit()
+                            logger.info(f"The base provider '{provider.name}' has a new address now, as the settings say")
                         if getattr(_the_base, "is_deleted", False):
                             _the_base.is_deleted = False
                             await _the_base.update_async(session, actor=actor)

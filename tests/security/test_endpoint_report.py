@@ -157,6 +157,15 @@ def test_l4_embedding_row_with_base_or_no_handle_and_non_server_endpoint_is_stil
     assert "will be refused until repaired" in text
 
 
+@pytest.mark.parametrize("a_missing_config", [None, "null", "not json"])
+def test_an_agent_without_an_embedding_model_does_not_end_the_report(a_missing_config):
+    """A JSON column keeps "null", which is not the NULL that the query leaves out. One such
+    agent ended the whole report, so nobody was told about the others."""
+    from letta.services.endpoint_report import _config, _is_byok_served
+
+    assert _is_byok_served("org-1", _config(a_missing_config), {("org-1", "mybyok")}) is False
+
+
 def test_l4_byok_looking_handle_in_another_org_is_still_reported():
     # the BYOK set is keyed by the ROW's organization_id — the same
     # handle prefix in a DIFFERENT org is not served by the identity path

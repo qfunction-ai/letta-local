@@ -36,10 +36,11 @@ def _the_status_of(an_error: BaseException) -> Optional[int]:
 
 
 def where_it_happened(an_error: Optional[BaseException]) -> str:
-    """The places in the code, without the text of the error."""
+    """The places in the code and the types of all errors behind it, without their texts."""
     if an_error is None:
         return ""
-    return "".join(traceback.format_tb(an_error.__traceback__)) + type(an_error).__name__
+    the_types = " from ".join(type(a_cause).__name__ for a_cause in _all_errors_behind(an_error))
+    return "".join(traceback.format_tb(an_error.__traceback__)) + the_types
 
 
 def the_sentence(an_error: BaseException) -> str:

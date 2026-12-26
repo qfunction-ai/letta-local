@@ -57,7 +57,7 @@ def describe_error(error: Optional[BaseException]) -> str:
     the_request = getattr(error, "request_id", None)
     if isinstance(the_request, str) and _A_REQUEST_ID.fullmatch(the_request):
         the_parts.append(f"request={the_request}")
-    the_cause = error.__cause__
+    the_cause = error.__cause__ or error.__context__
     if the_cause is not None:
         the_parts.append(f"cause={type(the_cause).__name__}")
     return " ".join(the_parts)

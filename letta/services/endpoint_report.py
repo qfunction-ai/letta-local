@@ -122,7 +122,7 @@ _PROVIDERS_BYOK_SQL = "SELECT name, organization_id FROM providers WHERE provide
 
 def _is_byok_served(row_org, cfg, byok_set):
     """True when the row's handle prefix names a BYOK provider in the row's own org."""
-    handle = cfg.get("handle") or ""
+    handle = (cfg or {}).get("handle") or ""
     if "/" not in handle or row_org is None:
         return False
     return (row_org, handle.split("/", 1)[0]) in byok_set
