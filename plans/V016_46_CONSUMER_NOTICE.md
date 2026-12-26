@@ -383,6 +383,14 @@ summary it isn't, so don't let a person answer a request twice.
 `GET /v1/steps/` answered every request with a 400, also in earlier releases. It works
 now, newest step first, and `order=asc` gives the oldest first.
 
+## Security events are deleted after a year
+
+Until now nothing ever deleted them. From this version on, events older than 365 days go
+(`LETTA_TELEMETRY_SECURITY_EVENT_RETENTION_DAYS`, from 90 to 3650). If you must keep them
+longer, set it before you update. Each deletion is an event itself, `security_event_retention`,
+with the number and the date. It goes slowly: at most ten days of events for each day that
+the server runs, so that a wrong clock can't empty the log.
+
 ## A model server that moves
 
 A new address in `VLLM_API_BASE` (or in the setting of another server of your own) counts from

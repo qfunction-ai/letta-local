@@ -44,6 +44,8 @@ class SecurityEventType(str, Enum):
     # the provider-trace retention job's event — counts only
     # (the rows deleted, the cutoff, the window). No ids, no content.
     PROVIDER_TRACE_RETENTION = "provider_trace_retention"
+    # old security events were deleted: how many, and up to which date
+    SECURITY_EVENT_RETENTION = "security_event_retention"
     TOOL_APPROVAL_REQUESTED = "tool_approval_requested"
     # the answer: the event carries who gave it, and not the reason they wrote
     TOOL_APPROVAL_GRANTED = "tool_approval_granted"

@@ -977,6 +977,14 @@ class TelemetrySettings(BaseSettings):
         ge=1,
         description="How long provider traces are kept before the retention job deletes them (days).",
     )
+    security_event_retention_days: int = Field(
+        default=365,
+        ge=90,
+        le=3650,
+        description="How long security events are kept (days). The date up to which they are deleted moves on by at most ten days "
+        "for each day that the server runs, so that a wrong clock deletes little. After a change from 365 to 90 it takes about a "
+        "month until the older ones are gone.",
+    )
     provider_trace_retention_interval_minutes: int = Field(
         default=60,
         ge=1,

@@ -434,12 +434,13 @@ async def _run_retention(server) -> None:
         logger.error(f"Could not renew the provider trace retention lock: {e}", exc_info=True)
         return
 
+    from letta.server import db as _db_module
+
     try:
         from letta.jobs.provider_trace_retention import (
             purge_expired_provider_traces_async,
             record_retention_event_async,
         )
-        from letta.server import db as _db_module
 
         db_registry = _db_module.db_registry
 
@@ -453,3 +454,14 @@ async def _run_retention(server) -> None:
         await record_retention_event_async(counts)
     except Exception:
         logger.error("The provider trace retention job failed", exc_info=True)
+
+    # after the traces, and also if they failed
+    try:
+        from letta.jobs.security_event_retention import delete_old_security_events, record_the_deletion
+
+        counts = await delete_old_security_events(_db_module.db_registry.async_session)
+        logger.info("Security event retention: %s events deleted", counts["events_deleted"])
+        if counts["events_deleted"]:
+            await record_the_deletion(counts)
+    except Exception:
+        logger.error("The security event retention job failed", exc_info=True)

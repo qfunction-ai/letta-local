@@ -46,6 +46,7 @@ from letta.orm.sandbox_config import (
 )
 from letta.orm.sandbox_config_upgrade_strip import SandboxConfigUpgradeStrip as SandboxConfigUpgradeStrip
 from letta.orm.security_event import SecurityEvent as SecurityEvent
+from letta.orm.security_event_retention_state import SecurityEventRetentionState as SecurityEventRetentionState
 from letta.orm.source import Source as Source
 from letta.orm.sources_agents import SourcesAgents as SourcesAgents
 from letta.orm.step import Step as Step

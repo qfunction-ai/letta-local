@@ -442,6 +442,7 @@ All settings are environment variables. These matter most, next to the ones abov
 | `LETTA_CONTENT_VALIDATION_DEFAULT` | `true` | For the default agent type, text in a tool result that looks like an injected instruction gets a warning. `false` turns this off, and the check of tool arguments too, also when `LETTA_ARG_VALIDATION_MODE` is `deny` |
 | `LETTA_TRACK_PROVIDER_TRACE` | `false` | Stores every prompt and answer in the database. An older `conf.yaml` may still turn it on |
 | `LETTA_TELEMETRY_PROVIDER_TRACE_RETENTION_DAYS` | `7` | Older traces are deleted |
+| `LETTA_TELEMETRY_SECURITY_EVENT_RETENTION_DAYS` | `365` | Older security events are deleted, 90 days at the earliest. It goes slowly, so that a wrong clock deletes little |
 | `LETTA_IMAGE_FETCH_ALLOW_PRIVATE` | `false` | Lets image links in messages point to internal addresses |
 
 ## Encryption keys
