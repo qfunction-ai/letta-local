@@ -42,6 +42,16 @@ _SEC_PATCHERS: list = []
 
 
 @pytest.fixture(autouse=True)
+def _nobody_stops_the_runs(monkeypatch):
+    """These runs are in no database. A run that isn't there was deleted, and that would end the request to the model."""
+
+    async def _none(the_runs):
+        return set()
+
+    monkeypatch.setattr("letta.llm_api.open_requests._the_stopped_of", _none)
+
+
+@pytest.fixture(autouse=True)
 def _restore_sec_loaders():
     yield
     while _SEC_PATCHERS:

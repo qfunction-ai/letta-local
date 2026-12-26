@@ -4452,6 +4452,27 @@ def test_a_change_in_the_database_is_enough(the_vllm_world, the_way, what_happen
     _the_conversation_goes_on(the_vllm_world, the_agent, "native plain")
 
 
+@pytest.mark.parametrize("the_way", ["agent stream", "surface stream"])
+def test_a_stop_after_a_tool_ends_the_second_request_too(the_vllm_world, the_way):
+    """The run is the same in every step of a turn, not only in the first one."""
+    the_agent, _STATE.requests, _STATE.hang_ups = _a_vllm_agent(the_vllm_world), [], 0
+    _STATE.answers = [
+        {"calls": [("core_memory_append", '{"label": "human", "content": "written"}')]},
+        {"text": "I am still", "pieces": 4, "then": "hangs"},
+    ]
+    the_turn = _in_the_background(lambda: _send(the_vllm_world, the_way, the_agent, None, "stop me"))
+    the_end = time.monotonic() + 10
+    while (len(_STATE.requests) < 2 or _STATE.answers) and time.monotonic() < the_end:
+        time.sleep(0.05)
+    assert len(_STATE.requests) == 2 and "written" in _the_blocks_of(the_agent)["human"]
+    time.sleep(0.3)
+    _stop(the_vllm_world, "the agent's cancel", _the_run_row(the_agent)[0])
+    assert _the_stub_sees_the_hang_up(), "the model goes on writing"
+    assert the_turn.result(10)[0] != 500
+    _STATE.slowness = None
+    _the_conversation_goes_on(the_vllm_world, the_agent, "native plain")
+
+
 def test_an_app_that_is_revoked_stops_the_model_too(the_vllm_world):
     the_agent, _STATE.slowness = _a_vllm_agent(the_vllm_world), "bytes"
     the_turn, _the_run = _a_running_turn(the_vllm_world, "agent plain", the_agent, None)
