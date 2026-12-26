@@ -52,30 +52,33 @@ return 0
 """
 
 
+# The renewal. The value isn't touched. -1: someone else's. 0: it was free, and is ours again. 1: it's still ours.
+_RENEW_THE_LOCK = """
+local current = redis.call('GET', KEYS[1])
+if not current then
+    redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
+    return 0
+end
+if current ~= ARGV[1] then
+    return -1
+end
+redis.call('EXPIRE', KEYS[1], ARGV[2])
+return 1
+"""
+
+
+def the_lock_value(token: str, otid_hash: Optional[str] = None) -> str:
+    """What the lock holds: the random token, and the hash of the request's otids if there is one."""
+    return f"{token}|{otid_hash}" if otid_hash else token
+
+
+def the_token_of(lock_value: str) -> str:
+    return lock_value.split("|", 1)[0]
+
+
 def conversation_lock_ttl_seconds() -> int:
-    """The conversation lock's TTL: the run wall clock plus a margin.
-
-    Read from the settings AT THE TIME THE LOCK IS TAKEN, so the lock
-    always outlasts the run that holds it even when the settings were
-    not loaded when the constants module was imported. The default
-    (900 s run wall clock) gives a 960 s TTL.
-    """
-    try:
-        from letta.settings import settings as _settings
-
-        run_wall_clock = int(getattr(_settings, "run_wall_clock_seconds", 900))
-    except Exception:
-        run_wall_clock = 900
-    # A run with NO limit (the wall clock is 0) runs until it is done,
-    # so the lock must not expire with a short TTL: it gets the
-    # DEFAULT run wall clock. Otherwise the lock's 360 s TTL would end
-    # while an unlimited run still holds it, and a second request would
-    # take the same lock.
-    if run_wall_clock <= 0:
-        run_wall_clock = 900
-    # the margin covers the connection setup and the teardown around
-    # the run itself
-    return max(300, run_wall_clock) + 60
+    """The life of a conversation's lock without a renewal (letta/services/lock_renewal.py)."""
+    return 180
 
 
 def the_scope_of(
@@ -312,7 +315,7 @@ class AsyncRedisClient:
         # checked against it) and the otid hash (the deduplication
         # compares it), separated so neither can be confused with the
         # other
-        value = token if not otid_hash else f"{token}|{otid_hash}"
+        value = the_lock_value(token, otid_hash)
         lock = Lock(
             client,
             lock_key,
@@ -330,6 +333,16 @@ class AsyncRedisClient:
             conversation_id=conversation_id,
             lock_holder_token=lock_holder_token,
         )
+
+    async def renew_conversation_lock(self, conversation_id: str, lock_value: str) -> str:
+        """What the renewal found, in the words of letta/services/lock_renewal.py. Raises if Redis doesn't answer."""
+        from letta.services.lock_renewal import OURS, SOMEONE_ELSES, TAKEN_AGAIN
+
+        client = await self.get_client()
+        found = await client.eval(
+            _RENEW_THE_LOCK, 1, f"{CONVERSATION_LOCK_PREFIX}{conversation_id}", lock_value, conversation_lock_ttl_seconds()
+        )
+        return {1: OURS, 0: TAKEN_AGAIN}.get(int(found), SOMEONE_ELSES)
 
     async def release_conversation_lock(self, conversation_id: str, token: Optional[str] = None) -> bool:
         """
@@ -803,6 +816,11 @@ class NoopAsyncRedisClient(AsyncRedisClient):
                 lock_holder_token=busy.lock_holder_token,
             )
         return None
+
+    async def renew_conversation_lock(self, conversation_id: str, lock_value: str) -> str:
+        from letta.services import in_process_lock
+
+        return in_process_lock.renew(conversation_id, the_token_of(lock_value))
 
     async def release_conversation_lock(self, conversation_id: str, token: Optional[str] = None) -> bool:
         """Release the in-process lock, if this caller still holds it."""

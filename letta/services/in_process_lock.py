@@ -47,7 +47,7 @@ _the_locks: Dict[str, Tuple[str, float]] = {}
 
 
 def _the_ttl_seconds() -> float:
-    """The backstop: the run wall clock plus a margin, as for the Redis lock."""
+    """The same life as that of the Redis lock."""
     from letta.data_sources.redis_client import conversation_lock_ttl_seconds
 
     return float(conversation_lock_ttl_seconds())
@@ -94,6 +94,17 @@ def release(conversation_id: str, token: Optional[str] = None) -> bool:
         return False
     _the_locks.pop(conversation_id, None)
     return True
+
+
+def renew(conversation_id: str, token: str) -> str:
+    """As the renewal in Redis: extended, taken again if nobody has it, or left alone."""
+    from letta.services.lock_renewal import OURS, SOMEONE_ELSES, TAKEN_AGAIN
+
+    was_held = is_held(conversation_id)
+    if was_held and _the_locks[conversation_id][0] != token:
+        return SOMEONE_ELSES
+    _the_locks[conversation_id] = (token, time.monotonic())
+    return OURS if was_held else TAKEN_AGAIN
 
 
 def is_held(conversation_id: str) -> bool:

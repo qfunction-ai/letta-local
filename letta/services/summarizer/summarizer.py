@@ -12,7 +12,7 @@ from letta.constants import (
     MESSAGE_SUMMARY_REQUEST_ACK,
     TOOL_RETURN_TRUNCATION_CHARS,
 )
-from letta.errors import ContextWindowExceededError, LLMProviderOverloaded, LLMRateLimitError
+from letta.errors import ContextWindowExceededError, LLMProviderOverloaded, LLMRateLimitError, LLMTimeoutError
 from letta.helpers.message_helper import convert_message_creates_to_messages
 from letta.llm_api.llm_client import LLMClient
 from letta.llm_api.tool_call_arguments import UNREADABLE_ARGUMENTS, read_tool_call_arguments
@@ -599,6 +599,8 @@ async def simple_summary(
 
             try:
                 summary = await _run_summarizer_request(request_data, input_messages_obj, summarizer_llm_config, llm_client, actor=actor)
+            except LLMTimeoutError:
+                raise
             except Exception as fallback_error_a:
                 # Fallback B: hard-truncate the user transcript to fit a conservative byte budget.
                 # We use bytes (not chars) to be more applicable across languages.

@@ -183,6 +183,22 @@ request that timed out was sent again while the model still worked on the first.
 
 Cloud providers keep their own limits.
 
+## A conversation is locked as long as its run
+
+While a run goes on, a second message to the same conversation gets a 409. The
+lock used to live for the run's limit plus a minute. A tool that took longer let
+a second turn in, and after a crash the conversation was blocked for 16 minutes.
+Now the lock lives for **three minutes** and is renewed while the run goes on.
+
+- After a crash, the conversation is free again after three minutes at most.
+- If Redis doesn't answer for a while, the run goes on.
+- A run that finds its lock with another run ends as `failed`, before its next
+  step or tool.
+
+**A summary that takes longer than the time limit is asked for once.** Until now
+it was tried up to three more times in other ways, each of them against the same
+slow server.
+
 ## What is stored is what the caller read
 
 When an answer came word by word, the end of a longer answer (about 200

@@ -3895,3 +3895,281 @@ def test_the_canary_is_not_stored_either(the_vllm_world, the_route, the_size):
     assert _ask(the_vllm_world, the_agent, the_route, "hello")[0] == 200
     is_stored = the_canary in str([a_row.content for a_row in _the_messages_of(the_agent) if a_row.role == "assistant"])
     assert not is_stored, "the canary is stored"
+
+
+# --- the lock of a conversation lives as long as its run ---
+
+
+class _ARedis:
+    """What Theta uses of Redis for a lock: values that end by themselves, and the two scripts."""
+
+    def __init__(self):
+        self.values, self.runs, self.is_silent, self.is_reached = {}, {}, False, 0
+
+    def _now(self, a_key):
+        self.is_reached += 1
+        if self.is_silent:
+            raise ConnectionError("no answer")
+        if a_key in self.values and time.monotonic() >= self.values[a_key][1]:
+            del self.values[a_key]
+        return self.values.get(a_key, (None,))[0]
+
+    async def get(self, a_key):
+        return self._now(a_key)
+
+    async def eval(self, a_script, _count, a_key, *the_arguments):
+        the_value, the_arguments = self._now(a_key), [str(an_argument) for an_argument in the_arguments]
+        if "EXPIRE" not in a_script.upper():  # the release: it knows the token only
+            if the_value is None or the_value.split("|")[0] not in the_arguments:
+                return 0
+            del self.values[a_key]
+            return 1
+        if the_value is not None and the_value != the_arguments[0]:
+            return -1
+        self.values[a_key] = (the_arguments[0], time.monotonic() + 1)
+        return 0 if the_value is None else 1
+
+
+def _the_client_of(a_redis):
+    """Theta's own client for Redis, as far as locks go. The rest of it isn't needed here."""
+    from letta.data_sources.redis_client import CONVERSATION_LOCK_PREFIX, AsyncRedisClient, NoopAsyncRedisClient, the_lock_value
+    from letta.errors import ConversationBusyError
+
+    class _TheClient(NoopAsyncRedisClient):
+        renew_conversation_lock = AsyncRedisClient.renew_conversation_lock
+        release_conversation_lock = AsyncRedisClient.release_conversation_lock
+
+        async def get_client(self):
+            return a_redis
+
+        async def acquire_conversation_lock(self, conversation_id, token, otid_hash=None):
+            # as the real one, which needs the library's own class
+            the_key = f"{CONVERSATION_LOCK_PREFIX}{conversation_id}"
+            if (the_holder := await a_redis.get(the_key)) is not None:
+                raise ConversationBusyError(conversation_id=conversation_id, lock_holder_token=the_holder)
+            a_redis.values[the_key] = (the_lock_value(token, otid_hash), time.monotonic() + 1)
+
+        async def set_otid_run_mapping(self, otid, run_id, **_the_scope):
+            a_redis.runs[otid] = run_id
+            return True
+
+        async def get_run_id_by_otid(self, otid, **_the_scope):
+            return a_redis.runs.get(otid)
+
+    return _TheClient()
+
+
+class _TheLocks:
+    """The locks, wherever they are: inside the process, or in Redis. They live for a second."""
+
+    def __init__(self, a_redis, the_module):
+        self.redis, self._module = a_redis, the_module
+
+    def held(self):
+        if self.redis is None:
+            return {a_key: a_token for a_key, (a_token, the_start) in self._module._the_locks.items() if time.monotonic() < the_start + 1}
+        return {a_key: a_value for a_key, (a_value, the_end) in self.redis.values.items() if time.monotonic() < the_end}
+
+    def give_it_to_another_run(self, a_key):
+        if self.redis is None:
+            self._module._the_locks[a_key] = ("another run", time.monotonic() + 3600)
+        else:
+            self.redis.values[a_key] = ("another run|x", time.monotonic() + 3600)
+
+    def wait_for_one(self):
+        the_end = time.monotonic() + 5
+        while not (the_held := self.held()):
+            assert time.monotonic() < the_end, "nothing took the lock"
+            time.sleep(0.02)
+        (the_key,) = the_held
+        return the_key
+
+
+@pytest.fixture(params=["in the process", "in Redis"])
+def the_short_locks(the_vllm_world, monkeypatch, request):
+    from letta.data_sources import redis_client
+    from letta.services import in_process_lock
+
+    a_redis = _ARedis() if request.param == "in Redis" else None
+    if a_redis is not None:
+        monkeypatch.setattr(redis_client, "_client_instance", _the_client_of(a_redis))
+    monkeypatch.setattr(redis_client, "conversation_lock_ttl_seconds", lambda: 1)
+    in_process_lock._clear_for_the_tests()
+    yield _TheLocks(a_redis, in_process_lock)
+    in_process_lock._clear_for_the_tests()
+
+
+@pytest.mark.parametrize("the_first, the_second", [("surface plain", "surface stream"), ("surface stream", "surface plain")])
+def test_no_second_turn_gets_in_while_the_first_one_runs(the_vllm_world, the_short_locks, the_first, the_second):
+    the_agent = _a_vllm_agent(the_vllm_world)
+    _STATE.answers, _STATE.requests = [{"text": "the first one", "seconds": 3.5}], []
+    the_turn = _in_the_background(lambda: _ask(the_vllm_world, the_agent, the_first, "hello"))
+    the_short_locks.wait_for_one()
+    for _ in range(2):
+        time.sleep(1.3)
+        the_status, the_seen = _ask(the_vllm_world, the_agent, the_second, "me too")
+        assert the_status == 409, the_seen[:300]
+    the_status, the_seen = the_turn.result(30)
+    assert the_status == 200 and "the first one" in the_seen and _the_kinds_of_requests() == ["native"], the_seen[:300]
+    assert (_the_run_row(the_agent)[-1].status, _the_run_row(the_agent)[-1].stop_reason) == ("completed", "end_turn")
+    # it's free at once, and nobody takes it again for a run that's over
+    assert not the_short_locks.held()
+    time.sleep(0.6)
+    assert not the_short_locks.held()
+    _the_conversation_goes_on(the_vllm_world, the_agent, the_second)
+
+
+def test_a_run_that_lost_its_lock_starts_no_tool(the_vllm_world, the_short_locks):
+    the_agent = _a_vllm_agent(the_vllm_world)
+    _STATE.answers = [
+        {"calls": [("core_memory_append", '{"label": "human", "content": "written"}')], "seconds": 2},
+        {"text": "the model was asked again"},
+    ]
+    _STATE.requests = []
+    the_turn = _in_the_background(lambda: _ask(the_vllm_world, the_agent, "surface stream", "hello"))
+    the_conversation = the_short_locks.wait_for_one()
+    the_short_locks.give_it_to_another_run(the_conversation)
+    _the_status, the_seen = the_turn.result(30)
+    assert "written" not in _the_blocks_of(the_agent)["human"] and "asked again" not in the_seen, the_seen[:500]
+    # it has failed: nobody stopped it
+    assert (_the_run_row(the_agent)[0].status, _the_run_row(the_agent)[0].stop_reason) == ("failed", "error")
+    assert '"error"' in the_seen and "cancelled" not in the_seen, the_seen[:500]
+    # and it leaves the other one's lock alone
+    if the_short_locks.redis is None:
+        assert the_short_locks._module.the_holders_token(the_conversation) == "another run"
+    else:
+        assert the_short_locks.held() == {the_conversation: "another run|x"}
+
+
+def test_a_redis_that_is_silent_for_a_while_ends_no_run(the_vllm_world, monkeypatch):
+    from letta.data_sources import redis_client
+
+    a_redis = _ARedis()
+    monkeypatch.setattr(redis_client, "_client_instance", _the_client_of(a_redis))
+    monkeypatch.setattr(redis_client, "conversation_lock_ttl_seconds", lambda: 1)
+    the_locks = _TheLocks(a_redis, None)
+    the_agent = _a_vllm_agent(the_vllm_world)
+    _STATE.answers = [{"calls": [_A_WRITE], "seconds": 4}, {"text": "all is well"}]
+    the_turn = _in_the_background(lambda: _ask(the_vllm_world, the_agent, "surface stream", "hello"))
+    the_locks.wait_for_one()
+    a_redis.is_silent, a_redis.is_reached = True, 0
+    time.sleep(1.5)
+    assert a_redis.is_reached > 1 and not the_locks.held(), "nobody asked meanwhile, so this case proves nothing"
+    a_redis.is_silent = False
+    time.sleep(0.8)
+    assert the_locks.held(), "the run doesn't take its lock again"
+    the_status, the_seen = the_turn.result(30)
+    assert the_status == 200 and "all is well" in the_seen, the_seen[:300]
+    assert _the_run_row(the_agent)[0].status == "completed" and not the_locks.held()
+
+
+@pytest.mark.parametrize("the_short_locks", ["in Redis"], indirect=True)
+def test_a_busy_conversation_names_the_run_to_the_one_who_started_it(the_vllm_world, the_short_locks):
+    """Whoever lost the connection asks again with the same id, and learns which run goes on."""
+    the_agent = _a_vllm_agent(the_vllm_world)
+    the_message = {"role": "user", "content": "hello", "otid": "my-own-id"}
+    the_body = {"agent_id": the_agent, "streaming": True, "messages": [the_message]}
+    _STATE.answers, _STATE.requests = [{"text": "all is well", "seconds": 2.5}], []
+    the_turn = _in_the_background(lambda: _the_call(the_vllm_world, "POST", "/v1/conversations/default/messages", json=the_body))
+    the_run = _wait_for_a_running_run(the_agent)
+    time.sleep(1.2)  # the lock has been renewed by now
+    the_response = _the_call(the_vllm_world, "POST", "/v1/conversations/default/messages", json=the_body)
+    assert the_response.status_code == 409 and the_response.json()["run_id"] == the_run.id, the_response.text
+    the_body["messages"] = [the_message | {"otid": "another-one"}]
+    the_response = _the_call(the_vllm_world, "POST", "/v1/conversations/default/messages", json=the_body)
+    assert the_response.status_code == 409, the_response.text
+    assert "all is well" in the_turn.result(20).text
+
+
+@pytest.mark.parametrize("how", ["cancel", "abort"])
+def test_a_stopped_run_does_not_take_its_lock_again(the_vllm_world, the_short_locks, how):
+    """A stop frees the conversation at once, and the old turn may go on for a while."""
+    the_agent = _a_vllm_agent(the_vllm_world)
+    _STATE.answers, _STATE.requests = [{"text": "too late", "seconds": 4}], []
+    the_turn = _in_the_background(lambda: _ask(the_vllm_world, the_agent, "surface stream", "hello"))
+    the_short_locks.wait_for_one()
+    the_run = _wait_for_a_running_run(the_agent)
+    the_path = f"/v1/agents/{the_agent}/messages/cancel" if how == "cancel" else f"/v1/runs/{the_run.id}/abort"
+    assert _the_call(the_vllm_world, "POST", the_path).status_code == 200
+    if how == "cancel":
+        assert not the_short_locks.held(), "a cancel frees it at once"
+    the_turn.result(30)
+    time.sleep(0.6)
+    assert not the_short_locks.held(), "the stopped run has it again"
+    _the_conversation_goes_on(the_vllm_world, the_agent, "surface stream")
+
+
+# --- a summary that ran into the limit isn't tried another way ---
+
+
+@pytest.mark.parametrize("the_mode", ["all", "sliding_window", "self_compact_all", "self_compact_sliding_window"])
+def test_a_summary_that_takes_too_long_is_asked_for_once(the_impatient_world, monkeypatch, the_mode):
+    from letta.agents import letta_agent_v3
+
+    the_seconds, the_real_way = [], letta_agent_v3.LettaAgentV3.compact
+
+    async def _with_a_slow_model(self, *args, **kwargs):
+        _STATE.slowness, _STATE.requests, the_start = "nothing", [], time.monotonic()
+        try:
+            return await the_real_way(self, *args, **kwargs)
+        finally:
+            the_seconds.append(time.monotonic() - the_start)
+
+    the_agent = _a_vllm_agent(the_impatient_world)
+    the_settings = {"mode": the_mode, "model": "vllm/the-stub"}
+    the_response = _the_call(the_impatient_world, "PATCH", f"/v1/agents/{the_agent}", json={"compaction_settings": the_settings})
+    assert the_response.status_code == 200, the_response.text[:300]
+    with monkeypatch.context() as a_moment:
+        a_moment.setattr(letta_agent_v3.LettaAgentV3, "compact", _with_a_slow_model)
+        a_moment.setattr(letta_agent_v3, "get_compaction_trigger_threshold", lambda *args, **kwargs: 5)
+        _ask(the_impatient_world, the_agent, "native plain", "hello")
+    assert len(the_seconds) == 1 and the_seconds[0] < 4.5, the_seconds
+    assert len(_STATE.requests) == 1, "the summary was asked for again"
+    _the_conversation_goes_on(the_impatient_world, the_agent, "native plain")
+
+
+def test_a_sliding_window_that_takes_too_long_is_not_tried_as_a_whole(the_impatient_world, monkeypatch):
+    """With enough messages for it: with few of them, it's a whole summary anyway."""
+    from letta.agents import letta_agent_v3
+
+    the_agent, the_real_way, the_counts = _a_vllm_agent(the_impatient_world), letta_agent_v3.LettaAgentV3.compact, []
+    for _ in range(5):
+        assert _ask(the_impatient_world, the_agent, "native plain", "hello " * 50)[0] == 200
+
+    async def _with_a_slow_model(self, *args, **kwargs):
+        _STATE.slowness, _STATE.requests = "nothing", []
+        try:
+            return await the_real_way(self, *args, **kwargs)
+        finally:
+            the_counts.append(len(_STATE.requests))
+
+    the_settings = {"mode": "sliding_window", "model": "vllm/the-stub"}
+    _the_call(the_impatient_world, "PATCH", f"/v1/agents/{the_agent}", json={"compaction_settings": the_settings}).raise_for_status()
+    with monkeypatch.context() as a_moment:
+        a_moment.setattr(letta_agent_v3.LettaAgentV3, "compact", _with_a_slow_model)
+        a_moment.setattr(letta_agent_v3, "get_compaction_trigger_threshold", lambda *args, **kwargs: 5)
+        _ask(the_impatient_world, the_agent, "native plain", "hello")
+    assert the_counts == [1], "the summary was asked for again"
+
+
+@pytest.mark.asyncio
+async def test_a_shorter_summary_that_takes_too_long_is_the_last_try(monkeypatch):
+    """The transcript was too long, the shorter one took too long: an even shorter one waits for the same server."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from letta.errors import ContextWindowExceededError, LLMTimeoutError
+    from letta.llm_api.openai_client import OpenAIClient
+    from letta.schemas.llm_config import LLMConfig
+    from letta.schemas.message import Message
+    from letta.services.summarizer import summarizer
+
+    the_tries = AsyncMock(side_effect=[ContextWindowExceededError("too long"), LLMTimeoutError("too slow"), "a third try"])
+    monkeypatch.setattr(summarizer, "_run_summarizer_request", the_tries)
+    monkeypatch.setattr(OpenAIClient, "prepare_request_data", AsyncMock(return_value={}))
+    monkeypatch.setattr(OpenAIClient, "handle_llm_error", lambda self, e, llm_config=None: e)
+    the_config = LLMConfig(model="m", model_endpoint_type="vllm", model_endpoint="http://127.0.0.1:1/v1", context_window=8000)
+    with pytest.raises(LLMTimeoutError):
+        await summarizer.simple_summary(
+            messages=[Message(role="user", content=[{"type": "text", "text": "hello"}])], llm_config=the_config, actor=MagicMock()
+        )
+    assert the_tries.await_count == 2

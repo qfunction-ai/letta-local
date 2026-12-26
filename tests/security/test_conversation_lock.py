@@ -382,20 +382,24 @@ def test_an_unlimited_runs_lock_lives_the_default_ttl(monkeypatch):
     """A run with NO limit gets the DEFAULT TTL.
 
     The wall clock of 0 means the run has no limit: it runs until it
-    is done. A short TTL would end the lock while the run still holds
-    it, and a second request would take the same lock.
+    is done. The lock lives 180 seconds and is RENEWED while the run
+    lives, so it does not have to cover the whole run.
     """
     from letta.data_sources.redis_client import conversation_lock_ttl_seconds
     from letta.settings import settings
 
     monkeypatch.setenv("LETTA_RUN_WALL_CLOCK_SECONDS", "0")
     monkeypatch.setattr(settings, "run_wall_clock_seconds", 0)
-    assert conversation_lock_ttl_seconds() == 960, conversation_lock_ttl_seconds()
+    assert conversation_lock_ttl_seconds() == 180, conversation_lock_ttl_seconds()
 
 
 def test_the_lock_ttl_is_read_from_the_settings_at_acquire_time(monkeypatch):
-    """The TTL follows the run wall clock, read when the lock is
-    TAKEN - not when the constants module was imported."""
+    """The TTL is 180 seconds, whatever the run's wall clock is.
+
+    It is RENEWED while the run lives, so it does not have to cover
+    the whole run - and the number does not change with the run's
+    limit.
+    """
     from letta.data_sources.redis_client import conversation_lock_ttl_seconds
 
     # monkeypatch restores both the environment and the setting, so a
@@ -404,8 +408,8 @@ def test_the_lock_ttl_is_read_from_the_settings_at_acquire_time(monkeypatch):
     from letta.settings import settings
 
     monkeypatch.setattr(settings, "run_wall_clock_seconds", 1800)
-    assert conversation_lock_ttl_seconds() == 1860, (
-        f"the TTL did not follow the run wall clock: {conversation_lock_ttl_seconds()}"
+    assert conversation_lock_ttl_seconds() == 180, (
+        f"the TTL did not stay at 180: {conversation_lock_ttl_seconds()}"
     )
 
 

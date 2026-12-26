@@ -16,7 +16,7 @@ from openai.types.completion_usage import CompletionUsage
 from letta.agents.agent_loop import AgentLoop
 from letta.agents.base_agent_v2 import BaseAgentV2
 from letta.constants import REDIS_RUN_ID_PREFIX
-from letta.data_sources.redis_client import AsyncRedisClient, NoopAsyncRedisClient, get_redis_client
+from letta.data_sources.redis_client import AsyncRedisClient, NoopAsyncRedisClient, get_redis_client, the_lock_value
 from letta.errors import (
     ConversationBusyError,
     LettaError,
@@ -59,6 +59,7 @@ from letta.server.rest_api.streaming_response import (
 )
 from letta.server.rest_api.utils import capture_sentry_exception
 from letta.services.conversation_manager import ConversationManager
+from letta.services.lock_renewal import keep_the_lock
 from letta.services.run_manager import RunManager
 from letta.settings import settings
 from letta.utils import safe_create_task
@@ -901,6 +902,7 @@ class StreamingService:
                 conversation_id=conversation_id,
                 lock_key=lock_key,  # For lock release (may differ from conversation_id)
                 lock_token=lock_token,
+                lock_value=the_lock_value(lock_token, request_token) if lock_key else None,
                 redis_client=redis_client,
                 client_tools=request.client_tools,
                 client_skills=request.client_skills,
@@ -1345,6 +1347,7 @@ class StreamingService:
         # the holder's lock token: the terminal update releases the
         # lock with it
         lock_token: Optional[str] = None,
+        lock_value: Optional[str] = None,
         redis_client=None,
         client_tools: Optional[list[ClientToolSchema]] = None,
         client_skills=None,
@@ -1388,6 +1391,19 @@ class StreamingService:
                 _load_gate.on_bg_start()
             else:
                 _load_gate.on_fg_start()
+
+            async def _still_runs() -> bool:
+                if not run_id or not self.runs_manager:
+                    return True
+                return (await self.runs_manager.get_run_by_id(run_id=run_id, actor=actor)).status in (RunStatus.created, RunStatus.running)
+
+            def _on_loss() -> None:
+                # the loop asks before each step and each tool
+                agent_loop.has_lost_its_lock = True
+
+            the_renewal = None
+            if lock_key and lock_value:
+                the_renewal = keep_the_lock(redis_client, lock_key, lock_value, _still_runs, _on_loss)
 
             try:
                 stream = agent_loop.stream(
@@ -1599,6 +1615,9 @@ class StreamingService:
                 # place content reaches
                 capture_sentry_exception(e, include_message=False)
             finally:
+                if the_renewal is not None:
+                    the_renewal.cancel()
+
                 # If run_status was never set and the stream ended without [DONE],
                 # mark as failed so the run doesn't stay "running" forever.
                 # For background runs, the background stream processor handles

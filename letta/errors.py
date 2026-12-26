@@ -107,6 +107,13 @@ class ConversationBusyError(LettaError):
         super().__init__(message=message, code=code, details=details)
 
 
+class ConversationLockLostError(LettaError):
+    """Another run has the conversation. This one ends before its next step or tool."""
+
+    def __init__(self):
+        super().__init__(message="The run lost the lock of its conversation to another run and was ended.")
+
+
 class MemoryRepoBusyError(LettaError):
     """Error raised when attempting to modify memory while another operation is in progress."""
 

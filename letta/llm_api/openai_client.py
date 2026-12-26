@@ -1521,6 +1521,8 @@ class OpenAIClient(LLMClientBase):
         """
         Maps OpenAI-specific errors to common LLMError types.
         """
+        if isinstance(e, LLMTimeoutError):
+            return e  # our own limit (time_limit.py)
         is_byok = (llm_config.provider_category == ProviderCategory.byok) if llm_config else None
 
         # Log OpenRouter upstream provider errors with searchable tag

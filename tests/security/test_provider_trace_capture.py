@@ -1354,15 +1354,18 @@ class TestConversationLock:
     is token-checked.
     """
 
-    def test_the_lock_ttl_outlasts_the_run_wall_clock(self, monkeypatch):
+    def test_the_lock_ttl_is_the_same_with_and_without_redis(self, monkeypatch):
         from letta.data_sources.redis_client import conversation_lock_ttl_seconds
         from letta.services.in_process_lock import _the_ttl_seconds
         from letta.settings import settings
 
         for a_limit in (900, 3600):
             monkeypatch.setattr(settings, "run_wall_clock_seconds", a_limit)
-            # with Redis, and without it
-            assert conversation_lock_ttl_seconds() > a_limit and _the_ttl_seconds() > a_limit
+            # with Redis, and without it: the lock lives 180 seconds and
+            # is RENEWED while the run lives, so it does not have to
+            # cover the whole run
+            assert conversation_lock_ttl_seconds() == 180
+            assert _the_ttl_seconds() == 180
 
     def test_a_release_with_the_wrong_token_deletes_nothing(self):
         """A release whose token is not the holder's leaves the lock

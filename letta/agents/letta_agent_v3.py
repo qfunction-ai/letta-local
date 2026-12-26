@@ -2864,7 +2864,8 @@ class LettaAgentV3(LettaAgentV2):
                     func_return=f"Tool '{spec['name']}' is denied by the security policy. {policy_decision.reason}",
                 ), 0
             # stopped since the answer was read: a call that hasn't started doesn't start
-            if run_id and (is_approval_response or len(exec_specs) > 1) and await self._check_run_cancellation(run_id):
+            is_over = getattr(self, "has_lost_its_lock", False)
+            if is_over or (run_id and (is_approval_response or len(exec_specs) > 1) and await self._check_run_cancellation(run_id)):
                 return ToolExecutionResult(status="error", func_return="Not run: the run was stopped."), 0
             t0 = get_utc_timestamp_ns()
             target_tool = next((x for x in self.agent_state.tools if x.name == spec["name"]), None)

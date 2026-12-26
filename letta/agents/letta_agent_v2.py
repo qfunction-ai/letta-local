@@ -21,7 +21,7 @@ from letta.agents.helpers import (
 from letta.agents.refused_calls import can_be_read, end_a_turn_of_an_older_type, takes_no_parameters, why_this_answer_was_cut_off
 from letta.agents.token_budget import enforce_budget_override
 from letta.constants import DEFAULT_MAX_STEPS, NON_USER_MSG_PREFIX, REQUEST_HEARTBEAT_PARAM
-from letta.errors import ContextWindowExceededError, InsufficientCreditsError, LLMError
+from letta.errors import ContextWindowExceededError, ConversationLockLostError, InsufficientCreditsError, LLMError
 from letta.helpers import ToolRulesSolver
 from letta.helpers.datetime_helpers import get_utc_time, get_utc_timestamp_ns, ns_to_ms
 from letta.helpers.reasoning_helper import scrub_inner_thoughts_from_messages
@@ -919,6 +919,9 @@ class LettaAgentV2(BaseAgentV2):
 
     @trace_method
     async def _check_run_cancellation(self, run_id) -> bool:
+        if getattr(self, "has_lost_its_lock", False):
+            # it isn't stopped: it fails, like for any other error
+            raise ConversationLockLostError()
         if getattr(self, "_stopped_run_id", None) == run_id:
             return True  # once is enough: one event for one run
         try:

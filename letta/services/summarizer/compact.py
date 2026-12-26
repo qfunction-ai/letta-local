@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import List, Optional
 
-from letta.errors import ContextWindowExceededError
+from letta.errors import ContextWindowExceededError, LLMTimeoutError
 from letta.helpers.message_helper import convert_message_creates_to_messages
 from letta.llm_api.llm_client import LLMClient
 from letta.log import describe_error, get_logger
@@ -226,6 +226,8 @@ async def compact_messages(
                 tools=tools,
                 billing_context=billing_context,
             )
+        except LLMTimeoutError:
+            raise  # another way would only wait for the same server again
         except Exception as e:
             logger.warning(f"Self summarization failed with exception: {describe_error(e)}. Falling back to self sliding window mode.")
             try:
@@ -252,6 +254,8 @@ async def compact_messages(
                     billing_context=billing_context,
                 )
                 summarization_mode_used = "self_compact_sliding_window"
+            except LLMTimeoutError:
+                raise
             except Exception as e:
                 logger.warning(f"Self sliding window summarization failed with exception: {describe_error(e)}. Falling back to all mode.")
                 fallback_config = summarizer_config.model_copy(
@@ -290,7 +294,7 @@ async def compact_messages(
                 tools=tools,
                 billing_context=billing_context,
             )
-        except ContextWindowExceededError:
+        except (ContextWindowExceededError, LLMTimeoutError):
             raise
         except Exception as e:
             # Prompts for all and self mode should be similar --> can use original prompt
@@ -339,7 +343,7 @@ async def compact_messages(
                 step_id=step_id,
                 billing_context=billing_context,
             )
-        except ContextWindowExceededError:
+        except (ContextWindowExceededError, LLMTimeoutError):
             # If sliding window failed because the transcript was too large for
             # the summarizer's context window, falling back to all mode will fail harder.
             raise
