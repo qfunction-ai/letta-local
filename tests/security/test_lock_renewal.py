@@ -13,13 +13,13 @@ from letta.services.lock_renewal import OURS, SOMEONE_ELSES, TAKEN_AGAIN
 @pytest.fixture(autouse=True)
 def the_pauses(monkeypatch):
     """How long the renewal wanted to wait each time."""
-    the_pauses, the_real_sleep = [], asyncio.sleep
+    the_pauses = []
 
-    async def _sleep(the_seconds):
+    async def _pause(_is_over, the_seconds):
         the_pauses.append(the_seconds)
-        await the_real_sleep(0)
+        await asyncio.sleep(0)
 
-    monkeypatch.setattr(lock_renewal.asyncio, "sleep", _sleep)
+    monkeypatch.setattr(lock_renewal, "_pause", _pause)
     in_process_lock._clear_for_the_tests()
     yield the_pauses
     in_process_lock._clear_for_the_tests()
@@ -50,7 +50,7 @@ def _runs_for(*the_answers):
 
 async def _keep(a_client, still_runs):
     the_losses = []
-    await lock_renewal._keep(a_client, "a-conversation", "a-token|a-hash", still_runs, lambda: the_losses.append(True))
+    await lock_renewal._keep(a_client, "a-conversation", "a-token|a-hash", still_runs, lambda: the_losses.append(True), asyncio.Event())
     return len(the_losses)
 
 
@@ -112,3 +112,26 @@ async def test_a_run_far_beyond_its_limit_gives_the_lock_up(monkeypatch):
     a_client = _AClient(OURS, OURS)
     assert await _keep(a_client, _runs_for(True, True, True)) == 1
     assert len(a_client.the_values) == 2 and not a_client.is_released
+
+
+@pytest.mark.asyncio
+async def test_its_last_question_is_answered_before_the_lock_is_given_back(monkeypatch):
+    """Cut off in the middle, it leaves a database connection behind that can block everybody else."""
+    monkeypatch.undo()
+    monkeypatch.setattr(redis_client, "conversation_lock_ttl_seconds", lambda: 0.04)
+    the_steps = []
+
+    async def _still_runs():
+        the_steps.append("asks")
+        await asyncio.sleep(0.2)
+        the_steps.append("is answered")
+        return False
+
+    a_renewal = lock_renewal.TheRenewal(_AClient(), "a-conversation", "a-token|a-hash", _still_runs, lambda: None)
+    await asyncio.sleep(0.05)
+    await a_renewal.ends()
+    assert the_steps == ["asks", "is answered"]
+    # between two questions, nobody waits for it
+    a_renewal = lock_renewal.TheRenewal(_AClient(), "a-conversation", "a-token|a-hash", _still_runs, lambda: None)
+    await asyncio.wait_for(a_renewal.ends(), 0.1)
+    assert len(the_steps) == 2

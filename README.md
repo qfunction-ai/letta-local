@@ -423,10 +423,12 @@ The rule format follows Microsoft's Agent Governance Toolkit and adds some featu
 | Tokens for one step | none | `token_budget_step` in the agent's `metadata` |
 | Size of the conversation | it is summarised at 90% of the context window. Older agent types stop at 70% instead | `token_budget_context_ratio` in the agent's `metadata`, below 0.7: the run stops there |
 | Time for one run | 900 seconds | `LETTA_RUN_WALL_CLOCK_SECONDS` |
+| One request to a local model | 600 seconds | `LETTA_LOCAL_LLM_REQUEST_TIMEOUT_SECONDS`, or a lower `llm_timeout_seconds` in a message |
+| Reading one uploaded file | 300 seconds, 2048 MB | `LETTA_FILE_PARSER_SECONDS`, `LETTA_FILE_PARSER_MEMORY_MB` |
 | Steps for one run | 50 | `max_steps` in the request, up to `LETTA_MAX_STEPS_CEILING` |
 | The same tool call again and again | the fourth equal call among the last 8 is refused | `LETTA_DEFAULT_LOOP_DETECTION`, or a policy |
 
-The limits are checked between the steps. They stop the next step; they can't interrupt a model call that is already running, so they can't prevent an out-of-memory error on your graphics card. A model error ends the run. If the conversation is too large for the model, the server summarises it and tries again, three times at most.
+Tokens and steps are checked between the steps: they stop the next step, not the one that is running. The time limits also end a request to a local model that is running. None of them can prevent an out-of-memory error on your graphics card. A model error ends the run. If the conversation is too large for the model, the server summarises it and tries again, three times at most.
 
 ## Settings
 

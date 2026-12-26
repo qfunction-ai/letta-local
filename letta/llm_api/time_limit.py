@@ -13,6 +13,7 @@ import asyncio
 import time
 from contextvars import ContextVar
 from typing import Optional
+from urllib.parse import urlsplit
 
 import httpx
 import openai
@@ -29,6 +30,14 @@ THE_TRIES = 3
 _THE_LONGEST_PAUSE = 8.0
 
 
+# They speak OpenAI's language at an address of their own, so they look like a local server.
+_THE_CLOUD_PROVIDERS = ("api.mistral.ai", "api.cerebras.ai")
+
+
+def is_a_local_server(llm_config: LLMConfig) -> bool:
+    return llm_config.is_local_inference_endpoint and urlsplit(llm_config.model_endpoint or "").hostname not in _THE_CLOUD_PROVIDERS
+
+
 class TheEnd(Stoppable):
     """The end of one request: made when it's sent, and used until its last piece."""
 
@@ -38,7 +47,7 @@ class TheEnd(Stoppable):
         super().__init__()
         self.is_the_runs = False
         self.at: Optional[float] = None
-        if not llm_config.is_local_inference_endpoint:
+        if not is_a_local_server(llm_config):
             return
         self.seconds = min(settings.local_llm_request_timeout_seconds, THE_CALLERS_SECONDS.get() or float("inf"))
         self.at = time.monotonic() + self.seconds

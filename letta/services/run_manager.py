@@ -344,8 +344,10 @@ class RunManager:
         """Update a run using a RunUpdate object. With `stopped_by`, somebody asked for its end: that's an event."""
         async with db_registry.async_session() as session:
             if stopped_by is not None:
+                from sqlalchemy import select
+
                 # several stops at the same time are one stop, with one event: the others wait here, and see it
-                await session.execute(select(RunModel.id).where(RunModel.id == run_id).with_for_update())
+                await session.execute(select(RunModel.id).where(RunModel.id == run_id).with_for_update(key_share=True))
             run = await RunModel.read_async(db_session=session, identifier=run_id, actor=actor)
 
             # Check if this is a terminal update and whether we should dispatch a callback

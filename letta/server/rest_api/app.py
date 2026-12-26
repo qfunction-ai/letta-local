@@ -35,6 +35,7 @@ from letta.errors import (
     ConcurrentUpdateError,
     ContextWindowExceededError,
     ConversationBusyError,
+    ConversationLockLostError,
     EmbeddingConfigRequiredError,
     HandleNotFoundError,
     LettaAgentNotFoundError,
@@ -905,6 +906,12 @@ def create_application() -> "FastAPI":
         return JSONResponse(status_code=409, content={"detail": str(exc), **exc.details})
 
     app.add_exception_handler(PendingApprovalError, _pending_approval_handler)
+
+    async def _lock_lost_handler(request: Request, exc: ConversationLockLostError):
+        logger.error(f"{type(exc).__name__}", exc_info=exc)
+        return JSONResponse(status_code=500, content={"detail": str(exc), **exc.details})
+
+    app.add_exception_handler(ConversationLockLostError, _lock_lost_handler)
     app.add_exception_handler(NoActiveRunsToCancelError, _error_handler_409)
 
     # 415 Unsupported Media Type errors

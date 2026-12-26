@@ -726,6 +726,12 @@ class SimpleOpenAIStreamingInterface:
         self._prompt_text_consumed = False
 
     @property
+    def has_only_thinking(self) -> bool:
+        """The model thought, and then it neither said nor called anything. One that was cut off isn't meant."""
+        the_kinds = {type(a_message) for a_message in self.content_messages}
+        return the_kinds == {ReasoningMessage} and not self._tool_calls_acc and self.finish_reason != "length"
+
+    @property
     def wrote_its_call_as_text(self) -> bool:
         return self._prompt_text_consumed
 

@@ -482,6 +482,9 @@ class Settings(BaseSettings):
     # unset means these defaults. Negative values are refused at startup.
     default_token_budget_run: int = 500_000
     run_wall_clock_seconds: int = 900
+    # reading one uploaded file (PDF, Word, slides): its process may use this much, then the file is refused
+    file_parser_memory_mb: int = 2048
+    file_parser_seconds: int = 300
     # tool loop detection: a concrete on-config by default; the policy
     # loader merges it under any stored policy
     default_loop_detection: dict = Field(

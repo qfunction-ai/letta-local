@@ -14,7 +14,7 @@ from letta.schemas.enums import RunStatus
 from letta.schemas.job import LettaRequestConfig
 from letta.schemas.letta_response import LettaResponse
 from letta.schemas.run import Run
-from letta.services.lock_renewal import keep_the_lock
+from letta.services.lock_renewal import TheRenewal, as_the_agent_is_now, take_the_lock
 from letta.services.streaming_service import derive_request_token, enrich_conversation_busy_error
 from letta.settings import settings
 
@@ -38,7 +38,7 @@ class TheOnlyTurn:
         # the ids that the caller gave to its messages: they recognize a request that is sent again
         a_turn = cls(redis_client, lock_key, derive_request_token([a_message.otid for a_message in messages if a_message.otid]))
         try:
-            await redis_client.acquire_conversation_lock(conversation_id=lock_key, token=a_turn.token, otid_hash=a_turn._request_token)
+            await take_the_lock(redis_client, messages, actor, conversation_id=lock_key, token=a_turn.token, otid_hash=a_turn._request_token)
         except ConversationBusyError as e:
             raise await enrich_conversation_busy_error(
                 redis_client, e, organization_id=actor.organization_id, principal_id=principal_id, conversation_id=lock_key
@@ -71,13 +71,13 @@ class TheOnlyTurn:
         def _on_loss() -> None:
             agent_loop.has_lost_its_lock = True
 
-        self._renewal = keep_the_lock(
+        self._renewal = TheRenewal(
             self._redis_client, self._lock_key, the_lock_value(self.token, self._request_token), _still_runs, _on_loss
         )
 
     async def ends(self) -> None:
         if self._renewal is not None:
-            self._renewal.cancel()
+            await self._renewal.ends()
         await self._redis_client.release_conversation_lock(self._lock_key, token=self.token)
 
 
@@ -116,6 +116,7 @@ async def a_whole_turn(
                 actor=actor,
             )
         await a_turn.belongs_to(run, request.messages, actor, principal_id, agent_id)
+        agent = await as_the_agent_is_now(server, agent, actor)
         agent._llm_timeout_seconds = request.llm_timeout_seconds
         agent_loop = AgentLoop.load(agent_state=agent, actor=actor, principal_id=principal_id, attribution=attribution)
         a_turn.goes_on_in(agent_loop, runs_manager, run.id if run else None, actor)

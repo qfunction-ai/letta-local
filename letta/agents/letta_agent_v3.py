@@ -1,7 +1,7 @@
 import asyncio
 import json
 import uuid
-from typing import Any, AsyncGenerator, Dict, Optional
+from typing import Any, AsyncGenerator, Dict, Iterable, Optional
 
 from openai.types.chat.chat_completion_message_tool_call import ChatCompletionMessageFunctionToolCall
 from opentelemetry.trace import Span
@@ -103,6 +103,9 @@ from letta.settings import settings, summarizer_settings
 from letta.system import package_function_response
 from letta.utils import safe_create_task_with_return, validate_function_response
 
+# `_step` says so to its callers, between the pieces of an answer
+THE_STEP_IS_STORED = object()
+
 # Visible notice emitted when a prompt-mode turn ends empty after the
 # bounded continuation nudge (model produced reasoning but no tool call
 # and no message output). Persisted AND streamed so clients get
@@ -128,13 +131,16 @@ def _the_answers(approval_request: Message, approval_response: Message) -> tuple
     return {_the_call_id(a) for a in the_answers if a.approve} - set(denies), denies
 
 
-def _one_call_for_each_id(tool_calls: list[ToolCall], is_approval_response: bool | None) -> list[ToolCall]:
+def _one_call_for_each_id(
+    tool_calls: list[ToolCall], is_approval_response: bool | None, the_used_ids: Iterable[str] = ()
+) -> list[ToolCall]:
     """Every decision about a call is kept under the call's id, and a model can send one id twice, or none.
 
-    A new call gets an id of its own. A stored request can't change any more:
-    there only the first call with an id counts.
+    A new call gets an id of its own, also if an earlier call of the conversation had it:
+    a second yes to that one must not count for this one. A stored request can't change
+    any more: there only the first call with an id counts.
     """
-    the_ids: set[str] = set()
+    the_ids: set[str] = set() if is_approval_response else set(the_used_ids)
     the_calls = []
     for tc in tool_calls:
         if tc.id in the_ids and is_approval_response:
@@ -282,6 +288,22 @@ class LettaAgentV3(LettaAgentV2):
             return
         the_stored = new_messages[-1] if new_messages and not sorted_calls.good else None
         self._the_unreadable_pair = make_the_unreadable_pair(self.agent_state, sorted_calls.refused, self._all_tools(), the_stored)
+
+    def _give_the_pieces_their_new_ids(self, the_pieces: list) -> None:
+        """The caller answers with the id that it sees, so it sees the one that is stored."""
+        the_streamed_ids = list(getattr(self, "_the_streamed_ids", {}).values())
+        the_new_ids = {
+            a_streamed_id: an_id
+            for an_id, a_streamed_id in getattr(self, "_the_streamed_ids", {}).items()
+            if a_streamed_id and an_id != a_streamed_id and the_streamed_ids.count(a_streamed_id) == 1
+        }
+        self._the_new_ids = the_new_ids
+        for a_chunk in the_pieces if the_new_ids else []:
+            for a_piece in (getattr(a_chunk, "tool_call", None), getattr(a_chunk, "tool_calls", None)):
+                if getattr(a_piece, "tool_call_id", None) in the_new_ids:
+                    a_piece.tool_call_id = the_new_ids[a_piece.tool_call_id]
+        for an_id in the_new_ids.values():
+            self._the_streamed_ids[an_id] = an_id
 
     def _redact_tool_call_chunk(self, chunk):
         """ v0.16.37: redact a buffered tool_call chunk before release.
@@ -567,7 +589,8 @@ class LettaAgentV3(LettaAgentV2):
             input_messages_to_persist = []  # clear after first step
 
             async for chunk in response:
-                response_letta_messages.append(chunk)
+                if chunk is not THE_STEP_IS_STORED:
+                    response_letta_messages.append(chunk)
 
             # Check if step was cancelled - break out of the step loop
             if not self.should_continue and self.stop_reason.stop_reason == StopReasonType.cancelled.value:
@@ -786,6 +809,7 @@ class LettaAgentV3(LettaAgentV2):
                 billing_context=billing_context,
             )
 
+        _canary_filter = None
         try:
             # Prepare in-context messages (conversation mode if conversation_id provided)
             in_context_messages, input_messages_to_persist = await _prepare_in_context_messages_no_persist_async(
@@ -824,11 +848,14 @@ class LettaAgentV3(LettaAgentV2):
             # The streaming path has a known gap — chunks are yielded before
             # the filter runs. This rolling buffer catches canary tokens split
             # across chunk boundaries before they reach the client.
-            _canary_filter = None
             _the_last_piece: Optional[LettaMessage] = None  # of the text: what is held back goes out under the same id
 
-            def _the_rest_of_the_text() -> Optional[LettaMessage]:
-                the_text = _canary_filter.release() if _canary_filter is not None and _the_last_piece is not None else ""
+            async def _the_rest_of_the_text() -> Optional[LettaMessage]:
+                if _canary_filter is None or _the_last_piece is None:
+                    return None
+                the_text, detected = _canary_filter.release()
+                if detected:
+                    await self._note_the_canary_in_the_answer(_canary_filter, run_id)
                 return _the_last_piece.model_copy(update={"content": the_text}) if the_text else None
 
             _canary_value = getattr(self.canary_checker, "canary_value", None) if hasattr(self, "canary_checker") else None
@@ -876,6 +903,13 @@ class LettaAgentV3(LettaAgentV2):
                 )
                 input_messages_to_persist = []  # clear after first step
                 async for chunk in response:
+                    if chunk is THE_STEP_IS_STORED:
+                        # The caller gets the whole of its text now: a summary can follow, and that takes a while
+                        if (_the_rest := await _the_rest_of_the_text()) is not None:
+                            response_letta_messages.append(_the_rest)
+                            yield f"data: {_the_rest.model_dump_json()}\n\n"
+                        continue
+
                     if first_chunk:
                         request_span = self._request_checkpoint_ttft(request_span, request_start_timestamp_ns)
 
@@ -902,7 +936,7 @@ class LettaAgentV3(LettaAgentV2):
                         _is_text = chunk.message_type == MessageType.assistant_message
                         _is_thinking = chunk.message_type in (MessageType.reasoning_message, MessageType.hidden_reasoning_message)
                         _is_the_same_text = _is_text and _the_last_piece is not None and chunk.id == _the_last_piece.id
-                        if not (_is_thinking or _is_the_same_text) and (_the_rest := _the_rest_of_the_text()) is not None:
+                        if not (_is_thinking or _is_the_same_text) and (_the_rest := await _the_rest_of_the_text()) is not None:
                             response_letta_messages.append(_the_rest)
                             yield f"data: {_the_rest.model_dump_json()}\n\n"
 
@@ -911,11 +945,7 @@ class LettaAgentV3(LettaAgentV2):
                             chunk_content = str(chunk.content) if chunk.content else ""
                             safe_text, detected = _canary_filter.feed(chunk_content)
                             if detected:
-                                await _ah_audit.log_canary_output_detected(
-                                    self.audit_logger, self.agent_id, self.actor, None, run_id,
-                                    attribution=self.attribution,
-                                )
-                                _canary_filter.mark_warning()
+                                await self._note_the_canary_in_the_answer(_canary_filter, run_id)
                             if safe_text or detected:
                                 # a copy: the stored message is put together from these same pieces
                                 chunk = chunk.model_copy(update={"content": safe_text})
@@ -933,11 +963,6 @@ class LettaAgentV3(LettaAgentV2):
                     if _canary_filter is not None:
                         _canary_filter.drop()
                     break
-
-                # The step is stored, so the caller gets the whole of its text
-                if (_the_rest := _the_rest_of_the_text()) is not None:
-                    response_letta_messages.append(_the_rest)
-                    yield f"data: {_the_rest.model_dump_json()}\n\n"
 
                 # refresh in-context messages (TODO: remove?)
                 # in_context_messages = await self._refresh_messages(in_context_messages)
@@ -958,19 +983,7 @@ class LettaAgentV3(LettaAgentV2):
             # apply_output_filters below.
             if _canary_filter is not None:
                 flush_tail = _canary_filter.flush()
-                # v0.16.37 Part B: skeleton-tier audit-only detection ran
-                # inside flush() on the accumulated full text. AUDIT event
-                # only — output is untouched, so streams stay byte-identical.
-                if _canary_filter.skeleton_match is not None:
-                    await _ah_audit.log_canary_output_suspected(
-                        self.audit_logger,
-                        self.agent_id,
-                        self.actor,
-                        _canary_filter.skeleton_match,
-                        None,
-                        run_id,
-                        attribution=self.attribution,
-                    )
+                await self._note_a_garbled_canary(_canary_filter, run_id)
                 if flush_tail and _the_last_piece is not None:
                     flush_chunk = _the_last_piece.model_copy(update={"content": flush_tail})
                     response_letta_messages.append(flush_chunk)
@@ -1021,7 +1034,16 @@ class LettaAgentV3(LettaAgentV2):
             if self.stop_reason.stop_reason == StopReasonType.end_turn.value:
                 await _ah_audit.log_message_sent(self.audit_logger, self.agent_id, self.actor, None, run_id, attribution=self.attribution)
 
+        except (GeneratorExit, asyncio.CancelledError):
+            # the caller has left: what it has read is looked through all the same
+            if _canary_filter is not None:
+                _canary_filter.flush()
+                await asyncio.shield(self._note_a_garbled_canary(_canary_filter, run_id))
+            raise
         except Exception as e:
+            if _canary_filter is not None:
+                _canary_filter.flush()  # nothing of it goes out: the answer broke off
+                await self._note_a_garbled_canary(_canary_filter, run_id)
             # Use repr() if str() is empty (happens with Exception() with no args)
             error_detail = str(e) or repr(e)
             # the log carries the error TYPE, not the message: the
@@ -1125,6 +1147,19 @@ class LettaAgentV3(LettaAgentV2):
             # Ensure adapter resources (e.g. WebSocket connections) are cleaned up
             await llm_adapter.aclose()
 
+    async def _note_the_canary_in_the_answer(self, the_filter, run_id: Optional[str]) -> None:
+        the_filter.mark_warning()
+        await _ah_audit.log_canary_output_detected(
+            self.audit_logger, self.agent_id, self.actor, None, run_id, attribution=self.attribution
+        )
+
+    async def _note_a_garbled_canary(self, the_filter, run_id: Optional[str]) -> None:
+        """v0.16.37: found by flush() in the whole text. Only an event: the answer stays as it is."""
+        if the_filter.skeleton_match is not None:
+            await _ah_audit.log_canary_output_suspected(
+                self.audit_logger, self.agent_id, self.actor, the_filter.skeleton_match, None, run_id, attribution=self.attribution
+            )
+
     async def _check_for_system_prompt_overflow(self, system_message):
         """
         Since the system prompt cannot be compacted, we need to check to see if it is the cause of the context overflow
@@ -1157,6 +1192,7 @@ class LettaAgentV3(LettaAgentV2):
             new_messages: The new messages to persist
             in_context_messages: The current in-context messages
         """
+        self._needs_its_lock()
         # make sure all the new messages have the correct run_id, step_id, and conversation_id
         for message in new_messages:
             message.step_id = step_id
@@ -1370,6 +1406,7 @@ class LettaAgentV3(LettaAgentV2):
             # the release point is safe on every path (approval-response steps
             # never fill it; cleared per retry attempt).
             _tool_call_chunks_buffer: list = []
+            the_text_has_begun = False  # then the model isn't asked again: the caller would read two answers in one
             sorted_calls = SortedCalls()
 
             # Refresh messages at the start of each step to scrub inner thoughts.
@@ -1613,6 +1650,7 @@ class LettaAgentV3(LettaAgentV2):
                                     ):
                                         _tool_call_chunks_buffer.append(chunk)
                                     else:
+                                        the_text_has_begun |= chunk.message_type == MessageType.assistant_message
                                         yield chunk
                         # Report success to circuit breaker (only for models with fallback routes)
                         routing_client = await get_llm_routing_client()
@@ -1634,7 +1672,7 @@ class LettaAgentV3(LettaAgentV2):
                         current_handle = active_llm_config.handle
                         fallback_handle = routing_client.get_fallback_handle(current_handle)
 
-                        if fallback_handle:
+                        if fallback_handle and not the_text_has_begun:
                             await routing_client.record_failure(current_handle)
 
                             fallback_config = await routing_client.get_fallback_config_for_handle(
@@ -1663,7 +1701,7 @@ class LettaAgentV3(LettaAgentV2):
                         self.stop_reason = LettaStopReason(stop_reason=StopReasonType.llm_api_error.value)
                         # Circuit breaker: track consecutive LLM errors
                         action = _ah.record_circuit_breaker_error(self, "llm_api_error")
-                        if action == "auto_compact":
+                        if action == "auto_compact" and not the_text_has_begun:
                             self.logger.warning(
                                 "Circuit breaker triggered for llm_api_error (%d consecutive), force-clearing context",
                                 _ah.get_circuit_breaker_counts(self).get("llm_api_error", 0),
@@ -1698,7 +1736,7 @@ class LettaAgentV3(LettaAgentV2):
                             continue  # retry with compacted context
                         raise e
                     except Exception as e:
-                        if isinstance(e, ContextWindowExceededError) and llm_request_attempt < summarizer_settings.max_summarizer_retries:
+                        if isinstance(e, ContextWindowExceededError) and not the_text_has_begun and llm_request_attempt < summarizer_settings.max_summarizer_retries:
                             # stopped meanwhile: no summary and no second try
                             if run_id and await self._check_run_cancellation(run_id):
                                 self.should_continue = False
@@ -1913,10 +1951,15 @@ class LettaAgentV3(LettaAgentV2):
                 step_progression = StepProgression.FINISHED
                 return
 
+            self._give_the_pieces_their_new_ids(_tool_call_chunks_buffer)
+
             # A dropped call can have the id of a checked one: then the first piece
             # carries the checked call's arguments, and the later pieces none.
             for _an_id in {tc.id for tc in tool_calls} - set(self._filled_in_arguments):
                 _checked_texts = [tc.function.arguments or "" for tc in tool_calls if tc.id == _an_id]
+                _an_id = self._the_new_ids.get(_an_id, _an_id)
+                if _an_id in self._filled_in_arguments:
+                    continue
                 _pieces = [getattr(c, "tool_call", None) for c in _tool_call_chunks_buffer]
                 if "".join(_checked_texts) != "".join(p.arguments or "" for p in _pieces if getattr(p, "tool_call_id", None) == _an_id):
                     self._filled_in_arguments[_an_id] = _checked_texts[0]
@@ -1979,6 +2022,7 @@ class LettaAgentV3(LettaAgentV2):
 
             # step(...) has successfully completed! now we can persist messages and update the in-context messages + save metrics
             # persistence needs to happen before streaming to minimize chances of agent getting into an inconsistent state
+            self._needs_its_lock()
             step_progression, step_metrics = await self._step_checkpoint_finish(step_metrics, agent_step_span, logged_step)
             await self._checkpoint_messages(
                 run_id=run_id,
@@ -2028,6 +2072,8 @@ class LettaAgentV3(LettaAgentV2):
                 for message in letta_messages:
                     if include_return_message_types is None or message.message_type in include_return_message_types:
                         yield message
+
+            yield THE_STEP_IS_STORED
 
             # check compaction
             if (
@@ -2186,7 +2232,11 @@ class LettaAgentV3(LettaAgentV2):
                     # Error occurred before step was fully logged
                     import traceback
 
-                    if logged_step:
+                    if logged_step and caught_exception is None and await self._run_is_cancelled(run_id):
+                        # stopped: nobody reads on, or the request to the model was ended
+                        self.stop_reason = LettaStopReason(stop_reason=StopReasonType.cancelled.value)
+                        await self.step_manager.update_step_cancelled_async(self.actor, step_id, self.stop_reason)
+                    elif logged_step:
                         await self.step_manager.update_step_error_async(
                             actor=self.actor,
                             step_id=step_id,  # Use original step_id for telemetry
@@ -2269,8 +2319,10 @@ class LettaAgentV3(LettaAgentV2):
         self._security_blocked_tool_call_ids = set()
         # the calls whose arguments a tool rule filled in, for the pieces that wait
         self._filled_in_arguments: Dict[str, Optional[str]] = {}
+        self._the_new_ids: Dict[str, str] = {}
         the_streamed_ids = [tc.id for tc in tool_calls]
-        tool_calls = _one_call_for_each_id(tool_calls, is_approval_response)
+        the_used_ids = {tc.id for a_message in self.in_context_messages for tc in a_message.tool_calls or []}
+        tool_calls = _one_call_for_each_id(tool_calls, is_approval_response, the_used_ids)
         # the pieces that wait for the verdict still have the model's own id
         self._the_streamed_ids = {} if is_approval_response else {tc.id: an_id for tc, an_id in zip(tool_calls, the_streamed_ids)}
 

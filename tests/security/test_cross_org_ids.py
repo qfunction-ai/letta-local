@@ -230,6 +230,8 @@ class _StubBatchBase(MagicMock):
         )
         self.agent_serialization_manager = MagicMock()
         self.agent_serialization_manager.import_file = serialization.import_file
+        self.agent_manager = MagicMock()
+        self.agent_manager.validate_agent_exists_async = AgentManager().validate_agent_exists_async
 
         from letta.services.job_manager import JobManager
 
@@ -2606,6 +2608,42 @@ async def _pg_event_rows(factory, event_type):
     async with factory() as session:
         rows = (await session.execute(select(SecurityEvent).where(SecurityEvent.event_type == event_type))).scalars().all()
         return list(rows)
+
+
+def test_pg_many_stops_at_the_same_time_are_one_stop(fresh_pg):
+    """Only here: SQLite knows no lock for a row."""
+    import asyncio
+    import uuid
+
+    from sqlalchemy import select
+
+    from letta.orm.agent import Agent
+    from letta.orm.organization import Organization
+    from letta.orm.security_event import SecurityEvent
+    from letta.orm.user import User
+    from letta.schemas.run import Run
+    from letta.services.run_manager import RunManager
+
+    engine, factory = _pg_maker(fresh_pg())
+    _pg_create_schema(engine)
+
+    async def _go():
+        the_organization, the_agent = f"org-{uuid.uuid4()}", f"agent-{uuid.uuid4()}"
+        async with factory() as session, session.begin():
+            session.add(Organization(id=the_organization, name="the org", privileged_tools=False))
+            await session.flush()
+            session.add(User(id=f"user-{uuid.uuid4()}", name="op", organization_id=the_organization))
+            session.add(Agent(id=the_agent, name="a", organization_id=the_organization, agent_type="letta_v1_agent", message_buffer_autoclear=False))
+        the_actor = await _pg_actor_for(factory, the_organization)
+        the_manager = RunManager()
+        the_run = await the_manager.create_run(pydantic_run=Run(agent_id=the_agent), actor=the_actor)
+        await asyncio.gather(*(the_manager.stop_run(the_run, the_actor) for _ in range(10)))
+        async with factory() as session:
+            the_events = (await session.execute(select(SecurityEvent).where(SecurityEvent.run_id == the_run.id))).scalars().all()
+        assert [an_event.event_type for an_event in the_events] == ["run_cancelled"]
+        await engine.dispose()
+
+    asyncio.run(_go())
 
 
 def test_pg_the_run_records_a_failed_turn_as_failed(fresh_pg):

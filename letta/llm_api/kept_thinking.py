@@ -119,8 +119,8 @@ _BYTES_IN_A_TOKEN = 4
 # What a model server counted, for each estimate of ours. Each worker has its own.
 _THE_RATIOS: Dict[tuple, float] = {}
 _THE_SIZE = 256
-# No text needs more. A higher number comes from a short prompt in a long template.
-_THE_LOWEST, _THE_HIGHEST = 1.0, 3.0
+# No text is further away. Other numbers come from a short prompt in a long template, or a server that doesn't count.
+_THE_LOWEST, _THE_HIGHEST = 0.4, 3.0
 
 
 def _is_an_image(a_part: Any) -> bool:
@@ -132,7 +132,7 @@ def _has_an_image(the_messages: List[dict]) -> bool:
 
 
 def _the_tokens_in(a_value: Any) -> int:
-    return len(json.dumps(a_value, default=str)) // _BYTES_IN_A_TOKEN
+    return len(json.dumps(a_value, default=str, ensure_ascii=False).encode("utf-8", "replace")) // _BYTES_IN_A_TOKEN
 
 
 def _the_tokens_of(a_message: dict) -> int:
@@ -143,7 +143,7 @@ def _the_tokens_of(a_message: dict) -> int:
 
 
 def _the_ratio(llm_config: LLMConfig) -> float:
-    return _THE_RATIOS.get((llm_config.model_endpoint, llm_config.model), _THE_LOWEST)
+    return _THE_RATIOS.get((llm_config.model_endpoint, llm_config.model), 1.0)
 
 
 def leave_out_what_does_not_fit(
@@ -195,4 +195,5 @@ def what_must_stay(llm_config: LLMConfig, request_data: Optional[dict], the_prom
         _THE_RATIOS[the_key] = min(max(the_prompt_tokens / max(the_estimate, 1), _THE_LOWEST), _THE_HIGHEST)
         while len(_THE_RATIOS) > _THE_SIZE:  # the oldest goes first
             _THE_RATIOS.pop(next(iter(_THE_RATIOS)))
-    return max(the_prompt_tokens - sum(_the_tokens_in(a_message[THE_FIELD]) for a_message in the_messages if a_message.get(THE_FIELD)), 0)
+    the_thinking = sum(_the_tokens_in(a_message[THE_FIELD]) for a_message in the_messages if a_message.get(THE_FIELD))
+    return max(int(the_prompt_tokens - _the_ratio(llm_config) * the_thinking), 0)

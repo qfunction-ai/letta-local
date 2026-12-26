@@ -36,6 +36,7 @@ _SCHEDULERS = {
     "ensure_future",
     "gather",
     "Task",
+    "shield",
     "create_subprocess_exec",
     "create_subprocess_shell",
     "safe_create_task_with_return",

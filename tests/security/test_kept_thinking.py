@@ -111,10 +111,15 @@ def test_the_oldest_goes_first(the_steps):
 
 def test_the_estimate_learns_from_the_model_server(the_steps):
     the_config, the_request = _the_config(), _a_request(5_000, 5_000)
-    # the server counts three times as much. Only what is certain is taken off
-    assert 20_000 <= kept_thinking.what_must_stay(the_config, the_request, 30_100) < 20_200
+    # the server counts three times as much, so the thinking is three times as much too
+    assert kept_thinking.what_must_stay(the_config, the_request, 30_100) < 200
     kept_thinking.make_it_fit(the_request, the_config)
     assert _the_kept(the_request) == [0, 5_000]
+    # a server that counts less is believed too, but not every number
+    assert kept_thinking.what_must_stay(the_config, _a_request(5_000, 5_000), 11) == 0
+    the_request = _a_request(20_000, 20_000)
+    kept_thinking.make_it_fit(the_request, the_config)
+    assert _the_kept(the_request) == [20_000, 20_000]
     # another model learns nothing from it
     the_request = _a_request(5_000, 5_000)
     kept_thinking.make_it_fit(the_request, _the_config(the_model="another"))
@@ -149,3 +154,12 @@ def test_a_callers_thinking_is_refused_in_every_request():
             a_try()
     # an agent file goes through this class
     assert CreateAgent(initial_message_sequence=[{"role": "assistant", "content": the_parts}])
+
+
+@pytest.mark.parametrize("the_word", ["das Wort ", "слово и ", "λέξη και ", "كلمة ", "言葉です"])
+def test_every_script_has_room(the_steps, the_word):
+    """An estimate by bytes is too high where a letter has two or three, and must not be far off."""
+    the_letters = (the_word * 5_000)[:20_000]
+    the_request = {"messages": [{"role": "assistant", "content": "t", "reasoning": the_letters}], "tools": []}
+    kept_thinking.make_it_fit(the_request, _the_config(the_window=20_000))
+    assert kept_thinking.carries_thinking(the_request)

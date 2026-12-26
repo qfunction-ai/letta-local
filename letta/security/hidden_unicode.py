@@ -23,6 +23,7 @@ registry) and loaded at import. Nothing here performs network I/O.
 
 from __future__ import annotations
 
+import asyncio
 import unicodedata
 from bisect import bisect_right
 from dataclasses import dataclass, field
@@ -502,6 +503,7 @@ def normalize_untrusted_text(s: str, *, file_ingest: bool = False) -> tuple[str,
 
 _AUDIT_WINDOW_SECONDS = 60.0
 _AUDIT_MAX_PER_WINDOW = 10
+_LETTERS_FOR_A_THREAD = 100_000
 _hidden_unicode_audit_windows: dict = {}
 _hidden_unicode_audit_clock = None  # injectable for tests
 _hidden_unicode_audit_tasks: set = set()  # retained task references
@@ -625,7 +627,11 @@ async def normalize_and_audit(
     (rate-limited, awaited) when anything was removed. The audit logger
     is always the real AuditLogger — a seam must never pass a Python
     logger here."""
-    normalized, report = normalize_untrusted_text(text, file_ingest=file_ingest)
+    if len(text) > _LETTERS_FOR_A_THREAD:
+        # half a second for each million: nobody else may wait for that
+        normalized, report = await asyncio.to_thread(normalize_untrusted_text, text, file_ingest=file_ingest)
+    else:
+        normalized, report = normalize_untrusted_text(text, file_ingest=file_ingest)
     if report.removed_any:
         from letta.security.audit import AuditLogger
 

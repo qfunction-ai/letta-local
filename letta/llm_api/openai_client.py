@@ -274,7 +274,7 @@ class OpenAIClient(LLMClientBase):
             byok_key=byok_key,
         )
         kwargs = {"api_key": api_key, "base_url": llm_config.model_endpoint}
-        if llm_config.is_local_inference_endpoint:
+        if time_limit.is_a_local_server(llm_config):
             # the library repeats a timeout and a 500 too; `_ask_async` does what may be done
             kwargs["max_retries"] = 0
             # its own 600 seconds between two pieces would end a request before a longer limit does

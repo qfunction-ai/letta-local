@@ -111,7 +111,10 @@ class ConversationLockLostError(LettaError):
     """Another run has the conversation. This one ends before its next step or tool."""
 
     def __init__(self):
-        super().__init__(message="The run lost the lock of its conversation to another run and was ended.")
+        super().__init__(
+            message="The run lost the lock of its conversation and was ended.",
+            details={"error_code": "CONVERSATION_LOCK_LOST"},
+        )
 
 
 class MemoryRepoBusyError(LettaError):

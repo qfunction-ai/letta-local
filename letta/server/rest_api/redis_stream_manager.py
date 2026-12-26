@@ -40,7 +40,7 @@ class RedisSSEStreamWriter:
         flush_interval: float = 0.5,
         flush_size: int = 50,
         stream_ttl_seconds: int = 10800,  # 3 hours default
-        max_stream_length: int = 10000,  # Max entries per stream
+        max_stream_length: int = 100_000,  # an answer word by word is an entry for each piece
     ):
         """
         Initialize the Redis SSE stream writer.

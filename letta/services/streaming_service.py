@@ -59,7 +59,7 @@ from letta.server.rest_api.streaming_response import (
 )
 from letta.server.rest_api.utils import capture_sentry_exception
 from letta.services.conversation_manager import ConversationManager
-from letta.services.lock_renewal import keep_the_lock
+from letta.services.lock_renewal import TheRenewal, as_the_agent_is_now, take_the_lock
 from letta.services.run_manager import RunManager
 from letta.settings import model_settings, settings
 from letta.utils import safe_create_task
@@ -323,13 +323,17 @@ async def wait_for_the_pending_releases(the_seconds: float = 10) -> None:
         await asyncio.wait(set(_the_pending_releases), timeout=the_seconds)
 
 
-async def _the_end_of_the_turn(redis_client, lock_key: Optional[str], lock_token: Optional[str], the_update) -> None:
+async def _the_end_of_the_turn(
+    redis_client, lock_key: Optional[str], lock_token: Optional[str], the_update, the_renewal: Optional[TheRenewal] = None
+) -> None:
     """The run's final update. If it fails, the lock is still released.
 
     The update releases the lock itself, so a failed one would leave the
     conversation locked for the lock's whole TTL.
     """
     try:
+        if the_renewal is not None:
+            await the_renewal.ends()
         await the_update
     except Exception:
         if lock_key and lock_token:
@@ -737,7 +741,10 @@ class StreamingService:
 
             admission_wait_start_ns = get_utc_timestamp_ns()
             try:
-                await redis_client.acquire_conversation_lock(
+                await take_the_lock(
+                    redis_client,
+                    request.messages,
+                    actor,
                     conversation_id=lock_key,
                     token=lock_token,
                     # the otid hash travels WITH the lock, so a
@@ -811,6 +818,10 @@ class StreamingService:
         agent_loop = None
 
         try:
+            if lock_key:
+                agent = await as_the_agent_is_now(self.server, agent, actor)
+                agent._llm_timeout_seconds = request.llm_timeout_seconds
+
             # The APPROVAL pre-check, on the surface's own path: the
             # lock is taken and the run is NOT yet created, so a pending
             # approval is refused here - with the run's own error, and
@@ -1371,8 +1382,11 @@ class StreamingService:
         lock_release_token = lock_token
         lock_release_client = redis_client
 
+        the_renewal: Optional[TheRenewal] = None
+
         async def error_aware_stream():
             """Stream that handles early LLM errors gracefully in streaming format."""
+            nonlocal the_renewal
             run_status = None
             stop_reason = None
             error_data = None
@@ -1401,9 +1415,8 @@ class StreamingService:
                 # the loop asks before each step and each tool
                 agent_loop.has_lost_its_lock = True
 
-            the_renewal = None
             if lock_key and lock_value:
-                the_renewal = keep_the_lock(redis_client, lock_key, lock_value, _still_runs, _on_loss)
+                the_renewal = TheRenewal(redis_client, lock_key, lock_value, _still_runs, _on_loss)
 
             try:
                 stream = agent_loop.stream(
@@ -1616,9 +1629,6 @@ class StreamingService:
                 # place content reaches
                 capture_sentry_exception(e, include_message=False)
             finally:
-                if the_renewal is not None:
-                    the_renewal.cancel()
-
                 # If run_status was never set and the stream ended without [DONE],
                 # mark as failed so the run doesn't stay "running" forever.
                 # For background runs, the background stream processor handles
@@ -1682,6 +1692,7 @@ class StreamingService:
                                 # until it expired
                                 lock_token=lock_release_token,
                             ),
+                            the_renewal,
                         )
                     )
                 if not (run_id and run_status):
@@ -1713,6 +1724,8 @@ class StreamingService:
         async def _the_end_without_a_status() -> None:
             """The lock's release, and the security flags a cancelled turn
             collected: its status is already recorded, its flags are not."""
+            if the_renewal is not None:
+                await the_renewal.ends()
             if lock_key and lock_release_token:
                 await _release_the_conversation_lock(lock_release_client, lock_key, lock_release_token)
             if run_id and self.runs_manager and getattr(agent_loop, "_security_flags", None):

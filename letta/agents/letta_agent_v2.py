@@ -687,7 +687,8 @@ class LettaAgentV2(BaseAgentV2):
                         raise e
                     except Exception as e:
                         # the thinking goes before a summary is made. An answer that isn't streamed brings the client's own error
-                        if carries_thinking(request_data) and is_context_window_overflow_message(str(e)):
+                        is_the_last_try = llm_request_attempt == summarizer_settings.max_summarizer_retries
+                        if carries_thinking(request_data) and is_context_window_overflow_message(str(e)) and not is_the_last_try:
                             self._the_thinking_is_too_long = True
                             continue
                         if isinstance(e, ContextWindowExceededError) and llm_request_attempt < summarizer_settings.max_summarizer_retries:
@@ -706,6 +707,8 @@ class LettaAgentV2(BaseAgentV2):
                                 run_id=run_id,
                                 step_id=step_id,
                             )
+                        elif is_context_window_overflow_message(str(e)) and not isinstance(e, ContextWindowExceededError):
+                            raise self.llm_client.handle_llm_error(e, llm_config=self.agent_state.llm_config)
                         else:
                             raise e
 
@@ -791,6 +794,7 @@ class LettaAgentV2(BaseAgentV2):
                 and persisted_messages[0].role == "approval"
                 and persisted_messages[1].role == "tool"
             ):
+                self._needs_its_lock()
                 self.agent_state.message_ids = self.agent_state.message_ids + [m.id for m in persisted_messages[:2]]
                 await self.agent_manager.update_message_ids_async(
                     agent_id=self.agent_state.id, message_ids=self.agent_state.message_ids, actor=self.actor
@@ -838,7 +842,11 @@ class LettaAgentV2(BaseAgentV2):
                     # Error occurred before step was fully logged
                     import traceback
 
-                    if logged_step:
+                    if logged_step and caught_exception is None and await self._run_is_cancelled(run_id):
+                        # stopped: nobody reads on, or the request to the model was ended
+                        self.stop_reason = LettaStopReason(stop_reason=StopReasonType.cancelled.value)
+                        await self.step_manager.update_step_cancelled_async(self.actor, step_id, self.stop_reason)
+                    elif logged_step:
                         await self.step_manager.update_step_error_async(
                             actor=self.actor,
                             step_id=step_id,  # Use original step_id for telemetry
@@ -958,9 +966,17 @@ class LettaAgentV2(BaseAgentV2):
             self.logger.warning(f"Failed to check job cancellation status for job {run_id}: {describe_error(e)}")
             return False
 
+    def _needs_its_lock(self) -> None:
+        """Before anything is stored: with another turn in the conversation, this one's list of messages is an old one.
+
+        A caller that doesn't read its answer can hold a turn for a long time between two pieces.
+        """
+        if getattr(self, "has_lost_its_lock", False):
+            raise ConversationLockLostError()
+
     async def _run_is_cancelled(self, run_id) -> bool:
         try:
-            return bool(run_id) and (await self.run_manager.get_run_by_id(run_id=run_id, actor=self.actor)).status == RunStatus.cancelled
+            return bool(run_id) and (getattr(self, "_stopped_run_id", None) == run_id or (await self.run_manager.get_run_by_id(run_id=run_id, actor=self.actor)).status == RunStatus.cancelled)
         except Exception:
             return False
 
@@ -1389,6 +1405,7 @@ class LettaAgentV2(BaseAgentV2):
                 message.step_id = step_id
                 message.run_id = run_id
 
+            self._needs_its_lock()
             persisted_messages = await self.message_manager.create_many_messages_async(
                 messages_to_persist,
                 actor=self.actor,
@@ -1405,6 +1422,7 @@ class LettaAgentV2(BaseAgentV2):
             for message in initial_messages or []:
                 message.step_id = step_id
                 message.run_id = run_id
+            self._needs_its_lock()
             persisted_messages = await self.message_manager.create_many_messages_async(
                 initial_messages or [], actor=self.actor, run_id=run_id, project_id=agent_state.project_id, template_id=agent_state.template_id
             )
@@ -1491,6 +1509,7 @@ class LettaAgentV2(BaseAgentV2):
             for message in messages_to_persist:
                 message.step_id = step_id
                 message.run_id = run_id
+            self._needs_its_lock()
             persisted_messages = await self.message_manager.create_many_messages_async(
                 messages_to_persist, actor=self.actor, run_id=run_id, project_id=agent_state.project_id, template_id=agent_state.template_id
             )
@@ -1566,6 +1585,7 @@ class LettaAgentV2(BaseAgentV2):
             for message in messages_to_persist:
                 message.step_id = step_id
                 message.run_id = run_id
+            self._needs_its_lock()
             persisted_messages = await self.message_manager.create_many_messages_async(
                 messages_to_persist, actor=self.actor, run_id=run_id, project_id=agent_state.project_id, template_id=agent_state.template_id
             )
@@ -1719,6 +1739,7 @@ class LettaAgentV2(BaseAgentV2):
             message.step_id = step_id
             message.run_id = run_id
 
+        self._needs_its_lock()
         persisted_messages = await self.message_manager.create_many_messages_async(
             messages_to_persist, actor=self.actor, run_id=run_id, project_id=agent_state.project_id, template_id=agent_state.template_id
         )
@@ -1877,6 +1898,7 @@ class LettaAgentV2(BaseAgentV2):
         run_id: str | None = None,
         step_id: str | None = None,
     ) -> list[Message]:
+        self._needs_its_lock()
         # a stopped turn makes no summary, and its old list must not take the place of a newer turn
         if run_id and await self._check_run_cancellation(run_id):
             return await self._keep_the_finished_steps(in_context_messages, new_letta_messages, store=not force)

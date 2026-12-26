@@ -160,6 +160,28 @@ def scan_skeleton(text: str, canary_value: str) -> Optional[dict]:
     return None
 
 
+# So much of a begun canary goes out. Fewer would tell whoever guesses one letter after the
+# other that the last one was right: like this, the first guess needs eight letters at once.
+_THE_LETTERS_OF_ANY_CANARY = 15
+
+
+def _where_a_canary_begins(the_text: str, canary_value: str) -> Optional[int]:
+    """The place in the text from which it holds only the first part of the canary, with gaps, up to its end."""
+    for the_start in range(max(0, len(the_text) - len(canary_value) * (_MAX_GAP + 1)), len(the_text)):
+        the_letters, the_gap = 0, 0
+        for a_letter in the_text[the_start:]:
+            if the_letters < len(canary_value) and a_letter == canary_value[the_letters]:
+                the_letters, the_gap = the_letters + 1, 0
+            elif the_letters and the_gap < _MAX_GAP and re.match(_GAP_CLASS, a_letter):
+                the_gap += 1
+            else:
+                break
+        else:
+            if the_letters > _THE_LETTERS_OF_ANY_CANARY:
+                return the_start
+    return None
+
+
 class CanaryOutputFilter:
     """Scans assistant messages for the canary token value (obfuscation-tolerant).
 
@@ -365,11 +387,19 @@ class StreamingCanaryFilter:
     def _remember(self, the_text: str) -> None:
         self._sent = (self._sent + the_text)[-self._holdback :] if self._holdback else ""
 
-    def release(self) -> str:
-        """What is held back, when the text before a call or before the next step is over."""
-        the_text, self._buffer = self._buffer, ""
-        self._remember(the_text)
-        return the_text
+    def release(self) -> tuple[str, bool]:
+        """What is held back, when the text before a call or before the next step is over.
+
+        A canary that has begun at its end is replaced as well: its other half can come in the next text.
+        """
+        if not self._buffer:
+            return "", False
+        the_text, the_start = self._sent + self._buffer, len(self._sent)
+        self._buffer, self._sent = "", the_text[-self._holdback :]
+        the_beginning = _where_a_canary_begins(the_text, self.canary_value)
+        if the_beginning is None:
+            return the_text[the_start:], False
+        return the_text[the_start : max(the_beginning, the_start)] + REDACTED_CANARY, True
 
     def drop(self) -> None:
         """The answer broke off: nobody can say what the rest of it would have been."""

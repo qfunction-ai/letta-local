@@ -181,7 +181,8 @@ request that timed out was sent again while the model still worked on the first.
   have worked on the request already. An app that repeats a turn after such an
   error should know that tools may have run in it.
 
-Cloud providers keep their own limits.
+Cloud providers keep their own limits, also those that speak OpenAI's language,
+such as Mistral and Cerebras.
 
 ## One turn at a time, on every way in
 
@@ -195,11 +196,20 @@ of them do.** New are these:
 
 An agent's own messages and its conversation `default` are the same
 conversation. Two different conversations of one agent don't block each other.
+Batches (`/v1/messages/batches`) still take no lock.
 
 **What an app does with the 409:** wait until the run ends and send the message
 again, or cancel the run first; after a cancel, the next message works at once.
-The refused message isn't stored. The result of a tool that the app runs, and an
-answer to an approval, are never refused: an agent that waits for them isn't busy.
+The refused message isn't stored. An agent that waits for the result of a tool
+that the app runs, or for an answer to an approval, isn't busy. If the app sends
+one before the stream with the call has ended, it waits for that end, for three
+seconds at most. If the same answer comes twice at the same time, the second one
+gets the 409.
+
+**A message that came right after a turn could make the model forget that turn.**
+It got the list of messages from before it. The history showed the turn, but the
+model didn't see it any more. Now each turn reads that list when it has the
+conversation for itself.
 
 **Both 409s have a code now:** `error_code` is `CONVERSATION_BUSY` or
 `PENDING_APPROVAL`, at the top of the body. All fields from before are still
@@ -244,7 +254,12 @@ Now the lock lives for **three minutes** and is renewed while the run goes on.
 - After a crash, the conversation is free again after three minutes at most.
 - If Redis doesn't answer for a while, the run goes on.
 - A run that finds its lock with another run ends as `failed`, before its next
-  step or tool.
+  step or tool. The error says so, with the `error_code` `CONVERSATION_LOCK_LOST`.
+- **A caller that stops reading a stream** doesn't keep the conversation for ever:
+  the request to the model ends at its time limit, and the lock isn't renewed any
+  more five minutes after the run's own limit. Such a run stores nothing any more.
+  With the run's limit switched off (0), it does keep the conversation until it
+  leaves or the run is stopped.
 
 **A summary that takes longer than the time limit is asked for once.** Until now
 it was tried up to three more times in other ways, each of them against the same
@@ -294,17 +309,21 @@ the end. Everybody else gets whole answers, as before.
   what it has read. What was held back is dropped, then the error comes, and
   nothing of that answer is stored.
 - What is stored, the status of the run and the stop reason are the same with
-  and without words.
+  and without words. One exception: an agent with prompt-mode tool calls whose
+  first answer has only thinking and no text. With words the run is `completed`
+  and the answer is empty, without words it is `failed`.
 - The operator can switch it off with `VLLM_WORD_STREAMING=false`.
 
 For every provider: the end of a text that was held back now has the same `id`
 as the text before it, and comes before the next call. Until now it came at the
 end of the whole turn, under an `id` of its own.
 
-An error in the middle of an answer now has the same `error_type` as one before
-its first word, for every provider: `llm_timeout`, `llm_rate_limit`,
-`llm_authentication` or `llm_error`. Until now it was always `internal_error`,
-after a second `stop_reason`.
+With agents of the type `letta_v1_agent`, an error in the middle of an answer now
+has the same `error_type` as one before its first word, for every provider:
+`llm_timeout`, `llm_rate_limit`, `llm_authentication` or `llm_error`. Until now it
+was always `internal_error`, after a second `stop_reason`.
+
+The end of an answer doesn't wait for a summary any more that is made after it.
 
 ## What is stored is what the caller read
 
@@ -314,6 +333,29 @@ the conversation kept the wrong one, and the model saw it in the next turn. It
 happened with models of the type `openai` and other providers that send words;
 models on vLLM and Ollama weren't affected. Texts that are stored already stay
 as they are. The filter for the canary now also covers what is stored.
+
+## Uploaded files
+
+`markitdown` 0.1.10 reads PDFs now, and each file in a process of its own. That
+process gets none of the server's passwords and keys. It isn't a sandbox: it runs as
+the same user as the server. It has limits:
+
+- `LETTA_FILE_PARSER_MEMORY_MB`, 2048 by default (on Linux),
+- `LETTA_FILE_PARSER_SECONDS`, 300 by default,
+- ten million letters of text, which is more than a very long book.
+
+A file that needs more is refused, and the server goes on. Until now, a PDF of a
+few kilobytes could fill the memory of the whole server. Two files are read at the
+same time; others wait. A long PDF takes several times as long as before: 700 pages
+took between one and one and a half minutes in our test, and 215 MB.
+
+## The same id for two calls
+
+Some model servers count the calls of each answer from zero, so a later call can
+have the id of an earlier one. Then the later one gets an id of its own now, in the
+stream and in what is stored. An answer to the old call can't count for the new one,
+as long as the old one is still in the conversation that the model sees. After a
+summary it isn't, so don't let a person answer a request twice.
 
 ## The known limits
 

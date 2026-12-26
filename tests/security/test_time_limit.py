@@ -6,7 +6,7 @@ import pytest
 from pydantic import SecretStr
 
 from letta.errors import LLMTimeoutError
-from letta.llm_api import time_limit
+from letta.llm_api import openai_client, time_limit
 from letta.llm_api.openai_client import OpenAIClient, _ask_async
 from letta.schemas.llm_config import LLMConfig
 from letta.settings import model_settings, settings
@@ -99,3 +99,22 @@ async def test_a_pause_never_outlives_the_request(monkeypatch):
     with pytest.raises(LLMTimeoutError):
         await _ask_async(_Busy, {"model": "a-model", "messages": []}, _a_config())
     assert time_limit.time.monotonic() < the_end
+
+
+@pytest.mark.parametrize(
+    "the_type, the_address, is_local",
+    [
+        ("vllm", "http://10.0.0.5:8000/v1", True),
+        ("openai", "http://127.0.0.1:1234/v1", True),
+        ("openai", "https://api.openai.com/v1", False),
+        ("openai", "https://api.mistral.ai/v1", False),
+        ("openai", "https://api.cerebras.ai/v1", False),
+        ("openai", "https://api.mistral.ai.example.test/v1", True),
+    ],
+)
+def test_cloud_providers_keep_their_own_limits(monkeypatch, the_type, the_address, is_local):
+    the_config = LLMConfig(model="m", model_endpoint_type=the_type, model_endpoint=the_address, context_window=8192)
+    assert time_limit.is_a_local_server(the_config) is is_local
+    # and the library's own tries
+    monkeypatch.setattr(openai_client, "resolve_api_key", lambda *_some, **_more: "a-key")
+    assert ("max_retries" in OpenAIClient()._bound_client_kwargs(the_config, None)) is is_local

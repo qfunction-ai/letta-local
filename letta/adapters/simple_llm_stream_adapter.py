@@ -2,7 +2,7 @@ import asyncio
 from typing import AsyncGenerator
 
 from letta.adapters.letta_llm_stream_adapter import LettaLLMStreamAdapter
-from letta.errors import LLMError
+from letta.errors import ErrorCode, LLMEmptyResponseError, LLMError
 from letta.log import get_logger
 
 logger = get_logger(__name__)
@@ -220,6 +220,13 @@ class SimpleLLMStreamAdapter(LettaLLMStreamAdapter):
             else:
                 # After streaming completes, extract the accumulated data
                 self.llm_request_finish_timestamp_ns = get_utc_timestamp_ns()
+                if self.llm_config.model_endpoint_type == ProviderType.vllm and tool_calling_mode != "prompt" and self.interface.has_only_thinking:
+                    # the same end as for a whole answer. With the tools in the prompt, the model gets a push instead
+                    raise LLMEmptyResponseError(
+                        f"LLM provider returned empty content in response "
+                        f"(ID: {self.interface.message_id}, model: {self.interface.model}, finish_reason: {self.interface.finish_reason})",
+                        code=ErrorCode.INTERNAL_SERVER_ERROR,
+                    )
         finally:
             if not stream_started:
                 return
