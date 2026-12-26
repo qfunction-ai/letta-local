@@ -5404,3 +5404,19 @@ def test_a_person_sees_the_arguments_that_will_run(the_vllm_world, was_used_befo
     assert json.loads("".join(a_piece.get("arguments") or "" for a_piece in the_pieces)) == json.loads(the_first), the_seen[-800:]
     assert [json.loads(a_call.function.arguments)["content"] for a_call in the_stored] == ["first"]
     assert {a_piece["tool_call_id"] for a_piece in the_pieces} == {the_stored[0].id}
+
+
+def test_the_steps_of_an_agent_can_be_listed(the_vllm_world):
+    the_agent = _a_vllm_agent(the_vllm_world)
+    for a_text in ("one", "two"):
+        _STATE.answers = [{"text": a_text}]
+        assert _ask(the_vllm_world, the_agent, "native plain", "hello")[0] == 200
+
+    def _the_steps(the_order):
+        the_answer = _the_call(the_vllm_world, "GET", f"/v1/steps/?agent_id={the_agent}{the_order}")
+        assert the_answer.status_code == 200, the_answer.text
+        return [a_step["id"] for a_step in the_answer.json()]
+
+    the_newest_first = _the_steps("")
+    assert len(the_newest_first) == 2 and _the_steps("&order=desc") == the_newest_first
+    assert _the_steps("&order=asc") == the_newest_first[::-1] and _the_steps("&order=desc&limit=1") == the_newest_first[:1]

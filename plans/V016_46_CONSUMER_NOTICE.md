@@ -378,6 +378,11 @@ stream and in what is stored. An answer to the old call can't count for the new 
 as long as the old one is still in the conversation that the model sees. After a
 summary it isn't, so don't let a person answer a request twice.
 
+## The list of steps
+
+`GET /v1/steps/` answered every request with a 400, also in earlier releases. It works
+now, newest step first, and `order=asc` gives the oldest first.
+
 ## The known limits
 
 The limits of 0.16.45 are in

@@ -60,7 +60,7 @@ async def list_steps(
         start_date=start_dt,
         end_date=end_dt,
         limit=limit,
-        order=(order == "asc"),
+        order=order,
         model=model,
         agent_id=agent_id,
         trace_ids=trace_ids,
