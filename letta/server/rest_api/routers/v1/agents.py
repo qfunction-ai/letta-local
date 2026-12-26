@@ -2205,7 +2205,9 @@ async def cancel_message(
                     # Do not surface cancellation failures as 5XXs.
                     logger.error(f"Failed to cancel Lettuce run {run_id}: {e}")
 
-            await server.run_manager.cancel_run(actor=actor, agent_id=agent_id, run_id=run_id)
+            await server.run_manager.cancel_run(
+                actor=actor, agent_id=agent_id, run_id=run_id, attribution=headers.attribution
+            )
         except Exception as e:
             results[run_id] = "failed"
             # Cancellation failures should not raise errors back to the client.

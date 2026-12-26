@@ -17,6 +17,7 @@ import httpx
 import openai
 
 from letta.llm_api import vllm_fields
+from letta.llm_api.open_requests import Stoppable
 from letta.llm_api.key_binding import PLACEHOLDER_KEY, KeyBindingRefused, resolve_api_key
 from letta.log import describe_error, get_logger
 from letta.schemas.enums import ProviderCategory
@@ -134,7 +135,11 @@ class ToolCapabilityCache:
         the_check = self._the_check(llm_config)
         if the_answer is None and the_check is not None:
             # wait() neither stops the check when this turn is stopped, nor raises what the check raises
-            await asyncio.wait({the_check}, timeout=self.CHECK_SECONDS)
+            this_turn = Stoppable()
+            try:
+                await this_turn.wait_for(asyncio.wait({the_check}, timeout=self.CHECK_SECONDS))
+            finally:
+                this_turn.close()
         return bool(self.get_cached(llm_config))
 
     def _the_check(self, llm_config: LLMConfig) -> Optional[asyncio.Task]:

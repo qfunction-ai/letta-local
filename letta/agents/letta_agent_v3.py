@@ -40,6 +40,7 @@ from letta.errors import (
     LLMError,
     LLMProviderOverloaded,
     LLMRateLimitError,
+    LLMRequestStoppedError,
     LLMServerError,
     SystemPromptTokenExceededError,
 )
@@ -526,7 +527,7 @@ class LettaAgentV3(LettaAgentV2):
         credit_task = None
         max_steps = clamp_max_steps(max_steps)
         self.run_limits = await _sec.load_run_limits(
-            self, compaction_trigger=get_compaction_trigger_threshold(self.agent_state.llm_config)
+            self, compaction_trigger=get_compaction_trigger_threshold(self.agent_state.llm_config), run_id=run_id
         )
         self.token_budget = self.run_limits.budget
         self._pending_ratio_trip = None
@@ -831,7 +832,7 @@ class LettaAgentV3(LettaAgentV2):
 
             max_steps = clamp_max_steps(max_steps)
             self.run_limits = await _sec.load_run_limits(
-                self, compaction_trigger=get_compaction_trigger_threshold(self.agent_state.llm_config)
+                self, compaction_trigger=get_compaction_trigger_threshold(self.agent_state.llm_config), run_id=run_id
             )
             self.token_budget = self.run_limits.budget
             self._pending_ratio_trip = None
@@ -1610,6 +1611,8 @@ class LettaAgentV3(LettaAgentV2):
                             await routing_client.record_success(active_llm_config.handle)
                         # If you've reached this point without an error, break out of retry loop
                         break
+                    except LLMRequestStoppedError:
+                        raise
                     except ValueError as e:
                         self.stop_reason = LettaStopReason(stop_reason=StopReasonType.invalid_llm_response.value)
                         raise e
@@ -1678,6 +1681,8 @@ class LettaAgentV3(LettaAgentV2):
                                     return
                                 # OTel: compaction completed (circuit breaker path)
                                 _sri.record_compaction_completed(self, trigger="circuit_breaker_llm_error", messages_before=_msgs_before_cb, messages_after=len(messages), tokens_before=self.context_token_estimate, tokens_after=self.context_token_estimate)
+                            except LLMRequestStoppedError:
+                                raise
                             except Exception:
                                 self.logger.error("Circuit breaker auto-compact failed, raising original error")
                                 raise e
@@ -2089,6 +2094,16 @@ class LettaAgentV3(LettaAgentV2):
                     self.stop_reason = LettaStopReason(stop_reason=StopReasonType.context_window_overflow_in_system_prompt.value)
                     raise
 
+        except LLMRequestStoppedError:
+            if run_id:
+                await self._check_run_cancellation(run_id)  # writes the event if the app was revoked
+            if step_progression < StepProgression.FINISHED:
+                await self._end_a_stopped_step(step_id, step_metrics, agent_step_span, logged_step)
+                step_progression = StepProgression.FINISHED
+            else:  # during the summary after the step
+                self.should_continue = False
+                self.stop_reason = LettaStopReason(stop_reason=StopReasonType.cancelled.value)
+            return
         except Exception as e:
             caught_exception = e
             # NOTE: message persistence does not happen in the case of an exception (rollback to previous state)

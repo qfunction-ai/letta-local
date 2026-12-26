@@ -1,6 +1,7 @@
 """The renewal of a conversation's lock, without a server and without waiting."""
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -98,3 +99,16 @@ def test_the_value_is_the_same_for_all():
     assert redis_client.the_lock_value("a-token", "a-hash") == "a-token|a-hash"
     assert redis_client.the_lock_value("a-token") == "a-token"
     assert redis_client.the_token_of("a-token|a-hash") == redis_client.the_token_of("a-token") == "a-token"
+
+
+@pytest.mark.asyncio
+async def test_a_run_far_beyond_its_limit_gives_the_lock_up(monkeypatch):
+    """It waits for a caller that doesn't read its answer. A long tool at the end of a run is no such case."""
+    from letta.settings import settings
+
+    monkeypatch.setattr(settings, "run_wall_clock_seconds", 900)
+    the_times = iter([0, 890, 1190, 1210])
+    monkeypatch.setattr(lock_renewal, "time", SimpleNamespace(monotonic=lambda: next(the_times)))
+    a_client = _AClient(OURS, OURS)
+    assert await _keep(a_client, _runs_for(True, True, True)) == 1
+    assert len(a_client.the_values) == 2 and not a_client.is_released

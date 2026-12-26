@@ -4173,3 +4173,227 @@ async def test_a_shorter_summary_that_takes_too_long_is_the_last_try(monkeypatch
             messages=[Message(role="user", content=[{"type": "text", "text": "hello"}])], llm_config=the_config, actor=MagicMock()
         )
     assert the_tries.await_count == 2
+
+
+# --- a stop reaches the model server, and the conversation is free at once ---
+
+_THE_WAYS_IN = [
+    "agent plain",
+    "agent stream",
+    "conversation plain",
+    "conversation stream",
+    "default plain",
+    "default stream",
+    "surface plain",
+    "surface stream",
+]
+_THE_STOPS = ["the agent's cancel", "the conversation's cancel", "the run's abort"]
+
+
+def _send(the_world, the_way, the_agent, the_conversation, the_text="hello", **some_more):
+    """One message through each way in. The status and the text of the whole answer."""
+    the_kind, the_form = the_way.split()
+    the_body = {"messages": [{"role": "user", "content": the_text}], **some_more}
+    if the_kind in ("agent", "surface"):
+        return _ask(the_world, the_agent, the_way.replace("agent", "native"), the_text, **some_more)
+    the_body |= {"streaming": the_form == "stream"}
+    if the_kind == "default":
+        the_body, the_conversation = the_body | {"agent_id": the_agent}, "default"
+    the_response = _the_call(the_world, "POST", f"/v1/conversations/{the_conversation}/messages", json=the_body)
+    return the_response.status_code, the_response.text
+
+
+def _a_conversation_with(the_world, the_agent):
+    return _the_call(the_world, "POST", f"/v1/conversations/?agent_id={the_agent}", json={}).json()["id"]
+
+
+def _stop(the_world, how, the_run):
+    the_path = {
+        "the agent's cancel": f"/v1/agents/{the_run.agent_id}/messages/cancel",
+        "the conversation's cancel": f"/v1/conversations/{the_run.conversation_id or 'default'}/cancel",
+        "the run's abort": f"/v1/runs/{the_run.id}/abort",
+    }[how]
+    some_more = {"params": {"agent_id": the_run.agent_id}} if the_run.conversation_id is None and "conversation" in how else {}
+    the_response = _the_call(the_world, "POST", the_path, **some_more)
+    assert the_response.status_code == 200, the_response.text[:300]
+
+
+def _the_events_of_the_run(the_run, the_type):
+    from letta.orm.security_event import SecurityEvent
+
+    return _the_rows(SecurityEvent, SecurityEvent.run_id == the_run.id, SecurityEvent.event_type == the_type)
+
+
+def _a_running_turn(the_world, the_way, the_agent, the_conversation):
+    _STATE.requests, _STATE.hang_ups = [], 0
+    the_turn = _in_the_background(lambda: _send(the_world, the_way, the_agent, the_conversation, "stop me"))
+    the_end = time.monotonic() + 10
+    while time.monotonic() < the_end:
+        the_rows = _the_run_row(the_agent)
+        # a plain turn of an agent stays `created` while it runs
+        if _STATE.requests and the_rows and the_rows[0].status in ("created", "running"):
+            return the_turn, the_rows[0]
+        time.sleep(0.1)
+    raise AssertionError(f"no run started: {[a_row.status for a_row in _the_run_row(the_agent)]}")
+
+
+def _the_stub_sees_the_hang_up(the_seconds=3):
+    the_end = time.monotonic() + the_seconds
+    while not _STATE.hang_ups and time.monotonic() < the_end:
+        time.sleep(0.05)
+    return _STATE.hang_ups == 1
+
+
+@pytest.mark.parametrize(
+    "the_way, how, the_slowness",
+    [
+        *((a_way, _THE_STOPS[i % 3], ("nothing", "bytes")[i % 2]) for i, a_way in enumerate(_THE_WAYS_IN)),
+        # and each stop from both sides of the house: a turn with a lock, and one without
+        *(("surface stream", a_stop, "bytes") for a_stop in _THE_STOPS[:2]),
+        *(("agent plain", a_stop, "nothing") for a_stop in _THE_STOPS[1:]),
+    ],
+)
+def test_a_stop_ends_the_model_request_and_frees_the_conversation(the_vllm_world, the_way, how, the_slowness):
+    from letta.server.rest_api.routers.v1.runs import RUN_ABORTED_NOTICE
+
+    the_agent = _a_vllm_agent(the_vllm_world)
+    the_conversation, _STATE.slowness = _a_conversation_with(the_vllm_world, the_agent), the_slowness
+    the_turn, the_run = _a_running_turn(the_vllm_world, the_way, the_agent, the_conversation)
+    _stop(the_vllm_world, how, the_run)
+    # the next message doesn't have to wait for anything
+    _STATE.slowness = None
+    the_status, the_seen = _send(the_vllm_world, the_way, the_agent, the_conversation, "and now?")
+    assert the_status == 200 and "error" not in the_seen, the_seen[:500]
+    assert _the_stub_sees_the_hang_up(), "the model goes on writing"
+    the_status, the_seen = the_turn.result(10)
+    assert "cancelled" in the_seen and the_status != 500, (the_status, the_seen[:500])
+    the_row = next(a_row for a_row in _the_run_row(the_agent) if a_row.id == the_run.id)
+    assert (the_row.status, the_row.stop_reason) == ("cancelled", "cancelled")
+    # the question is stored, and nothing of an answer to it
+    the_rows = [a_row for a_row in _the_messages_of(the_agent) if a_row.run_id == the_run.id and RUN_ABORTED_NOTICE not in str(a_row.content)]
+    assert [a_row.role for a_row in the_rows] in ([], ["user"])
+    # a second stop changes nothing, so it writes nothing
+    assert len(_the_events_of_the_run(the_run, "run_cancelled")) == 1
+    _the_call(the_vllm_world, "POST", f"/v1/runs/{the_run.id}/abort")
+    assert len(_the_events_of_the_run(the_run, "run_cancelled")) == 1
+
+
+@pytest.mark.parametrize("an_agent_type", ["memgpt_v2_agent", "memgpt_agent"])
+def test_a_stop_ends_the_model_request_of_the_older_types(the_vllm_world, an_agent_type):
+    the_agent = _an_agent_with_a_block(
+        the_vllm_world, model="vllm/the-stub", model_settings={"provider_type": "vllm"}, agent_type=an_agent_type
+    )
+    _STATE.slowness = "bytes"
+    the_turn, the_run = _a_running_turn(the_vllm_world, "agent plain", the_agent, None)
+    _stop(the_vllm_world, "the agent's cancel", the_run)
+    assert _the_stub_sees_the_hang_up() and the_turn.result(10)[0] != 500
+
+
+def test_a_stop_ends_the_wait_for_the_check(the_vllm_world):
+    the_agent, _STATE.check_seconds = _a_vllm_agent(the_vllm_world, is_checked=False), 8
+    the_turn, the_run = _a_running_turn(the_vllm_world, "agent plain", the_agent, None)
+    the_start = time.monotonic()
+    _stop(the_vllm_world, "the agent's cancel", the_run)
+    the_status, the_seen = the_turn.result(10)
+    assert time.monotonic() - the_start < 3 and "cancelled" in the_seen, (the_status, the_seen[:300])
+
+
+def test_a_stop_during_a_summary_asks_for_no_other(the_vllm_world, monkeypatch):
+    from letta.agents import letta_agent_v3
+
+    the_real_way, is_reached = letta_agent_v3.LettaAgentV3.compact, threading.Event()
+
+    async def _with_a_slow_model(self, *args, **kwargs):
+        _STATE.slowness, _STATE.requests = "nothing", []
+        is_reached.set()
+        return await the_real_way(self, *args, **kwargs)
+
+    the_agent = _a_vllm_agent(the_vllm_world)
+    monkeypatch.setattr(letta_agent_v3.LettaAgentV3, "compact", _with_a_slow_model)
+    monkeypatch.setattr(letta_agent_v3, "get_compaction_trigger_threshold", lambda *args, **kwargs: 5)
+    the_turn = _in_the_background(lambda: _ask(the_vllm_world, the_agent, "native plain", "hello"))
+    assert is_reached.wait(10)
+    time.sleep(0.5)
+    _stop(the_vllm_world, "the agent's cancel", _the_run_row(the_agent)[0])
+    assert _the_stub_sees_the_hang_up() and the_turn.result(10)[0] != 500
+    assert len(_STATE.requests) == 1
+
+
+@pytest.mark.parametrize("the_way", ["agent plain", "surface stream"])
+@pytest.mark.parametrize("what_happens", ["a stop in another worker", "it's deleted"])
+def test_a_change_in_the_database_is_enough(the_vllm_world, the_way, what_happens):
+    import asyncio
+
+    from sqlalchemy import delete, update
+
+    from letta.orm.run import Run
+    from letta.server.db import db_registry
+
+    the_agent, _STATE.slowness = _a_vllm_agent(the_vllm_world), "bytes"
+    the_turn, the_run = _a_running_turn(the_vllm_world, the_way, the_agent, None)
+
+    async def _write():
+        async with db_registry.async_session() as session:
+            if what_happens == "it's deleted":
+                await session.execute(delete(Run).where(Run.id == the_run.id))
+            else:
+                await session.execute(update(Run).where(Run.id == the_run.id).values(status="cancelled", stop_reason="cancelled"))
+            await session.commit()
+
+    asyncio.run(_write())
+    assert _the_stub_sees_the_hang_up(), "the model goes on writing"
+    the_turn.result(10)
+    _the_conversation_goes_on(the_vllm_world, the_agent, "native plain")
+
+
+def test_an_app_that_is_revoked_stops_the_model_too(the_vllm_world):
+    the_agent, _STATE.slowness = _a_vllm_agent(the_vllm_world), "bytes"
+    the_turn, _the_run = _a_running_turn(the_vllm_world, "agent plain", the_agent, None)
+    _the_app_is(the_vllm_world["app_id"], "revoked")
+    try:
+        assert _the_stub_sees_the_hang_up()
+        the_turn.result(10)
+        # the app's own event, and not one of a stop that nobody asked for
+        assert len(_the_events_of_the_run(_the_run, "background_work_principal_refused")) == 1
+        assert not _the_events_of_the_run(_the_run, "run_cancelled")
+    finally:
+        _the_app_is(the_vllm_world["app_id"], "active")
+
+
+def _hangs_up(the_world, the_agent, the_route, the_seconds):
+    """A caller that doesn't wait for the answer."""
+    import httpx
+
+    the_kind, the_way = the_route.split()
+    the_path = "/v1/openai/chat/completions" if the_kind == "surface" else f"/v1/agents/{the_agent}/messages"
+    the_path += "/stream" if the_route == "native stream" else ""
+    the_body = {"messages": [{"role": "user", "content": "hello"}]}
+    the_body |= {"model": the_agent, "stream": the_way == "stream"} if the_kind == "surface" else {}
+    the_headers = {"Authorization": f"Bearer {the_world['token']}", "X-Letta-User-Assertion": the_world["assertion"]()}
+    with pytest.raises(httpx.TimeoutException), httpx.Client(timeout=the_seconds) as the_http:
+        with the_http.stream("POST", f"{the_world['base_url']}{the_path}", headers=the_headers, json=the_body) as the_response:
+            the_end = time.monotonic() + the_seconds
+            for _a_piece in the_response.iter_raw():
+                if time.monotonic() > the_end:
+                    raise httpx.ReadTimeout("enough")
+
+
+def test_a_lost_openai_stream_ends_the_model_request(the_vllm_world):
+    the_agent, _STATE.slowness, _STATE.hang_ups = _a_vllm_agent(the_vllm_world), "bytes", 0
+    _hangs_up(the_vllm_world, the_agent, "surface stream", 1.5)
+    assert _the_stub_sees_the_hang_up()
+
+
+@pytest.mark.parametrize("the_route", ["native stream", "native plain", "surface plain"])
+def test_any_other_lost_caller_loses_no_answer(the_vllm_world, the_route):
+    the_agent = _a_vllm_agent(the_vllm_world)
+    _STATE.answers, _STATE.hang_ups = [{"text": "the late answer", "seconds": 3}], 0
+    _hangs_up(the_vllm_world, the_agent, the_route, 1.5)
+    the_end = time.monotonic() + 10
+    while "the late answer" not in str([a_row.content for a_row in _the_messages_of(the_agent)]):
+        assert time.monotonic() < the_end, "the answer is lost"
+        time.sleep(0.2)
+    while _the_run_row(the_agent)[0].status != "completed":
+        assert time.monotonic() < the_end, f"the run stays {_the_run_row(the_agent)[0].status}"
+        time.sleep(0.2)
+    assert not _STATE.hang_ups

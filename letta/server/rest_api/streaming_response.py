@@ -60,6 +60,9 @@ async def close_stream(stream) -> None:
         await the_close()
 
 
+_SECONDS_TO_CLOSE = 5.0
+
+
 async def add_keepalive_to_stream(
     stream_generator: AsyncIterator[str | bytes],
     run_id: str,
@@ -163,12 +166,13 @@ async def add_keepalive_to_stream(
                         break
 
     finally:
-        # Clean up the reader task
+        # The reader closes what it waits for, such as the connection to the model. A client that has
+        # left cancels us again and again, which would cancel the closing as well.
         reader_task.cancel()
-        try:
-            await reader_task
-        except asyncio.CancelledError:
-            pass
+        with anyio.CancelScope(shield=True):
+            await asyncio.wait({reader_task}, timeout=_SECONDS_TO_CLOSE)
+        if reader_task.done() and not reader_task.cancelled() and reader_task.exception() is not None:
+            raise reader_task.exception()
 
 
 # TODO (cliandy) wrap this and handle types

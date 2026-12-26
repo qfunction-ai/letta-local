@@ -183,6 +183,27 @@ request that timed out was sent again while the model still worked on the first.
 
 Cloud providers keep their own limits.
 
+## A stop reaches the model server
+
+Until now, a stopped run went on waiting for its answer, and the model went on
+writing it. Now the request to the model ends as well, with every way to stop a
+run: `/v1/agents/{id}/messages/cancel`, `/v1/conversations/{id}/cancel` and
+`/v1/runs/{id}/abort`. It takes effect at once in the worker that has the run,
+and after about a second in another one. The same happens when the run is deleted
+or its app is revoked.
+
+- The next message to the conversation works at once, also after an abort.
+- Nothing of the stopped answer is stored. The run says `cancelled`, as before.
+- A stop also ends the check of a model and a summary, and no other try begins.
+- There is a new security event, `run_cancelled`: the run, the agent and who
+  asked. A second stop of the same run writes none.
+- **A caller who only closes the connection stops nothing, as before.** The turn
+  ends and is stored. The one exception is a stream on the OpenAI endpoint: there
+  the turn ends, and now the request to the model does too. To stop a run,
+  cancel it.
+
+This covers OpenAI-compatible model servers such as vLLM and Ollama's `/v1`.
+
 ## A conversation is locked as long as its run
 
 While a run goes on, a second message to the same conversation gets a 409. The

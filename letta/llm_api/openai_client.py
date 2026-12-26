@@ -217,6 +217,16 @@ async def _ask_async(
     A 400 comes before the first piece, so a stream that has begun is never sent again.
     """
     attempt, the_end = vllm_fields.Attempt(request_data, llm_config), time_limit.TheEnd(llm_config)
+    is_a_timed_stream = bool(the_stream_options.get("stream")) and the_end.at is not None
+    try:
+        the_answer = await _ask_until_the_end(client, attempt, the_end, the_stream_options)
+    finally:
+        if not is_a_timed_stream:
+            the_end.close()
+    return time_limit.TimedStream(the_answer, the_end) if is_a_timed_stream else the_answer
+
+
+async def _ask_until_the_end(client: AsyncOpenAI, attempt: vllm_fields.Attempt, the_end: time_limit.TheEnd, the_stream_options: dict):
     the_failures = 0
     while True:
         if the_end.left() == 0:
@@ -227,13 +237,13 @@ async def _ask_async(
             raise  # it's ours
         except Exception as e:
             if the_end.at is not None and time_limit.can_be_sent_again(e) and the_failures < time_limit.THE_TRIES - 1:
-                await asyncio.sleep(the_end.pause_before(e, the_failures))
+                await the_end.wait_for(asyncio.sleep(the_end.pause_before(e, the_failures)))
                 the_failures += 1
             else:
                 attempt.leave_out_the_refused_field_or_raise(e)
         else:
             attempt.remember_what_was_refused()
-            return time_limit.TimedStream(the_answer, the_end) if the_stream_options.get("stream") and the_end.at is not None else the_answer
+            return the_answer
 
 
 class OpenAIClient(LLMClientBase):

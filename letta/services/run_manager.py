@@ -3,6 +3,7 @@ from typing import List, Literal, Optional
 
 from letta.data_sources.redis_client import get_redis_client
 from letta.helpers.datetime_helpers import get_utc_time
+from letta.llm_api.open_requests import stop_the_requests_of
 from letta.log import get_logger
 from letta.log_context import update_log_context
 from letta.orm.errors import NoResultFound
@@ -21,6 +22,7 @@ from letta.schemas.run_metrics import RunMetrics as PydanticRunMetrics
 from letta.schemas.step import Step as PydanticStep
 from letta.schemas.usage import LettaUsageStatistics, normalize_cache_tokens, normalize_reasoning_tokens
 from letta.schemas.user import User as PydanticUser
+from letta.security.audit import Attribution, AuditLogger
 from letta.server.db import db_registry
 from letta.services.agent_manager import AgentManager
 from letta.services.callback_dispatch import dispatch_callback
@@ -337,9 +339,13 @@ class RunManager:
         refresh_result_messages: bool = True,
         conversation_id: Optional[str] = None,
         lock_token: Optional[str] = None,
+        stopped_by=None,
     ) -> PydanticRun:
-        """Update a run using a RunUpdate object."""
+        """Update a run using a RunUpdate object. With `stopped_by`, somebody asked for its end: that's an event."""
         async with db_registry.async_session() as session:
+            if stopped_by is not None:
+                # several stops at the same time are one stop, with one event: the others wait here, and see it
+                await session.execute(select(RunModel.id).where(RunModel.id == run_id).with_for_update())
             run = await RunModel.read_async(db_session=session, identifier=run_id, actor=actor)
 
             # Check if this is a terminal update and whether we should dispatch a callback
@@ -405,12 +411,29 @@ class RunManager:
                     value = value.replace(tzinfo=None)
                 setattr(run, key, value)
 
+            if stopped_by is not None and not stays_cancelled:
+                # together with the change, so there's one event for one stop
+                await AuditLogger().log(
+                    agent_id=run.agent_id,
+                    organization_id=run.organization_id,
+                    event_type="run_cancelled",
+                    run_id=run_id,
+                    actor_id=actor.id,
+                    principal_id=stopped_by.principal_id,
+                    principal_scope=stopped_by.principal_scope,
+                    idp_issuer=stopped_by.idp_issuer,
+                    idp_subject=stopped_by.idp_subject,
+                    session=session,
+                )
             await run.update_async(db_session=session, actor=actor, no_commit=True, no_refresh=True)
             final_metadata = run.metadata_
             pydantic_run = run.to_pydantic()
 
             # context manager now handles commits
             # await session.commit()
+
+        if stopped_by is not None:
+            stop_the_requests_of(run_id)
 
         # Release conversation lock if conversation_id was provided.
         #
@@ -637,7 +660,24 @@ class RunManager:
         return steps
 
     @enforce_types
-    async def cancel_run(self, actor: PydanticUser, agent_id: Optional[str] = None, run_id: Optional[str] = None) -> None:
+    async def stop_run(self, run: PydanticRun, actor: PydanticUser, attribution: Optional[Attribution] = None) -> PydanticRun:
+        """The one way to stop a run: it ends the request to the model, and frees the conversation."""
+        return await self.update_run_by_id_async(
+            run_id=run.id,
+            update=RunUpdate(status=RunStatus.cancelled, stop_reason=StopReasonType.cancelled),
+            actor=actor,
+            # in agent-direct mode the lock is the agent's; the run's own token is checked
+            conversation_id=run.conversation_id or run.agent_id,
+            stopped_by=attribution or Attribution.NO_API_PRINCIPAL,
+        )
+
+    async def cancel_run(
+        self,
+        actor: PydanticUser,
+        agent_id: Optional[str] = None,
+        run_id: Optional[str] = None,
+        attribution: Optional[Attribution] = None,
+    ) -> None:
         """Cancel a run."""
 
         # make sure run_id and agent_id are not both None
@@ -680,13 +720,7 @@ class RunManager:
 
         # cancel the run
         # NOTE: this should update the agent's last stop reason to cancelled
-        run = await self.update_run_by_id_async(
-            run_id=run_id,
-            update=RunUpdate(status=RunStatus.cancelled, stop_reason=StopReasonType.cancelled),
-            actor=actor,
-            # in agent-direct mode the lock is the agent's; the run's own token is checked
-            conversation_id=run.conversation_id or run.agent_id,
-        )
+        run = await self.stop_run(run, actor, attribution)
 
         # cleanup the agent's state
         # if was pending approval, we need to cleanup the approval state

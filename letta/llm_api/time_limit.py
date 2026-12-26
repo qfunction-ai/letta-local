@@ -17,7 +17,8 @@ from typing import Optional
 import httpx
 import openai
 
-from letta.errors import LLMTimeoutError
+from letta.errors import LLMRequestStoppedError, LLMTimeoutError
+from letta.llm_api.open_requests import Stoppable
 from letta.schemas.llm_config import LLMConfig
 
 THE_CALLERS_SECONDS: ContextVar[Optional[float]] = ContextVar("the_callers_seconds", default=None)
@@ -28,12 +29,13 @@ THE_TRIES = 3
 _THE_LONGEST_PAUSE = 8.0
 
 
-class TheEnd:
+class TheEnd(Stoppable):
     """The end of one request: made when it's sent, and used until its last piece."""
 
     def __init__(self, llm_config: LLMConfig):
         from letta.settings import settings
 
+        super().__init__()
         self.is_the_runs = False
         self.at: Optional[float] = None
         if not llm_config.is_local_inference_endpoint:
@@ -52,18 +54,6 @@ class TheEnd:
             return LLMTimeoutError("The run reached its time limit during a request to the model.", details={"is_the_runs_limit": True})
         return LLMTimeoutError(f"The request to the model took longer than {self.seconds:g} seconds and was closed.")
 
-    async def wait_for(self, an_awaitable):
-        """Its result, or our error at the end. Someone else's timeout stays what it is."""
-        if self.at is None:
-            return await an_awaitable
-        try:
-            async with asyncio.timeout(self.left()) as the_scope:
-                return await an_awaitable
-        except TimeoutError:
-            if the_scope.expired():
-                raise self.error() from None
-            raise
-
     def pause_before(self, the_error: Exception, a_try: int) -> float:
         """The server's `Retry-After`, or half a second and then one. The end of the request comes first."""
         the_headers = getattr(getattr(the_error, "response", None), "headers", {})
@@ -71,7 +61,7 @@ class TheEnd:
             the_pause = float(the_headers.get("retry-after"))
         except (TypeError, ValueError):
             the_pause = 0.5 * 2**a_try
-        return min(max(0.0, the_pause), _THE_LONGEST_PAUSE, self.left() or 0.0)
+        return max(0.0, min(the_pause, _THE_LONGEST_PAUSE, self.left() or 0.0))
 
 
 def is_the_runs_limit(an_error: BaseException) -> bool:
@@ -86,10 +76,20 @@ def can_be_sent_again(an_error: Exception) -> bool:
 
 
 class TimedStream:
-    """The library's stream. Only the wait for a piece is timed: what the reader does between two pieces isn't cut off."""
+    """The library's stream. It ends with its request, also if the reader doesn't ask for the next piece.
+
+    A caller that stops reading keeps the reader waiting, and the model would write for nobody.
+    """
 
     def __init__(self, the_stream, the_end: TheEnd):
         self._the_stream, self._the_end = the_stream, the_end
+        self._is_waited_for, self._the_closing = False, None
+        the_end.when_stopped = self._close_if_nobody_waits
+        self._the_timer = None if the_end.at is None else asyncio.get_running_loop().call_later(the_end.left(), self._close_if_nobody_waits)
+
+    def _close_if_nobody_waits(self) -> None:
+        if not self._is_waited_for and self._the_closing is None:
+            self._the_closing = asyncio.get_running_loop().create_task(self._the_stream.close())
 
     def __getattr__(self, a_name):
         return getattr(self._the_stream, a_name)
@@ -99,14 +99,22 @@ class TimedStream:
         return self
 
     async def __aexit__(self, *the_error):
+        self._the_end.close()
+        if self._the_timer is not None:
+            self._the_timer.cancel()
         return await self._the_stream.__aexit__(*the_error)
 
     def __aiter__(self):
         return self
 
     async def __anext__(self):
+        if self._the_closing is not None:
+            raise LLMRequestStoppedError() if self._the_end.is_stopped else self._the_end.error()
+        self._is_waited_for = True
         try:
             return await self._the_end.wait_for(self._the_stream.__anext__())
         except LLMTimeoutError:
             await self._the_stream.close()
             raise
+        finally:
+            self._is_waited_for = False

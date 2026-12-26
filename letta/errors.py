@@ -317,6 +317,13 @@ class LLMTimeoutError(LLMError):
     """Error when LLM request times out"""
 
 
+class LLMRequestStoppedError(LLMTimeoutError):
+    """The run was stopped while it waited for the model. Like after a timeout, nothing else is tried."""
+
+    def __init__(self):
+        super().__init__("The request to the model ended, because the run was stopped.")
+
+
 class LLMProviderOverloaded(LLMError):
     """Error when LLM provider is overloaded"""
 

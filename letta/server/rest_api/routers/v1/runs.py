@@ -13,7 +13,7 @@ from letta.schemas.letta_message import LettaMessageUnion
 from letta.schemas.letta_request import RetrieveStreamRequest
 from letta.schemas.letta_stop_reason import StopReasonType
 from letta.schemas.openai.chat_completion_response import UsageStatistics
-from letta.schemas.run import Run, RunUpdate
+from letta.schemas.run import Run
 from letta.schemas.run_metrics import RunMetrics
 from letta.schemas.step import Step
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
@@ -449,11 +449,7 @@ async def abort_run(
     # 1. Persist terminal state FIRST — the step-boundary check reads the DB.
     #    (Completed-run race accepted+documented in the plan: millisecond window,
     #    worst case a cosmetically wrong final status.)
-    run = await runs_manager.update_run_by_id_async(
-        run_id=run_id,
-        update=RunUpdate(status=RunStatus.cancelled, stop_reason=StopReasonType.cancelled),
-        actor=actor,
-    )
+    run = await runs_manager.stop_run(run, actor, headers.attribution)
 
     # 2. Set the in-process cancellation event directly — mid-generation
     #    interrupt on streaming paths without waiting for the wrapper's

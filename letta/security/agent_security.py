@@ -823,7 +823,7 @@ class RunLimits:
         return cls(run_started_monotonic=_time.monotonic(), wall_clock_seconds=wall, budget=budget, shared=group)
 
 
-async def load_run_limits(agent, compaction_trigger: Optional[int] = None) -> "RunLimits":
+async def load_run_limits(agent, compaction_trigger: Optional[int] = None, run_id: Optional[str] = None) -> "RunLimits":
     """Load the agent's run limits at the start of a run.
 
     Reads the budget via :func:`create_token_budget`. When the operator's
@@ -836,9 +836,11 @@ async def load_run_limits(agent, compaction_trigger: Optional[int] = None) -> "R
     loop's compaction trigger (v3 passes it; v1/v2, which have no
     compaction, do not).
     """
+    from letta.llm_api.open_requests import THE_RUN
     from letta.llm_api.time_limit import THE_CALLERS_SECONDS
     from letta.settings import settings
 
+    THE_RUN.set(run_id)
     # what the caller named for this turn (the state of the agent carries it)
     the_callers_seconds = getattr(getattr(agent, "agent_state", None), "_llm_timeout_seconds", None)
 

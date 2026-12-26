@@ -21,7 +21,7 @@ from letta.agents.helpers import (
 from letta.agents.refused_calls import can_be_read, end_a_turn_of_an_older_type, takes_no_parameters, why_this_answer_was_cut_off
 from letta.agents.token_budget import enforce_budget_override
 from letta.constants import DEFAULT_MAX_STEPS, NON_USER_MSG_PREFIX, REQUEST_HEARTBEAT_PARAM
-from letta.errors import ContextWindowExceededError, ConversationLockLostError, InsufficientCreditsError, LLMError
+from letta.errors import ContextWindowExceededError, ConversationLockLostError, InsufficientCreditsError, LLMError, LLMRequestStoppedError
 from letta.helpers import ToolRulesSolver
 from letta.helpers.datetime_helpers import get_utc_time, get_utc_timestamp_ns, ns_to_ms
 from letta.helpers.reasoning_helper import scrub_inner_thoughts_from_messages
@@ -260,7 +260,7 @@ class LettaAgentV2(BaseAgentV2):
         response_letta_messages = []
         credit_task = None
         max_steps = clamp_max_steps(max_steps)
-        self.run_limits = await _sec.load_run_limits(self)
+        self.run_limits = await _sec.load_run_limits(self, run_id=run_id)
         self.token_budget = self.run_limits.budget
         for i in range(max_steps):
             _trip = _sec.check_run_limits(getattr(self, "run_limits", None))
@@ -428,7 +428,7 @@ class LettaAgentV2(BaseAgentV2):
             parse_and_strip_skill_state(in_context_messages, self.tool_rules_solver)
             credit_task = None
             max_steps = clamp_max_steps(max_steps)
-            self.run_limits = await _sec.load_run_limits(self)
+            self.run_limits = await _sec.load_run_limits(self, run_id=run_id)
             self.token_budget = self.run_limits.budget
             for i in range(max_steps):
                 _trip = _sec.check_run_limits(getattr(self, "run_limits", None))
@@ -789,6 +789,12 @@ class LettaAgentV2(BaseAgentV2):
                     agent_id=self.agent_state.id, message_ids=self.agent_state.message_ids, actor=self.actor
                 )
             step_progression, step_metrics = await self._step_checkpoint_finish(step_metrics, agent_step_span, logged_step)
+        except LLMRequestStoppedError:
+            if run_id:
+                await self._check_run_cancellation(run_id)  # writes the event if the app was revoked
+            self.should_continue = False
+            self.stop_reason = LettaStopReason(stop_reason=StopReasonType.cancelled.value)
+            return
         except Exception as e:
             caught_exception = e
             self.logger.warning(f"Error during step processing: {describe_error(e)}")
