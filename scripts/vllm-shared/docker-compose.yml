@@ -1,0 +1,99 @@
+# One vLLM server shared by several products, behind an encrypting proxy with one key per product.
+# NOT YET RUN WITH A GPU: only with a stand-in for vLLM. Replace every PIN_ME value before use.
+#
+#   product servers ──TLS, own key──> vllm-proxy ──(internal network, vLLM's key)──> vllm
+#
+# This is its own compose project, on the machine that has the GPU. The products run elsewhere.
+name: vllm-shared
+
+services:
+  vllm-proxy:
+    # nginx 1.30.9 or newer: older ones have known faults in the encryption that is used here
+    image: nginxinc/nginx-unprivileged@sha256:PIN_ME
+    entrypoint: ["/bin/sh", "/proxy/entrypoint.sh"]
+    ports: ["${PROXY_BIND:?set PROXY_BIND to the private address the products use}:8443:8443"]
+    environment:
+      - PROXY_PRODUCTS=/config/products
+      - PROXY_KEYS=/config/keys
+      - PROXY_UPSTREAM_KEY=/config/upstream/key
+      - PROXY_TLS=/config/tls
+      - PROXY_RUN=/tmp/vllm-proxy
+      # an address, not a name: a name is looked up once, and not at all while vLLM is stopped
+      - VLLM_UPSTREAM_HOST=${VLLM_ADDRESS:-10.213.77.10}:8000
+    volumes:
+      - ./proxy:/proxy:ro
+      # Whole folders, not single files: a replaced file inside a mounted folder is seen by a
+      # reload; a replaced file that is itself the mount is not. User 101 must be able to read them.
+      - ${PROXY_CONFIG_DIR:?set PROXY_CONFIG_DIR}:/config:ro
+    read_only: true
+    # 2 MB for each request at once of all products together, and a little more. The proxy checks it
+    tmpfs: ["/tmp:size=96m,uid=101,mode=0700"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    user: "101:101"
+    mem_limit: 384m
+    pids_limit: 64
+    cpus: 1
+    logging: &a_log_with_an_end {driver: json-file, options: {max-size: 50m, max-file: "5"}}
+    networks: [edge, inference]
+    depends_on: {vllm: {condition: service_healthy}}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8081/healthz"]
+      interval: 15s
+      timeout: 5s
+    restart: unless-stopped
+
+  vllm:
+    # Same settings as docker-compose.vllm.yml; the values marked PIN_ME come from the GPU tests.
+    image: vllm/vllm-openai@sha256:PIN_ME
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        VLLM_API_KEY="$$(cat /run/upstream/key)" && [ -n "$$VLLM_API_KEY" ] && export VLLM_API_KEY &&
+        exec vllm serve /models/${VLLM_MODEL_DIR:?set VLLM_MODEL_DIR}
+        --served-model-name ${VLLM_SERVED_NAME:?set VLLM_SERVED_NAME}
+        --host 0.0.0.0 --port 8000 --max-model-len ${VLLM_MAX_MODEL_LEN:-32768}
+        --enable-auto-tool-choice --tool-call-parser ${VLLM_TOOL_PARSER:?set VLLM_TOOL_PARSER}
+        --limit-mm-per-prompt '{"image":0,"video":0,"audio":0}' --uvicorn-log-level warning
+    environment:
+      - HF_HUB_OFFLINE=1
+      - TRANSFORMERS_OFFLINE=1
+      - VLLM_NO_USAGE_STATS=1
+      - DO_NOT_TRACK=1
+      - VLLM_SERVER_DEV_MODE=0
+      - VLLM_ALLOW_RUNTIME_LORA_UPDATING=False
+      - VLLM_MEDIA_URL_ALLOW_REDIRECTS=0
+      - VLLM_MAX_N_SEQUENCES=1          # one request can't ask for thousands of answers and hold up everybody
+      - HOME=/tmp
+      - HF_HOME=/tmp/hf
+      - XDG_CACHE_HOME=/tmp/cache
+    volumes:
+      - ${VLLM_WEIGHTS_DIR:?set VLLM_WEIGHTS_DIR}:/models:ro
+      - ${PROXY_CONFIG_DIR}/upstream:/run/upstream:ro   # vLLM's own key only, never a product's
+    read_only: true
+    tmpfs: ["/tmp:size=8g"]
+    shm_size: 8g
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    user: "2000:0"                      # the ordinary user of vLLM's own image
+    mem_limit: 24g
+    pids_limit: 4096
+    logging: *a_log_with_an_end
+    deploy: {resources: {reservations: {devices: [{driver: nvidia, count: 1, capabilities: [gpu]}]}}}
+    networks: {inference: {ipv4_address: "${VLLM_ADDRESS:-10.213.77.10}"}}
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5).status == 200 else 1)"]
+      interval: 15s
+      timeout: 10s
+      retries: 120                        # a large model can take half an hour to start
+      start_period: 120s
+    restart: unless-stopped
+
+networks:
+  edge: {}
+  inference:                    # vLLM has no route out, and nothing but the proxy can reach it
+    internal: true
+    enable_ipv6: false
+    ipam: {config: [{subnet: "${VLLM_SUBNET:-10.213.77.0/28}"}]}   # any small range that this machine doesn't use
+    driver_opts:                # without this, every user of this machine could still reach vLLM. Needs Docker 28
+      com.docker.network.bridge.gateway_mode_ipv4: isolated

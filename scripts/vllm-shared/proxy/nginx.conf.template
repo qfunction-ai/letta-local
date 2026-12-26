@@ -1,0 +1,160 @@
+# vLLM proxy. Rendered by render.sh; don't edit the rendered copy.
+#
+# It is the only way to reach vLLM. It accepts TLS only, knows each product by its own key, limits
+# each product separately, and passes on exactly three endpoints. vLLM's own key never leaves this side.
+worker_processes 1;
+pid __OUT__/nginx.pid;
+# its lines hold the whole address of a request, so only what stops the proxy is written
+error_log stderr alert;
+# after a reload, requests in progress may finish, but no longer than this
+worker_shutdown_timeout 900s;
+
+events { worker_connections 4096; }
+
+http {
+    server_tokens off;
+    access_log off;
+    default_type application/json;
+
+    client_body_temp_path __OUT__/body;
+    proxy_temp_path       __OUT__/proxy;
+    proxy_max_temp_file_size 0;                    # a reply is never kept on the disk for a slow reader
+    proxy_ignore_headers  X-Accel-Redirect;
+    fastcgi_temp_path     __OUT__/fastcgi;
+    uwsgi_temp_path       __OUT__/uwsgi;
+    scgi_temp_path        __OUT__/scgi;
+
+    # "Bearer <key>" entries are longer than nginx's default bucket
+    map_hash_bucket_size 128;
+    # The log: whose key, from where, what, result and time. Never a header, a query string or a body.
+    # An unknown path isn't shown: somebody may have typed a key into the address.
+    map $uri $shown_path {
+        default              "(another path)";
+        /v1/models           $uri;
+        /v1/chat/completions $uri;
+        /tokenize            $uri;
+        /__bad_request       "(not readable)";
+    }
+    log_format brief '$time_iso8601 product="$key_product" from=$remote_addr $request_method "$shown_path" $status ${request_time}s in=$request_length out=$bytes_sent';
+
+    map $http_authorization $key_product {
+        default "";
+        include __OUT__/keys.map;
+    }
+    # A key counts only from its own product's addresses. From anywhere else it is answered like a
+    # wrong key, and the log line names the product whose key was tried.
+    map $key_product $product {
+        default "";
+        include __OUT__/where.map;
+    }
+    include __OUT__/zones.conf;
+    limit_conn_status 429;
+    limit_req_status  429;
+
+    upstream vllm_backend {
+        server __UPSTREAM__;
+        keepalive 16;
+        keepalive_timeout 4s;   # vLLM closes an idle connection after 5: a request must never meet that
+    }
+
+    server {
+        listen __PORT__ ssl;
+        server_name _;
+        merge_slashes off;
+        access_log /dev/stdout brief;
+
+        ssl_certificate     __TLS__/server.crt;
+        ssl_certificate_key __TLS__/server.key;
+        ssl_protocols       TLSv1.2 TLSv1.3;
+        ssl_ciphers         ECDHE+AESGCM:ECDHE+CHACHA20;   # recorded traffic stays closed, also with the certificate's key
+        ssl_session_tickets off;
+
+        client_max_body_size 2m;      # vLLM's --max-model-len is the token limit
+        client_body_timeout  30s;
+        send_timeout         600s;    # a reader may pause
+        proxy_connect_timeout 5s;
+        client_header_timeout 5s;     # whoever only begins a request holds a place, and no limit counts that
+
+        error_page 400 414 494 497 = /__bad_request;   # not a named location: nginx can't send an unreadable address to one
+        error_page 401 = @no_key;
+        error_page 403 405 = @not_allowed;
+        error_page 413 = @too_large;
+        error_page 429 = @busy;
+        error_page 500 501 = @failed;
+        error_page 502 = @unavailable;
+        error_page 504 = @too_slow;
+
+        location = /v1/models {
+            if ($product = "") { return 401; }
+            if ($request_method != GET) { return 403; }
+            include __OUT__/limits.conf;
+            proxy_pass_request_headers off;
+            proxy_set_header Content-Type application/json;
+            include __OUT__/upstream_auth.conf;
+            proxy_set_header Host vllm;
+            proxy_set_header Connection "";
+            proxy_http_version 1.1;
+            proxy_next_upstream off;
+            proxy_read_timeout 30s;
+            proxy_pass http://vllm_backend/v1/models;
+        }
+
+        location = /v1/chat/completions {
+            if ($product = "") { return 401; }
+            if ($request_method != POST) { return 403; }
+            include __OUT__/limits.conf;
+            proxy_pass_request_headers off;
+            proxy_set_header Content-Type application/json;
+            include __OUT__/upstream_auth.conf;
+            proxy_set_header Host vllm;
+            proxy_set_header Connection "";
+            proxy_http_version 1.1;
+            proxy_buffering off;          # pass a stream on as it arrives
+            proxy_next_upstream off;      # never run one generation twice
+            proxy_read_timeout 900s;      # a whole reply can take minutes before its first byte
+            proxy_pass http://vllm_backend/v1/chat/completions;
+        }
+
+        # how many tokens a text has. It needs no graphics card, but the processor that serves everybody
+        location = /tokenize {
+            if ($product = "") { return 401; }
+            if ($request_method != POST) { return 403; }
+            client_max_body_size 512k;
+            include __OUT__/tokenize_limits.conf;
+            proxy_pass_request_headers off;
+            proxy_set_header Content-Type application/json;
+            include __OUT__/upstream_auth.conf;
+            proxy_set_header Host vllm;
+            proxy_set_header Connection "";
+            proxy_http_version 1.1;
+            proxy_next_upstream off;
+            proxy_read_timeout 30s;
+            proxy_pass http://vllm_backend/tokenize;
+        }
+
+        location / {
+            if ($product = "") { return 401; }
+            return 403;
+        }
+
+        location = /__bad_request { return 400 '{"error":{"type":"bad_request","message":"bad request; this address accepts HTTPS only, and no very long headers"}}'; }
+        location @no_key      { return 401 '{"error":{"type":"unauthorized","message":"a valid key is required"}}'; }
+        location @not_allowed { return 403 '{"error":{"type":"forbidden","message":"this request is not allowed"}}'; }
+        location @too_large   { return 413 '{"error":{"type":"too_large","message":"the request is too large"}}'; }
+        location @busy        { add_header Retry-After 5 always; return 429 '{"error":{"type":"rate_limited","message":"too many requests for this key, at once or in one second"}}'; }
+        location @failed      { return 500 '{"error":{"type":"failed","message":"the proxy failed to handle the request"}}'; }
+        # "-": vLLM never got the request. Only then may a client send it again: a request that vLLM broke off
+        # may be the one that broke vLLM, and one that took too long may be done
+        location @too_slow    { if ($upstream_connect_time = "-") { return 503 '{"error":{"type":"unavailable","message":"the model server is not reachable"}}'; }
+                                add_header x-should-retry false always; return 504 '{"error":{"type":"timeout","message":"the model server took too long"}}'; }
+        location @unavailable { if ($upstream_connect_time = "-") { return 503 '{"error":{"type":"unavailable","message":"the model server is not reachable"}}'; }
+                                add_header x-should-retry false always; return 504 '{"error":{"type":"broken_off","message":"the model server broke off"}}'; }
+    }
+
+    # for the container's own health check; not reachable from outside it
+    server {
+        listen 127.0.0.1:__HEALTH_PORT__;
+        location = /healthz { return 200 '{"status":"ok"}'; }
+        location / { return 404; }
+    }
+}
