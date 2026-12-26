@@ -297,6 +297,7 @@ class ModelSettings(BaseSettings):
     vllm_models_without_thinking_level: str = ""  # these never get a level
     vllm_models_that_always_think: str = ""  # these can't stop, so "off" is sent as the level "low"
     vllm_models_without_kept_thinking: str = ""  # these don't get their thinking back between two tool calls
+    vllm_word_streaming: bool = True  # answers word by word, for a caller that asks for them
 
     # SGLang
     sglang_api_base: Optional[str] = None

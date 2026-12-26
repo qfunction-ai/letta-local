@@ -314,6 +314,9 @@ class StreamingCanaryFilter:
         L = len(canary_value) if canary_value else 0
         self._holdback = max(L + (L - 1) * _MAX_GAP - 1, 0)
         self._buffer: str = ""
+        # The end of what is out already. The next text is checked together with
+        # it: a canary can begin in one step's text and end in the next one's.
+        self._sent: str = ""
         self._warning_appended = False
         # v0.16.37 Part B: full-text accumulator for the skeleton tier.
         # The skeleton check runs at flush(), when the full text is known —
@@ -338,10 +341,17 @@ class StreamingCanaryFilter:
         self._buffer += text
         detected = False
 
-        # Check for the canary (obfuscation-tolerant) in the buffer
-        if self._pattern.search(self._buffer):
-            self._buffer = self._pattern.sub(REDACTED_CANARY, self._buffer)
-            detected = True
+        # Check for the canary (obfuscation-tolerant) in the buffer. What is out
+        # already stays out: only the rest of such a match is replaced.
+        the_text, the_start = self._sent + self._buffer, len(self._sent)
+        the_parts = []
+        for a_match in self._pattern.finditer(the_text):
+            if a_match.end() <= the_start:
+                continue
+            the_parts += [the_text[the_start : max(a_match.start(), the_start)], REDACTED_CANARY]
+            the_start, detected = a_match.end(), True
+        if detected:
+            self._buffer = "".join(the_parts) + the_text[the_start:]
 
         # Emit all but the holdback (might be start of a split canary)
         if len(self._buffer) <= self._holdback:
@@ -349,7 +359,21 @@ class StreamingCanaryFilter:
 
         emit = self._buffer[: len(self._buffer) - self._holdback]
         self._buffer = self._buffer[len(self._buffer) - self._holdback :]
+        self._remember(emit)
         return emit, detected
+
+    def _remember(self, the_text: str) -> None:
+        self._sent = (self._sent + the_text)[-self._holdback :] if self._holdback else ""
+
+    def release(self) -> str:
+        """What is held back, when the text before a call or before the next step is over."""
+        the_text, self._buffer = self._buffer, ""
+        self._remember(the_text)
+        return the_text
+
+    def drop(self) -> None:
+        """The answer broke off: nobody can say what the rest of it would have been."""
+        self._buffer, self._warning_appended = "", False
 
     def flush(self) -> str:
         """Flush remaining buffer content. Call once when the stream ends.

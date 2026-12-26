@@ -61,7 +61,7 @@ from letta.server.rest_api.utils import capture_sentry_exception
 from letta.services.conversation_manager import ConversationManager
 from letta.services.lock_renewal import keep_the_lock
 from letta.services.run_manager import RunManager
-from letta.settings import settings
+from letta.settings import model_settings, settings
 from letta.utils import safe_create_task
 
 logger = get_logger(__name__)
@@ -651,7 +651,7 @@ class StreamingService:
             # Create a copy of agent state with the overridden llm_config
             agent = agent.model_copy(update={"llm_config": override_llm_config})
 
-        model_compatible_token_streaming = self._is_token_streaming_compatible(agent)
+        model_compatible_token_streaming = self._is_token_streaming_compatible(agent, is_answered_whole=request._is_answered_whole)
         route_class = "background" if request.background else "foreground"
 
         # Determine lock key: use conversation_id if provided, else agent_id if should_lock
@@ -1722,7 +1722,7 @@ class StreamingService:
 
         return error_aware_stream()
 
-    def _is_token_streaming_compatible(self, agent: AgentState) -> bool:
+    def _is_token_streaming_compatible(self, agent: AgentState, is_answered_whole: bool = False) -> bool:
         """Check if agent's model supports token-level streaming."""
         base_compatible = agent.llm_config.model_endpoint_type in [
             "anthropic",
@@ -1739,7 +1739,14 @@ class StreamingService:
             "google_ai",
             "google_vertex",
         ]
-        return base_compatible or google_letta_v1
+        # The older types have no filter for words. Without a reader, vLLM writes the whole answer.
+        vllm_letta_v1 = (
+            agent.agent_type == AgentType.letta_v1_agent
+            and agent.llm_config.model_endpoint_type == "vllm"
+            and model_settings.vllm_word_streaming
+            and not is_answered_whole
+        )
+        return base_compatible or google_letta_v1 or vllm_letta_v1
 
     @staticmethod
     def _map_sse_error_type_to_disconnect_reason(error_type: Optional[str]) -> str:

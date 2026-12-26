@@ -479,6 +479,7 @@ async def _handle_chat_completion(
         stream_tokens=True,
         llm_timeout_seconds=request.llm_timeout_seconds,
     )
+    letta_request._is_answered_whole = not request.stream
 
     streaming_service = StreamingService(server)
     if request.stream:

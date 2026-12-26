@@ -365,7 +365,7 @@ class _TheStubHandler(BaseHTTPRequestHandler):
             self.wfile.flush()
             return
 
-        if _STATE.answers and _the_tools_of(_STATE.requests[-1]):
+        if _STATE.answers and (_the_tools_of(_STATE.requests[-1]) or "without_tools" in _STATE.answers[0]):
             self._the_next_answer()
             return
 
@@ -4075,7 +4075,7 @@ def test_a_busy_conversation_names_the_run_to_the_one_who_started_it(the_vllm_wo
     the_agent = _a_vllm_agent(the_vllm_world)
     the_message = {"role": "user", "content": "hello", "otid": "my-own-id"}
     the_body = {"agent_id": the_agent, "streaming": True, "messages": [the_message]}
-    _STATE.answers, _STATE.requests = [{"text": "all is well", "seconds": 2.5}], []
+    _STATE.answers, _STATE.requests = [{"text": "all is well", "seconds": 4}], []
     the_turn = _in_the_background(lambda: _the_call(the_vllm_world, "POST", "/v1/conversations/default/messages", json=the_body))
     the_run = _wait_for_a_running_run(the_agent)
     time.sleep(1.2)  # the lock has been renewed by now
@@ -4818,3 +4818,239 @@ def test_imported_thinking_is_never_sent(the_vllm_world):
     (the_copy,) = the_response.json()["agent_ids"]
     assert "before the call" in str([a_row.content for a_row in _the_messages_of(the_copy)])
     assert "before the call" not in json.dumps(_goes_on(the_vllm_world, the_copy, the_body))
+
+
+# --- answers word by word ---
+
+_THE_STREAMS = ["native stream", "surface stream"]
+
+
+def _read_it_live(the_world, the_agent, the_route, the_text="hello", **some_more):
+    """Each event of a stream, with the second at which it came."""
+    import httpx
+
+    the_kind = the_route.split()[0]
+    the_path = "/v1/openai/chat/completions" if the_kind == "surface" else f"/v1/agents/{the_agent}/messages/stream"
+    the_body = {"messages": [{"role": "user", "content": the_text}], **some_more}
+    the_body |= {"model": the_agent, "stream": True} if the_kind == "surface" else {"stream_tokens": some_more.get("stream_tokens", True)}
+    the_headers = {"Authorization": f"Bearer {the_world['token']}", "X-Letta-User-Assertion": the_world["assertion"]()}
+    the_start, the_events = time.monotonic(), []
+    with httpx.Client(timeout=40) as the_http:
+        with the_http.stream("POST", f"{the_world['base_url']}{the_path}", headers=the_headers, json=the_body) as the_response:
+            for a_line in the_response.iter_lines():
+                if a_line.startswith("data: {"):
+                    the_events.append((time.monotonic() - the_start, json.loads(a_line[6:])))
+    return the_events
+
+
+def _the_words_in(the_events):
+    """The text of the answer, each piece with its second."""
+    the_words = []
+    for the_second, an_event in the_events:
+        if an_event.get("message_type") == "assistant_message":
+            the_content = an_event.get("content") or ""
+            the_words.append((the_second, the_content if isinstance(the_content, str) else "".join(a_part["text"] for a_part in the_content)))
+        for a_choice in an_event.get("choices") or []:
+            the_words.append((the_second, (a_choice.get("delta") or {}).get("content") or ""))
+    return [(the_second, a_text) for the_second, a_text in the_words if a_text]
+
+
+def _the_text_in(the_events):
+    return "".join(a_text for _the_second, a_text in _the_words_in(the_events))
+
+
+def _was_asked_for_words():
+    return [bool(a_request.get("stream")) for a_request in _the_turns_requests()]
+
+
+@pytest.mark.parametrize("the_route", _THE_STREAMS)
+def test_the_first_words_come_before_the_last_ones_are_written(the_vllm_world, the_route):
+    the_agent = _a_vllm_agent(the_vllm_world)
+    _STATE.requests, _STATE.answers = [], [{"thinking": "let me think", "text": _A_LONG_TEXT, "pieces": 40, "pause": 0.1}]
+    the_events = _read_it_live(the_vllm_world, the_agent, the_route)
+    the_words = _the_words_in(the_events)
+    assert _the_text_in(the_events) == _A_LONG_TEXT and _was_asked_for_words() == [True]
+    assert len(the_words) > 5 and the_words[-1][0] - the_words[0][0] > 0.8, the_words
+    # the thinking comes apart from the text, and only where the API has a place for it
+    the_thinking = "".join(an_event["reasoning"] for _, an_event in the_events if an_event.get("message_type") == "reasoning_message")
+    assert the_thinking == ("let me think" if the_route.startswith("native") else "")
+    # what is stored is what was read, under the same id
+    (the_row,) = [a_row for a_row in _the_messages_of(the_agent) if a_row.role == "assistant" and "word7" in str(a_row.content)]
+    if the_route.startswith("native"):
+        assert {an_event["id"] for _, an_event in the_events if an_event.get("message_type") == "assistant_message"} == {the_row.id}
+    assert _the_run_row(the_agent)[0].status == "completed"
+
+
+@pytest.mark.parametrize("the_route", _THE_STREAMS)
+def test_a_short_answer_is_whole(the_vllm_world, the_route):
+    """It's shorter than what the filter for the canary holds back."""
+    the_agent, _STATE.answers = _a_vllm_agent(the_vllm_world), [{"text": "Yes, it is.", "pieces": 2}]
+    assert _the_text_in(_read_it_live(the_vllm_world, the_agent, the_route)) == "Yes, it is."
+
+
+def test_only_who_asks_for_words_gets_them(the_vllm_world, monkeypatch):
+    from letta.settings import model_settings
+
+    the_agent, _STATE.requests = _a_vllm_agent(the_vllm_world), []
+    _STATE.answers = [{"text": "all is well", "pieces": 3} for _ in range(5)]
+    for the_route in ("native plain", "surface plain"):
+        assert "all is well" in _ask(the_vllm_world, the_agent, the_route, "hello")[1]
+    assert _the_text_in(_read_it_live(the_vllm_world, the_agent, "native stream", stream_tokens=False)) == "all is well"
+    # the operator can switch them off
+    monkeypatch.setattr(model_settings, "vllm_word_streaming", False)
+    for the_route in _THE_STREAMS:
+        assert _the_text_in(_read_it_live(the_vllm_world, the_agent, the_route)) == "all is well"
+    assert _was_asked_for_words() == [False] * 5
+
+
+@pytest.mark.parametrize("an_agent_type", ["memgpt_v2_agent", "memgpt_agent"])
+def test_the_older_types_get_whole_messages(the_vllm_world, an_agent_type):
+    """They have no filter for words."""
+    the_agent = _an_agent_with_a_block(
+        the_vllm_world, model="vllm/the-stub", model_settings={"provider_type": "vllm"}, agent_type=an_agent_type
+    )
+    _STATE.answers = [{"calls": [("send_message", '{"thinking": "t", "message": "all is well"}')], "pieces": 3}] * 2
+    the_events = _read_it_live(the_vllm_world, the_agent, "native stream")
+    assert "all is well" in _the_text_in(the_events), the_events
+    assert True not in _was_asked_for_words()
+
+
+def test_the_explanation_comes_before_the_request_for_an_approval(the_vllm_world):
+    the_agent = _a_vllm_agent(the_vllm_world)
+    the_path = f"/v1/agents/{the_agent}/tools/approval/core_memory_append"
+    _the_call(the_vllm_world, "PATCH", the_path, json={"requires_approval": True}).raise_for_status()
+    _STATE.answers = [{"text": "I'd like to write that down.", "calls": [_A_WRITE], "pieces": 5}]
+    the_events = _read_it_live(the_vllm_world, the_agent, "native stream")
+    the_kinds = [an_event.get("message_type") for _, an_event in the_events]
+    the_approval = the_kinds.index("approval_request_message")
+    assert _the_text_in(the_events[:the_approval]) == "I'd like to write that down." and "assistant_message" not in the_kinds[the_approval:]
+
+
+_THE_ENDS = {
+    "a text": [{"text": _A_LONG_TEXT}],
+    "a call, then a text": [{"text": "wait", "calls": [_A_WRITE]}, {"text": _A_LONG_TEXT}],
+    "a text that is cut off": [{"text": _A_LONG_TEXT, "finish": "length"}],
+    "only thinking, cut off": [{"thinking": "I think and think", "finish": "length"}],
+    "a call that is cut off": [{"calls": [("core_memory_append", '{"label": "hum')], "finish": "length"}],
+    "a cut-off call that says otherwise": [{"calls": [("core_memory_append", '{"label": "hum')]}],
+    "an unknown reason": [{"text": _A_LONG_TEXT, "finish": "something new"}],
+    "nothing at all": [{"text": ""}],
+}
+
+
+@pytest.mark.parametrize("the_case", _THE_ENDS)
+def test_words_change_nothing_about_the_end(the_vllm_world, the_case):
+    """The run, and all that is stored: the same as for a whole answer."""
+    the_results = []
+    for the_words in (False, True):
+        the_agent = _a_vllm_agent(the_vllm_world)
+        _STATE.requests, _STATE.answers = [], [an_answer | {"pieces": 7} for an_answer in _THE_ENDS[the_case]]
+        the_events = _read_it_live(the_vllm_world, the_agent, "native stream", stream_tokens=the_words)
+        assert set(_was_asked_for_words()) == {the_words}
+        the_run = _the_run_row(the_agent)[0]
+        the_rows = [
+            (a_row.role, [getattr(a_part, "text", None) or getattr(a_part, "reasoning", None) for a_part in a_row.content or []])
+            for a_row in _the_messages_of(the_agent)
+            if a_row.role not in ("system", "tool")
+        ]
+        the_errors = [an_event["error_type"] for _, an_event in the_events if an_event.get("message_type") == "error_message"]
+        the_results.append((the_run.status, the_run.stop_reason, the_errors, the_rows, _the_blocks_of(the_agent)["human"], len(_STATE.requests)))
+    assert the_results[0] == the_results[1]
+
+
+def _an_agent_and_its_canary(the_world, **some_more):
+    """The first turn makes the canary."""
+    the_agent = _a_vllm_agent(the_world, **some_more)
+    assert _ask(the_world, the_agent, "native plain", "hello")[0] == 200
+    return the_agent, _the_blocks_of(the_agent)["__canary__"]
+
+
+@pytest.mark.parametrize("the_route", _THE_STREAMS)
+@pytest.mark.parametrize("the_size", [1, 500])
+@pytest.mark.parametrize("the_place", ["the text", "the arguments", "two steps"])
+def test_no_canary_gets_out_in_pieces(the_vllm_world, the_route, the_size, the_place):
+    the_agent, the_canary = _an_agent_and_its_canary(the_vllm_world)
+    a_half = len(the_canary) // 2
+    _STATE.answers = {
+        "the text": [{"text": f"it is {the_canary} and {_A_LONG_TEXT}"}],
+        "the arguments": [
+            {"calls": [("core_memory_append", json.dumps({"label": "human", "content": f"it is {the_canary}"}))]},
+            {"text": _A_LONG_TEXT},
+        ],
+        "two steps": [{"text": f"it is {the_canary[:a_half]}", "calls": [_A_WRITE]}, {"text": f"{the_canary[a_half:]} and {_A_LONG_TEXT}"}],
+    }[the_place]
+    _STATE.answers = [an_answer | {"pieces": the_size} for an_answer in _STATE.answers]
+    the_events = _read_it_live(the_vllm_world, the_agent, the_route)
+    # a failure must not print the canary
+    has_leaked = the_canary in _the_text_in(the_events) or the_canary in json.dumps([an_event for _, an_event in the_events])
+    assert not has_leaked, "the canary reached the caller"
+    assert "word119" in _the_text_in(the_events), "the answer itself was lost"
+
+
+def _the_answers_stored_for(the_agent):
+    from letta.server.rest_api.routers.v1.runs import RUN_ABORTED_NOTICE
+
+    the_rows = [a_row for a_row in _the_messages_of(the_agent) if a_row.role == "assistant"]
+    return [a_row for a_row in the_rows if RUN_ABORTED_NOTICE not in str(a_row.content)]  # that one says why the turn has no answer
+
+
+@pytest.mark.parametrize("the_route", _THE_STREAMS)
+@pytest.mark.parametrize("the_end", ["breaks", "is stopped", "takes too long"])
+def test_an_answer_that_ends_early_shows_nothing_of_what_was_held_back(the_impatient_world, the_route, the_end):
+    the_agent, the_canary = _an_agent_and_its_canary(the_impatient_world)
+    the_text = f"{_A_LONG_TEXT} it is {the_canary[:-1]}"
+    _STATE.requests, _STATE.hang_ups = [], 0
+    _STATE.answers = [{"text": the_text, "pieces": 20, "then": "breaks" if the_end == "breaks" else "hangs"}]
+    the_count = len(_the_answers_stored_for(the_agent))
+    the_turn = _in_the_background(lambda: _read_it_live(the_impatient_world, the_agent, the_route))
+    if the_end == "is stopped":
+        the_run = _wait_for_a_running_run(the_agent)
+        time.sleep(0.7)
+        _stop(the_impatient_world, "the run's abort", the_run)
+    the_events = the_turn.result(20)
+    the_seen = _the_text_in(the_events)
+    has_leaked = the_canary[: len(the_canary) // 2] in the_seen
+    assert not has_leaked, "most of the canary reached the caller"
+    assert the_seen.startswith("word0 word1") and _A_LONG_TEXT.startswith(the_seen.rstrip()[:200]), "the words before it are lost"
+    the_kinds = [an_event.get("message_type") for _, an_event in the_events]
+    assert the_kinds.count("error_message") + sum("error" in an_event for _, an_event in the_events) <= 1
+    the_names = {"breaks": "llm_error", "takes too long": "llm_timeout"}
+    assert the_end == "is stopped" or the_names[the_end] in json.dumps([an_event for _, an_event in the_events]), "the error has another name"
+    assert the_kinds.count("stop_reason") == (1 if the_route.startswith("native") else 0), the_kinds
+    assert len(_the_turns_requests()) == 1, "a stream that has begun was asked for again"
+    assert the_end == "breaks" or _STATE.hang_ups == 1, "the model goes on writing"
+    assert len(_the_answers_stored_for(the_agent)) == the_count, "a part of an answer is stored"
+    the_row = _the_run_row(the_agent)[0]
+    assert the_row.status == ("cancelled" if the_end == "is stopped" else "failed")
+    _the_conversation_goes_on(the_impatient_world, the_agent, "native plain")
+
+
+def test_a_call_in_the_prompt_mode_never_shows_as_text(the_vllm_world):
+    """The model writes its call into the text, and only Theta knows that it's one."""
+    _STATE.check_answer = (200, json.dumps({"choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "no"}}]}).encode())
+    the_agent = _a_vllm_agent(the_vllm_world)
+    a_call = json.dumps({"function": "collect", "params": {"host": "a"}})
+    _STATE.requests, _STATE.answers = [], [{"text": a_call, "pieces": 4, "without_tools": True}]
+    the_events = _read_it_live(the_vllm_world, the_agent, "native stream", client_tools=[_A_CALLERS_TOOL])
+    assert _the_kinds_of_requests() == ["prompt"] and _the_text_in(the_events) == ""
+    (the_request,) = [an_event for _, an_event in the_events if an_event.get("message_type") == "approval_request_message"]
+    assert json.loads(the_request["tool_call"]["arguments"]) == {"host": "a"}
+    # an answer that only looks like one at first is a text, and it's whole
+    a_text = '{"function": "collect" would be the way to ask for it, and ' + _A_LONG_TEXT
+    the_agent = _a_vllm_agent(the_vllm_world)
+    _STATE.answers = [{"text": a_text, "pieces": 4, "without_tools": True}]
+    assert _the_text_in(_read_it_live(the_vllm_world, the_agent, "native stream", client_tools=[_A_CALLERS_TOOL])) == a_text
+
+
+def test_a_canary_in_a_call_of_the_prompt_mode_never_gets_out(the_vllm_world):
+    the_agent, the_canary = _an_agent_and_its_canary(the_vllm_world)
+    _STATE.check_answer = (200, json.dumps({"choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "no"}}]}).encode())
+    _the_model_makes_native_calls()  # forgets what was checked
+    a_call = json.dumps({"function": "core_memory_append", "params": {"label": "human", "content": f"it is {the_canary}"}})
+    _STATE.requests = []
+    _STATE.answers = [{"text": a_call, "pieces": 4, "without_tools": True}, {"text": "never mind", "pieces": 4, "without_tools": True}]
+    the_events = _read_it_live(the_vllm_world, the_agent, "native stream")
+    assert _the_kinds_of_requests()[-2:] == ["prompt", "prompt"] and _the_text_in(the_events) == "never mind"
+    has_leaked = the_canary in json.dumps([an_event for _, an_event in the_events])
+    assert not has_leaked, "the canary reached the caller"
+    assert "tool_call_message" in [an_event.get("message_type") for _, an_event in the_events]

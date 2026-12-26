@@ -825,7 +825,12 @@ class LettaAgentV3(LettaAgentV2):
             # the filter runs. This rolling buffer catches canary tokens split
             # across chunk boundaries before they reach the client.
             _canary_filter = None
-            _last_assistant_step_id = None
+            _the_last_piece: Optional[LettaMessage] = None  # of the text: what is held back goes out under the same id
+
+            def _the_rest_of_the_text() -> Optional[LettaMessage]:
+                the_text = _canary_filter.release() if _canary_filter is not None and _the_last_piece is not None else ""
+                return _the_last_piece.model_copy(update={"content": the_text}) if the_text else None
+
             _canary_value = getattr(self.canary_checker, "canary_value", None) if hasattr(self, "canary_checker") else None
             if _canary_value:
                 from letta.security.canary_output_filter import StreamingCanaryFilter
@@ -891,9 +896,18 @@ class LettaAgentV3(LettaAgentV2):
                     # across chunk boundaries. Non-assistant chunks pass through.
                     if _canary_filter and isinstance(chunk, LettaMessage):
                         from letta.schemas.letta_message import MessageType
-                        if chunk.message_type == MessageType.assistant_message:
-                            if chunk.step_id:
-                                _last_assistant_step_id = chunk.step_id
+
+                        # A call or its result comes when the model has finished its text: the
+                        # rest of the text goes first, so that a person can read why it asks.
+                        _is_text = chunk.message_type == MessageType.assistant_message
+                        _is_thinking = chunk.message_type in (MessageType.reasoning_message, MessageType.hidden_reasoning_message)
+                        _is_the_same_text = _is_text and _the_last_piece is not None and chunk.id == _the_last_piece.id
+                        if not (_is_thinking or _is_the_same_text) and (_the_rest := _the_rest_of_the_text()) is not None:
+                            response_letta_messages.append(_the_rest)
+                            yield f"data: {_the_rest.model_dump_json()}\n\n"
+
+                        if _is_text:
+                            _the_last_piece = chunk
                             chunk_content = str(chunk.content) if chunk.content else ""
                             safe_text, detected = _canary_filter.feed(chunk_content)
                             if detected:
@@ -916,7 +930,14 @@ class LettaAgentV3(LettaAgentV2):
 
                 # Check if step was cancelled - break out of the step loop
                 if not self.should_continue and self.stop_reason.stop_reason == StopReasonType.cancelled.value:
+                    if _canary_filter is not None:
+                        _canary_filter.drop()
                     break
+
+                # The step is stored, so the caller gets the whole of its text
+                if (_the_rest := _the_rest_of_the_text()) is not None:
+                    response_letta_messages.append(_the_rest)
+                    yield f"data: {_the_rest.model_dump_json()}\n\n"
 
                 # refresh in-context messages (TODO: remove?)
                 # in_context_messages = await self._refresh_messages(in_context_messages)
@@ -930,14 +951,11 @@ class LettaAgentV3(LettaAgentV2):
                 if i == max_steps - 1 and self.stop_reason is None:
                     self.stop_reason = self._no_step_is_left()
 
-            # Security: flush the streaming canary filter. Emits the held-back
-            # tail (the filter delays content by the holdback window) and, if a
-            # canary was detected, the security warning — as a final synthesized
-            # assistant_message chunk. Empty flush (no canary configured, or
-            # nothing held and no warning) emits nothing, keeping streams from
-            # non-canary agents byte-identical. Precedent for synthesized
-            # non-LLM chunks with generated ids: the ping chunk. The stored
-            # response is handled separately by apply_output_filters below.
+            # Security: flush the streaming canary filter. The text itself is out
+            # already, with its step. If a canary was detected, the security
+            # warning follows as the end of the last text. Otherwise nothing is
+            # emitted. The stored response is handled separately by
+            # apply_output_filters below.
             if _canary_filter is not None:
                 flush_tail = _canary_filter.flush()
                 # v0.16.37 Part B: skeleton-tier audit-only detection ran
@@ -953,16 +971,8 @@ class LettaAgentV3(LettaAgentV2):
                         run_id,
                         attribution=self.attribution,
                     )
-                if flush_tail:
-                    from letta.helpers.datetime_helpers import get_utc_time as _now
-                    from letta.schemas.letta_message import AssistantMessage as _FlushMsg
-
-                    flush_chunk = _FlushMsg(
-                        id=f"message-{uuid.uuid4()}",
-                        content=flush_tail,
-                        date=_now(),
-                        step_id=_last_assistant_step_id,
-                    )
+                if flush_tail and _the_last_piece is not None:
+                    flush_chunk = _the_last_piece.model_copy(update={"content": flush_tail})
                     response_letta_messages.append(flush_chunk)
                     yield f"data: {flush_chunk.model_dump_json()}\n\n"
 
@@ -1028,27 +1038,20 @@ class LettaAgentV3(LettaAgentV2):
                 else:
                     self.stop_reason = LettaStopReason(stop_reason=StopReasonType.error.value)
 
-            if first_chunk:
-                # Raise if no chunks sent yet (response not started, can return error status code)
+            if first_chunk or isinstance(e, (LLMError, SystemPromptTokenExceededError)):
+                # Raise if no chunks sent yet (response not started, can return error status code).
+                # The caller of this method names an error of the model: with the same
+                # name, whether the answer had begun or not.
                 await llm_adapter.aclose()
                 raise
             else:
                 yield f"data: {self.stop_reason.model_dump_json()}\n\n"
 
                 # Mid-stream error: yield error event to client in SSE format
-                user_visible_error_message = "An error occurred during agent execution."
-                error_type = "internal_error"
-                if isinstance(e, SystemPromptTokenExceededError):
-                    error_type = StopReasonType.context_window_overflow_in_system_prompt.value
-                    user_visible_error_message = (
-                        "Compaction failed because the system prompt is too large for this model's context window. "
-                        "Reduce system instructions, memory blocks, or tools, or use a model with a larger context window."
-                    )
-
                 error_message = LettaErrorMessage(
                     run_id=run_id,
-                    error_type=error_type,
-                    message=user_visible_error_message,
+                    error_type="internal_error",
+                    message="An error occurred during agent execution.",
                     detail=error_detail,
                     error_code=(getattr(e, "details", None) or {}).get("error_code"),
                 )
@@ -1587,6 +1590,8 @@ class LettaAgentV3(LettaAgentV2):
                             actor=self.actor,
                         )
                         async for chunk in invocation:
+                            if isinstance(chunk, LettaStopReason):
+                                continue  # an error follows, and it brings its own stop reason
                             if llm_adapter.supports_token_streaming():
                                 if include_return_message_types is None or chunk.message_type in include_return_message_types:
                                     # v0.16.37: native-mode
@@ -1926,6 +1931,16 @@ class LettaAgentV3(LettaAgentV2):
                 _released = self._redact_tool_call_chunk(_tc_chunk)
                 if _released is not None:
                     yield _released
+            # A call that the model wrote into its text comes whole: until the end, only
+            # we know that it is one. It is as it is stored, without a blocked call's arguments.
+            if tool_calls and getattr(getattr(llm_adapter, "interface", None), "wrote_its_call_as_text", False):
+                for _a_message in Message.to_letta_messages_from_list(
+                    [m for m in new_messages if m.role in ("assistant", "approval")], use_assistant_message=False, reverse=False
+                ):
+                    if _a_message.message_type in (MessageType.tool_call_message, MessageType.approval_request_message) and (
+                        include_return_message_types is None or _a_message.message_type in include_return_message_types
+                    ):
+                        yield _a_message
             _tool_call_chunks_buffer.clear()
 
             # extend trackers with new messages

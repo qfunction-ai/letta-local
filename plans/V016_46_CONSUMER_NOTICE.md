@@ -275,6 +275,37 @@ part of the type `reasoning`, `redacted_reasoning`, `omitted_reasoning` or
 new agent, is refused with a **400**. If your app sends the content of earlier
 answers back, leave those parts out. The OpenAI endpoint drops them, as before.
 
+## Answers word by word from vLLM
+
+An app that asks for words now gets them from a model on vLLM too, while the
+model writes: with `stream_tokens: true` on the native API, and with
+`stream: true` on the OpenAI endpoint. Until now it got the whole message at
+the end. Everybody else gets whole answers, as before.
+
+- **Only for agents of the type `letta_v1_agent`.** The older types keep getting
+  whole messages.
+- **A short answer still comes in one piece.** The server holds back the newest
+  200 characters or so, to keep a secret marker of the system prompt out of the
+  answer. That holds for the text, not for the thinking.
+- **The text before a call comes before the call.** A person reads why the agent
+  asks before the request for approval arrives. The arguments of a call come
+  when the call has passed its checks, not in pieces while the model writes.
+- **If the answer breaks off, is stopped or takes too long,** the caller keeps
+  what it has read. What was held back is dropped, then the error comes, and
+  nothing of that answer is stored.
+- What is stored, the status of the run and the stop reason are the same with
+  and without words.
+- The operator can switch it off with `VLLM_WORD_STREAMING=false`.
+
+For every provider: the end of a text that was held back now has the same `id`
+as the text before it, and comes before the next call. Until now it came at the
+end of the whole turn, under an `id` of its own.
+
+An error in the middle of an answer now has the same `error_type` as one before
+its first word, for every provider: `llm_timeout`, `llm_rate_limit`,
+`llm_authentication` or `llm_error`. Until now it was always `internal_error`,
+after a second `stop_reason`.
+
 ## What is stored is what the caller read
 
 When an answer came word by word, the end of a longer answer (about 200

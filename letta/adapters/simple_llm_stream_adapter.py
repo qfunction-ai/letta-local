@@ -310,7 +310,7 @@ class SimpleLLMStreamAdapter(LettaLLMStreamAdapter):
             "id": self.interface.message_id,
             "model": self.interface.model,
             "role": "assistant",
-            # "stop_reason": "",
+            "stop_reason": self._finish_reason,
             # "stop_sequence": None,
             "type": "message",
             # Use raw_usage if available for transparent provider trace logging, else fallback

@@ -725,6 +725,10 @@ class SimpleOpenAIStreamingInterface:
         # never on the send_message fallback (the text is that call's argument).
         self._prompt_text_consumed = False
 
+    @property
+    def wrote_its_call_as_text(self) -> bool:
+        return self._prompt_text_consumed
+
     def get_content(self) -> list[TextContent | OmittedReasoningContent | ReasoningContent]:
         shown_omitted = False
         merged_messages = []

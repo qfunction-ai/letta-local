@@ -1,6 +1,6 @@
 from typing import Annotated, Any, Dict, List, Optional, Union
 
-from pydantic import AliasChoices, BaseModel, BeforeValidator, Field, HttpUrl, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, BeforeValidator, Field, HttpUrl, PrivateAttr, field_validator, model_validator
 
 from letta.constants import DEFAULT_MAX_STEPS, DEFAULT_MESSAGE_TOOL, DEFAULT_MESSAGE_TOOL_KWARG
 from letta.schemas.letta_message import MessageType
@@ -194,6 +194,8 @@ class LettaStreamingRequest(LettaRequest):
         default=False,
         description="Whether to process the request in the background (only used when streaming=true).",
     )
+    # The caller gets one whole answer, although the server reads a stream (set by the OpenAI endpoint).
+    _is_answered_whole: bool = PrivateAttr(default=False)
 
 
 class ConversationMessageRequest(LettaRequest):
