@@ -21,7 +21,14 @@ from letta.agents.helpers import (
 from letta.agents.refused_calls import can_be_read, end_a_turn_of_an_older_type, takes_no_parameters, why_this_answer_was_cut_off
 from letta.agents.token_budget import enforce_budget_override
 from letta.constants import DEFAULT_MAX_STEPS, NON_USER_MSG_PREFIX, REQUEST_HEARTBEAT_PARAM
-from letta.errors import ContextWindowExceededError, ConversationLockLostError, InsufficientCreditsError, LLMError, LLMRequestStoppedError
+from letta.errors import (
+    ContextWindowExceededError,
+    ConversationLockLostError,
+    InsufficientCreditsError,
+    LLMError,
+    LLMRequestStoppedError,
+    in_our_own_words,
+)
 from letta.helpers import ToolRulesSolver
 from letta.helpers.datetime_helpers import get_utc_time, get_utc_timestamp_ns, ns_to_ms
 from letta.helpers.reasoning_helper import scrub_inner_thoughts_from_messages
@@ -71,6 +78,7 @@ from letta.services.agent_manager import AgentManager
 from letta.services.archive_manager import ArchiveManager
 from letta.services.block_manager import BlockManager
 from letta.services.credit_verification_service import CreditVerificationService
+from letta.services.error_words import the_sentence, where_it_happened
 from letta.services.helpers.tool_parser_helper import runtime_override_tool_json_schema
 from letta.services.message_manager import MessageManager
 from letta.services.passage_manager import PassageManager
@@ -730,7 +738,7 @@ class LettaAgentV2(BaseAgentV2):
             # Handle the AI response with the extracted data
             if tool_call is None and llm_adapter.tool_call is None:
                 self.stop_reason = LettaStopReason(stop_reason=StopReasonType.no_tool_call.value)
-                raise LLMError("No tool calls found in response, model must make a tool call")
+                raise in_our_own_words(LLMError("No tool calls found in response, model must make a tool call"))
 
             # TODO: how should be associate input messages with runs?
             ## Set run_id on input messages before persisting
@@ -809,7 +817,7 @@ class LettaAgentV2(BaseAgentV2):
         except Exception as e:
             caught_exception = e
             self.logger.warning(f"Error during step processing: {describe_error(e)}")
-            self.job_update_metadata = {"error": str(e)}
+            self.job_update_metadata = {"error": the_sentence(e)}
 
             if the_limit := await _sec.the_runs_limit_behind(self, e):
                 self.stop_reason = LettaStopReason(stop_reason=the_limit)
@@ -840,7 +848,6 @@ class LettaAgentV2(BaseAgentV2):
                     return
                 if step_progression < StepProgression.STEP_LOGGED:
                     # Error occurred before step was fully logged
-                    import traceback
 
                     if logged_step and caught_exception is None and await self._run_is_cancelled(run_id):
                         # stopped: nobody reads on, or the request to the model was ended
@@ -851,8 +858,8 @@ class LettaAgentV2(BaseAgentV2):
                             actor=self.actor,
                             step_id=step_id,  # Use original step_id for telemetry
                             error_type=type(caught_exception).__name__ if caught_exception is not None else "Unknown",
-                            error_message=str(caught_exception) if caught_exception is not None else "Unknown error",
-                            error_traceback=traceback.format_exc(),
+                            error_message=the_sentence(caught_exception) if caught_exception is not None else "Unknown error",
+                            error_traceback=where_it_happened(caught_exception),
                             stop_reason=self.stop_reason,
                         )
                 if step_progression <= StepProgression.STREAM_RECEIVED:

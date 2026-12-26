@@ -209,6 +209,12 @@ class _TheStubHandler(BaseHTTPRequestHandler):
                 self.wfile.write(b"0\r\n\r\n")
                 self.wfile.flush()
                 return
+            if an_answer.get("then") == "fails":
+                the_error = {"error": {"message": an_answer["the_words"], "type": "InternalServerError", "code": 500}}
+                self._write_chunk(f"data: {json.dumps(the_error)}\n\n".encode())
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+                return
             if an_answer.get("then") == "hangs":
                 _STATE.slowness = "nothing"
                 self._be_slow()
@@ -3561,22 +3567,24 @@ def _a_failure(the_status, the_text):
 
 
 @pytest.mark.parametrize(
-    "the_refused, a_raw_answer, the_first_text, is_sent_without",
+    "the_refused, a_raw_answer, what_is_said, is_sent_without",
     [
         # the request without the field fails too: the first error, not the second
-        ({**_NO_SWITCH, "messages": "the second error"}, None, "chat_template is not supported", True),
-        (_NO_SWITCH, _a_failure(500, "the second error"), "chat_template is not supported", True),
+        ({**_NO_SWITCH, "messages": "the second error"}, None, "refused the field chat_template_kwargs", True),
+        (_NO_SWITCH, _a_failure(500, "the second error"), "refused the field chat_template_kwargs", True),
         # not a 400, or not about the field
-        ({}, _a_failure(500, "chat_template_kwargs broke the engine"), "broke the engine", False),
-        ({"messages": "maximum context length is 10 tokens. The chat was: chat_template_kwargs"}, None, "maximum context length", False),
-        ({"messages": "my_chat_template_kwargs2 is a bad name"}, None, "is a bad name", False),
+        ({}, _a_failure(500, "chat_template_kwargs broke the engine"), "the status 500", False),
+        ({"messages": "maximum context length is 10 tokens. The chat was: chat_template_kwargs"}, None, "which takes 10 tokens", False),
+        ({"messages": "my_chat_template_kwargs2 is a bad name"}, None, "the status 400", False),
     ],
 )
-def test_what_is_not_a_refusal_teaches_nothing(the_vllm_world, the_refused, a_raw_answer, the_first_text, is_sent_without):
+def test_what_is_not_a_refusal_teaches_nothing(the_vllm_world, the_refused, a_raw_answer, what_is_said, is_sent_without):
     the_agent = _a_vllm_agent(the_vllm_world)
     _STATE.refuses, _STATE.a_raw_answer = the_refused, a_raw_answer
     the_status, the_seen, the_fields = _the_vllm_fields_of_a_turn(the_vllm_world, the_agent)
-    assert the_status != 200 and the_first_text in the_seen and "the second error" not in the_seen, the_seen
+    assert the_status != 200 and what_is_said in the_seen, the_seen
+    for the_servers_words in ("the second error", "is not supported", "broke the engine", "The chat was", "is a bad name"):
+        assert the_servers_words not in the_seen, the_seen
     assert ((None, None) in the_fields) == is_sent_without, the_fields
     _STATE.refuses, _STATE.a_raw_answer = {}, None
     the_status, the_seen, the_fields = _the_vllm_fields_of_a_turn(the_vllm_world, the_agent, the_text="and now?")

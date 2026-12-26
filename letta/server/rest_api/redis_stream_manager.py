@@ -17,6 +17,7 @@ from letta.schemas.letta_stop_reason import LettaStopReason, StopReasonType
 from letta.schemas.run import RunUpdate
 from letta.schemas.user import User
 from letta.server.rest_api.streaming_response import RunCancelledException
+from letta.services.error_words import the_sentence
 from letta.services.run_manager import RunManager
 from letta.utils import safe_create_task
 
@@ -406,14 +407,13 @@ async def create_background_stream_processor(
         # the TYPE only, and NOT the exception's text: the text is the
         # provider's, and it carries the model's output
         logger.error(f"Error processing stream for run {run_id} ({type(e).__name__})")
-        # Write error chunk. The app reads it, and the run's row too: only our
-        # own errors are written for it. Redis names its host and port.
-        the_text = str(e) if isinstance(e, LettaError) else describe_error(e)
+        # Write error chunk. The app reads it, and the run's row too.
+        the_text = the_sentence(e)
         stop_reason = StopReasonType.error.value
         error_message = LettaErrorMessage(
             run_id=run_id,
             error_type="internal_error",
-            message=str(e) if isinstance(e, LettaError) else "An unknown error occurred with the LLM streaming request.",
+            message=the_text if isinstance(e, LettaError) else "An unknown error occurred with the LLM streaming request.",
             detail=the_text,
         )
         saw_error = True

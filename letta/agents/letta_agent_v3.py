@@ -92,6 +92,7 @@ from letta.server.rest_api.utils import (
     create_tool_returns_for_denials,
 )
 from letta.services.conversation_manager import ConversationManager
+from letta.services.error_words import the_sentence, where_it_happened
 from letta.services.helpers.tool_parser_helper import runtime_override_tool_json_schema
 from letta.services.llm_router import get_llm_routing_client
 from letta.services.provider_manager import AUTO_MODE_HANDLES
@@ -1044,8 +1045,7 @@ class LettaAgentV3(LettaAgentV2):
             if _canary_filter is not None:
                 _canary_filter.flush()  # nothing of it goes out: the answer broke off
                 await self._note_a_garbled_canary(_canary_filter, run_id)
-            # Use repr() if str() is empty (happens with Exception() with no args)
-            error_detail = str(e) or repr(e)
+            error_detail = the_sentence(e)
             # the log carries the error TYPE, not the message: the
             # message can carry the model's output
             self.logger.warning(f"Error during the agent stream ({type(e).__name__})")
@@ -2177,8 +2177,7 @@ class LettaAgentV3(LettaAgentV2):
         except Exception as e:
             caught_exception = e
             # NOTE: message persistence does not happen in the case of an exception (rollback to previous state)
-            # Use repr() if str() is empty (happens with Exception() with no args)
-            error_detail = str(e) or repr(e)
+            error_detail = the_sentence(e)
             # the log carries the error TYPE, not the message. The
             # run's METADATA still carries the detail - that is a known
             # limit, and the notice says so.
@@ -2230,7 +2229,6 @@ class LettaAgentV3(LettaAgentV2):
                         return
                 if step_progression < StepProgression.STEP_LOGGED:
                     # Error occurred before step was fully logged
-                    import traceback
 
                     if logged_step and caught_exception is None and await self._run_is_cancelled(run_id):
                         # stopped: nobody reads on, or the request to the model was ended
@@ -2241,8 +2239,8 @@ class LettaAgentV3(LettaAgentV2):
                             actor=self.actor,
                             step_id=step_id,  # Use original step_id for telemetry
                             error_type=type(caught_exception).__name__ if caught_exception is not None else "Unknown",
-                            error_message=str(caught_exception) if caught_exception is not None else "Unknown error",
-                            error_traceback=traceback.format_exc(),
+                            error_message=the_sentence(caught_exception) if caught_exception is not None else "Unknown error",
+                            error_traceback=where_it_happened(caught_exception),
                             stop_reason=self.stop_reason,
                         )
                 elif step_progression <= StepProgression.LOGGED_TRACE:

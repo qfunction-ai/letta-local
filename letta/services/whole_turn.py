@@ -14,6 +14,7 @@ from letta.schemas.enums import RunStatus
 from letta.schemas.job import LettaRequestConfig
 from letta.schemas.letta_response import LettaResponse
 from letta.schemas.run import Run
+from letta.services.error_words import the_sentence
 from letta.services.lock_renewal import TheRenewal, as_the_agent_is_now, take_the_lock
 from letta.services.streaming_service import derive_request_token, enrich_conversation_busy_error
 from letta.settings import settings
@@ -137,7 +138,7 @@ async def a_whole_turn(
         run_status = result.stop_reason.stop_reason.run_status
         return result
     except Exception as e:
-        run_update_metadata = {"error": str(e)}
+        run_update_metadata = {"error": the_sentence(e)}
         raise
     finally:
         try:

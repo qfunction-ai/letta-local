@@ -66,6 +66,7 @@ from letta.server.rest_api.utils import (
 )
 from letta.services.agent_manager import AgentManager
 from letta.services.block_manager import BlockManager
+from letta.services.error_words import the_sentence, where_it_happened
 from letta.services.helpers.tool_parser_helper import runtime_override_tool_json_schema
 from letta.services.job_manager import JobManager
 from letta.services.message_manager import MessageManager
@@ -510,7 +511,7 @@ class LettaAgent(BaseAgent):
                     caught_exception = e
                     # Handle any unexpected errors during step processing
                     self.logger.error(f"Error during step processing: {describe_error(e)}")
-                    job_update_metadata = {"error": str(e)}
+                    job_update_metadata = {"error": the_sentence(e)}
 
                     if the_limit := await _sec.the_runs_limit_behind(self, e):
                         stop_reason = LettaStopReason(stop_reason=the_limit)
@@ -553,15 +554,14 @@ class LettaAgent(BaseAgent):
                         # Handle error cases
                         if step_progression < StepProgression.STEP_LOGGED:
                             # Error occurred before step was fully logged
-                            import traceback
 
                             if logged_step:
                                 await self.step_manager.update_step_error_async(
                                     actor=self.actor,
                                     step_id=step_id,  # Use original step_id for telemetry
                                     error_type=type(caught_exception).__name__ if caught_exception is not None else "Unknown",
-                                    error_message=str(caught_exception) if caught_exception is not None else "Unknown error",
-                                    error_traceback=traceback.format_exc(),
+                                    error_message=the_sentence(caught_exception) if caught_exception is not None else "Unknown error",
+                                    error_traceback=where_it_happened(caught_exception),
                                     stop_reason=stop_reason,
                                 )
 
@@ -887,7 +887,7 @@ class LettaAgent(BaseAgent):
                     caught_exception = e
                     # Handle any unexpected errors during step processing
                     self.logger.error(f"Error during step processing: {describe_error(e)}")
-                    job_update_metadata = {"error": str(e)}
+                    job_update_metadata = {"error": the_sentence(e)}
 
                     if the_limit := await _sec.the_runs_limit_behind(self, e):
                         stop_reason = LettaStopReason(stop_reason=the_limit)
@@ -924,15 +924,14 @@ class LettaAgent(BaseAgent):
                         # Handle error cases
                         if step_progression < StepProgression.STEP_LOGGED:
                             # Error occurred before step was fully logged
-                            import traceback
 
                             if logged_step:
                                 await self.step_manager.update_step_error_async(
                                     actor=self.actor,
                                     step_id=step_id,  # Use original step_id for telemetry
                                     error_type=type(caught_exception).__name__ if caught_exception is not None else "Unknown",
-                                    error_message=str(caught_exception) if caught_exception is not None else "Unknown error",
-                                    error_traceback=traceback.format_exc(),
+                                    error_message=the_sentence(caught_exception) if caught_exception is not None else "Unknown error",
+                                    error_traceback=where_it_happened(caught_exception),
                                     stop_reason=stop_reason,
                                 )
 
@@ -1385,7 +1384,7 @@ class LettaAgent(BaseAgent):
                     caught_exception = e
                     # Handle any unexpected errors during step processing
                     self.logger.error(f"Error during step processing: {describe_error(e)}")
-                    job_update_metadata = {"error": str(e)}
+                    job_update_metadata = {"error": the_sentence(e)}
 
                     if the_limit := await _sec.the_runs_limit_behind(self, e):
                         stop_reason = LettaStopReason(stop_reason=the_limit)
@@ -1426,15 +1425,14 @@ class LettaAgent(BaseAgent):
                         # Handle error cases
                         if step_progression < StepProgression.STEP_LOGGED:
                             # Error occurred before step was fully logged
-                            import traceback
 
                             if logged_step:
                                 await self.step_manager.update_step_error_async(
                                     actor=self.actor,
                                     step_id=step_id,  # Use original step_id for telemetry
                                     error_type=type(caught_exception).__name__ if caught_exception is not None else "Unknown",
-                                    error_message=str(caught_exception) if caught_exception is not None else "Unknown error",
-                                    error_traceback=traceback.format_exc(),
+                                    error_message=the_sentence(caught_exception) if caught_exception is not None else "Unknown error",
+                                    error_traceback=where_it_happened(caught_exception),
                                     stop_reason=stop_reason,
                                 )
 

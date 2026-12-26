@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 import httpx
 import openai
 
-from letta.errors import LLMRequestStoppedError, LLMTimeoutError
+from letta.errors import LLMRequestStoppedError, LLMTimeoutError, in_our_own_words
 from letta.llm_api.open_requests import Stoppable
 from letta.schemas.llm_config import LLMConfig
 
@@ -60,8 +60,9 @@ class TheEnd(Stoppable):
 
     def error(self) -> LLMTimeoutError:
         if self.is_the_runs:
-            return LLMTimeoutError("The run reached its time limit during a request to the model.", details={"is_the_runs_limit": True})
-        return LLMTimeoutError(f"The request to the model took longer than {self.seconds:g} seconds and was closed.")
+            the_text = "The run reached its time limit during a request to the model."
+            return in_our_own_words(LLMTimeoutError(the_text, details={"is_the_runs_limit": True}))
+        return in_our_own_words(LLMTimeoutError(f"The request to the model took longer than {self.seconds:g} seconds and was closed."))
 
     def pause_before(self, the_error: Exception, a_try: int) -> float:
         """The server's `Retry-After`, or half a second and then one. The end of the request comes first."""

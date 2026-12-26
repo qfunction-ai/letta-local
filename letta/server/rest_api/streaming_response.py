@@ -22,6 +22,7 @@ from letta.schemas.enums import RunStatus
 from letta.schemas.letta_message import LettaPing
 from letta.schemas.user import User
 from letta.server.rest_api.utils import capture_sentry_exception
+from letta.services.error_words import the_sentence
 from letta.services.run_manager import RunManager
 from letta.settings import settings
 from letta.utils import safe_create_task
@@ -393,7 +394,7 @@ class StreamingResponseWithStatusCode(StreamingResponse):
             logger.exception(f"Unhandled Streaming Error: {describe_error(exc)}")
             more_body = False
             # error_resp = {"error": {"message": str(exc)}}
-            error_resp = {"error": str(exc), "code": "INTERNAL_SERVER_ERROR"}
+            error_resp = {"error": the_sentence(exc), "code": "INTERNAL_SERVER_ERROR"}
             error_event = f"event: error\ndata: {json.dumps(error_resp)}\n\n".encode(self.charset)
             logger.debug("response_started:", self.response_started)
             if not self.response_started:

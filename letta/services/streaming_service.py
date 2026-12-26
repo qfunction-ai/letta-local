@@ -59,6 +59,7 @@ from letta.server.rest_api.streaming_response import (
 )
 from letta.server.rest_api.utils import capture_sentry_exception
 from letta.services.conversation_manager import ConversationManager
+from letta.services.error_words import the_sentence
 from letta.services.lock_renewal import TheRenewal, as_the_agent_is_now, take_the_lock
 from letta.services.run_manager import RunManager
 from letta.settings import model_settings, settings
@@ -1020,7 +1021,7 @@ class StreamingService:
         except PendingApprovalError as e:
             the_turn_failed = True
             if settings.track_agent_run:
-                run_update_metadata = {"error": str(e)}
+                run_update_metadata = {"error": the_sentence(e)}
                 run_status = RunStatus.failed
             raise
         except asyncio.CancelledError:
@@ -1493,7 +1494,7 @@ class StreamingService:
                     run_id=run_id,
                     error_type="max_wall_clock_exceeded" if is_the_runs else "llm_timeout",
                     message="The LLM request timed out. Please try again.",
-                    detail=str(e),
+                    detail=the_sentence(e),
                 )
                 error_data = {"error": error_message.model_dump()}
                 # The log carries the error TYPE, not the message: the
@@ -1510,7 +1511,7 @@ class StreamingService:
                     run_id=run_id,
                     error_type="llm_rate_limit",
                     message="Rate limit exceeded for LLM model provider. Please wait before making another request.",
-                    detail=str(e),
+                    detail=the_sentence(e),
                 )
                 error_data = {"error": error_message.model_dump()}
                 logger.warning(f"Run {run_id} stopped with an LLM rate limit error ({type(e).__name__})")
@@ -1525,7 +1526,7 @@ class StreamingService:
                     run_id=run_id,
                     error_type="llm_authentication",
                     message="Authentication failed with the LLM model provider.",
-                    detail=str(e),
+                    detail=the_sentence(e),
                 )
                 error_data = {"error": error_message.model_dump()}
                 logger.warning(f"Run {run_id} stopped with an LLM authentication error ({type(e).__name__})")
@@ -1540,7 +1541,7 @@ class StreamingService:
                     run_id=run_id,
                     error_type="llm_empty_response",
                     message="LLM returned an empty response.",
-                    detail=str(e),
+                    detail=the_sentence(e),
                 )
                 error_data = {"error": error_message.model_dump()}
                 logger.warning(f"Run {run_id} stopped with an LLM empty response ({type(e).__name__})")
@@ -1555,7 +1556,7 @@ class StreamingService:
                     run_id=run_id,
                     error_type="llm_error",
                     message="An error occurred with the LLM request.",
-                    detail=str(e),
+                    detail=the_sentence(e),
                 )
                 error_data = {"error": error_message.model_dump()}
                 logger.error(f"Run {run_id} stopped with an LLM error ({type(e).__name__})")
@@ -1566,7 +1567,7 @@ class StreamingService:
             except SystemPromptTokenExceededError as e:
                 run_status = RunStatus.failed
                 stop_reason = LettaStopReason(stop_reason=StopReasonType.context_window_overflow_in_system_prompt)
-                error_detail = str(e) or repr(e)
+                error_detail = the_sentence(e)
                 error_message = LettaErrorMessage(
                     run_id=run_id,
                     error_type=StopReasonType.context_window_overflow_in_system_prompt.value,
@@ -1608,8 +1609,7 @@ class StreamingService:
             except Exception as e:
                 run_status = RunStatus.failed
                 stop_reason = LettaStopReason(stop_reason=StopReasonType.error)
-                # Use repr() if str() is empty (happens with Exception() with no args)
-                error_detail = str(e) or repr(e)
+                error_detail = the_sentence(e)
                 error_message = LettaErrorMessage(
                     run_id=run_id,
                     error_type="internal_error",
@@ -2059,11 +2059,12 @@ def _the_error_for_the_run(run_type: str, the_error: Exception) -> str:
     The exception's own text is the PROVIDER's or the CLIENT's, and on
     a surface run it never lands in the row: the metadata carries the
     exception's TYPE, and not its message. The native routes keep the
-    message, because their operators read the run's row.
+    message, because their operators read the run's row: in our own
+    words, without the text of the model server.
     """
     if run_type == "openai_chat_completions":
         return type(the_error).__name__
-    return str(the_error)
+    return the_sentence(the_error)
 
 
 def _the_metadata_for_the_surface(

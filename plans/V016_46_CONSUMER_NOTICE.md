@@ -325,6 +325,27 @@ was always `internal_error`, after a second `stop_reason`.
 
 The end of an answer doesn't wait for a summary any more that is made after it.
 
+## An error says what happened, in Theta's own words
+
+Until now, the native API passed on what a model server or a provider wrote into
+its error: in `detail` of the answer and of the error event, in the run's
+`metadata.error`, and in `error_data` of the step. That text can repeat the
+conversation or name an address inside your network. **Now `detail` is one of a
+few sentences,** as the OpenAI endpoint has kept that text back already:
+
+- The model server answered with the status 500. *(or another one)*
+- The conversation is too long for the model, which takes 32768 tokens.
+- The model server refused the field chat_template_kwargs.
+- The request to the model took longer than 600 seconds and was closed.
+- The model server couldn't be reached, or the connection broke.
+- The model's answer was empty.
+- The request to the model failed.
+
+The status codes, `type`, `error_type`, `error_code` and `message` stay as they
+are, and so do the texts of Theta's own errors. **If your app reads the text of
+`detail`,** use `type` or `error_type` instead. For the full text of an error,
+look into the log of the model server.
+
 ## What is stored is what the caller read
 
 When an answer came word by word, the end of a longer answer (about 200

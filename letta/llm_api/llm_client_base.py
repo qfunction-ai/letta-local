@@ -6,7 +6,7 @@ from anthropic.types.beta.messages import BetaMessageBatch
 from openai import AsyncStream, Stream
 from openai.types.chat.chat_completion_chunk import ChatCompletionChunk
 
-from letta.errors import ErrorCode, LLMConnectionError, LLMError
+from letta.errors import ErrorCode, LettaError, LLMConnectionError, LLMError, in_our_own_words
 from letta.otel.tracing import log_event, trace_method
 from letta.schemas.embedding_config import EmbeddingConfig
 from letta.schemas.enums import AgentType, LLMCallType, ProviderCategory
@@ -411,7 +411,8 @@ class LLMClientBase:
                 details={"cause": str(e.__cause__) if e.__cause__ else None, "is_byok": is_byok},
             )
 
-        return LLMError(message=f"Unhandled LLM error: {str(e)}", details={"is_byok": is_byok})
+        the_error = LLMError(message=f"Unhandled LLM error: {str(e)}", details={"is_byok": is_byok})
+        return in_our_own_words(the_error) if isinstance(e, LettaError) and e.the_text_is_our_own else the_error
 
     def get_byok_overrides(self, llm_config: LLMConfig) -> Tuple[Optional[str], Optional[str], Optional[str]]:
         """

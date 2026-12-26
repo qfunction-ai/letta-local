@@ -39,6 +39,7 @@ from letta.errors import (
     EmbeddingConfigRequiredError,
     HandleNotFoundError,
     LettaAgentNotFoundError,
+    LettaError,
     LettaExpiredError,
     LettaImageFetchError,
     LettaInvalidArgumentError,
@@ -95,6 +96,7 @@ from letta.server.rest_api.routers.v1.users import router as users_router  # TOD
 from letta.server.rest_api.static_files import mount_static_files
 from letta.server.rest_api.utils import SENTRY_ENABLED
 from letta.server.server import SyncServer
+from letta.services.error_words import the_sentence
 from letta.settings import settings, telemetry_settings
 from letta.validators import PATH_VALIDATORS, PRIMITIVE_ID_PATTERNS
 
@@ -843,7 +845,7 @@ def create_application() -> "FastAPI":
         logger.error(f"{type(exc).__name__}", exc_info=exc)
 
         if not detail:
-            detail = str(exc)
+            detail = the_sentence(exc) if isinstance(exc, LettaError) else str(exc)
         return JSONResponse(
             status_code=code,
             content={"detail": detail},
@@ -1005,7 +1007,7 @@ def create_application() -> "FastAPI":
                 "error": {
                     "type": "bedrock_permission_denied",
                     "message": "Unable to access the required AI model. Please check your Bedrock permissions or contact support.",
-                    "detail": {str(exc)},
+                    "detail": str(exc),
                 }
             },
         )
@@ -1021,7 +1023,7 @@ def create_application() -> "FastAPI":
                     "error": {
                         "type": "max_wall_clock_exceeded",
                         "message": "The run's own limit was reached. Please try again.",
-                        "detail": str(exc),
+                        "detail": the_sentence(exc),
                     }
                 },
             )
@@ -1031,7 +1033,7 @@ def create_application() -> "FastAPI":
                 "error": {
                     "type": "llm_timeout",
                     "message": "The LLM request timed out. Please try again.",
-                    "detail": str(exc),
+                    "detail": the_sentence(exc),
                 }
             },
         )
@@ -1051,7 +1053,7 @@ def create_application() -> "FastAPI":
                 "error": {
                     "type": "llm_rate_limit",
                     "message": message,
-                    "detail": str(exc),
+                    "detail": the_sentence(exc),
                 }
             },
         )
@@ -1069,7 +1071,7 @@ def create_application() -> "FastAPI":
                 "error": {
                     "type": "llm_insufficient_credits",
                     "message": message,
-                    "detail": str(exc),
+                    "detail": the_sentence(exc),
                 }
             },
         )
@@ -1082,7 +1084,7 @@ def create_application() -> "FastAPI":
                 "error": {
                     "type": "llm_authentication",
                     "message": "Authentication failed with the LLM model provider.",
-                    "detail": str(exc),
+                    "detail": the_sentence(exc),
                 }
             },
         )
@@ -1108,7 +1110,7 @@ def create_application() -> "FastAPI":
                 "error": {
                     "type": "llm_bad_request",
                     "message": "The request to the LLM model provider was invalid.",
-                    "detail": str(exc),
+                    "detail": the_sentence(exc),
                 }
             },
         )
@@ -1121,7 +1123,7 @@ def create_application() -> "FastAPI":
                 "error": {
                     "type": "llm_error",
                     "message": "An error occurred with the LLM request.",
-                    "detail": str(exc),
+                    "detail": the_sentence(exc),
                 }
             },
         )

@@ -29,6 +29,7 @@ from letta.errors import (
     LLMServerError,
     LLMTimeoutError,
     LLMUnprocessableEntityError,
+    in_our_own_words,
 )
 from letta.helpers.json_helpers import sanitize_unicode_surrogates
 from letta.llm_api import kept_thinking, time_limit, vllm_fields
@@ -919,10 +920,12 @@ class OpenAIClient(LLMClientBase):
                 return response.model_dump()
         except json.JSONDecodeError as e:
             logger.error(f"[OpenAI] Failed to parse API response as JSON: {describe_error(e)}")
-            raise LLMServerError(
-                message=f"OpenAI API returned invalid JSON response (likely an HTML error page): {str(e)}",
-                code=ErrorCode.INTERNAL_SERVER_ERROR,
-                details={"json_error": str(e), "error_position": f"line {e.lineno} column {e.colno}"},
+            raise in_our_own_words(
+                LLMServerError(
+                    message=f"OpenAI API returned invalid JSON response (likely an HTML error page): {str(e)}",
+                    code=ErrorCode.INTERNAL_SERVER_ERROR,
+                    details={"json_error": str(e), "error_position": f"line {e.lineno} column {e.colno}"},
+                )
             )
 
     @trace_method
@@ -945,10 +948,12 @@ class OpenAIClient(LLMClientBase):
                 return response.model_dump()
         except json.JSONDecodeError as e:
             logger.error(f"[OpenAI] Failed to parse API response as JSON: {describe_error(e)}")
-            raise LLMServerError(
-                message=f"OpenAI API returned invalid JSON response (likely an HTML error page): {str(e)}",
-                code=ErrorCode.INTERNAL_SERVER_ERROR,
-                details={"json_error": str(e), "error_position": f"line {e.lineno} column {e.colno}"},
+            raise in_our_own_words(
+                LLMServerError(
+                    message=f"OpenAI API returned invalid JSON response (likely an HTML error page): {str(e)}",
+                    code=ErrorCode.INTERNAL_SERVER_ERROR,
+                    details={"json_error": str(e), "error_position": f"line {e.lineno} column {e.colno}"},
+                )
             )
 
     def is_reasoning_model(self, llm_config: LLMConfig) -> bool:
@@ -1044,10 +1049,12 @@ class OpenAIClient(LLMClientBase):
         Handles potential extraction of inner thoughts if they were added via kwargs.
         """
         if isinstance(response_data, str):
-            raise LLMServerError(
-                message="LLM endpoint returned a raw string instead of a JSON object. This usually indicates the endpoint URL is incorrect or returned an error page.",
-                code=ErrorCode.INTERNAL_SERVER_ERROR,
-                details={"raw_response": response_data[:500]},
+            raise in_our_own_words(
+                LLMServerError(
+                    message="LLM endpoint returned a raw string instead of a JSON object. This usually indicates the endpoint URL is incorrect or returned an error page.",
+                    code=ErrorCode.INTERNAL_SERVER_ERROR,
+                    details={"raw_response": response_data[:500]},
+                )
             )
         if "object" in response_data and response_data["object"] == "response":
             # Map Responses API shape to Chat Completions shape

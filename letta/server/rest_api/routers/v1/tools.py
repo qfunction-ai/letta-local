@@ -17,6 +17,7 @@ from letta.errors import (
     LettaMCPConnectionError,
     LettaMCPTimeoutError,
     LLMError,
+    in_our_own_words,
 )
 from letta.functions.functions import derive_openai_json_schema
 from letta.functions.mcp_client.exceptions import MCPTimeoutError
@@ -1140,7 +1141,8 @@ async def generate_tool_from_prompt(
         error_msg = (
             response.choices[0].message.content if response.choices and response.choices[0].message.content else "No response from LLM"
         )
-        raise LLMError(f"Failed to generate tool '{request.tool_name}': LLM did not return a tool call. Response: {error_msg}")
+        the_text = f"Failed to generate tool '{request.tool_name}': LLM did not return a tool call. Response: {error_msg}"
+        raise in_our_own_words(LLMError(the_text))
 
     output = json.loads(response.choices[0].message.tool_calls[0].function.arguments)
     pip_requirements = [PipRequirement(name=k, version=v or None) for k, v in json.loads(output["pip_requirements_json"]).items()]

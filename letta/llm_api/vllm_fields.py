@@ -6,7 +6,7 @@ and what happens when the server refuses one.
 
 import re
 import time
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Set
 
 import openai
 
@@ -61,6 +61,14 @@ def the_refusal_is_about(the_text: str, the_field: str) -> bool:
     return re.search(rf"(?<![\w-]){re.escape(the_field)}(?![\w-])", the_text) is not None
 
 
+def the_refused_field(the_text: str, the_fields: Iterable[str] = (SWITCH, LEVEL)) -> Optional[str]:
+    """Which of the fields a 400 with this text is about."""
+    # that error can quote the chat, and with it any name
+    if is_context_window_overflow_message(the_text):
+        return None
+    return next((a_field for a_field in the_fields if the_refusal_is_about(the_text, a_field)), None)
+
+
 class Refusals:
     """What a server refused, for ten minutes. Each worker has its own.
 
@@ -108,12 +116,8 @@ class Attempt:
     def _the_refused_field(self, the_error: Exception) -> Optional[str]:
         if self._llm_config.model_endpoint_type != "vllm" or not isinstance(the_error, openai.BadRequestError):
             return None
-        the_text = str(the_error)
-        # that error can quote the chat, and with it any name
-        if is_context_window_overflow_message(the_text):
-            return None
         the_extra = self.request_data.get("extra_body") or {}
-        return next((a_field for a_field in (SWITCH, LEVEL) if a_field in the_extra and the_refusal_is_about(the_text, a_field)), None)
+        return the_refused_field(str(the_error), [a_field for a_field in (SWITCH, LEVEL) if a_field in the_extra])
 
     def leave_out_the_refused_field_or_raise(self, the_error: Exception) -> None:
         the_field = self._the_refused_field(the_error)

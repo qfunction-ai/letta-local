@@ -2,7 +2,7 @@
 
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
-from letta.errors import LLMError
+from letta.errors import LLMError, in_our_own_words
 from letta.llm_api.llm_client import LLMClient
 from letta.log import get_logger
 from letta.schemas.enums import AgentType, MessageRole
@@ -160,7 +160,7 @@ class AgentGenerateCompletionManager:
         )
 
         if llm_client is None:
-            raise LLMError(f"Unsupported provider type: {llm_config.model_endpoint_type}")
+            raise in_our_own_words(LLMError(f"Unsupported provider type: {llm_config.model_endpoint_type}"))
 
         # 5. Build request data
         # If response_schema is provided, create a tool and force the model to call it

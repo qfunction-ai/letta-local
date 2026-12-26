@@ -23,7 +23,7 @@ from letta.errors import (
 )
 from letta.groups.sleeptime_multi_agent_v4 import SleeptimeMultiAgentV4
 from letta.helpers.datetime_helpers import get_utc_time, get_utc_timestamp_ns
-from letta.log import get_logger
+from letta.log import describe_error, get_logger
 from letta.orm.errors import NoResultFound
 from letta.orm.message import Message as MessageModel
 from letta.orm.source import Source as SourceModel
@@ -65,12 +65,13 @@ from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_le
 from letta.server.rest_api.json_response import IndentedJSONResponse
 from letta.server.rest_api.principal import principal_storage_id
 from letta.server.server import SyncServer
+from letta.services.error_words import the_sentence
 from letta.services.helpers.id_scope_helper import assert_id_in_organization_async
 from letta.services.lettuce import LettuceClient
 from letta.services.run_manager import RunManager
 from letta.services.streaming_service import StreamingService
-from letta.services.whole_turn import TheOnlyTurn, a_whole_turn
 from letta.services.summarizer.summarizer_config import CompactionSettings
+from letta.services.whole_turn import TheOnlyTurn, a_whole_turn
 from letta.settings import settings
 from letta.utils import is_1_0_sdk_version, safe_create_shielded_task, safe_create_task, truncate_file_visible_content
 from letta.validators import AgentId, BlockId, FileId, MessageId, SourceId, ToolId
@@ -2222,10 +2223,10 @@ async def generate_completion(
     except HandleNotFoundError:
         raise HTTPException(status_code=404, detail=f"Model '{request.override_model}' not found or not accessible")
     except LLMError as e:
-        raise HTTPException(status_code=502, detail=f"LLM provider error: {str(e)}")
+        raise HTTPException(status_code=502, detail=f"LLM provider error: {the_sentence(e)}")
     except Exception as e:
-        logger.error(f"Failed to process LLM response: {str(e)}")
-        raise HTTPException(status_code=502, detail=f"Failed to process LLM response: {str(e)}")
+        logger.error(f"Failed to process LLM response: {describe_error(e)}")
+        raise HTTPException(status_code=502, detail=f"Failed to process LLM response: {the_sentence(e)}")
 
     # Convert service response to API response model
     return GenerateResponse(
@@ -2405,7 +2406,7 @@ async def _process_message_background(
         await runs_manager.update_run_by_id_async(
             run_id=run_id,
             update=_merge_security_flags(
-                RunUpdate(status=RunStatus.failed, stop_reason=StopReasonType.error, metadata={"error": str(e)}),
+                RunUpdate(status=RunStatus.failed, stop_reason=StopReasonType.error, metadata={"error": the_sentence(e)}),
                 agent_loop,
             ),
             actor=actor,
@@ -2419,7 +2420,7 @@ async def _process_message_background(
         await runs_manager.update_run_by_id_async(
             run_id=run_id,
             update=_merge_security_flags(
-                RunUpdate(status=RunStatus.failed, stop_reason=StopReasonType.error, metadata={"error": str(e)}),
+                RunUpdate(status=RunStatus.failed, stop_reason=StopReasonType.error, metadata={"error": the_sentence(e)}),
                 agent_loop,
             ),
             actor=actor,
@@ -2590,10 +2591,10 @@ async def send_message_async(
             logger.info(f"Cancellation attempted on shielded background task for run {run.id}, but task continues running")
             # Don't mark as failed since the shielded task is still running
         except Exception as e:
-            logger.error(f"Unhandled exception in background task for run {run.id}: {e}")
+            logger.error(f"Unhandled exception in background task for run {run.id}: {describe_error(e)}")
             from letta.services.run_manager import RunManager
 
-            error_str = str(e)
+            error_str = the_sentence(e)
 
             async def update_failed_run():
                 runs_manager = RunManager()
