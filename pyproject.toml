@@ -71,7 +71,15 @@ dependencies = [
     "mistralai>=3.12.0,<4",
     "structlog>=25.4.0",
     "certifi>=2025.6.15",
-    "markitdown[docx,pdf,pptx]>=0.1.2",
+    "markitdown[docx,pdf,pptx]>=0.1.10",
+    # imported in `letta/` and declared here: the version in the lock
+    # file is the lower limit
+    "requests>=2.34.2",
+    "cryptography>=51.0.1",
+    "anyio>=4.14.2",
+    "idna>=3.22",
+    "pydantic-core>=2.33.2",
+    "typing-extensions>=4.16.0",
     # pulled by markitdown. Older ones open the image links of an uploaded Word
     # file: addresses in the network, and files of the server (CVE-2025-11849).
     "mammoth>=1.11.0",
@@ -103,8 +111,8 @@ theta = "letta.main:app"
 postgres = [
     "pgvector>=0.2.3",
     "pg8000>=1.30.3",
-    "psycopg2-binary>=2.9.10",
-    "psycopg2>=2.9.10",
+    "psycopg2-binary>=2.9.13",
+    "psycopg2>=2.9.13",
     "asyncpg>=0.30.0",
 ]
 redis = ["redis>=6.2.0"]
@@ -136,7 +144,7 @@ dev = [
     "pytest-mock>=3.14.0",
     "pytest-json-report>=1.5.0",
     "pexpect>=4.9.0",
-    "pre-commit>=3.5.0",
+    "pre-commit>=4.7.0",
     "pyright>=1.1.347",
     "ipykernel>=6.29.5",
     "ipdb>=0.13.13",

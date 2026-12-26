@@ -19,6 +19,20 @@ logging.getLogger("pdfminer.pdfpage").setLevel(logging.ERROR)
 logging.getLogger("pdfminer.converter").setLevel(logging.ERROR)
 
 
+def _the_limits() -> dict:
+    """What a file may cost. An archive keeps markitdown's own limits in bytes, which hold whatever its ratio is.
+
+    A long text compresses well, and a book has more letters than the two million
+    of the default: it counts each letter each time it reads it.
+    """
+    from markitdown import ArchiveLimits, PdfLimits
+
+    return {
+        "archive_limits": ArchiveLimits(max_compression_ratio=300.0),
+        "pdf_limits": PdfLimits(max_total_chars=10_000_000),
+    }
+
+
 class MarkitdownFileParser(FileParser):
     """Markitdown-based file parsing for documents"""
 
@@ -59,7 +73,7 @@ class MarkitdownFileParser(FileParser):
                     temp_file_path = temp_file.name
 
                 try:
-                    md = MarkItDown(enable_plugins=False)
+                    md = MarkItDown(enable_plugins=False, **_the_limits())
                     result = md.convert(temp_file_path)
                     return result.text_content
                 finally:
