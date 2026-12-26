@@ -29,7 +29,7 @@ fail() { echo "FATAL: $1" >&2; exit 1; }
 
 # read_key <file> <what>: sets KEY. The character set lets the key sit in a regex unescaped.
 read_key() {
-  [ -s "$1" ] || fail "$2 is missing or empty"
+  [ -s "$1" ] || fail "$2 is missing or empty, or user $(id -u) can't read it"
   KEY="$(cat "$1")"
   case "$KEY" in *[!A-Za-z0-9]*) fail "$2 may hold only letters and digits (generate it with: openssl rand -hex 32)" ;; esac
   [ "${#KEY}" -ge 32 ] || fail "$2 is shorter than 32 characters"
@@ -38,7 +38,7 @@ read_key() {
 
 number() { case "$1" in ''|*[!0-9]*|0*) return 1 ;; esac; [ "$1" -le "$2" ]; }
 
-[ -s "$PRODUCTS" ] || fail "the product list is missing or empty"
+[ -s "$PRODUCTS" ] || fail "the product list is missing or empty, or user $(id -u) can't read it"
 [ -s "$TLS/server.crt" ] || fail "the TLS certificate is missing"
 [ -s "$TLS/server.key" ] || fail "the TLS private key is missing"
 case "$UPSTREAM" in ''|*[!A-Za-z0-9._:-]*) fail "VLLM_UPSTREAM_HOST may hold only letters, digits and . _ : -" ;; esac

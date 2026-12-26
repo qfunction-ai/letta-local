@@ -17,13 +17,13 @@ counts the tokens of a text. It needs nginx 1.30.9, vLLM 0.35.0 and Docker 28, o
 | `upstream/key` | vLLM's own key, different from every product's key; never give it to a product |
 | `tls/server.crt`, `tls/server.key` | certificate for the name the products use, signed by your authority |
 
-The proxy runs as user 101 and reads all of it. vLLM runs as user 2000 in group 0 and reads `upstream/key` only.
+The proxy runs as user 21101 and reads all of it. vLLM runs as user 2000 in group 0 and reads `upstream/key` only.
 Give nobody else access. Run these lines in the folder, in a root shell (`sudo -i`), **now and after every change of a file**:
 
-    chown -R 101:101 products keys tls && chmod 400 products keys/* tls/* && chmod 500 keys tls
-    chown 101:0 upstream upstream/key && chmod 550 upstream && chmod 440 upstream/key
+    chown -R 21101:21101 products keys tls && chmod 400 products keys/* tls/* && chmod 500 keys tls
+    chown 21101:0 upstream upstream/key && chmod 550 upstream && chmod 440 upstream/key
 
-**`getent passwd 101 2000` must print nothing.** If a user of this machine has one of these numbers, that user could
+**`getent passwd 21101 2000` must print nothing.** If a user of this machine has one of these numbers, that user could
 read the keys: choose two free numbers and put them into the Compose file and the commands above.
 
 Whoever may use Docker on this machine is an administrator in effect and can read every key.

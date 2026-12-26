@@ -23,14 +23,14 @@ services:
     volumes:
       - ./proxy:/proxy:ro
       # Whole folders, not single files: a replaced file inside a mounted folder is seen by a
-      # reload; a replaced file that is itself the mount is not. User 101 must be able to read them.
+      # reload; a replaced file that is itself the mount is not. User 21101 must be able to read them.
       - ${PROXY_CONFIG_DIR:?set PROXY_CONFIG_DIR}:/config:ro
     read_only: true
     # 2 MB for each request at once of all products together, and a little more. The proxy checks it
-    tmpfs: ["/tmp:size=96m,uid=101,mode=0700"]
+    tmpfs: ["/tmp:size=96m,uid=21101,mode=0700"]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    user: "101:101"
+    user: "21101:21101"                 # not the image's own 101: most Linux machines give that number to a service
     mem_limit: 384m
     pids_limit: 64
     cpus: 1
@@ -54,6 +54,7 @@ services:
         --served-model-name ${VLLM_SERVED_NAME:?set VLLM_SERVED_NAME}
         --host 0.0.0.0 --port 8000 --max-model-len ${VLLM_MAX_MODEL_LEN:-32768}
         --enable-auto-tool-choice --tool-call-parser ${VLLM_TOOL_PARSER:?set VLLM_TOOL_PARSER}
+        ${VLLM_MORE_SETTINGS:-}
         --limit-mm-per-prompt '{"image":0,"video":0,"audio":0}' --uvicorn-log-level warning
     environment:
       - HF_HUB_OFFLINE=1
