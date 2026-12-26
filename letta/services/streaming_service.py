@@ -1602,6 +1602,7 @@ class StreamingService:
                     error_type="internal_error",
                     message=error_detail if isinstance(e, LettaError) else "An unknown error occurred with the LLM streaming request.",
                     detail=error_detail,
+                    error_code=(e.details or {}).get("error_code") if isinstance(e, LettaError) else None,
                 )
                 error_data = {"error": error_message.model_dump()}
                 logger.error(f"Run {run_id} stopped with an unknown error ({type(e).__name__})")

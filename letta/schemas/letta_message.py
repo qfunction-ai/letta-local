@@ -405,6 +405,7 @@ class LettaErrorMessage(BaseModel):
     error_type: str
     message: str
     detail: Optional[str] = None
+    error_code: Optional[str] = None  # for an error that a caller can act on, such as PENDING_APPROVAL
     seq_id: Optional[int] = None
 
 

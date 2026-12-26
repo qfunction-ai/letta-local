@@ -183,6 +183,36 @@ request that timed out was sent again while the model still worked on the first.
 
 Cloud providers keep their own limits.
 
+## One turn at a time, on every way in
+
+Two turns of the same conversation at the same time stored their messages over
+each other. Most ways in refused a second message with a 409 already. **Now all
+of them do.** New are these:
+
+- `POST /v1/agents/{id}/messages`, with and without streaming, and its
+  `/stream` and `/async`,
+- `POST /v1/conversations/{id}/messages` with `streaming: false`.
+
+An agent's own messages and its conversation `default` are the same
+conversation. Two different conversations of one agent don't block each other.
+
+**What an app does with the 409:** wait until the run ends and send the message
+again, or cancel the run first; after a cancel, the next message works at once.
+The refused message isn't stored. The result of a tool that the app runs, and an
+answer to an approval, are never refused: an agent that waits for them isn't busy.
+
+**Both 409s have a code now:** `error_code` is `CONVERSATION_BUSY` or
+`PENDING_APPROVAL`, at the top of the body. All fields from before are still
+there. With Redis, `CONVERSATION_BUSY` also names the `run_id`. If a stream has
+begun already, the error event in it has the same `error_code`.
+
+A plain message to a conversation now has a run that knows its conversation and
+ends as `completed` or `failed`. Before, it stayed `created`, and a cancel of
+the conversation didn't find it.
+
+**An agent that sends a message to a busy agent** gets the same refusal as the
+result of its tool.
+
 ## A stop reaches the model server
 
 Until now, a stopped run went on waiting for its answer, and the model went on

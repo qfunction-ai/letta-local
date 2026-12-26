@@ -892,14 +892,19 @@ def create_application() -> "FastAPI":
 
     async def _conversation_busy_handler(request: Request, exc: ConversationBusyError):
         logger.error(f"{type(exc).__name__}", exc_info=exc)
-        content = {"detail": str(exc)}
+        content = {"detail": str(exc), "error_code": "CONVERSATION_BUSY"}
         if exc.run_id:
             content["run_id"] = exc.run_id
         return JSONResponse(status_code=409, content=content)
 
     app.add_exception_handler(ConversationBusyError, _conversation_busy_handler)
     app.add_exception_handler(MemoryRepoBusyError, _error_handler_409)
-    app.add_exception_handler(PendingApprovalError, _error_handler_409)
+
+    async def _pending_approval_handler(request: Request, exc: PendingApprovalError):
+        logger.error(f"{type(exc).__name__}", exc_info=exc)
+        return JSONResponse(status_code=409, content={"detail": str(exc), **exc.details})
+
+    app.add_exception_handler(PendingApprovalError, _pending_approval_handler)
     app.add_exception_handler(NoActiveRunsToCancelError, _error_handler_409)
 
     # 415 Unsupported Media Type errors

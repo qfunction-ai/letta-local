@@ -1049,6 +1049,7 @@ class LettaAgentV3(LettaAgentV2):
                     error_type=error_type,
                     message=user_visible_error_message,
                     detail=error_detail,
+                    error_code=(getattr(e, "details", None) or {}).get("error_code"),
                 )
                 yield f"event: error\ndata: {error_message.model_dump_json()}\n\n"
 

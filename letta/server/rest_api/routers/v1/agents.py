@@ -69,6 +69,7 @@ from letta.services.helpers.id_scope_helper import assert_id_in_organization_asy
 from letta.services.lettuce import LettuceClient
 from letta.services.run_manager import RunManager
 from letta.services.streaming_service import StreamingService
+from letta.services.whole_turn import TheOnlyTurn, a_whole_turn
 from letta.services.summarizer.summarizer_config import CompactionSettings
 from letta.settings import settings
 from letta.utils import is_1_0_sdk_version, safe_create_shielded_task, safe_create_task, truncate_file_visible_content
@@ -1959,6 +1960,7 @@ async def send_message(
             actor=actor,
             request=request,
             run_type="send_message",
+            should_lock=True,
             billing_context=headers.billing_context,
             openai_responses_websocket=bool(headers.experimental_params and headers.experimental_params.openai_responses_websocket),
             attribution=getattr(headers, "attribution", None),
@@ -1977,8 +1979,6 @@ async def send_message(
         include_relationships=["memory", "multi_agent_group", "sources", "tool_exec_environment_variables", "tools", "tags"],
     )
 
-    agent._llm_timeout_seconds = request.llm_timeout_seconds
-
     # Handle model override if specified in the request
     if request.override_model:
         override_llm_config = await server.get_llm_config_from_handle_async(
@@ -1988,95 +1988,38 @@ async def send_message(
         # Create a copy of agent state with the overridden llm_config
         agent = agent.model_copy(update={"llm_config": override_llm_config})
 
-    # Create a new run for execution tracking
-    if settings.track_agent_run:
-        runs_manager = RunManager()
-        run = await runs_manager.create_run(
-            pydantic_run=PydanticRun(
-                agent_id=agent_id,
-                background=False,
-                metadata={
-                    "run_type": "send_message",
-                },
-                request_config=LettaRequestConfig.from_letta_request(request),
-                # the background task continues this run outside the request;
-                # it carries the principal explicitly so a revoked or
-                # detached app stops the work at resume time
-                principal_id=principal_storage_id(request_obj),
-            ),
-            actor=actor,
+    # Handle request-level logprobs override
+    if request.return_logprobs or request.return_token_ids:
+        agent = agent.model_copy(
+            update={
+                "llm_config": agent.llm_config.model_copy(
+                    update={
+                        "return_logprobs": request.return_logprobs,
+                        "top_logprobs": request.top_logprobs,
+                        "return_token_ids": request.return_token_ids,
+                    }
+                )
+            }
         )
-    else:
-        run = None
 
-    # TODO (cliandy): clean this up
-    redis_client = await get_redis_client()
-    await redis_client.set(f"{REDIS_RUN_ID_PREFIX}:{agent_id}", run.id if run else None)
-
-    run_update_metadata = None
-    result = None
-    agent_loop = None
-    run_status = RunStatus.failed  # Default to failed, updated on success
     try:
-        # Handle request-level logprobs override
-        if request.return_logprobs or request.return_token_ids:
-            agent = agent.model_copy(
-                update={
-                    "llm_config": agent.llm_config.model_copy(
-                        update={
-                            "return_logprobs": request.return_logprobs,
-                            "top_logprobs": request.top_logprobs,
-                            "return_token_ids": request.return_token_ids,
-                        }
-                    )
-                }
-            )
-
-        # the sleeptime runs issue from this loop; they carry the parent
-        # request's principal explicitly — and the request's audit
-        # attribution rides along
-        agent_loop = AgentLoop.load(
-            agent_state=agent,
+        return await a_whole_turn(
+            server=server,
+            runs_manager=RunManager(),
+            agent_id=agent_id,
+            agent=agent,
+            request=request,
             actor=actor,
+            run_type="send_message",
             principal_id=principal_storage_id(request_obj),
             attribution=getattr(headers, "attribution", None),
-        )
-        result = await agent_loop.step(
-            request.messages,
-            max_steps=request.max_steps,
-            run_id=run.id if run else None,
-            use_assistant_message=request.use_assistant_message,
-            request_start_timestamp_ns=request_start_timestamp_ns,
-            include_return_message_types=request.include_return_message_types,
-            client_tools=request.client_tools,
-            client_skills=request.client_skills,
-            override_system=request.override_system,
-            include_compaction_messages=request.include_compaction_messages,
             billing_context=headers.billing_context,
+            request_start_timestamp_ns=request_start_timestamp_ns,
         )
-        run_status = result.stop_reason.stop_reason.run_status
-        return result
     except PendingApprovalError as e:
-        run_update_metadata = {"error": str(e)}
-        run_status = RunStatus.failed
-        raise HTTPException(
-            status_code=409, detail={"code": "PENDING_APPROVAL", "message": str(e), "pending_request_id": e.pending_request_id}
-        )
-    except Exception as e:
-        run_update_metadata = {"error": str(e)}
-        run_status = RunStatus.failed
-        raise
-    finally:
-        if settings.track_agent_run:
-            await _finalize_a_run(
-                server=server,
-                run=run,
-                actor=actor,
-                result=result,
-                run_status=run_status,
-                run_update_metadata=run_update_metadata,
-                agent_loop=agent_loop,
-            )
+        # the shape that this route has always had, and the code in the place where all have it
+        the_detail = {"code": "PENDING_APPROVAL", "message": str(e), "pending_request_id": e.pending_request_id}
+        return JSONResponse(status_code=409, content={"detail": the_detail, **e.details})
 
 
 # noinspection PyInconsistentReturns
@@ -2126,6 +2069,7 @@ async def send_message_streaming(
         actor=actor,
         request=request,
         run_type="send_message_streaming",
+        should_lock=True,
         billing_context=headers.billing_context,
         openai_responses_websocket=bool(headers.experimental_params and headers.experimental_params.openai_responses_websocket),
         attribution=getattr(headers, "attribution", None),
@@ -2342,6 +2286,7 @@ async def _process_message_background(
     billing_context: "BillingContext | None" = None,
     principal_id: str | None = None,
     attribution=None,
+    a_turn: "TheOnlyTurn | None" = None,
 ) -> None:
     """Background task to process the message and update run status."""
     request_start_timestamp_ns = get_utc_timestamp_ns()
@@ -2412,6 +2357,8 @@ async def _process_message_background(
             principal_id=principal_id,
             attribution=attribution,
         )
+        if a_turn is not None:
+            a_turn.goes_on_in(agent_loop, RunManager(), run_id, actor)
         result = await agent_loop.step(
             messages,
             max_steps=max_steps,
@@ -2543,6 +2490,12 @@ async def send_message_async(
         is_message_input = True
     use_lettuce = headers.experimental_params.message_async and is_message_input
 
+    # before the lock: it's no business of anybody else whether an agent is busy, and nobody else may take it
+    await server.agent_manager.validate_agent_exists_async(agent_id, actor)
+    principal_id = principal_storage_id(request_obj)
+    # taken here, so a busy agent refuses the message at once; the background task gives it back
+    a_turn = await TheOnlyTurn.take(agent_id, request.messages, actor, principal_id)
+
     # Create a new run
     run = PydanticRun(
         callback_url=request.callback_url,
@@ -2551,17 +2504,23 @@ async def send_message_async(
         metadata={
             "run_type": "send_message_async",
             "lettuce": use_lettuce,
+            "conversation_lock_token": a_turn.token,  # a stop frees the lock with it
         },
         request_config=LettaRequestConfig.from_letta_request(request),
         # the background task continues this run outside the request; it
         # carries the principal explicitly so a revoked or detached app
         # stops the work at resume time
-        principal_id=principal_storage_id(request_obj),
+        principal_id=principal_id,
     )
-    run = await server.run_manager.create_run(
-        pydantic_run=run,
-        actor=actor,
-    )
+    try:
+        run = await server.run_manager.create_run(
+            pydantic_run=run,
+            actor=actor,
+        )
+        await a_turn.belongs_to(run, request.messages, actor, principal_id, agent_id)
+    except Exception:
+        await a_turn.ends()
+        raise
 
     if use_lettuce:
         agent_state = await server.agent_manager.get_agent_by_id_async(
@@ -2585,31 +2544,39 @@ async def send_message_async(
                 include_return_message_types=request.include_return_message_types,
             )
             if run_id_from_lettuce:
+                await a_turn.ends()  # it goes on elsewhere, without this lock
                 return run
+
+    async def _process_and_free_the_agent():
+        try:
+            await _process_message_background(
+                run_id=run.id,
+                server=server,
+                actor=actor,
+                # the background task carries the principal explicitly, never
+                # through a contextvar — and the attribution rides along
+                principal_id=principal_id,
+                attribution=getattr(headers, "attribution", None),
+                agent_id=agent_id,
+                messages=request.messages,
+                use_assistant_message=request.use_assistant_message,
+                assistant_message_tool_name=request.assistant_message_tool_name,
+                assistant_message_tool_kwarg=request.assistant_message_tool_kwarg,
+                max_steps=request.max_steps,
+                include_return_message_types=request.include_return_message_types,
+                override_model=request.override_model,
+                llm_timeout_seconds=request.llm_timeout_seconds,
+                override_system=request.override_system,
+                include_compaction_messages=request.include_compaction_messages,
+                billing_context=headers.billing_context,
+            a_turn=a_turn,
+            )
+        finally:
+            await a_turn.ends()
 
     # Create asyncio task for background processing (shielded to prevent cancellation)
     task = safe_create_shielded_task(
-        _process_message_background(
-            run_id=run.id,
-            server=server,
-            actor=actor,
-            # the background task carries the principal explicitly, never
-            # through a contextvar — and the attribution rides along
-            principal_id=principal_storage_id(request_obj),
-            attribution=getattr(headers, "attribution", None),
-            agent_id=agent_id,
-            messages=request.messages,
-            use_assistant_message=request.use_assistant_message,
-            assistant_message_tool_name=request.assistant_message_tool_name,
-            assistant_message_tool_kwarg=request.assistant_message_tool_kwarg,
-            max_steps=request.max_steps,
-            include_return_message_types=request.include_return_message_types,
-            override_model=request.override_model,
-            llm_timeout_seconds=request.llm_timeout_seconds,
-            override_system=request.override_system,
-            include_compaction_messages=request.include_compaction_messages,
-            billing_context=headers.billing_context,
-        ),
+        _process_and_free_the_agent(),
         label=f"process_message_background_{run.id}",
     )
 

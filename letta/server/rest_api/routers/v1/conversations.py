@@ -1,7 +1,6 @@
 import asyncio
 from datetime import timedelta
 from typing import Annotated, Any, Dict, List, Literal, Optional
-from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
@@ -9,20 +8,17 @@ from starlette.responses import StreamingResponse
 
 from letta.agents.agent_loop import AgentLoop
 from letta.agents.letta_agent_v3 import LettaAgentV3
-from letta.constants import REDIS_RUN_ID_PREFIX
 from letta.data_sources.redis_client import NoopAsyncRedisClient, get_redis_client
-from letta.errors import ConversationBusyError, LettaExpiredError, LettaInvalidArgumentError, NoActiveRunsToCancelError
+from letta.errors import LettaExpiredError, LettaInvalidArgumentError, NoActiveRunsToCancelError
 from letta.helpers.datetime_helpers import get_utc_time
 from letta.log import get_logger
 from letta.orm.conversation import Conversation as ConversationModel
 from letta.schemas.conversation import Conversation, CreateConversation, UpdateConversation
 from letta.schemas.enums import RunStatus
-from letta.schemas.job import LettaRequestConfig
 from letta.schemas.letta_message import LettaMessageUnion, MessageType
 from letta.schemas.letta_request import ConversationMessageRequest, LettaStreamingRequest, RetrieveStreamRequest
 from letta.schemas.letta_response import LettaResponse
 from letta.schemas.provider_trace import BillingContext
-from letta.schemas.run import Run as PydanticRun
 from letta.server.rest_api.dependencies import HeaderParams, get_headers, get_letta_server
 from letta.server.rest_api.principal import principal_storage_id
 from letta.server.rest_api.redis_stream_manager import redis_sse_stream_generator
@@ -36,6 +32,7 @@ from letta.services.helpers.id_scope_helper import assert_id_in_organization_asy
 from letta.services.lettuce import LettuceClient
 from letta.services.run_manager import RunManager
 from letta.services.streaming_service import StreamingService
+from letta.services.whole_turn import a_whole_turn
 from letta.services.summarizer.summarizer_config import CompactionSettings
 from letta.settings import settings
 from letta.validators import ConversationId, ConversationIdOrDefault
@@ -270,20 +267,6 @@ async def list_conversation_messages(
     )
 
 
-def _the_principal_scope(principal_id: str | None = None) -> str | None:
-    """The principal the mapping is scoped to.
-
-    The mapping is written and looked up with the SAME scope, so a
-    client that knows another user's otid cannot read that user's
-    run - and a writer and its reader cannot disagree about it.
-
-    The scope is the REQUEST's principal ('admin', 'app:<app_id>' or
-    None). The actor is NOT the scope: the actor is a user inside the
-    app, and two apps' users would share the scope that way.
-    """
-    return principal_id or None
-
-
 async def _send_agent_direct_message(
     agent_id: str,
     request: ConversationMessageRequest,
@@ -300,8 +283,6 @@ async def _send_agent_direct_message(
     This is used when the conversation_id in the URL is actually an agent ID,
     providing a unified endpoint while maintaining agent-level locking.
     """
-    redis_client = await get_redis_client()
-
     # Streaming mode (default)
     if request.streaming:
         streaming_request = LettaStreamingRequest(
@@ -353,117 +334,18 @@ async def _send_agent_direct_message(
         )
         agent = agent.model_copy(update={"llm_config": override_llm_config})
 
-    # Collect all otids from messages for request deduplication
-    message_otids = [msg.otid for msg in request.messages if msg.otid]
-
-    # Derive a request token from ALL message otids for deduplication
-    from letta.services.streaming_service import derive_request_token, enrich_conversation_busy_error
-
-    request_token = derive_request_token(message_otids)
-
-    # Acquire lock using agent_id as lock key.
-    #
-    # The lock's token is SERVER-RANDOM: it proves the caller holds
-    # the lock, so it must be unique per acquisition. The request
-    # token (the hash of the client's otids) is for DEDUPLICATION and
-    # is not unique - two acquisitions with the same otids share it,
-    # and one holder's release could then delete another's lock.
-    lock_token = str(uuid4())
-    # the lock is taken for every client: the no-Redis one holds the
-    # IN-PROCESS lock, which is non-blocking and token-checked
-    try:
-        await redis_client.acquire_conversation_lock(
-            conversation_id=agent_id,
-            token=lock_token,
-            # the request token travels WITH the lock: it is what
-            # recognises the holder as the SAME request, so the
-            # 409 can carry the holder's run_id
-            otid_hash=request_token,
-        )
-
-    except ConversationBusyError as e:
-        raise await enrich_conversation_busy_error(
-            redis_client,
-            e,
-            organization_id=actor.organization_id,
-            principal_id=principal_id,
-            conversation_id=agent_id,
-        )
-
-
-    try:
-        # Create a run for execution tracking
-        run = None
-        if settings.track_agent_run:
-            runs_manager = RunManager()
-            run = await runs_manager.create_run(
-                pydantic_run=PydanticRun(
-                    agent_id=agent_id,
-                    background=False,
-                    metadata={
-                        "run_type": "send_message",
-                        "conversation_lock_token": lock_token,  # a cancel frees the lock with it
-                    },
-                    request_config=LettaRequestConfig.from_letta_request(request),
-                    # the run carries the request's principal, so
-                    # resumed work is checked against a revoked or
-                    # detached app - the streaming path and the
-                    # conversation path both carry it, and this one
-                    # did not
-                    principal_id=principal_id,
-                ),
-                actor=actor,
-            )
-
-        # Set run_id in Redis for cancellation support
-        await redis_client.set(f"{REDIS_RUN_ID_PREFIX}:{agent_id}", run.id if run else None)
-
-        # Store request_token -> run_id mapping for duplicate request
-        # recovery, and each individual otid -> run_id mapping for
-        # client convenience. Both are SCOPED to the caller's
-        # organization, the conversation and the principal, and they
-        # are in SEPARATE namespaces: a client otid and a request
-        # token are different things, and one must not overwrite the
-        # other.
-        if run:
-            if request_token:
-                await redis_client.set_otid_run_mapping(
-                    request_token,
-                    run.id,
-                    organization_id=actor.organization_id,
-                    conversation_id=agent_id,
-                    principal_id=_the_principal_scope(principal_id),
-                    namespace="request",
-                )
-            for otid in message_otids:
-                await redis_client.set_otid_run_mapping(
-                    otid,
-                    run.id,
-                    organization_id=actor.organization_id,
-                    conversation_id=agent_id,
-                    principal_id=_the_principal_scope(principal_id),
-                    namespace="raw",
-                )
-
-        agent._llm_timeout_seconds = request.llm_timeout_seconds
-        agent_loop = AgentLoop.load(agent_state=agent, actor=actor, principal_id=principal_id, attribution=attribution)
-        return await agent_loop.step(
-            request.messages,
-            max_steps=request.max_steps,
-            run_id=run.id if run else None,
-            use_assistant_message=request.use_assistant_message,
-            include_return_message_types=request.include_return_message_types,
-            client_tools=request.client_tools,
-            client_skills=request.client_skills,
-            override_system=request.override_system,
-            conversation_id=None,
-            include_compaction_messages=request.include_compaction_messages,
-            billing_context=billing_context,
-        )
-    finally:
-        # Release lock - the token-checked release: this request only
-        # frees the lock if it still holds it
-        await redis_client.release_conversation_lock(agent_id, token=lock_token)
+    return await a_whole_turn(
+        server=server,
+        runs_manager=RunManager(),
+        agent_id=agent_id,
+        agent=agent,
+        request=request,
+        actor=actor,
+        run_type="send_message",
+        principal_id=principal_id,
+        attribution=attribution,
+        billing_context=billing_context,
+    )
 
 
 @router.post(
@@ -583,8 +465,6 @@ async def send_conversation_message(
         include_relationships=["memory", "multi_agent_group", "sources", "tool_exec_environment_variables", "tools", "tags"],
     )
 
-    agent._llm_timeout_seconds = request.llm_timeout_seconds
-
     # Apply conversation-level model override if set (lower priority than request override)
     if conversation.model and not request.override_model:
         conversation_llm_config = await server.get_llm_config_from_handle_async(
@@ -610,39 +490,17 @@ async def send_conversation_message(
         )
         agent = agent.model_copy(update={"llm_config": override_llm_config})
 
-    # Create a run for execution tracking
-    run = None
-    if settings.track_agent_run:
-        runs_manager = RunManager()
-        run = await runs_manager.create_run(
-            pydantic_run=PydanticRun(
-                agent_id=conversation.agent_id,
-                background=False,
-                metadata={
-                    "run_type": "send_conversation_message",
-                },
-                request_config=LettaRequestConfig.from_letta_request(request),
-                principal_id=principal_storage_id(request_obj),
-            ),
-            actor=actor,
-        )
-
-    # Set run_id in Redis for cancellation support
-    redis_client = await get_redis_client()
-    await redis_client.set(f"{REDIS_RUN_ID_PREFIX}:{conversation.agent_id}", run.id if run else None)
-
-    agent_loop = AgentLoop.load(agent_state=agent, actor=actor, principal_id=principal_storage_id(request_obj), attribution=getattr(headers, "attribution", None))
-    return await agent_loop.step(
-        request.messages,
-        max_steps=request.max_steps,
-        run_id=run.id if run else None,
-        use_assistant_message=request.use_assistant_message,
-        include_return_message_types=request.include_return_message_types,
-        client_tools=request.client_tools,
-        client_skills=request.client_skills,
-        override_system=request.override_system,
+    return await a_whole_turn(
+        server=server,
+        runs_manager=RunManager(),
+        agent_id=conversation.agent_id,
+        agent=agent,
+        request=request,
+        actor=actor,
+        run_type="send_conversation_message",
         conversation_id=conversation_id,
-        include_compaction_messages=request.include_compaction_messages,
+        principal_id=principal_storage_id(request_obj),
+        attribution=getattr(headers, "attribution", None),
         billing_context=headers.billing_context,
     )
 
@@ -869,7 +727,7 @@ async def retrieve_conversation_stream(
                 request.otid,
                 organization_id=actor.organization_id,
                 conversation_id=the_otid_scope,
-                principal_id=_the_principal_scope(getattr(headers, "principal_id", None)),
+                principal_id=getattr(headers, "principal_id", None) or None,
                 namespace="raw",
             )
             if run_id:

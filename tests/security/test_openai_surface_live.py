@@ -4251,6 +4251,7 @@ def _the_stub_sees_the_hang_up(the_seconds=3):
         # and each stop from both sides of the house: a turn with a lock, and one without
         *(("surface stream", a_stop, "bytes") for a_stop in _THE_STOPS[:2]),
         *(("agent plain", a_stop, "nothing") for a_stop in _THE_STOPS[1:]),
+        ("conversation plain", "the conversation's cancel", "bytes"),
     ],
 )
 def test_a_stop_ends_the_model_request_and_frees_the_conversation(the_vllm_world, the_way, how, the_slowness):
@@ -4397,3 +4398,143 @@ def test_any_other_lost_caller_loses_no_answer(the_vllm_world, the_route):
         assert time.monotonic() < the_end, f"the run stays {_the_run_row(the_agent)[0].status}"
         time.sleep(0.2)
     assert not _STATE.hang_ups
+
+
+# --- one turn at a time, on every way in ---
+
+
+@pytest.mark.parametrize("the_way", _THE_WAYS_IN)
+def test_a_second_message_to_a_busy_conversation_is_refused(the_vllm_world, the_short_locks, the_way):
+    the_agent = _a_vllm_agent(the_vllm_world)
+    the_conversation = _a_conversation_with(the_vllm_world, the_agent)
+    _STATE.answers, _STATE.requests = [{"text": "the first one", "seconds": 2}], []
+    the_turn, the_run = _a_running_turn(the_vllm_world, the_way, the_agent, the_conversation)
+    the_response = _send(the_vllm_world, the_way, the_agent, the_conversation, "me too")
+    assert the_response[0] == 409, the_response[1][:300]
+    if not the_way.startswith("surface"):  # that one has the errors of the OpenAI API
+        the_body = json.loads(the_response[1])
+        assert the_body["error_code"] == "CONVERSATION_BUSY" and "Cannot send a new message" in the_body["detail"]
+        assert the_body.get("run_id") == (the_run.id if the_short_locks.redis else None), "the list of the runs is in Redis"
+    the_status, the_seen = the_turn.result(15)
+    assert the_status == 200 and "the first one" in the_seen
+    assert not [a_row for a_row in _the_messages_of(the_agent) if "me too" in str(a_row.content)], (
+        "it is stored, so nobody can send it again"
+    )
+    assert _send(the_vllm_world, the_way, the_agent, the_conversation, "me too")[0] == 200
+
+
+def test_the_two_ways_to_the_same_conversation_share_the_lock(the_vllm_world):
+    """An agent's own messages and its default conversation are the same history."""
+    the_agent = _a_vllm_agent(the_vllm_world)
+    for the_first, the_second in (("agent plain", "default stream"), ("default plain", "agent stream")):
+        _STATE.answers = [{"text": "the first one", "seconds": 2}]
+        the_turn, _the_run = _a_running_turn(the_vllm_world, the_first, the_agent, None)
+        assert _send(the_vllm_world, the_second, the_agent, None, "me too")[0] == 409
+        assert the_turn.result(15)[0] == 200
+    # another conversation of the same agent isn't busy
+    _STATE.answers = [{"text": "the first one", "seconds": 2}]
+    the_turn, _the_run = _a_running_turn(the_vllm_world, "agent plain", the_agent, None)
+    assert _send(the_vllm_world, "conversation plain", the_agent, _a_conversation_with(the_vllm_world, the_agent))[0] == 200
+    assert the_turn.result(15)[0] == 200
+
+
+@pytest.mark.parametrize("the_way", [a_way for a_way in _THE_WAYS_IN if not a_way.startswith("surface")])
+def test_an_agent_that_waits_for_its_caller_is_not_busy(the_vllm_world, the_way):
+    the_agent = _a_vllm_agent(the_vllm_world)
+    the_conversation = _a_conversation_with(the_vllm_world, the_agent)
+    the_tools = [
+        {"name": "collect", "description": "Collect", "parameters": {"type": "object", "properties": {"host": {"type": "string"}}}}
+    ]
+    _STATE.answers = [{"calls": [("collect", '{"host": "a"}')]}, {"text": "all is well"}]
+    assert _send(the_vllm_world, the_way, the_agent, the_conversation, client_tools=the_tools)[0] == 200
+    # a message instead of the result has an error of its own, and isn't stored
+    the_status, the_seen = _send(the_vllm_world, the_way, the_agent, the_conversation, "me too", client_tools=the_tools)
+    if the_way.endswith("plain"):
+        assert the_status == 409 and json.loads(the_seen)["error_code"] == "PENDING_APPROVAL", the_seen[:300]
+    else:  # the stream has begun by then, so the refusal is an event in it, as before
+        assert the_status == 200 and '"error_code":"PENDING_APPROVAL"' in the_seen.replace(": ", ":"), the_seen[:900]
+    assert not [a_row for a_row in _the_messages_of(the_agent) if "me too" in str(a_row.content)]
+    (the_request,) = [a_row for a_row in _the_messages_of(the_agent) if a_row.role == "approval"]
+    the_result = {"type": "tool", "tool_call_id": the_request.tool_calls[0].id, "tool_return": "collected", "status": "success"}
+    the_message = [{"type": "approval", "approvals": [the_result]}]
+    the_status, the_seen = _send(the_vllm_world, the_way, the_agent, the_conversation, messages=the_message, client_tools=the_tools)
+    assert the_status == 200 and "all is well" in the_seen, the_seen[:300]
+
+
+@pytest.mark.parametrize("the_way", [a_way for a_way in _THE_WAYS_IN if not a_way.startswith("surface")])
+def test_every_run_knows_its_conversation_and_has_an_end(the_vllm_world, the_way):
+    the_agent = _a_vllm_agent(the_vllm_world)
+    the_conversation = _a_conversation_with(the_vllm_world, the_agent)
+    assert _send(the_vllm_world, the_way, the_agent, the_conversation)[0] == 200
+    the_run = _the_run_row(the_agent)[0]
+    assert (the_run.status, the_run.stop_reason) == ("completed", "end_turn")
+    assert the_run.conversation_id == (the_conversation if the_way.startswith("conversation") else None)
+    # one that fails, too
+    _STATE.failures = [500]
+    _send(the_vllm_world, the_way, the_agent, the_conversation)
+    the_run = _the_run_row(the_agent)[0]
+    assert (the_run.status, the_run.stop_reason) == ("failed", "llm_api_error")
+
+
+def test_a_background_message_is_refused_at_once_and_frees_the_agent(the_vllm_world, the_short_locks):
+    the_agent = _a_vllm_agent(the_vllm_world)
+    the_path, the_body = f"/v1/agents/{the_agent}/messages/async", {"messages": [{"role": "user", "content": "hello"}]}
+    _STATE.answers, _STATE.requests = [{"text": "the first one", "seconds": 2}], []
+    the_run = _the_call(the_vllm_world, "POST", the_path, json=the_body).json()["id"]
+    time.sleep(1.3)
+    the_response = _the_call(the_vllm_world, "POST", the_path, json=the_body)
+    assert the_response.status_code == 409 and the_response.json()["error_code"] == "CONVERSATION_BUSY", the_response.text
+    the_end = time.monotonic() + 10
+    while _the_call(the_vllm_world, "GET", f"/v1/runs/{the_run}").json()["status"] != "completed":
+        assert time.monotonic() < the_end
+        time.sleep(0.1)
+    time.sleep(0.2)
+    assert not the_short_locks.held() and _the_call(the_vllm_world, "POST", the_path, json=the_body).status_code == 200
+
+
+def _an_agent_of_others():
+    """Of another organization: the app has nothing to do with it."""
+    import asyncio
+    import uuid
+
+    from letta.orm.agent import Agent
+    from letta.orm.organization import Organization
+    from letta.server.db import db_registry
+
+    the_agent = f"agent-{uuid.uuid4()}"
+
+    async def _write():
+        async with db_registry.async_session() as session:
+            if await session.get(Organization, "org-of-others") is None:
+                session.add(Organization(id="org-of-others", name="others", privileged_tools=False))
+                await session.flush()
+            session.add(Agent(id=the_agent, name="theirs", organization_id="org-of-others", agent_type="letta_v1_agent", message_buffer_autoclear=False))
+            await session.commit()
+
+    asyncio.run(_write())
+    return the_agent
+
+
+@pytest.mark.parametrize("the_way", ["agent async", *(a_way for a_way in _THE_WAYS_IN if not a_way.startswith("conversation"))])
+def test_nobody_can_lock_the_agent_of_others_or_see_that_it_is_busy(the_vllm_world, monkeypatch, the_way):
+    from letta.services import in_process_lock
+
+    the_agent, the_taken, the_real = _an_agent_of_others(), [], in_process_lock.acquire
+    monkeypatch.setattr(in_process_lock, "acquire", lambda an_id, *a_token: (the_taken.append(an_id), the_real(an_id, *a_token))[1])
+
+    def _the_answer_for(an_agent):
+        if the_way == "agent async":
+            the_body = {"messages": [{"role": "user", "content": "hello"}]}
+            the_response = _the_call(the_vllm_world, "POST", f"/v1/agents/{an_agent}/messages/async", json=the_body)
+            return the_response.status_code, the_response.text.replace(an_agent, "")
+        the_status, the_seen = _send(the_vllm_world, the_way, an_agent, None)
+        return the_status, the_seen.replace(an_agent, "")
+
+    when_nothing_is_there = _the_answer_for("agent-00000000-0000-4000-8000-00000000dead")
+    assert when_nothing_is_there[0] == 404
+    assert _the_answer_for(the_agent) == when_nothing_is_there and not the_taken
+    the_real(the_agent, "a turn of theirs")
+    try:
+        assert _the_answer_for(the_agent) == when_nothing_is_there and not the_taken
+    finally:
+        in_process_lock._clear_for_the_tests()
