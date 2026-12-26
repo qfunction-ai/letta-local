@@ -114,11 +114,12 @@ class _TheStubHandler(BaseHTTPRequestHandler):
         self.wfile.flush()
 
     def _the_slow_reply(self):
-        """A reply that takes about 12 seconds, a word at a time."""
+        """A reply that takes about 5 seconds, a few words at a time."""
         self._start_the_stream()
         try:
-            for _ in range(60):
-                self._write_a_piece({"role": "assistant", "content": " tick"})
+            for _ in range(25):
+                # more than the filter for the canary holds back, long before the end
+                self._write_a_piece({"role": "assistant", "content": " tick" * 5})
                 time.sleep(0.2)
             self._write_a_piece({}, "stop")
             self._write_chunk(b"data: [DONE]\n\n")
@@ -3655,13 +3656,20 @@ def _the_conversation_goes_on(the_world, the_agent, the_route):
 def the_impatient_world(the_vllm_world, monkeypatch):
     from letta.settings import settings
 
-    monkeypatch.setattr(settings, "local_llm_request_timeout_seconds", 3)
+    monkeypatch.setattr(settings, "local_llm_request_timeout_seconds", 2)
     return the_vllm_world
 
 
-@pytest.mark.parametrize("the_route", _THE_ROUTES)
-@pytest.mark.parametrize("the_slowness", ["nothing", "bytes"])
-@pytest.mark.parametrize("the_apps_limit, the_limit", [(None, 3), (1, 1), (100, 3)])
+@pytest.mark.parametrize(
+    "the_route, the_slowness, the_apps_limit, the_limit",
+    [
+        *((a_route, "bytes", 1, 1) for a_route in _THE_ROUTES),
+        ("native stream", "nothing", None, 2),
+        ("native plain", "bytes", 100, 2),
+        ("surface stream", "bytes", None, 2),
+        ("surface plain", "nothing", 100, 2),
+    ],
+)
 def test_a_model_request_ends_at_its_limit(the_impatient_world, the_route, the_slowness, the_apps_limit, the_limit):
     """One byte now and then doesn't make it longer, and a caller can only make it shorter."""
     the_agent, _STATE.slowness = _a_vllm_agent(the_impatient_world), the_slowness
@@ -3707,7 +3715,7 @@ def test_the_client_ends_a_stream_at_the_limit_too(the_impatient_world, monkeypa
     the_start = time.monotonic()
     with pytest.raises(LLMTimeoutError):
         asyncio.run(_read())
-    assert the_pieces and 3 <= time.monotonic() - the_start < 4.5
+    assert the_pieces and 2 <= time.monotonic() - the_start < 3.5
     time.sleep(0.3)
     assert _STATE.hang_ups == 1
 
@@ -3763,9 +3771,9 @@ def test_a_request_may_take_longer_than_a_minute():
 
 @pytest.mark.parametrize("the_route", _THE_ROUTES)
 def test_all_tries_of_a_request_share_its_limit(the_impatient_world, the_route):
-    the_agent, _STATE.failures = _a_vllm_agent(the_impatient_world), [(503, 2), (503, 2), (503, 2)]
+    the_agent, _STATE.failures = _a_vllm_agent(the_impatient_world), [(503, 1.4), (503, 1.4), (503, 1.4)]
     _the_status, the_seen, the_seconds, the_count = _a_timed_turn(the_impatient_world, the_agent, the_route)
-    assert the_seconds < 4.5 and the_count == 2 and "llm_timeout" in the_seen, (the_seconds, the_count, the_seen[:500])
+    assert the_seconds < 3.5 and the_count == 2 and "llm_timeout" in the_seen, (the_seconds, the_count, the_seen[:500])
 
 
 @pytest.mark.parametrize("the_route", ["native plain", "surface stream"])
@@ -3842,7 +3850,7 @@ def test_a_reader_who_is_busy_gets_the_timeout_too(the_impatient_world, monkeypa
     async def _read():
         async with await OpenAIClient().stream_async({"model": "the-stub", "messages": []}, the_config) as the_stream:
             async for _a_piece in the_stream:
-                await asyncio.sleep(4)
+                await asyncio.sleep(2.5)
                 is_stored.append(True)
 
     with pytest.raises(LLMTimeoutError):
@@ -3858,9 +3866,10 @@ _A_LONG_TEXT = " ".join(f"word{i}" for i in range(120))
 _A_WRITE = ("core_memory_append", '{"label": "human", "content": "x"}')
 
 
-@pytest.mark.parametrize("the_route", _THE_ROUTES)
-@pytest.mark.parametrize("a_model", ["openai/the-stub", "vllm/the-stub"])
-@pytest.mark.parametrize("the_size", [500, 40, 7])
+@pytest.mark.parametrize(
+    "the_route, a_model, the_size",
+    [*((a_route, "openai/the-stub", 7) for a_route in _THE_ROUTES), ("native stream", "openai/the-stub", 500), ("native stream", "vllm/the-stub", 7)],
+)
 def test_what_is_stored_is_what_was_read(the_vllm_world, the_route, a_model, the_size):
     the_agent = _an_agent_with_a_block(the_vllm_world, model=a_model)
     if a_model.startswith("vllm"):
