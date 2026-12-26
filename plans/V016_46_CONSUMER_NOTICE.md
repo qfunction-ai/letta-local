@@ -391,6 +391,12 @@ longer, set it before you update. Each deletion is an event itself, `security_ev
 with the number and the date. It goes slowly: at most ten days of events for each day that
 the server runs, so that a wrong clock can't empty the log.
 
+## A server on SQLite no longer locks itself
+
+If a caller left, or a run was stopped, at the moment of a write, the database could stay
+locked: after that, every request that writes failed with a 500 until the server started again.
+This was rare, and it concerned SQLite only. The cause was in a library, and its new version is in.
+
 ## A model server that moves
 
 A new address in `VLLM_API_BASE` (or in the setting of another server of your own) counts from

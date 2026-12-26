@@ -31,7 +31,7 @@ dependencies = [
     "sqlalchemy-json>=0.7.0",
     "pydantic>=2.10.6",
     "html2text>=2020.1.16",
-    "sqlalchemy[asyncio]>=2.0.41",
+    "sqlalchemy[asyncio]>=2.0.59,<2.1",
     "python-box>=7.1.1",
     "sqlmodel>=0.0.16",
     "python-multipart>=0.0.19",
@@ -117,7 +117,7 @@ postgres = [
 ]
 redis = ["redis>=6.2.0"]
 pinecone = ["pinecone[asyncio]>=7.3.0"]
-sqlite = ["aiosqlite>=0.21.0", "sqlite-vec>=0.1.7a2"]
+sqlite = ["aiosqlite>=0.22.1", "sqlite-vec>=0.1.7a2"]
 
 # ====== Server ======
 experimental = [
@@ -168,7 +168,7 @@ desktop = [
     "wikipedia>=1.4.0",
     "langchain-community>=0.3.7",
     "locust>=2.31.5",
-    "aiosqlite>=0.21.0",
+    "aiosqlite>=0.22.1",
     "sqlite-vec>=0.1.7a2",
     "pgvector>=0.2.3",
     "async-lru>=2.0.5",

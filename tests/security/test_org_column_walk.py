@@ -34,6 +34,7 @@ ALLOWLIST = {
     "sources_agents": "pure join table; both parents carry their own organization",
     "tools_agents": "pure join table; both parents carry their own organization",
     "provider_trace_retention_lock": "the retention's deployment-wide lock row (one row for the whole deployment)",
+    "security_event_retention_state": "one row for the whole deployment: up to which date old security events were deleted",
 }
 
 
